@@ -335,10 +335,11 @@ impl UserImageBackend for BoatUserImages {
                         let log = status["log"].as_str().map(str::to_owned);
                         return match status["exitCode"].as_i64() {
                             Some(0) => advance("sanitize", resources),
-                            Some(124 | 137) => {
-                                Self::failed("user_image_setup_timeout", log, resources)
-                            }
-                            _ => Self::failed("user_image_setup_failed", log, resources),
+                            code => Self::failed(
+                                super::setup_failure(code, log.as_deref()),
+                                log,
+                                resources,
+                            ),
                         };
                     }
                     Some("running") => return Ok(Step::Pending(resources)),
