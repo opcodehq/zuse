@@ -2910,11 +2910,18 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         self.begin_pending_send(chat_id, message_id, now);
+        self.watch_pending_send(chat_id, cx);
+    }
+
+    pub(crate) fn watch_pending_send(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending_sends.get(chat_id).cloned() else {
+            return;
+        };
         let Some(engine) = self.engine.clone() else {
             return;
         };
         let chat = chat_id.to_owned();
-        let message = message_id.to_owned();
+        let message = pending.message_id;
         let params = serde_json::json!({
             "chatId": chat, "tailLimit": 1, "tailAnchor": message,
         });
