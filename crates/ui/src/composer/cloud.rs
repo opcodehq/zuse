@@ -250,6 +250,7 @@ impl Composer {
             pickers.bind_cloud_task(
                 target.clone(),
                 config["providerId"].as_str().unwrap_or("boxd").to_owned(),
+                config["agentConnectionId"].as_str().map(str::to_owned),
                 seed,
                 cx,
             )

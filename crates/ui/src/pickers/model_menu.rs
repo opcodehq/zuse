@@ -583,13 +583,12 @@ impl Pickers {
             && self.defaults.is_favorite(row.harness, &row.model.id))
         .then(|| self.account_tag(row))
         .flatten();
-        // What the model runs on: this computer's login, your subscription or a key.
-        let runs_on = zuse_viewport::model_runs_on::harness(
-            &String::from(row.harness),
-            &row.model.id,
-            None,
-        )
-        .map(|runs_on| {
+        let runs_on = if self.cloud_models_active(cx) {
+            self.cloud_model_runs_on(row.harness)
+        } else {
+            zuse_viewport::model_runs_on::harness(&String::from(row.harness), &row.model.id, None)
+        };
+        let runs_on = runs_on.map(|runs_on| {
             ui::runs_on_badge(
                 ("model-runs-on", index),
                 gpui::svg()

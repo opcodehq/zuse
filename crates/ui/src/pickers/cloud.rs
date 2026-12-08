@@ -71,6 +71,7 @@ pub(super) struct Cloud {
 pub(super) struct TaskBinding {
     pub(super) target: crate::state::CloudTarget,
     pub(super) provider: String,
+    connection_id: Option<String>,
     pub(super) choice: Option<ChatConfig>,
 }
 impl Cloud {
@@ -239,6 +240,7 @@ impl Pickers {
         &mut self,
         target: crate::state::CloudTarget,
         provider: String,
+        connection_id: Option<String>,
         seed: Option<ChatConfig>,
         cx: &mut Context<Self>,
     ) {
@@ -256,8 +258,13 @@ impl Pickers {
             self.cloud.task_binding = Some(TaskBinding {
                 target,
                 provider,
+                connection_id,
                 choice: None,
             });
+        } else if let Some(binding) = self.cloud.task_binding.as_mut()
+            && connection_id.is_some()
+        {
+            binding.connection_id = connection_id;
         }
         let seed = seed.filter(|seed| {
             seed.model
@@ -782,6 +789,34 @@ impl Pickers {
             self.cloud.organization.as_deref(),
             agent,
         )
+    }
+    pub(super) fn cloud_model_runs_on(
+        &self,
+        harness: HarnessId,
+    ) -> Option<zuse_viewport::model_runs_on::RunsOn> {
+        let connection_id = match self.cloud.task_binding.as_ref() {
+            Some(binding) => binding.connection_id.clone()?,
+            None => self.cloud_connection_for(harness)?,
+        };
+        let agent = if harness == HarnessId::ClaudeCode {
+            "claude".to_owned()
+        } else {
+            String::from(harness)
+        };
+        let connection = self.cloud.context["agentConnections"]
+            .as_array()?
+            .iter()
+            .find(|row| {
+                row["connectionId"] == connection_id
+                    && row["agent"] == agent
+                    && row["state"] == "connected"
+            })?;
+        Some(zuse_viewport::model_runs_on::cloud_connection(
+            &agent,
+            connection["method"].as_str(),
+            connection["connectionScope"].as_str(),
+            None,
+        ))
     }
     pub(crate) fn cloud_launch_provider(&self, _cx: &App) -> Result<String, String> {
         if let Some(binding) = &self.cloud.task_binding {

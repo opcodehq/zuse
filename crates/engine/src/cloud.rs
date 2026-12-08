@@ -42,6 +42,8 @@ struct CatalogWorkspace {
     workspace: Workspace,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_teammate_message_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_connection_id: Option<String>,
 }
 
 /// Keep HTTP status private until an authoritative route can give it domain meaning.
