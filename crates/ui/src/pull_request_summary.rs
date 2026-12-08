@@ -585,7 +585,7 @@ impl PullRequestDetailPage {
                 };
                 row.id(id)
                     .debug_selector(move || id.to_owned())
-                    .py(px(3.0))
+                    .py(px(5.0))
                     .text_size(crate::typography::text_xs())
                     .role(gpui::Role::MenuItem)
                     .aria_label(if enabled {
@@ -599,10 +599,13 @@ impl PullRequestDetailPage {
                             .min_w_0()
                             .flex()
                             .flex_col()
+                            .gap(px(1.0))
                             .child(
                                 div()
                                     .truncate()
+                                    .line_height(px(16.0))
                                     .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(theme.text_strong)
                                     .child(title),
                             )
                             .child(
@@ -624,15 +627,18 @@ impl PullRequestDetailPage {
                     })
             };
             let label_row = |text: SharedString, loader: bool| {
+                // A section label, quieter than the choices under it.
                 div()
                     .px(px(8.0))
-                    .pt(px(4.0))
+                    .pt(px(6.0))
                     .pb(px(2.0))
                     .flex()
                     .items_center()
                     .gap(px(6.0))
-                    .text_size(crate::typography::text_xs())
-                    .text_color(theme.text_muted)
+                    .text_size(px(11.0))
+                    .line_height(px(14.0))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(theme.text_faint)
                     .when(loader, |el| {
                         el.child(crate::loaders::retro_loader(
                             "pr-merge-waiting",
@@ -788,7 +794,7 @@ impl PullRequestDetailPage {
                 .id("pr-merge-comment")
                 .debug_selector(|| "pr-merge-comment".into())
                 .mb(px(2.0))
-                .px(px(8.0))
+                .px(px(7.0))
                 .py(px(5.0))
                 .min_h(px(36.0))
                 .rounded(px(6.0))
@@ -2191,6 +2197,7 @@ impl PullRequestDetailPage {
                 crate::popover::picker_row(theme, false, false, format!("pr-reviewer-{login}"))
                     .id(("pr-reviewer-option", ix))
                     .h(px(REVIEWER_ROW_HEIGHT))
+                    .min_h(px(REVIEWER_ROW_HEIGHT))
                     .flex_none()
                     .text_size(crate::typography::text_xs())
                     .role(gpui::Role::Button)

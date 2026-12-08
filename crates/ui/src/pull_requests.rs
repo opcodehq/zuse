@@ -1384,6 +1384,7 @@ impl PullRequestsPage {
                         let selector = id.clone();
                         let row = popover::picker_row(theme, selected, false, id.clone())
                             .h(px(PICKER_COMPACT_ROW))
+                            .min_h(px(PICKER_COMPACT_ROW))
                             .flex_none()
                             .text_size(crate::typography::text_xs())
                             .id(SharedString::from(id))
@@ -1472,6 +1473,7 @@ impl PullRequestsPage {
                     options.push(
                         popover::picker_row(theme, selected, false, format!("pr-recent-{repo}"))
                             .h(px(PICKER_COMPACT_ROW))
+                            .min_h(px(PICKER_COMPACT_ROW))
                             .flex_none()
                             .text_size(crate::typography::text_xs())
                             .id(SharedString::from(format!("pr-recent-{repo}")))

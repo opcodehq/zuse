@@ -339,7 +339,15 @@ pub(crate) fn tab_chip(
                         // A short title (a pull request's number) is never
                         // elided: it keeps its own width and the close slot
                         // pins to the chip's trailing edge.
-                        label.flex_none().whitespace_nowrap()
+                        label.whitespace_nowrap().map(|label| {
+                            if yielded {
+                                // The number centres in the room left of the
+                                // close button rather than hugging the edge.
+                                label.flex_1().flex().justify_center()
+                            } else {
+                                label.flex_none()
+                            }
+                        })
                     } else {
                         label.flex_1().min_w_0().truncate()
                     }
