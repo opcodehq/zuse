@@ -416,3 +416,268 @@ async fn another_running_chat_on_the_computer_does_not_block_a_handoff() {
     assert!(!completed.paused);
     fixture.close().await;
 }
+
+const MOVED: &str = "session-moved-in";
+
+fn to_cloud(key: &str, sha256: &str, size: u64) -> h::CreateToCloud {
+    h::CreateToCloud {
+        session_id: MOVED.into(),
+        source_device_id: "device-laptop".into(),
+        source_chat_id: "local-chat".into(),
+        idempotency_key: key.into(),
+        size_bytes: size,
+        sha256: sha256.into(),
+        source: source(),
+    }
+}
+
+fn stranger() -> crate::access::Access {
+    crate::access::Access {
+        actor: crate::auth::Principal {
+            account_id: "user-other".into(),
+        },
+        scope: crate::access::Scope::Personal,
+        owner_id: "user-other".into(),
+        membership: None,
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_device_chat_moves_to_its_owners_computer_through_signed_links() {
+    use w::ExecutionState::{Completed, Starting};
+    let fixture = fixture(&[]).await;
+    let (control, application, objects, now) = (
+        fixture.control.clone(),
+        fixture.application.clone(),
+        fixture.objects.clone(),
+        fixture.now,
+    );
+    for migration in [
+        crate::runtime::handoff::MIGRATION,
+        crate::runtime::handoff::TO_CLOUD_MIGRATION,
+    ] {
+        sqlx::raw_sql(migration)
+            .execute(&fixture.pool)
+            .await
+            .unwrap();
+    }
+    execute(
+        &control,
+        &format!("launch:{WS}"),
+        &[Starting, Completed],
+        now,
+    )
+    .await;
+    // The new computer's empty conversation the chat moves into.
+    sqlx::query("INSERT INTO zuse_rust_task_command_sessions SELECT (jsonb_populate_record(NULL::zuse_rust_task_command_sessions, to_jsonb(s) || jsonb_build_object('session_id',$3::text))).* FROM zuse_rust_task_command_sessions s WHERE workspace_id=$1 AND session_id=$2")
+        .bind(WS).bind(SESSION).bind(MOVED).execute(&fixture.pool).await.unwrap();
+
+    let checkpoint: Vec<u8> = (0..h::PART_BYTES + 777).map(|i| (i % 253) as u8).collect();
+    let size = checkpoint.len() as u64;
+    let sha256 = format!("{:x}", sha2::Sha256::digest(&checkpoint));
+
+    // A runtime that is up but predates receiving chats.
+    advertise(&application).await;
+    assert_eq!(
+        code(
+            control
+                .handoff_create_to_cloud(WS, &access(), to_cloud("in-1", &sha256, size), now)
+                .await
+                .unwrap_err()
+        ),
+        h::RUNTIME_UPDATE_REQUIRED
+    );
+    sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{runtimeBootstrapReceipt,capabilities}',$2) WHERE workspace_id=$1").bind(WS).bind(json!([h::CAPABILITY, h::TO_CLOUD_CAPABILITY])).execute(&application).await.unwrap();
+
+    // Only the owner's computer: another account never sees it.
+    assert!(
+        control
+            .handoff_create_to_cloud(WS, &stranger(), to_cloud("in-1", &sha256, size), now)
+            .await
+            .is_err()
+    );
+    // Only an empty conversation: the computer's launch chat already ran.
+    let mut busy = to_cloud("in-busy", &sha256, size);
+    busy.session_id = SESSION.into();
+    assert_eq!(
+        code(
+            control
+                .handoff_create_to_cloud(WS, &access(), busy, now)
+                .await
+                .unwrap_err()
+        ),
+        "cloud_handoff_session_not_empty"
+    );
+
+    let started = control
+        .handoff_create_to_cloud(WS, &access(), to_cloud("in-1", &sha256, size), now)
+        .await
+        .unwrap();
+    let handoff = &started.handoff;
+    let id = handoff.handoff_id.as_str();
+    assert_eq!(handoff.direction, h::Direction::ToCloud);
+    assert_eq!(handoff.state, h::State::Uploading);
+    assert_eq!(handoff.destination_name, h::CLOUD_NAME);
+    assert_eq!(handoff.source_chat_id.as_deref(), Some("local-chat"));
+    assert_eq!(started.links.parts.len(), 2);
+    let again = control
+        .handoff_create_to_cloud(WS, &access(), to_cloud("in-1", &sha256, size), now)
+        .await
+        .unwrap();
+    assert_eq!(
+        again.handoff.handoff_id, id,
+        "a retried create is the same move"
+    );
+    assert_eq!(again.links.key, started.links.key);
+
+    // Until the computer restored it, the conversation takes no command.
+    let mut moved_run = run("run:early", &[]);
+    moved_run.session_id = MOVED.into();
+    assert_eq!(
+        code(
+            control
+                .task_command_submit(WS, &access(), moved_run, now)
+                .await
+                .unwrap_err()
+        ),
+        h::IN_PROGRESS
+    );
+    // Device-side calls of the other direction never apply to it.
+    assert_eq!(
+        code(
+            control
+                .handoff_claim(
+                    id,
+                    &access(),
+                    h::Claim {
+                        destination_device_id: format!("cloud:{WS}")
+                    },
+                    now
+                )
+                .await
+                .unwrap_err()
+        ),
+        h::WRONG_DIRECTION
+    );
+    assert_eq!(
+        code(
+            control
+                .runtime_handoff_commit(WS, "runtime-fixture", id, now)
+                .await
+                .unwrap_err()
+        ),
+        h::WRONG_DIRECTION
+    );
+
+    // The device PUTs sealed parts straight to object storage.
+    let key = zuse_protocol::cloud_assets::cipher::key(&started.links.key).unwrap();
+    let sealed: Vec<Vec<u8>> = checkpoint
+        .chunks(h::PART_BYTES as usize)
+        .enumerate()
+        .map(|(seq, part)| cipher::seal(&key, id, seq as u64, size, part))
+        .collect();
+    objects.put_link(&started.links.parts[0].url, &sealed[0]);
+    assert_eq!(
+        code(
+            control
+                .handoff_commit(id, &access(), now)
+                .await
+                .unwrap_err()
+        ),
+        h::INCOMPLETE
+    );
+    objects.put_link(&started.links.parts[1].url, &sealed[1]);
+    assert!(control.handoff_commit(id, &stranger(), now).await.is_err());
+    let uploaded = control.handoff_commit(id, &access(), now).await.unwrap();
+    assert_eq!(uploaded.state, h::State::Uploaded);
+    // Metadata only in PostgreSQL.
+    let stored: i64 = sqlx::query_scalar("SELECT octet_length(to_jsonb(h)::text)::bigint FROM zuse_rust_chat_handoffs h WHERE handoff_id=$1").bind(id).fetch_one(&application).await.unwrap();
+    assert!(stored < 4096, "checkpoint bytes in PostgreSQL: {stored}");
+
+    // Only this computer's runtime claims it, through signed GET links.
+    assert!(
+        control
+            .runtime_handoff_claim(WS, "not-the-runtime", id, now)
+            .await
+            .is_err()
+    );
+    let claimed = control
+        .runtime_handoff_claim(WS, "runtime-fixture", id, now)
+        .await
+        .unwrap();
+    assert_eq!(claimed.handoff.state, h::State::Restoring);
+    let read_key = zuse_protocol::cloud_assets::cipher::key(&claimed.links.key).unwrap();
+    let mut restored = Vec::new();
+    for link in &claimed.links.parts {
+        let sealed = objects.get_link(&link.url);
+        restored.extend(cipher::open(&read_key, id, link.seq, size, &sealed).unwrap());
+    }
+    assert_eq!(restored, checkpoint);
+
+    // Restored: the parts leave storage at once and the chat takes commands.
+    assert!(
+        control
+            .runtime_handoff_complete(
+                WS,
+                "runtime-fixture",
+                id,
+                h::RuntimeComplete {
+                    session_id: SESSION.into()
+                },
+                now
+            )
+            .await
+            .is_err(),
+        "only into the conversation it was created for"
+    );
+    let completed = control
+        .runtime_handoff_complete(
+            WS,
+            "runtime-fixture",
+            id,
+            h::RuntimeComplete {
+                session_id: MOVED.into(),
+            },
+            now,
+        )
+        .await
+        .unwrap();
+    assert_eq!(completed.state, h::State::Completed);
+    assert!(!completed.paused, "the computer keeps running the chat");
+    assert_eq!(objects.keys(id), 0);
+    let mut tx = application.begin().await.unwrap();
+    assert_eq!(
+        crate::runtime::handoff::fence_tx(&mut tx, WS, MOVED, now)
+            .await
+            .unwrap(),
+        None
+    );
+    tx.rollback().await.unwrap();
+    // The cloud chat never reads "Moved to Cloud": it is here.
+    assert!(
+        control
+            .handoff_latest(WS, MOVED, &access())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // Move back is an ordinary move to a device, of the same conversation.
+    let back = control
+        .handoff_create(
+            WS,
+            &access(),
+            h::Create {
+                session_id: MOVED.into(),
+                destination_device_id: "device-laptop".into(),
+                destination_name: "Laptop".into(),
+                idempotency_key: "back-1".into(),
+            },
+            now,
+        )
+        .await
+        .unwrap();
+    assert_eq!(back.direction, h::Direction::ToDevice);
+    assert_eq!(back.state, h::State::Preparing);
+    fixture.close().await;
+}
