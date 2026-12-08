@@ -511,6 +511,7 @@
 .ws-topbar-conversations .t-tab-strip { flex: 0 1 auto; }
 
 .ws-bottom-terminal { position: relative; display: flex; flex: none; min-height: 160px; max-height: calc(100dvh - 240px); border-top: 1px solid var(--border); }
+.ws-bottom-terminal[hidden] { display: none; }
 .ws-bottom-terminal > .ws-terminal { flex: 1; min-width: 0; }
 .ws-terminal-seam { position: absolute; z-index: 5; top: -5px; left: 0; right: 0; height: 10px; cursor: row-resize; touch-action: none; }
 .ws-terminal-seam::after { content: ""; position: absolute; top: 4px; left: 0; right: 0; height: 2px; background: transparent; }

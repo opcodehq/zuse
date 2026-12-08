@@ -6,6 +6,16 @@ const Terminal = lazy(() => import("./Terminal").then(m => ({ default: m.Termina
 /** Desktop's terminal shares the conversation column and leaves the workspace panel open. */
 export function BottomTerminal() {
   const target = createMemo(selectedTarget, targetMemoOptions);
+  // The chat whose terminal was opened. Hiding keeps the view mounted, so its xterm and sequence cursor
+  // survive and a reopen does not replay the retained output. Another chat starts closed.
+  let openedChat: string | null = null;
+  const opened = createMemo(() => {
+    const current = target();
+    if (!current) openedChat = null;
+    else if (workspace.bottomTerminalOpen) openedChat = current.chatId;
+    else if (openedChat !== current.chatId) openedChat = null;
+    return openedChat !== null;
+  });
   const resize = (event: PointerEvent) => {
     if (event.button !== 0) return;
     event.preventDefault();
@@ -25,8 +35,8 @@ export function BottomTerminal() {
     handle.addEventListener("pointerup", end);
     handle.addEventListener("pointercancel", end);
   };
-  return <Show when={workspace.bottomTerminalOpen && target()} keyed>{selected =>
-    <section class="ws-bottom-terminal" aria-label="Bottom terminal" style={{ height: `${workspace.terminalHeight}px` }}>
+  return <Show when={opened() ? target() : null} keyed>{selected =>
+    <section class="ws-bottom-terminal" aria-label="Bottom terminal" hidden={!workspace.bottomTerminalOpen} style={{ height: `${workspace.terminalHeight}px` }}>
       <div class="ws-terminal-seam" role="separator" aria-label="Resize terminal" aria-orientation="horizontal" aria-valuenow={workspace.terminalHeight} tabindex={0}
         onPointerDown={resize} onDblClick={() => setWorkspace(draft => { draft.terminalHeight = 280; })}
         onKeyDown={event => {
@@ -34,7 +44,7 @@ export function BottomTerminal() {
           event.preventDefault();
           setWorkspace(draft => { draft.terminalHeight = Math.max(160, Math.min(window.innerHeight - 240, draft.terminalHeight + (event.key === "ArrowUp" ? 16 : -16))); });
         }} />
-      <Loading fallback={<div class="ws-muted">Opening terminal…</div>}><Terminal target={selected} active={true} onHide={toggleTerminal} /></Loading>
+      <Loading fallback={<div class="ws-muted">Opening terminal…</div>}><Terminal target={selected} active={workspace.bottomTerminalOpen} onHide={toggleTerminal} /></Loading>
     </section>
   }</Show>;
 }
