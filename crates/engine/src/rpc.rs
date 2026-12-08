@@ -5466,7 +5466,10 @@ impl EngineRpc {
                     commit_oid: Option<String>,
                 }
                 let p: P = parse_params(params)?;
-                if p.refresh {
+                // Summary refreshes use their own scoped cache. Background sidebar
+                // reads must not wake every foreground source-control watcher.
+                let summary = p.summary && method == methods::GET_CHANGE_REQUEST;
+                if p.refresh && !summary {
                     self.github.invalidate_watches();
                 }
                 let value = if method == methods::GET_CHANGE_REQUEST_DIFF && p.commit_oid.is_some()
@@ -5475,7 +5478,7 @@ impl EngineRpc {
                         .commit_diff_request(&p.url, p.commit_oid.as_deref().unwrap(), p.refresh)
                         .await
                         .map_err(change_request_rpc_error)?
-                } else if p.summary && method == methods::GET_CHANGE_REQUEST {
+                } else if summary {
                     self.github
                         .summary_request(&p.url, p.refresh)
                         .await

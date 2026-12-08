@@ -12,7 +12,7 @@ import { openCloud } from "@/features/plugins-cloud";
 import { archiveWorkspace } from "@/features/plugins-cloud/cloud/state";
 import { diffFor } from "@/features/sidebar/diffs";
 import { harnessOf } from "@/features/sidebar/model";
-import { workspace, ownedPullRequests } from "@/features/workspace/store";
+import { workspace, ownedPullRequests, linkedPrCounts } from "@/features/workspace/store";
 import { setPinned, placePin, pinnedIds } from "@/features/sidebar/pins";
 import { stateOf, type AttentionRequest } from "@/core/attention-model";
 import { nextActivityWake } from "@/features/sidebar/activity";
@@ -118,7 +118,7 @@ export function installComputerBridge() {
           return [chat.id, { provider: harnessOf(chat) ?? undefined, pullRequest: pr ? { number: pr.number, url: pr.url, state: pr.state } : undefined, ...diffFor(chat) }];
         }), ...cloudRows.map(row => {
           const pr = workspace.ownedPullRequests.find(pr => pr.workspaceId === row.workspaceId);
-          return [row.id, { provider: row.provider, pullRequest: pr ? { number: pr.number, url: pr.url, state: pr.state } : undefined }];
+          return [row.id, { provider: row.provider, pullRequest: pr ? { number: pr.number, url: pr.url, state: pr.state } : undefined, ...linkedPrCounts(workspace.ownedPullRequests.filter(pr => pr.workspaceId === row.workspaceId)) }];
         })]),
         activityWakeAt: nextActivityWake(Date.now()), undoExpires: undoExpires(),
         deviceId: state.localDeviceId, label: device?.name ?? "", connected: state.connection.kind === "connected", synced: state.workspaceSynced,

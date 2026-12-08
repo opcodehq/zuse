@@ -374,6 +374,12 @@
 .ws-pr-row:hover, .ws-pr-row:focus-visible { background: color-mix(in srgb, var(--text) 4%, transparent); }
 .ws-pr-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .ws-pr-row-title { font-size: var(--text-sm); display: flex; align-items: center; }
+.ws-linked-pr-list { padding: 4px 8px; }
+.ws-linked-pr-row { align-items: center; flex-wrap: nowrap; height: 36px; padding: 0 8px; gap: 8px; border-radius: 6px; }
+.ws-linked-pr-row > :not(.ws-linked-pr-title) { flex-shrink: 0; }
+.ws-linked-pr-number { color: var(--text-muted); font-size: var(--text-xs); }
+.ws-linked-pr-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); }
+.ws-linked-pr-row > .ws-diffstat { margin-left: 8px; }
 .ws-pr-more { display: flex; justify-content: center; padding: 8px; }
 .ws-ci[data-tone="danger"] { color: var(--danger); }
 .ws-ci[data-tone="success"] { color: var(--success); }
@@ -559,3 +565,16 @@
 .pd-comment + .pd-comment { border-top: 1px solid var(--border); }
 .pd-comment header { display: flex; align-items: baseline; gap: 6px; margin-bottom: 4px; }
 .pd-comment .ws-markdown h3 { margin: 0 0 4px; font-size: var(--text-sm); }
+
+/* Add panel → pull request picker, shared by local and cloud conversations. */
+.ws-add-menu { width: 224px; padding: 4px; }
+.ws-add-menu[data-pr-picker="true"] { width: min(420px, calc(100vw - 24px)); }
+.ws-add-menu-row { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 6px 8px; border: 0; border-radius: 5px; background: transparent; color: var(--text); text-align: left; font-size: var(--text-sm); cursor: pointer; }
+.ws-add-menu-row:hover, .ws-add-menu-row:focus-visible { background: var(--hover); outline: none; }
+.ws-add-menu-row > :not(.ws-grow) { flex-shrink: 0; }
+.ws-add-menu-row .ws-grow { min-width: 0; }
+.ws-pr-picker-back { font-weight: 500; }
+.ws-pr-picker-search { display: block; width: calc(100% - 8px); margin: 4px; padding: 8px 4px; border: 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); border-radius: 0; outline: none; color: var(--text); background: transparent; font-size: var(--text-sm); }
+.ws-pr-picker-list { max-height: 360px; overflow: auto; padding-top: 4px; }
+
+input.ws-pr-picker-search:focus-visible { outline: none; border-bottom-color: var(--accent); box-shadow: 0 1px 0 var(--accent); }
