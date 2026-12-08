@@ -446,14 +446,18 @@ impl Shell {
         let now = Utc::now();
         let (label, target) = match self.front.cloud() {
             Some(view) => {
+                let workspace_id = &view.read(cx).target.workspace;
                 let target = AttentionTarget::CloudWorkspace {
-                    workspace_id: view.read(cx).target.workspace.clone(),
+                    workspace_id: workspace_id.clone(),
                 };
-                let policy = state.attention_policy(&target).filter(|p| p.quiet(now))?;
-                (
-                    crate::state::attention_label(policy.state(now), now),
-                    target,
-                )
+                let effective = self
+                    .cloud_sidebar_row(workspace_id, cx)
+                    .map(|row| row.attention(state.attention_entries(), now))
+                    .or_else(|| state.attention_policy(&target).map(|policy| policy.state(now)))?;
+                if !effective.quiet() {
+                    return None;
+                }
+                (crate::state::attention_label(effective, now), target)
             }
             None => {
                 let chat = state.selected_chat.clone()?;
