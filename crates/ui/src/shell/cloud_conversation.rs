@@ -3,6 +3,7 @@
 use super::*;
 use crate::state::CloudTarget;
 use serde_json::{Value, json};
+mod access;
 mod activity;
 mod availability;
 mod checkout_sync;
@@ -165,6 +166,12 @@ pub(super) struct CloudConversation {
     /// The state's wake requests (see `AppState::request_cloud_wake`) this
     /// view has answered.
     answered_wake_requests: u64,
+    /// The owner's email (or name) as the account status last named it, for
+    /// the message shown if another account signs in.
+    owner_label: Option<String>,
+    /// The title (and whether it was a placeholder) hidden when access was
+    /// withdrawn, shown again when the owner returns.
+    revoked_title: Option<(String, bool)>,
     computer: computer::State,
     /// The computer's conversations the server has registered, including
     /// ones its computer has not installed yet.
@@ -215,12 +222,15 @@ impl TranscriptCache {
 }
 impl CloudConversation {
     pub(super) fn new(
-        target: CloudTarget,
+        mut target: CloudTarget,
         row: Value,
         launch: Value,
         boot: EngineBootConfig,
         cx: &mut Context<Self>,
     ) -> Self {
+        // Whatever opened it, the chat talks to this machine's engine when
+        // the target came through another computer of the account.
+        target.controller = target.controller.cloud_controller();
         let session = target.initial_session.clone();
         let cache_key = TranscriptCache::key(&target);
         let cached = cx.default_global::<TranscriptCache>().get(&cache_key);
@@ -432,6 +442,8 @@ impl CloudConversation {
             operation: None,
             sleep_command: None,
             answered_wake_requests: 0,
+            owner_label: None,
+            revoked_title: None,
             computer: computer::State::default(),
             registered: Vec::new(),
             registering: false,
@@ -1112,10 +1124,13 @@ impl CloudConversation {
         self.availability(cx).ready()
     }
     /// Authorize this chat while the signed-in account is its owner. The
-    /// watch never ends on its own: a different account (or signing out)
-    /// withdraws access and the owner's return restores it, and a dropped
-    /// status stream (an engine restart) is resubscribed. Ending it on the
-    /// first mismatch used to hide the composer until the chat was reopened.
+    /// watch never ends on its own: signing out or another account signing
+    /// in withdraws access, and the owner's return restores it in place. A
+    /// status stream that ends (the engine restarted or went away) is opened
+    /// again and changes nothing meanwhile: the chat stays as it was, since
+    /// the server checks access on every request anyway. Revoking when the
+    /// stream ended used to empty the owner's chats whenever the engine
+    /// behind them dropped.
     fn watch_account(&mut self, cx: &mut Context<Self>) {
         let target = self.target.clone();
         self.account = Some(cx.spawn(async move |this, cx| {
@@ -1127,38 +1142,17 @@ impl CloudConversation {
                     .await;
                 if let Ok(mut stream) = result {
                     while let Some(value) = stream.recv().await {
-                        let owner = value["user"]["id"].as_str() == Some(target.subject.as_str())
-                            && value["orgId"].as_str() == target.organization.as_deref();
-                        let loading = value["user"].is_null();
-                        let alive = this.update(cx, |this, cx| {
-                            if owner {
-                                if !this.availability.owner() {
-                                    tracing::info!(workspace = %this.target.workspace, ms = this.opened_at.elapsed().as_millis() as u64, "Cloud chat open: account confirmed");
-                                    this.apply(availability::Event::Authorized, cx);
-                                    this.read_provisional_history(cx);
-                                    this.refresh_history(cx);
-                                    this.watch_events(cx);
-                                    cx.notify();
-                                }
-                            } else if this.availability.owner()
-                                || !(loading || this.availability.revoked())
-                            {
-                                this.revoke(cx);
-                            }
-                        });
-                        if alive.is_err() {
+                        let check =
+                            access::check(&value, &target.subject, target.organization.as_deref());
+                        if this
+                            .update(cx, |this, cx| this.account_checked(check, cx))
+                            .is_err()
+                        {
                             return;
                         }
                     }
                 }
-                if this
-                    .update(cx, |this, cx| {
-                        if this.availability.owner() {
-                            this.revoke(cx);
-                        }
-                    })
-                    .is_err()
-                {
+                if this.update(cx, |_, _| {}).is_err() {
                     return;
                 }
                 cx.background_executor()
@@ -1167,7 +1161,65 @@ impl CloudConversation {
             }
         }));
     }
+    fn account_checked(&mut self, check: access::Check, cx: &mut Context<Self>) {
+        match check {
+            access::Check::Owner { label } => {
+                if label.is_some() {
+                    self.owner_label = label;
+                }
+                if !self.availability.owner() {
+                    tracing::info!(workspace = %self.target.workspace, ms = self.opened_at.elapsed().as_millis() as u64, "Cloud chat open: account confirmed");
+                    self.restore_access(cx);
+                    self.apply(availability::Event::Authorized, cx);
+                    self.read_provisional_history(cx);
+                    self.refresh_history(cx);
+                    self.watch_events(cx);
+                    cx.notify();
+                }
+            }
+            // Before the owner was ever confirmed there is nothing to hide.
+            access::Check::SignedOut if self.availability.owner() => {
+                self.revoke_because(access::Revocation::SignedOut, cx)
+            }
+            access::Check::SignedOut => {}
+            access::Check::OtherAccount => {
+                self.revoke_because(access::Revocation::OtherAccount, cx)
+            }
+            // The owner under another scope, or a value naming nothing: the
+            // engine and server refuse this chat's requests if they must.
+            other @ (access::Check::OtherScope | access::Check::Unknown) => {
+                tracing::info!(workspace = %self.target.workspace, check = ?other, "Cloud chat: account status kept access");
+            }
+        }
+    }
+    /// The owner is back after access was withdrawn: show the chat as it
+    /// was (title, composer) while its history is read again, with no
+    /// leftover notice.
+    fn restore_access(&mut self, cx: &mut Context<Self>) {
+        if !self.availability.revoked() {
+            return;
+        }
+        if let Some((title, placeholder)) = self.revoked_title.take() {
+            self.title = title;
+            self.title_is_placeholder = placeholder;
+        }
+        self.error = None;
+        self.composer.update(cx, |composer, cx| {
+            composer.set_cloud_task(self.target.clone(), self.config.clone(), cx)
+        });
+    }
+    /// The server refused this account or withdrew the chat.
     fn revoke(&mut self, cx: &mut Context<Self>) {
+        self.revoke_because(access::Revocation::Denied, cx);
+    }
+    fn revoke_because(&mut self, reason: access::Revocation, cx: &mut Context<Self>) {
+        let message = reason.message(self.owner_label.as_deref());
+        if self.availability.revoked() {
+            self.error = Some(message);
+            cx.notify();
+            return;
+        }
+        tracing::warn!(workspace = %self.target.workspace, ?reason, "Cloud chat: access withdrawn");
         self.events = None;
         self.history_read = None;
         self.history = history::State::default();
@@ -1178,11 +1230,12 @@ impl CloudConversation {
         self.apply(availability::Event::Revoked, cx);
         self.composer
             .update(cx, |composer, cx| composer.clear_cloud_task(cx));
-        self.title = "Cloud chat".into();
+        self.revoked_title = Some((
+            std::mem::replace(&mut self.title, "Cloud chat".into()),
+            self.title_is_placeholder,
+        ));
         self.first_message = None;
-        self.error = Some(
-            "Cloud access changed. Select this conversation from its original account.".into(),
-        );
+        self.error = Some(message);
         cx.notify();
     }
     fn revoke_for_history_error(&mut self, error: &zuse_rpc::RpcError, cx: &mut Context<Self>) {
@@ -1220,21 +1273,27 @@ impl CloudConversation {
             }
             while let Some(value)=stream.recv().await {
                 if value["accountId"]!=target.subject || value["organizationId"].as_str()!=target.organization.as_deref(){continue;}
-                let data=&value["data"];
-                let reset = data["type"] == "reset"
-                    && data.get("reason").is_none_or(|reason| reason.is_null()
-                        || matches!(reason.as_str(), Some("cursor_expired" | "consumer_lagged")));
-                if data["revokedWorkspaceIds"].as_array().is_some_and(|ids|ids.iter().any(|id|id==&target.workspace))
-                    || matches!(data["type"].as_str(), Some("error" | "closed"))
-                    || (data["cacheRevoked"] == true && !reset) {
-                    let _=this.update(cx,|this,cx|this.revoke(cx));return;
+                match access::feed(&value["data"], &target.workspace) {
+                    access::Feed::Ignore => {}
+                    access::Feed::Refresh => {
+                        if this.update(cx,|this,cx|this.refresh_history(cx)).is_err() { return; }
+                    }
+                    access::Feed::Revoke => {
+                        let _=this.update(cx,|this,cx|this.revoke(cx));
+                        return;
+                    }
+                    // The feed dropped or hit a server error: open it again
+                    // (with backoff) and re-read history then, never take
+                    // the chat away for it.
+                    access::Feed::Reopen => {
+                        failures = failures.saturating_add(1);
+                        tracing::info!(workspace = %target.workspace, code = value["data"]["code"].as_str().unwrap_or_default(), kind = value["data"]["type"].as_str().unwrap_or_default(), "Cloud chat: account events dropped; reopening");
+                        break;
+                    }
                 }
-                let dirty=matches!(data["type"].as_str(),Some("ready"|"reset"|"revalidate")) || data["events"].as_array().is_some_and(|events|
-                    events.iter().any(|event|event["workspaceId"]==target.workspace||event["resourceId"]==target.workspace));
-                if dirty {let _=this.update(cx,|this,cx|this.refresh_history(cx));}
             }
             reopened = true;
-            reconnect::wait(executor.clone(), Duration::from_secs(1)).await;
+            reconnect::wait(executor.clone(), Duration::from_secs((1u64 << failures.min(5)).min(30))).await;
             if this.update(cx, |_, _| {}).is_err() { return; }
           }
         }));
@@ -3026,5 +3085,277 @@ mod tests {
     #[gpui::test]
     fn active_native_explicit_target_revocation_overrides_cursor_reset(cx: &mut TestAppContext) {
         provisional_cache_fixture(cx, "events-target-revoked");
+    }
+    /// The engine behind a cloud chat as the tests drive it: each status or
+    /// event subscription takes the next queued channel; with none left the
+    /// engine is gone and subscribing fails.
+    #[derive(Default)]
+    struct AccessController {
+        statuses: std::sync::Mutex<
+            std::collections::VecDeque<tokio::sync::mpsc::UnboundedReceiver<Value>>,
+        >,
+        events: std::sync::Mutex<
+            std::collections::VecDeque<tokio::sync::mpsc::UnboundedReceiver<Value>>,
+        >,
+        status_calls: std::sync::atomic::AtomicUsize,
+        event_calls: std::sync::atomic::AtomicUsize,
+        history_calls: std::sync::atomic::AtomicUsize,
+    }
+    impl AccessController {
+        fn status(&self) -> tokio::sync::mpsc::UnboundedSender<Value> {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            self.statuses.lock().unwrap().push_back(rx);
+            tx
+        }
+        fn events(&self) -> tokio::sync::mpsc::UnboundedSender<Value> {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            self.events.lock().unwrap().push_back(rx);
+            tx
+        }
+    }
+    fn channel_stream(receiver: tokio::sync::mpsc::UnboundedReceiver<Value>) -> zuse_rpc::RpcReply {
+        zuse_rpc::RpcReply::Stream(Box::pin(futures::stream::unfold(
+            receiver,
+            |mut receiver| async { receiver.recv().await.map(|value| (value, receiver)) },
+        )))
+    }
+    #[async_trait::async_trait]
+    impl zuse_rpc::RpcService for AccessController {
+        async fn handle(
+            &self,
+            method: &str,
+            _params: Value,
+        ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+            use std::sync::atomic::Ordering::SeqCst;
+            match method {
+                methods::CLOUD_ACCOUNT_STATUS => {
+                    self.status_calls.fetch_add(1, SeqCst);
+                    let next = self.statuses.lock().unwrap().pop_front();
+                    next.map(channel_stream).ok_or(zuse_rpc::RpcError::Closed)
+                }
+                methods::CLOUD_EVENTS => {
+                    self.event_calls.fetch_add(1, SeqCst);
+                    let next = self.events.lock().unwrap().pop_front();
+                    next.map(channel_stream).ok_or(zuse_rpc::RpcError::Closed)
+                }
+                methods::CLOUD_HISTORY => {
+                    self.history_calls.fetch_add(1, SeqCst);
+                    Ok(zuse_rpc::RpcReply::Value(retained_history(false)))
+                }
+                methods::CLOUD_ENVIRONMENT => Ok(zuse_rpc::RpcReply::Stream(Box::pin(
+                    futures::stream::pending(),
+                ))),
+                _ => Err(zuse_rpc::RpcError::UnknownMethod(method.into())),
+            }
+        }
+    }
+    struct AccessFixture {
+        runtime: tokio::runtime::Runtime,
+        service: std::sync::Arc<AccessController>,
+        view: Entity<CloudConversation>,
+        _directory: tempfile::TempDir,
+    }
+    impl AccessFixture {
+        fn pump(&self, cx: &mut TestAppContext) {
+            for _ in 0..30 {
+                cx.run_until_parked();
+                self.runtime.block_on(async {
+                    tokio::task::yield_now().await;
+                });
+            }
+        }
+        /// Let `seconds` pass for the chat's retry timers.
+        fn wait(&self, cx: &mut TestAppContext, seconds: u64) {
+            for _ in 0..seconds {
+                cx.executor()
+                    .advance_clock(std::time::Duration::from_secs(1));
+                self.pump(cx);
+            }
+        }
+        /// The chat shows its saved history, title and composer, with no notice.
+        fn assert_intact(&self, cx: &mut TestAppContext, why: &str) {
+            self.view.read_with(cx, |view, cx| {
+                assert!(view.availability.owner(), "{why}: still the owner's");
+                assert!(
+                    view.error.is_none(),
+                    "{why}: no notice, got {:?}",
+                    view.error
+                );
+                assert_eq!(view.tab_title(cx), "Retained work", "{why}: title kept");
+                assert!(
+                    view.state
+                        .read(cx)
+                        .transcript
+                        .iter()
+                        .any(|entry| entry.id == "saved-user"),
+                    "{why}: history kept"
+                );
+            });
+        }
+        fn assert_withdrawn(&self, cx: &mut TestAppContext, message: &str) {
+            self.view.read_with(cx, |view, cx| {
+                assert!(view.availability.revoked());
+                assert!(view.state.read(cx).transcript.is_empty());
+                assert_eq!(view.tab_title(cx), "Cloud chat");
+                assert_eq!(view.error.as_deref(), Some(message));
+            });
+        }
+    }
+    fn access_fixture(
+        cx: &mut TestAppContext,
+        first_status: Value,
+    ) -> (
+        AccessFixture,
+        tokio::sync::mpsc::UnboundedSender<Value>,
+        tokio::sync::mpsc::UnboundedSender<Value>,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        cx.update(|cx| {
+            initialize(cx);
+            gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+        });
+        let service = std::sync::Arc::new(AccessController::default());
+        let status = service.status();
+        let events = service.events();
+        status.send(first_status).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let view = {
+            let _entered = runtime.enter();
+            let controller = crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
+                service.clone(),
+            ));
+            cx.new(|cx| {
+                CloudConversation::new(
+                    CloudTarget {
+                        controller,
+                        subject: "owner".into(),
+                        organization: None,
+                        workspace: "task".into(),
+                        initial_session: "session".into(),
+                    },
+                    json!({"workspaceId":"task","agent":"codex","model":"gpt-6.1-sol","state":"paused"}),
+                    Value::Null,
+                    boot(directory.path()),
+                    cx,
+                )
+            })
+        };
+        let fixture = AccessFixture {
+            runtime,
+            service,
+            view,
+            _directory: directory,
+        };
+        fixture.pump(cx);
+        fixture.assert_intact(cx, "opened");
+        (fixture, status, events)
+    }
+    fn owner_status() -> Value {
+        json!({"user":{"id":"owner","email":"owner@example.test"},"orgId":null})
+    }
+    fn feed_frame(data: Value) -> Value {
+        json!({"accountId":"owner","organizationId":null,"data":data})
+    }
+
+    /// The owner's report: their own chat emptied to "Cloud access changed"
+    /// while they stayed signed in. A server error on the account event feed
+    /// (a busy database answers 503), the feed closing, or the account status
+    /// stream ending (the engine behind the chat went away) each used to wipe
+    /// it until it was reselected.
+    #[gpui::test]
+    fn owner_chat_survives_feed_errors_and_a_lost_status_stream(cx: &mut TestAppContext) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (fixture, status, events) = access_fixture(cx, owner_status());
+        let _entered = fixture.runtime.enter();
+        let reopened = fixture.service.events();
+        events
+            .send(feed_frame(json!({"type":"error","code":"database_pool_exhausted","status":503,"cacheRevoked":false})))
+            .unwrap();
+        fixture.pump(cx);
+        fixture.assert_intact(cx, "server error on the feed");
+        let reads = fixture.service.history_calls.load(SeqCst);
+        fixture.wait(cx, 3);
+        assert_eq!(fixture.service.event_calls.load(SeqCst), 2, "feed reopened");
+        assert!(
+            fixture.service.history_calls.load(SeqCst) > reads,
+            "history read again after the gap"
+        );
+        let _again = fixture.service.events();
+        reopened
+            .send(feed_frame(json!({"type":"closed","cacheRevoked":true})))
+            .unwrap();
+        fixture.pump(cx);
+        fixture.assert_intact(cx, "feed closed");
+        fixture.wait(cx, 3);
+        assert_eq!(
+            fixture.service.event_calls.load(SeqCst),
+            3,
+            "feed reopened again"
+        );
+
+        // The engine behind the chat goes away: its status stream ends and
+        // resubscribing fails for a while.
+        drop(status);
+        fixture.pump(cx);
+        fixture.assert_intact(cx, "status stream ended");
+        fixture.wait(cx, 5);
+        fixture.assert_intact(cx, "status unavailable");
+        assert!(
+            fixture.service.status_calls.load(SeqCst) >= 3,
+            "keeps resubscribing"
+        );
+        // It comes back with the owner still signed in.
+        let back = fixture.service.status();
+        back.send(owner_status()).unwrap();
+        fixture.wait(cx, 3);
+        fixture.assert_intact(cx, "status back");
+    }
+
+    #[gpui::test]
+    fn another_account_withdraws_the_chat_and_the_owner_gets_it_back_in_place(
+        cx: &mut TestAppContext,
+    ) {
+        let (fixture, status, _events) = access_fixture(cx, owner_status());
+        let _entered = fixture.runtime.enter();
+        let _reopened = fixture.service.events();
+        status
+            .send(json!({"user":{"id":"someone-else"},"orgId":null}))
+            .unwrap();
+        fixture.pump(cx);
+        fixture.assert_withdrawn(
+            cx,
+            "This chat belongs to owner@example.test. Switch to that account to see it.",
+        );
+        status.send(owner_status()).unwrap();
+        fixture.pump(cx);
+        fixture.assert_intact(cx, "owner switched back");
+
+        // Signing out withdraws it too, and signing back in restores it.
+        status.send(json!({"user":null,"orgId":null})).unwrap();
+        fixture.pump(cx);
+        fixture.assert_withdrawn(cx, "Sign in as owner@example.test to see this chat.");
+        status.send(owner_status()).unwrap();
+        fixture.pump(cx);
+        fixture.assert_intact(cx, "owner signed back in");
+    }
+
+    /// The same user under another organization scope (or a partial status)
+    /// is not another account: the server decides, the chat stays.
+    #[gpui::test]
+    fn an_organization_change_for_the_same_user_keeps_the_chat(cx: &mut TestAppContext) {
+        let (fixture, status, _events) = access_fixture(cx, owner_status());
+        let _entered = fixture.runtime.enter();
+        status
+            .send(json!({"user":{"id":"owner"},"orgId":"team"}))
+            .unwrap();
+        status.send(json!({"login":null})).unwrap();
+        fixture.pump(cx);
+        fixture.assert_intact(cx, "organization scope changed");
+        status.send(owner_status()).unwrap();
+        fixture.pump(cx);
+        fixture.assert_intact(cx, "scope back");
     }
 }

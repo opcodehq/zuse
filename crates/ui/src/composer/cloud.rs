@@ -1601,7 +1601,7 @@ impl Composer {
             return;
         };
         let target = crate::state::CloudTarget {
-            controller: engine.controller(),
+            controller: engine.cloud_controller(),
             subject,
             organization: state.cloud_organization_id().map(str::to_owned),
             workspace,
@@ -1700,7 +1700,7 @@ impl Composer {
             self.refuse(Refusal::EngineOffline, cx);
             return true;
         };
-        let controller = engine.controller();
+        let controller = engine.cloud_controller();
         let Some(subject) = state.cloud_user_id().map(str::to_owned) else {
             self.refuse(Refusal::SignedOut, cx);
             return true;
@@ -2328,7 +2328,7 @@ impl Composer {
         let Some(engine) = self.state.read(cx).engine().cloned() else {
             return;
         };
-        let controller = engine.controller();
+        let controller = engine.cloud_controller();
         let known = accepted
             .as_ref()
             .and_then(|row| row["workspaceId"].as_str())

@@ -3020,7 +3020,7 @@ impl Shell {
                         .state
                         .read(cx)
                         .engine()
-                        .map(|engine| engine.controller());
+                        .map(|engine| engine.cloud_controller());
                     if let Some(controller) = controller {
                         let Some(id) = workspace["workspaceId"]
                             .as_str()

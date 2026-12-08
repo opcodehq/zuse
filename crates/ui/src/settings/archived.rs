@@ -392,7 +392,7 @@ impl ArchivedPage {
                                                 ) {
                                                     crate::open_cloud_window(
                                                         crate::state::CloudTarget {
-                                                            controller: engine.controller(),
+                                                            controller: engine.cloud_controller(),
                                                             subject: owner.clone(),
                                                             organization: None,
                                                             workspace: head.workspace_id.clone(),

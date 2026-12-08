@@ -8,6 +8,9 @@ pub(super) trait Source: Send + Sync {
     fn controller(&self) -> Option<EngineHandle> {
         None
     }
+    fn cloud_account_controller(&self) -> Option<EngineHandle> {
+        None
+    }
     /// Whether account sign-in is served by an engine on this machine.
     fn signs_in_on_this_machine(&self) -> bool {
         false
@@ -56,6 +59,9 @@ struct RemoteEngine {
 impl EngineBackend for RemoteEngine {
     fn controller(&self) -> Option<EngineHandle> {
         self.source.controller()
+    }
+    fn cloud_account_controller(&self) -> Option<EngineHandle> {
+        self.source.cloud_account_controller()
     }
     fn signs_in_on_this_machine(&self) -> bool {
         self.source.signs_in_on_this_machine()

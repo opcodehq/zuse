@@ -702,7 +702,7 @@ impl Shell {
             if let (Some(engine), Some(subject)) = (state.engine(), state.cloud_user_id()) {
                 let target = crate::state::CloudTarget {
                     organization: None,
-                    controller: engine.controller(),
+                    controller: engine.cloud_controller(),
                     subject: subject.to_owned(),
                     workspace: cloud.workspace_id.clone(),
                     initial_session: cloud.chat_id.clone(),

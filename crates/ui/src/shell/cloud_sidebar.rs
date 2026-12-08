@@ -275,7 +275,7 @@ impl Shell {
         let session = row.session.clone()?;
         let state = self.state.read(cx);
         Some(crate::state::CloudTarget {
-            controller: state.engine()?.controller(),
+            controller: state.engine()?.cloud_controller(),
             subject: state.cloud_user_id()?.to_owned(),
             organization: state.cloud_organization_id().map(str::to_owned),
             workspace: row.workspace.clone(),
