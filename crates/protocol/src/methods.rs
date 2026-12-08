@@ -245,6 +245,8 @@ pub const GET_CHECKOUT_DIFF: &str = "GetCheckoutDiff";
 pub const DISCARD_WORKING_TREE: &str = "DiscardWorkingTree";
 pub const GET_CHECKOUT_FILE_DIFF_TEXT: &str = "GetCheckoutFileDiffText";
 // Agent accounts (ControlRpc, relay-forwardable — CLI logins are per-device).
+pub const LIST_PICKER_LABELS: &str = "ListPickerLabels";
+pub const SET_PICKER_LABEL: &str = "SetPickerLabel";
 pub const LIST_AGENT_ACCOUNTS: &str = "ListAgentAccounts";
 pub const ACTIVATE_AGENT_ACCOUNT: &str = "ActivateAgentAccount";
 pub const FORGET_AGENT_ACCOUNT: &str = "ForgetAgentAccount";

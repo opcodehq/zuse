@@ -824,21 +824,56 @@ impl Pickers {
         scope: Option<RailScope>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let edit_key = scope
+            .as_ref()
+            .filter(|(h, id)| id.is_some() || *h == HarnessId::ClaudeProxy)
+            .map(|(h, id)| accounts::label_key(*h, id.as_deref()));
+        let key_edit = edit_key.clone();
         let on_key = scope.clone();
+        let on_click = scope.clone();
         // The shared provider tab: "All" as text, providers as their marks.
         let selector = format!("model-tab {label}");
-        ui::provider_tab(id, label.clone(), active, false, glyph)
+        let mut tab = ui::provider_tab(id, label.clone(), active, false, glyph)
             .debug_selector(move || selector)
             .cursor_pointer()
             .tip(label)
-            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
+                    if let Some(key) = &key_edit {
+                        this.edit_account_label(key.clone(), window, cx);
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
+                if e.keystroke.key == "f2" {
+                    if let Some(key) = &edit_key {
+                        this.edit_account_label(key.clone(), window, cx);
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
                 if matches!(e.keystroke.key.as_str(), "enter" | "space") {
                     cx.stop_propagation();
                     this.toggle_model_scope(on_key.clone(), cx);
                 }
             }))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_model_scope(scope.clone(), cx)))
-            .into_any_element()
+            .on_click(
+                cx.listener(move |this, _, _, cx| this.toggle_model_scope(on_click.clone(), cx)),
+            );
+        if let Some((key, _, left)) = &self.accounts.editing
+            && scope
+                .as_ref()
+                .is_some_and(|(h, id)| accounts::label_key(*h, id.as_deref()) == *key)
+        {
+            tab = tab.child(popover::nested_menu(
+                "account-label-editor",
+                self.account_label_editor(cx),
+                *left,
+            ));
+        }
+        tab.into_any_element()
     }
 
     pub(super) fn render_reference_menu(
@@ -922,7 +957,15 @@ impl Pickers {
                     // CLIProxyAPI sits with Claude Code's tabs: Claude's mark,
                     // badged as the proxy.
                     let glyph = if p.id == HarnessId::ClaudeProxy {
-                        badged_mark(mark, proxy_badge(&theme), &theme)
+                        badged_mark(
+                            mark,
+                            self.accounts
+                                .labels
+                                .get("cliproxyapi")
+                                .map(|label| account_badge(label.clone().into(), &theme))
+                                .unwrap_or_else(|| proxy_badge(&theme)),
+                            &theme,
+                        )
                     } else {
                         mark.into_any_element()
                     };
@@ -938,7 +981,7 @@ impl Pickers {
                     let tabs: Vec<_> = saved
                         .iter()
                         .map(|a| (a.id.clone(), accounts::tab_label(&p.name, a)))
-                        .zip(accounts::badges(&saved))
+                        .zip(self.account_badges(&saved))
                         .collect();
                     for (n, ((id, label), badge)) in tabs.into_iter().enumerate() {
                         let active = scoped && self.model_account.as_ref() == Some(&id);
