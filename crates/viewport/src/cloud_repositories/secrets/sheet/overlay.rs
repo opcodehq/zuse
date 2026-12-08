@@ -80,12 +80,12 @@ impl RepositoryPanel {
                 let mut body = column().flex_1().min_h_0().gap(px(10.)).px(px(18.));
                 if one_by_one {
                     body = body
-                        .child(form::line_field(self.secrets.name.clone()))
+                        .child(form::line_field(self.secrets.name.clone()).flex_none())
                         .child(form::line_field(if secret {
                             self.secrets.value.clone()
                         } else {
                             self.secrets.plain.clone()
-                        }));
+                        }).flex_none());
                 } else {
                     body = body.child(
                         div()
