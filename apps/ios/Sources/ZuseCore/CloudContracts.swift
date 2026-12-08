@@ -406,6 +406,10 @@ public struct CloudLaunchOptions: Sendable {
 public enum CloudErrorText {
   public static func message(for code: String) -> String {
     switch code {
+    case "cloud_task_steer_turn_required", "cloud_task_steer_turn_changed":
+      return "The agent just finished that turn. Your message is still queued."
+    case "cloud_task_steer_selection_changed":
+      return "This message uses a different model, so it waits for the next turn."
     case "agent_connection_required":
       return "Connect this agent before starting a cloud chat."
     case "agent_connection_not_found": return "That agent connection no longer exists."

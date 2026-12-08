@@ -1179,7 +1179,10 @@ struct WorkspaceView: View {
     let live =
       workspace.selectedSession.map { $0.id == session.id } ?? (session.id == chat.id)
     let kept = drawn ? workspace.sessionPages[session.id] ?? [] : []
-    let opening = !workspace.sessionReady || workspace.openingTranscript
+    let opening =
+      !workspace.sessionReady || workspace.openingTranscript || workspace.loadingHistory
+      || (workspace.isCloudActive && workspace.connectionState != "Connected"
+        && !workspace.connectionIssue)
     let messages =
       live && !(workspace.transcript.messages.isEmpty && opening)
       ? workspace.transcript.messages : kept
@@ -1316,11 +1319,12 @@ struct WorkspaceView: View {
     !workspace.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       || !workspace.attachments.isEmpty
   }
-  /// Mid-turn a written message is a follow-up, and the host queues it.
+  /// Mid-turn a written message is a follow-up that waits for the agent to finish.
   private var stopsTurn: Bool { workspace.transcript.activeTurnID != nil && !hasDraft }
   private var composer: some View {
     VStack(spacing: 8) {
       connectionNotice
+      QueuedMessages(workspace: workspace) { composerFocused = true }
       VStack(spacing: 0) {
         if !workspace.attachments.isEmpty {
           ScrollView(.horizontal) {
