@@ -29,6 +29,19 @@ const HOME: &str = "/home/prized/";
 /// Paid plans allow at most seven days of running time per resume.
 const MAX_RUNTIME_MIN: u32 = 7 * 24 * 60;
 
+pub const MANIFEST: super::manifest::ProviderManifest = super::manifest::ProviderManifest {
+    id: zuse_protocol::cloud_computers::ProviderId::Prized,
+    layout: super::manifest::MachineLayout::Home {
+        dir: "/home/prized/.zuse",
+    },
+    memory_sleep: false,
+    first_start: super::manifest::FirstStart::SnapshotResume,
+    initial_bootstrap: None,
+    artifact_binding: super::manifest::ArtifactBinding::Forbidden,
+    images: super::manifest::ImageStrategy::PausedFork,
+    running_limit: true,
+};
+
 pub struct Prized {
     pub(super) rest: Rest,
     edges: Mutex<HashMap<String, (Url, Instant)>>,

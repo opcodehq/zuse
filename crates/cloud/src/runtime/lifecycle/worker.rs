@@ -368,7 +368,10 @@ impl RuntimeControl {
         let wake = d.action == Action::Resume;
         let immediate_memory_wake = wake
             && connection.is_some()
-            && matches!(row["provider"].as_str(), Some("boxd" | "e2b"));
+            && row["provider"]
+                .as_str()
+                .and_then(crate::providers::manifest::by_name)
+                .is_some_and(|m| m.memory_sleep);
         let memory = memory_parked(&row, &d);
         let key = if wake { "wake" } else { "sleep" };
         let desired = if wake {
@@ -687,7 +690,10 @@ fn memory_parked(row: &Value, d: &Directive) -> bool {
         && p["sourceMachineId"] == d.source_machine_id
         && p["generation"] == d.generation
         && p["storageIncarnationId"] == d.storage_incarnation_id
-        && matches!(row["provider"].as_str(), Some("boxd" | "e2b"))
+        && row["provider"]
+            .as_str()
+            .and_then(crate::providers::manifest::by_name)
+            .is_some_and(|m| m.memory_sleep)
         && c["rustStorageEnrollment"]["capabilities"]
             .as_array()
             .is_some_and(|v| {

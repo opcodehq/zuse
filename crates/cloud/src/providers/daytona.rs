@@ -27,6 +27,17 @@ impl SandboxClass {
         }
     }
 }
+pub const MANIFEST: super::manifest::ProviderManifest = super::manifest::ProviderManifest {
+    id: zuse_protocol::cloud_computers::ProviderId::Daytona,
+    layout: super::manifest::MachineLayout::Root,
+    memory_sleep: false,
+    first_start: super::manifest::FirstStart::SnapshotResume,
+    initial_bootstrap: None,
+    artifact_binding: super::manifest::ArtifactBinding::Forbidden,
+    images: super::manifest::ImageStrategy::None,
+    running_limit: false,
+};
+
 pub struct Daytona {
     pub(super) rest: Rest,
     class: SandboxClass,

@@ -293,7 +293,7 @@ impl AllocationProvider for RuntimeProvider {
         Ok(())
     }
     fn guest_start(&self) -> bool {
-        self.provider.id() == zuse_protocol::cloud_computers::ProviderId::Boat
+        crate::providers::manifest::manifest(self.provider.id()).guest_start()
     }
     async fn prepare_guest_start(
         &self,
@@ -517,7 +517,7 @@ impl RetainedProvider for RuntimeProvider {
         request: &crate::managed_bases::bootstrap::Request,
     ) -> Result<bool, ProviderError> {
         use crate::managed_bases::bootstrap::Purpose;
-        if self.provider.id() != zuse_protocol::cloud_computers::ProviderId::Boat
+        if !self.guest_start()
             || request.provider != self.provider.id()
             || request.purpose != Purpose::RetainedResume
             || !request.valid()

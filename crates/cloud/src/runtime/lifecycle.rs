@@ -780,7 +780,10 @@ impl RuntimeControl {
                         "quiescing" | "quiesced" | "pausing" | "paused"
                     )
                     || config["rustMemorySleepVersion"] != 1
-                    || !matches!(row["provider"].as_str(), Some("boxd" | "e2b"))
+                    || !row["provider"]
+                        .as_str()
+                        .and_then(crate::providers::manifest::by_name)
+                        .is_some_and(|m| m.memory_sleep)
                     || !config["rustStorageEnrollment"]["capabilities"]
                         .as_array()
                         .is_some_and(|c| {

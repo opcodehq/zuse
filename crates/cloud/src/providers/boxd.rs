@@ -15,6 +15,17 @@ struct Token {
     expires_at: u64,
 }
 
+pub const MANIFEST: super::manifest::ProviderManifest = super::manifest::ProviderManifest {
+    id: zuse_protocol::cloud_computers::ProviderId::Boxd,
+    layout: super::manifest::MachineLayout::Root,
+    memory_sleep: true,
+    first_start: super::manifest::FirstStart::SnapshotResume,
+    initial_bootstrap: Some("stopped-memory-snapshot-v1"),
+    artifact_binding: super::manifest::ArtifactBinding::Forbidden,
+    images: super::manifest::ImageStrategy::Snapshot,
+    running_limit: false,
+};
+
 /// Infrastructure credentials stay server-side and are deliberately not Debug/Serialize.
 pub struct Boxd {
     http: reqwest::Client,

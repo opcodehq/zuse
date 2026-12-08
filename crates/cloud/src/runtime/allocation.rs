@@ -752,8 +752,10 @@ impl RuntimeControl {
                     Some(&machine.id),
                     false,
                     &provider.startup_observations(),
-                    (direct_positive_create && provider.provider_id() == "boat")
-                        .then_some(&operation),
+                    (direct_positive_create
+                        && crate::providers::manifest::by_name(provider.provider_id())
+                            .is_some_and(|m| m.guest_start()))
+                    .then_some(&operation),
                 )
                 .await?;
                 // A positive identity is enough for one immediate observation.
@@ -1153,7 +1155,10 @@ impl RuntimeControl {
                 // The allocation, confirmation and marker commit under the same
                 // fresh workspace/source/generation/lease transaction.
                 if phase != "allocated"
-                    || row["provider"] != "boat"
+                    || !row["provider"]
+                        .as_str()
+                        .and_then(crate::providers::manifest::by_name)
+                        .is_some_and(|m| m.guest_start())
                     || operation["machine_id"] != machine
                     || operation["snapshot_id"] != expected["snapshot_id"]
                     || operation["machine_name"] != expected["machine_name"]

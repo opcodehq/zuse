@@ -22,6 +22,17 @@ struct Guest {
     token: Zeroizing<String>,
     fetched: Instant,
 }
+pub const MANIFEST: super::manifest::ProviderManifest = super::manifest::ProviderManifest {
+    id: zuse_protocol::cloud_computers::ProviderId::E2b,
+    layout: super::manifest::MachineLayout::Root,
+    memory_sleep: true,
+    first_start: super::manifest::FirstStart::SnapshotResume,
+    initial_bootstrap: None,
+    artifact_binding: super::manifest::ArtifactBinding::Required,
+    images: super::manifest::ImageStrategy::None,
+    running_limit: true,
+};
+
 pub struct E2b {
     pub(super) rest: Rest,
     guests: Mutex<HashMap<String, Guest>>,

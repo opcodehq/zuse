@@ -13,6 +13,17 @@ use zuse_protocol::cloud_computers::ProviderId;
 /// The installed runtime runs: the restored disk serves the files a boot needs.
 pub(crate) const RUNTIME_ANSWERS: &str = "/usr/local/bin/zuse-cloud-runtime --version";
 
+pub const MANIFEST: super::manifest::ProviderManifest = super::manifest::ProviderManifest {
+    id: zuse_protocol::cloud_computers::ProviderId::Boat,
+    layout: super::manifest::MachineLayout::Root,
+    memory_sleep: false,
+    first_start: super::manifest::FirstStart::GuestStart,
+    initial_bootstrap: Some("post-hydration-first-start-v1"),
+    artifact_binding: super::manifest::ArtifactBinding::Forbidden,
+    images: super::manifest::ImageStrategy::Snapshot,
+    running_limit: false,
+};
+
 pub struct Boat {
     pub(super) rest: Rest,
 }

@@ -1,0 +1,215 @@
+//! What each provider adapter is, stated once. Code outside `providers/` asks
+//! the manifest instead of comparing provider ids. A manifest is static: it
+//! needs no API key or live adapter, so callers holding only a `ProviderId`
+//! or a database provider string can query it.
+use zuse_protocol::cloud_computers::ProviderId;
+
+/// Where the managed runtime lives on a computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MachineLayout {
+    /// Installed as root: a `zuse` task user, /usr/local, sudo.
+    Root,
+    /// No root: the base installs under the task user's home directory.
+    Home { dir: &'static str },
+}
+
+/// How a computer's first runtime start happens after allocation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FirstStart {
+    /// The base snapshot resumes with the runtime already running.
+    SnapshotResume,
+    /// The runtime unit is disabled in the base; the worker starts it inside
+    /// the computer once the provider reports the disk ready. Retained disks
+    /// resume the same way.
+    GuestStart,
+}
+
+/// Whether a managed base or cache artifact carries a provider version binding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArtifactBinding {
+    Required,
+    Forbidden,
+}
+
+/// How an account's user image is built on this provider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageStrategy {
+    /// A builder computer's disk is saved as a snapshot.
+    Snapshot,
+    /// A paused builder is the image; computers fork it.
+    PausedFork,
+    /// No user image builder: computers start from the managed base.
+    None,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ProviderManifest {
+    pub id: ProviderId,
+    pub layout: MachineLayout,
+    /// Can park a computer with its memory kept (memory sleep).
+    pub memory_sleep: bool,
+    pub first_start: FirstStart,
+    /// The initial runtime bootstrap mode a managed base on this provider may
+    /// declare, if any.
+    pub initial_bootstrap: Option<&'static str>,
+    pub artifact_binding: ArtifactBinding,
+    pub images: ImageStrategy,
+    /// The provider can end a running computer mid-task unless kept alive.
+    pub running_limit: bool,
+}
+impl ProviderManifest {
+    pub fn guest_start(&self) -> bool {
+        self.first_start == FirstStart::GuestStart
+    }
+    pub fn requires_artifact_binding(&self) -> bool {
+        self.artifact_binding == ArtifactBinding::Required
+    }
+    pub fn home_layout(&self) -> bool {
+        matches!(self.layout, MachineLayout::Home { .. })
+    }
+}
+
+/// Every manifest. The order is the order of provider lists derived from it.
+pub const ALL: [&ProviderManifest; 5] = [
+    &super::boxd::MANIFEST,
+    &super::boat::MANIFEST,
+    &super::e2b::MANIFEST,
+    &super::daytona::MANIFEST,
+    &super::prized::MANIFEST,
+];
+
+pub fn manifest(id: ProviderId) -> &'static ProviderManifest {
+    match id {
+        ProviderId::Boxd => &super::boxd::MANIFEST,
+        ProviderId::Boat => &super::boat::MANIFEST,
+        ProviderId::E2b => &super::e2b::MANIFEST,
+        ProviderId::Daytona => &super::daytona::MANIFEST,
+        ProviderId::Prized => &super::prized::MANIFEST,
+    }
+}
+
+/// The manifest for a stored provider string. Exact ids only: legacy aliases
+/// such as `box` match nothing.
+pub fn by_name(name: &str) -> Option<&'static ProviderManifest> {
+    ALL.into_iter().find(|m| m.id.as_str() == name)
+}
+
+const fn image_provider_count() -> usize {
+    let mut count = 0;
+    let mut i = 0;
+    while i < ALL.len() {
+        if !matches!(ALL[i].images, ImageStrategy::None) {
+            count += 1;
+        }
+        i += 1;
+    }
+    count
+}
+
+/// Providers with a user image builder, in [`ALL`] order.
+pub const IMAGE_PROVIDERS: [ProviderId; image_provider_count()] = {
+    let mut out = [ProviderId::Boxd; image_provider_count()];
+    let mut n = 0;
+    let mut i = 0;
+    while i < ALL.len() {
+        if !matches!(ALL[i].images, ImageStrategy::None) {
+            out[n] = ALL[i].id;
+            n += 1;
+        }
+        i += 1;
+    }
+    out
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::providers::{
+        boat::Boat, boxd::Boxd, contract::Provider, daytona::Daytona, e2b::E2b, prized::Prized,
+    };
+
+    #[test]
+    fn lookup_matches_ids_and_names() {
+        assert_eq!(ALL.len(), ProviderId::ALL.len());
+        for id in ProviderId::ALL {
+            assert_eq!(manifest(id).id, id);
+            assert_eq!(by_name(id.as_str()), Some(manifest(id)));
+        }
+        assert_eq!(by_name("box"), None);
+        assert_eq!(by_name("BOXD"), None);
+        assert_eq!(by_name(""), None);
+    }
+
+    #[test]
+    fn table_matches_current_behavior() {
+        use ProviderId::*;
+        let layout = |id| manifest(id).layout;
+        assert_eq!(layout(Boxd), MachineLayout::Root);
+        assert_eq!(layout(Boat), MachineLayout::Root);
+        assert_eq!(layout(E2b), MachineLayout::Root);
+        assert_eq!(layout(Daytona), MachineLayout::Root);
+        assert_eq!(
+            layout(Prized),
+            MachineLayout::Home {
+                dir: "/home/prized/.zuse"
+            }
+        );
+        let memory: Vec<_> = ProviderId::ALL
+            .into_iter()
+            .filter(|id| manifest(*id).memory_sleep)
+            .collect();
+        assert_eq!(memory, [Boxd, E2b]);
+        let guest: Vec<_> = ProviderId::ALL
+            .into_iter()
+            .filter(|id| manifest(*id).guest_start())
+            .collect();
+        assert_eq!(guest, [Boat]);
+        assert_eq!(
+            manifest(Boxd).initial_bootstrap,
+            Some("stopped-memory-snapshot-v1")
+        );
+        assert_eq!(
+            manifest(Boat).initial_bootstrap,
+            Some("post-hydration-first-start-v1")
+        );
+        for id in [E2b, Daytona, Prized] {
+            assert_eq!(manifest(id).initial_bootstrap, None);
+        }
+        let binding: Vec<_> = ProviderId::ALL
+            .into_iter()
+            .filter(|id| manifest(*id).requires_artifact_binding())
+            .collect();
+        assert_eq!(binding, [E2b]);
+        assert_eq!(IMAGE_PROVIDERS, [Boxd, Boat, Prized]);
+        assert_eq!(manifest(Prized).images, ImageStrategy::PausedFork);
+        let home: Vec<_> = ProviderId::ALL
+            .into_iter()
+            .filter(|id| manifest(*id).home_layout())
+            .collect();
+        assert_eq!(home, [Prized]);
+    }
+
+    #[test]
+    fn adapters_agree_with_their_manifests() {
+        let key = || "manifest-test-key".to_owned();
+        let adapters: Vec<Box<dyn Provider>> = vec![
+            Box::new(Boxd::new(key(), None).unwrap()),
+            Box::new(Boat::new(key()).unwrap()),
+            Box::new(E2b::new(key()).unwrap()),
+            Box::new(
+                Daytona::new(
+                    key(),
+                    crate::providers::daytona::SandboxClass::Container,
+                    None,
+                )
+                .unwrap(),
+            ),
+            Box::new(Prized::new(key()).unwrap()),
+        ];
+        assert_eq!(adapters.len(), ALL.len());
+        for adapter in adapters {
+            let m = manifest(adapter.id());
+            assert_eq!(adapter.has_running_limit(), m.running_limit, "{:?}", m.id);
+        }
+    }
+}

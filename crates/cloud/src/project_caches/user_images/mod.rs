@@ -37,7 +37,7 @@ pub const GUEST_HELPER: &str = include_str!("../../../../../infra/cloud/user-ima
 pub const PRIZED_GUEST_HELPER: &str =
     include_str!("../../../../../infra/cloud/prized-base/user-image-guest.py");
 /// Providers with a user image builder. Others start from the managed base.
-pub const PROVIDERS: &[ProviderId] = &[ProviderId::Boxd, ProviderId::Boat, ProviderId::Prized];
+pub const PROVIDERS: &[ProviderId] = &crate::providers::manifest::IMAGE_PROVIDERS;
 /// The provider every account with a setup script gets an image on. Other
 /// providers get one only once the account uses them ([`used_providers_tx`]).
 pub const DEFAULT_PROVIDER: ProviderId = ProviderId::Boxd;
@@ -75,7 +75,7 @@ pub(crate) async fn used_providers_tx(
 /// fresh-boot pins; the base runtime comes from the manifest's admission
 /// receipt and the guest pins the rest of the managed tree itself.
 pub(crate) fn home_base(provider: ProviderId) -> bool {
-    provider == ProviderId::Prized
+    crate::providers::manifest::manifest(provider).home_layout()
 }
 /// Longest log excerpt kept for the owner.
 pub const LOG_EXCERPT: usize = 4096;
