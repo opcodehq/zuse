@@ -594,3 +594,250 @@ fn day_start(value: Option<&serde_json::Value>) -> Option<DateTime<Utc>> {
     let day = chrono::NaiveDate::parse_from_str(value?.as_str()?, "%Y-%m-%d").ok()?;
     Some(day.and_hms_opt(0, 0, 0)?.and_utc())
 }
+
+const ANTIGRAVITY_USAGE_TIMEOUT: Duration = Duration::from_secs(30);
+
+impl AgentAccounts {
+    /// Local Antigravity quota probe via `agy usage --json` (CLI 1.5.22+).
+    pub(super) async fn antigravity_usage(&self, method: &str) -> Result<UsageSnapshot, ProbeError> {
+        if !matches!(method, "oauth-personal" | "oauth-business") {
+            return Err(ProbeError::NoCredentials {
+                why: NoCredentials::ApiKey,
+            });
+        }
+        let cli = zuse_providers::acp::find_antigravity_cli().ok_or_else(|| {
+            ProbeError::Unavailable {
+                message: "Install the Antigravity CLI (`agy` 1.5.22+) to view limits".into(),
+            }
+        })?;
+        let mut cmd = tokio::process::Command::new(&cli);
+        cmd.args(["usage", "--json"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        zuse_providers::compose_child_path(&mut cmd, &cli);
+
+        let default_home = home_dir().join(".gemini");
+        if let Some(home) = self.inner.config.antigravity_home.as_deref()
+            && (!self.inner.config.antigravity_keychain || home != default_home)
+        {
+            let usage_home = home.join("usage-home");
+            let usage_gemini = usage_home.join(".gemini");
+            let usage_cli_dir = usage_gemini.join("antigravity-cli");
+            if let Err(err) = private_dir(&usage_cli_dir) {
+                tracing::debug!(error = %err, "antigravity usage-home setup failed");
+            } else {
+                let src_token = home.join("antigravity-acp").join("antigravity-oauth-token");
+                if let Ok(bytes) = std::fs::read(&src_token) {
+                    let dst_token = usage_cli_dir.join("antigravity-oauth-token");
+                    let _ = write_file_atomic(&dst_token, &bytes, true);
+                }
+            }
+            cmd.env("HOME", &usage_home);
+            cmd.env("GEMINI_HOME", &usage_gemini);
+            if !self.inner.config.antigravity_keychain {
+                cmd.env("AGY_ACP_FORCE_FILE_STORAGE", "1");
+            }
+        }
+
+        let output = tokio::time::timeout(ANTIGRAVITY_USAGE_TIMEOUT, cmd.output())
+            .await
+            .map_err(|_| ProbeError::Network { timeout: true })?
+            .map_err(|err| ProbeError::Unavailable {
+                message: format!("Couldn't run Antigravity CLI: {err}"),
+            })?;
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let combined_lower = format!("{stderr}\n{stdout}").to_ascii_lowercase();
+        if combined_lower.contains("unexpected argument \"usage\"")
+            || combined_lower.contains("unrecognized subcommand")
+            || combined_lower.contains("unknown command \"usage\"")
+        {
+            return Err(ProbeError::Unavailable {
+                message: "Update Antigravity (`agy`) to 1.5.22+ to see limits".into(),
+            });
+        }
+        if combined_lower.contains("please sign in")
+            || combined_lower.contains("not logged in")
+            || combined_lower.contains("login required")
+            || combined_lower.contains("unauthenticated")
+        {
+            return Err(ProbeError::Unauthorized { status: 401 });
+        }
+        if !output.status.success() {
+            return Err(ProbeError::Unavailable {
+                message: format!(
+                    "Antigravity usage check failed (exit {})",
+                    output.status.code().unwrap_or(-1)
+                ),
+            });
+        }
+        antigravity_usage_snapshot(&stdout).ok_or(ProbeError::Schema)
+    }
+}
+
+/// Parse `agy usage --json` output into sorted quota windows.
+pub(super) fn antigravity_usage_snapshot(stdout: &str) -> Option<UsageSnapshot> {
+    let body: serde_json::Value = serde_json::from_str(stdout.trim()).or_else(|_| {
+        stdout
+            .lines()
+            .rev()
+            .find_map(|line| serde_json::from_str::<serde_json::Value>(line.trim()).ok())
+            .ok_or(())
+    }).ok()?;
+    if body.get("status").and_then(|v| v.as_str()) != Some("SUCCESS") {
+        return None;
+    }
+    let groups = body
+        .get("command")
+        .and_then(|c| c.get("data"))
+        .and_then(|d| d.get("groups"))
+        .and_then(|g| g.as_array())?;
+
+    let mut items: Vec<(u8, u8, usize, AgentUsageWindow)> = Vec::new();
+    let mut seq = 0usize;
+    for group in groups {
+        let raw_group = group.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let group_lower = raw_group.to_ascii_lowercase();
+        let (group_order, group_prefix): (u8, &str) = if group_lower.contains("gemini") {
+            (0, "Gemini")
+        } else if group_lower.contains("claude") || group_lower.contains("gpt") {
+            (1, "Claude & GPT")
+        } else {
+            (2, raw_group)
+        };
+        let Some(buckets) = group.get("buckets").and_then(|b| b.as_array()) else {
+            continue;
+        };
+        for bucket in buckets {
+            let Some(remaining) = bucket.get("remaining_fraction").and_then(json_f64) else {
+                continue;
+            };
+            let used_fraction = (1.0 - remaining).clamp(0.0, 1.0) as f32;
+            let raw_window = bucket.get("window").and_then(|v| v.as_str()).unwrap_or("");
+            let (bucket_order, window_label) = match raw_window.to_ascii_lowercase().as_str() {
+                "5h" => (0u8, "5-hour"),
+                "weekly" => (1u8, "Weekly"),
+                _ => (
+                    2u8,
+                    bucket
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(raw_window),
+                ),
+            };
+            let label = if group_prefix.is_empty() {
+                window_label.to_string()
+            } else if window_label.is_empty() {
+                group_prefix.to_string()
+            } else {
+                format!("{group_prefix} · {window_label}")
+            };
+            // Untouched buckets report Unix epoch (`1970-01-01T00:00:00Z`).
+            let resets_at =
+                parse_when(bucket.get("reset_time")).filter(|dt| dt.timestamp_millis() > 0);
+            items.push((
+                group_order,
+                bucket_order,
+                seq,
+                AgentUsageWindow {
+                    label,
+                    used_fraction,
+                    resets_at,
+                },
+            ));
+            seq += 1;
+        }
+    }
+    items.sort_by_key(|(g, b, idx, _)| (*g, *b, *idx));
+    let windows: Vec<AgentUsageWindow> = items.into_iter().map(|(_, _, _, w)| w).collect();
+    (!windows.is_empty()).then_some(UsageSnapshot {
+        windows,
+        plan_label: None,
+    })
+}
+
+#[cfg(test)]
+mod antigravity_tests {
+    use super::*;
+
+    #[test]
+    fn parses_agy_usage_json_sorts_windows_and_drops_epoch_resets() {
+        let payload = serde_json::json!({
+            "status": "SUCCESS",
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Claude and GPT models",
+                            "buckets": [
+                                {
+                                    "id": "3p-weekly",
+                                    "name": "Weekly Limit Remaining",
+                                    "window": "weekly",
+                                    "remaining_fraction": 1.0,
+                                    "reset_time": "1970-01-01T00:00:00Z"
+                                },
+                                {
+                                    "id": "3p-5h",
+                                    "name": "Five Hour Limit Remaining",
+                                    "window": "5h",
+                                    "remaining_fraction": 0.8,
+                                    "reset_time": "2026-12-08T18:00:00Z"
+                                }
+                            ]
+                        },
+                        {
+                            "name": "Gemini Models",
+                            "buckets": [
+                                {
+                                    "id": "gemini-weekly",
+                                    "name": "Weekly Limit Remaining",
+                                    "window": "weekly",
+                                    "remaining_fraction": 0.67,
+                                    "reset_time": "2026-12-14T19:19:32Z"
+                                },
+                                {
+                                    "id": "gemini-5h",
+                                    "name": "Five Hour Limit Remaining",
+                                    "window": "5h",
+                                    "remaining_fraction": 0.96,
+                                    "reset_time": "2026-12-08T16:07:04Z"
+                                }
+                            ]
+                        }
+                    ]
+                }
+            }
+        });
+        let snap = antigravity_usage_snapshot(&payload.to_string()).expect("snapshot");
+        let labels: Vec<&str> = snap.windows.iter().map(|w| w.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "Gemini · 5-hour",
+                "Gemini · Weekly",
+                "Claude & GPT · 5-hour",
+                "Claude & GPT · Weekly",
+            ]
+        );
+        assert!((snap.windows[0].used_fraction - 0.04).abs() < 1e-4);
+        assert!(snap.windows[0].resets_at.is_some());
+        assert!((snap.windows[1].used_fraction - 0.33).abs() < 1e-4);
+        assert!((snap.windows[2].used_fraction - 0.20).abs() < 1e-4);
+        assert!(snap.windows[2].resets_at.is_some());
+        assert_eq!(snap.windows[3].used_fraction, 0.0);
+        assert_eq!(
+            snap.windows[3].resets_at, None,
+            "Unix epoch reset_time must be omitted"
+        );
+
+        let failed = serde_json::json!({ "status": "ERROR" });
+        assert!(antigravity_usage_snapshot(&failed.to_string()).is_none());
+    }
+}
+

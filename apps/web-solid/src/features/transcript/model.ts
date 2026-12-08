@@ -508,11 +508,12 @@ export function agentBrand(agent: AgentIdentity) {
 
 /** The extension's icon in the bundled set; the desktop's full file-icon theme is not shipped to the web. */
 export function fileIcon(path: string) {
-  const ext = path.split(".").pop()?.toLowerCase() ?? "";
+  const clean = path.replace(/:\d+(?:-\d+|:\d+)?$/, "");
+  const ext = clean.split(".").pop()?.toLowerCase() ?? "";
   if (/^(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/.test(ext)) return "file-image";
   if (/^(md|mdx|markdown|txt|rst)$/.test(ext)) return "file-markdown";
   if (/^(css|scss|sass|less|styl)$/.test(ext)) return "file-style";
   if (/^(json|ya?ml|toml|csv|tsv|xml|lock|ini|env)$/.test(ext)) return "file-data";
-  if (ext && ext !== path.toLowerCase()) return "file-code";
+  if (ext && ext !== clean.toLowerCase()) return "file-code";
   return "document";
 }

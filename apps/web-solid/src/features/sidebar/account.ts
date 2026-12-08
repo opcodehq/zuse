@@ -179,7 +179,7 @@ export function loadUsage(force = false) {
     !!account.usageError ||
     PROVIDERS.some((p) => {
       const a = providerAccount(p.harness);
-      return !!a && (!!a.usageError || (p.harness !== "antigravity" && !a.usageWindows.length));
+      return !!a && (!!a.usageError || !a.usageWindows.length);
     });
   const stale = Date.now() - account.usageLoadedAt >= (missing ? 5_000 : 60_000);
   if (!stale && !force) return;

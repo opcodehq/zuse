@@ -273,9 +273,7 @@ impl SidebarControls {
     fn load_usage(&mut self, force: bool, cx: &mut Context<Self>) {
         let retry = self.usage_error.is_some()
             || usage_providers(&self.accounts).any(|(_, _, account)| {
-                account.usage_error.is_some()
-                    || (account.harness != HarnessId::Antigravity
-                        && account.usage_windows.is_empty())
+                account.usage_error.is_some() || account.usage_windows.is_empty()
             });
         let stale = self
             .usage_loaded_at
@@ -461,8 +459,6 @@ impl SidebarControls {
                     .text_color(usage_muted())
                     .child(if self.pending("usage") {
                         "Loading usage…"
-                    } else if account.harness == HarnessId::Antigravity {
-                        "Usage limits are unavailable for built-in Antigravity."
                     } else {
                         "Usage limits are unavailable for this account."
                     }),

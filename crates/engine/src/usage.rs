@@ -124,6 +124,24 @@ impl Usage {
                 Format::Grok,
                 roots("GROK_DATA_DIR", vec![home.join(".grok/sessions")]),
             ),
+            Source::new(
+                "antigravity",
+                "Antigravity",
+                Format::Antigravity,
+                {
+                    let mut dirs: Vec<PathBuf> = Vec::new();
+                    for base in roots("GEMINI_HOME", vec![home.join(".gemini")]) {
+                        for sub in [
+                            "antigravity-acp/conversations",
+                            "antigravity-cli/conversations",
+                            "antigravity/conversations",
+                        ] {
+                            dirs.push(base.join(sub));
+                        }
+                    }
+                    dirs
+                },
+            ),
         ];
         let legacy = std::env::var_os("ZUSE_USER_DATA_DIR")
             .map(PathBuf::from)

@@ -333,3 +333,168 @@ fn persisted_history_survives_export_removal_and_profile_changes_do_not_share_it
         .unwrap();
     assert!(separate.records.is_empty());
 }
+
+fn pb_varint(buf: &mut Vec<u8>, mut v: u64) {
+    loop {
+        let mut b = (v & 0x7f) as u8;
+        v >>= 7;
+        if v != 0 {
+            b |= 0x80;
+        }
+        buf.push(b);
+        if v == 0 {
+            break;
+        }
+    }
+}
+
+fn pb_u64(buf: &mut Vec<u8>, field: u32, v: u64) {
+    pb_varint(buf, ((field as u64) << 3) | 0);
+    pb_varint(buf, v);
+}
+
+fn pb_bytes(buf: &mut Vec<u8>, field: u32, payload: &[u8]) {
+    pb_varint(buf, ((field as u64) << 3) | 2);
+    pb_varint(buf, payload.len() as u64);
+    buf.extend_from_slice(payload);
+}
+
+fn pb_timestamp(secs: u64) -> Vec<u8> {
+    let mut b = Vec::new();
+    pb_u64(&mut b, 1, secs);
+    b
+}
+
+#[test]
+fn imports_antigravity_sqlite_protobufs_and_deduplicates_across_tables() {
+    let temp = tempfile::tempdir().unwrap();
+    let agy_dir = temp.path().join("antigravity");
+    fs::create_dir_all(&agy_dir).unwrap();
+    let db_path = agy_dir.join("conv-123.db");
+    let db = rusqlite::Connection::open(&db_path).unwrap();
+    db.execute_batch(
+        "PRAGMA journal_mode=WAL;
+         CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB, size INTEGER);
+         CREATE TABLE steps(idx INTEGER PRIMARY KEY, metadata BLOB);
+         CREATE TABLE trajectory_metadata_blob(id TEXT PRIMARY KEY, data BLOB);",
+    )
+    .unwrap();
+
+    // Shared usage entry (appears in both gen_metadata and steps -> must deduplicate via key field 11).
+    let mut usage1 = Vec::new();
+    pb_u64(&mut usage1, 1, 1026); // claude-opus-4-6-thinking
+    pb_u64(&mut usage1, 2, 1200); // input
+    pb_u64(&mut usage1, 3, 400); // output
+    pb_u64(&mut usage1, 4, 200); // cache creation
+    pb_u64(&mut usage1, 5, 5000); // cache read
+    pb_u64(&mut usage1, 9, 100); // reasoning
+    pb_bytes(&mut usage1, 11, b"req-shared-1");
+
+    // Step-only retry usage entry with distinct key.
+    let mut usage2 = Vec::new();
+    pb_u64(&mut usage2, 1, 1037); // gemini-3-1-pro
+    pb_u64(&mut usage2, 2, 300);
+    pb_u64(&mut usage2, 3, 150);
+    pb_bytes(&mut usage2, 11, b"req-step-2");
+
+    // gen_metadata: field 1 -> inner { field 3 = model_id, field 4 = usage, field 9 = { field 4 = ts }, field 19 = model_name }
+    let mut ts_wrap = Vec::new();
+    pb_bytes(&mut ts_wrap, 4, &pb_timestamp(1_792_756_800));
+    let mut gen_inner = Vec::new();
+    pb_u64(&mut gen_inner, 3, 1026);
+    pb_bytes(&mut gen_inner, 4, &usage1);
+    pb_bytes(&mut gen_inner, 9, &ts_wrap);
+    pb_bytes(&mut gen_inner, 19, b"MODEL_PLACEHOLDER_M26");
+    let mut gen_root = Vec::new();
+    pb_bytes(&mut gen_root, 1, &gen_inner);
+    db.execute(
+        "INSERT INTO gen_metadata(idx, data, size) VALUES(0, ?1, ?2)",
+        rusqlite::params![&gen_root, gen_root.len() as i64],
+    )
+    .unwrap();
+
+    // steps: field 8 = ts, field 9 = primary usage (same key as gen_metadata), field 28 = retry { field 2 = usage2 }, field 24 = { field 1 = 1026, field 12 = "claude-opus-4-6" }
+    let mut step_model = Vec::new();
+    pb_u64(&mut step_model, 1, 1026);
+    pb_bytes(&mut step_model, 12, b"claude-opus-4-6");
+    let mut retry = Vec::new();
+    pb_bytes(&mut retry, 2, &usage2);
+    let mut step_meta = Vec::new();
+    pb_bytes(&mut step_meta, 8, &pb_timestamp(1_792_756_860));
+    pb_bytes(&mut step_meta, 9, &usage1);
+    pb_bytes(&mut step_meta, 24, &step_model);
+    pb_bytes(&mut step_meta, 28, &retry);
+    db.execute(
+        "INSERT INTO steps(idx, metadata) VALUES(0, ?1)",
+        rusqlite::params![&step_meta],
+    )
+    .unwrap();
+
+    let sources = [Source::new(
+        "antigravity",
+        "Antigravity",
+        Format::Antigravity,
+        vec![agy_dir],
+    )];
+    let mut importer = Importer::default();
+    let data = importer.scan(&sources);
+    assert_eq!(
+        data.records.len(),
+        2,
+        "Shared usage key across gen_metadata and steps must count once; retry counts separately"
+    );
+    let primary = data
+        .records
+        .iter()
+        .find(|r| r.tokens.input_tokens == 1200)
+        .expect("primary record");
+    assert_eq!(primary.model, "claude-opus-4-6");
+    assert_eq!(primary.session_id.as_deref(), Some("conv-123"));
+    assert_eq!(primary.tokens.cache_read_tokens, 5000);
+    assert_eq!(primary.tokens.cache_creation_tokens, 200);
+    assert_eq!(primary.tokens.reasoning_tokens, 100);
+
+    let secondary = data
+        .records
+        .iter()
+        .find(|r| r.tokens.input_tokens == 300)
+        .expect("retry record");
+    assert_eq!(secondary.model, "gemini-3.1-pro");
+}
+
+#[test]
+fn codex_deduplicates_identical_token_counts_and_tracks_service_tier_fast() {
+    let temp = tempfile::tempdir().unwrap();
+    let codex_dir = temp.path().join("codex");
+    let usage = |input, cached, output, reasoning, total| {
+        json!({
+            "input_tokens": input,
+            "cached_input_tokens": cached,
+            "output_tokens": output,
+            "reasoning_output_tokens": reasoning,
+            "total_tokens": total
+        })
+    };
+    lines(
+        &codex_dir.join("rollout.jsonl"),
+        &[
+            json!({"type":"session_meta","payload":{"cwd":"/projects/codex","service_tier":"priority"}}),
+            json!({"type":"turn_context","payload":{"model":"gpt-6.1-sol","service_tier":"priority"}}),
+            json!({"type":"event_msg","timestamp":"2026-10-23T10:00:00Z","payload":{"type":"token_count","info":{"total_token_usage":usage(100,20,30,5,130)}}}),
+            // Identical total_token_usage emitted twice -> must be skipped
+            json!({"type":"event_msg","timestamp":"2026-10-23T10:00:01Z","payload":{"type":"token_count","info":{"total_token_usage":usage(100,20,30,5,130)}}}),
+            json!({"type":"event_msg","timestamp":"2026-10-23T10:05:00Z","payload":{"type":"token_count","info":{"total_token_usage":usage(250,50,80,10,330)}}}),
+        ],
+    );
+    let sources = [Source::new("codex", "Codex", Format::Codex, vec![codex_dir])];
+    let data = Importer::default().scan(&sources);
+    assert_eq!(data.records.len(), 2);
+    assert!(data.records.iter().all(|r| r.fast));
+    let total_input: u64 = data
+        .records
+        .iter()
+        .map(|r| r.tokens.input_tokens + r.tokens.cache_read_tokens)
+        .sum();
+    assert_eq!(total_input, 250);
+}
+

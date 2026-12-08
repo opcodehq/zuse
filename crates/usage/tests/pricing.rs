@@ -17,7 +17,7 @@ fn close(actual: Option<f64>, expected: f64) {
 }
 
 #[test]
-fn prices_exclusive_token_categories_marginal_tiers_and_fast_mode() {
+fn prices_exclusive_token_categories_long_context_tiers_and_fast_mode() {
     let table = catalogue(
         r#"{"model":{
         "input_cost_per_token":0.000001,"output_cost_per_token":0.000002,
@@ -29,18 +29,72 @@ fn prices_exclusive_token_categories_marginal_tiers_and_fast_mode() {
         "provider_specific_entry":{"fast":6}
     }}"#,
     );
-    let counts = |n| TokenCounts {
-        input_tokens: n,
-        output_tokens: n,
-        cache_creation_tokens: n,
-        cache_read_tokens: n,
+    // Total prompt context = 50k + 50k + 100k = 200k (at threshold -> base rates).
+    let at_threshold = TokenCounts {
+        input_tokens: 50_000,
+        output_tokens: 100_000,
+        cache_creation_tokens: 50_000,
+        cache_read_tokens: 100_000,
         reasoning_tokens: 99_000_000,
     };
-    close(table.estimate("model", &counts(200_000), false), 2.);
-    close(table.estimate("model", &counts(300_000), false), 4.);
-    close(table.estimate("model", &counts(300_000), true), 24.);
+    close(table.estimate("model", &at_threshold, false), 0.8);
+    // Total prompt context = 100k + 100k + 100k = 300k (> 200k -> tier rates for whole request).
+    let over_threshold = TokenCounts {
+        input_tokens: 100_000,
+        output_tokens: 100_000,
+        cache_creation_tokens: 100_000,
+        cache_read_tokens: 100_000,
+        reasoning_tokens: 99_000_000,
+    };
+    close(table.estimate("model", &over_threshold, false), 2.0);
+    close(table.estimate("model", &over_threshold, true), 12.0);
     let base_only = catalogue(r#"{"model":{"input_cost_per_token":0.000001}}"#);
     close(base_only.estimate("model", &input(300_000), true), 0.3);
     let tier_only = catalogue(r#"{"model":{"input_cost_per_token_above_200k_tokens":0.000002}}"#);
-    close(tier_only.estimate("model", &input(300_000), false), 0.2);
+    close(tier_only.estimate("model", &input(300_000), false), 0.6);
+}
+
+#[test]
+fn prices_above_272k_tier_and_priority_rates() {
+    let table = Catalogue::bundled();
+    // Below 272k total prompt: base gpt-6.1-sol rates ($2/M in, $0.10/M cached, $10/M out).
+    let under = TokenCounts {
+        input_tokens: 10_000,
+        cache_read_tokens: 200_000,
+        output_tokens: 10_000,
+        ..Default::default()
+    };
+    close(
+        table.estimate("gpt-6.1-sol", &under, false),
+        10_000. * 2e-6 + 200_000. * 1e-7 + 10_000. * 1e-5,
+    );
+    // Above 272k total prompt (10k + 300k = 310k): 272k tier rates ($4/M in, $0.20/M cached, $15/M out).
+    let over = TokenCounts {
+        input_tokens: 10_000,
+        cache_read_tokens: 300_000,
+        output_tokens: 10_000,
+        ..Default::default()
+    };
+    close(
+        table.estimate("gpt-6.1-sol", &over, false),
+        10_000. * 4e-6 + 300_000. * 2e-7 + 10_000. * 1.5e-5,
+    );
+    // Priority / fast mode uses *_priority rates when present.
+    close(
+        table.estimate("gpt-6.1-sol", &over, true),
+        10_000. * 8e-6 + 300_000. * 4e-7 + 10_000. * 3e-5,
+    );
+}
+
+#[test]
+fn resolves_antigravity_orchestrator_and_effort_model_aliases() {
+    let table = Catalogue::bundled();
+    let sample = input(1_000_000);
+    close(table.estimate("gemini-pro-orchestrator-neon", &sample, false), 3.0);
+    close(table.estimate("gemini-pro-orchestrator-argon", &sample, false), 4.0);
+    close(table.estimate("gemini-pro-orchestrator", &sample, false), 4.0);
+    close(table.estimate("gemini-4-hydrogen-orchestrator", &sample, false), 1.5);
+    close(table.estimate("gemini-3.7-flash-high", &sample, false), 0.75);
+    close(table.estimate("gemini-3.8-flash-tiered", &sample, false), 0.75);
+    close(table.estimate("claude-opus-5-5-high", &sample, false), 4.0);
 }

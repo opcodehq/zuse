@@ -73,9 +73,7 @@ function ProviderDetail(props: { name: string; icon: string; account: AgentAccou
           <div class="sb-detail-empty">
             {account.pending.usage
               ? "Loading usage…"
-              : props.account?.harness === "antigravity"
-                ? "Usage limits are unavailable for built-in Antigravity."
-                : "Usage limits are unavailable for this account."}
+              : "Usage limits are unavailable for this account."}
           </div>
         </Match>
       </Switch>
