@@ -1,0 +1,326 @@
+//! One constructor per adapter. A plugin turns a validated [`ProviderConfig`]
+//! into a live adapter; the worker environment is one source of config (the
+//! managed connection, i.e. our own provider accounts).
+use super::{
+    ProviderError,
+    contract::Provider,
+    manifest::{API_KEY, ProviderManifest},
+};
+use std::{collections::BTreeMap, sync::Arc};
+use zuse_protocol::cloud_computers::ProviderId;
+
+pub trait ProviderPlugin: Sync {
+    fn manifest(&self) -> &'static ProviderManifest;
+    fn connect(&self, config: &ProviderConfig) -> Result<Arc<dyn Provider>, ProviderError>;
+}
+
+/// Every plugin, in [`super::manifest::ALL`] order.
+pub static PLUGINS: &[&dyn ProviderPlugin] = &[
+    &super::boxd::PLUGIN,
+    &super::boat::PLUGIN,
+    &super::e2b::PLUGIN,
+    &super::daytona::PLUGIN,
+    &super::prized::PLUGIN,
+];
+
+pub fn plugin(id: ProviderId) -> &'static dyn ProviderPlugin {
+    *PLUGINS
+        .iter()
+        .find(|plugin| plugin.manifest().id == id)
+        .expect("every provider has a plugin")
+}
+
+/// Why a connection's config is incomplete. Carries the field's environment
+/// variable name, never its value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfigError {
+    /// A required field is not set: the provider is not configured.
+    Missing(&'static str),
+    /// A required field is set but empty.
+    Empty(&'static str),
+}
+
+/// A provider's config, holding only fields its manifest declares, with every
+/// required field present and non-empty. Optional fields keep the value they
+/// were given, empty included, so adapters see what the environment said.
+/// Deliberately not Serialize; Debug lists field names only.
+pub struct ProviderConfig {
+    manifest: &'static ProviderManifest,
+    values: BTreeMap<&'static str, String>,
+}
+impl std::fmt::Debug for ProviderConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderConfig")
+            .field("provider", &self.manifest.id)
+            .field("fields", &self.values.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+impl ProviderConfig {
+    /// Reads each manifest field from `env` (by its environment variable).
+    pub fn from_env(
+        manifest: &'static ProviderManifest,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self, ConfigError> {
+        let mut values = BTreeMap::new();
+        for field in manifest.config {
+            match env(field.env) {
+                Some(value) if field.required && value.is_empty() => {
+                    return Err(ConfigError::Empty(field.env));
+                }
+                Some(value) => {
+                    values.insert(field.name, value);
+                }
+                None if field.required => return Err(ConfigError::Missing(field.env)),
+                None => {}
+            }
+        }
+        Ok(Self { manifest, values })
+    }
+    /// The managed connection: config from this process's environment.
+    pub fn managed(manifest: &'static ProviderManifest) -> Result<Self, ConfigError> {
+        Self::from_env(manifest, |name| std::env::var(name).ok())
+    }
+    pub fn provider(&self) -> ProviderId {
+        self.manifest.id
+    }
+    pub fn get(&self, name: &str) -> Option<&str> {
+        self.values.get(name).map(String::as_str)
+    }
+    /// The API key, for an adapter of `id`. Refuses another provider's config.
+    pub fn api_key_for(&self, id: ProviderId) -> Result<String, ProviderError> {
+        if self.manifest.id != id {
+            return Err(ProviderError::Rejected);
+        }
+        self.get(API_KEY)
+            .map(str::to_owned)
+            .ok_or(ProviderError::Rejected)
+    }
+}
+
+/// Deploy preflight for the managed connection: fields that parse but would
+/// make every first start fail at the provider.
+pub(crate) fn managed_preflight(env: impl Fn(&str) -> Option<String>) -> Vec<&'static str> {
+    let set = |name: &str| env(name).is_some_and(|value| !value.trim().is_empty());
+    let mut errors = Vec::new();
+    for plugin in PLUGINS {
+        let config = plugin.manifest().config;
+        if !config.iter().filter(|f| f.required).all(|f| set(f.env)) {
+            continue;
+        }
+        for field in config {
+            if let Some(error) = field.managed_preflight.filter(|_| !set(field.env)) {
+                errors.push(error);
+            }
+        }
+    }
+    errors
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::providers::manifest::{self, ALL};
+
+    #[test]
+    fn plugins_follow_manifests() {
+        assert_eq!(PLUGINS.len(), ALL.len());
+        for (each, manifest) in PLUGINS.iter().zip(ALL) {
+            assert_eq!(each.manifest(), manifest);
+            assert_eq!(plugin(manifest.id).manifest().id, manifest.id);
+        }
+    }
+
+    /// `ProviderId::api_key_env` guards workload secrets; it must name each
+    /// manifest's API key, and every secret field must be guarded.
+    #[test]
+    fn api_key_env_matches_manifest_config() {
+        for id in ProviderId::ALL {
+            let m = manifest::manifest(id);
+            let key = m.field(API_KEY).expect("every provider takes an API key");
+            assert_eq!(key.env, id.api_key_env(), "{id:?}");
+            assert!(key.secret && key.required, "{id:?}");
+            for field in m.config {
+                assert_eq!(
+                    field.secret,
+                    ProviderId::is_api_key_env(field.env),
+                    "{id:?} {}",
+                    field.name
+                );
+            }
+            let mut names: Vec<_> = m.config.iter().map(|f| f.name).collect();
+            names.sort();
+            names.dedup();
+            assert_eq!(names.len(), m.config.len(), "{id:?} repeats a field");
+        }
+    }
+
+    #[test]
+    fn env_vars_are_unchanged() {
+        let envs = |id| {
+            manifest::manifest(id)
+                .config
+                .iter()
+                .map(|f| f.env)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            envs(ProviderId::Boxd),
+            [
+                "BOXD_API_KEY",
+                "BOXD_ORG",
+                "BOXD_BASE_URL",
+                "ZUSE_CLOUD_BOXD_SLEEP_MODE"
+            ]
+        );
+        assert_eq!(envs(ProviderId::Boat), ["BOAT_API_KEY"]);
+        assert_eq!(
+            envs(ProviderId::E2b),
+            ["E2B_API_KEY", "E2B_MAX_TIMEOUT_SECONDS"]
+        );
+        assert_eq!(
+            envs(ProviderId::Daytona),
+            ["DAYTONA_API_KEY", "DAYTONA_SANDBOX_CLASS", "DAYTONA_TARGET"]
+        );
+        assert_eq!(envs(ProviderId::Prized), ["PRIZED_API_KEY"]);
+    }
+
+    #[test]
+    fn config_from_env() {
+        let boxd = &crate::providers::boxd::MANIFEST;
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| (*v).to_owned())
+            }
+        };
+        assert_eq!(
+            ProviderConfig::from_env(boxd, env(&[])).unwrap_err(),
+            ConfigError::Missing("BOXD_API_KEY")
+        );
+        assert_eq!(
+            ProviderConfig::from_env(boxd, env(&[("BOXD_API_KEY", "")])).unwrap_err(),
+            ConfigError::Empty("BOXD_API_KEY")
+        );
+        let config = ProviderConfig::from_env(
+            boxd,
+            env(&[
+                ("BOXD_API_KEY", "k"),
+                ("BOXD_BASE_URL", ""),
+                ("E2B_API_KEY", "other"),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(config.provider(), ProviderId::Boxd);
+        assert_eq!(config.get(API_KEY), Some("k"));
+        // Optional fields keep an empty value; undeclared variables are ignored.
+        assert_eq!(config.get("base_url"), Some(""));
+        assert_eq!(config.get("organization"), None);
+        assert_eq!(config.values.len(), 2);
+        assert_eq!(config.api_key_for(ProviderId::Boxd).unwrap(), "k");
+        assert_eq!(
+            config.api_key_for(ProviderId::Boat).unwrap_err(),
+            ProviderError::Rejected
+        );
+        // Debug never shows values.
+        assert!(!format!("{config:?}").contains("\"k\""));
+        // Another provider's config never builds this adapter.
+        let boat = ProviderConfig::from_env(
+            &crate::providers::boat::MANIFEST,
+            env(&[("BOAT_API_KEY", "k")]),
+        )
+        .unwrap();
+        assert!(crate::providers::boxd::Boxd::from_config(&boat).is_err());
+        assert!(super::super::boxd::PLUGIN.connect(&boat).is_err());
+    }
+
+    /// Every migration in `names` order, into a fresh schema; returns the
+    /// CHECK constraints that still name a provider.
+    async fn provider_checks_after(names: Vec<String>) -> Vec<String> {
+        let url =
+            std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").expect("isolated PostgreSQL required");
+        assert!(matches!(
+            reqwest::Url::parse(&url).unwrap().host_str(),
+            Some("localhost" | "127.0.0.1" | "::1")
+        ));
+        let admin = sqlx::PgPool::connect(&url).await.unwrap();
+        let schema = format!("slugs_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+            .execute(&admin)
+            .await
+            .unwrap();
+        let scope = schema.clone();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .after_connect(move |connection, _| {
+                let scope = scope.clone();
+                Box::pin(async move {
+                    sqlx::query(&format!("SET search_path={scope}"))
+                        .execute(connection)
+                        .await?;
+                    Ok(())
+                })
+            })
+            .connect(&url)
+            .await
+            .unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+        for name in names {
+            let sql = std::fs::read_to_string(root.join(&name)).unwrap();
+            sqlx::raw_sql(&sql)
+                .execute(&pool)
+                .await
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+        let names = ProviderId::ALL.map(|id| id.as_str()).join("|");
+        let checks: Vec<String> = sqlx::query_scalar(
+            "SELECT conrelid::regclass::text||'.'||conname FROM pg_constraint \
+             WHERE connamespace=$1::regnamespace AND contype='c' \
+             AND pg_get_constraintdef(oid) ~ $2 ORDER BY 1",
+        )
+        .bind(&schema)
+        .bind(format!("'({names})'"))
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+            .execute(&admin)
+            .await
+            .unwrap();
+        checks
+    }
+
+    #[tokio::test]
+    #[ignore = "requires explicit isolated localhost PostgreSQL"]
+    async fn migrations_leave_no_provider_name_checks() {
+        // The release manifest (`infra/cloud/database.py`), in order.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let manifest = std::fs::read_to_string(root.join("../../infra/cloud/database.py")).unwrap();
+        let start = manifest.find("FILES = (").unwrap();
+        let end = start + manifest[start..].find(')').unwrap();
+        let release: Vec<String> = manifest[start..end]
+            .split('"')
+            .filter(|item| item.ends_with(".sql"))
+            .map(str::to_owned)
+            .collect();
+        assert!(release.iter().any(|name| name == "0066_provider_slugs.sql"));
+        assert_eq!(provider_checks_after(release).await, Vec::<String>::new());
+        // Every migration, optional project cache tables included.
+        let mut all: Vec<String> = std::fs::read_dir(root.join("migrations"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.ends_with(".sql") && name != "0022_computer_recreations.sql")
+            .collect();
+        all.sort();
+        let before: Vec<String> = all
+            .iter()
+            .filter(|name| name.as_str() < "0066")
+            .cloned()
+            .collect();
+        assert_eq!(provider_checks_after(before).await.len(), 7);
+        assert_eq!(provider_checks_after(all).await, Vec::<String>::new());
+    }
+}

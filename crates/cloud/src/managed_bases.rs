@@ -48,7 +48,9 @@ fn validate_provider_binding(
     artifact: &str,
     binding: Option<&crate::providers::artifact::ArtifactBinding>,
 ) -> Result<(), ApiError> {
-    if provider == ProviderId::E2b && binding.is_none() {
+    if crate::providers::manifest::manifest(provider).requires_artifact_binding()
+        && binding.is_none()
+    {
         return Err(ApiError::bad_request(
             "managed_base_provider_version_required",
         ));
@@ -428,7 +430,7 @@ fn manifest_settings(
     }
     if manifest.rust_memory_sleep_version == Some(1)
         && capabilities.preserves_memory
-        && matches!(provider, ProviderId::Boxd | ProviderId::E2b)
+        && crate::providers::manifest::manifest(provider).memory_sleep
     {
         settings["rustMemorySleepVersion"] = json!(1);
     }

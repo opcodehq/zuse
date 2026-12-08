@@ -27,6 +27,22 @@ impl SandboxClass {
         }
     }
 }
+pub const MANIFEST: super::manifest::ProviderManifest = super::manifest::ProviderManifest {
+    config: &[
+        super::manifest::ConfigField::api_key("DAYTONA_API_KEY"),
+        super::manifest::ConfigField::optional("sandbox_class", "DAYTONA_SANDBOX_CLASS"),
+        super::manifest::ConfigField::optional("target", "DAYTONA_TARGET"),
+    ],
+    id: zuse_protocol::cloud_computers::ProviderId::Daytona,
+    layout: super::manifest::MachineLayout::Root,
+    memory_sleep: false,
+    first_start: super::manifest::FirstStart::SnapshotResume,
+    initial_bootstrap: None,
+    artifact_binding: super::manifest::ArtifactBinding::Forbidden,
+    images: super::manifest::ImageStrategy::None,
+    running_limit: false,
+};
+
 pub struct Daytona {
     pub(super) rest: Rest,
     class: SandboxClass,
@@ -60,6 +76,19 @@ impl Daytona {
                 "https://toolbox.daytona.io".into(),
             ],
         })
+    }
+    /// `sandbox_class` is `container` (the default) or `linux-vm`.
+    pub fn from_config(config: &super::plugin::ProviderConfig) -> Result<Self, ProviderError> {
+        let class = match config.get("sandbox_class").unwrap_or("container") {
+            "container" => SandboxClass::Container,
+            "linux-vm" => SandboxClass::LinuxVm,
+            _ => return Err(ProviderError::Rejected),
+        };
+        Self::new(
+            config.api_key_for(MANIFEST.id)?,
+            class,
+            config.get("target").map(str::to_owned),
+        )
     }
     fn machine(&self, value: &Value) -> Result<Machine, ProviderError> {
         if value["sandboxClass"] != self.class.as_str() {
@@ -381,5 +410,19 @@ impl Provider for Daytona {
             .await
             .map_err(|_| ProviderError::OutcomeUnknown)?;
         Ok(())
+    }
+}
+
+pub struct Plugin;
+pub static PLUGIN: Plugin = Plugin;
+impl super::plugin::ProviderPlugin for Plugin {
+    fn manifest(&self) -> &'static super::manifest::ProviderManifest {
+        &MANIFEST
+    }
+    fn connect(
+        &self,
+        config: &super::plugin::ProviderConfig,
+    ) -> Result<std::sync::Arc<dyn super::contract::Provider>, ProviderError> {
+        Ok(std::sync::Arc::new(Daytona::from_config(config)?))
     }
 }

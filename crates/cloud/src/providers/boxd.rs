@@ -15,6 +15,28 @@ struct Token {
     expires_at: u64,
 }
 
+pub const MANIFEST: super::manifest::ProviderManifest = super::manifest::ProviderManifest {
+    config: &[
+        super::manifest::ConfigField::api_key("BOXD_API_KEY"),
+        super::manifest::ConfigField::optional("organization", "BOXD_ORG"),
+        super::manifest::ConfigField {
+            // Managed base snapshots live in one cluster; the default endpoint
+            // answers NOT_FOUND for them, so every create would be rejected.
+            managed_preflight: Some("BOXD_BASE_URL is required when BOXD_API_KEY is set"),
+            ..super::manifest::ConfigField::optional("base_url", "BOXD_BASE_URL")
+        },
+        super::manifest::ConfigField::optional("sleep_mode", SleepMode::ENV),
+    ],
+    id: zuse_protocol::cloud_computers::ProviderId::Boxd,
+    layout: super::manifest::MachineLayout::Root,
+    memory_sleep: true,
+    first_start: super::manifest::FirstStart::SnapshotResume,
+    initial_bootstrap: Some("stopped-memory-snapshot-v1"),
+    artifact_binding: super::manifest::ArtifactBinding::Forbidden,
+    images: super::manifest::ImageStrategy::Snapshot,
+    running_limit: false,
+};
+
 /// Infrastructure credentials stay server-side and are deliberately not Debug/Serialize.
 pub struct Boxd {
     http: reqwest::Client,
@@ -230,6 +252,19 @@ impl Boxd {
             size_checks: (10, Duration::from_millis(500)),
             memory_sleep: SleepMode::default(),
         })
+    }
+
+    /// The adapter for a connection: API key, organization and endpoint.
+    /// Sleep mode is a lifecycle setting, applied by [`PLUGIN`] only.
+    pub fn from_config(config: &super::plugin::ProviderConfig) -> Result<Self, ProviderError> {
+        let provider = Self::new(
+            config.api_key_for(MANIFEST.id)?,
+            config.get("organization").map(str::to_owned),
+        )?;
+        match config.get("base_url") {
+            Some(base) => provider.with_base_url(base),
+            None => Ok(provider),
+        }
     }
 
     pub fn with_sleep_mode(mut self, mode: SleepMode) -> Self {
@@ -981,6 +1016,23 @@ fn usage(report: wire::VmUsage) -> Result<Usage, ProviderError> {
         complete: report.complete,
         running_seconds: report.seconds.map_or(0, |seconds| seconds.running),
     })
+}
+
+pub struct Plugin;
+pub static PLUGIN: Plugin = Plugin;
+impl super::plugin::ProviderPlugin for Plugin {
+    fn manifest(&self) -> &'static super::manifest::ProviderManifest {
+        &MANIFEST
+    }
+    fn connect(
+        &self,
+        config: &super::plugin::ProviderConfig,
+    ) -> Result<std::sync::Arc<dyn super::contract::Provider>, ProviderError> {
+        let mode = SleepMode::parse(config.get("sleep_mode"))?;
+        Ok(std::sync::Arc::new(
+            Boxd::from_config(config)?.with_sleep_mode(mode),
+        ))
+    }
 }
 
 #[cfg(test)]
