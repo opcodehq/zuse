@@ -69,6 +69,44 @@ fn progress_stream(
     .boxed()
 }
 
+/// What the destination says to continue a turn the move stopped.
+pub(crate) const CONTINUE_PROMPT: &str = "Continue the task that was interrupted by the move.";
+
+/// The queue a moved chat starts with, and whether it stays paused. A turn
+/// the move stopped continues first (the "what moved" note leads its
+/// prompt), then the messages queued on the source, in order. Without an
+/// interrupted turn nothing starts on its own: carried messages keep the
+/// source's pause.
+pub(crate) fn moved_queue(
+    conversation: &serde_json::Value,
+    chat_id: &str,
+    device: &str,
+) -> (Vec<zuse_doc::QueuedMessage>, bool) {
+    let interrupted = conversation["interrupted"] == true;
+    let mut rows = Vec::new();
+    if interrupted {
+        let mut message =
+            zuse_doc::QueuedMessage::new(format!("{chat_id}-continue"), CONTINUE_PROMPT, device);
+        message.issued_at = crate::now_ms();
+        rows.push(message);
+    }
+    for row in conversation["queued"].as_array().into_iter().flatten() {
+        let (Some(id), Some(text)) = (row["id"].as_str(), row["text"].as_str()) else {
+            continue;
+        };
+        if id.is_empty() || text.trim().is_empty() {
+            continue;
+        }
+        let mut message = zuse_doc::QueuedMessage::new(id.to_owned(), text, device);
+        if let Some(at) = row["issuedAt"].as_i64() {
+            message.issued_at = at;
+        }
+        rows.push(message);
+    }
+    let paused = !interrupted && conversation["queuePaused"] == true;
+    (rows, paused)
+}
+
 impl EngineRpc {
     pub(super) async fn move_cloud_chat(
         &self,
@@ -217,12 +255,14 @@ impl EngineRpc {
         }
         let chat_id = moved_chat_id(&id);
         if handoff.state == State::Preparing {
-            // The fence admits only interrupts now; the computer waits for
-            // the turn to stop before it captures.
+            // The export starts first, so the computer sees whether a turn
+            // was running before the interrupt stops it (the destination then
+            // continues that turn). The fence admits only interrupts now; the
+            // computer waits for the turn to stop before it captures.
+            server.export(&handoff).await?;
             if let Err(error) = server.interrupt(&handoff.session_id).await {
                 tracing::info!(error = %error, "Handoff interrupt not admitted");
             }
-            server.export(&handoff).await?;
         }
         let mut uploading_at = None;
         let deadline = Instant::now() + UPLOAD_WAIT;
@@ -346,7 +386,14 @@ impl EngineRpc {
             &request.destination_name,
         );
         self.sessions.set_handoff_note(&chat_id, &note)?;
+        let (rows, paused) = moved_queue(&opened.manifest.conversation, &chat_id, &device);
+        if !rows.is_empty() {
+            self.doc_host.queue_moved_rows(&chat_id, &rows)?;
+        }
         server.complete(&id, &device, &chat_id).await?;
+        if !rows.is_empty() {
+            self.doc_host.release_moved_queue(&chat_id, paused)?;
+        }
         let timings = MoveTimings {
             prepare_ms,
             upload_ms,

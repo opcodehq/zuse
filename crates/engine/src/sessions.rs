@@ -17,7 +17,10 @@
 //! Every dying path must instead carry its own visible error (child crash with stderr,
 //! spawn failure, stream error, engine-restart recovery).
 
+mod handoff_fence;
 mod usage_resume;
+
+pub(crate) use handoff_fence::HandoffFence;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -321,6 +324,10 @@ struct Inner {
     execution: crate::execution::ExecutionAdmission,
     filesystem_gate: Arc<tokio::sync::RwLock<()>>,
     filesystem_admissions: Mutex<HashMap<String, usize>>,
+    /// Chats a handoff capture is reading the folder of: their new turns
+    /// wait until it finishes (see [`handoff_fence`]).
+    handoff_fenced: Mutex<HashMap<String, usize>>,
+    handoff_released: tokio::sync::Notify,
     voice: crate::voice::VoiceManager,
     device_id: String,
     /// The engine is shutting down: dying runs re-dispatch nothing.
@@ -569,6 +576,8 @@ impl SessionsEngine {
                 execution: crate::execution::ExecutionAdmission::default(),
                 filesystem_gate: Arc::new(tokio::sync::RwLock::new(())),
                 filesystem_admissions: Mutex::new(HashMap::new()),
+                handoff_fenced: Mutex::new(HashMap::new()),
+                handoff_released: tokio::sync::Notify::new(),
                 voice: crate::voice::VoiceManager::default(),
                 device_id,
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
@@ -1219,7 +1228,7 @@ impl SessionsEngine {
         idle: bool,
         turn_protection: Option<Arc<str>>,
     ) -> Result<String, EngineError> {
-        let admission = self.filesystem_admission().await;
+        let admission = self.chat_admission(chat_id).await;
         self.require_unarchived(chat_id)?;
         if !idle {
             let user_id = message_id.get_or_insert_with(new_id);
@@ -1807,7 +1816,7 @@ impl SessionsEngine {
         message_id: Option<String>,
         issued_at: i64,
     ) -> Result<SteerOutcome, EngineError> {
-        let admission = self.filesystem_admission().await;
+        let admission = self.chat_admission(chat_id).await;
         self.require_unarchived(chat_id)?;
         let _activity = self.claim_filesystem_admission(chat_id);
         drop(admission);

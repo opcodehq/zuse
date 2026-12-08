@@ -22,6 +22,10 @@ pub struct ChatCapture {
 /// running turn has stopped.
 pub const CHAT_RUNNING: &str = "cloud_handoff_chat_running";
 
+mod prepare;
+use prepare::queued_rows;
+pub use prepare::{HandoffTurn, same_folder};
+
 impl EngineRpc {
     /// Make transcript entries portable, or explain why they are not yet.
     /// Resolves historical input requests and returns the full tool results
@@ -160,38 +164,38 @@ impl EngineRpc {
         Ok(outputs)
     }
 
+    /// The chat's session status on this computer, if it has one.
+    pub fn chat_turn_status(&self, chat_id: &str) -> Option<zuse_protocol::SessionStatus> {
+        self.sessions.session_status(chat_id).map(|s| s.status)
+    }
+
     /// Capture `chat_id` for a move to a device: its checkout (format 2), its
-    /// whole transcript, and its agent CLI's session log when that CLI can
-    /// resume it elsewhere. Refuses while any chat on this computer runs,
-    /// since they share the checkout.
-    pub async fn capture_chat_handoff(&self, chat_id: &str) -> Result<ChatCapture, RpcError> {
+    /// whole transcript, its queued messages and its agent CLI's session log
+    /// when that CLI can resume it elsewhere. Refuses with [`CHAT_RUNNING`]
+    /// while the chat's own turn runs (the caller waits for the stop it
+    /// asked for), and when another chat works in the same folder. `turn`
+    /// says what the handoff did to the chat's turn, for the destination.
+    pub async fn capture_chat_handoff(
+        &self,
+        chat_id: &str,
+        turn: HandoffTurn,
+    ) -> Result<ChatCapture, RpcError> {
         let started = std::time::Instant::now();
-        let guard = self.sessions.archive_exclusive().await;
+        let prepared = self
+            .prepare_handoff_capture(
+                chat_id,
+                false,
+                "Move an active chat from the computer it runs on.",
+            )
+            .await?;
+        let turn = HandoffTurn {
+            interrupted: turn.interrupted || prepared.turn.interrupted,
+            approval_cancelled: turn.approval_cancelled || prepared.turn.approval_cancelled,
+        };
+        let (chat, fence) = (prepared.chat, prepared.fence);
         let failed = |e: crate::EngineError| RpcError::Failed(e.to_string());
-        let chat = self
-            .workspace
-            .chat(chat_id)
-            .map_err(failed)?
-            .ok_or_else(|| RpcError::Failed("The chat to move is missing.".into()))?;
-        if chat.device_id != self.doc_host.device_id() || chat.archived {
-            return Err(RpcError::Failed(
-                "Move an active chat from the computer it runs on.".into(),
-            ));
-        }
-        if self.sessions.any_active() || self.sessions.holds_background_work(&chat.id) {
-            return Err(RpcError::Failed(CHAT_RUNNING.into()));
-        }
         let doc = self.doc_host.open(&chat.id).map_err(failed)?;
-        if !doc
-            .doc()
-            .read_queue()
-            .map_err(|e| RpcError::Failed(e.to_string()))?
-            .is_empty()
-        {
-            return Err(RpcError::Failed(
-                "Send or remove queued messages before moving this chat.".into(),
-            ));
-        }
+        let queued = queued_rows(&doc, true)?;
         let mut messages = doc
             .doc()
             .read_entries()
@@ -240,9 +244,13 @@ impl EngineRpc {
             "messages": messages,
             "toolOutputs": tool_outputs,
             "harnessSession": harness_session,
+            "queued": queued,
+            "queuePaused": prepared.queue_paused,
+            "interrupted": turn.interrupted,
+            "approvalCancelled": turn.approval_cancelled,
         });
         tokio::task::spawn_blocking(move || {
-            let _guard = guard;
+            let _fence = fence;
             let checkpoint =
                 zuse_handoff::v2::capture(std::path::Path::new(&cwd), conversation, attachments)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
@@ -271,26 +279,31 @@ impl EngineRpc {
         tokio::spawn(async move {
             if exporting {
                 let request: wire::ExportRequest = parse_params(params)?;
-                let guard = this.sessions.archive_exclusive().await;
+                // Refuse what can't move before a running turn is stopped.
+                let local = this.workspace.chat(&request.chat_id).ok().flatten()
+                    .is_some_and(|chat| chat.device_id == this.doc_host.device_id() && !chat.archived);
+                if local && let Ok(doc) = this.doc_host.open(&request.chat_id) {
+                    queued_rows(&doc, false)?;
+                    let mut messages = doc.doc().read_entries().map_err(|e| RpcError::Failed(e.to_string()))?;
+                    this.portable_history(&mut messages)?;
+                }
+                let prepared = this
+                    .prepare_handoff_capture(
+                        &request.chat_id,
+                        true,
+                        "Export an active conversation on its owning computer.",
+                    )
+                    .await?;
+                let (chat, fence, turn) = (prepared.chat, prepared.fence, prepared.turn);
                 let failed = |e: crate::EngineError| RpcError::Failed(e.to_string());
-                let chat = this.workspace.chat(&request.chat_id).map_err(failed)?
-                    .ok_or_else(|| RpcError::Failed("The source conversation is missing.".into()))?;
-                if chat.device_id != this.doc_host.device_id() || chat.archived {
-                    return Err(RpcError::Failed("Export an active conversation on its owning computer.".into()));
-                }
-                if this.sessions.any_active() || this.sessions.holds_background_work(&chat.id) {
-                    return Err(RpcError::Failed("Wait until no chat on this computer is running, then prepare the handoff again.".into()));
-                }
                 let doc = this.doc_host.open(&chat.id).map_err(failed)?;
-                if !doc.doc().read_queue().map_err(|e| RpcError::Failed(e.to_string()))?.is_empty() {
-                    return Err(RpcError::Failed("Send or remove queued messages before exporting a checkpoint.".into()));
-                }
+                let queued = queued_rows(&doc, false)?;
                 let mut messages = doc.doc().read_entries().map_err(|e| RpcError::Failed(e.to_string()))?;
                 let tool_outputs = this.portable_history(&mut messages)?;
                 let cwd = chat.cwd.clone().ok_or_else(|| RpcError::Failed("This conversation has no working directory.".into()))?;
-                let conversation = serde_json::json!({"version":1,"sourceChatId":chat.id,"title":chat.title,"config":chat.config,"messages":messages,"toolOutputs":tool_outputs});
+                let conversation = serde_json::json!({"version":1,"sourceChatId":chat.id,"title":chat.title,"config":chat.config,"messages":messages,"toolOutputs":tool_outputs,"queued":queued,"queuePaused":prepared.queue_paused,"interrupted":turn.interrupted,"approvalCancelled":turn.approval_cancelled});
                 tokio::task::spawn_blocking(move || {
-                    let _guard = guard;
+                    let _fence = fence;
                     let checkpoint = zuse_handoff::capture(std::path::Path::new(&cwd), conversation)
                         .map_err(|e| RpcError::Failed(e.to_string()))?;
                     let size_bytes = checkpoint.bytes.len();

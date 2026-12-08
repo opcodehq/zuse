@@ -31,6 +31,8 @@ pub const RESTORED_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 pub const FAILED_TTL_MS: i64 = 60 * 60 * 1000;
 
 pub const RUNTIME_UPDATE_REQUIRED: &str = "cloud_handoff_runtime_update_required";
+/// Sent by servers that refused a handoff while any other chat on the
+/// computer ran; current servers leave that to the runtime's folder check.
 pub const OTHER_CHAT_RUNNING: &str = "cloud_handoff_other_chat_running";
 pub const IN_PROGRESS: &str = "cloud_handoff_in_progress";
 pub const CHAT_MOVED: &str = "cloud_chat_moved";

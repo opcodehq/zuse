@@ -3105,7 +3105,10 @@ impl EngineRpc {
             return self.code_review(method, params).await;
         }
         let _filesystem_admission = if spec.admission == methods::Admission::Filesystem {
-            let lease = self.sessions.filesystem_admission().await;
+            let lease = match params["chatId"].as_str() {
+                Some(id) => self.sessions.chat_admission(id).await,
+                None => self.sessions.filesystem_admission().await,
+            };
             if let Some(id) = params["chatId"].as_str() {
                 if self
                     .workspace
