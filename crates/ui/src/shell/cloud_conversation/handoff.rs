@@ -307,9 +307,26 @@ impl CloudConversation {
             );
             return out;
         }
+        // A running turn is stopped first; other chats on the computer go on.
+        let state = self.state.read(cx);
+        let turn_running = state.selected_chat.as_deref().is_some_and(|chat| {
+            state.sessions.iter().any(|session| {
+                session.chat_id == chat
+                    && matches!(
+                        session.status,
+                        zuse_protocol::SessionStatus::Working
+                            | zuse_protocol::SessionStatus::AwaitingInput
+                    )
+            })
+        });
         let handoff = &self.computer.handoff;
         let running = handoff.run.is_some();
         let label: SharedString = match (&handoff.progress, &handoff.destination) {
+            (Some(progress), Some(_))
+                if running && progress.stage == MoveStage::Preparing && turn_running =>
+            {
+                "Stopping this turn…".into()
+            }
             (Some(progress), Some(name)) if running => {
                 format!("{} {name}", stage_label(progress.stage)).into()
             }
@@ -371,7 +388,11 @@ impl CloudConversation {
                 .tip(error)
             })
             .when(error.is_none() && !updating, |body| {
-                body.tip("Move this chat and its changes to a device")
+                body.tip(if turn_running {
+                    "Stop this turn and move this chat and its changes to a device"
+                } else {
+                    "Move this chat and its changes to a device"
+                })
             })
             .when(updating, |body| body.tip(UPDATING_TIP));
         out.push(self.submenu_row(

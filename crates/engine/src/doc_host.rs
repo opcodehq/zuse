@@ -4532,6 +4532,79 @@ impl DocHost {
         sessions.terminate(chat_id).await
     }
 
+    /// Run `f` while no queued message of `chat_id` can start: a drain
+    /// already sending one finishes first. A handoff stops and captures the
+    /// chat inside it.
+    pub(crate) async fn with_queue_held<T, F, Fut>(
+        &self,
+        chat_id: &str,
+        f: F,
+    ) -> Result<T, EngineError>
+    where
+        F: FnOnce(Arc<ChatDocHandle>) -> Fut,
+        Fut: std::future::Future<Output = T>,
+    {
+        let handle = self.open_local(chat_id)?;
+        let _drain = handle.drain_lock.lock().await;
+        Ok(f(handle.clone()).await)
+    }
+
+    /// The Stop button's teardown for a handoff, inside
+    /// [`Self::with_queue_held`]: the queue pauses and the runtime ends with
+    /// everything it started. Unlike Stop, messages held for the turn's end
+    /// stay queued, so they move with the chat.
+    pub(crate) async fn stop_turn_for_handoff(
+        &self,
+        handle: &Arc<ChatDocHandle>,
+    ) -> Result<bool, EngineError> {
+        let Some(sessions) = self.sessions() else {
+            return Err(EngineError::Other("sessions engine not wired".into()));
+        };
+        handle.set_queue_paused(true);
+        sessions.interrupt(&handle.chat_id).await
+    }
+
+    /// Put moved queue rows on a chat that has just arrived, after any it
+    /// already has (a retried move adds nothing twice). The queue stays
+    /// paused; [`Self::release_moved_queue`] starts it.
+    pub(crate) fn queue_moved_rows(
+        &self,
+        chat_id: &str,
+        rows: &[QueuedMessage],
+    ) -> Result<(), EngineError> {
+        let handle = self.open_local(chat_id)?;
+        handle.set_queue_paused(true);
+        let existing: std::collections::HashSet<String> = handle
+            .doc
+            .read_queue()?
+            .into_iter()
+            .map(|row| row.id)
+            .chain(handle.doc.read_entries()?.into_iter().map(|entry| entry.id))
+            .collect();
+        for row in rows {
+            if !existing.contains(&row.id) {
+                handle.doc.push_queued(row)?;
+            }
+        }
+        handle.publish_queue();
+        self.flush_chat_checked(&handle)
+    }
+
+    /// Let a moved chat's queue run (or keep it paused) and drain it.
+    pub(crate) fn release_moved_queue(
+        &self,
+        chat_id: &str,
+        paused: bool,
+    ) -> Result<(), EngineError> {
+        let handle = self.open_local(chat_id)?;
+        handle.set_queue_paused(paused);
+        if !paused {
+            let host = self.clone();
+            tokio::spawn(async move { host.drain_queue(&handle).await });
+        }
+        Ok(())
+    }
+
     /// Stop the active turn without treating the resulting Idle transition as
     /// permission to release the next queued message. The same lock used by
     /// drains closes the race between clicking Cancel and the status watcher.
@@ -5232,7 +5305,7 @@ impl DocHost {
         let source = source.filter(|source| source.is_slack());
         let handle = self.open_local(chat_id)?;
         let exclusive = handle.mailbox_admission.lock().await;
-        let filesystem = sessions.filesystem_admission().await;
+        let filesystem = sessions.chat_admission(chat_id).await;
         self.require_unarchived(chat_id)?;
         let commands = handle.doc.read_commands()?;
         let canonical = self.inner.canonical_cloud_commands.load(Ordering::Acquire);

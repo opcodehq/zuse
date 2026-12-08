@@ -10,13 +10,16 @@ Order of operations:
 
 1. The destination engine creates a handoff record on the server. From then on
    the server admits no new command for that cloud chat (the fence). The
-   server refuses when another chat on the same cloud computer is running,
-   because the computer is stopped at the end, and when the runtime lacks the
-   `rust-chat-handoff-v1` capability ("Update computer to hand off").
-2. The current turn is interrupted. The cloud computer captures a checkpoint
-   (format 2, below) from its checkout and its own transcript, and uploads it
-   to R2 through presigned part links minted for that record. Bytes never pass
-   through the API server or Postgres.
+   server refuses when the runtime lacks the `rust-chat-handoff-v1`
+   capability ("Update computer to hand off") and when messages are queued
+   on the server. Other chats on the computer do not block it.
+2. The export starts, then the current turn is interrupted, so the computer
+   sees whether a turn was running. It waits for the turn to stop, captures a
+   checkpoint (format 2, below) from its checkout and its own transcript, and
+   uploads it to R2 through presigned part links minted for that record.
+   Bytes never pass through the API server or Postgres. The capture is
+   refused, naming the chat, only when another chat works in the same folder
+   (see "Capture fence").
 3. The destination claims the record (only one claim can succeed), downloads
    the parts through presigned GET links, fetches the base commit from GitHub
    with its own credentials and restores the checkpoint into
@@ -30,7 +33,13 @@ Order of operations:
    its recorded working folder rewritten, so the session resumes. Otherwise a
    fresh session starts seeded from the transcript.
 5. The destination completes the record. The server marks the cloud chat
-   "Moved to <device>" and hibernates the cloud computer with its disk kept.
+   "Moved to <device>" and hibernates the cloud computer with its disk kept,
+   unless another chat on it is still running.
+6. When the move stopped a running turn, the destination continues it: the
+   first queued message is "Continue the task that was interrupted by the
+   move.", led by the "what moved" note (which also says when a pending
+   approval was cancelled), followed by the messages that were queued on the
+   source. An idle chat starts nothing on its own.
    The checkpoint is deleted a day after a successful restore.
 
 A handoff never pushes to GitHub. A failure before completion releases the
@@ -58,6 +67,21 @@ computers.
   and visuals arrive as named placeholders.
 - The note is stored under the engine's data folder and put in front of the
   next prompt once, so a restart before that prompt keeps it.
+
+### Capture fence
+
+A capture reads the chat's folder, so no agent may write there meanwhile.
+The engine resolves the chat's Git worktree root and fences only the chats
+whose folder is inside it or contains it: under the computer-wide archive
+lock (briefly) it checks that none of them has a turn, background work, a
+turn being admitted or a voice call, then registers them in a per-chat fence
+and releases the lock. Their new turns and steers wait for the capture;
+chats in other folders keep running. Another running chat in the folder
+refuses the capture with "“<title>” is working in the same folder." A
+running turn of the chat itself is stopped as the Stop button does (queue
+paused; messages held for the turn's end stay queued), settled and flushed
+before the capture. The checkpoint's conversation records `interrupted`,
+`approvalCancelled`, `queued` and `queuePaused`.
 
 ### Checkpoint format 2
 
@@ -159,8 +183,8 @@ repository remote from its trusted project configuration.
 The engine exposes two device-addressable RPCs:
 
 1. `ExportTaskCheckpoint { chatId }` returns `{ path, sha256, sizeBytes }`.
-   The owning engine holds its filesystem admission barrier during capture and
-   refuses active agents, background work for that chat, and queued messages.
+   The owning engine fences the chat's folder during capture (see "Capture
+   fence"), stops the chat's own running turn, and carries queued messages.
    Conversation data contains the title, configuration and transcript, with
    historical input requests resolved, plus the full tool results (`toolOutputs`,
    keyed by the transcript's output/diff reference) saved on that computer.
@@ -193,8 +217,9 @@ ownership, and starts no execution. These RPCs are transport primitives, not a
 completed move-to-cloud feature. Local Git chats expose **Prepare handoff** in
 the conversation summary menu. It exports a checkpoint, shows progress/errors,
 and explicitly states that cloud transfer and resume are not available yet.
-Running local turns disable preparation; a chat's existing history can be
-captured between turns. No sleep hook is enabled yet.
+Preparing stops this chat's running turn first ("Stopping this turn…"); only
+another chat running in the same folder disables it, and its tooltip names
+that chat. Queued messages ride the checkpoint (text only in format 1). No sleep hook is enabled yet.
 
 ### Next: source fencing and cloud admission
 

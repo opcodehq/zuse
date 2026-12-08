@@ -331,3 +331,88 @@ async fn an_unfinished_or_failed_handoff_releases_the_chat() {
         .unwrap();
     fixture.close().await;
 }
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn another_running_chat_on_the_computer_does_not_block_a_handoff() {
+    use w::ExecutionState::{Completed, Starting};
+    let fixture = fixture(&[]).await;
+    let (control, application, objects, now) = (
+        fixture.control.clone(),
+        fixture.application.clone(),
+        fixture.objects.clone(),
+        fixture.now,
+    );
+    sqlx::raw_sql(crate::runtime::handoff::MIGRATION)
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+    execute(
+        &control,
+        &format!("launch:{WS}"),
+        &[Starting, Completed],
+        now,
+    )
+    .await;
+    advertise(&application).await;
+    // A second chat on the same computer has a turn running.
+    sqlx::query("INSERT INTO zuse_rust_task_command_sessions SELECT (jsonb_populate_record(NULL::zuse_rust_task_command_sessions, to_jsonb(s) || jsonb_build_object('session_id','session-other'))).* FROM zuse_rust_task_command_sessions s WHERE workspace_id=$1 AND session_id=$2")
+        .bind(WS).bind(SESSION).execute(&fixture.pool).await.unwrap();
+    sqlx::query("INSERT INTO zuse_rust_task_command_execution SELECT (jsonb_populate_record(NULL::zuse_rust_task_command_execution, jsonb_build_object('workspace_id',$1::text,'command_id','run:other','session_id','session-other','fingerprint','f','state','running','priority',0,'runtime_revision',0,'unknown_reviewed',false,'presentation_ciphertext','x','created_at',$2::bigint,'updated_at',$2::bigint))).*")
+        .bind(WS).bind(now).execute(&fixture.pool).await.unwrap();
+
+    let created = control
+        .handoff_create(WS, &access(), create("move-other"), now)
+        .await
+        .unwrap();
+    assert_eq!(created.state, h::State::Preparing);
+    let id = created.handoff_id.as_str();
+    let checkpoint = b"checkpoint".to_vec();
+    let size = checkpoint.len() as u64;
+    let upload = control
+        .runtime_handoff_upload(
+            WS,
+            "runtime-fixture",
+            id,
+            h::UploadStart {
+                size_bytes: size,
+                sha256: format!("{:x}", sha2::Sha256::digest(&checkpoint)),
+                source: source(),
+            },
+            now,
+        )
+        .await
+        .unwrap();
+    let key = zuse_protocol::cloud_assets::cipher::key(&upload.key).unwrap();
+    objects.put_link(
+        &upload.parts[0].url,
+        &cipher::seal(&key, id, 0, size, &checkpoint),
+    );
+    control
+        .runtime_handoff_commit(WS, "runtime-fixture", id, now)
+        .await
+        .unwrap();
+    let claim = h::Claim {
+        destination_device_id: "device-laptop".into(),
+    };
+    control
+        .handoff_claim(id, &access(), claim, now)
+        .await
+        .unwrap();
+    let completed = control
+        .handoff_complete(
+            id,
+            &access(),
+            h::Complete {
+                destination_device_id: "device-laptop".into(),
+                local_chat_id: "local-chat".into(),
+            },
+            now,
+        )
+        .await
+        .unwrap();
+    assert_eq!(completed.state, h::State::Completed);
+    // The other chat is still running, so the computer stays awake.
+    assert!(!completed.paused);
+    fixture.close().await;
+}

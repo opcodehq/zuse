@@ -18142,6 +18142,10 @@ impl Shell {
             });
         } else if route.ends_with("palette-menu") {
             self.toggle_command_palette(window, cx);
+        } else if route.ends_with("handoff-menu") {
+            // The environment card of a local chat whose turn is running;
+            // `stopping-handoff-menu` shows the handoff stopping it.
+            self.fixture_running_handoff(route.ends_with("stopping-handoff-menu"), cx);
         } else if route.ends_with("sidebar-view-menu") {
             self.open_sidebar_view_menu(window, cx);
         } else if route.ends_with("branch-menu") {

@@ -502,6 +502,15 @@ pub fn what_moved(
             ));
         }
     }
+    let conversation = &manifest.conversation;
+    if conversation["interrupted"] == true {
+        note.push_str(
+            "\nThe move stopped your last turn partway through; its partial reply is above.",
+        );
+    }
+    if conversation["approvalCancelled"] == true {
+        note.push_str("\nA pending approval or question was cancelled by the move. Ask again if you still need it.");
+    }
     note.push_str(
         "\nNothing that was running moved: dev servers, watchers and other processes stopped with the cloud computer. Ignored files such as dependencies and build output were not copied; reinstall or rebuild them here before relying on them.\n</handoff>",
     );
