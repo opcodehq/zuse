@@ -6636,6 +6636,21 @@ impl EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "ok": true }))
             }
+            methods::LIST_PICKER_LABELS => {
+                RpcReply::value(&crate::picker_labels::list(self.repos.data_dir()).map_err(failed)?)
+            }
+            methods::SET_PICKER_LABEL => {
+                #[derive(Deserialize)]
+                struct P {
+                    key: String,
+                    label: String,
+                }
+                let p: P = parse_params(params)?;
+                RpcReply::value(
+                    &crate::picker_labels::set(self.repos.data_dir(), &p.key, &p.label)
+                        .map_err(failed)?,
+                )
+            }
             methods::LIST_AGENT_ACCOUNTS => {
                 let p: ListAgentAccountsParams = parse_params(params)?;
                 let snapshot = self

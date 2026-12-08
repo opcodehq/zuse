@@ -65,6 +65,7 @@ pub mod local_mcp;
 pub mod machine_resources;
 mod memory_watchdog;
 pub mod model_prefs;
+mod picker_labels;
 pub mod ssh_access;
 pub use cloud::hosted as hosted_cloud;
 mod external_chats;

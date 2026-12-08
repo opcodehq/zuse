@@ -12,13 +12,6 @@ const PAD: f32 = 12.;
 const HEADER: f32 = 40.;
 /// Option rows and toggle chips share one height.
 const ROW: f32 = 30.;
-const TOGGLE: f32 = 28.;
-/// The reasoning slider: a pill track, a soft pill knob and dot stops.
-const TRACK: f32 = 20.;
-const KNOB_W: f32 = 22.;
-const KNOB_H: f32 = 14.;
-const DOT: f32 = 3.;
-
 /// Everything the card shows for one row.
 pub(super) struct Detail {
     pub row: ModelRowData,
@@ -98,48 +91,6 @@ fn long_context(
             off_default: option.default_choice == off,
         })
     })
-}
-
-/// An icon-only toggle in the card: the pixel icon, muted when off and in
-/// the accent on a faint wash when on. The tooltip names it and its state.
-fn icon_toggle(
-    id: &'static str,
-    icon: &'static str,
-    label: &'static str,
-    on: bool,
-    tip: &'static str,
-    theme: &Theme,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    let hover = theme.muted_fill().opacity(0.8);
-    div()
-        .id(id)
-        .role(gpui::Role::Button)
-        .aria_label(label)
-        .aria_toggled(if on {
-            gpui::Toggled::True
-        } else {
-            gpui::Toggled::False
-        })
-        .tab_index(0)
-        .size(px(TOGGLE))
-        .flex_none()
-        .rounded(px(7.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .when(on, |el| el.bg(theme.accent.opacity(0.12)))
-        .when(!on, |el| el.hover(move |s| s.bg(hover)))
-        .tip(tip)
-        .on_click(on_click)
-        .child(
-            crate::icons::icon(icon)
-                .size(px(16.))
-                .flex_none()
-                .text_color(if on { theme.accent } else { theme.text_muted }),
-        )
-        .into_any_element()
 }
 
 /// The card's tooltip on the name: the description, or for a model that
@@ -562,7 +513,9 @@ impl Pickers {
                     .justify_between()
                     .text_size(crate::typography::text_xs())
                     .child(div().text_color(theme.text_muted).child("Reasoning"))
-                    .child(div().text_color(theme.text).child(current)),
+                    .when(effort.labels.len() <= 1, |row| {
+                        row.child(div().text_color(theme.text).child(current))
+                    }),
             );
             if effort.labels.len() > 1 {
                 body =
@@ -571,69 +524,87 @@ impl Pickers {
             body = body.child(div().h(px(1.)));
         }
 
-        // One row under the slider: icon toggles on the left, the context
-        // window switch on the right. Hover names each toggle.
-        let mut toggles = div().flex().items_center().gap(px(2.));
         if let Some(on) = detail.fast {
             let model = model_id.clone();
-            toggles = toggles.child(icon_toggle(
-                "model-detail-fast",
-                crate::icons::DITHER_BOLT,
-                "Fast mode",
-                on,
-                if on {
-                    "Fast mode · On"
-                } else {
-                    "Fast mode · Off"
-                },
-                &theme,
-                cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.set_detail_fast(harness, &model, !on, cx);
-                }),
-            ));
+            body = body.child(
+                div()
+                    .id("model-detail-fast")
+                    .role(gpui::Role::Switch)
+                    .aria_label("Fast mode")
+                    .aria_toggled(if on {
+                        gpui::Toggled::True
+                    } else {
+                        gpui::Toggled::False
+                    })
+                    .tab_index(0)
+                    .h(px(32.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .cursor_pointer()
+                    .text_size(crate::typography::text_sm())
+                    .text_color(theme.text_muted)
+                    .child("Fast mode")
+                    .child(crate::settings::widgets::toggle_switch(
+                        &theme,
+                        on,
+                        "model-detail-fast",
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.set_detail_fast(harness, &model, !on, cx);
+                    })),
+            );
         }
-        let favorite = detail.favorite;
-        let favorite_model = model_id.clone();
-        toggles = toggles.child(icon_toggle(
-            "model-detail-favorite",
-            crate::icons::DITHER_BOOKMARK,
-            "Favorite",
-            favorite,
-            if favorite {
-                "Remove from favorites"
-            } else {
-                "Add to favorites"
-            },
-            &theme,
-            cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-                cx.stop_propagation();
-                this.toggle_detail_favorite(harness, &favorite_model, cx);
-            }),
-        ));
+        let mut toggles = div().flex().items_center().gap(px(2.));
         let is_default = detail.is_default;
         let default_model = model_id.clone();
         let default_label = label.clone();
-        toggles = toggles.child(icon_toggle(
-            "model-detail-default",
-            crate::icons::DITHER_FLAG,
-            "Default model",
-            is_default,
-            if is_default {
-                "Default model · New chats start here"
-            } else {
-                "Set as default"
-            },
-            &theme,
-            cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-                cx.stop_propagation();
-                if is_default {
-                    this.clear_detail_default(cx);
+        toggles = toggles.child(
+            div()
+                .id("model-detail-default")
+                .role(gpui::Role::Button)
+                .aria_label("Default model")
+                .aria_toggled(if is_default {
+                    gpui::Toggled::True
                 } else {
-                    this.set_detail_default(harness, &default_model, &default_label, cx);
-                }
-            }),
-        ));
+                    gpui::Toggled::False
+                })
+                .tab_index(0)
+                .h(px(28.))
+                .px(px(6.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .cursor_pointer()
+                .text_size(crate::typography::text_xs())
+                .text_color(if is_default {
+                    theme.accent
+                } else {
+                    theme.text_muted
+                })
+                .when(is_default, |button| button.bg(theme.accent.opacity(0.12)))
+                .tip(if is_default {
+                    "Default model · New chats start here"
+                } else {
+                    "Use as default for new chats"
+                })
+                .child(crate::icons::icon(crate::icons::DITHER_FLAG).size(px(14.)))
+                .child(if is_default {
+                    "Default model"
+                } else {
+                    "Use as default"
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if is_default {
+                        this.clear_detail_default(cx);
+                    } else {
+                        this.set_detail_default(harness, &default_model, &default_label, cx);
+                    }
+                })),
+        );
         let context = detail.long_context.clone().map(|long| {
             let segment =
                 |id: &'static str, text: String, value: String, default: bool, on: bool| {
@@ -714,6 +685,37 @@ impl Pickers {
             body = body.child(self.detail_option(gx, group, harness, &model_id, &theme, cx));
         }
 
+        let favorite = detail.favorite;
+        let favorite_model = model_id.clone();
+        body = body.child(
+            div()
+                .id("model-detail-favorite")
+                .role(gpui::Role::Button)
+                .aria_label("Favorite")
+                .aria_toggled(if favorite {
+                    gpui::Toggled::True
+                } else {
+                    gpui::Toggled::False
+                })
+                .tab_index(0)
+                .h(px(36.))
+                .rounded(px(8.))
+                .bg(theme.muted_fill())
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .cursor_pointer()
+                .text_size(crate::typography::text_sm())
+                .text_color(theme.text)
+                .child(crate::icons::icon(crate::icons::DITHER_BOOKMARK).size(px(16.)))
+                .child(if favorite { "Favorited" } else { "Favorite" })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_detail_favorite(harness, &favorite_model, cx);
+                })),
+        );
+
         let entity = cx.entity().downgrade();
         Some(
             popover::popover_card_flush(&theme)
@@ -741,8 +743,7 @@ impl Pickers {
         )
     }
 
-    /// The reasoning slider: a rounded track with a dithered fill up to a
-    /// knob that rests on the model's reasoning levels.
+    /// The spring track shares the model card's existing pointer and keyboard actions.
     fn detail_slider(
         &self,
         effort: &compact::CompactEffort,
@@ -754,17 +755,12 @@ impl Pickers {
         let count = effort.labels.len();
         let selected = effort.selected;
         let width = CARD_WIDTH - 2. * PAD;
-        let inset = compact::THUMB_INSET;
-        let stop_x = |index: usize| {
-            inset + index as f32 / count.saturating_sub(1).max(1) as f32 * (width - 2. * inset)
+        let fraction = if self.effort_dragging {
+            self.compact_motion.drag_fraction.unwrap_or(0.)
+        } else {
+            selected as f32 / count.saturating_sub(1).max(1) as f32
         };
-        let knob_x = stop_x(selected);
-        let (track, knob_w, knob_h) = (TRACK, KNOB_W, KNOB_H);
-        let radius = track / 2.;
-        // The hit area stays comfortable when the track is slim.
-        let height = track.max(knob_h) + 4.;
-        let top = (height - track) / 2.;
-        let ink = popover::dither_ink(theme);
+        let height = 66.;
         let label = effort.labels.get(selected).cloned().unwrap_or_default();
         let entity = cx.entity().downgrade();
         let down_model = model.clone();
@@ -840,49 +836,17 @@ impl Pickers {
                 .absolute()
                 .inset_0(),
             )
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top(px(top))
-                    .w(px(width))
-                    .h(px(track))
-                    .rounded_full()
-                    .bg(theme.muted_fill().opacity(0.55)),
-            )
-            // The filled span: a faint accent wash with a light dither
-            // texture, rounded at both ends like the track.
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top(px(top))
-                    .h(px(track))
-                    .w(px((knob_x + radius.max(knob_w / 2.)).min(width)))
-                    .rounded_full()
-                    .bg(theme.accent.opacity(0.12))
-                    .child(zuse_viewport::dither::ramp(ink.opacity(0.32), radius)),
-            )
-            .children(((selected + 1)..count).map(|index| {
-                div()
-                    .absolute()
-                    .left(px(stop_x(index) - DOT / 2.))
-                    .top(px((height - DOT) / 2.))
-                    .size(px(DOT))
-                    .rounded_full()
-                    .bg(theme.text_muted.opacity(0.5))
-            }))
-            .child(
-                div()
-                    .absolute()
-                    .left(px(knob_x - knob_w / 2.))
-                    .top(px((height - knob_h) / 2.))
-                    .w(px(knob_w))
-                    .h(px(knob_h))
-                    .rounded_full()
-                    .bg(gpui::white())
-                    .shadow_sm(),
-            )
+            .child(preview_slider::PreviewTrack {
+                fraction,
+                overshoot: if self.effort_dragging {
+                    self.compact_motion.overshoot
+                } else {
+                    0.
+                },
+                preview: self.effort_dragging,
+                label,
+                theme: theme.clone(),
+            })
             .into_any_element()
     }
 

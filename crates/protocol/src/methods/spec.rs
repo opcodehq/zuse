@@ -624,6 +624,8 @@ pub const METHODS: &[Method] = &[
         .feature("checkout discarded"),
     m(GET_CHECKOUT_FILE_DIFF_TEXT).device().read(),
     // Agent accounts are per-device CLI logins.
+    m(LIST_PICKER_LABELS).device().read(),
+    m(SET_PICKER_LABEL).device(),
     m(LIST_AGENT_ACCOUNTS).device().read(),
     m(ACTIVATE_AGENT_ACCOUNT)
         .device()
