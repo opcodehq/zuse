@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import pwd
 import secrets
 import shutil
 import signal
@@ -14,8 +15,9 @@ import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+import base
 from database import PG, ROOT, SCHEMA, database_url
-from services import CLIENT, PAYMENT_SECRET, PEOPLE, WORKSPACE, b64, run
+from services import CLIENT, PAYMENT_SECRET, PEOPLE, SOLO_WORKSPACE, WORKSPACE, b64, run
 
 HERE = Path(__file__).resolve().parent
 STATE = ROOT / ".context/live-test-1208"
@@ -26,6 +28,7 @@ DIRECTORY = "http://127.0.0.1:18541"
 DB = database_url("zuse_team_live") + f"&options=-csearch_path%3D{SCHEMA}"
 CLI = TARGET / "debug/zuse-cli"
 CLOUD = TARGET / "debug/zuse-cloud-api"
+GUEST = TARGET / "debug/zuse-cloud-runtime"
 
 
 def json_http(url, body=None, headers=None):
@@ -39,14 +42,14 @@ def build():
     build_env = {**os.environ, "CARGO_TARGET_DIR": str(TARGET)}
     subprocess.run(["cargo", "build", "--locked", "-p", "zuse-cloud-api",
                     "-p", "zuse-cli", "-p", "zuse-cloud-guest",
-                    "--features", "zuse-cloud-api/local-acceptance,zuse-cli/local-acceptance"],
+                    "--features", "zuse-cloud-api/local-acceptance,zuse-cli/local-acceptance,zuse-cloud-guest/local-acceptance"],
                    env=build_env, cwd=ROOT, check=True)
     tools = ROOT / ".context/browser-tools"
     subprocess.run(["flock", str(ROOT / ".context/web-build.lock"), "env",
                     f"PATH={tools}:{os.environ['PATH']}",
                     f"CARGO_TARGET_DIR={ROOT / '.context/workspaces-browser-target'}",
                     f"TRUNK_BIN={tools / 'trunk'}", str(ROOT / "scripts/build-web.sh"),
-                    "--dist", str(DIST)], cwd=ROOT, check=True)
+                    "--wasm", "--dist", str(DIST)], cwd=ROOT, check=True)
 
 
 def local_environment():
@@ -87,13 +90,20 @@ def local_environment():
     device_key.write_text(json.dumps(keys["jwk"]))
     session_home = STATE / "home"
     session_home.mkdir(exist_ok=True)
+    session_user = pwd.getpwuid(os.getuid()).pw_name
     return {
         "PATH": f"{harness}:{os.environ['PATH']}", "HOME": str(session_home),
+        "USER": session_user, "LOGNAME": session_user,
         "NO_PROXY": "127.0.0.1", "HTTPS_PROXY": "http://127.0.0.1:1", "HTTP_PROXY": "http://127.0.0.1:1", "RUST_LOG": "info", "RUST_MIN_STACK": "16777216",
         "DO_NOT_TRACK": "1", "ZUSE_DEPLOYMENT_ENVIRONMENT": "local",
         "ZUSE_LOCAL_DIRECTORY_ORIGIN": DIRECTORY,
         "ZUSE_LOCAL_COMPUTERS": str(STATE / "computers"),
         "ZUSE_LOCAL_HARNESS_PATH": str(harness),
+        "ZUSE_LOCAL_GH_ROOT": str(STATE / "managed-cli"),
+        "ZUSE_LOCAL_GUEST_BINARY": str(GUEST),
+        "ZUSE_LOCAL_BASE_REPORT": str(STATE / "local-base-certification.json"),
+        "ZUSE_LOCAL_BASE_PUBLIC_KEY": str(STATE / "local-base-signing.pub"),
+        "ZUSE_LOCAL_BASE_SIGNATURE": str(STATE / "local-base-certification.sig"),
         "ZUSE_CLOUD_TEST_GUEST_BIN": str(HERE / "guest.sh"),
         "WORKOS_CLIENT_ID": CLIENT, "ZUSE_WORKOS_CLIENT_ID": CLIENT,
         "WORKOS_ISSUER": DIRECTORY, "WORKOS_JWKS_URL": f"{DIRECTORY}/sso/jwks/{CLIENT}",
@@ -105,7 +115,8 @@ def local_environment():
         "ZUSE_CLOUD_RELEASE_DATABASE_URL": DB,
         "ZUSE_CLOUD_ACCESS_POLICY": "entitled", "ZUSE_CLOUD_RUNTIME_WRITES": "true",
         "ZUSE_CLOUD_ACCOUNT_EVENTS": "true",
-        "ORGANIZATION_WORKSPACES_ENABLED": "true", "ZUSE_CLOUD_ORGANIZATION_IDS": WORKSPACE,
+        "ORGANIZATION_WORKSPACES_ENABLED": "true", "ZUSE_CLOUD_ORGANIZATION_IDS": f"{WORKSPACE},{SOLO_WORKSPACE}",
+        "ZUSE_BROKEBOY_ACCOUNTS": f"organization:{SOLO_WORKSPACE}", "BROKEBOY_ENVIRONMENT": "test",
         "ZUSE_CLOUD_BILLING_WRITE_ACCOUNTS": f"organization:{WORKSPACE},user_alice,user_bruno",
         "ZUSE_CLOUD_GITHUB_WRITE_ACCOUNTS": f"organization:{WORKSPACE},user_alice,user_bruno",
         "ZUSE_CLOUD_AUTH_WRITE_ACCOUNTS": f"organization:{WORKSPACE},user_alice,user_bruno,user_dana",
@@ -148,33 +159,6 @@ def prepare_database():
     if addresses != "127.0.0.1":
         raise RuntimeError(f"Expected a loopback-only Postgres cluster, found {addresses!r}")
     subprocess.run([sys.executable, str(HERE / "database.py")], check=True)
-
-
-def managed_base(env):
-    digest = run("sha256sum", str(env["ZUSE_AUTH_CLAUDE_BINARY"])).decode().split()[0]
-    catalog = json.loads(run(str(CLOUD), "print-claude-base-catalog", env=env))
-    release_id = "team-live-" + digest[:12]
-    release = {
-        "provider": "boxd", "releaseId": release_id, "artifactId": "team-live",
-        "architecture": "x86_64", "certificationReportSha256": digest,
-        "capabilities": {"id": "boxd", "configured": True, "managedBaseReady": True,
-                         "preservesDisk": True, "preservesMemory": False, "supportsSnapshots": False,
-                         "supportsDocker": False, "sizes": [{"id": "default", "label": "Standard",
-                            "vcpus": 2, "memoryMib": 2048, "diskGib": 20}]},
-        "harnesses": [{"agent": "claude", "version": "2.1.228", "sha256": digest,
-                       "catalog": catalog}],
-        "manifest": {"managedBase": True, "version": 1, "buildId": release_id,
-                     "templateVersion": "fixture", "configurationDigest": "team-live", "planDigest": digest,
-                     "runtimeRpcProtocol": "zuse-rpc-v1", "rustRuntimeStorageFormat": "zuse-rust-engine-v1",
-                     "rustRuntimeSupervisorVersion": 1, "rustSessionCommandVersion": 1,
-                     "rustRepositoryFetchVersion": 1, "rustEnvironmentRecipeVersion": 1,
-                     "rustLaunchModelConfigVersion": 1, "rustLaunchAssetsVersion": 1,
-                     "rustGithubCredentialsVersion": 1, "rustOrganizationExecutionVersion": 1,
-                     "rustWorkloadSecretsVersion": 1, "credentialsRemoved": True, "repositories": []},
-    }
-    manifest = STATE / "local-base.json"
-    manifest.write_text(json.dumps(release))
-    subprocess.run([str(CLOUD), "register-managed-base", "--release", str(manifest)], env=env, check=True)
 
 
 def wait_http(url):
@@ -220,7 +204,9 @@ def stack(run_clients):
         start("services", sys.executable, HERE / "services.py", "18541", STATE)
         wait_http(f"{DIRECTORY}/health")
         subprocess.run([str(CLOUD), "plugin-migrate"], env=env, check=True)
-        managed_base(env)
+        base.register(env, CLOUD)
+        subprocess.run([str(CLOUD), "billing-enroll", "--owner", f"organization:{SOLO_WORKSPACE}"],
+                       env=env, check=True)
         start("api", CLOUD, "serve")
         wait_http(f"{API}/readyz")
         start("worker", CLOUD, "worker", "--poll-interval-ms", "250")

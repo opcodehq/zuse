@@ -4,6 +4,8 @@ use reqwest::Url;
 use std::{env, net::SocketAddr, sync::Arc};
 
 mod computer;
+mod release;
+pub use release::verify_registration;
 
 pub fn loopback_http(url: &Url) -> bool {
     url.scheme() == "http"
@@ -78,6 +80,7 @@ pub fn validate_environment() -> Result<()> {
 }
 
 pub fn registry() -> Result<crate::providers::registry::Registry> {
+    release::verify_artifacts()?;
     let mut registry = crate::providers::registry::Registry::default();
     registry
         .insert(Arc::new(computer::LocalComputer::from_env()?))

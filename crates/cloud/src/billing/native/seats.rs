@@ -104,10 +104,17 @@ impl SeatStripe {
         inner: Arc<dyn PaymentProvider>,
         key: String,
     ) -> Result<Arc<dyn PaymentProvider>, ApiError> {
+        #[cfg(not(feature = "local-acceptance"))]
+        let origin = "https://api.stripe.com".into();
+        #[cfg(feature = "local-acceptance")]
+        let origin = crate::local_acceptance::directory_origin()
+            .map_err(|_| ApiError::unavailable("billing_provider_unavailable"))?
+            .origin()
+            .ascii_serialization();
         Ok(Arc::new(Self {
             inner,
             key: Zeroizing::new(key),
-            origin: "https://api.stripe.com".into(),
+            origin,
             http: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(15))
                 .redirect(reqwest::redirect::Policy::none())

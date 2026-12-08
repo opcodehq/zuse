@@ -94,6 +94,10 @@ fn env_required(key: &str) -> anyhow::Result<String> {
 pub(super) fn secure_url(value: &str) -> Result<(), ApiError> {
     let url =
         reqwest::Url::parse(value).map_err(|_| ApiError::unavailable("invalid_billing_url"))?;
+    #[cfg(feature = "local-acceptance")]
+    if crate::local_acceptance::loopback_http(&url) {
+        return Ok(());
+    }
     if url.scheme() != "https"
         || url.host_str().is_none()
         || !url.username().is_empty()
@@ -138,6 +142,11 @@ impl NativeBilling {
             let mut options =
                 brokeboy::stripe::StripeOptions::new(key, env_required("STRIPE_WEBHOOK_SECRET")?);
             options.environment = environment;
+            #[cfg(feature = "local-acceptance")]
+            {
+                anyhow::ensure!(environment == Environment::Test, "Local billing requires test mode");
+                options.api_base = crate::local_acceptance::directory_origin()?.join("v1")?.into();
+            }
             adapters.push(Arc::new(brokeboy::stripe::Stripe::new(options).map_err(
                 |_| anyhow::anyhow!("Invalid embedded Stripe configuration"),
             )?));

@@ -3,6 +3,8 @@
 mod cli;
 mod fork;
 pub use cli::{managed_cli_receipt, managed_cli_version, run_cli, run_profile};
+#[cfg(feature = "local-acceptance")]
+pub use cli::validate_runtime_api;
 
 use crate::{Authority, now_ms};
 use anyhow::{Result, ensure};

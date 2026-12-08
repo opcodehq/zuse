@@ -679,6 +679,8 @@ async fn main() -> Result<()> {
             release
                 .validate()
                 .map_err(|e| anyhow::anyhow!("{}", e.code))?;
+            #[cfg(feature = "local-acceptance")]
+            zuse_cloud::local_acceptance::verify_registration(&bytes)?;
             let url = env::var("ZUSE_CLOUD_RELEASE_DATABASE_URL")
                 .context("Registration requires explicit ZUSE_CLOUD_RELEASE_DATABASE_URL with operator permissions")?;
             release

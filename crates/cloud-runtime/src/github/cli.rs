@@ -1,8 +1,15 @@
 //! Task-local gh launcher. The broker supplies one repository's user token only
 //! to the real CLI child, never to arguments, gitconfig or a global environment.
 use super::*;
+#[cfg(feature = "local-acceptance")]
+use anyhow::Context;
 use std::ffi::OsString;
 pub const MANAGED_GH: &str = "/usr/bin/gh";
+
+#[cfg(feature = "local-acceptance")]
+mod local;
+#[cfg(feature = "local-acceptance")]
+pub use local::validate_runtime_api;
 
 /// Where the managed gh lives. Root bases own it as root so the task user
 /// cannot replace it. A home base (Prized has no root) installs it under
@@ -139,8 +146,18 @@ fn supported_args(args: &[OsString]) -> bool {
     true
 }
 pub fn managed_cli_version() -> Result<String> {
+    let (path, uid) = managed_binary()?;
+    cli_version(&path, uid)
+}
+fn managed_binary() -> Result<(PathBuf, u32)> {
+    #[cfg(feature = "local-acceptance")]
+    if let Some(root) = local::root()? {
+        return Ok((root.join("libexec/gh"), unsafe { libc::geteuid() }));
+    }
     let layout = gh_layout();
-    let path = Path::new(layout.gh);
+    Ok((PathBuf::from(layout.gh), managed_owner(layout)))
+}
+fn cli_version(path: &Path, uid: u32) -> Result<String> {
     ensure!(
         std::fs::symlink_metadata(path)?.file_type().is_file(),
         "github_cli_managed_binary_missing"
@@ -148,7 +165,7 @@ pub fn managed_cli_version() -> Result<String> {
     use std::os::unix::fs::MetadataExt;
     let metadata = std::fs::metadata(path)?;
     ensure!(
-        metadata.uid() == managed_owner(layout) && metadata.permissions().mode() & 0o022 == 0,
+        metadata.uid() == uid && metadata.permissions().mode() & 0o022 == 0,
         "github_cli_managed_binary_untrusted"
     );
     let output = std::process::Command::new(path)
@@ -245,6 +262,10 @@ fn login_shell_proof(stdout: &[u8], success: bool, version: &str, wrapper: &str)
     lines.next() == Some(wrapper) && lines.next() == Some(version)
 }
 pub fn managed_cli_receipt() -> Result<crate::image::GithubCliReceipt> {
+    #[cfg(feature = "local-acceptance")]
+    if let Some(root) = local::root()? {
+        return local::receipt(&root);
+    }
     let version = managed_cli_version()?;
     let layout = gh_layout();
     let owner = managed_owner(layout);
@@ -310,7 +331,7 @@ impl GithubAuth {
         crate::identity::atomic_write(&path, script.as_bytes())?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
         crate::identity::atomic_write(
-            Path::new(gh_layout().marker),
+            &profile_marker()?.0,
             &serde_json::to_vec(
                 &json!({"version":1,"workspaceId":self.broker.recipient.workspace,"launcher":path}),
             )?,
@@ -335,7 +356,7 @@ pub fn run_cli(socket: &Path, repository: &str, args: &[OsString]) -> Result<i32
         }
     })?;
     exec_child(
-        Path::new(gh_layout().gh),
+        &managed_binary()?.0,
         args,
         &secret,
         &socket.with_extension("gh-config"),
@@ -526,20 +547,20 @@ pub fn run_profile(args: &[OsString]) -> Result<i32> {
     use std::os::unix::process::CommandExt;
     if args.len() == 1 && matches!(args[0].to_str(), Some("--version" | "-v")) {
         managed_cli_version()?;
-        return Err(std::process::Command::new(gh_layout().gh)
+        return Err(std::process::Command::new(managed_binary()?.0)
             .arg("--version")
             .env_remove("GH_TOKEN")
             .env_remove("GITHUB_TOKEN")
             .exec()
             .into());
     }
-    let layout = gh_layout();
-    let path = profile_launcher_at(Path::new(layout.marker), task_uid(layout))?;
+    let (marker, uid) = profile_marker()?;
+    let path = profile_launcher_at(&marker, uid)?;
     Err(std::process::Command::new(path).args(args).exec().into())
 }
 pub(super) fn clear_profile(directory: &Path) {
-    let marker = gh_layout().marker;
-    if let Ok(value) = std::fs::read(marker)
+    let Ok((marker, _)) = profile_marker() else { return };
+    if let Ok(value) = std::fs::read(&marker)
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).map_err(std::io::Error::other))
     {
         if value["launcher"]
@@ -549,4 +570,14 @@ pub(super) fn clear_profile(directory: &Path) {
             let _ = std::fs::remove_file(marker);
         }
     }
+}
+
+fn profile_marker() -> Result<(PathBuf, u32)> {
+    #[cfg(feature = "local-acceptance")]
+    if local::root()?.is_some() {
+        let home = std::env::var_os("HOME").context("Local guest home is required")?;
+        return Ok((PathBuf::from(home).join(".zuse-github-cli"), unsafe { libc::geteuid() }));
+    }
+    let layout = gh_layout();
+    Ok((PathBuf::from(layout.marker), task_uid(layout)))
 }

@@ -2,6 +2,7 @@
 """Provider CLI wire adapter for the deterministic loopback model."""
 import json
 import os
+from pathlib import Path
 import sys
 import subprocess
 from urllib.error import HTTPError
@@ -94,13 +95,19 @@ for line in sys.stdin:
         break
     if answer["tool"]:
         _, _, raw = text.partition("live-tool-args=")
-        arguments = json.loads(raw.strip()) if raw.strip() else {}
+        arguments = json.JSONDecoder().raw_decode(raw.lstrip())[0] if raw.strip() else {}
         emit("assistant", message={"content": [{"type": "tool_use", "id": "team-live-tool",
                                                 "name": answer["tool"], "input": arguments}]})
         result = call_tool(answer["tool"], arguments)
         emit("user", message={"content": [{"type": "tool_result", "tool_use_id": "team-live-tool",
                                            "content": result.get("content", []),
                                            "is_error": result.get("isError", False)}]})
+    if text == "live-fork-push":
+        push = subprocess.run([str(Path(__file__).resolve().with_name("git-fixture.sh")),
+                               "push", "https://github.com/bruno/test.git",
+                               "HEAD:refs/heads/team-live-round2"],
+                              capture_output=True, text=True, timeout=30)
+        answer["reply"] = f"Fixture fork push exited {push.returncode}."
     emit("stream_event", event={"type": "content_block_delta",
                                 "delta": {"type": "text_delta", "text": answer["reply"]}})
     emit("result", subtype="success", is_error=False, result=answer["reply"],

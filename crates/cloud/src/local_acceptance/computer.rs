@@ -45,6 +45,7 @@ pub struct LocalComputer {
     root: PathBuf,
     guest: PathBuf,
     harness_path: PathBuf,
+    cli: PathBuf,
     computers: Mutex<BTreeMap<String, Computer>>,
 }
 
@@ -57,6 +58,7 @@ impl LocalComputer {
             guest: PathBuf::from(std::env::var("ZUSE_CLOUD_TEST_GUEST_BIN")?).canonicalize()?,
             harness_path: PathBuf::from(std::env::var("ZUSE_LOCAL_HARNESS_PATH")?)
                 .canonicalize()?,
+            cli: PathBuf::from(std::env::var("ZUSE_LOCAL_GH_ROOT")?).canonicalize()?,
             computers: Mutex::new(BTreeMap::new()),
         })
     }
@@ -122,6 +124,7 @@ impl LocalComputer {
             .map_err(|_| ProviderError::Unavailable)?;
         let path = std::env::join_paths([
             self.harness_path.clone(),
+            self.cli.join("bin"),
             PathBuf::from("/usr/bin"),
             PathBuf::from("/bin"),
         ])
@@ -151,6 +154,8 @@ impl LocalComputer {
             .env("RUST_LOG", "info")
             .env("ZUSE_RUNTIME_OPERATION_ID", &launch.operation_id)
             .env("ZUSE_LOCAL_DIRECTORY_ORIGIN", origin.as_str())
+            .env("ZUSE_DEPLOYMENT_ENVIRONMENT", "local")
+            .env("ZUSE_LOCAL_GH_ROOT", &self.cli)
             .env("GIT_CONFIG_COUNT", "1")
             .env("GIT_CONFIG_KEY_0", format!("url.{}git/.insteadOf", origin))
             .env("GIT_CONFIG_VALUE_0", "https://github.com/")

@@ -1,102 +1,69 @@
-// Drive the compiled client using one Chromium context per fixture account.
+// Drive the compiled GPUI canvas against the real per-person engines.
 import { readFile, writeFile, mkdir } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { browser, sleep } from "../harness.mjs";
 
 const state = fileURLToPath(new URL("../../../.context/live-test-1208/", import.meta.url));
-const require = createRequire(path.join(state, "playwright", "package.json"));
-const { chromium } = require("playwright-core");
 const clients = JSON.parse(await readFile(process.env.TEAM_LIVE_CLIENTS ?? path.join(state, "clients.json"), "utf8"));
-const script = process.argv[2] ? JSON.parse(await readFile(process.argv[2], "utf8")) : [];
-const shotDirectory = path.join(state, "shots");
-await mkdir(shotDirectory, { recursive: true });
-const browser = await chromium.launch({
-    executablePath: process.env.CHROME_BIN ?? "/usr/bin/google-chrome",
-    headless: process.env.TEAM_LIVE_HEADED !== "1",
-    args: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-background-networking", "--enable-unsafe-webgpu", "--use-angle=swiftshader"],
-});
+const steps = process.argv[2] ? JSON.parse(await readFile(process.argv[2], "utf8")) : [];
+const people = process.argv.slice(3);
 const evidence = {};
-const pages = {};
-const pause = (milliseconds) => new Promise(resolve => setTimeout(resolve, milliseconds));
 
-async function click(page, locator) {
-    const bounds = await locator.boundingBox({ timeout: 5000 });
-    if (!bounds) throw new Error("Element did not render");
-    await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
-    await pause(120);
-    await page.mouse.down();
-    await pause(100);
-    await page.mouse.up();
+process.env.AGENT_BROWSER_EXECUTABLE_PATH ??= process.env.CHROME_BIN ?? "/usr/bin/google-chrome";
+process.env.AGENT_BROWSER_ALLOWED_DOMAINS = "127.0.0.1";
+process.env.AGENT_BROWSER_PROXY = "http://127.0.0.1:1";
+process.env.AGENT_BROWSER_PROXY_BYPASS = "127.0.0.1";
+await mkdir(path.join(state, "shots"), { recursive: true });
+
+async function click(page, coordinates) {
+    page.run(["mouse", "move", ...coordinates.map(String)]);
+    await sleep(120);
+    page.run(["mouse", "down"]);
+    await sleep(100);
+    page.run(["mouse", "up"]);
 }
 
-async function localOnly(route) {
-    const url = new URL(route.request().url());
-    if (url.hostname === "127.0.0.1") await route.continue();
-    else await route.abort();
+function shot(page, filename) {
+    page.screenshot(path.join("live-test-1208", "shots", path.basename(filename)));
 }
 
-try {
-    for (const [person, target] of Object.entries(clients)) {
-        const context = await browser.newContext({ viewport: { width: 1420, height: 910 },
-            colorScheme: "dark" });
-        await context.route("**/*", localOnly);
-        const page = await context.newPage();
-        const errors = [];
-        page.on("pageerror", error => errors.push(error.message));
-        page.on("console", message => {
-            if (message.type() === "error" || /panic/i.test(message.text())) {
-                const origin = message.location()?.url ?? "";
-                if (origin.startsWith("http://127.0.0.1") || /panic/i.test(message.text())) {
-                    errors.push(message.text());
-                }
-            }
-        });
-        const origin = new URL(target.origin);
-        if (origin.hostname !== "127.0.0.1") throw new Error("Browser origin must use loopback");
-        await page.goto(`${origin.origin}/#token=${encodeURIComponent(target.browserToken)}`);
-        await page.waitForFunction(() => !window.location.hash);
-        evidence[person] = { errors, steps: [] };
-        pages[person] = page;
+for (const [person, target] of Object.entries(clients)) {
+    if (people.length && !people.includes(person)) continue;
+    const origin = new URL(target.origin);
+    if (origin.protocol !== "http:" || origin.hostname !== "127.0.0.1") {
+        throw new Error("Expected a loopback canvas origin");
     }
-    await pause(1500);
-
-    for (const step of script) {
-        const page = pages[step.person];
-        if (!page) throw new Error(`Unknown account ${step.person}`);
-        const row = { ...step };
-        try {
-            if (step.clickText) await click(page, page.getByText(step.clickText, { exact: true }).first());
-            if (step.clickRole) {
-                const [role, name] = step.clickRole;
-                await click(page, page.getByRole(role, { name, exact: true }).first());
+    origin.hash = "token=" + encodeURIComponent(target.browserToken);
+    const page = browser("team-live-canvas-" + person);
+    const entry = evidence[person] = { steps: [] };
+    try {
+        page.open(origin.href);
+        page.wait("Boolean(window.wasmBindings)");
+        await sleep(1500);
+        for (const step of steps.filter(step => step.person === person)) {
+            if (step.viewport) page.run(["set", "viewport", ...step.viewport.map(String)]);
+            if (step.click) await click(page, step.click);
+            if (step.press) page.run(["press", step.press]);
+            if (step.type) page.run(["keyboard", "inserttext", step.type]);
+            if (step.scroll) {
+                const [x, y, delta] = step.scroll.map(String);
+                page.run(["mouse", "move", x, y]);
+                page.run(["mouse", "wheel", delta, "0"]);
             }
-            if (step.clickPoint) {
-                await page.mouse.move(...step.clickPoint);
-                await pause(120);
-                await page.mouse.down();
-                await pause(100);
-                await page.mouse.up();
-            }
-            if (step.press) await page.keyboard.press(step.press);
-            if (step.type) await page.keyboard.insertText(step.type);
-            if (step.colorScheme) await page.emulateMedia({ colorScheme: step.colorScheme });
-            await pause(step.wait ?? 400);
-            if (step.expectText) await page.getByText(step.expectText, { exact: true }).first().waitFor({ timeout: 5000 });
-            if (step.shot) await page.screenshot({ path: path.join(shotDirectory, path.basename(step.shot)) });
-            row.passed = true;
-        } catch (error) {
-            row.passed = false;
-            row.error = error.message;
+            await sleep(step.wait ?? 400);
+            if (step.shot) shot(page, step.shot);
+            entry.steps.push(step);
         }
-        evidence[step.person].steps.push(row);
+        entry.ready = true;
+        entry.errors = page.run(["errors"]).errors;
+        shot(page, `${process.env.TEAM_LIVE_SHOT_PREFIX ?? "canvas-"}${person}-browser.png`);
+    } catch (error) {
+        entry.error = error.message;
+        process.exitCode = 1;
+    } finally {
+        if (process.env.TEAM_LIVE_KEEP_BROWSER !== "1") page.close();
+        await writeFile(process.env.TEAM_LIVE_BROWSER_LOG ?? path.join(state, "canvas-browser.json"),
+            JSON.stringify(evidence, null, 2));
     }
-
-    for (const [person, page] of Object.entries(pages)) {
-        evidence[person].text = await page.locator("body").innerText();
-        await page.screenshot({ path: path.join(shotDirectory, `${process.env.TEAM_LIVE_SHOT_PREFIX ?? ""}${person}-browser.png`) });
-    }
-} finally {
-    await writeFile(process.env.TEAM_LIVE_BROWSER_LOG ?? path.join(state, "browser.json"), JSON.stringify(evidence, null, 2));
-    await browser.close();
 }

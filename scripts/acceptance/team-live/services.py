@@ -19,6 +19,7 @@ PEOPLE = {"alice": "owner", "bruno": "member", "chen": "billing",
           "dana": "developer", "eli": "admin"}
 CLIENT = "client_team_live"
 WORKSPACE = "org_team_live"
+SOLO_WORKSPACE = "org_team_live_solo"
 PAYMENT_SECRET = "whsec_team_live"
 
 
@@ -44,11 +45,13 @@ class Services:
         self.jwk = {"kty": "RSA", "kid": "team-live", "alg": "RS256",
                     "n": b64(bytes.fromhex(modulus.decode().split("=")[1])), "e": "AQAB"}
         self.users = {user(p)["id"]: user(p) for p in PEOPLE}
-        self.orgs = {WORKSPACE: {"id": WORKSPACE, "name": "Team Live"}}
+        self.orgs = {WORKSPACE: {"id": WORKSPACE, "name": "Team Live"},
+                     SOLO_WORKSPACE: {"id": SOLO_WORKSPACE, "name": "Dana’s solo workspace"}}
         self.members = {}
         for person, role in PEOPLE.items():
             if person != "bruno":
                 self.add_member(WORKSPACE, user(person)["id"], role)
+        self.add_member(SOLO_WORKSPACE, user("dana")["id"], "owner")
         self.invites = {}
         self.objects = {}
         self.meter = UsageReports(root / "computers")
@@ -207,11 +210,18 @@ class Handler(BaseHTTPRequestHandler):
                               "unit_amount": 100, "billing_scheme": "per_unit"})
         if path == "/v1/refunds":
             return send(200, {"data": [], "has_more": False})
+        if path == "/v1/invoices" and method == "GET":
+            return send(200, {"data": [], "has_more": False})
         if path == "/v1/customers" and method == "POST":
-            owner = body["metadata[account_id]"]
+            owner = body.get("metadata[account_id]") or body.get("metadata[brokeboy_customer]")
+            if not owner:
+                return send(400, {"error": "missing_fixture_customer"})
             customer_id = "cus_team_live_" + owner.removeprefix("organization:")
             customer = server.customers.setdefault(customer_id, {
-                "id": customer_id, "metadata": {"account_id": owner}, "currency": "usd", "balance": 0})
+                "id": customer_id, "metadata": {"account_id": owner}, "currency": "usd", "balance": 0,
+                "livemode": False})
+            if body.get("metadata[brokeboy_customer]"):
+                customer["metadata"].update(brokeboy_customer=owner, brokeboy_environment="test")
             return send(200, customer)
         if parts[:2] == ["v1", "customers"]:
             customer = server.customers.get(parts[2])
@@ -389,12 +399,14 @@ class Handler(BaseHTTPRequestHandler):
             return send(200, repository)
         if path == "/repos/team-live/test/commits/main":
             return send(200, {"sha": (server.root / "repo-head").read_text().strip()})
-        if path == "/repos/team-live/test/pulls/1":
-            return send(200, {"number": 1, "state": "open", "draft": False,
-                              "title": "Team Live fixture PR",
-                              "html_url": "https://github.com/team-live/test/pull/1",
-                              "base": {"ref": "main", "repo": repository},
-                              "head": {"ref": "fixture-pr", "sha": (server.root / "repo-head").read_text().strip()}})
+        if path in ("/repos/team-live/test/pulls", "/repos/team-live/test/pulls/1"):
+            fork = {"fork": True, "full_name": "bruno/test", "id": 201}
+            pull = {"number": 1, "state": "open", "draft": False, "maintainer_can_modify": True,
+                    "title": "Team Live fixture PR", "html_url": "https://github.com/team-live/test/pull/1",
+                    "base": {"ref": "main", "repo": repository},
+                    "head": {"ref": "fixture-pr", "repo": fork,
+                             "sha": (server.root / "repo-head").read_text().strip()}}
+            return send(200, [pull] if path.endswith("/pulls") else pull)
         if path == "/repos/team-live/test/forks" and method == "POST":
             actor = token.removeprefix("github-")
             if token == actor or actor not in PEOPLE:

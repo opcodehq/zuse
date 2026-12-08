@@ -1,6 +1,6 @@
 # Local team workspace acceptance
 
-Run from a Linux checkout with Cargo, Bun, OpenSSL, Git, PostgreSQL server and client tools, Node.js, and Chrome. The launcher builds the API, worker, guest and CLI from the checkout. It also runs the standard browser build. It creates `zuse_team_live` in the workspace cluster on port 55439 and applies the managed, optional billing and workspace automation migrations.
+Run from a Linux checkout with Cargo, Bun, OpenSSL, Git, GitHub CLI, PostgreSQL server and client tools, Node.js, Chrome, and `agent-browser`. The launcher builds the API, worker, guest, CLI and GPUI browser app from the checkout. It creates `zuse_team_live` in the workspace cluster on port 55439 and applies the managed, optional billing and workspace automation migrations. Set `ZUSE_LOCAL_GH_BINARY` if the installed GitHub CLI executable differs from the one on PATH.
 
 ```sh
 python3 scripts/acceptance/team-live/launch.py
@@ -10,7 +10,7 @@ Use `--no-build` with the fixture-enabled binaries and browser bundle already bu
 
 The launcher reuses its PostgreSQL database and fake directory state. It skips fixture accounts deleted by the account closure tests. A new disposable checkout supplies a new set of accounts. Cloud computers are tracked in the worker's memory, so use a new cloud chat to allocate a process after restarting the worker.
 
-All service URLs use 127.0.0.1. The API binary built with `local-acceptance` requires a loopback listener and the dedicated local database. The CLI uses the companion feature for its directory origin. The launcher builds a fresh environment for the services and does not read deployment credentials. Run it in a disposable VM with synthetic repositories and prompts. The computer provider executes the real guest as the local user and gives each instance its own data, home and checkout directories.
+All service URLs use 127.0.0.1. The API binary built with `local-acceptance` requires a loopback listener and the dedicated local database. The CLI uses the companion feature for its directory origin. The launcher builds a fresh environment for the services. Run it in a disposable VM with synthetic repositories and prompts. The computer provider executes the real guest as the local user and gives each instance its own data, home and checkout directories. The local signing key certifies the command-admission receipt for the actual guest binary and the managed GitHub CLI installed by the launcher. The signed report and its key live under the gitignored test state.
 
 | Port | Process |
 | --- | --- |
@@ -27,7 +27,6 @@ python3 scripts/acceptance/team-live/checks.py invite
 python3 scripts/acceptance/team-live/checks.py membership
 python3 scripts/acceptance/team-live/checks.py billing
 python3 scripts/acceptance/team-live/checks.py defaults
-npm install --prefix .context/live-test-1208/playwright --no-audit --no-fund playwright-core
 node scripts/acceptance/team-live/browser.mjs
 ```
 
@@ -35,4 +34,4 @@ The billing check simulates checkout plus signed subscription and invoice delive
 
 At the end of a metering run, leave the launcher running and run `python3 scripts/acceptance/team-live/launch.py --settle`. The fixture reports elapsed guest process time at the moment of sampling. The real billing worker settles that time using a simulated end of day for this database. Reports with an unknown guest exit are incomplete. Use a fresh database for another metering scenario on the same UTC day because the worker deduplicates settled machine windows.
 
-The browser driver accepts a JSON file of ordered steps. Each step names a `person` and may include `clickRole` as a role and accessible-name pair, `clickText`, `clickPoint`, `press`, `type`, `expectText`, `colorScheme`, `wait` in milliseconds or `shot`. Browser owner links and stack logs live under `.context/live-test-1208/`. Screenshots are written to `shots/`. Keep the browser owner links private to the VM.
+The browser driver uses the repository acceptance harness. Pass a JSON file with ordered steps as the first argument, followed by optional names to limit the run to selected people. Each step names a `person` and may include `click` coordinates, `press`, `type`, `scroll` as coordinates and vertical distance, `viewport` as width and height, `wait` in milliseconds, or `shot`. Capture the scene before choosing canvas coordinates. Browser owner links and stack logs live under `.context/live-test-1208/`. Screenshots are written to `shots/`. Keep the browser owner links private to the VM.

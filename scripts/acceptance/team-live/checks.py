@@ -121,7 +121,7 @@ def payment(status, owner=WORKSPACE, invoice=False):
 
 def signed_event(event):
     now = int(time.time())
-    payload = json.dumps(event).encode()
+    payload = json.dumps({"livemode": False, **event}).encode()
     signature = hmac.new(PAYMENT_SECRET.encode(), f"{now}.".encode() + payload, hashlib.sha256).hexdigest()
     return call(API, "/v1/billing/webhook/stripe", method="POST", payload=payload,
                 headers={"Stripe-Signature": f"t={now},v1={signature}"})
