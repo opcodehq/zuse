@@ -843,6 +843,15 @@ async fn catalog_authorization_archive_reads_and_durable_job_recovery() {
             .0,
         StatusCode::FORBIDDEN
     );
+    let subscription = "/v1/billing/entitlements?subscription_status_only=true";
+    assert_eq!(
+        request(&app, subscription, "member", org).await,
+        (StatusCode::OK, json!({"subscribed": true}))
+    );
+    assert_eq!(
+        request(&app, subscription, "bob", org).await.0,
+        StatusCode::FORBIDDEN
+    );
     assert_eq!(
         request(&app, "/v1/billing/entitlements", "billing", org)
             .await

@@ -1693,10 +1693,23 @@ async fn save_project_environment(
             .await?,
     ))
 }
+#[derive(Deserialize)]
+struct EntitlementQuery {
+    #[serde(default)]
+    subscription_status_only: bool,
+}
+
 async fn entitlements(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(query): Query<EntitlementQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    if query.subscription_status_only {
+        let access = state.access(&headers, AccessKind::Membership).await?;
+        let now = chrono::Utc::now().timestamp_millis();
+        let subscribed = state.store.has_cloud_subscription(&access.owner_id, now).await?;
+        return Ok(Json(json!({"subscribed": subscribed})));
+    }
     let access = state.access(&headers, AccessKind::Billing).await?;
     Ok(Json(
         json!({"entitlements":state.store.entitlements(&access.owner_id).await?,"catalog":state.store.plan_catalog(&access.owner_id).await?}),

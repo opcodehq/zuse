@@ -417,6 +417,21 @@ impl Store {
         }).collect())
     }
 
+    /// Client visibility includes a pending Cloud checkout while it settles.
+    pub async fn has_cloud_subscription(&self, owner: &str, now: i64) -> Result<bool, ApiError> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM api_entitlements
+             WHERE account_id=$1 AND kind='cloud-workspace'
+               AND (status='pending'
+                    OR (status IN ('active','grace') AND (paid_through IS NULL OR paid_through>$2))
+                    OR (status='ended' AND paid_through>$2)))",
+        )
+        .bind(owner)
+        .bind(now)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     pub async fn entitlements(&self, owner: &str) -> Result<Vec<Value>, ApiError> {
         let rows = sqlx::query("SELECT to_jsonb(e) AS data, (SELECT m.machine_id FROM api_machines m WHERE m.account_id=e.account_id AND m.entitlement_id=e.entitlement_id AND m.state <> 'destroyed' ORDER BY m.created_at DESC LIMIT 1) AS machine_id FROM api_entitlements e WHERE account_id=$1 ORDER BY created_at DESC, entitlement_id")
             .bind(owner).fetch_all(&self.pool).await?;

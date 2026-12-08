@@ -1743,6 +1743,13 @@ impl CloudApi {
             zuse_protocol::methods::CLOUD_BILLING_ENTITLEMENTS
             | zuse_protocol::methods::CLOUD_BILLING_CHECKOUT => {
                 let org = organization.clone();
+                let query = if method == zuse_protocol::methods::CLOUD_BILLING_ENTITLEMENTS
+                    && params["subscriptionStatusOnly"] == true
+                {
+                    vec![("subscription_status_only".into(), "true".into())]
+                } else {
+                    Vec::new()
+                };
                 let (operation, body) = if method == zuse_protocol::methods::CLOUD_BILLING_CHECKOUT
                 {
                     let request: zuse_protocol::cloud_billing::BillingCheckoutRequest =
@@ -1757,7 +1764,7 @@ impl CloudApi {
                         &["v1", "billing", operation],
                         body,
                         org.as_deref(),
-                        &[],
+                        &query,
                     )
                     .await?;
                 json!({"accountId":account,"organizationId":org,"data":value})
