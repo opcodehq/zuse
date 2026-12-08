@@ -363,6 +363,7 @@ pub struct ToolItem {
     pub part_id: String,
     pub call: ToolCall,
     computer_request: Option<String>,
+    computer_name: Option<String>,
     pub is_error: bool,
     pub resolved: bool,
     /// Expandable detail: a code-block of output lines, or a real diff
@@ -818,6 +819,7 @@ fn thought_item(part_id: &str, tree: &BlockTree, live: bool) -> ToolItem {
             input: None,
         },
         computer_request: None,
+        computer_name: None,
         is_error: false,
         resolved: !live,
         detail: (!lines.is_empty()).then(|| {
@@ -1771,6 +1773,7 @@ pub fn rows_for_entry(
                 is_error,
                 resolved,
                 output,
+                computer_label,
                 diff,
                 output_ref,
                 output_bytes,
@@ -1796,6 +1799,7 @@ pub fn rows_for_entry(
                     computer_request: computer_command(call)
                         .and_then(|_| output.as_deref())
                         .and_then(computer_request_id),
+                    computer_name: computer_label.clone(),
                     is_error: *is_error,
                     resolved: *resolved,
                     detail: tool_detail(output.as_deref(), diff.as_ref(), diff_stats.as_deref())
@@ -10359,7 +10363,7 @@ impl Transcript {
             let mut calls = tools.iter().filter(|tool| tool.kind == ToolItemKind::Call);
             match (calls.next(), calls.next()) {
                 (Some(only), None) => computer_command(&only.call).map(|(command, device)| {
-                    let found = computer_label(device.as_deref(), only.computer_request.as_deref(), cx);
+                    let found = computer_label(only, device.as_deref(), cx);
                     let command = single_line(&command);
                     let verb = if live && !only.resolved {
                         "Running"
@@ -12225,7 +12229,7 @@ fn chip_header_row(
     let detail = match (tool.kind == ToolItemKind::Call)
         .then(|| computer_command(&tool.call))
         .flatten()
-        .and_then(|(_, device)| computer_label(device.as_deref(), tool.computer_request.as_deref(), cx))
+        .and_then(|(_, device)| computer_label(tool, device.as_deref(), cx))
     {
         Some((name, _)) => format!("{detail} · {name}"),
         None => detail,
@@ -12851,9 +12855,7 @@ fn activity_rail(
     let computer_icon = (tool.kind == ToolItemKind::Call)
         .then(|| computer_command(&tool.call))
         .flatten()
-        .and_then(|(_, device)| {
-            computer_label(device.as_deref(), tool.computer_request.as_deref(), cx)
-        })
+        .and_then(|(_, device)| computer_label(tool, device.as_deref(), cx))
         .map(|(_, icon)| icon);
     let (_, branch_reveal) = tool_connector_parts(reveal, has_predecessor);
     activity_connectors(
@@ -12926,12 +12928,17 @@ pub(crate) fn computer_command(call: &ToolCall) -> Option<(String, Option<String
 /// The name and icon of a command's computer, from the account's computers
 /// or, in a shared chat, a teammate's ("Bruno's MacBook").
 fn computer_label(
+    tool: &ToolItem,
     device: Option<&str>,
-    request: Option<&str>,
     cx: &gpui::App,
 ) -> Option<(String, &'static str)> {
-    cx.try_global::<crate::composer::computers::ComputerDirectory>()?
-        .label_for(device, request)
+    cx.try_global::<crate::composer::computers::ComputerDirectory>()
+        .and_then(|directory| directory.label_for(device, tool.computer_request.as_deref()))
+        .or_else(|| {
+            tool.computer_name
+                .clone()
+                .map(|name| (name, crate::icons::MONITOR))
+        })
 }
 
 fn computer_request_id(output: &str) -> Option<String> {
