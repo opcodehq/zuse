@@ -27,7 +27,11 @@ pub enum FirstStart {
 /// Whether a managed base or cache artifact carries a provider version binding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArtifactBinding {
-    Required,
+    /// Every artifact is bound; a binding names the build it pins, and that
+    /// name starts with `name_prefix`.
+    Required {
+        name_prefix: &'static str,
+    },
     Forbidden,
 }
 
@@ -105,8 +109,12 @@ pub struct ProviderManifest {
     pub images: ImageStrategy,
     /// Project caches are prepared on this provider, if at all.
     pub project_preparation: Option<ProjectPreparation>,
-    /// The provider can end a running computer mid-task unless kept alive.
+    /// The provider can end a running computer mid-task unless kept alive
+    /// (`Provider::keep_running`).
     pub running_limit: bool,
+    /// `Provider::apply_size` can bring an existing machine to its plan size,
+    /// so launch checks the guest's own CPU and memory against its plan.
+    pub applies_size: bool,
     /// Workspaces on this provider run on the provider controller even when
     /// their row predates `rustProviderControllerVersion` (the first
     /// provider, whose rows were written before that version existed).
@@ -122,7 +130,7 @@ impl ProviderManifest {
         self.first_start == FirstStart::GuestStart
     }
     pub fn requires_artifact_binding(&self) -> bool {
-        self.artifact_binding == ArtifactBinding::Required
+        matches!(self.artifact_binding, ArtifactBinding::Required { .. })
     }
     pub fn home_layout(&self) -> bool {
         matches!(self.layout, MachineLayout::Home { .. })
@@ -187,9 +195,6 @@ pub const IMAGE_PROVIDERS: [ProviderId; image_provider_count()] = {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::providers::{
-        boat::Boat, boxd::Boxd, contract::Provider, daytona::Daytona, e2b::E2b, prized::Prized,
-    };
 
     #[test]
     fn lookup_matches_ids_and_names() {
@@ -263,6 +268,22 @@ mod tests {
             .filter(|id| manifest(*id).home_layout())
             .collect();
         assert_eq!(home, [Prized]);
+        let limited: Vec<_> = ProviderId::ALL
+            .into_iter()
+            .filter(|id| manifest(*id).running_limit)
+            .collect();
+        assert_eq!(limited, [E2b, Prized]);
+        let resized: Vec<_> = ProviderId::ALL
+            .into_iter()
+            .filter(|id| manifest(*id).applies_size)
+            .collect();
+        assert_eq!(resized, [Boxd]);
+        assert_eq!(
+            manifest(E2b).artifact_binding,
+            ArtifactBinding::Required {
+                name_prefix: "zuse-e2b-stage-"
+            }
+        );
         let legacy: Vec<_> = ProviderId::ALL
             .into_iter()
             .filter(|id| manifest(*id).legacy_controller)
@@ -273,29 +294,5 @@ mod tests {
             .filter(|id| manifest(*id).archive_recovery)
             .collect();
         assert_eq!(recovery, [Boat, Boxd, E2b, Daytona]);
-    }
-
-    #[test]
-    fn adapters_agree_with_their_manifests() {
-        let key = || "manifest-test-key".to_owned();
-        let adapters: Vec<Box<dyn Provider>> = vec![
-            Box::new(Boxd::new(key(), None).unwrap()),
-            Box::new(Boat::new(key()).unwrap()),
-            Box::new(E2b::new(key()).unwrap()),
-            Box::new(
-                Daytona::new(
-                    key(),
-                    crate::providers::daytona::SandboxClass::Container,
-                    None,
-                )
-                .unwrap(),
-            ),
-            Box::new(Prized::new(key()).unwrap()),
-        ];
-        assert_eq!(adapters.len(), ALL.len());
-        for adapter in adapters {
-            let m = manifest(adapter.id());
-            assert_eq!(adapter.has_running_limit(), m.running_limit, "{:?}", m.id);
-        }
     }
 }

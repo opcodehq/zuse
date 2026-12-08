@@ -24,6 +24,7 @@ pub const MANIFEST: super::manifest::ProviderManifest = super::manifest::Provide
     project_preparation: None,
     images: super::manifest::ImageStrategy::Snapshot,
     running_limit: false,
+    applies_size: false,
     legacy_controller: false,
     archive_recovery: true,
 };

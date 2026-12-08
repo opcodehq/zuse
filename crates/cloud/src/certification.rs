@@ -178,17 +178,10 @@ impl Run<'_> {
     }
     /// Upload the checks (a cold restore may have dropped /tmp) and run a mode.
     async fn script(&self, mode: &str) -> Result<Value, String> {
-        let script = match self.layout {
-            Layout::Root => "/tmp/zuse-certification.sh",
-            // Prized accepts uploads only under its user's home.
-            Layout::Home => "/home/prized/.zuse/boot/zuse-certification.sh",
-        };
-        let harnesses = match self.layout {
-            Layout::Root => "/opt/zuse/harnesses/releases",
-            Layout::Home => "/home/prized/.zuse/harnesses/releases",
-        };
+        let script = self.layout.certification_script();
+        let harnesses = self.layout.harness_releases();
         self.provider
-            .upload(&self.machine, script, CHECKS.as_bytes())
+            .upload(&self.machine, &script, CHECKS.as_bytes())
             .await
             .map_err(|e| format!("upload {e:?}"))?;
         let result = self
@@ -387,7 +380,7 @@ async fn lifecycle(run: &mut Run<'_>, target: &Target, options: &Options, starte
     run.trait_("cpus", fresh["cpus"].clone());
     // Providers that resize after create must hand over the plan's CPUs, as
     // the computer itself counts them (2026-11-29: one run stayed at 1).
-    if run.provider.applies_size() {
+    if crate::providers::manifest::manifest(run.provider.id()).applies_size {
         let planned = zuse_protocol::cloud_billing::plans::size_resources("default")
             .map_or(0, |(vcpu, _)| u64::from(vcpu));
         run.check(

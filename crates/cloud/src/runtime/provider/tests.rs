@@ -162,7 +162,7 @@ impl Provider for Fixture {
             "Boot credentials must be uploaded privately rather than embedded in commands"
         );
         let layout = crate::runtime::machine_layout::Layout::for_provider(self.id);
-        assert!(command.contains(layout.launcher()));
+        assert!(command.contains(&layout.launcher()));
         self.launches.fetch_add(1, Ordering::SeqCst);
         Ok(ExecResult {
             stdout: vec![],

@@ -12,20 +12,20 @@ Adapters sit on the control plane only: create, sleep, wake, delete, image build
 
 ### 1. Manifest: an adapter describes itself
 
-Each adapter exports a static `ProviderManifest`. Code outside the adapter asks the manifest instead of comparing provider ids.
+Each adapter exports a static `ProviderManifest`. Code outside the adapter asks the manifest instead of comparing provider ids. The manifest is the only statement of a capability: the `Provider` trait keeps effect methods (`keep_running`, `apply_size`, `sleep_memory`, `verify_artifact`) but no capability queries; callers ask the manifest whether a capability applies.
 
 | Field | Replaces |
 |---|---|
 | `id` (slug), `label` | `ProviderId::as_str`, display names |
 | `config` fields (`api_key` secret, `region`, `organization`, `base_url`, …) | `api_key_env` plus the per-provider env reads in `registry.rs` |
-| `layout`: `Root` or `Home { dir }` | `Layout::for_provider` |
+| `layout`: `Root` or `Home { dir }` | `Layout::for_provider` and the hardcoded home paths (layout paths derive from `dir`) |
 | `sleep`: `HibernateDisk`, `PauseMemory`, `Stop` | comments and checks on what `sleep` means |
 | `memory_sleep: bool` | `provider == boxd \|\| provider == e2b` (lifecycle, worker, authority connection, managed bases) |
 | `first_start`: `SnapshotResume` or `GuestStart` | `guest_start()`, retained resume, Boat-only bootstrap |
-| `artifact_binding: Required \| Forbidden` | E2B binding checks in managed bases and caches |
+| `artifact_binding: Required { name_prefix } \| Forbidden` | E2B binding checks in managed bases and caches, and the binding name rule |
 | `images`: `Snapshot`, `Template`, `PausedFork` or `None` | `user_images::PROVIDERS`, `home_base()` |
 | `project_preparation` | the Boxd-only project preparation setup |
-| `running_limit`, `lists_machines`, `usage_report` | `has_running_limit()` and the `Ok(None)` defaults |
+| `running_limit`, `applies_size`, `lists_machines`, `usage_report` | `has_running_limit()`, `applies_size()` and the `Ok(None)` defaults |
 
 ### 2. Plugin: one constructor per adapter
 

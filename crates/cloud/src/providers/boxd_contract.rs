@@ -53,9 +53,6 @@ impl Provider for Boxd {
         }
         Ok(machine)
     }
-    fn applies_size(&self) -> bool {
-        true
-    }
     async fn apply_size(&self, id: &str, size: &str) -> Result<(), ProviderError> {
         let (vcpu, memory) = plan_size(size)?;
         self.apply_plan_size(id, vcpu, memory).await

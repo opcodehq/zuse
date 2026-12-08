@@ -42,6 +42,7 @@ pub const MANIFEST: super::manifest::ProviderManifest = super::manifest::Provide
     project_preparation: None,
     images: super::manifest::ImageStrategy::PausedFork,
     running_limit: true,
+    applies_size: false,
     legacy_controller: false,
     archive_recovery: false,
 };
@@ -476,9 +477,6 @@ impl Provider for Prized {
         )
         .await
         .map(|_| ())
-    }
-    fn has_running_limit(&self) -> bool {
-        true
     }
 }
 

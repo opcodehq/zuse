@@ -13,9 +13,6 @@ impl Provider for Limited {
     fn id(&self) -> ProviderId {
         ProviderId::E2b
     }
-    fn has_running_limit(&self) -> bool {
-        true
-    }
     async fn keep_running(&self, id: &str) -> Result<(), ProviderError> {
         self.0.lock().unwrap().push(id.into());
         Ok(())

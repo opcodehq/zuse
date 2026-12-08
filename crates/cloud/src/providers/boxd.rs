@@ -38,6 +38,7 @@ pub const MANIFEST: super::manifest::ProviderManifest = super::manifest::Provide
         not_configured: "project_preparation_boxd_not_configured",
     }),
     running_limit: false,
+    applies_size: true,
     legacy_controller: true,
     archive_recovery: true,
 };
