@@ -163,12 +163,12 @@ export function CloudAccess() {
   );
 }
 
-export function CloudModel() {
+export function CloudModel(props: { narrow?: boolean }) {
   return (
     <DropdownMenu placement="top-end" gutter={8} modal={false}>
-      <DropdownMenu.Trigger class="cmp-model" disabled={!models().length} aria-label={cloudModel() ? `Model: ${cloudModel()!.label}` : "Choose a model"}>
+      <DropdownMenu.Trigger class="cmp-model" data-narrow={props.narrow && cloudModel() ? "true" : undefined} title={cloudModel()?.label} disabled={!models().length} aria-label={cloudModel() ? `Model: ${cloudModel()!.label}` : "Choose a model"}>
         <Show when={cloudModel()} fallback={<span class="cmp-model-label">{loading() ? "Loading agents…" : "No agents"}</span>}>
-          {picked => <><span class="cmp-account-mark"><BrandMark harness={picked().agent} size={12} /></span><span class="cmp-model-label">{picked().label}</span></>}
+          {picked => <><span class="cmp-account-mark"><BrandMark harness={picked().agent} size={12} /></span><Show when={!props.narrow}><span class="cmp-model-label">{picked().label}</span></Show></>}
         </Show>
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>

@@ -281,12 +281,13 @@ export function ComposerList(props: { draftKey: string }) {
 }
 
 /** The toolbar's stash key: a bookmark and the count, once something is stashed. */
-export function StashButton(props: { draftKey: string }) {
+export function StashButton(props: { draftKey: string; narrow?: boolean }) {
   return (
     <Show when={stashCount() > 0}>
       <button
         type="button"
         class="cmp-key cmp-stash"
+        data-narrow={props.narrow ? "true" : undefined}
         data-open={(list()?.kind === "stash") ? "true" : "false"}
         aria-label={`Stashed prompts: ${stashCount()}. Open stash.`}
         aria-expanded={(list()?.kind === "stash") ? "true" : "false"}

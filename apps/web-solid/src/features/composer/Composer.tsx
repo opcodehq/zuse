@@ -328,8 +328,8 @@ function Live() {
                 </Show>
               </div>
               <div class="cmp-toolbar-trail">
-                <StashButton draftKey={key()} />
-                <Show when={!cloudTarget()} fallback={<CloudModel />}><ModelPill /></Show>
+                <StashButton draftKey={key()} narrow={narrow()} />
+                <Show when={!cloudTarget()} fallback={<CloudModel narrow={narrow()} />}><ModelPill narrow={narrow()} /></Show>
               </div>
               <div class="cmp-toolbar-end">
                 <Show when={!cloudTarget()}><ContextRing /></Show>

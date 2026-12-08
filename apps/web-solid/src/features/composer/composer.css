@@ -227,6 +227,8 @@ button.cmp-pill-body { cursor: pointer; }
 }
 .cmp-model:hover:not(:disabled), .cmp-model[data-expanded] { background: var(--cmp-muted); color: var(--text-strong); }
 .cmp-model:disabled { cursor: default; opacity: 0.6; }
+/* A narrow card shows the brand mark alone, so the pill is a round 28px key. */
+.cmp-model[data-narrow="true"] { gap: 4px; padding: 0 8px; flex-shrink: 0; }
 .cmp-model-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .cmp-model-suffix { flex-shrink: 1000; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: color-mix(in srgb, var(--text-muted) 70%, transparent); }
 .cmp-ghost-bar { width: 56px; height: 8px; border-radius: 4px; background: var(--cmp-muted); }
@@ -473,6 +475,7 @@ button.cmp-pill-body { cursor: pointer; }
 .cmp-flash-wrap { position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); display: flex; justify-content: center; pointer-events: none; z-index: 20; }
 .cmp-flash { height: 28px; padding: 0 12px; border-radius: 999px; display: inline-flex; align-items: center; gap: 4px; font-size: var(--text-sm); color: var(--text); }
 .cmp-stash { width: auto; padding: 0 6px; gap: 4px; font-size: var(--text-sm); margin-right: 8px; }
+.cmp-stash[data-narrow="true"] { margin-right: 2px; }
 .cmp-stash[data-open="true"] { background: color-mix(in srgb, var(--cmp-muted) 60%, transparent); color: var(--text); }
 .cmp-emoji { max-width: 320px; }
 .cmp-emoji .cmp-popup-list { padding: 6px; }
