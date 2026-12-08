@@ -10,6 +10,13 @@
 //! A device's chat moving to a computer ([`wire::Direction::ToCloud`]) is the
 //! mirror: the device uploads, the computer claims and completes, and the
 //! chat on the computer is fenced only until it has been restored there.
+//!
+//! Messages queued on the server for a chat move with its handoff to a
+//! device when the destination app can take them
+//! ([`wire::CARRY_QUEUE_CAPABILITY`]): creation marks them `carried` under
+//! the workspace lock, the claim hands their text and attachment references
+//! to the destination, completion deletes them, and a failed handoff puts
+//! them back in the queue at their old positions, exactly once.
 use super::*;
 use crate::access::Access;
 use futures::{StreamExt as _, TryStreamExt as _};
@@ -18,10 +25,14 @@ use zuse_protocol::cloud_handoff::{self as wire, State};
 pub const MIGRATION: &str = include_str!("../../migrations/0064_chat_handoffs.sql");
 pub const TO_CLOUD_MIGRATION: &str =
     include_str!("../../migrations/0068_chat_handoffs_to_cloud.sql");
+pub const CARRY_MIGRATION: &str = include_str!("../../migrations/0069_handoff_carried_queue.sql");
 const SCHEMA: &str = "SELECT to_regclass('zuse_rust_chat_handoffs') IS NOT NULL";
 /// Moves to a computer need the direction column; servers without it keep
 /// serving moves to devices.
 const TO_CLOUD_SCHEMA: &str = "SELECT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('zuse_rust_chat_handoffs') AND attname='direction' AND NOT attisdropped)";
+/// Carrying queued messages needs the queue's `carried` state; servers
+/// without it keep refusing a chat with queued messages.
+const CARRY_SCHEMA: &str = "SELECT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('zuse_rust_task_command_queue') AND attname='carried_handoff_id' AND NOT attisdropped)";
 const ACTIVE: &str = "('preparing','uploading','uploaded','restoring')";
 const SWEEP_BATCH: i64 = 50;
 
@@ -195,7 +206,9 @@ impl RuntimeControl {
     }
 
     /// Begin moving `session` on computer `id` to a device. Refuses when the
-    /// runtime cannot export a checkpoint and when messages are queued.
+    /// runtime cannot export a checkpoint. Messages queued for the chat move
+    /// with it when the destination app can take them; otherwise they refuse
+    /// the handoff ([`wire::MESSAGES_QUEUED`]).
     /// Other chats on the computer keep running: the runtime refuses the
     /// capture only when one works in the same folder, and completion leaves
     /// the computer awake while any of them runs.
@@ -249,8 +262,14 @@ impl RuntimeControl {
             return Err(ApiError::conflict(code));
         }
         let queued: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND state='queued')").bind(id).bind(&request.session_id).fetch_one(&mut *tx).await?;
-        if queued {
-            return Err(ApiError::conflict("cloud_handoff_messages_queued"));
+        if queued
+            && !(request
+                .capabilities
+                .iter()
+                .any(|c| c == wire::CARRY_QUEUE_CAPABILITY)
+                && crate::db::schema::present(&self.pool, CARRY_SCHEMA).await?)
+        {
+            return Err(ApiError::conflict(wire::MESSAGES_QUEUED));
         }
         let handoff = format!("handoff_{}", uuid::Uuid::new_v4().simple());
         let mut key = zeroize::Zeroizing::new([0u8; 32]);
@@ -265,8 +284,61 @@ impl RuntimeControl {
         let created: Value = sqlx::query_scalar("INSERT INTO zuse_rust_chat_handoffs(handoff_id,owner_id,actor_id,workspace_id,session_id,idempotency_digest,destination_device_id,destination_name,state,upload_key,created_at,updated_at,deadline_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'preparing',$9,$10,$10,$11) RETURNING to_jsonb(zuse_rust_chat_handoffs)")
             .bind(&handoff).bind(&access.owner_id).bind(&access.actor.account_id).bind(id).bind(&request.session_id).bind(&digest).bind(&request.destination_device_id).bind(request.destination_name.trim()).bind(&sealed).bind(now).bind(now + wire::DEADLINE_MS)
             .fetch_one(&mut *tx).await?;
+        if queued {
+            // Under the workspace lock every queue write takes, so no message
+            // is sent to the computer or edited in between.
+            sqlx::query("UPDATE zuse_rust_task_command_queue SET state='carried',carried_handoff_id=$3,revision=revision+1,updated_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND state='queued'").bind(id).bind(&request.session_id).bind(&handoff).bind(now).execute(&mut *tx).await?;
+        }
         tx.commit().await?;
         record(&created)
+    }
+
+    /// The messages handoff `row` carries, in queue order, and whether the
+    /// queue was paused. Text and attachment references only.
+    async fn carried(&self, row: &Value) -> Result<(Vec<wire::CarriedMessage>, bool), ApiError> {
+        if !crate::db::schema::present(&self.pool, CARRY_SCHEMA).await? {
+            return Ok((Vec::new(), false));
+        }
+        let handoff = row["handoff_id"].as_str().ok_or_else(failed)?;
+        let workspace = row["workspace_id"].as_str().ok_or_else(failed)?;
+        let session = row["session_id"].as_str().ok_or_else(failed)?;
+        let items: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(q) FROM zuse_rust_task_command_queue q WHERE workspace_id=$1 AND session_id=$2 AND carried_handoff_id=$3 AND state='carried' ORDER BY position,queue_id").bind(workspace).bind(session).bind(handoff).fetch_all(&self.pool).await?;
+        if items.is_empty() {
+            return Ok((Vec::new(), false));
+        }
+        // Queue rows are sealed under the computer's owner, the handoff's.
+        let sealing = json!({"account_id": row["owner_id"], "workspace_id": workspace});
+        let carried = items
+            .iter()
+            .map(|item| {
+                let input = self.open_queue_input(&sealing, session, item)?;
+                Ok(wire::CarriedMessage {
+                    queue_id: required(item, "queue_id")?.into(),
+                    message_id: required(item, "message_id")?.into(),
+                    text: input.text,
+                    attachments: input.attachments,
+                    computer_files: input.computer_files,
+                    hold_for_turn_end: item["hold_for_turn_end"].as_bool().unwrap_or(false),
+                    queued_at: item["created_at"].as_i64().unwrap_or(0),
+                })
+            })
+            .collect::<Result<Vec<_>, ApiError>>()?;
+        let paused: Option<bool> = sqlx::query_scalar("SELECT queue_paused FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2").bind(workspace).bind(session).fetch_optional(&self.pool).await?;
+        Ok((carried, paused.unwrap_or(false)))
+    }
+
+    /// Lock computer `workspace` as queue writes do. `None` when the computer
+    /// is gone, and its queue with it.
+    async fn lock_queue(
+        tx: &mut Transaction<'_, Postgres>,
+        workspace: &str,
+    ) -> Result<Option<Value>, ApiError> {
+        Ok(sqlx::query_scalar(
+            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 FOR NO KEY UPDATE",
+        )
+        .bind(workspace)
+        .fetch_optional(&mut **tx)
+        .await?)
     }
 
     async fn handoff_row(&self, handoff: &str, access: &Access) -> Result<Value, ApiError> {
@@ -345,9 +417,12 @@ impl RuntimeControl {
                 _ => conflict(),
             });
         };
+        let (carried, queue_paused) = self.carried(&claimed).await?;
         Ok(wire::Claimed {
             links: self.handoff_links(&claimed, false, now)?,
             handoff: record(&claimed)?,
+            carried,
+            queue_paused,
         })
     }
 
@@ -375,10 +450,15 @@ impl RuntimeControl {
             }
             return record(&row);
         }
-        let completed: Option<Value> = sqlx::query_scalar("UPDATE zuse_rust_chat_handoffs SET state='completed',local_chat_id=$3,updated_at=$4,checkpoint_expires_at=$5 WHERE handoff_id=$1 AND owner_id=$2 AND state='restoring' RETURNING to_jsonb(zuse_rust_chat_handoffs)").bind(handoff).bind(&access.owner_id).bind(&request.local_chat_id).bind(now).bind(now + wire::RESTORED_TTL_MS).fetch_optional(&self.pool).await?;
+        let mut tx = self.pool.begin().await?;
+        Self::lock_queue(&mut tx, row["workspace_id"].as_str().ok_or_else(failed)?).await?;
+        let completed: Option<Value> = sqlx::query_scalar("UPDATE zuse_rust_chat_handoffs SET state='completed',local_chat_id=$3,updated_at=$4,checkpoint_expires_at=$5 WHERE handoff_id=$1 AND owner_id=$2 AND state='restoring' RETURNING to_jsonb(zuse_rust_chat_handoffs)").bind(handoff).bind(&access.owner_id).bind(&request.local_chat_id).bind(now).bind(now + wire::RESTORED_TTL_MS).fetch_optional(&mut *tx).await?;
         let completed = completed.ok_or_else(conflict)?;
         let workspace = completed["workspace_id"].as_str().ok_or_else(failed)?;
         let session = completed["session_id"].as_str().ok_or_else(failed)?;
+        self.deliver_carried_tx(&mut tx, workspace, session, handoff, now)
+            .await?;
+        tx.commit().await?;
         let others: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id<>$2 AND state IN ('queued','starting','running','waiting-input'))").bind(workspace).bind(session).fetch_one(&self.pool).await?;
         if others {
             return record(&completed);
@@ -428,7 +508,7 @@ impl RuntimeControl {
             .filter(|c| !c.is_control())
             .take(300)
             .collect();
-        let failed_row: Option<Value> = sqlx::query_scalar(&format!("UPDATE zuse_rust_chat_handoffs SET state='failed',error=$2,updated_at=$3,checkpoint_expires_at=$4 WHERE handoff_id=$1 AND state IN {ACTIVE} RETURNING to_jsonb(zuse_rust_chat_handoffs)")).bind(handoff).bind(&reason).bind(now).bind(now + wire::FAILED_TTL_MS).fetch_optional(&self.pool).await?;
+        let failed_row = self.fail_tx(handoff, &reason, now, false).await?;
         match failed_row {
             Some(row) => record(&row),
             None => {
@@ -445,6 +525,68 @@ impl RuntimeControl {
                 }
             }
         }
+    }
+
+    /// Fail `handoff` if it is unfinished (and, for `expired`, past its
+    /// deadline), putting the messages it carried back in the queue at their
+    /// old positions in the same transaction: exactly once, in order.
+    async fn fail_tx(
+        &self,
+        handoff: &str,
+        reason: &str,
+        now: i64,
+        expired: bool,
+    ) -> Result<Option<Value>, ApiError> {
+        let workspace: Option<String> = sqlx::query_scalar(
+            "SELECT workspace_id FROM zuse_rust_chat_handoffs WHERE handoff_id=$1",
+        )
+        .bind(handoff)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(workspace) = workspace else {
+            return Ok(None);
+        };
+        let mut tx = self.pool.begin().await?;
+        let computer = Self::lock_queue(&mut tx, &workspace).await?;
+        let deadline = if expired { " AND deadline_at<=$3" } else { "" };
+        let expires = now + if expired { 0 } else { wire::FAILED_TTL_MS };
+        let failed_row: Option<Value> = sqlx::query_scalar(&format!("UPDATE zuse_rust_chat_handoffs SET state='failed',error=$2,updated_at=$3,checkpoint_expires_at=$4 WHERE handoff_id=$1 AND state IN {ACTIVE}{deadline} RETURNING to_jsonb(zuse_rust_chat_handoffs)")).bind(handoff).bind(reason).bind(now).bind(expires).fetch_optional(&mut *tx).await?;
+        if let (Some(row), Some(computer)) = (&failed_row, &computer)
+            && crate::db::schema::present(&self.pool, CARRY_SCHEMA).await?
+        {
+            let session = row["session_id"].as_str().ok_or_else(failed)?;
+            let restored = sqlx::query("UPDATE zuse_rust_task_command_queue SET state='queued',carried_handoff_id=NULL,revision=revision+1,updated_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND carried_handoff_id=$3 AND state='carried'").bind(&workspace).bind(session).bind(handoff).bind(now).execute(&mut *tx).await?;
+            if restored.rows_affected() > 0 {
+                // Send them on when the computer can take them.
+                self.enqueue_task_drain_tx(&mut tx, computer, session, now)
+                    .await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(failed_row)
+    }
+
+    /// The destination has the carried messages: they leave the queue, and
+    /// files only they held may leave object storage.
+    async fn deliver_carried_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        workspace: &str,
+        session: &str,
+        handoff: &str,
+        now: i64,
+    ) -> Result<(), ApiError> {
+        if !crate::db::schema::present(&self.pool, CARRY_SCHEMA).await? {
+            return Ok(());
+        }
+        let delivered: Vec<String> = sqlx::query_scalar("UPDATE zuse_rust_task_command_queue SET state='deleted',revision=revision+1,updated_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND carried_handoff_id=$3 AND state='carried' RETURNING queue_id").bind(workspace).bind(session).bind(handoff).bind(now).fetch_all(&mut **tx).await?;
+        if !delivered.is_empty() && self.asset_release_ready(&mut **tx).await? {
+            // Their holds become delivered ones, as a sent message's do, so
+            // the release sweep deletes files nothing else still needs.
+            sqlx::query("INSERT INTO zuse_rust_launch_asset_holds(workspace_id,asset_id,kind,session_id,holder,created_at,delivered_at) SELECT workspace_id,asset_id,'command',session_id,'handoff:'||$4||':'||holder,created_at,$5 FROM zuse_rust_launch_asset_holds WHERE workspace_id=$1 AND kind='queue' AND session_id=$2 AND holder=ANY($3) ON CONFLICT DO NOTHING").bind(workspace).bind(session).bind(&delivered).bind(handoff).bind(now).execute(&mut **tx).await?;
+            sqlx::query("DELETE FROM zuse_rust_launch_asset_holds WHERE workspace_id=$1 AND kind='queue' AND session_id=$2 AND holder=ANY($3)").bind(workspace).bind(session).bind(&delivered).execute(&mut **tx).await?;
+        }
+        Ok(())
     }
 
     async fn runtime_handoff_row(
@@ -711,6 +853,8 @@ impl RuntimeControl {
         Ok(wire::Claimed {
             links: self.handoff_links(&claimed, false, now)?,
             handoff: record(&claimed)?,
+            carried: Vec::new(),
+            queue_paused: false,
         })
     }
 
@@ -759,7 +903,17 @@ impl RuntimeControl {
         if !crate::db::schema::present(&self.pool, SCHEMA).await? {
             return Ok(false);
         }
-        let expired = sqlx::query(&format!("UPDATE zuse_rust_chat_handoffs SET state='failed',error='The handoff did not finish in time.',updated_at=$1,checkpoint_expires_at=$1 WHERE handoff_id IN (SELECT handoff_id FROM zuse_rust_chat_handoffs WHERE state IN {ACTIVE} AND deadline_at<=$1 LIMIT $2)")).bind(now).bind(SWEEP_BATCH).execute(&self.pool).await?.rows_affected();
+        let overdue: Vec<String> = sqlx::query_scalar(&format!("SELECT handoff_id FROM zuse_rust_chat_handoffs WHERE state IN {ACTIVE} AND deadline_at<=$1 LIMIT $2")).bind(now).bind(SWEEP_BATCH).fetch_all(&self.pool).await?;
+        let mut expired = 0;
+        for handoff in &overdue {
+            if self
+                .fail_tx(handoff, "The handoff did not finish in time.", now, true)
+                .await?
+                .is_some()
+            {
+                expired += 1;
+            }
+        }
         let due: Vec<(String, String)> = sqlx::query_as("SELECT workspace_id,handoff_id FROM zuse_rust_chat_handoffs WHERE checkpoint_deleted_at IS NULL AND checkpoint_expires_at IS NOT NULL AND checkpoint_expires_at<=$1 ORDER BY checkpoint_expires_at LIMIT $2").bind(now).bind(SWEEP_BATCH).fetch_all(&self.pool).await?;
         let Some(objects) = self.transcript_objects.as_ref() else {
             return Ok(expired > 0);

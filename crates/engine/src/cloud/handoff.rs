@@ -42,6 +42,11 @@ pub trait Server: Send + Sync {
     async fn fail(&self, handoff_id: &str, reason: &str) -> Result<()>;
     /// The chat's repository: `host/owner/repo` and its clone URL.
     async fn repository(&self) -> Result<(String, Option<String>)>;
+    /// A carried message's file, the way the app reads it back: a
+    /// server-held file (`cloud-asset://` reference) straight from object
+    /// storage, a file on the computer (absolute path) from the computer.
+    /// Its name and bytes.
+    async fn read_file(&self, path: &str) -> Result<(String, Vec<u8>)>;
 }
 
 /// The API, as the signed-in user on this computer.
@@ -241,6 +246,54 @@ impl Server for Api {
             .await?;
         let row = metadata.get("workspace").unwrap_or(&metadata);
         checkout_sync::repository(&self.api, &self.auth, &self.account, row).await
+    }
+
+    async fn read_file(&self, path: &str) -> Result<(String, Vec<u8>)> {
+        use base64::Engine as _;
+        let method = zuse_protocol::methods::READ_ATTACHMENT_CHUNK;
+        let mut bytes = Vec::new();
+        let mut offset = 0u64;
+        loop {
+            let params = json!({ "path": path, "offset": offset });
+            let chunk = if path.starts_with('/') {
+                environment::call_when_ready(
+                    self.api.clone(),
+                    &self.auth,
+                    &self.workspace,
+                    method,
+                    params,
+                    WAKE,
+                )
+                .await?
+            } else {
+                task_commands::assets::forward(
+                    &self.api,
+                    &self.auth,
+                    &self.account,
+                    self.organization.as_deref(),
+                    &self.workspace,
+                    method,
+                    params,
+                )
+                .await?
+            };
+            let data = base64::engine::general_purpose::STANDARD
+                .decode(chunk["data"].as_str().unwrap_or_default())
+                .context("A queued message's file didn't read back.")?;
+            bytes.extend_from_slice(&data);
+            ensure!(
+                bytes.len() <= zuse_protocol::cloud_assets::MAX_MESSAGE_BYTES,
+                "{}",
+                zuse_protocol::cloud_assets::TOO_LARGE_MESSAGE
+            );
+            if chunk["done"] == true {
+                let name = chunk["name"].as_str().unwrap_or_default().to_owned();
+                return Ok((name, bytes));
+            }
+            let next = chunk["nextOffset"].as_u64().unwrap_or_default();
+            ensure!(next > offset, "A queued message's file didn't read back.");
+            offset = next;
+        }
     }
 }
 
@@ -550,6 +603,9 @@ pub fn message(code: &str) -> Option<&'static str> {
             "Another chat on this cloud computer is running. Stop it, then hand off."
         }
         wire::IN_PROGRESS => "This chat is already being handed off.",
+        wire::MESSAGES_QUEUED => {
+            "Messages are queued for this chat. Send or remove them, then hand off."
+        }
         wire::CHAT_MOVED => "This chat has moved to another computer.",
         wire::NOT_FOUND => "This handoff is no longer available. Start it again.",
         wire::STATE_CONFLICT => "This handoff changed on another computer. Start it again.",

@@ -77,7 +77,8 @@ fn continuation(
     session: &str,
     handoff: &str,
 ) -> Vec<commands::Request> {
-    let (rows, paused) = super::cloud_move::moved_queue(conversation, session, "");
+    let (rows, paused) =
+        super::cloud_move::moved_queue(conversation, Vec::new(), false, session, "");
     if rows.is_empty() {
         return Vec::new();
     }

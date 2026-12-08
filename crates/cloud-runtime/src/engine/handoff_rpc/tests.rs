@@ -193,6 +193,8 @@ async fn world(session_in_record: &str) -> World {
                     .collect(),
                 expires_at: 0,
             },
+            carried: Vec::new(),
+            queue_paused: false,
         },
         completed: StdMutex::new(Vec::new()),
     };
