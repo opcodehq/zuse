@@ -84,6 +84,7 @@ struct ChatBottomFade: View {
     /// The first message shown while the reader is scrolled back; `nil` at the latest message,
     /// where the page follows the end of the chat.
     @State private var oldest: String?
+    @State private var settling: Task<Void, Never>?
     /// About five screens of prose: quick to draw while scrolling, and more than a screen ahead.
     private static let pageSize = 4_000
     var body: some View {
@@ -107,13 +108,28 @@ struct ChatBottomFade: View {
             loadEarlier()
           }
         },
-        followingChanged: { following in oldest = following ? nil : shown.first?.id },
+        followingChanged: { following in
+          settling?.cancel()
+          guard following else {
+            oldest = shown.first?.id
+            return
+          }
+          // Letting go of earlier messages shortens the list, which mustn't happen under a finger
+          // that is still flinging to the end.
+          settling = Task {
+            try? await Task.sleep(for: .seconds(5))
+            if !Task.isCancelled { oldest = nil }
+          }
+        },
         rpc: rpc, bottomInset: bottomInset, respond: respond, openChanges: openChanges,
         openFile: openFile
       )
       // Each chat keeps its own scroll state and opens at its latest message.
       .id(sessionID)
-      .onChange(of: sessionID) { oldest = nil }
+      .onChange(of: sessionID) {
+        settling?.cancel()
+        oldest = nil
+      }
     }
   }
 
@@ -161,6 +177,8 @@ struct ChatBottomFade: View {
   /// view in the same pass as its content, which neither stops a fling nor shows a jump.
   @MainActor private final class ScrollKeeper {
     var following = true
+    /// A fling or a bounce is moving the list.
+    var decelerating = false
     private weak var scroll: UIScrollView?
     private var observations: [NSKeyValueObservation] = []
     private var size = CGSize.zero
@@ -313,7 +331,9 @@ struct ChatBottomFade: View {
       // Scrolling back to read puts the keyboard away at once, as it did before.
       .scrollDismissesKeyboard(.immediately)
       .onScrollGeometryChange(for: Bool.self) { geometry in
+        // Adding messages above while the list bounces at its end would leave it short of the end.
         geometry.contentOffset.y + geometry.contentInsets.top < geometry.containerSize.height * 2
+          && !Self.isAtLatest(geometry)
       } action: { _, near in
         nearTop = near
         showEarlierIfNear()
@@ -337,8 +357,10 @@ struct ChatBottomFade: View {
         Int(
           geometry.contentSize.height + geometry.contentInsets.bottom
             - geometry.containerSize.height - geometry.contentOffset.y)
-      } action: { _, gap in
+      } action: { old, gap in
         if gap != 0, following, !scrolling { keeper.follow() }
+        // A fling that reaches the end stays there, whatever arrives while it bounces.
+        if old > 0, gap <= 0, keeper.decelerating { following = true }
       }
       // A chat that gets much shorter can leave the view past its end, showing nothing; when it
       // is at rest there, it goes back to the latest message.
@@ -351,8 +373,13 @@ struct ChatBottomFade: View {
       }
       .onScrollPhaseChange { old, phase, context in
         scrolling = phase != .idle
+        keeper.decelerating = phase == .decelerating
         if phase == .interacting {
           following = false
+        } else if phase == .decelerating, Self.isPulledPastEnd(context.geometry),
+          (context.velocity?.dy ?? 0) >= 0
+        {
+          following = true
         } else if phase == .idle, old == .interacting || old == .decelerating {
           // Only the reader's own scrolling decides; the scroll view's settling never does.
           // Checked when a scroll comes to rest rather than every frame, which a streaming
@@ -424,6 +451,11 @@ struct ChatBottomFade: View {
         geometry.contentSize.height + geometry.contentInsets.bottom
         - geometry.containerSize.height
       return geometry.contentSize.height > 0 && geometry.contentOffset.y > max(0, end) + 80
+    }
+    /// Let go beyond the last row, to bounce back to it.
+    private static func isPulledPastEnd(_ geometry: ScrollGeometry) -> Bool {
+      geometry.contentOffset.y + geometry.containerSize.height
+        > geometry.contentSize.height + geometry.contentInsets.bottom
     }
     /// Within a short distance of the end counts as reading the latest message.
     private static func isAtLatest(_ geometry: ScrollGeometry) -> Bool {

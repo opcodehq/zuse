@@ -3,7 +3,7 @@ import Foundation
 /// Canonical Rust workspace projections for the native Apple client.
 public struct CanonicalWorkspace: Sendable {
   public static let projectless = "__projectless__"
-  private let rpc: RPCClient
+  let rpc: RPCClient
   public init(_ rpc: RPCClient) { self.rpc = rpc }
 
   public func projects() async throws -> [ProjectRow] {
@@ -346,7 +346,7 @@ public struct CanonicalWorkspace: Sendable {
       paths.isEmpty
       ? text
       : (text.isEmpty ? "Please review the attached files." : text)
-        + "\n\nAttached images (local files — open them to view):\n"
+        + MessageQueue.attachmentNote
         + paths.map { "- " + $0 }.joined(separator: "\n")
     let config =
       choices?.applied(to: chat["config"], chat: message.sessionID) ?? chat["config"]
