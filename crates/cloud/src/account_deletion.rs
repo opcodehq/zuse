@@ -97,6 +97,7 @@ const RECORDS: &[(&str, &str)] = &[
     ("api_cloud_github_installations", "account_id"),
     ("api_cloud_github_users", "account_id"),
     ("api_cloud_provider_connections", "account_id"),
+    ("zuse_rust_provider_connections", "account_id"),
     ("api_cloud_snapshot_leases", "account_id"),
     ("api_cloud_workspace_api_messages", "account_id"),
     ("api_cloud_workspace_launch_intents", "account_id"),

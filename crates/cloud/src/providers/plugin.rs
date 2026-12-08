@@ -38,6 +38,8 @@ pub enum ConfigError {
     Missing(&'static str),
     /// A required field is set but empty.
     Empty(&'static str),
+    /// A field the manifest does not declare (only from client input).
+    Unknown,
 }
 
 /// A provider's config, holding only fields its manifest declares, with every
@@ -76,6 +78,53 @@ impl ProviderConfig {
             }
         }
         Ok(Self { manifest, values })
+    }
+    /// Fields given by name, as a client or a sealed connection states them.
+    /// Every name must be declared by the manifest; required fields follow the
+    /// same rules as [`Self::from_env`].
+    pub fn from_fields(
+        manifest: &'static ProviderManifest,
+        fields: &BTreeMap<String, String>,
+    ) -> Result<Self, ConfigError> {
+        if fields.keys().any(|name| manifest.field(name).is_none()) {
+            return Err(ConfigError::Unknown);
+        }
+        let by_env = |env: &str| {
+            let field = manifest.config.iter().find(|field| field.env == env)?;
+            fields.get(field.name).cloned()
+        };
+        Self::from_env(manifest, by_env)
+    }
+    /// Every field by name, secrets included, for sealing. Never log or
+    /// return the result.
+    pub(crate) fn sealed_fields(&self) -> zeroize::Zeroizing<String> {
+        zeroize::Zeroizing::new(
+            serde_json::to_string(&self.values).expect("string map always serializes"),
+        )
+    }
+    /// What a client may see: non-secret values, and which secret fields are
+    /// set (never their values).
+    pub fn public_fields(&self) -> serde_json::Value {
+        let mut values = serde_json::Map::new();
+        let mut secrets = Vec::new();
+        for field in self.manifest.config {
+            match self.values.get(field.name) {
+                Some(_) if field.secret => secrets.push(field.name),
+                Some(value) => {
+                    values.insert(field.name.into(), value.clone().into());
+                }
+                None => {}
+            }
+        }
+        serde_json::json!({"values": values, "secretsSet": secrets})
+    }
+    /// Non-secret field values, for client-input checks.
+    pub(crate) fn plain_values(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        self.manifest
+            .config
+            .iter()
+            .filter(|field| !field.secret)
+            .filter_map(|field| Some((field.name, self.get(field.name)?)))
     }
     /// The managed connection: config from this process's environment.
     pub fn managed(manifest: &'static ProviderManifest) -> Result<Self, ConfigError> {
@@ -234,6 +283,58 @@ mod tests {
         .unwrap();
         assert!(crate::providers::boxd::Boxd::from_config(&boat).is_err());
         assert!(super::super::boxd::PLUGIN.connect(&boat).is_err());
+    }
+
+    #[test]
+    fn config_from_fields() {
+        let boxd = &crate::providers::boxd::MANIFEST;
+        let fields = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        assert_eq!(
+            ProviderConfig::from_fields(boxd, &fields(&[])).unwrap_err(),
+            ConfigError::Missing("BOXD_API_KEY")
+        );
+        assert_eq!(
+            ProviderConfig::from_fields(boxd, &fields(&[(API_KEY, "")])).unwrap_err(),
+            ConfigError::Empty("BOXD_API_KEY")
+        );
+        // Names, not environment variables; nothing undeclared.
+        assert_eq!(
+            ProviderConfig::from_fields(boxd, &fields(&[("BOXD_API_KEY", "k")])).unwrap_err(),
+            ConfigError::Unknown
+        );
+        assert_eq!(
+            ProviderConfig::from_fields(boxd, &fields(&[(API_KEY, "k"), ("region", "eu")]))
+                .unwrap_err(),
+            ConfigError::Unknown
+        );
+        let config = ProviderConfig::from_fields(
+            boxd,
+            &fields(&[(API_KEY, "secret-value"), ("organization", "acme")]),
+        )
+        .unwrap();
+        assert_eq!(config.provider(), ProviderId::Boxd);
+        assert_eq!(config.get("organization"), Some("acme"));
+        assert_eq!(config.get("base_url"), None);
+        let public = config.public_fields();
+        assert_eq!(
+            public,
+            serde_json::json!({"values":{"organization":"acme"},"secretsSet":["api_key"]})
+        );
+        assert!(!public.to_string().contains("secret-value"));
+        assert_eq!(
+            config.plain_values().collect::<Vec<_>>(),
+            [("organization", "acme")]
+        );
+        // The sealed form reads back to the same config.
+        let sealed: BTreeMap<String, String> =
+            serde_json::from_str(&config.sealed_fields()).unwrap();
+        let reopened = ProviderConfig::from_fields(boxd, &sealed).unwrap();
+        assert_eq!(reopened.values, config.values);
     }
 
     /// Every migration in `names` order, into a fresh schema; returns the

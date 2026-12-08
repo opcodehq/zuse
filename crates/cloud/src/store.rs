@@ -12,6 +12,9 @@ pub struct Store {
     pub(crate) computers: Option<std::sync::Arc<crate::computers::ComputerControl>>,
     pub devices: Option<std::sync::Arc<crate::devices::Authority>>,
     pub(crate) plugins: Option<std::sync::Arc<crate::plugins::PluginControl>>,
+    /// Set only when [`crate::provider_connections::FLAG`] is on.
+    pub(crate) provider_connections:
+        Option<std::sync::Arc<crate::provider_connections::ProviderConnections>>,
     pub(crate) images: Option<std::sync::Arc<crate::images::ImageControl>>,
     pub(crate) github: Option<std::sync::Arc<crate::github::LegacyGithub>>,
     pub(crate) github_joining:
@@ -339,6 +342,7 @@ impl Store {
             computers: None,
             devices: None,
             plugins: None,
+            provider_connections: None,
             pool,
             billing: None,
             images: None,
@@ -354,6 +358,9 @@ impl Store {
     pub async fn ready(&self) -> Result<(), ApiError> {
         if let Some(plugins) = &self.plugins {
             plugins.ready().await?;
+        }
+        if let Some(connections) = &self.provider_connections {
+            connections.ready().await?;
         }
         let present: bool = sqlx::query_scalar("SELECT to_regclass('api_cloud_workspaces') IS NOT NULL AND to_regclass('api_entitlements') IS NOT NULL AND to_regclass('api_machines') IS NOT NULL")
             .fetch_one(&self.pool).await?;
@@ -738,6 +745,13 @@ impl Workspace {
 }
 
 impl Store {
+    pub fn with_provider_connections(
+        mut self,
+        connections: Option<crate::provider_connections::ProviderConnections>,
+    ) -> Self {
+        self.provider_connections = connections.map(std::sync::Arc::new);
+        self
+    }
     pub fn with_staging_base_pin(
         mut self,
         pin: Option<std::sync::Arc<crate::managed_bases::candidate::StagingBasePin>>,

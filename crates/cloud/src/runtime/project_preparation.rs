@@ -233,7 +233,7 @@ impl RuntimeControl {
                         ConfigError::Missing(_) => {
                             ApiError::unavailable("project_preparation_boxd_not_configured")
                         }
-                        ConfigError::Empty(_) => invalid(),
+                        ConfigError::Empty(_) | ConfigError::Unknown => invalid(),
                     }
                 })?;
             let provider =
