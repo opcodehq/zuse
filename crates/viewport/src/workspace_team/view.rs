@@ -155,7 +155,7 @@ impl TeamCard {
         let seed = state.selected_id().unwrap_or("local").to_owned();
         let open = state.switcher_open;
         let subtitle = account.identity.clone().unwrap_or_default();
-        let upgrade = account.upgrade;
+        let upgrade = account.upgrade && state.selected_id().is_some();
         let mut control = div().relative().flex().flex_col().w_full().min_w_0().child(
             div()
                 .id("workspace-switcher")

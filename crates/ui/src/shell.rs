@@ -12141,7 +12141,7 @@ impl Shell {
             .child(
                 div()
                     .px(px(8.))
-                    .h(px(36.))
+                    .min_h(px(36.))
                     .flex_none()
                     .flex()
                     .items_center()
@@ -12977,7 +12977,7 @@ impl Shell {
                     .when_some(update, |el, update| el.child(update))
                     .child(settings),
             )
-            .when_some(switcher, |footer, switcher| footer.child(switcher))
+            .when_some(switcher, |footer, switcher| footer.pb(px(4.)).child(switcher))
             .into_any_element()
     }
 
