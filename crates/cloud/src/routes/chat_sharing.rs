@@ -465,12 +465,16 @@ async fn update(
         &body,
     )? {
         Some(next) => {
+            let now = chrono::Utc::now().timestamp_millis();
+            if next.shared() && crate::runtime::handoff::incoming_pending(&mut tx, &id, now).await? {
+                return Err(ApiError::conflict("workspace_handoff_requires_private_chat"));
+            }
             let value = serde_json::to_value(&next)
                 .map_err(|_| ApiError::unavailable("chat_sharing_unavailable"))?;
             sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{sharingPolicy}',$2),revision=revision+1,updated_at=GREATEST(updated_at+1,$3) WHERE workspace_id=$1")
                 .bind(&id)
                 .bind(value)
-                .bind(chrono::Utc::now().timestamp_millis())
+                .bind(now)
                 .execute(&mut *tx)
                 .await?;
             for member in &roster {

@@ -72,7 +72,14 @@ fn validate(body: &CreateWorkspace) -> Result<(), ApiError> {
     if body
         .purpose
         .as_deref()
-        .is_some_and(|p| !matches!(p, zuse_protocol::machine_setup::PURPOSE | zuse_protocol::handoff::WORKSPACE_PURPOSE))
+        .is_some_and(|p| {
+            !matches!(
+                p,
+                zuse_protocol::machine_setup::PURPOSE
+                    | zuse_protocol::handoff::WORKSPACE_PURPOSE
+                    | zuse_protocol::handoff::WORKSPACE_MOVE_PURPOSE
+            )
+        })
     {
         return Err(ApiError::bad_request("invalid_cloud_workspace_purpose"));
     }
@@ -245,15 +252,27 @@ impl RuntimeControl {
         }
         validate(&body)?;
         let setup = body.purpose.as_deref() == Some(zuse_protocol::machine_setup::PURPOSE);
-        let handoff = body.purpose.as_deref() == Some(zuse_protocol::handoff::WORKSPACE_PURPOSE);
+        let staged_checkpoint =
+            body.purpose.as_deref() == Some(zuse_protocol::handoff::WORKSPACE_PURPOSE);
+        let checkpoint_import =
+            body.purpose.as_deref() == Some(zuse_protocol::handoff::WORKSPACE_MOVE_PURPOSE);
+        let handoff = staged_checkpoint || checkpoint_import;
         if handoff && (slack || source_fence.is_some() || automation_author.is_some() || access.membership.is_none()) {
             return Err(ApiError::forbidden("workspace_handoff_requires_membership"));
         }
-        if handoff && (body.first_message.as_deref().is_none_or(|message| message.trim().is_empty())
+        if staged_checkpoint && (body.first_message.as_deref().is_none_or(|message| message.trim().is_empty())
             || !body.attachments.iter().any(|asset| asset.mime_type == "application/zip")
                 && !body.pending_attachments.iter().any(|asset| asset.mime_type == "application/zip"))
         {
             return Err(ApiError::bad_request("workspace_handoff_checkpoint_required"));
+        }
+        if checkpoint_import
+            && (body.first_message.is_some()
+                || !body.attachments.is_empty()
+                || !body.pending_attachments.is_empty()
+                || body.fork_source.is_some())
+        {
+            return Err(ApiError::bad_request("cloud_handoff_session_not_empty"));
         }
         if setup && slack {
             return Err(ApiError::forbidden("machine_setup_requires_chat_access"));

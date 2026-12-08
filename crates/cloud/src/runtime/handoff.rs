@@ -144,6 +144,24 @@ pub(crate) async fn fence_tx(
     }))
 }
 
+/// Hold the sharing policy while an incoming checkpoint still contains private history.
+pub(crate) async fn incoming_pending(
+    tx: &mut Transaction<'_, Postgres>,
+    workspace: &str,
+    now: i64,
+) -> Result<bool, ApiError> {
+    if !crate::db::schema::present_in(tx, TO_CLOUD_SCHEMA).await? {
+        return Ok(false);
+    }
+    Ok(sqlx::query_scalar(&format!(
+        "SELECT EXISTS(SELECT 1 FROM zuse_rust_chat_handoffs WHERE workspace_id=$1 AND direction='to-cloud' AND state IN {ACTIVE} AND deadline_at>$2)"
+    ))
+    .bind(workspace)
+    .bind(now)
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
 impl RuntimeControl {
     async fn handoff_schema(&self) -> Result<(), ApiError> {
         if !crate::db::schema::present(&self.pool, SCHEMA).await? {
@@ -750,10 +768,19 @@ impl RuntimeControl {
         let row = self
             .workspace_asset_locked(id, access, fence, &mut tx)
             .await?;
+        let chat = crate::access::WorkspaceChat::from_row(&row)?;
+        chat.authorize(access, crate::access::ChatOperation::Handoff)?;
+        if access.membership.is_some()
+            && crate::access::SharingPolicy::parse(&row["request_config"])?.shared()
+        {
+            return Err(ApiError::conflict("workspace_handoff_requires_private_chat"));
+        }
         let existing: Option<Value> = sqlx::query_scalar("SELECT to_jsonb(h) FROM zuse_rust_chat_handoffs h WHERE owner_id=$1 AND idempotency_digest=$2").bind(&access.owner_id).bind(&digest).fetch_optional(&mut *tx).await?;
         if let Some(existing) = existing {
-            if existing["workspace_id"] != id
+            if existing["actor_id"] != access.actor.account_id
+                || existing["workspace_id"] != id
                 || existing["session_id"] != request.session_id.as_str()
+                || existing["source_device_id"] != request.source_device_id.as_str()
                 || existing["source_chat_id"] != request.source_chat_id.as_str()
                 || existing["direction"] != "to-cloud"
                 || existing["sha256"] != sha256.as_str()
