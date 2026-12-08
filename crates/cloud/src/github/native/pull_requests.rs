@@ -6,6 +6,7 @@
 //! repository match the delivery.
 use super::*;
 use events::{Classified, Draft, Target};
+use futures::TryStreamExt;
 use zuse_protocol::pull_request_links::{
     ClaimRequest, ClaimSource, EventAction, EventPolicy, InboxEvent, OwnedPullRequest,
     PullRequestEventKind, valid_chat_key, valid_repository,
@@ -335,40 +336,43 @@ impl NativeGithub {
         Ok(owner)
     }
 
-    /// Every pull request a chat of this member owns.
+    /// Pull requests owned by chats this member can see.
     pub async fn owned_pull_requests(
         &self,
         access: &Access,
     ) -> Result<Vec<OwnedPullRequest>, ApiError> {
         self.require_pull_requests(access).await?;
-        let rows = sqlx::query(&format!("SELECT {OWNER_COLUMNS} FROM zuse_rust_pull_request_owners WHERE account_id=$1 AND actor_id=$2 ORDER BY claimed_at DESC LIMIT $3"))
-            .bind(&access.owner_id).bind(&access.actor.account_id).bind(LIST_LIMIT)
-            .fetch_all(&self.pool).await?;
-        let mut owners = rows.iter().map(owned).collect::<Result<Vec<_>, _>>()?;
-        if access.membership.is_some() {
-            let ids: Vec<&str> = owners
-                .iter()
-                .filter_map(|owner| owner.workspace_id.as_deref())
-                .collect();
-            if !ids.is_empty() {
-                let rows: Vec<(String, Value)> = sqlx::query_as(
-                    "SELECT workspace_id, request_config FROM api_cloud_workspaces
-                     WHERE account_id=$1 AND workspace_id=ANY($2) AND desired_state<>'deleted'",
-                )
-                .bind(&access.owner_id)
-                .bind(&ids)
-                .fetch_all(&self.pool)
-                .await?;
-                let visible: BTreeSet<String> = rows
-                    .into_iter()
-                    .filter(|(_, config)| {
-                        access.workspace_permission(&access.owner_id, config).is_ok()
-                    })
-                    .map(|(workspace, _)| workspace)
-                    .collect();
-                owners.retain(|owner| {
-                    owner.workspace_id.as_ref().is_none_or(|id| visible.contains(id))
-                });
+        if access.membership.is_none() {
+            let rows = sqlx::query(&format!("SELECT {OWNER_COLUMNS} FROM zuse_rust_pull_request_owners WHERE account_id=$1 AND actor_id=$2 ORDER BY claimed_at DESC LIMIT $3"))
+                .bind(&access.owner_id).bind(&access.actor.account_id).bind(LIST_LIMIT)
+                .fetch_all(&self.pool).await?;
+            return rows.iter().map(owned).collect();
+        }
+        let mut rows = sqlx::query(
+            "SELECT o.*, w.request_config FROM zuse_rust_pull_request_owners o
+             LEFT JOIN api_cloud_workspaces w ON w.account_id=o.account_id
+                 AND w.workspace_id=o.workspace_id AND w.desired_state<>'deleted'
+             WHERE o.account_id=$1 AND (
+                 w.workspace_id IS NOT NULL OR (o.workspace_id IS NULL AND o.actor_id=$2)
+             )
+             ORDER BY o.claimed_at DESC",
+        )
+        .bind(&access.owner_id)
+        .bind(&access.actor.account_id)
+        .fetch(&self.pool);
+        let mut owners = Vec::new();
+        while let Some(row) = rows.try_next().await? {
+            let config: Option<Value> = row.try_get("request_config")?;
+            if row.try_get::<Option<String>, _>("workspace_id")?.is_some()
+                && !config.is_some_and(|config| {
+                    access.workspace_permission(&access.owner_id, &config).is_ok()
+                })
+            {
+                continue;
+            }
+            owners.push(owned(&row)?);
+            if owners.len() == LIST_LIMIT as usize {
+                break;
             }
         }
         Ok(owners)
