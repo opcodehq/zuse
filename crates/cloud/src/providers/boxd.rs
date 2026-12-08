@@ -32,6 +32,7 @@ pub const MANIFEST: super::manifest::ProviderManifest = super::manifest::Provide
     memory_sleep: true,
     first_start: super::manifest::FirstStart::SnapshotResume,
     initial_bootstrap: Some("stopped-memory-snapshot-v1"),
+    bootstrap_prelude: None,
     artifact_binding: super::manifest::ArtifactBinding::Forbidden,
     images: super::manifest::ImageStrategy::Snapshot,
     project_preparation: Some(super::manifest::ProjectPreparation {

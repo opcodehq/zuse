@@ -24,6 +24,16 @@ pub enum FirstStart {
     GuestStart,
 }
 
+/// A root Python script the fresh boot command runs before the verified
+/// loader, given `wait_seconds` as its one argument. It must print nothing
+/// when the machine is ready, so the helper's receipt stays the only output,
+/// and answer like a not-ready loader while it is still waiting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootstrapPrelude {
+    pub script: &'static str,
+    pub wait_seconds: u32,
+}
+
 /// Whether a managed base or cache artifact carries a provider version binding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArtifactBinding {
@@ -105,6 +115,8 @@ pub struct ProviderManifest {
     /// The initial runtime bootstrap mode a managed base on this provider may
     /// declare, if any.
     pub initial_bootstrap: Option<&'static str>,
+    /// Runs before the loader in every fresh boot command, if any.
+    pub bootstrap_prelude: Option<BootstrapPrelude>,
     pub artifact_binding: ArtifactBinding,
     pub images: ImageStrategy,
     /// Project caches are prepared on this provider, if at all.
