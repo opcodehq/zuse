@@ -94,12 +94,18 @@ impl VerifiedCreateSource {
     pub(crate) fn matches_operation_label(&self, value: &serde_json::Value) -> bool {
         value.as_str() == Some(self.request.operation_id.as_str())
     }
-    pub(crate) fn matches_boat_source(&self, machine: &str, artifact: &str, name: &str) -> bool {
-        self.request.valid()
-            && self.request.provider == ProviderId::Boat
-            && self.request.source_machine_id == machine
-            && self.artifact == artifact
-            && self.name == name
+    /// The request the receipt was minted for. Adapters read it to decide
+    /// whether the receipt names the machine they are verifying.
+    pub(crate) fn request(&self) -> &crate::managed_bases::bootstrap::Request {
+        &self.request
+    }
+    /// The artifact the worker created the machine from.
+    pub(crate) fn artifact(&self) -> &str {
+        &self.artifact
+    }
+    /// The allocation name the worker created the machine under.
+    pub(crate) fn name(&self) -> &str {
+        &self.name
     }
 }
 
@@ -113,25 +119,21 @@ pub trait Provider: Send + Sync {
     async fn runtime_ready(&self, _id: &str) -> Result<bool, ProviderError> {
         Ok(true)
     }
-    /// Only an explicitly opted-in fresh managed image may enter this path.
+    /// Verify that this fresh machine came from this artifact under this
+    /// allocation name. Only an explicitly opted-in fresh managed image may
+    /// enter this path; adapters that do not override it refuse.
+    ///
+    /// `receipt` is the allocation worker's opaque positive-create authority
+    /// when it has one. An adapter may use it only to relax checks it decides
+    /// the receipt makes redundant; without a receipt the strict check applies.
     async fn verify_initial_source(
         &self,
         _machine: &str,
         _artifact: &str,
         _name: &str,
-    ) -> Result<(), ProviderError> {
-        Err(ProviderError::Rejected)
-    }
-    /// Providers retain their strict verification unless they explicitly support
-    /// the worker's opaque, positive-create authority.
-    async fn verify_initial_source_with_receipt(
-        &self,
-        machine: &str,
-        artifact: &str,
-        name: &str,
         _receipt: Option<&VerifiedCreateSource>,
     ) -> Result<(), ProviderError> {
-        self.verify_initial_source(machine, artifact, name).await
+        Err(ProviderError::Rejected)
     }
     /// A fully exhausted listing can establish absence; an incomplete listing cannot.
     async fn find_allocation(&self, name: &str) -> Result<Option<Machine>, ProviderError>;

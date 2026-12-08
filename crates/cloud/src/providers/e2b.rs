@@ -32,6 +32,7 @@ pub const MANIFEST: super::manifest::ProviderManifest = super::manifest::Provide
     memory_sleep: true,
     first_start: super::manifest::FirstStart::SnapshotResume,
     initial_bootstrap: None,
+    bootstrap_prelude: None,
     artifact_binding: super::manifest::ArtifactBinding::Required {
         name_prefix: "zuse-e2b-stage-",
     },

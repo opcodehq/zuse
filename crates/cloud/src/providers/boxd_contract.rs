@@ -19,6 +19,7 @@ impl Provider for Boxd {
         machine: &str,
         artifact: &str,
         name: &str,
+        _receipt: Option<&VerifiedCreateSource>,
     ) -> Result<(), ProviderError> {
         self.verify_initial_snapshot_source(machine, artifact, name)
             .await
