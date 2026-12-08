@@ -53,8 +53,12 @@
 	<string>Take photos to add to a chat, and scan a pairing QR code to connect to your computer.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Connect to your Zuse computer on the local network.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Dictate messages instead of typing them. What you say is turned into text on your device.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Turn what you say into text for your message, on your device.</string>
 	<key>WorkOSClientID</key>
 	<string>client_01KWGQ818571ARFATQ3G9AR2Y2</string>
 	<key>ZuseAPIURL</key>

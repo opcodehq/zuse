@@ -248,12 +248,21 @@ public struct CanonicalWorkspace: Sendable {
     return .object(["providers": .object(providers)])
   }
 
-  public func setModel(chatID: String, model: String) async throws -> SessionRow {
-    guard let chat = try await rpc.chats.row(chatID),
-      case .object(var config) = chat["config"]
+  /// A chat's config on another model, and another agent when that has it.
+  public static func config(_ config: JSONValue, harness: String, model: String) -> JSONValue {
+    let moved = config.setting("model", to: .string(model))
+    guard config["harness"].string != harness else { return moved }
+    // The last agent's settings mean nothing to this one.
+    return moved.setting("harness", to: .string(harness))
+      .setting("reasoning", to: .null).setting("modelOptions", to: .object([:]))
+  }
+  /// Changes the model, and with it the agent, that a chat's next message runs on. The computer
+  /// gives a new agent the conversation so far.
+  public func setModel(chatID: String, harness: String, model: String) async throws -> SessionRow {
+    guard let chat = try await rpc.chats.row(chatID), case .object = chat["config"]
     else { throw ClientError("This chat no longer exists.") }
-    config["model"] = .string(model)
-    guard let session = Self.session(chat.setting("config", to: .object(config))) else {
+    let config = Self.config(chat["config"], harness: harness, model: model)
+    guard let session = Self.session(chat.setting("config", to: config)) else {
       throw ClientError("This chat no longer exists.")
     }
     _ = try await rpc.call(
@@ -261,9 +270,9 @@ public struct CanonicalWorkspace: Sendable {
       [
         "op": .string("setChatConfig"), "chatId": .string(chatID),
         "expectedConfig": .object(["deviceId": chat["deviceId"], "config": chat["config"]]),
-        "config": .object(config),
+        "config": config,
       ])
-    await configured(chatID, as: .object(config))
+    await configured(chatID, as: config)
     return session
   }
 
@@ -302,6 +311,7 @@ public struct CanonicalWorkspace: Sendable {
     await rpc.chats.wait(within: .seconds(3)) { rows in
       rows.first { $0["id"].string == chatID }.map {
         $0["config"]["model"] == config["model"] && $0["config"]["sandbox"] == config["sandbox"]
+          && $0["config"]["harness"] == config["harness"]
       } ?? true
     }
   }
@@ -333,7 +343,7 @@ public struct CanonicalWorkspace: Sendable {
     _ message: PendingMessage, choices: CloudChatChoices? = nil, addedTo chatID: String? = nil
   ) async throws -> JSONValue {
     guard let chat = try await row(message.sessionID, addedTo: chatID),
-      let cwd = chat["cwd"].string, let harness = chat["config"]["harness"].string
+      let cwd = chat["cwd"].string, chat["config"]["harness"].string != nil
     else { throw ClientError("The host has not resolved this chat's agent and folder.") }
     let input = message.input ?? .null
     let paths = try input["attachments"].array.map { ref -> String in
@@ -358,7 +368,7 @@ public struct CanonicalWorkspace: Sendable {
       "kind": .string("run"), "messageId": .string(message.messageID),
       "request": .object([
         "prompt": .string(prompt), "attachments": .array(paths.map(JSONValue.string)),
-        "harness": .string(harness),
+        "harness": config["harness"],
         "cwd": .string(cwd), "model": config["model"], "reasoning": config["reasoning"],
         "modelOptions": options,
         "sandbox": .string(sandbox),
@@ -366,7 +376,8 @@ public struct CanonicalWorkspace: Sendable {
         // Full access runs with automatic approval; the cloud server rejects the pair
         // (danger-full-access, autoApprove: false) as an invalid permission policy.
         "autoApprove": .bool(sandbox == AccessLevel.full),
-        "resume": chat["harnessSessionId"],
+        // The computer resumes what belongs to the agent itself.
+        "resume": .null,
       ]),
     ])
   }

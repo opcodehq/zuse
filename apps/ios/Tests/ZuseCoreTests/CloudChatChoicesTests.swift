@@ -49,3 +49,33 @@ private func config(_ sandbox: String, model: String = "sonnet") -> JSONValue {
   choices.pick(.model, "sonnet", chat: "added", saved: "sonnet")
   #expect(choices.value(.model, chat: "c", saved: "sonnet") == "opus")
 }
+
+@Test func aCloudChatCanMoveToAnotherAgent() {
+  var choices = CloudChatChoices()
+  let saved = config(AccessLevel.ask).setting("reasoning", to: .string("high"))
+    .setting("modelOptions", to: .object(["speed": .string("fast")]))
+  choices.pick(.harness, "codex", chat: "c", saved: "claude-code")
+  choices.pick(.model, "gpt", chat: "c", saved: "sonnet")
+  let next = choices.applied(to: saved, chat: "c")
+  #expect(next["harness"].string == "codex")
+  #expect(next["model"].string == "gpt")
+  // The other agent's settings would be refused.
+  #expect(next["reasoning"] == .null)
+  #expect(next["modelOptions"] == .object([:]))
+  #expect(next["sandbox"].string == AccessLevel.ask)
+  // Changed elsewhere, neither stands: the picked model isn't the new agent's.
+  let moved = saved.setting("harness", to: .string("grok"))
+  #expect(choices.applied(to: moved, chat: "c") == moved)
+  choices.settle(chat: "c", config: moved)
+  #expect(choices == CloudChatChoices())
+}
+
+@Test func aChatsConfigKeepsItsSettingsOnlyForTheSameAgent() {
+  let saved = config(AccessLevel.full).setting("reasoning", to: .string("high"))
+  let model = CanonicalWorkspace.config(saved, harness: "claude-code", model: "opus")
+  #expect(model == saved.setting("model", to: .string("opus")))
+  let agent = CanonicalWorkspace.config(saved, harness: "codex", model: "gpt")
+  #expect(agent["harness"].string == "codex" && agent["model"].string == "gpt")
+  #expect(agent["reasoning"] == .null)
+  #expect(agent["sandbox"].string == AccessLevel.full)
+}

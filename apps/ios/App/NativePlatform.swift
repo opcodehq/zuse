@@ -352,7 +352,7 @@ struct ProviderMark: View {
       if let asset {
         Image(asset).renderingMode(.template).resizable().scaledToFit()
       } else {
-        Image(systemName: providerID.hasPrefix("acp-") ? "terminal" : "cpu")
+        Image(systemName: providerID.hasPrefix("acp-") ? "terminal" : "sparkles")
           .resizable().scaledToFit()
       }
     }.frame(width: size, height: size).accessibilityHidden(true)

@@ -21,7 +21,7 @@ public struct SessionRow: Codable, Identifiable, Hashable, Sendable {
     self.worktreeId = worktreeId
     self.threadId = threadId
   }
-  public func with(model: String) -> SessionRow {
+  public func with(providerId: String, model: String) -> SessionRow {
     SessionRow(
       id: id, projectId: projectId, title: title, providerId: providerId, model: model,
       worktreeId: worktreeId, threadId: threadId)

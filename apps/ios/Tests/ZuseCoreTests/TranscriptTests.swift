@@ -90,3 +90,61 @@ private func event(_ version: Int, _ value: JSONValue) -> JSONValue {
 
 @Suite struct CanonicalRuntimeTests {
 }
+
+@Test func agentsStartedTogetherShareACardApartFromOtherWork() throws {
+  func tool(_ id: String, _ name: String, _ status: String? = nil, resolved: Bool = true) -> String
+  {
+    let call =
+      name.hasPrefix("Agent")
+      ? #"{"kind":"unknown","name":"\#(name)","input":{"model":"opus"}}"#
+      : #"{"kind":"exec","command":"\#(name)"}"#
+    let agent = status.map { #","subagentStatus":"\#($0)","subagentRef":"c--sub--\#(id)""# } ?? ""
+    return
+      #"{"id":"\#(id)","kind":"tool","call":\#(call),"resolved":\#(resolved),"isError":false\#(agent)}"#
+  }
+  func items(_ parts: [String]) throws -> [TimelineItem] {
+    var fold = CanonicalTranscript()
+    try fold.apply(
+      json(
+        #"{"reset":[{"id":"e","role":"assistant","status":"streaming","createdAt":1,"parts":[\#(parts.joined(separator: ","))]}]}"#
+      ))
+    return ChatTimeline.project(fold.messages(sessionID: "c"))
+  }
+  let working = try items([
+    tool("x", "ls"), tool("a", "Agent: Look at the server", "done"),
+    #"{"id":"t","kind":"reasoning","text":"And the app."}"#,
+    tool("b", "Agent: Look at the app", "running"), tool("y", "pwd", resolved: false),
+  ])
+  #expect(working.map(\.id) == ["e:x:activity", "e:a:agents", "e:t:activity"])
+  guard case .agents(let card) = working[1] else { throw ClientError("No card") }
+  #expect(card.agents.map(\.title) == ["Look at the server", "Look at the app"])
+  #expect(card.agents.map(\.status) == [.done, .running])
+  #expect(card.agents[1].reference == "c--sub--b")
+  #expect(card.title == "1 of 2 agents finished")
+
+  // Once they are all done, the chat's agent is thinking again.
+  let done = try items([tool("a", "Agent", "done")])
+  guard case .agents(let only) = done[0], case .waiting = done[1] else {
+    throw ClientError("Expected a card, then waiting")
+  }
+  #expect(only.agents.map(\.title) == ["Agent"])
+}
+
+@Test func aRunningWorkflowListsItsAgents() throws {
+  var fold = CanonicalTranscript()
+  try fold.apply(
+    json(
+      #"""
+      {"reset":[{"id":"e","role":"assistant","status":"streaming","createdAt":1,"parts":[
+      {"id":"w","kind":"tool","resolved":true,"isError":false,"subagentStatus":"running","call":
+      {"kind":"unknown","name":"Workflow","input":{"workflow_name":"review","workflow_progress":
+      {"phases":[],"agents":[{"index":1,"label":"bugs","state":"done"},
+      {"index":2,"label":"speed","state":"queued"}]}}}}]}]}
+      """#))
+  guard case .agents(let card) = ChatTimeline.project(fold.messages(sessionID: "c")).first else {
+    throw ClientError("No card")
+  }
+  #expect(card.agents.map(\.title) == ["bugs", "speed"])
+  #expect(card.agents.map(\.status) == [.done, .queued])
+  #expect(card.title == "review · 1 of 2 agents finished")
+}

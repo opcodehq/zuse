@@ -135,6 +135,7 @@ struct ChatBottomFade: View {
       )
       // Each chat keeps its own scroll state and opens at its latest message.
       .id(sessionID)
+      .opensSubagents(rpc: rpc)
       // Not a `task`: one that starts as the page slides in can be cancelled for good, and what
       // it hadn't filled in would stay missing.
       .onChange(of: front && !messages.isEmpty, initial: true) { _, ready in

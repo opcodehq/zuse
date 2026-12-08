@@ -53,6 +53,7 @@ struct TimelineItemView: View {
     case .user(let user): UserMessageView(user: user, rpc: rpc, resize: resize)
     case .reply(let reply): ReplyView(reply: reply, tail: tail)
     case .activity(let activity): ActivityView(activity: activity, rpc: rpc, resize: resize)
+    case .agents(let agents): AgentsView(agents: agents, rpc: rpc, resize: resize)
     case .footer(let footer): TurnFooterView(footer: footer, openChanges: openChanges)
     case .notice(let notice): NoticeView(notice: notice)
     case .images(_, let attachments, let sessionID):
@@ -83,6 +84,7 @@ private struct UserMessageView: View {
   let user: TimelineUser
   let rpc: RPCClient?
   var resize: RowResize?
+  @Environment(\.askedByAgent) private var askedByAgent
   @State private var showsAll = false
   /// Pasted logs and long prompts fold so one message can't fill the screen.
   private var folds: Bool { user.text.count > 900 || user.text.filter { $0 == "\n" }.count > 14 }
@@ -115,10 +117,16 @@ private struct UserMessageView: View {
             .buttonStyle(.plain)
           }
         }
-        .foregroundStyle(AppTheme.userBubbleText)
+        .foregroundStyle(askedByAgent ? Color.primary : AppTheme.userBubbleText)
         .tint(AppTheme.accent)
         .padding(.horizontal, 14).padding(.vertical, 10)
-        .background { UserBubbleBackground() }
+        .background {
+          if askedByAgent {
+            RoundedRectangle(cornerRadius: 18, style: .continuous).fill(AppTheme.bubble)
+          } else {
+            UserBubbleBackground()
+          }
+        }
         .contextMenu {
           Button("Copy", systemImage: "doc.on.doc") { NativePlatform.copy(user.text) }
           ShareLink(item: user.text)
@@ -492,6 +500,10 @@ private struct CloudStartupSteps: View {
 extension EnvironmentValues {
   /// Starts the open cloud chat's machine again after it failed.
   @Entry var retryCloudStart: (() -> Void)?
+  /// The chat is between agents: what was asked in it didn't come from you.
+  @Entry var askedByAgent = false
+  /// The agent working in this chat ("claude-code", "codex").
+  @Entry var chatAgent = ""
 }
 
 /// Muted text with a band of light passing over it; still when motion is reduced.
@@ -775,12 +787,7 @@ private struct StepRow: View {
     switch step.kind {
     case .thinking: "brain"
     case .narration: "text.bubble"
-    case .tool:
-      if let subagent = step.subagent {
-        subagent.status == .failed ? "xmark.circle" : "checkmark.circle"
-      } else {
-        step.tool.symbol
-      }
+    case .tool: step.tool.symbol
     }
   }
   @ViewBuilder private var content: some View {
@@ -815,13 +822,7 @@ private struct StepRow: View {
       .accessibilityIdentifier("activity-\(step.id)")
     case .tool:
       let tool = step.tool
-      if let subagent = step.subagent {
-        line(
-          label: tool.detail.isEmpty ? "Agent" : tool.detail,
-          detail: subagent.tail ?? status(subagent.status), mono: false)
-      } else {
-        line(label: tool.label, detail: shortPath(tool), mono: true)
-      }
+      line(label: tool.label, detail: shortPath(tool))
       if showsDiff {
         EditCard(step: step, rpc: rpc, resize: resize, open: expanded)
       } else if expanded {
@@ -885,14 +886,7 @@ private struct StepRow: View {
     let parts = tool.detail.split(separator: "/")
     return parts.count > 2 ? parts.suffix(2).joined(separator: "/") : tool.detail
   }
-  private func status(_ status: TimelineSubagent.Status) -> String {
-    switch status {
-    case .running: "Running"
-    case .done: "Done"
-    case .failed: "Failed"
-    }
-  }
-  private func line(label: String, detail: String, mono: Bool) -> some View {
+  private func line(label: String, detail: String) -> some View {
     Button {
       toggle()
     } label: {
@@ -901,9 +895,9 @@ private struct StepRow: View {
           .lineLimit(1).layoutPriority(1)
         if !detail.isEmpty {
           Text(detail)
-            .font(mono ? .system(size: TextSize.mono, design: .monospaced) : .system(size: 13.5))
+            .font(.system(size: TextSize.mono, design: .monospaced))
             .foregroundStyle(.secondary.opacity(0.85))
-            .lineLimit(1).truncationMode(mono ? .middle : .tail)
+            .lineLimit(1).truncationMode(.middle)
         }
         if step.additions > 0 || step.deletions > 0 {
           LineCounts(additions: step.additions, deletions: step.deletions, size: 11.5)
@@ -1087,9 +1081,6 @@ private struct ToolDetailView: View {
         }
         .padding(12)
       }
-      if let subagent = step.subagent, let tail = subagent.tail {
-        Text(tail).font(.system(size: 13)).foregroundStyle(.secondary).padding(12)
-      }
       if let result = step.result {
         if hasHeader { divider }
         ToolOutput(value: result.content["output"]).padding(12)
@@ -1118,7 +1109,7 @@ private struct ToolDetailView: View {
   }
   /// Something sits above the output, so a rule separates them.
   private var hasHeader: Bool {
-    showsInvocation || step.plan != nil || !step.todos.isEmpty || step.subagent?.tail != nil
+    showsInvocation || step.plan != nil || !step.todos.isEmpty
   }
   private var divider: some View { Rectangle().fill(AppTheme.hairline).frame(height: 1) }
   private func outputText(_ text: String) -> some View {
