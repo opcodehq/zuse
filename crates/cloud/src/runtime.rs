@@ -52,6 +52,7 @@ pub mod provider_reconciliation;
 pub mod recovery;
 pub mod recreation;
 pub mod repair;
+pub mod resolver;
 pub mod restore;
 pub mod runtime_updates;
 pub mod scope;

@@ -154,12 +154,7 @@ impl RuntimeControl {
             tx.commit().await?;
             return Ok(crate::store::Workspace { row }.public());
         }
-        if (row["provider"] != "boxd"
-            && !(row["request_config"]["rustProviderControllerVersion"] == 1
-                && zuse_protocol::cloud_computers::ProviderId::ALL
-                    .iter()
-                    .any(|p| row["provider"] == p.as_str())))
-            || row["request_config"]["providerConnectionId"].is_string()
+        if super::resolver::Controller::of(&row).managed().is_none()
             || row["request_config"]["runtimeRpcProtocol"] != zuse_protocol::cloud_gateway::RUST_RPC
         {
             return Err(ApiError::conflict("cloud_delete_runtime_update_required"));

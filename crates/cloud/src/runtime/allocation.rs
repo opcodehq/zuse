@@ -237,13 +237,8 @@ impl RuntimeControl {
             return Err(ApiError::bad_request("invalid_prepared_image"));
         }
         let (row, generation, epoch) = locked_workspace(tx, id).await?;
-        if (row["provider"] != "boxd"
-            && !(row["request_config"]["rustProviderControllerVersion"] == 1
-                && zuse_protocol::cloud_computers::ProviderId::ALL
-                    .iter()
-                    .any(|p| row["provider"] == p.as_str())))
+        if super::resolver::Controller::of(&row).managed().is_none()
             || !super::scope::native_organization_task(&row)
-            || row["request_config"]["providerConnectionId"].is_string()
             || blocked(&row)
             || row["desired_state"] != "ready"
         {

@@ -304,9 +304,7 @@ impl RuntimeControl {
         if deleted(&row)
             || (!super::recreation::capture_intent(&row)
                 && (row["state"] != "archived" || row["desired_state"] != "archived" || !due))
-            || !(row["provider"] == "boxd"
-                || config["rustProviderControllerVersion"] == 1
-                    && matches!(row["provider"].as_str(), Some("boat" | "e2b" | "daytona")))
+            || !super::resolver::Controller::of(&row).archive_recovery()
             || !storage_enrolled(&row)
             || config["rustLifecycleOperation"]["phase"] != "paused"
             || config["providerAuthMode"] != "broker-v1"
