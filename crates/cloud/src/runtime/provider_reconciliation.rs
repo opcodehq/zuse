@@ -116,6 +116,17 @@ pub struct Config {
     /// `ZUSE_CLOUD_PROVIDER_RECONCILIATION_HIBERNATE_STANDBY=true`; acts only
     /// in a mode that acts.
     pub hibernate_standby: bool,
+    /// Cost check: a machine kept in provider standby (memory resident and
+    /// billed) at least this long in a day is flagged.
+    pub standby_alert_ms: i64,
+    /// Cost check: a machine whose provider running time and our metered
+    /// machine time for the same day differ by more than this is flagged ...
+    pub drift_alert_ms: i64,
+    /// ... and so is the day when the totals over all owned machines do.
+    pub drift_total_alert_ms: i64,
+    /// Where our own meter (Boxd billing settlement) starts: its cutover.
+    /// `None` when settlement is off, so there is no meter to compare.
+    pub meter_since_ms: Option<i64>,
 }
 impl Config {
     pub fn from_env() -> anyhow::Result<Self> {
@@ -181,6 +192,25 @@ impl Config {
                     anyhow::bail!("invalid ZUSE_CLOUD_PROVIDER_RECONCILIATION_HIBERNATE_STANDBY")
                 }
             },
+            standby_alert_ms: number("ZUSE_CLOUD_COST_ALERT_STANDBY_MS", HOUR, MINUTE, 24 * HOUR)?,
+            drift_alert_ms: number(
+                "ZUSE_CLOUD_COST_ALERT_DRIFT_MS",
+                30 * MINUTE,
+                MINUTE,
+                24 * HOUR,
+            )?,
+            drift_total_alert_ms: number(
+                "ZUSE_CLOUD_COST_ALERT_DRIFT_TOTAL_MS",
+                2 * HOUR,
+                MINUTE,
+                30 * 24 * HOUR,
+            )?,
+            // Settlement validates this configuration at startup; a broken
+            // one leaves nothing settled, so nothing to compare here either.
+            meter_since_ms: crate::billing::BoxdSettlementConfig::from_lookup(&env)
+                .ok()
+                .flatten()
+                .map(|config| config.cutover_at_ms),
         })
     }
 }

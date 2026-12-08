@@ -50,6 +50,11 @@ pub trait RetainedProvider: Send + Sync {
     fn provider_id(&self) -> &'static str;
     async fn inspect_retained(&self, id: &str) -> Result<Option<Machine>, ProviderError>;
     async fn pause_retained(&self, id: &str) -> Result<(), ProviderError>;
+    /// Whether a machine in `state` has finished this adapter's sleep (a
+    /// memory sleep when the flag is set). See `Provider::completes_sleep`.
+    fn completes_sleep(&self, state: &MachineState, _memory: bool) -> bool {
+        crate::providers::contract::asleep_state(state)
+    }
     async fn wake_retained(&self, id: &str, state: &MachineState) -> Result<(), ProviderError>;
     async fn sleep_receipt(&self, id: &str) -> Result<ProviderOperation, ProviderError> {
         self.pause_retained(id).await?;
@@ -84,10 +89,11 @@ pub trait RetainedProvider: Send + Sync {
         &self,
         receipt: &ProviderOperation,
     ) -> Result<OperationState, ProviderError> {
-        crate::providers::contract::inspected(
+        crate::providers::contract::inspected_by(
             receipt,
             crate::providers::contract::Inspected::NeverDeleted,
             self.inspect_retained(&receipt.resource_id),
+            |state| self.completes_sleep(state, false),
         )
         .await
     }
@@ -997,10 +1003,7 @@ async fn sleep_confirmed(provider: &dyn RetainedProvider, machine: &str) -> bool
             continue;
         }
         if let Ok(Some(found)) = provider.inspect_retained(machine).await
-            && matches!(
-                found.state,
-                MachineState::Standby | MachineState::Paused | MachineState::Stopped
-            )
+            && provider.completes_sleep(&found.state, false)
         {
             return true;
         }

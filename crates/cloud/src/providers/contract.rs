@@ -1,5 +1,5 @@
 //! Provider operations acknowledge intent; the durable controller reconciles completion.
-use super::{ExecResult, ListedMachine, Machine, MachineUsage, ProviderError};
+use super::{ExecResult, ListedMachine, Machine, MachineState, MachineUsage, ProviderError};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use zuse_protocol::cloud_computers::ProviderId;
@@ -155,6 +155,14 @@ pub trait Provider: Send + Sync {
         Err(ProviderError::Rejected)
     }
     async fn sleep(&self, id: &str) -> Result<ProviderOperation, ProviderError>;
+    /// Whether a machine the provider reports in `state` has finished the
+    /// sleep this adapter submits ([`Self::sleep_memory`] for a memory sleep,
+    /// otherwise [`Self::sleep`]). Every check that a sleep is done asks
+    /// this, so an adapter whose sleep can stop short in a state that still
+    /// looks asleep (and still bills) keeps that sleep pending instead.
+    fn completes_sleep(&self, state: &MachineState, _memory: bool) -> bool {
+        asleep_state(state)
+    }
     /// Only an authenticated, checked-flushed in-process park may request RAM
     /// preservation, and only where the manifest states `memory_sleep`.
     async fn sleep_memory(&self, _id: &str) -> Result<ProviderOperation, ProviderError> {
@@ -200,17 +208,33 @@ pub trait Provider: Send + Sync {
     }
 }
 
+/// Any state a sleep may leave a machine in. The default for
+/// [`Provider::completes_sleep`].
+pub(crate) fn asleep_state(state: &MachineState) -> bool {
+    matches!(
+        state,
+        MachineState::Standby | MachineState::Paused | MachineState::Stopped
+    )
+}
+
 /// The one rule for whether an operation receipt is done, judged from the
-/// machine the provider reports now (`None`: no such machine).
+/// machine the provider reports now (`None`: no such machine). A sleep is
+/// done in any [`asleep_state`]; see [`observed_by`] for an adapter that
+/// narrows it.
 pub(crate) fn observed(receipt: &ProviderOperation, machine: Option<&Machine>) -> OperationState {
-    use super::MachineState;
+    observed_by(receipt, machine, asleep_state)
+}
+
+/// [`observed`], with a sleep done only in a state `slept` accepts.
+pub(crate) fn observed_by(
+    receipt: &ProviderOperation,
+    machine: Option<&Machine>,
+    slept: impl Fn(&MachineState) -> bool,
+) -> OperationState {
     let done = match (receipt.desired, machine) {
         (DesiredState::Deleted, None) => true,
         (DesiredState::Running, Some(machine)) => machine.state == MachineState::Running,
-        (DesiredState::Sleeping, Some(machine)) => matches!(
-            machine.state,
-            MachineState::Standby | MachineState::Paused | MachineState::Stopped
-        ),
+        (DesiredState::Sleeping, Some(machine)) => slept(&machine.state),
         _ => false,
     };
     if done {
@@ -243,6 +267,16 @@ pub(crate) async fn inspected(
     accepts: Inspected,
     inspect: impl std::future::Future<Output = Result<Option<Machine>, ProviderError>>,
 ) -> Result<OperationState, ProviderError> {
+    inspected_by(receipt, accepts, inspect, asleep_state).await
+}
+
+/// [`inspected`], with a sleep done only in a state `slept` accepts.
+pub(crate) async fn inspected_by(
+    receipt: &ProviderOperation,
+    accepts: Inspected,
+    inspect: impl std::future::Future<Output = Result<Option<Machine>, ProviderError>>,
+    slept: impl Fn(&MachineState) -> bool,
+) -> Result<OperationState, ProviderError> {
     if receipt.operation_id.is_some()
         || matches!(accepts, Inspected::Only(desired) if receipt.desired != desired)
     {
@@ -252,5 +286,5 @@ pub(crate) async fn inspected(
     if matches!(accepts, Inspected::NeverDeleted) && receipt.desired == DesiredState::Deleted {
         return Ok(OperationState::Pending);
     }
-    Ok(observed(receipt, machine.as_ref()))
+    Ok(observed_by(receipt, machine.as_ref(), slept))
 }
