@@ -938,3 +938,6 @@ native-background_work_collapse = Hide background work
 
 # Context: composer tray, accessible label of a running subagent row; opens its transcript.
 native-background_work_open_agent = Open agent
+
+# Context: composer, caption under an attached context card's title (for example a pull request under review).
+native-context_for_message = Context for this message

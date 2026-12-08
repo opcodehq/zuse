@@ -770,6 +770,9 @@ pub struct PullRequestDetailPage {
     /// The Summary's conversation top and the page viewport's top and
     /// height, in window coordinates, from last frame.
     activity_top: Option<f32>,
+    /// Activity was asked for before the Summary had laid out: jump to it
+    /// once its position is measured.
+    pending_activity_jump: bool,
     viewport_bounds: Option<(f32, f32)>,
     /// The Summary is scrolled down to its conversation: Activity lights.
     activity_in_view: bool,
@@ -912,6 +915,7 @@ impl PullRequestDetailPage {
             tab: Tab::Summary,
             checks_expanded: false,
             activity_top: None,
+            pending_activity_jump: false,
             viewport_bounds: None,
             activity_in_view: false,
             tab_slide: crate::motion::IndicatorSlide::at(tab_slot(Tab::Summary), Instant::now()),
@@ -1335,7 +1339,9 @@ impl PullRequestDetailPage {
         self.edit_mode = Some(EditMode::Description);
         self.update_notice = None;
         self.more_open = false;
-        self.select_tab(Tab::Summary, cx);
+        // The editor sits at the Summary's top: bring it into view even when
+        // the Summary is already showing, scrolled down to Activity.
+        self.select_section(Tab::Summary, cx);
         window.focus(&self.edit_body.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
@@ -2906,6 +2912,10 @@ impl PullRequestDetailPage {
     /// from last frame's layout; lights Activity once it reaches the upper
     /// part of the view.
     fn update_activity_spy(&mut self, cx: &mut Context<Self>) {
+        // A jump in flight keeps Activity lit until it lands.
+        if self.pending_activity_jump {
+            return;
+        }
         let in_view = self.tab == Tab::Summary
             && match (self.activity_top, self.viewport_bounds) {
                 (Some(top), Some((view_top, view_height))) => top - view_top <= view_height * 0.35,
@@ -2926,6 +2936,7 @@ impl PullRequestDetailPage {
         match tab {
             Tab::Activity => self.reveal_activity(cx),
             Tab::Summary if self.tab == Tab::Summary => {
+                self.pending_activity_jump = false;
                 self.scroll.scroll.set_offset(gpui::Point::default());
                 cx.notify();
             }
@@ -2954,6 +2965,7 @@ impl PullRequestDetailPage {
         self.tab = tab;
         self.activity_in_view = false;
         self.activity_top = None;
+        self.pending_activity_jump = false;
         self.scroll.scroll.set_offset(gpui::Point::default());
         if tab == Tab::Code && self.diff.is_none() && self.diff_task.is_none() {
             self.load_diff(false, cx);
@@ -2968,6 +2980,8 @@ impl PullRequestDetailPage {
     pub(super) fn reveal_activity(&mut self, cx: &mut Context<Self>) {
         self.more_open = false;
         self.merge_menu = summary::MergeMenu::Closed;
+        // Asking for the conversation shows it, even if it was collapsed.
+        self.feedback_collapsed = false;
         if self.tab != Tab::Summary {
             self.select_tab(Tab::Summary, cx);
             // Its layout lands next frame; until then, the end of the page.
@@ -2975,13 +2989,14 @@ impl PullRequestDetailPage {
         }
         match (self.activity_top, self.viewport_bounds) {
             (Some(top), Some((view_top, _))) => {
-                let offset = self.scroll.scroll.offset();
-                self.scroll.scroll.set_offset(gpui::point(
-                    offset.x,
-                    (offset.y - px(top - view_top - 8.0)).min(px(0.0)),
-                ));
+                self.pending_activity_jump = false;
+                self.scroll_to_activity(top, view_top);
             }
-            _ => self.scroll.scroll.scroll_to_bottom(),
+            _ => {
+                // Finished by `measure_activity` once the Summary lays out.
+                self.pending_activity_jump = true;
+                self.scroll.scroll.scroll_to_bottom();
+            }
         }
         if !self.loading && !self.discussion_loaded {
             self.load(true, cx);
@@ -2995,7 +3010,17 @@ impl PullRequestDetailPage {
         cx.notify();
     }
 
+    /// Scroll so the conversation's heading sits just under the page's top.
+    fn scroll_to_activity(&self, top: f32, view_top: f32) {
+        let offset = self.scroll.scroll.offset();
+        self.scroll.scroll.set_offset(gpui::point(
+            offset.x,
+            (offset.y - px(top - view_top - 8.0)).min(px(0.0)),
+        ));
+    }
+
     /// Note where the Summary's conversation starts, in window coordinates.
+    /// A pending Activity jump completes here, once the position is known.
     pub(super) fn measure_activity(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let page = cx.weak_entity();
         gpui::canvas(
@@ -3006,6 +3031,14 @@ impl PullRequestDetailPage {
                         if page.activity_top.is_none_or(|old| (old - top).abs() > 0.5) {
                             page.activity_top = Some(top);
                             page.update_activity_spy(cx);
+                        }
+                        if page.pending_activity_jump
+                            && page.tab == Tab::Summary
+                            && let Some((view_top, _)) = page.viewport_bounds
+                        {
+                            page.pending_activity_jump = false;
+                            page.scroll_to_activity(top, view_top);
+                            cx.notify();
                         }
                     });
                 });

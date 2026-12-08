@@ -334,24 +334,15 @@ pub(crate) fn tab_chip(
         .child(
             div()
                 .ml(px(2.0))
-                .map(|label| {
-                    if leading_yields_on_hover {
-                        // A short title (a pull request's number) is never
-                        // elided: it keeps its own width and the close slot
-                        // pins to the chip's trailing edge.
-                        label.whitespace_nowrap().map(|label| {
-                            if yielded {
-                                // The number centres in the room left of the
-                                // close button rather than hugging the edge.
-                                label.flex_1().flex().justify_center()
-                            } else {
-                                label.flex_none()
-                            }
-                        })
-                    } else {
-                        label.flex_1().min_w_0().truncate()
-                    }
-                })
+                // Bounded either way: a number fits the chip (its caller
+                // sizes chips to the longest), while a long title elides
+                // rather than pushing the close button out of the chip.
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                // Hovered, a number centres in the room left of the close
+                // button rather than hugging the edge.
+                .when(yielded, |label| label.text_center())
                 .text_size(crate::typography::text_xs())
                 .when(active && workspace_style, |label| {
                     label.font_weight(gpui::FontWeight::MEDIUM)

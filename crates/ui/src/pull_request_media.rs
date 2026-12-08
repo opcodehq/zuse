@@ -896,11 +896,13 @@ thread_local! {
 /// One key for an account however it's spelled: "app/name", "name[bot]"
 /// and "name" are the same app.
 fn avatar_key(login: &str) -> String {
-    let login = login.strip_prefix("app/").unwrap_or(login);
-    login
-        .strip_suffix("[bot]")
-        .unwrap_or(login)
-        .to_ascii_lowercase()
+    // `app/name` and `name[bot]` are the same GitHub App account; a bare
+    // `name` may be a person, so it keeps its own entry.
+    match login.strip_prefix("app/") {
+        Some(app) => format!("{app}[bot]"),
+        None => login.to_owned(),
+    }
+    .to_ascii_lowercase()
 }
 
 /// Note the avatar GitHub gave for `login`, for its appearances without one.

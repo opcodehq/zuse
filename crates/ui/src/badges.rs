@@ -440,7 +440,10 @@ fn card(
                         div()
                             .text_size(px(11.0))
                             .text_color(theme.text_muted)
-                            .child("Context for this message"),
+                            .child(crate::localization::message(
+                                cx,
+                                zuse_i18n::messages::native::context_for_message,
+                            )),
                     ),
             )
     });

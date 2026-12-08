@@ -2259,12 +2259,24 @@ impl PullRequestDetailPage {
                 }
             }))
             .on_key_down(cx.listener(|page, event: &gpui::KeyDownEvent, _, cx| {
-                match event.keystroke.key.as_str() {
-                    "escape" => {
-                        page.edit_mode = None;
-                        cx.notify();
-                    }
-                    "enter" => {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    page.edit_mode = None;
+                    cx.notify();
+                }
+            }))
+            .child(
+                crate::popover::search_row(theme)
+                    .mb(px(2.0))
+                    .h(px(34.0))
+                    .text_size(crate::typography::text_xs())
+                    // Enter requests what's typed only from the search box
+                    // (it bubbles here from the input); Enter on a person's
+                    // row activates that row instead.
+                    .on_key_down(cx.listener(|page, event: &gpui::KeyDownEvent, _, cx| {
+                        if event.keystroke.key != "enter" || event.keystroke.modifiers.modified() {
+                            return;
+                        }
                         let reviewers: Vec<String> = page
                             .edit_reviewers
                             .read(cx)
@@ -2277,20 +2289,12 @@ impl PullRequestDetailPage {
                         if reviewers.is_empty() {
                             return;
                         }
+                        cx.stop_propagation();
                         page.update_pr(
                             zuse_protocol::ChangeRequestUpdate::AddReviewers { reviewers },
                             cx,
                         );
-                    }
-                    _ => return,
-                }
-                cx.stop_propagation();
-            }))
-            .child(
-                crate::popover::search_row(theme)
-                    .mb(px(2.0))
-                    .h(px(34.0))
-                    .text_size(crate::typography::text_xs())
+                    }))
                     .child(div().flex_1().min_w_0().child(self.edit_reviewers.clone())),
             )
             .when(rows.is_empty(), |el| {
