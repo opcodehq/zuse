@@ -843,10 +843,13 @@ enum SetupStep {
     Pending,
     Failed,
 }
+/// Cloud phones need no host tools, so they stay usable while local setup is unfinished.
 fn setup_pending(state: &State) -> bool {
-    state.setup.as_ref().is_some_and(|s| {
-        s.status != SetupStatus::Ready || state.agent_access && s.agent_status != AgentStatus::Ready
-    })
+    !state.devices.iter().any(|d| d.cloud)
+        && state.setup.as_ref().is_some_and(|s| {
+            s.status != SetupStatus::Ready
+                || state.agent_access && s.agent_status != AgentStatus::Ready
+        })
 }
 fn setup_steps(setup: &Setup, agents: bool) -> Vec<(String, SetupStep)> {
     let failed = matches!(setup.status, SetupStatus::Error | SetupStatus::Unavailable);
