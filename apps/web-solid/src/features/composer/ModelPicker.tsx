@@ -91,7 +91,7 @@ export function toggleFastMode() {
   fastOf(resolve())?.flip();
 }
 
-export function ModelPill(props: { narrow?: boolean }) {
+export function ModelPill() {
   const r = createMemo(resolve);
   const selectedAccount = () => {
     const list = accountList(targetDeviceId());
@@ -102,13 +102,10 @@ export function ModelPill(props: { narrow?: boolean }) {
   const selectedAccountLabel = () => selectedAccount() ? accountLabel(selectedAccount()!) : r().options[ACCOUNT_OPTION] ? "Account unavailable" : undefined;
   const fast = () => !!fastOf(r())?.on;
   const label = () => r().modelLabel ?? r().harnessInfo?.name ?? (r().noAgents ? "No agents available" : undefined);
-  // A narrow card keeps only the brand mark; the label and reasoning level stay in the aria-label and title.
-  const iconOnly = () => !!props.narrow && !!r().harness;
   return (
     <Popover open={open()} onOpenChange={next => { if (next) returnFocus = false; setOpen(next); }} placement="top-end" gutter={8}>
       <Popover.Trigger
         class="cmp-model"
-        data-narrow={iconOnly() ? "true" : undefined}
         aria-label={label() ? `Model: ${label()}${selectedAccountLabel() ? `, ${selectedAccountLabel()}` : ""}${r().reasoning ? `, ${reasoningLabel(r().reasoning!)} reasoning` : ""}` : "Choose a model"}
         title={`${selectedAccountLabel() ? `${selectedAccountLabel()} · ` : ""}Switch model (${mac ? "⌥P" : "Alt+P"})`}
       >
@@ -118,15 +115,13 @@ export function ModelPill(props: { narrow?: boolean }) {
             <Show when={selectedAccount()}>{account => <span class="cmp-account-badge">{accountBadge(account())}</span>}</Show>
           </span>
         </Show>
-        <Show when={!iconOnly()}>
-          <Show when={label()} fallback={<span class="cmp-ghost-bar skeleton" />}>
-            <span class="cmp-model-label">{label()}</span>
-          </Show>
+        <Show when={label()} fallback={<span class="cmp-ghost-bar skeleton" />}>
+          <span class="cmp-model-label">{label()}</span>
         </Show>
         <Show when={fast()}>
           <Icon name="fast-tier-bold" size={12} label="Fast mode" />
         </Show>
-        <Show when={!iconOnly() && r().reasoning && r().ladder.length}>
+        <Show when={r().reasoning && r().ladder.length}>
           <span class="cmp-model-suffix">{reasoningLabel(r().reasoning!)}</span>
         </Show>
       </Popover.Trigger>

@@ -175,7 +175,7 @@ button.cmp-pill-body { cursor: pointer; }
 .cmp-card {
   position: relative; border-radius: var(--cmp-radius); border: 1px solid var(--composer-border); background: var(--cmp-card);
   backdrop-filter: blur(16px);
-  display: flex; flex-direction: column; min-width: 0; cursor: text;
+  display: flex; flex-direction: column; min-width: 0; cursor: text; container: cmp-card / inline-size;
 }
 .cmp-card[data-drop="true"]::after {
   content: attr(data-drop-label); position: absolute; inset: 4px; border-radius: 15px; border: 1px dashed var(--border-strong);
@@ -217,7 +217,6 @@ button.cmp-pill-body { cursor: pointer; }
 .cmp-chip[data-tone="warning"], .cmp-chip[data-tone="warning"]:hover { color: var(--warning); }
 .cmp-chip[data-tone="accent"] { color: var(--accent); padding: 0 9px; background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .cmp-chip[data-tone="accent"]:hover:not(:disabled) { color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, transparent); }
-.cmp-chip[data-narrow="true"] { padding: 0 7px; }
 .cmp-chip .cmp-chevron { opacity: 0.6; }
 
 .cmp-model {
@@ -227,8 +226,6 @@ button.cmp-pill-body { cursor: pointer; }
 }
 .cmp-model:hover:not(:disabled), .cmp-model[data-expanded] { background: var(--cmp-muted); color: var(--text-strong); }
 .cmp-model:disabled { cursor: default; opacity: 0.6; }
-/* A narrow card shows the brand mark alone, so the pill is a round 28px key. */
-.cmp-model[data-narrow="true"] { gap: 4px; padding: 0 8px; flex-shrink: 0; }
 .cmp-model-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .cmp-model-suffix { flex-shrink: 1000; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: color-mix(in srgb, var(--text-muted) 70%, transparent); }
 .cmp-ghost-bar { width: 56px; height: 8px; border-radius: 4px; background: var(--cmp-muted); }
@@ -475,8 +472,14 @@ button.cmp-pill-body { cursor: pointer; }
 .cmp-flash-wrap { position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); display: flex; justify-content: center; pointer-events: none; z-index: 20; }
 .cmp-flash { height: 28px; padding: 0 12px; border-radius: 999px; display: inline-flex; align-items: center; gap: 4px; font-size: var(--text-sm); color: var(--text); }
 .cmp-stash { width: auto; padding: 0 6px; gap: 4px; font-size: var(--text-sm); margin-right: 8px; }
-.cmp-stash[data-narrow="true"] { margin-right: 2px; }
 .cmp-stash[data-open="true"] { background: color-mix(in srgb, var(--cmp-muted) 60%, transparent); color: var(--text); }
+/* A card under 440px wide, such as a phone in portrait, keeps the toolbar to icons so the keys do not overlap. */
+@container cmp-card (width < 440px) {
+  .cmp-chip-text, .cmp-model-suffix, .cmp-model:has(.cmp-account-mark) .cmp-model-label { display: none; }
+  .cmp-chip[data-tone="accent"] { padding: 0 7px; }
+  .cmp-model:has(.cmp-account-mark) { gap: 4px; padding: 0 8px; flex-shrink: 0; }
+  .cmp-stash { margin-right: 2px; }
+}
 .cmp-emoji { max-width: 320px; }
 .cmp-emoji .cmp-popup-list { padding: 6px; }
 .cmp-emoji-glyph { width: 20px; flex-shrink: 0; font-size: 15px; text-align: center; }

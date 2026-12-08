@@ -75,14 +75,13 @@ export function AddMenu(props: { onAttach: () => void; disabled?: boolean }) {
   );
 }
 
-export function PlanChip(props: { narrow: boolean }) {
+export function PlanChip() {
   return (
     <Show when={resolve().plan}>
       <button
         type="button"
         class="cmp-chip"
         data-tone="accent"
-        data-narrow={(props.narrow) ? "true" : "false"}
         aria-label="Exit plan mode"
         title="Exit plan mode"
         onClick={() => {
@@ -91,13 +90,13 @@ export function PlanChip(props: { narrow: boolean }) {
         }}
       >
         <Glyph name="access-read-only" size={14} />
-        <Show when={!props.narrow}>Plan</Show>
+        <span class="cmp-chip-text">Plan</span>
       </button>
     </Show>
   );
 }
 
-export function AccessPicker(props: { narrow: boolean }) {
+export function AccessPicker() {
   const r = createMemo(resolve);
   const saving = () => !!selectedChat() && !!catalog.saving[selectedChat()!.id];
   const details = () => ACCESS[r().sandbox];
@@ -106,7 +105,6 @@ export function AccessPicker(props: { narrow: boolean }) {
     <DropdownMenu placement="top-start" gutter={8} modal={false}>
       <DropdownMenu.Trigger
         class="cmp-key"
-        data-narrow={props.narrow ? "true" : undefined}
         data-tone={r().sandbox === "danger-full-access" ? "warning" : r().sandbox === "auto" ? "accent" : undefined}
         aria-label={`Permission mode: ${details().label}`}
         title={saving() ? "Saving…" : details().label}
