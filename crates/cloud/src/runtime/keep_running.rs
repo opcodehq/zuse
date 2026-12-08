@@ -6,7 +6,6 @@
 //! limit as a safety net; the idle scheduler governs everything else.
 use super::{RuntimeControl, activity::COALESCE_MS};
 use crate::{error::ApiError, providers::registry::Registry};
-use zuse_protocol::cloud_computers::ProviderId;
 
 /// Run well inside E2B's one-hour cap. Provider timeouts shorter than twice
 /// this interval are rejected at configuration (see `E2b::with_max_timeout`).
@@ -29,11 +28,15 @@ impl RuntimeControl {
         now: i64,
     ) -> Result<usize, ApiError> {
         use futures::StreamExt as _;
-        let limited: Vec<String> = ProviderId::ALL
+        let adapters: std::collections::BTreeMap<&'static str, _> = self
+            .resolver(registry)
+            .sweep()
             .into_iter()
-            .filter(|id| registry.get(*id).is_some_and(|p| p.has_running_limit()))
-            .map(|id| id.as_str().to_owned())
+            .filter(|swept| swept.adapter.has_running_limit())
+            .map(|swept| (swept.provider.as_str(), swept.adapter))
             .collect();
+        let limited: Vec<&str> = adapters.keys().copied().collect();
+        let by_provider = &adapters;
         if limited.is_empty() {
             return Ok(0);
         }
@@ -63,10 +66,7 @@ impl RuntimeControl {
             let full = rows.len() as i64 == PAGE;
             kept += futures::stream::iter(rows)
                 .map(|(_, provider, machine)| async move {
-                    let adapter = ProviderId::ALL
-                        .into_iter()
-                        .find(|id| id.as_str() == provider)
-                        .and_then(|id| registry.get(id))?;
+                    let adapter = by_provider.get(provider.as_str())?;
                     match tokio::time::timeout(REQUEST_TIMEOUT, adapter.keep_running(&machine))
                         .await
                     {

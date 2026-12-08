@@ -35,6 +35,8 @@ pub const MANIFEST: super::manifest::ProviderManifest = super::manifest::Provide
     artifact_binding: super::manifest::ArtifactBinding::Required,
     images: super::manifest::ImageStrategy::None,
     running_limit: true,
+    legacy_controller: false,
+    archive_recovery: true,
 };
 
 pub struct E2b {

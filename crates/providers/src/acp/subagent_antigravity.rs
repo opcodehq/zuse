@@ -434,8 +434,14 @@ fn read_subagent_records(brain_root: &Path, session_id: &str) -> Vec<SubagentRec
     out
 }
 
-fn read_swarm_member_states(brain_root: &Path, session_id: &str) -> HashMap<String, (String, Option<DoneStatus>)> {
-    let path = brain_root.join(session_id).join("swarm").join("members.json");
+fn read_swarm_member_states(
+    brain_root: &Path,
+    session_id: &str,
+) -> HashMap<String, (String, Option<DoneStatus>)> {
+    let path = brain_root
+        .join(session_id)
+        .join("swarm")
+        .join("members.json");
     let Ok(raw) = fs::read_to_string(&path) else {
         return HashMap::new();
     };
@@ -467,7 +473,9 @@ fn read_swarm_member_states(brain_root: &Path, session_id: &str) -> HashMap<Stri
                 .or_else(|| member.get("state"))
                 .and_then(Value::as_str)
                 .and_then(|s| match s.to_ascii_lowercase().as_str() {
-                    "killed" | "stopped" | "cancelled" | "canceled" => Some(DoneStatus::Interrupted),
+                    "killed" | "stopped" | "cancelled" | "canceled" => {
+                        Some(DoneStatus::Interrupted)
+                    }
                     "failed" | "error" | "errored" => Some(DoneStatus::Errored),
                     "done" | "completed" | "parked" => Some(DoneStatus::Completed),
                     _ => None,
@@ -586,9 +594,7 @@ fn poll_once(brain_root: &Path, session_id: &str, state: &mut TrackerState) -> V
             continue;
         }
         let child_inbox = read_inbox_messages(brain_root, &rec.conversation_id);
-        let wire_tool_call_id = child_inbox
-            .iter()
-            .find_map(|m| m.tool_call_id.as_deref());
+        let wire_tool_call_id = child_inbox.iter().find_map(|m| m.tool_call_id.as_deref());
 
         let matched_idx = wire_tool_call_id
             .and_then(|tcid| state.spawns.iter().position(|s| s.tool_call_id == tcid))
@@ -661,9 +667,7 @@ fn poll_once(brain_root: &Path, session_id: &str, state: &mut TrackerState) -> V
                     .last_dispatch_ts
                     .as_ref()
                     .is_none_or(|prev| dispatch_ts > prev)
-                && newest_report
-                    .as_ref()
-                    .is_none_or(|rep| dispatch_ts > rep);
+                && newest_report.as_ref().is_none_or(|rep| dispatch_ts > rep);
             if is_revival {
                 child.completed = None;
                 child.drain_ticks_left = 0;
@@ -676,7 +680,11 @@ fn poll_once(brain_root: &Path, session_id: &str, state: &mut TrackerState) -> V
                         message_id: None,
                     },
                 ));
-                if let Some(spawn) = state.spawns.iter_mut().find(|s| s.tool_call_id == parent_id) {
+                if let Some(spawn) = state
+                    .spawns
+                    .iter_mut()
+                    .find(|s| s.tool_call_id == parent_id)
+                {
                     spawn.settled = false;
                 }
             } else if child.last_dispatch_ts.is_none() {
@@ -698,7 +706,10 @@ fn poll_once(brain_root: &Path, session_id: &str, state: &mut TrackerState) -> V
         // the parent spawn chip didn't have one yet, refresh the parent chip
         // in place so Zuse renders the real model badge.
         if let Some(model) = discovered_model
-            && let Some(spawn) = state.spawns.iter_mut().find(|s| s.tool_call_id == parent_id)
+            && let Some(spawn) = state
+                .spawns
+                .iter_mut()
+                .find(|s| s.tool_call_id == parent_id)
             && !spawn.model_updated
         {
             spawn.model_updated = true;
@@ -727,10 +738,7 @@ fn poll_once(brain_root: &Path, session_id: &str, state: &mut TrackerState) -> V
             } else if let Some((_, Some(swarm_status))) = swarm_members.get(&cid) {
                 Some(*swarm_status)
             } else if let Some(ref rep_ts) = newest_report {
-                let after_dispatch = child
-                    .last_dispatch_ts
-                    .as_ref()
-                    .is_none_or(|d| rep_ts >= d);
+                let after_dispatch = child.last_dispatch_ts.as_ref().is_none_or(|d| rep_ts >= d);
                 let newer_than_prev = child
                     .last_report_ts
                     .as_ref()
@@ -774,19 +782,11 @@ fn poll_once(brain_root: &Path, session_id: &str, state: &mut TrackerState) -> V
             continue;
         }
         let status = if spawn.bound_children.iter().any(|cid| {
-            state
-                .children
-                .get(cid)
-                .and_then(|c| c.completed)
-                == Some(DoneStatus::Errored)
+            state.children.get(cid).and_then(|c| c.completed) == Some(DoneStatus::Errored)
         }) {
             DoneStatus::Errored
         } else if spawn.bound_children.iter().all(|cid| {
-            state
-                .children
-                .get(cid)
-                .and_then(|c| c.completed)
-                == Some(DoneStatus::Interrupted)
+            state.children.get(cid).and_then(|c| c.completed) == Some(DoneStatus::Interrupted)
         }) {
             DoneStatus::Interrupted
         } else {
@@ -894,10 +894,7 @@ fn tail_child_transcript(
                 }
                 if let Some(tool_calls) = step.get("tool_calls").and_then(Value::as_array) {
                     for (idx, tc) in tool_calls.iter().enumerate() {
-                        let name = tc
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .unwrap_or("tool");
+                        let name = tc.get("name").and_then(Value::as_str).unwrap_or("tool");
                         let args = tc.get("args").or_else(|| tc.get("arguments"));
                         let call = typed_call_from_name_and_args(name, args, None, None, name)
                             .unwrap_or_else(|| {

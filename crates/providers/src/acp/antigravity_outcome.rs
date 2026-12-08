@@ -61,9 +61,11 @@ fn open_readonly(path: &Path) -> Option<Connection> {
 /// so step `0` is included when the DB is created during the first turn).
 pub(crate) fn snapshot_max_step_idx(path: &Path) -> Option<i64> {
     let conn = open_readonly(path)?;
-    conn.query_row("SELECT MAX(idx) FROM steps", [], |row| row.get::<_, Option<i64>>(0))
-        .ok()
-        .flatten()
+    conn.query_row("SELECT MAX(idx) FROM steps", [], |row| {
+        row.get::<_, Option<i64>>(0)
+    })
+    .ok()
+    .flatten()
 }
 
 /// Inspect new steps (`idx > after_idx`) written during the just-settled turn.
@@ -228,9 +230,7 @@ fn classify_error_strings(strings: &[String], now_ms: i64) -> Option<Antigravity
     if lower.contains("validation_required") || lower.contains("validation_url") {
         let url = extract_https_url(&joined);
         let message = match url {
-            Some(u) => format!(
-                "Antigravity requires account verification before continuing: {u}"
-            ),
+            Some(u) => format!("Antigravity requires account verification before continuing: {u}"),
             None => "Antigravity requires account verification before continuing.".into(),
         };
         return Some(AntigravityTurnFailure {
@@ -241,8 +241,7 @@ fn classify_error_strings(strings: &[String], now_ms: i64) -> Option<Antigravity
     }
 
     // 2. Broken thinking signature (session cannot continue).
-    if lower.contains("invalid_thinking_signature")
-        || lower.contains("invalid thinking signature")
+    if lower.contains("invalid_thinking_signature") || lower.contains("invalid thinking signature")
     {
         return Some(AntigravityTurnFailure {
             message: "Antigravity rejected this session's thinking signature (INVALID_THINKING_SIGNATURE). Start a new chat to continue.".into(),
@@ -494,7 +493,10 @@ mod tests {
         )
         .unwrap();
         assert!(!val.is_quota);
-        assert!(val.message.contains("https://accounts.google.com/verify?token=abc"));
+        assert!(
+            val.message
+                .contains("https://accounts.google.com/verify?token=abc")
+        );
 
         let sig = classify_error_strings(
             &["API failed with INVALID_THINKING_SIGNATURE".into()],

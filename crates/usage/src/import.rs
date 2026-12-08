@@ -959,10 +959,7 @@ fn normalize_antigravity_model_name(raw: &str) -> String {
     } else {
         lower
     };
-    let collapsed = normalized
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join("-");
+    let collapsed = normalized.split_whitespace().collect::<Vec<_>>().join("-");
     if let Some(rest) = collapsed.strip_prefix("claude-") {
         // "claude-4.5-sonnet" -> "claude-sonnet-4-5"
         let parts: Vec<&str> = rest.split('-').collect();
@@ -1043,7 +1040,10 @@ fn decode_antigravity_usage(bytes: &[u8]) -> Option<AntigravityUsageEntry> {
     })
 }
 
-fn decode_antigravity_metadata(bytes: &[u8], is_step: bool) -> Result<AntigravityMetadata, &'static str> {
+fn decode_antigravity_metadata(
+    bytes: &[u8],
+    is_step: bool,
+) -> Result<AntigravityMetadata, &'static str> {
     let data = if is_step {
         decode_proto(bytes, &[1, 8, 9, 24, 28])?
     } else {
@@ -1056,8 +1056,8 @@ fn decode_antigravity_metadata(bytes: &[u8], is_step: bool) -> Result<Antigravit
     } else {
         None
     };
-    let primary_usage = proto_bytes(&data, if is_step { 9 } else { 4 })
-        .and_then(decode_antigravity_usage);
+    let primary_usage =
+        proto_bytes(&data, if is_step { 9 } else { 4 }).and_then(decode_antigravity_usage);
     let primary_model_id = primary_usage.as_ref().map(|u| u.model_id).unwrap_or(0);
     let mut usages = Vec::new();
     if let Some(u) = primary_usage {
@@ -1151,7 +1151,11 @@ fn read_antigravity_db(
             |row| row.get::<_, Vec<u8>>(0),
         )
         .ok()
-        .and_then(|bytes| decode_proto(&bytes, &[2]).ok().and_then(|f| proto_bytes(&f, 2).and_then(proto_timestamp_ms)))
+        .and_then(|bytes| {
+            decode_proto(&bytes, &[2])
+                .ok()
+                .and_then(|f| proto_bytes(&f, 2).and_then(proto_timestamp_ms))
+        })
     } else {
         None
     };
@@ -1170,7 +1174,8 @@ fn read_antigravity_db(
     }
     let mut steps: Vec<(i64, AntigravityMetadata)> = Vec::new();
     if tables.contains("steps") {
-        let mut stmt = db.prepare("SELECT idx, metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx")?;
+        let mut stmt =
+            db.prepare("SELECT idx, metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx")?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
             let idx: i64 = row.get(0)?;
@@ -1208,7 +1213,9 @@ fn read_antigravity_db(
                 } else {
                     meta.model_id
                 };
-                let enclosing_gen = (src_kind == "step").then(|| gen_by_idx.get(idx).copied()).flatten();
+                let enclosing_gen = (src_kind == "step")
+                    .then(|| gen_by_idx.get(idx).copied())
+                    .flatten();
                 let matches = |m: &AntigravityMetadata| model_id == 0 || m.model_id == model_id;
                 let model = if matches(meta) && !meta.model.is_empty() {
                     meta.model.clone()
@@ -1266,10 +1273,7 @@ fn read_antigravity_db(
     let mut kept: Vec<Candidate> = Vec::new();
     let mut key_to_idx: HashMap<String, usize> = HashMap::new();
     for cand in candidates {
-        let existing_idx = cand
-            .keys
-            .iter()
-            .find_map(|k| key_to_idx.get(k).copied());
+        let existing_idx = cand.keys.iter().find_map(|k| key_to_idx.get(k).copied());
         match existing_idx {
             Some(i) => {
                 let better = (cand.model_quality, cand.timestamp_quality)

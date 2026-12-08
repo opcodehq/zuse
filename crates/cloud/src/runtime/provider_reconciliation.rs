@@ -575,10 +575,8 @@ impl RuntimeControl {
             mode: Some(config.mode),
             ..Summary::default()
         };
-        for id in registry.configured_ids() {
-            let Some(provider) = registry.get(id) else {
-                continue;
-            };
+        for swept in self.resolver(registry).sweep() {
+            let (id, provider) = (swept.provider, swept.adapter);
             let listing = match tokio::time::timeout(LIST_TIMEOUT, provider.list_machines()).await {
                 Ok(Ok(Some(listing))) => listing,
                 Ok(Ok(None)) => continue,

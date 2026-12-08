@@ -599,17 +599,19 @@ const ANTIGRAVITY_USAGE_TIMEOUT: Duration = Duration::from_secs(30);
 
 impl AgentAccounts {
     /// Local Antigravity quota probe via `agy usage --json` (CLI 1.5.22+).
-    pub(super) async fn antigravity_usage(&self, method: &str) -> Result<UsageSnapshot, ProbeError> {
+    pub(super) async fn antigravity_usage(
+        &self,
+        method: &str,
+    ) -> Result<UsageSnapshot, ProbeError> {
         if !matches!(method, "oauth-personal" | "oauth-business") {
             return Err(ProbeError::NoCredentials {
                 why: NoCredentials::ApiKey,
             });
         }
-        let cli = zuse_providers::acp::find_antigravity_cli().ok_or_else(|| {
-            ProbeError::Unavailable {
+        let cli =
+            zuse_providers::acp::find_antigravity_cli().ok_or_else(|| ProbeError::Unavailable {
                 message: "Install the Antigravity CLI (`agy` 1.5.22+) to view limits".into(),
-            }
-        })?;
+            })?;
         let mut cmd = tokio::process::Command::new(&cli);
         cmd.args(["usage", "--json"])
             .stdin(std::process::Stdio::null())
@@ -680,13 +682,15 @@ impl AgentAccounts {
 
 /// Parse `agy usage --json` output into sorted quota windows.
 pub(super) fn antigravity_usage_snapshot(stdout: &str) -> Option<UsageSnapshot> {
-    let body: serde_json::Value = serde_json::from_str(stdout.trim()).or_else(|_| {
-        stdout
-            .lines()
-            .rev()
-            .find_map(|line| serde_json::from_str::<serde_json::Value>(line.trim()).ok())
-            .ok_or(())
-    }).ok()?;
+    let body: serde_json::Value = serde_json::from_str(stdout.trim())
+        .or_else(|_| {
+            stdout
+                .lines()
+                .rev()
+                .find_map(|line| serde_json::from_str::<serde_json::Value>(line.trim()).ok())
+                .ok_or(())
+        })
+        .ok()?;
     if body.get("status").and_then(|v| v.as_str()) != Some("SUCCESS") {
         return None;
     }
@@ -699,7 +703,11 @@ pub(super) fn antigravity_usage_snapshot(stdout: &str) -> Option<UsageSnapshot> 
     let mut items: Vec<(u8, u8, usize, AgentUsageWindow)> = Vec::new();
     let mut seq = 0usize;
     for group in groups {
-        let raw_group = group.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let raw_group = group
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
         let group_lower = raw_group.to_ascii_lowercase();
         let (group_order, group_prefix): (u8, &str) = if group_lower.contains("gemini") {
             (0, "Gemini")
@@ -840,4 +848,3 @@ mod antigravity_tests {
         assert!(antigravity_usage_snapshot(&failed.to_string()).is_none());
     }
 }
-

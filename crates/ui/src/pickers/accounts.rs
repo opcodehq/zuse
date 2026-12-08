@@ -9,6 +9,9 @@ pub(super) struct State {
     pub rows: Vec<AgentAccount>,
     pub selected: Option<(HarnessId, String)>,
     loaded: bool,
+    pub labels: HashMap<String, String>,
+    pub editing: Option<(String, Entity<ComposerInput>, bool)>,
+    label_error: Option<String>,
     task: Option<Task<()>>,
 }
 
@@ -130,7 +133,159 @@ pub(super) fn expand_rows(rows: Vec<ModelRowData>, accounts: &[AgentAccount]) ->
     result
 }
 
+pub(super) fn label_key(harness: HarnessId, account: Option<&str>) -> String {
+    let harness = String::from(harness);
+    account.map_or_else(|| harness.clone(), |id| format!("{harness}/{id}"))
+}
+
 impl Pickers {
+    pub(super) fn account_badges(&self, accounts: &[&AgentAccount]) -> Vec<SharedString> {
+        accounts
+            .iter()
+            .zip(badges(accounts))
+            .map(|(account, fallback)| {
+                self.accounts
+                    .labels
+                    .get(&label_key(account.harness, Some(&account.id)))
+                    .cloned()
+                    .map(Into::into)
+                    .unwrap_or(fallback)
+            })
+            .collect()
+    }
+
+    pub(super) fn edit_account_label(
+        &mut self,
+        key: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let value = self.accounts.labels.get(&key).cloned().unwrap_or_default();
+        let input = cx.new(|cx| ComposerInput::with_context("Account label", "PaletteSearch", cx));
+        input.update(cx, |input, cx| input.set_text(&value, cx));
+        window.focus(&input.focus_handle(cx), cx);
+        let left =
+            f32::from(window.mouse_position().x) + 224. > f32::from(window.viewport_size().width);
+        self.accounts.editing = Some((key, input, left));
+        self.accounts.label_error = None;
+        cx.notify();
+    }
+
+    fn save_account_label(&mut self, cx: &mut Context<Self>) {
+        let Some((key, input, _)) = &self.accounts.editing else {
+            return;
+        };
+        let Some(engine) = self.engine(cx) else {
+            return;
+        };
+        let params = serde_json::json!({"key":key,"label":input.read(cx).text(),"targetDeviceId":self.space_target(cx)});
+        let generation = self.target_generation;
+        cx.spawn(async move |this, cx| {
+            let result = engine
+                .client()
+                .call_as::<HashMap<String, String>>(methods::SET_PICKER_LABEL, params)
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if generation != this.target_generation {
+                    return;
+                }
+                match result {
+                    Ok(labels) => {
+                        this.accounts.labels = labels;
+                        this.accounts.editing = None;
+                        this.accounts.label_error = None;
+                        if let Some(window) = this.settings_model.window {
+                            let focus = this.focus.clone();
+                            cx.defer(move |cx| {
+                                let _ = cx.update_window(window, |_, window, cx| {
+                                    window.focus(&focus, cx)
+                                });
+                            });
+                        }
+                    }
+                    Err(error) => this.accounts.label_error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn account_label_editor(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some((_, input, _)) = &self.accounts.editing else {
+            return div().into_any_element();
+        };
+        let theme = Theme::of(cx).for_popup();
+        popover::popover_card(&theme)
+            .w(px(208.))
+            .p(px(12.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "enter" => this.save_account_label(cx),
+                    "escape" => {
+                        this.accounts.editing = None;
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                    }
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(theme.text)
+                    .child("Account label"),
+            )
+            .child(div().h(px(28.)).child(input.clone()))
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(theme.text_muted)
+                    .child("One or two letters, or a symbol"),
+            )
+            .when_some(self.accounts.label_error.clone(), |el, error| {
+                el.child(
+                    div()
+                        .text_size(px(10.))
+                        .text_color(theme.warning)
+                        .child(error),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .id("save-account-label")
+                            .role(gpui::Role::Button)
+                            .tab_index(0)
+                            .cursor_pointer()
+                            .child("Save")
+                            .on_click(cx.listener(|this, _, _, cx| this.save_account_label(cx))),
+                    )
+                    .child(
+                        div()
+                            .id("cancel-account-label")
+                            .role(gpui::Role::Button)
+                            .tab_index(0)
+                            .cursor_pointer()
+                            .child("Cancel")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.accounts.editing = None;
+                                window.focus(&this.focus, cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn ensure_accounts(&mut self, force: bool, cx: &mut Context<Self>) {
         if self.cloud_models_active(cx)
             || self.is_settings_model()
@@ -149,6 +304,10 @@ impl Pickers {
             if let Some(target) = target {
                 params["targetDeviceId"] = target.into();
             }
+            let labels = engine
+                .client()
+                .call_as::<HashMap<String, String>>(methods::LIST_PICKER_LABELS, params.clone())
+                .await;
             let result = engine
                 .client()
                 .call(methods::LIST_AGENT_ACCOUNTS, params)
@@ -159,6 +318,9 @@ impl Pickers {
                 }
                 this.accounts.task = None;
                 this.accounts.loaded = true;
+                if let Ok(labels) = labels {
+                    this.accounts.labels = labels;
+                }
                 if let Ok(value) = result
                     && let Ok(snapshot) = serde_json::from_value::<AgentAccountsSnapshot>(value)
                 {

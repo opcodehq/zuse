@@ -29,8 +29,11 @@ fn str_field(v: &Value, key: &str) -> String {
 }
 
 fn first_nonempty_str<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a str> {
-    keys.iter()
-        .find_map(|key| v.get(*key).and_then(Value::as_str).filter(|s| !s.is_empty()))
+    keys.iter().find_map(|key| {
+        v.get(*key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+    })
 }
 
 /// Truncate on a char boundary, marking the cut so the UI can say "truncated".
@@ -105,7 +108,12 @@ fn raw_output_text(update: &Value) -> Option<String> {
     let obj = raw.as_object()?;
     if let Some(combined) = first_nonempty_str(
         raw,
-        &["combinedOutput", "combined_output", "aggregatedOutput", "output"],
+        &[
+            "combinedOutput",
+            "combined_output",
+            "aggregatedOutput",
+            "output",
+        ],
     ) {
         return Some(cap_text(combined, OUTPUT_CAP));
     }
@@ -373,9 +381,7 @@ fn format_read_path(path: String, raw: Option<&Value>) -> String {
     // Avoid double-appending if the path already ends with a line suffix.
     if let Some((_, tail)) = path.rsplit_once(':')
         && !tail.is_empty()
-        && tail
-            .bytes()
-            .all(|b| b.is_ascii_digit() || b == b'-')
+        && tail.bytes().all(|b| b.is_ascii_digit() || b == b'-')
         && tail.bytes().any(|b| b.is_ascii_digit())
     {
         return path;
@@ -413,10 +419,7 @@ pub(crate) fn antigravity_subagent_spawn_call(
 ) -> Option<ToolCall> {
     match tool_name {
         "invoke_subagent" | "start_subagent" => {
-            let mut input_obj = raw
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
+            let mut input_obj = raw.and_then(Value::as_object).cloned().unwrap_or_default();
             if let Some(subs) = raw
                 .and_then(|r| r.get("Subagents").or_else(|| r.get("subagents")))
                 .and_then(Value::as_array)
@@ -425,9 +428,12 @@ pub(crate) fn antigravity_subagent_spawn_call(
                 let labels: Vec<String> = subs
                     .iter()
                     .filter_map(|entry| {
-                        first_nonempty_str(entry, &["Role", "role", "TypeName", "typeName", "type_name"])
-                            .map(|s| s.trim().to_owned())
-                            .filter(|s| !s.is_empty())
+                        first_nonempty_str(
+                            entry,
+                            &["Role", "role", "TypeName", "typeName", "type_name"],
+                        )
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
                     })
                     .collect();
                 let name = match labels.as_slice() {
@@ -439,10 +445,8 @@ pub(crate) fn antigravity_subagent_spawn_call(
                 };
                 // If every child in the batch uses the same concrete model,
                 // attach it so the chip displays the model badge.
-                let mut concrete_models: Vec<&str> = subs
-                    .iter()
-                    .filter_map(non_inherit_model)
-                    .collect();
+                let mut concrete_models: Vec<&str> =
+                    subs.iter().filter_map(non_inherit_model).collect();
                 concrete_models.sort_unstable();
                 concrete_models.dedup();
                 if concrete_models.len() == 1 {
@@ -510,10 +514,7 @@ pub(crate) fn antigravity_subagent_spawn_call(
             if !is_add {
                 return None;
             }
-            let mut input_obj = raw
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
+            let mut input_obj = raw.and_then(Value::as_object).cloned().unwrap_or_default();
             let label = raw
                 .and_then(|r| {
                     first_nonempty_str(r, &["name", "role", "Role"])
@@ -635,7 +636,9 @@ pub(crate) fn typed_call_from_name_and_args(
         "call_mcp_tool" => {
             let server = raw_str("ServerName").or_else(|| raw_str("serverName"))?;
             let tool = raw_str("ToolName").or_else(|| raw_str("toolName"))?;
-            let input = raw.and_then(|r| r.get("Arguments").or_else(|| r.get("arguments"))).cloned();
+            let input = raw
+                .and_then(|r| r.get("Arguments").or_else(|| r.get("arguments")))
+                .cloned();
             Some(ToolCall::Mcp {
                 server,
                 tool,
@@ -1247,14 +1250,20 @@ impl UpdateNormalizer {
             (Some(ToolCall::ReadFile { path: prev }), ToolCall::ReadFile { path })
                 if !prev.is_empty()
                     && (path.is_empty()
-                        || (prev.starts_with(&path) && prev.as_bytes().get(path.len()) == Some(&b':'))) =>
+                        || (prev.starts_with(&path)
+                            && prev.as_bytes().get(path.len()) == Some(&b':'))) =>
             {
                 ToolCall::ReadFile { path: prev.clone() }
             }
             // Never downgrade a named subagent spawn chip ("Agent: ...") to a
             // generic Unknown or bare "Agent" when a follow-up frame strips rawInput.
             (
-                Some(prev @ ToolCall::Unknown { name: prev_name, input: prev_input }),
+                Some(
+                    prev @ ToolCall::Unknown {
+                        name: prev_name,
+                        input: prev_input,
+                    },
+                ),
                 ToolCall::Unknown { name, input },
             ) if prev.is_subagent_spawn() => {
                 let keep_name = if name.starts_with("Agent: ") {
@@ -2164,13 +2173,14 @@ mod tests {
             ]
         );
         // Follow-up stripped completion frame is silently dropped.
-        assert!(norm
-            .map_update(&json!({
+        assert!(
+            norm.map_update(&json!({
                 "sessionUpdate": "tool_call_update",
                 "toolCallId": "steps-1",
                 "status": "completed",
             }))
-            .is_empty());
+            .is_empty()
+        );
     }
 
     #[test]
@@ -2198,7 +2208,9 @@ mod tests {
         assert_eq!(id, "sub-1");
         assert!(call.is_subagent_spawn());
         assert_eq!(call.subagent_model(), Some("gemini-4-hydrogen"));
-        assert!(matches!(call, ToolCall::Unknown { name, .. } if name == "Agent: Codebase Explorer"));
+        assert!(
+            matches!(call, ToolCall::Unknown { name, .. } if name == "Agent: Codebase Explorer")
+        );
 
         // Stripped follow-up frame must preserve "Agent: Codebase Explorer" + model.
         let stripped = json!({
@@ -2279,13 +2291,14 @@ mod tests {
             }))
             .is_empty());
 
-        assert!(norm
-            .map_update(&json!({
+        assert!(
+            norm.map_update(&json!({
                 "sessionUpdate": "tool_call_update",
                 "toolCallId": "url-1",
                 "status": "in_progress"
             }))
-            .is_empty());
+            .is_empty()
+        );
 
         let completed = norm.map_update(&json!({
             "sessionUpdate": "tool_call_update",
@@ -2295,19 +2308,21 @@ mod tests {
         assert_eq!(
             completed,
             vec![AgentEvent::TextDelta {
-                text: "\n\nImprove Antigravity (#689): https://github.com/opcodehq/zuse/pull/689\n\n"
-                    .into(),
+                text:
+                    "\n\nImprove Antigravity (#689): https://github.com/opcodehq/zuse/pull/689\n\n"
+                        .into(),
             }]
         );
 
         // Duplicate completed frame does not double-emit.
-        assert!(norm
-            .map_update(&json!({
+        assert!(
+            norm.map_update(&json!({
                 "sessionUpdate": "tool_call_update",
                 "toolCallId": "url-1",
                 "status": "completed"
             }))
-            .is_empty());
+            .is_empty()
+        );
 
         // Passive reference bookmark (UserFacing: false) is completely suppressed.
         assert!(norm
@@ -2324,13 +2339,14 @@ mod tests {
                 }
             }))
             .is_empty());
-        assert!(norm
-            .map_update(&json!({
+        assert!(
+            norm.map_update(&json!({
                 "sessionUpdate": "tool_call_update",
                 "toolCallId": "url-2",
                 "status": "completed"
             }))
-            .is_empty());
+            .is_empty()
+        );
 
         // Non-http(s) URLs are not turned into chat links.
         let unsafe_events = norm.map_update(&json!({
@@ -2344,8 +2360,10 @@ mod tests {
                 "CodeContent": "{\"url\":\"javascript:alert(1)\",\"title\":\"Bad\"}"
             }
         }));
-        assert!(unsafe_events
-            .iter()
-            .all(|ev| !matches!(ev, AgentEvent::TextDelta { .. })));
+        assert!(
+            unsafe_events
+                .iter()
+                .all(|ev| !matches!(ev, AgentEvent::TextDelta { .. }))
+        );
     }
 }

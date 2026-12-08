@@ -641,3 +641,77 @@ async fn bound_artifact_is_verified_before_any_boot_credential_is_delivered() {
 }
 
 mod cadence;
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn provider_for_job_runs_on_the_resolved_workspace_adapter() {
+    use crate::provider_connections::tests::{Db, connect, master};
+    let db = Db::new().await;
+    let connections = Arc::new(db.connections());
+    let now = chrono::Utc::now().timestamp_millis();
+    let unique = uuid::Uuid::new_v4().simple().to_string();
+    let mine = connect(
+        &connections,
+        "user-bob",
+        &format!("lists-job-{unique}"),
+        now,
+    )
+    .await;
+    let foreign = connect(
+        &connections,
+        "user-alice",
+        &format!("lists-job-a-{unique}"),
+        now,
+    )
+    .await;
+    while connections.verify_once(now).await.unwrap() {}
+    let signing = ed25519_dalek::SigningKey::from_bytes(&[76; 32]);
+    let jwk = json!({"kty":"OKP","crv":"Ed25519","d":URL_SAFE_NO_PAD.encode([76;32]),"x":URL_SAFE_NO_PAD.encode(signing.verifying_key().as_bytes())});
+    let control = || {
+        RuntimeControl::from_pool(
+            db.pool.clone(),
+            master(77),
+            TicketSigner::from_jwk(&jwk.to_string(), "https://api.example.test").unwrap(),
+        )
+        .with_provider_connections(connections.clone())
+    };
+    let job = jobs::Job {
+        id: "job-provider".into(),
+        kind: "allocation".into(),
+        resource_id: "ws-bob".into(),
+        generation: 1,
+        payload: json!({}),
+        lease_token: "lease".into(),
+        attempts: 1,
+    };
+    let use_connection = |id: &str| {
+        format!(
+            "UPDATE api_cloud_workspaces SET request_config=jsonb_build_object('providerConnectionId','{id}','computerSizeId','large') WHERE workspace_id='ws-bob'"
+        )
+    };
+    db.run(&use_connection(&mine)).await;
+    let managed = Registry::default();
+    let adapter = control()
+        .provider_for_job(&managed, &job)
+        .await
+        .unwrap_or_else(|e| panic!("{}", e.code));
+    let resolved = control()
+        .resolver(&managed)
+        .for_workspace(&json!({"account_id":"user-bob","provider":"boxd","request_config":{"providerConnectionId":mine}}))
+        .await
+        .unwrap();
+    assert!(Arc::ptr_eq(&adapter.provider, &resolved));
+    assert_eq!(adapter.size, "large");
+    // The Resolver's refusal codes reach the job (resolution cases are
+    // covered at the Resolver's interface).
+    db.run(&use_connection(&foreign)).await;
+    assert_eq!(
+        control()
+            .provider_for_job(&managed, &job)
+            .await
+            .err()
+            .map(|e| e.code),
+        Some("cloud_provider_connection_not_found")
+    );
+    db.close().await;
+}

@@ -31,17 +31,17 @@ impl super::RuntimeControl {
         registry: &crate::providers::registry::Registry,
         job: &crate::jobs::Job,
     ) -> Result<RuntimeProvider, crate::error::ApiError> {
-        let row: Option<(String, serde_json::Value)> = sqlx::query_as(
-            "SELECT provider,request_config FROM api_cloud_workspaces WHERE workspace_id=$1",
+        let row: Option<Value> = sqlx::query_scalar(
+            "SELECT jsonb_build_object('account_id',account_id,'provider',provider,'request_config',request_config) FROM api_cloud_workspaces WHERE workspace_id=$1",
         )
         .bind(&job.resource_id)
         .fetch_optional(&self.pool)
         .await?;
-        if let Some((id, config)) = row {
-            if let Ok(id) = serde_json::from_value::<zuse_protocol::cloud_computers::ProviderId>(
-                serde_json::json!(id),
-            ) {
-                if let Some(provider) = registry.get(id) {
+        let code = match row {
+            None => "cloud_provider_not_configured",
+            Some(row) => match self.resolver(registry).for_workspace(&row).await {
+                Ok(provider) => {
+                    let config = &row["request_config"];
                     let binding = config
                         .get("providerArtifactBinding")
                         .filter(|v| !v.is_null())
@@ -63,22 +63,15 @@ impl super::RuntimeControl {
                     adapter.fast_start = config["rustFastStartVersion"] == 1;
                     return Ok(adapter);
                 }
-            }
+                Err(error) if error.code == "cloud_database_unavailable" => return Err(error),
+                Err(error) => error.code,
+            },
+        };
+        if crate::jobs::retry(&self.pool, job, chrono::Utc::now().timestamp_millis(), code).await? {
+            sqlx::query("UPDATE api_cloud_workspaces w SET status_code=$3,revision=revision+1 WHERE workspace_id=$1 AND state NOT IN ('deleted','archived','paused') AND EXISTS(SELECT 1 FROM zuse_rust_control_owners o WHERE o.resource_kind='workspace' AND o.resource_id=w.workspace_id AND o.backend='rust' AND o.generation=$2)")
+                .bind(&job.resource_id).bind(job.generation).bind(code).execute(&self.pool).await?;
         }
-        if crate::jobs::retry(
-            &self.pool,
-            job,
-            chrono::Utc::now().timestamp_millis(),
-            "cloud_provider_not_configured",
-        )
-        .await?
-        {
-            sqlx::query("UPDATE api_cloud_workspaces w SET status_code='cloud_provider_not_configured',revision=revision+1 WHERE workspace_id=$1 AND state NOT IN ('deleted','archived','paused') AND EXISTS(SELECT 1 FROM zuse_rust_control_owners o WHERE o.resource_kind='workspace' AND o.resource_id=w.workspace_id AND o.backend='rust' AND o.generation=$2)")
-                .bind(&job.resource_id).bind(job.generation).execute(&self.pool).await?;
-        }
-        Err(crate::error::ApiError::unavailable(
-            "cloud_provider_not_configured",
-        ))
+        Err(crate::error::ApiError::unavailable(code))
     }
 }
 impl RuntimeProvider {
@@ -90,6 +83,24 @@ impl RuntimeProvider {
             fast_start: false,
             startup_timings: Default::default(),
         }
+    }
+    /// The workspace's bound image, once it is valid for this provider and
+    /// the provider confirms the artifact; `None` when nothing is bound.
+    async fn verified_binding(
+        &self,
+    ) -> Result<Option<&crate::providers::artifact::ArtifactBinding>, ProviderError> {
+        let Some(binding) = &self.artifact_binding else {
+            return Ok(None);
+        };
+        binding.validate(self.provider.id(), &binding.artifact_id)?;
+        self.startup_timings
+            .measure(
+                "launchArtifactVerification",
+                self.provider
+                    .verify_artifact(&binding.artifact_id, Some(binding)),
+            )
+            .await?;
+        Ok(Some(binding))
     }
 }
 #[async_trait]
@@ -205,15 +216,7 @@ impl AllocationProvider for RuntimeProvider {
     async fn launch(&self, machine: &str, launch: &RuntimeLaunch) -> Result<(), ProviderError> {
         let layout = super::machine_layout::Layout::for_provider(self.provider.id());
         let mut verification = String::new();
-        if let Some(binding) = &self.artifact_binding {
-            binding.validate(self.provider.id(), &binding.artifact_id)?;
-            self.startup_timings
-                .measure(
-                    "launchArtifactVerification",
-                    self.provider
-                        .verify_artifact(&binding.artifact_id, Some(binding)),
-                )
-                .await?;
+        if let Some(binding) = self.verified_binding().await? {
             if self.fast_start {
                 verification = in_guest_hash_check(binding, layout);
             } else {
@@ -328,15 +331,7 @@ impl AllocationProvider for RuntimeProvider {
         // The bound image's runtime and manifest hashes are checked inside the
         // computer, after the wait, right before launch (exit 78 = mismatch).
         let mut verification = String::new();
-        if let Some(binding) = &self.artifact_binding {
-            binding.validate(self.provider.id(), &binding.artifact_id)?;
-            self.startup_timings
-                .measure(
-                    "launchArtifactVerification",
-                    self.provider
-                        .verify_artifact(&binding.artifact_id, Some(binding)),
-                )
-                .await?;
+        if let Some(binding) = self.verified_binding().await? {
             verification = in_guest_hash_check(binding, layout);
         }
         let operation = &request.operation_id;

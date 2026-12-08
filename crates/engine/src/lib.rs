@@ -25,7 +25,11 @@ pub const WORKER_STACK_BYTES: usize = RUNTIME_STACK_SIZE;
 
 /// The multi-threaded runtime the engine runs on, headless or embedded.
 pub fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(2, 6))
+        .unwrap_or(4);
     tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(workers)
         .thread_stack_size(WORKER_STACK_BYTES)
         .enable_all()
         .build()
@@ -49,6 +53,7 @@ pub mod chat_runtime;
 pub use chat_runtime::{ChatRuntime, ParkedExecution};
 pub mod chat_commands;
 mod chat_persistence;
+mod code_reviews;
 pub mod desktop_import;
 pub mod desktop_shutdown;
 pub mod diff_sync;
@@ -60,6 +65,7 @@ pub mod local_mcp;
 pub mod machine_resources;
 mod memory_watchdog;
 pub mod model_prefs;
+mod picker_labels;
 pub mod ssh_access;
 pub use cloud::hosted as hosted_cloud;
 mod external_chats;

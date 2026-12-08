@@ -1107,7 +1107,12 @@ fn antigravity_cli_extra_paths() -> Vec<PathBuf> {
         paths.push(home.join(".local").join("bin").join(name));
         #[cfg(windows)]
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            paths.push(PathBuf::from(local).join("Programs").join("antigravity").join(name));
+            paths.push(
+                PathBuf::from(local)
+                    .join("Programs")
+                    .join("antigravity")
+                    .join(name),
+            );
         }
     }
     #[cfg(not(windows))]
@@ -3305,7 +3310,10 @@ fn access_mode_selection(
     let antigravity_client_approval = harness == HarnessId::Antigravity && !readonly;
     let candidates: &[&str] = if readonly {
         &["plan", "read-only", "readonly", "read_only"]
-    } else if antigravity_client_approval && request.sandbox.automatic_review() && !request.auto_approves_tools() {
+    } else if antigravity_client_approval
+        && request.sandbox.automatic_review()
+        && !request.auto_approves_tools()
+    {
         &[
             "auto",
             "auto-review",
@@ -3408,8 +3416,12 @@ fn access_config_set(
         .flatten()
         .filter_map(|option| option["value"].as_str())
         .collect();
-    let selected =
-        access_mode_selection(harness, &available, option["currentValue"].as_str(), request)?;
+    let selected = access_mode_selection(
+        harness,
+        &available,
+        option["currentValue"].as_str(),
+        request,
+    )?;
     Ok(selected.map(|value| {
         (
             option["id"].as_str().unwrap_or("mode").to_owned(),
@@ -3695,6 +3707,21 @@ fn usage_from_response(res: &Result<Value, HarnessError>) -> Option<AgentEvent> 
     })
 }
 
+fn usage_limit_from_refusal(
+    error: &mut Option<String>,
+    text: &str,
+    at_ms: i64,
+) -> Option<AgentEvent> {
+    if error.as_deref() != Some("The agent refused to continue.") {
+        return None;
+    }
+    let notice = zuse_protocol::usage_limit::UsageLimitNotice::parse(text, at_ms)?;
+    *error = Some("Limit reached".into());
+    Some(AgentEvent::UsageLimit {
+        resets_at: notice.resets_at,
+    })
+}
+
 /// Map a finished `session/prompt` result to the run's terminal status.
 fn stop_outcome(
     res: &Result<Value, HarnessError>,
@@ -3902,8 +3929,12 @@ fn read_workspace_text_file(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| (-32602, "fs/read_text_file: missing path".to_owned()))?;
 
-    let root = std::fs::canonicalize(cwd)
-        .map_err(|e| (-32000, format!("fs/read_text_file: invalid workspace cwd: {e}")))?;
+    let root = std::fs::canonicalize(cwd).map_err(|e| {
+        (
+            -32000,
+            format!("fs/read_text_file: invalid workspace cwd: {e}"),
+        )
+    })?;
     let candidate = {
         let p = Path::new(raw_path);
         if p.is_absolute() {
@@ -3912,8 +3943,12 @@ fn read_workspace_text_file(
             root.join(p)
         }
     };
-    let canonical = std::fs::canonicalize(&candidate)
-        .map_err(|e| (-32002, format!("fs/read_text_file: cannot access {raw_path}: {e}")))?;
+    let canonical = std::fs::canonicalize(&candidate).map_err(|e| {
+        (
+            -32002,
+            format!("fs/read_text_file: cannot access {raw_path}: {e}"),
+        )
+    })?;
     if !canonical.starts_with(&root) {
         return Err((
             -32001,
@@ -3923,7 +3958,10 @@ fn read_workspace_text_file(
     let meta = std::fs::metadata(&canonical)
         .map_err(|e| (-32002, format!("fs/read_text_file: stat failed: {e}")))?;
     if !meta.is_file() {
-        return Err((-32002, format!("fs/read_text_file: {raw_path} is not a file")));
+        return Err((
+            -32002,
+            format!("fs/read_text_file: {raw_path} is not a file"),
+        ));
     }
     if meta.len() > MAX_CLIENT_READ_BYTES {
         return Err((
@@ -3939,8 +3977,12 @@ fn read_workspace_text_file(
             format!("fs/read_text_file: {raw_path} appears to be binary"),
         ));
     }
-    let full = String::from_utf8(bytes)
-        .map_err(|_| (-32002, format!("fs/read_text_file: {raw_path} is not valid UTF-8")))?;
+    let full = String::from_utf8(bytes).map_err(|_| {
+        (
+            -32002,
+            format!("fs/read_text_file: {raw_path} is not valid UTF-8"),
+        )
+    })?;
 
     let start_line = params
         .get("line")
@@ -4039,7 +4081,10 @@ fn parse_elicitation_questions(
             let candidate = format!("{key}_other");
             props.contains_key(&candidate).then_some(candidate)
         };
-        let prop_type = schema.get("type").and_then(Value::as_str).unwrap_or("string");
+        let prop_type = schema
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("string");
         let title = schema
             .get("title")
             .and_then(Value::as_str)
@@ -4099,19 +4144,16 @@ fn parse_elicitation_questions(
                             .collect::<Vec<_>>()
                     })
                     .or_else(|| {
-                        schema
-                            .get("oneOf")
-                            .and_then(Value::as_array)
-                            .map(|arr| {
-                                arr.iter()
-                                    .filter_map(|o| {
-                                        o.get("const")
-                                            .or_else(|| o.get("title"))
-                                            .and_then(Value::as_str)
-                                            .map(str::to_owned)
-                                    })
-                                    .collect::<Vec<_>>()
-                            })
+                        schema.get("oneOf").and_then(Value::as_array).map(|arr| {
+                            arr.iter()
+                                .filter_map(|o| {
+                                    o.get("const")
+                                        .or_else(|| o.get("title"))
+                                        .and_then(Value::as_str)
+                                        .map(str::to_owned)
+                                })
+                                .collect::<Vec<_>>()
+                        })
                     })
                     .unwrap_or_default();
                 (ElicitationKind::String, opts)
@@ -5502,8 +5544,7 @@ async fn run_session(session: Session) {
     let antigravity_db_path = (harness == HarnessId::Antigravity)
         .then(|| antigravity_outcome::conversation_db_path(&session_id))
         .flatten();
-    let mut antigravity_step_cursor =
-        snapshot_antigravity_step_cursor(&antigravity_db_path).await;
+    let mut antigravity_step_cursor = snapshot_antigravity_step_cursor(&antigravity_db_path).await;
 
     // ---- main loop --------------------------------------------------------
     // Prompt-completion settlement state (the prompt-complete extension):
@@ -5593,6 +5634,7 @@ async fn run_session(session: Session) {
     // ends the prompt and the session stays up for the next one.
     let mut stopping = false;
     let mut done_current = false;
+    let mut limit_text = String::new();
     let mut done_after_interrupt = false;
     let mut escalation_target = None;
     let mut escalation_deadline = None;
@@ -5879,6 +5921,18 @@ async fn run_session(session: Session) {
                         break 'main;
                     }
                 }
+                let at = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as i64;
+                let mut emitted_usage_limit = false;
+                if let Some(limit) = usage_limit_from_refusal(&mut error, &limit_text, at) {
+                    emitted_usage_limit = true;
+                    if !send(&event_tx, limit).await {
+                        break 'main;
+                    }
+                }
+                limit_text.clear();
                 // A sidekick chip opened this turn settles before the
                 // turn's untagged Done (Devin Fusion; empty for every
                 // other observer).
@@ -5925,6 +5979,7 @@ async fn run_session(session: Session) {
                     // error into its local SQLite conversation DB.
                     if !interrupted
                         && !stopped
+                        && !emitted_usage_limit
                         && res.is_ok()
                         && let Some(db_path) = antigravity_db_path.as_deref()
                         && (status == DoneStatus::Completed
@@ -6134,6 +6189,14 @@ async fn run_session(session: Session) {
                         &mut normalizer,
                     );
                     for ev in events {
+                        if let AgentEvent::TextDelta { text } = &ev {
+                            limit_text.push_str(text);
+                            if limit_text.len() > 4096 {
+                                let mut start = limit_text.len() - 4096;
+                                while !limit_text.is_char_boundary(start) { start += 1; }
+                                limit_text.drain(..start);
+                            }
+                        }
                         track_open_tools(&ev, &mut open_tools);
                         if !send(&event_tx, ev).await {
                             break 'main;
@@ -6943,6 +7006,24 @@ async fn run_session(session: Session) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn quota_refusal_emits_a_reset_without_reclassifying_other_turns() {
+        let notice = "Usage Limit Reached\nYou have reached your current quota for this period. Your limit will reset in 2 hours, 31 minutes.";
+        let mut error = Some("The agent refused to continue.".into());
+        assert!(matches!(
+            usage_limit_from_refusal(&mut error, notice, 1000),
+            Some(AgentEvent::UsageLimit {
+                resets_at: Some(9_061_000)
+            })
+        ));
+        assert_eq!(error.as_deref(), Some("Limit reached"));
+        let mut refusal = Some("The agent refused to continue.".into());
+        assert!(usage_limit_from_refusal(&mut refusal, "I cannot comply.", 1000).is_none());
+        assert_eq!(refusal.as_deref(), Some("The agent refused to continue."));
+        let mut completed = None;
+        assert!(usage_limit_from_refusal(&mut completed, notice, 1000).is_none());
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn brokered_grok_credentials_reach_the_real_child_and_authenticate_before_session_creation()
@@ -7138,7 +7219,8 @@ for line in sys.stdin:
         request.model_options.clear();
         request.auto_approve = false;
         assert!(
-            access_mode_selection(HarnessId::ClaudeCode, &["bypass"], Some("bypass"), &request).is_err()
+            access_mode_selection(HarnessId::ClaudeCode, &["bypass"], Some("bypass"), &request)
+                .is_err()
         );
     }
 
@@ -7201,7 +7283,10 @@ for line in sys.stdin:
                 { "optionId": "b", "name": "Deny", "kind": "reject_once" }
             ]
         });
-        assert!(!is_user_question(&normal, normal["options"].as_array().unwrap()));
+        assert!(!is_user_question(
+            &normal,
+            normal["options"].as_array().unwrap()
+        ));
 
         // CLI launch args vs legacy server launch args.
         assert_eq!(
@@ -7272,8 +7357,7 @@ for line in sys.stdin:
         let cwd = workspace.to_string_lossy().into_owned();
 
         // Full read + line/limit slicing.
-        let (full, _, _) =
-            read_workspace_text_file(&cwd, &json!({ "path": "sample.rs" })).unwrap();
+        let (full, _, _) = read_workspace_text_file(&cwd, &json!({ "path": "sample.rs" })).unwrap();
         assert_eq!(full, "line1\nline2\nline3\nline4\n");
 
         let (slice, _, _) = read_workspace_text_file(
@@ -7293,8 +7377,7 @@ for line in sys.stdin:
         {
             let link = workspace.join("escape.txt");
             std::os::unix::fs::symlink(&secret, &link).unwrap();
-            let err =
-                read_workspace_text_file(&cwd, &json!({ "path": "escape.txt" })).unwrap_err();
+            let err = read_workspace_text_file(&cwd, &json!({ "path": "escape.txt" })).unwrap_err();
             assert_eq!(err.0, -32001);
         }
 

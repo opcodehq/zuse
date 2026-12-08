@@ -486,7 +486,12 @@ fn codex_deduplicates_identical_token_counts_and_tracks_service_tier_fast() {
             json!({"type":"event_msg","timestamp":"2026-10-23T10:05:00Z","payload":{"type":"token_count","info":{"total_token_usage":usage(250,50,80,10,330)}}}),
         ],
     );
-    let sources = [Source::new("codex", "Codex", Format::Codex, vec![codex_dir])];
+    let sources = [Source::new(
+        "codex",
+        "Codex",
+        Format::Codex,
+        vec![codex_dir],
+    )];
     let data = Importer::default().scan(&sources);
     assert_eq!(data.records.len(), 2);
     assert!(data.records.iter().all(|r| r.fast));
@@ -497,4 +502,3 @@ fn codex_deduplicates_identical_token_counts_and_tracks_service_tier_fast() {
         .sum();
     assert_eq!(total_input, 250);
 }
-

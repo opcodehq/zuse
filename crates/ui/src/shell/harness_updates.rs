@@ -1130,6 +1130,7 @@ impl Shell {
                     shell.sidebar_notice = Some(message.clone().into());
                     crate::toast::error_with_action(
                         cx,
+                        None,
                         message,
                         failure_toast_key(&device, harness),
                         "Copy details",

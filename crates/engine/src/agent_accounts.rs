@@ -2724,9 +2724,8 @@ impl AgentAccounts {
         if probes.is_empty() && antigravity_task.is_none() {
             return;
         }
-        let (mut results, agy_result) = futures::future::join(
-            futures::future::join_all(probes),
-            async {
+        let (mut results, agy_result) =
+            futures::future::join(futures::future::join_all(probes), async {
                 if let Some((key, credentials, method)) = antigravity_task {
                     let result = self.antigravity_usage(&method).await;
                     if let Err(error) = &result
@@ -2744,9 +2743,8 @@ impl AgentAccounts {
                 } else {
                     None
                 }
-            },
-        )
-        .await;
+            })
+            .await;
         if let Some(agy) = agy_result {
             results.push(agy);
         }

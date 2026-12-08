@@ -127,7 +127,7 @@ impl BillingControl {
                 };
                 let owner = resource["accountId"].as_str().ok_or_else(invalid)?;
                 if !self.accounts.contains(owner)
-                    || resource["config"]["providerConnectionId"].is_string()
+                    || crate::runtime::resolver::connection_id(&resource["config"]).is_some()
                 {
                     report.skipped += 1;
                     continue;

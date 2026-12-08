@@ -90,11 +90,29 @@ fn prices_above_272k_tier_and_priority_rates() {
 fn resolves_antigravity_orchestrator_and_effort_model_aliases() {
     let table = Catalogue::bundled();
     let sample = input(1_000_000);
-    close(table.estimate("gemini-pro-orchestrator-neon", &sample, false), 3.0);
-    close(table.estimate("gemini-pro-orchestrator-argon", &sample, false), 4.0);
-    close(table.estimate("gemini-pro-orchestrator", &sample, false), 4.0);
-    close(table.estimate("gemini-4-hydrogen-orchestrator", &sample, false), 1.5);
-    close(table.estimate("gemini-3.7-flash-high", &sample, false), 0.75);
-    close(table.estimate("gemini-3.8-flash-tiered", &sample, false), 0.75);
+    close(
+        table.estimate("gemini-pro-orchestrator-neon", &sample, false),
+        3.0,
+    );
+    close(
+        table.estimate("gemini-pro-orchestrator-argon", &sample, false),
+        4.0,
+    );
+    close(
+        table.estimate("gemini-pro-orchestrator", &sample, false),
+        4.0,
+    );
+    close(
+        table.estimate("gemini-4-hydrogen-orchestrator", &sample, false),
+        1.5,
+    );
+    close(
+        table.estimate("gemini-3.7-flash-high", &sample, false),
+        0.75,
+    );
+    close(
+        table.estimate("gemini-3.8-flash-tiered", &sample, false),
+        0.75,
+    );
     close(table.estimate("claude-opus-5-5-high", &sample, false), 4.0);
 }

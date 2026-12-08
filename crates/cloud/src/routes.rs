@@ -14,6 +14,7 @@ mod github_organizations;
 mod github_pull_request_links;
 mod handoffs;
 mod machine_setup;
+mod provider_connections;
 mod recreations;
 mod refusal_log;
 mod task_commands;
@@ -210,6 +211,7 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
                 || state.store.connections.is_some()
                 || state.store.computers.is_some()
                 || state.store.plugins.is_some()
+                || state.store.provider_connections.is_some()
             {
                 vec![Method::GET, Method::POST, Method::PUT, Method::DELETE]
             } else {
@@ -465,6 +467,10 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             post(github_pull_request).layer(DefaultBodyLimit::max(70 * 1024)),
         )
         .route(
+            "/v1/cloud/github/reviews",
+            post(github_code_review).layer(DefaultBodyLimit::max(1024 * 1024)),
+        )
+        .route(
             "/v1/cloud/workspaces/{id}/runtime/github/grant",
             post(runtime_github_grant).layer(DefaultBodyLimit::max(24 * 1024)),
         )
@@ -591,6 +597,9 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             "/v1/cloud/workspaces/{id}/archive-status",
             get(archive_status),
         );
+    if state.store.provider_connections.is_some() {
+        app = provider_connections::routes(app);
+    }
     if state.store.transcripts_enabled() {
         app = app
             .route(
@@ -3413,6 +3422,20 @@ async fn github_pull_request(
                 &request.body,
                 request.draft,
             )
+            .await?,
+    ))
+}
+
+/// A Zuse Review run on the user's device, posted as the Zuse GitHub App.
+async fn github_code_review(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(plan): Json<crate::github::native::ReviewPlan>,
+) -> Result<Json<Value>, ApiError> {
+    let access = state.access(&headers, AccessKind::Content).await?;
+    Ok(Json(
+        native_github(&state)?
+            .post_code_review(&access, &plan)
             .await?,
     ))
 }

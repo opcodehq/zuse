@@ -86,6 +86,14 @@ impl TreeSnapshot {
     pub(super) fn apply_to(&self, cmd: &mut tokio::process::Command) {
         self.store.apply_to(cmd);
     }
+
+    pub(in crate::diff_sync) fn is_persistent(&self) -> bool {
+        self.store.persistent.load(Ordering::Acquire)
+    }
+
+    pub(in crate::diff_sync) fn has_skipped(&self) -> bool {
+        !self.skipped.is_empty()
+    }
 }
 
 /// One snapshot's object directory.
@@ -137,17 +145,29 @@ impl ObjectStore {
                 if path.is_empty() {
                     return Err(EngineError::Other("git object directory unknown".into()));
                 }
-                let mut value = alternates_value(&[Path::new(&path_argument(path))]);
-                // A checkout that already borrows objects this way keeps doing so.
-                if let Some(inherited) = std::env::var_os("GIT_ALTERNATE_OBJECT_DIRECTORIES")
-                    .filter(|inherited| !inherited.is_empty())
-                {
-                    value.push(ALTERNATES_SEPARATOR.to_string());
-                    value.push(inherited);
-                }
-                value
+                Self::alternates_for_objects_dir(Path::new(&path_argument(path)))
             }
         };
+        Self::create_with_alternates(repos, alternates, base).await
+    }
+
+    fn alternates_for_objects_dir(objects_dir: &Path) -> OsString {
+        let mut value = alternates_value(&[objects_dir]);
+        // A checkout that already borrows objects this way keeps doing so.
+        if let Some(inherited) = std::env::var_os("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+            .filter(|inherited| !inherited.is_empty())
+        {
+            value.push(ALTERNATES_SEPARATOR.to_string());
+            value.push(inherited);
+        }
+        value
+    }
+
+    async fn create_with_alternates(
+        repos: &Repos,
+        alternates: OsString,
+        base: Option<&Arc<ObjectStore>>,
+    ) -> Result<Self, EngineError> {
         // Absolute: git resolves `GIT_OBJECT_DIRECTORY` against the checkout
         // (`-C`), not against this process's directory.
         let dir = std::path::absolute(store_root(repos.data_dir()))
@@ -289,22 +309,87 @@ pub(super) async fn snapshot_tree_onto(
     }
 }
 
+async fn try_clean_head_tree_snapshot(repos: &Repos, root: &Path) -> Option<TreeSnapshot> {
+    let (status, rev) = tokio::join!(
+        capture_git(
+            root,
+            &["status", "--porcelain=v1", "-z", "--untracked-files=normal"],
+            4 * 1024,
+        ),
+        capture_git(
+            root,
+            &[
+                "rev-parse",
+                "--verify",
+                "HEAD^{tree}",
+                "--path-format=absolute",
+                "--git-path",
+                "objects",
+            ],
+            16 * 1024,
+        ),
+    );
+    let status = status.ok()?;
+    if !status.stdout.is_empty() {
+        return None;
+    }
+    let rev = rev.ok()?;
+    let mut lines = rev.stdout.split(|&b| b == b'\n').filter(|l| !l.is_empty());
+    let tree_bytes = lines.next()?;
+    let objects_bytes = lines.next()?;
+    if lines.next().is_some() {
+        return None;
+    }
+    let tree = std::str::from_utf8(tree_bytes.strip_suffix(b"\r").unwrap_or(tree_bytes))
+        .ok()?
+        .to_owned();
+    if !matches!(tree.len(), 40 | 64) || !tree.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let objects_bytes = objects_bytes.strip_suffix(b"\r").unwrap_or(objects_bytes);
+    if objects_bytes.is_empty() {
+        return None;
+    }
+    let alternates =
+        ObjectStore::alternates_for_objects_dir(Path::new(&path_argument(objects_bytes)));
+    let store = Arc::new(
+        ObjectStore::create_with_alternates(repos, alternates, None)
+            .await
+            .ok()?,
+    );
+    Some(TreeSnapshot {
+        tree,
+        store,
+        skipped: Arc::new(Vec::new()),
+    })
+}
+
 async fn write_snapshot(
     repos: &Repos,
     root: &Path,
     base: Option<&TreeSnapshot>,
 ) -> Result<TreeSnapshot, EngineError> {
-    let store = Arc::new(ObjectStore::create(repos, root, base.map(|base| &base.store)).await?);
-    let mut skipped = untracked_to_skip(root).await?;
     // A custom profile inside a project must never snapshot its own databases
     // or packs recursively, even if the user has not ignored that directory.
+    tokio::fs::create_dir_all(repos.data_dir()).await?;
+    let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let profile = std::fs::canonicalize(repos.data_dir())?;
-    if let Ok(relative) = profile.strip_prefix(root) {
+    let profile_relative = profile.strip_prefix(&canonical_root).ok();
+    if let Some(relative) = profile_relative {
         if relative.as_os_str().is_empty() {
             return Err(EngineError::Other(
                 "The engine profile cannot also be the turn-review checkout root.".into(),
             ));
         }
+    } else if base.is_none()
+        && let Some(clean) = try_clean_head_tree_snapshot(repos, root).await
+    {
+        return Ok(clean);
+    }
+
+    let store = Arc::new(ObjectStore::create(repos, root, base.map(|base| &base.store)).await?);
+    let mut skipped = untracked_to_skip(root).await?;
+    if let Some(relative) = profile_relative {
         let path = relative.as_os_str().as_encoded_bytes().to_vec();
         if !skipped.contains(&path) {
             skipped.push(path);

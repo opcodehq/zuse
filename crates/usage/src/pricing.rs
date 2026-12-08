@@ -37,7 +37,10 @@ const FIELDS: [&str; 4] = [
     "cache_creation_input_token_cost",
     "cache_read_input_token_cost",
 ];
-const TIERS: [(u64, &str); 2] = [(200_000, "above_200k_tokens"), (272_000, "above_272k_tokens")];
+const TIERS: [(u64, &str); 2] = [
+    (200_000, "above_200k_tokens"),
+    (272_000, "above_272k_tokens"),
+];
 const EFFORT_SUFFIXES: &[&str] = &[
     "-extra-low",
     "-low",

@@ -849,7 +849,7 @@ impl crate::runtime::RuntimeControl {
         let managed = |manifest| match ProviderConfig::managed(manifest) {
             Ok(config) => Ok(Some(config)),
             Err(ConfigError::Missing(_)) => Ok(None),
-            Err(ConfigError::Empty(_)) => Err(invalid()),
+            Err(ConfigError::Empty(_) | ConfigError::Unknown) => Err(invalid()),
         };
         if let Some(config) = managed(&crate::providers::boxd::MANIFEST)? {
             let provider = Boxd::from_config(&config).map_err(|_| invalid())?;

@@ -19,6 +19,9 @@ impl Drop for TerminalCleanup {
 }
 #[async_trait]
 impl RetainedProvider for MemoryFixture {
+    fn provider_id(&self) -> &'static str {
+        "boxd"
+    }
     async fn inspect_retained(&self, id: &str) -> Result<Option<Machine>, ProviderError> {
         self.inner.inspect_retained(id).await
     }

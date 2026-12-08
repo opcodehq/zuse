@@ -178,12 +178,25 @@ struct InvadersHeader {
     tint: Hsla,
 }
 
+/// Duration the new-thread invaders header animates after mount or hover
+/// before settling onto a still frame. Keeps the surface alive on arrival
+/// without burning a continuous 15 FPS repaint loop (and GPU/wakeups) on an
+/// idle window.
+const INVADERS_IDLE_SETTLE: std::time::Duration = std::time::Duration::from_secs(3);
+
 impl RenderOnce for InvadersHeader {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let height = self.height;
         let view = window.with_global_id(self.key.into(), |id, window| {
             window.with_element_state(id, |previous: Option<Entity<InvadersView>>, _| {
-                let view = previous.unwrap_or_else(|| cx.new(|_| InvadersView { tint: self.tint }));
+                let view = previous.unwrap_or_else(|| {
+                    cx.new(|_| InvadersView {
+                        tint: self.tint,
+                        hovered: false,
+                        active_until: std::time::Instant::now() + INVADERS_IDLE_SETTLE,
+                        frozen_elapsed: 0.0,
+                    })
+                });
                 view.update(cx, |view, cx| {
                     if view.tint != self.tint {
                         view.tint = self.tint;
@@ -199,63 +212,93 @@ impl RenderOnce for InvadersHeader {
 
 struct InvadersView {
     tint: Hsla,
+    hovered: bool,
+    active_until: std::time::Instant,
+    frozen_elapsed: f32,
+}
+
+impl InvadersView {
+    fn should_animate(&self, window_active: bool, now: std::time::Instant) -> bool {
+        window_active && (self.hovered || now < self.active_until)
+    }
 }
 
 impl Render for InvadersView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let elapsed = elapsed_secs(cx.entity_id(), cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = std::time::Instant::now();
+        let elapsed = if self.should_animate(window.is_window_active(), now) {
+            let secs = elapsed_secs(cx.entity_id(), cx);
+            self.frozen_elapsed = secs;
+            secs
+        } else {
+            self.frozen_elapsed
+        };
         let tint = self.tint;
-        canvas(
-            |_, _, _| {},
-            move |bounds, _, window, _| {
-                let width = f32::from(bounds.size.width);
-                let height = f32::from(bounds.size.height);
-                let sway = invader_sway(elapsed);
-                let sprite = &INVADER[(elapsed * 1.6) as usize % 2];
-                for row in 0..INVADER_ROWS {
-                    let y = INVADER_TOP + row as f32 * INVADER_ROW_GAP;
-                    let density = invader_density(y, height);
-                    let alpha = 0.2 - row as f32 * 0.04;
-                    for column in 0..invader_columns(width) {
-                        if !invader_alive(column, row) {
-                            continue;
-                        }
-                        let x = INVADER_MARGIN + column as f32 * INVADER_PITCH + sway;
-                        for (j, line) in sprite.iter().enumerate() {
-                            for (i, cell) in line.bytes().enumerate() {
-                                if cell == b'#' && density > bayer(i, j) {
-                                    fill(
-                                        bounds.origin,
-                                        x + i as f32 * INVADER_PIXEL,
-                                        y + j as f32 * INVADER_PIXEL,
-                                        INVADER_PIXEL,
-                                        tint.opacity(alpha),
-                                        window,
-                                    );
+        div()
+            .id("invaders-header")
+            .size_full()
+            .on_hover(cx.listener(|this, hovered, _window, cx| {
+                if this.hovered != *hovered {
+                    this.hovered = *hovered;
+                    if *hovered {
+                        this.active_until = std::time::Instant::now() + INVADERS_IDLE_SETTLE;
+                    }
+                    cx.notify();
+                }
+            }))
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        let width = f32::from(bounds.size.width);
+                        let height = f32::from(bounds.size.height);
+                        let sway = invader_sway(elapsed);
+                        let sprite = &INVADER[(elapsed * 1.6) as usize % 2];
+                        for row in 0..INVADER_ROWS {
+                            let y = INVADER_TOP + row as f32 * INVADER_ROW_GAP;
+                            let density = invader_density(y, height);
+                            let alpha = 0.2 - row as f32 * 0.04;
+                            for column in 0..invader_columns(width) {
+                                if !invader_alive(column, row) {
+                                    continue;
+                                }
+                                let x = INVADER_MARGIN + column as f32 * INVADER_PITCH + sway;
+                                for (j, line) in sprite.iter().enumerate() {
+                                    for (i, cell) in line.bytes().enumerate() {
+                                        if cell == b'#' && density > bayer(i, j) {
+                                            fill(
+                                                bounds.origin,
+                                                x + i as f32 * INVADER_PIXEL,
+                                                y + j as f32 * INVADER_PIXEL,
+                                                INVADER_PIXEL,
+                                                tint.opacity(alpha),
+                                                window,
+                                            );
+                                        }
+                                    }
                                 }
                             }
                         }
-                    }
-                }
-                paint_sprite(
-                    bounds.origin,
-                    &SHIP,
-                    (ship_x(width, elapsed), height - SHIP_OFFSET),
-                    tint.opacity(0.16),
-                    window,
-                );
-                if let Some((x, y)) = shot_position(width, height, elapsed) {
-                    window.paint_quad(gpui::fill(
-                        gpui::Bounds::new(
-                            bounds.origin + point(px(x), px(y)),
-                            size(px(2.0), px(8.0)),
-                        ),
-                        tint.opacity(0.3),
-                    ));
-                }
-            },
-        )
-        .size_full()
+                        paint_sprite(
+                            bounds.origin,
+                            &SHIP,
+                            (ship_x(width, elapsed), height - SHIP_OFFSET),
+                            tint.opacity(0.16),
+                            window,
+                        );
+                        if let Some((x, y)) = shot_position(width, height, elapsed) {
+                            window.paint_quad(gpui::fill(
+                                gpui::Bounds::new(
+                                    bounds.origin + point(px(x), px(y)),
+                                    size(px(2.0), px(8.0)),
+                                ),
+                                tint.opacity(0.3),
+                            ));
+                        }
+                    },
+                )
+                .size_full(),
+            )
     }
 }
 

@@ -20,6 +20,7 @@ pub(crate) use cloud::CloudCanvasChoices;
 mod cloud_models;
 mod compact;
 mod computers;
+mod preview_slider;
 pub(crate) use computers::{ComputerChoice, ComputerPicked};
 mod creation_sources;
 mod import_chat;

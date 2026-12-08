@@ -4,6 +4,7 @@ use crate::providers::{ExecResult, Machine, ProviderError, contract::*};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use sqlx::PgPool;
 use std::{collections::BTreeSet, sync::Mutex};
+use zuse_protocol::cloud_computers::ProviderId;
 
 #[derive(Default)]
 struct Limited(Mutex<Vec<String>>);
