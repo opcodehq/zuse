@@ -13962,6 +13962,7 @@ mod tests {
             diff: None,
             output_ref,
             output_bytes,
+            computer_label: None,
             diff_ref,
             diff_stats,
             subagent_ref,
