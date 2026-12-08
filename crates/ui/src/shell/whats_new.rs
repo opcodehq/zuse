@@ -2804,7 +2804,12 @@ fn chat_move_scene(theme: &Theme, k: Scale) -> AnyElement {
                 .size(k.px(10.0))
                 .text_color(theme.accent),
         )
-        .child(div().min_w_0().truncate().child("Continuing after the move"));
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .child("Continuing after the move"),
+        );
     let queue_row = |text: &'static str| {
         div()
             .flex_none()
