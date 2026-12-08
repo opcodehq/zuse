@@ -73,6 +73,33 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
+        self.connected = false;
+        self.status = if frame["connection"] == "pairingRequired" {
+            self.error = frame["message"].as_str().map(str::to_owned);
+            "Pairing invitation required · Open a new invitation".to_owned()
+        } else if frame["connection"] == "authRequired" {
+            "Authentication required · Open the engine access link".to_owned()
+        } else if frame["connection"] == "accountRequired" {
+            self.error = frame["message"].as_str().map(str::to_owned);
+            "Account access required · Return to the controller".to_owned()
+        } else if self.account_remote {
+            "Reconnecting to account computer…".to_owned()
+        } else if self.paired {
+            "Reconnecting to paired engine…".to_owned()
+        } else {
+            crate::localization::message(cx, zuse_i18n::messages::native::reconnecting)
+        }
+        .into();
+        if (self.paired || self.account_remote)
+            && frame["connection"] != "accountRequired"
+            && let Some(message) = frame["message"].as_str()
+        {
+            self.status = format!("Computer unavailable · {message}");
+        }
+        self.interrupt_connection_requests(frame, cx);
+    }
+
+    pub(super) fn interrupt_connection_requests(&mut self, frame: &Value, cx: &mut Context<Self>) {
         let interrupted =
             serde_json::from_value::<Vec<InterruptedRequest>>(frame["interrupted"].clone())
                 .unwrap_or_default();
@@ -97,7 +124,6 @@ impl WorkspaceView {
         self.provider_updates_action = None;
         self.provider_updates_cancel = None;
         self.provider_updates_confirmed = false;
-        self.connected = false;
         self.reset_browser(cx);
         self.reset_visuals();
         self.disconnect_browser_voice(cx);
@@ -105,28 +131,6 @@ impl WorkspaceView {
         self.sidebar_preferences = None;
         self.attention_supported = false;
         self.workspace_synced = false;
-        self.status = if frame["connection"] == "pairingRequired" {
-            self.error = frame["message"].as_str().map(str::to_owned);
-            "Pairing invitation required · Open a new invitation".to_owned()
-        } else if frame["connection"] == "authRequired" {
-            "Authentication required · Open the engine access link".to_owned()
-        } else if frame["connection"] == "accountRequired" {
-            self.error = frame["message"].as_str().map(str::to_owned);
-            "Account access required · Return to the controller".to_owned()
-        } else if self.account_remote {
-            "Reconnecting to account computer…".to_owned()
-        } else if self.paired {
-            "Reconnecting to paired engine…".to_owned()
-        } else {
-            crate::localization::message(cx, zuse_i18n::messages::native::reconnecting)
-        }
-        .into();
-        if (self.paired || self.account_remote)
-            && frame["connection"] != "accountRequired"
-            && let Some(message) = frame["message"].as_str()
-        {
-            self.status = format!("Computer unavailable · {message}");
-        }
         let had_pending = !self.pending.is_empty();
         for (id, mut draft) in std::mem::take(&mut self.send_draft) {
             draft.not_sent = frame.get("interrupted").is_some() && !sent.contains(&id);

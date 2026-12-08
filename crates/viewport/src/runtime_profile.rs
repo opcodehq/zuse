@@ -19,8 +19,6 @@ impl WorkspaceView {
             Some("revoked") if !self.workspace_content_revoked => {
                 let profile = self.runtime_profile_id.clone();
                 let binding = self.runtime_profile_binding.clone();
-                let connected = self.connected;
-                let epoch = self.connection_epoch;
                 // Retire old readers on this still-live transport, retaining
                 // the authority stream and already admitted mutations.
                 let readers = self
@@ -37,8 +35,6 @@ impl WorkspaceView {
                 self.retire_runtime_profile(cx);
                 self.runtime_profile_id = profile;
                 self.runtime_profile_binding = binding;
-                self.connected = connected;
-                self.connection_epoch = epoch;
                 self.workspace_content_revoked = true;
                 self.pending
                     .insert(id, methods::WATCH_WORKSPACE_CONTENT_ACCESS.into());
@@ -80,7 +76,7 @@ impl WorkspaceView {
         // The old journal above includes the displaced draft and edit copy.
         // Drop its timer/lease without restoring private text into the next scope.
         self.queue_edit = None;
-        self.receive_connection(&json!({"connection":"retrying"}), cx);
+        self.interrupt_connection_requests(&Value::Null, cx);
         self.clear_workspace(cx);
         self.stop_transcript();
         self.selected = None;
@@ -344,6 +340,9 @@ mod tests {
             view.device_id = Some("00000000-0000-4000-8000-000000000001".into());
             let first = json!({"profileId":"membership-a","profileBinding":"generation-a"});
             assert!(!view.observe_runtime_profile(&first, cx));
+            view.connected = true;
+            view.connection_epoch = 17;
+            view.status = "Local engine connected".into();
             view.draft_journal_ready = true;
             view.project = Some(json!({"path":"/first-workspace"}));
             view.input.update(cx, |input, cx| input.set_value("Private first-workspace draft".into(), cx));
@@ -352,6 +351,8 @@ mod tests {
             assert_eq!(view.chats[0]["title"], "First workspace");
             let call = view.call(methods::MUTATE, json!({"op":"createChat","chatId":"overlap"}));
             assert!(view.observe_runtime_profile(&json!({"profileId":"membership-b","profileBinding":"generation-b"}), cx));
+            assert!(view.connected);
+            assert_eq!(view.status.as_str(), "Local engine connected");
             assert!(!view.pending.contains_key(&call));
             assert!(view.input.read(cx).value(cx).is_empty());
             assert!(view.project.is_none());

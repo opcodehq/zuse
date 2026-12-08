@@ -1465,10 +1465,12 @@ impl Render for WorkspaceView {
             ))
             .on_action(cx.listener(|this, _: &SwitchWorkspace, window, cx| {
                 this.sidebar_open = true;
-                this.team_card.update(cx, |card, cx| {
-                    card.toggle_switcher(cx);
-                    card.focus_switcher(window, cx);
-                });
+                if let Some(card) = this.sidebar_controls.read(cx).workspace_switcher_card() {
+                    card.update(cx, |card, cx| {
+                        card.toggle_switcher(cx);
+                        card.focus_switcher(window, cx);
+                    });
+                }
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &SearchSessions, window, cx| {

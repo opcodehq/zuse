@@ -1666,7 +1666,7 @@ impl WorkspaceView {
             status["message"] = json!("Reconnect to continue in this workspace.");
         }
         child.update(cx, |view, cx| {
-            self.seed_cloud_child_authority(view);
+            self.seed_cloud_child_authority(view, cx);
             if new_child {
                 view.requests = requests;
                 view.pending.clear();
@@ -1970,8 +1970,8 @@ impl WorkspaceView {
             // draft, editor and in-flight HTTP admission identities.
             self.cloud.events = self.cloud.cached_events.clone();
             if let Some(child) = &self.cloud.child {
-                child.update(cx, |view, _| {
-                    self.initialize_live_cloud_child(view);
+                child.update(cx, |view, cx| {
+                    self.initialize_live_cloud_child(view, cx);
                     view.cloud.cached = false;
                     view.cached_only = false;
                 });
@@ -2021,8 +2021,8 @@ impl WorkspaceView {
                     cx,
                 )
             });
-            child.update(cx, |view, _| {
-                self.initialize_live_cloud_child(view);
+            child.update(cx, |view, cx| {
+                self.initialize_live_cloud_child(view, cx);
                 view.cloud.local_navigation =
                     if !self.cloud.guest && !self.cached_only && self.connected {
                         self.device_id.clone().map(|device| LocalNavigation {

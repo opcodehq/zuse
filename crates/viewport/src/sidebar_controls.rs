@@ -111,7 +111,7 @@ impl SidebarControls {
     /// Full-width workspace switcher for the footer's bottom row, once signed in.
     /// Plan actions that the account button used to run live in its menu.
     pub fn workspace_switcher(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let card = self.workspace.as_ref()?.0.clone();
+        let card = self.workspace_switcher_card()?;
         if self.owner.is_none() || self.properties.account.is_none() {
             return None;
         }
@@ -119,6 +119,9 @@ impl SidebarControls {
         let upgrade = self.subscribed == Some(false) && self.plan_error.is_none();
         let menu = self.account_menu(label, upgrade, cx);
         Some(crate::workspace_team::TeamCard::switcher(&card, menu, cx))
+    }
+    pub(super) fn workspace_switcher_card(&self) -> Option<Entity<crate::workspace_team::TeamCard>> {
+        self.workspace.as_ref().map(|(card, _)| card.clone())
     }
     fn account_menu(&self, label: &str, upgrade: bool, cx: &mut Context<Self>) -> crate::workspace_team::AccountMenu {
         let user = self.properties.account.as_ref().map(|a| &a["user"]);
