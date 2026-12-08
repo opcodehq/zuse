@@ -84,23 +84,12 @@ pub trait RetainedProvider: Send + Sync {
         &self,
         receipt: &ProviderOperation,
     ) -> Result<OperationState, ProviderError> {
-        if receipt.operation_id.is_some() {
-            return Err(ProviderError::InvalidResponse);
-        }
-        let machine = self.inspect_retained(&receipt.resource_id).await?;
-        let done = match (receipt.desired, machine.as_ref().map(|m| &m.state)) {
-            (
-                DesiredState::Sleeping,
-                Some(MachineState::Standby | MachineState::Paused | MachineState::Stopped),
-            ) => true,
-            (DesiredState::Running, Some(MachineState::Running)) => true,
-            _ => false,
-        };
-        Ok(if done {
-            OperationState::Completed
-        } else {
-            OperationState::Pending
-        })
+        crate::providers::contract::inspected(
+            receipt,
+            crate::providers::contract::Inspected::NeverDeleted,
+            self.inspect_retained(&receipt.resource_id),
+        )
+        .await
     }
     async fn launch_retained(
         &self,

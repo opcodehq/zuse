@@ -179,24 +179,12 @@ pub trait RecoveryProvider: Send + Sync {
         &self,
         receipt: &ProviderOperation,
     ) -> Result<OperationState, ProviderError> {
-        if receipt.operation_id.is_some() {
-            return Err(ProviderError::InvalidResponse);
-        }
-        let machine = self.inspect(&receipt.resource_id).await?;
-        let completed = match (receipt.desired, machine.as_ref().map(|m| &m.state)) {
-            (DesiredState::Deleted, None) => true,
-            (DesiredState::Running, Some(MachineState::Running)) => true,
-            (
-                DesiredState::Sleeping,
-                Some(MachineState::Standby | MachineState::Paused | MachineState::Stopped),
-            ) => true,
-            _ => false,
-        };
-        Ok(if completed {
-            OperationState::Completed
-        } else {
-            OperationState::Pending
-        })
+        crate::providers::contract::inspected(
+            receipt,
+            crate::providers::contract::Inspected::Any,
+            self.inspect(&receipt.resource_id),
+        )
+        .await
     }
     /// Where the capture helper launched for `operation` stands on the guest.
     /// Adapters without a guest status read report it running; the upload
@@ -220,14 +208,12 @@ pub trait RecoveryProvider: Send + Sync {
         &self,
         receipt: &ProviderOperation,
     ) -> Result<OperationState, ProviderError> {
-        if receipt.operation_id.is_some() || receipt.desired != DesiredState::Deleted {
-            return Err(ProviderError::InvalidResponse);
-        }
-        Ok(if self.inspect(&receipt.resource_id).await?.is_none() {
-            OperationState::Completed
-        } else {
-            OperationState::Pending
-        })
+        crate::providers::contract::inspected(
+            receipt,
+            crate::providers::contract::Inspected::Only(DesiredState::Deleted),
+            self.inspect(&receipt.resource_id),
+        )
+        .await
     }
 }
 impl RuntimeControl {

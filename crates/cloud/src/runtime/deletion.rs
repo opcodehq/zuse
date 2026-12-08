@@ -59,14 +59,12 @@ pub trait DeletionProvider: Send + Sync {
         &self,
         receipt: &ProviderOperation,
     ) -> Result<OperationState, ProviderError> {
-        if receipt.operation_id.is_some() || receipt.desired != DesiredState::Deleted {
-            return Err(ProviderError::InvalidResponse);
-        }
-        Ok(if self.find(&receipt.resource_id).await?.is_none() {
-            OperationState::Completed
-        } else {
-            OperationState::Pending
-        })
+        crate::providers::contract::inspected(
+            receipt,
+            crate::providers::contract::Inspected::Only(DesiredState::Deleted),
+            self.find(&receipt.resource_id),
+        )
+        .await
     }
 }
 /// An archive retirement found the computer had state to capture once it held
