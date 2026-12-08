@@ -476,6 +476,32 @@ impl TeamCard {
                     )),
             );
         }
+        if let Some(id) = self.data["membershipId"].as_str().map(str::to_owned) {
+            card = card.child(kit::row_item(
+                false,
+                None,
+                "Membership",
+                "",
+                Some(
+                    danger_button("workspace-leave", "Leave workspace")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.preview_member(
+                                "Leave this workspace? Your running work stops and you lose access."
+                                    .into(),
+                                json!({"membershipId": id, "role": null}),
+                                cx,
+                            );
+                        }))
+                        .into_any_element(),
+                ),
+            ));
+            if self.confirming_departure() {
+                card = card.children(self.confirmation_for(
+                    &[methods::CLOUD_WORKSPACE_MEMBER_UPDATE],
+                    cx,
+                ));
+            }
+        }
         kit::section(
             "Workspace",
             "Projects, connections and billing are shared with everyone here. Chats stay private to whoever started them unless they share.",
@@ -720,7 +746,9 @@ impl TeamCard {
             ));
             first = false;
         }
-        if let Some(confirm) = self.confirmation_for(&[methods::CLOUD_WORKSPACE_MEMBER_UPDATE], cx) {
+        if !self.confirming_departure()
+            && let Some(confirm) = self.confirmation_for(&[methods::CLOUD_WORKSPACE_MEMBER_UPDATE], cx)
+        {
             card = card.child(confirm);
         }
         let mut count = plural(members.len(), "member", "members");

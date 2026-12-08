@@ -359,7 +359,9 @@ impl TeamCard {
                         json!({"idempotencyKey":format!("default-workspace:{account}")}),
                         cx,
                     );
-                } else if self.owner.as_ref().is_some_and(|(_, org)| org.is_some()) {
+                } else if self.selected_id().is_some_and(|selected| {
+                    self.workspaces.iter().any(|row| row["id"].as_str() == Some(selected))
+                }) {
                     self.send(Kind::Team, methods::CLOUD_WORKSPACE_TEAM, json!({}), cx);
                 }
             }
@@ -416,11 +418,17 @@ impl TeamCard {
             Kind::Mutation => {
                 // Invitations and revocations confirm without a review step;
                 // retire the sent address so the field is ready for the next one.
+                let left_workspace = self.confirming_departure();
                 if self.confirmation.take().is_none() {
                     self.email
                         .update(cx, |input, cx| input.set_value(String::new(), cx));
                 }
-                self.send(Kind::Team, methods::CLOUD_WORKSPACE_TEAM, json!({}), cx);
+                if left_workspace {
+                    self.data = Value::Null;
+                    self.send(Kind::List, methods::CLOUD_WORKSPACE_LIST, json!({}), cx);
+                } else {
+                    self.send(Kind::Team, methods::CLOUD_WORKSPACE_TEAM, json!({}), cx);
+                }
             }
             Kind::Default if data["nativeDefault"] != true => {
                 // Membership may have changed since the empty-list response.
@@ -509,6 +517,14 @@ impl TeamCard {
             request,
             cx,
         );
+    }
+    fn confirming_departure(&self) -> bool {
+        self.confirmation.as_ref().is_some_and(|(_, method, body)| {
+            *method == methods::CLOUD_WORKSPACE_MEMBER_UPDATE
+                && body.get("role").is_some_and(Value::is_null)
+                && body["membershipId"].is_string()
+                && body["membershipId"] == self.data["membershipId"]
+        })
     }
     fn mutate(&mut self, method: &'static str, params: Value, cx: &mut Context<Self>) {
         if method == methods::CLOUD_WORKSPACE_DELETION_REQUEST {
