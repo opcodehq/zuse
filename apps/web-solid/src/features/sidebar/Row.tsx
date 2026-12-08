@@ -2,7 +2,7 @@ import { ActivityRowContent } from "./ActivityRowContent";
 import { ActivityRowActions } from "./ActivityRowActions";
 import { EntriesMenu } from "./menus";
 import { attentionSupported, changeAttention, chatTarget, openSnoozeDialog, snoozeDialog } from "./attention";
-import { ownedPullRequests, workspace } from "@/features/workspace/store";
+import { linkedPrCounts, ownedPullRequests, workspace } from "@/features/workspace/store";
 import { compactDeadline } from "@/core/attention-model";
 // One session row (crates/ui shell.rs render_chat_row, sidebar branch): one line under a project
 // heading, or the two-line card with avatar, title, age, location and diff size.
@@ -391,6 +391,7 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
 
 /** A cloud chat's row, in the same shape as a local thread's: it opens the chat's workspace in place. */
 export function CloudRow(props: { item: Extract<Item, { kind: "cloudThread" }> }) {
+  const diff = () => linkedPrCounts(workspace.ownedPullRequests.filter(pr => pr.workspaceId === props.item.workspaceId));
   const selected = () => view.route.kind === "cloudTask" && view.route.workspaceId === props.item.workspaceId;
   return (
     <div class="sb-row" style={{ height: `${props.item.size - props.item.top}px` }} data-selected={selected() ? "true" : undefined}>
@@ -417,6 +418,7 @@ export function CloudRow(props: { item: Extract<Item, { kind: "cloudThread" }> }
         </span>
       </button>
       <span class="sb-row-trail">
+        <Show when={diff()}>{d => <DiffStat additions={d().additions} deletions={d().deletions} />}</Show>
         <Show when={props.item.label}>{label => <span class="sb-row-time" style={{ color: props.item.indicator === "errored" ? statusColor("errored") : undefined }}>{label()}</span>}</Show>
       </span>
     </div>

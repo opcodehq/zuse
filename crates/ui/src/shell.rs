@@ -863,6 +863,8 @@ pub enum RightSurface {
     SideChat(u64),
     /// A pull request opened from the chat — keys [`Shell::chat_pull_requests`].
     PullRequest(u64),
+    /// All pull requests linked to the conversation.
+    PullRequestList,
     /// The chat's file tree (one per panel) — keys [`Shell::files`].
     Files,
 }
@@ -2414,6 +2416,7 @@ pub struct Shell {
     right_terminal: Option<Entity<TerminalPanel>>,
     /// The surface-tab strip's `+` menu (see `panel_menu`).
     right_plus: popover::Popup<()>,
+    right_plus_pr_picker: Option<panel_menu::RightPlusPrPicker>,
     /// The titlebar's "Open in" menu and the apps it found.
     open_in: open_in::OpenIn,
     branch_menu: top_bar::BranchMenu,
@@ -3244,6 +3247,7 @@ impl Shell {
             terminal: None,
             right_terminal: None,
             right_plus: popover::Popup::default(),
+            right_plus_pr_picker: None,
             open_in: open_in::OpenIn::default(),
             branch_menu: top_bar::BranchMenu::default(),
             cloud_info: cloud_info::CloudInfo::default(),
@@ -4370,6 +4374,7 @@ impl Shell {
                         browser.page.url.clone().map(Into::into),
                     )
                 }),
+                RightSurface::PullRequestList => Some((*surface, "PRs".into(), false, None)),
                 RightSurface::PullRequest(id) => self
                     .chat_pull_request_title(*id, cx)
                     .map(|(title, detail)| (*surface, title, false, Some(detail))),
@@ -4433,7 +4438,8 @@ impl Shell {
             | RightSurface::Subagent(_)
             | RightSurface::Simulator(_)
             | RightSurface::Browser(_)
-            | RightSurface::PullRequest(_) => {
+            | RightSurface::PullRequest(_)
+            | RightSurface::PullRequestList => {
                 return None;
             }
         };
@@ -4624,7 +4630,9 @@ impl Shell {
                 RightSurface::Terminal(_) => Surface::Terminal,
                 RightSurface::Subagent(_) => Surface::Subagent,
                 RightSurface::SideChat(_) => Surface::SideChat,
-                RightSurface::PullRequest(_) => Surface::PullRequest,
+                RightSurface::PullRequest(_) | RightSurface::PullRequestList => {
+                    Surface::PullRequest
+                }
                 RightSurface::Files => Surface::Files,
             };
             self.desktop_event(
@@ -4679,7 +4687,8 @@ impl Shell {
             RightSurface::Simulator(_)
             | RightSurface::Subagent(_)
             | RightSurface::Browser(_)
-            | RightSurface::PullRequest(_) => {}
+            | RightSurface::PullRequest(_)
+            | RightSurface::PullRequestList => {}
             RightSurface::Picker | RightSurface::Desktop => {}
         }
         self.sync_explorer_selection(cx);
@@ -5869,7 +5878,7 @@ impl Shell {
                     files.update(cx, |files, cx| files.suspend_tree_interactions(cx));
                 }
             }
-            RightSurface::Picker => {}
+            RightSurface::Picker | RightSurface::PullRequestList => {}
         }
         self.close_empty_right_pane(&key, cx);
         self.panels.forget_right_surface(&key, surface);
@@ -9954,9 +9963,7 @@ impl Shell {
             .and_then(|chat| state.change_request_error_for_chat(chat))
             .map(str::to_owned);
         let pr_device = chat.map(|chat| chat.device_id.clone());
-        let diff_stat = chat
-            .filter(|_| sidebar)
-            .and_then(|chat| state.diff_stat_for_chat(chat));
+        let diff_stat = sidebar.then(|| self.linked_pr_diff_stat(&id, cx)).flatten();
         // A connected shell calls its own engine local. The sidebar describes
         // location relative to the computer displaying the shared list.
         let remote = chat.is_some_and(|chat| {
@@ -15223,6 +15230,7 @@ impl Shell {
                     panel.into_any_element()
                 }
                 RightSurface::SideChat(id) => self.render_side_chat(id, cx),
+                RightSurface::PullRequestList => self.render_chat_pull_request_list(cx),
                 RightSurface::PullRequest(id) => self
                     .render_chat_pull_request(id, cx)
                     .unwrap_or_else(|| self.render_surface_picker(cx)),
@@ -15497,7 +15505,7 @@ impl Shell {
                 RightSurface::Terminal(_) => icons::TERMINAL,
                 RightSurface::Simulator(_) => icons::SMARTPHONE,
                 RightSurface::Browser(_) => icons::GLOBE,
-                RightSurface::PullRequest(_) => icons::PULL_REQUEST,
+                RightSurface::PullRequest(_) | RightSurface::PullRequestList => icons::PULL_REQUEST,
                 RightSurface::Files => icons::FOLDER,
                 RightSurface::Desktop => icons::MONITOR,
                 RightSurface::Picker => icons::PLUS,
@@ -15736,6 +15744,7 @@ impl Shell {
                 if this.right_plus.take_press_was_open() {
                     this.close_right_plus(cx);
                 } else {
+                    this.right_plus_pr_picker = None;
                     this.right_plus.open(());
                     cx.notify();
                 }

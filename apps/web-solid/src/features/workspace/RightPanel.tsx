@@ -2,9 +2,12 @@
 // (crates/ui/src/shell/panel_menu.rs). Open surfaces stay mounted so terminals and editors keep state.
 import { setView, view, type RightPanel as Panel } from "@/core/view";
 import { Icon } from "@/ui/Icon";
-import { IconButton, Menu, Spinner } from "@/ui/primitives";
+import { Popover } from "@kobalte/core/popover";
+import { PrStateIcon } from "./parts";
+import { rovingKeys } from "./util";
+import { IconButton, Spinner } from "@/ui/primitives";
 import { createEffect, createMemo, createSignal, For, lazy, Loading, Match, onCleanup, onSettled, Show, Switch } from "solid-js";
-import { closePanelTab, openPanel, selectedTarget, targetMemoOptions, workspace } from "./store";
+import { closePanelTab, linkedPullRequests, openPanel, openPullRequest, selectedTarget, targetMemoOptions, workspace, type Target } from "./store";
 // Surfaces load when first opened; the chat screen does not need them.
 const Changes = lazy(() => import("./Changes").then((m) => ({ default: m.Changes })));
 const GitPanel = lazy(() => import("./Git").then((m) => ({ default: m.GitPanel })));
@@ -22,7 +25,7 @@ type Surface = Exclude<Panel, null>;
 const SURFACES: Record<Surface, { label: string; icon: string; git?: boolean }> = {
   agents: { label: "Agents", icon: "tool-agent" },
   files: { label: "Files", icon: "folder" },
-  pullRequest: { label: "PR", icon: "pull-request", git: true },
+  pullRequest: { label: "PRs", icon: "pull-request" },
   changes: { label: "Changes", icon: "git-compare", git: true },
   git: { label: "Git", icon: "git-merge", git: true },
   history: { label: "History", icon: "git-branch", git: true },
@@ -36,7 +39,7 @@ export function RightPanel() {
   const target = createMemo(selectedTarget, targetMemoOptions);
   const [expanded, setExpanded] = createSignal<number | null>(null);
   const available = (surface: Surface) => !SURFACES[surface].git || !!target()?.git;
-  const choices = () => ORDER.filter((s) => available(s) && !workspace.tabs.includes(s));
+  const choices = () => ORDER.filter((s) => available(s) && (s === "pullRequest" || !workspace.tabs.includes(s)));
   // While the panel eases closed it keeps showing the surface it had, like desktop's last frame behind the mask.
   const current = () => view.rightPanel ?? workspace.lastPanel;
   // Tabs scrolled out of the strip fade at that edge (desktop's tab_strip_region).
@@ -129,15 +132,7 @@ export function RightPanel() {
           </For>
         </div>
         <Show when={choices().length}>
-          <Menu
-            placement="bottom-start"
-            trigger={(p) => (
-              <button {...p} type="button" class="ws-strip-add" aria-label="Add to panel" title="Add panel">
-                <Icon name="plus" size={14} />
-              </button>
-            )}
-            items={choices().map((surface) => ({ label: SURFACES[surface].label, icon: SURFACES[surface].icon, onSelect: () => openPanel(surface) }))}
-          />
+          <PanelAddMenu choices={choices()} target={target()} />
         </Show>
         <div class="ws-strip-spacer" />
         <IconButton
@@ -183,4 +178,50 @@ export function RightPanel() {
       </div>
     </div>
   );
+}
+
+
+function PanelAddMenu(props: { choices: Surface[]; target: Target | null }) {
+  const [open, setOpen] = createSignal(false);
+  const [prs, setPrs] = createSignal(false);
+  const [search, setSearch] = createSignal("");
+  let input: HTMLInputElement | undefined;
+  const rows = () => props.target ? linkedPullRequests(props.target.chatId, props.target.deviceId) : [];
+  const filtered = () => rows().filter(pr => `${pr.title} #${pr.number} ${pr.url}`.toLowerCase().includes(search().trim().toLowerCase()));
+  const choose = (url: string) => {
+    if (!props.target) return;
+    openPullRequest(props.target.chatId, url);
+    setOpen(false);
+  };
+  return <Popover open={open()} onOpenChange={next => { setOpen(next); if (next) { setPrs(false); setSearch(""); } }} placement="bottom-start" gutter={4}>
+    <Popover.Trigger type="button" class="ws-strip-add" aria-label="Add to panel" title="Add panel"><Icon name="plus" size={14} /></Popover.Trigger>
+    <Popover.Portal>
+      <Popover.Content class="ws-popover ws-add-menu" data-pr-picker={prs() ? "true" : undefined} aria-label={prs() ? "Choose pull request" : "Add to panel"}
+        onKeyDown={event => { if (event.key === "Escape" && prs()) { event.preventDefault(); event.stopPropagation(); setPrs(false); } }}>
+        <Show when={prs()} fallback={
+          <div role="menu" aria-label="Panel surfaces" onKeyDown={event => rovingKeys(event, ".ws-add-menu-row")}>
+            <For each={props.choices}>{surface => <button type="button" role="menuitem" class="ws-add-menu-row" onClick={() => {
+              if (surface === "pullRequest") { setPrs(true); setSearch(""); queueMicrotask(() => input?.focus()); }
+              else { openPanel(surface); setOpen(false); }
+            }}><Icon name={SURFACES[surface].icon} size={14} /><span class="ws-grow">{surface === "pullRequest" ? "Pull requests" : SURFACES[surface].label}</span>
+              <Show when={surface === "pullRequest"}><span class="ws-muted">{rows().length}</span><Icon name="alt-arrow-right" size={12} /></Show>
+            </button>}</For>
+          </div>
+        }>
+          <button type="button" class="ws-add-menu-row ws-pr-picker-back" onClick={() => setPrs(false)}><Icon name="alt-arrow-left" size={14} />Pull requests</button>
+          <input ref={input} class="ws-pr-picker-search" type="search" placeholder="Search pull requests" aria-label="Search pull requests" value={search()} onInput={event => setSearch(event.currentTarget.value)}
+            onKeyDown={event => { if (event.key === "ArrowDown") { event.preventDefault(); event.currentTarget.closest(".ws-add-menu")?.querySelector<HTMLButtonElement>(".ws-pr-picker-row")?.focus(); } else if (event.key === "Enter") { const first = filtered()[0]; if (first) { event.preventDefault(); choose(first.url); } } }} />
+          <div class="ws-pr-picker-list" role="menu" aria-label="Pull requests" onKeyDown={event => rovingKeys(event, ".ws-pr-picker-row")}>
+            <For each={filtered()} fallback={<div class="ws-menu-note ws-muted">{rows().length ? "No matching pull requests" : "No linked pull requests"}</div>}>
+              {pr => <button type="button" role="menuitem" class="ws-add-menu-row ws-pr-picker-row" title={pr.url} onClick={() => choose(pr.url)}
+                onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); event.stopPropagation(); choose(pr.url); } }}>
+                <PrStateIcon state={pr.state} draft={pr.isDraft} /><span class="ws-grow ws-truncate">{pr.title}</span><span class="ws-muted">#{pr.number}</span>
+                <Icon name="check" size={14} style={{ visibility: workspace.pullRequestFocus[props.target?.chatId ?? ""] === pr.url ? "visible" : "hidden" }} />
+              </button>}
+            </For>
+          </div>
+        </Show>
+      </Popover.Content>
+    </Popover.Portal>
+  </Popover>;
 }
