@@ -6508,6 +6508,7 @@ impl Shell {
         let shell = cx.weak_entity();
         crate::toast::error_with_action(
             cx,
+            Some("Couldn’t archive session"),
             message,
             chat_id.clone(),
             "Force delete…",
