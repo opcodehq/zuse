@@ -338,7 +338,10 @@ SELECT kind||':'||resource_id||':'||payload::text FROM zuse_rust_account_event_o
         with patch.object(database, "FILES", database.FILES[:database.FILES.index("0073_member_minute_limits.sql")]):
             database.execute(self.url, database.render("staging"))
             # Replay the original optional installer before upgrading the managed schema.
-            sql = database.render_brokeboy("staging")
+            with patch.object(database, "OPTIONAL_FILES", tuple(
+                name for name in database.OPTIONAL_FILES if name < "0066_"
+            )):
+                sql = database.render_brokeboy("staging")
             retirement = (database.MIGRATIONS / "0075_retire_optional_compute_wallet.sql").read_text()
             database.execute(self.url, sql.replace(retirement, ""))
         for _ in range(2):
