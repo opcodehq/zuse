@@ -219,6 +219,25 @@ async fn the_longest_wait_leaves_the_runtime_time_to_answer() {
     assert!(waited <= 50, "{waited}s");
 }
 
+/// Cutting a batch off would discard its account of which steps completed.
+#[tokio::test]
+async fn the_longest_batch_can_report_but_losing_one_stays_uncertain() {
+    let root = tempfile::tempdir().unwrap();
+    let scope = silent_runtime(root.path(), &["opcode-cu", "other"]).await;
+    for (server, operation, timeout, expected) in [
+        ("opcode-cu", "batch", json!(30000), 45),
+        ("opcode-cu", "batch", json!(u64::MAX), 45),
+        ("opcode-cu", "batch", Value::Null, 30),
+        ("opcode-cu", "click", json!(30000), 30),
+        ("other", "batch", json!(30000), 30),
+    ] {
+        let input = json!({"operation":operation,"timeoutMs":timeout});
+        let (waited, error) = unanswered(&*scope, server, "desktop_browser", input).await;
+        assert_eq!(waited, expected, "{server} {operation} {timeout}");
+        assert!(matches!(error, Error::Paused(_)), "{error:?}");
+    }
+}
+
 #[tokio::test]
 async fn only_trusted_desktop_reads_time_out_as_ordinary_failures() {
     let root = tempfile::tempdir().unwrap();

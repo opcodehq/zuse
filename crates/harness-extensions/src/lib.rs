@@ -38,7 +38,7 @@ fn error(message: &str) -> Error {
 }
 /// How long any external call may take.
 const CALL_DEADLINE: Duration = Duration::from_secs(30);
-/// A desktop wait reads the window once more after its own time is up.
+/// A desktop wait or browser batch still has to report after its own time is up.
 const WAIT_HEADROOM: Duration = Duration::from_secs(15);
 const LONGEST_WAIT_MS: u64 = 30_000;
 
@@ -58,7 +58,12 @@ fn desktop_read(server: &str, tool: &str, arguments: &serde_json::Map<String, Va
         }
 }
 fn call_deadline(server: &str, tool: &str, arguments: &serde_json::Map<String, Value>) -> Duration {
-    if server != COMPUTER_USE_SERVER || tool != "desktop_wait" {
+    let timed = match tool {
+        "desktop_wait" => true,
+        "desktop_browser" => arguments.get("operation").and_then(Value::as_str) == Some("batch"),
+        _ => false,
+    };
+    if server != COMPUTER_USE_SERVER || !timed {
         return CALL_DEADLINE;
     }
     let requested = arguments

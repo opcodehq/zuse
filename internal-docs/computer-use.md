@@ -157,13 +157,26 @@ bound to their snapshot: an old one is refused even beside a newer `snapshotId`.
 
 `desktop_wait` is for text that should appear. It reads again when the app announces a
 change, and at least about once a second otherwise. `matched` and `notObserved` are both
-normal results. External calls end after 30 seconds; a wait gets its own time plus 15
-seconds, so even the longest can answer.
+normal results. External calls end after 30 seconds; a wait or a browser batch gets its
+own time plus 15 seconds, so even the longest can answer.
 
 Only these reads of the trusted `opcode-cu` server fail as ordinary errors, letting the
 agent carry on: status, apps, installed apps, windows, observe, wait, and capture that
 saves no file. Anything else that goes unanswered, and every call to any other server,
 remains uncertain, pauses the agent and is never replayed.
+
+## Browser batches
+
+`desktop_browser` with `operation: "batch"` runs up to 32 known steps in one call: fill a
+form, click, wait for the next page, read the result. Each step finds one exact element
+by label, role and name, or test ID and waits for it to be ready, so the agent does not
+observe between fields. A batch lasts at most 30 seconds and stays on its page, frame and
+site. It stops at the first problem, such as two matching elements, a dialog or a secure
+field, and reports what completed and whether the step it stopped on may have happened.
+It is never replayed.
+
+The schema here must match CU's `src/browser/batch.ts`. An older CU refuses the operation
+without sending anything.
 
 ## Observe, act, verify
 

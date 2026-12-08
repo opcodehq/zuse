@@ -31,7 +31,9 @@ desktop_status only for a permission problem, each once. Observations are compac
 truncated says the view is partial, use query or includeText rather than concluding something is \
 absent. Actions return the resulting state; use desktop_wait only for text you expect to appear. To read a browser the user already has open, find it in desktop_apps (opensWebLinks) and observe its \
 window by PID. desktop_browser is a separate browser you open yourself: that it is closed \
-never means the user has none running, and visible tabs are not necessarily all tabs. \
+never means the user has none running, and visible tabs are not necessarily all tabs. In it, send \
+related known inputs as one batch (fill every field, click, wait, read the outcome) instead of one \
+call each; split only where you must see something to decide. \
 desktop_execute and desktop_input use fresh snapshot IDs and refs or window-local pixels. \
 device_* tools are only for mobile simulators. If desktop access is not configured, \
 report that blocker instead of substituting simulator tools or shell automation. \

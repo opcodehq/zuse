@@ -1017,6 +1017,92 @@ async fn desktop_dispatch_validates_refs_preserves_images_and_never_retries() {
     fixture.tools.close().await;
 }
 
+#[tokio::test]
+async fn browser_batches_match_the_runtime_schema_and_stay_bounded() {
+    let computer = Arc::new(ComputerFixture::default());
+    let fixture = Fixture::with_extensions(None, Some(computer.clone())).await;
+    let schema = fixture.tools.definitions()["desktop_browser"]
+        .parameters
+        .clone();
+    let batch = &schema["properties"]["actions"];
+    assert_eq!(
+        (&batch["minItems"], &batch["maxItems"]),
+        (&json!(1), &json!(32))
+    );
+    assert_eq!(
+        batch["items"]["properties"]["action"]["enum"],
+        json!([
+            "navigate", "click", "fill", "select", "check", "key", "wait", "read"
+        ])
+    );
+    let names = |value: &Value| {
+        let mut names: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
+        names.sort();
+        names
+    };
+    assert_eq!(
+        names(&batch["items"]["properties"]),
+        [
+            "action", "checked", "key", "state", "target", "text", "url", "value"
+        ]
+    );
+    assert_eq!(
+        names(&batch["items"]["properties"]["target"]["properties"]),
+        ["label", "name", "ref", "role", "testId", "text"]
+    );
+    assert_eq!(schema["properties"]["timeoutMs"]["maximum"], 30000);
+    assert_eq!(schema["required"], json!(["operation"]));
+
+    let step = json!({"action":"click","target":{"role":"button","name":"Save"}});
+    for (actions, timeout) in [
+        (json!([]), 5000),
+        (json!(vec![step.clone(); 33]), 5000),
+        (json!([step]), 30001),
+        (json!([{"action":"evaluate","text":"1"}]), 5000),
+        (json!([{"action":"upload","target":{"label":"File"}}]), 5000),
+        (json!([{"target":{"label":"Name"}}]), 5000),
+        (json!([{"action":"click","target":{"css":"button"}}]), 5000),
+        (
+            json!([{"action":"fill","target":{"label":"Name"},"text":"x".repeat(8001)}]),
+            5000,
+        ),
+    ] {
+        let input = json!({"operation":"batch","pageId":"p","actions":actions,"timeoutMs":timeout});
+        assert!(
+            fixture
+                .call("desktop_browser", input.clone())
+                .await
+                .is_err(),
+            "{input}"
+        );
+    }
+    assert!(computer.calls.lock().unwrap().is_empty());
+    let input = json!({"operation":"batch","pageId":"p","timeoutMs":30000,"actions":[
+        {"action":"fill","target":{"label":"Name"},"text":"Ada"},
+        {"action":"fill","target":{"role":"textbox","name":"Email"},"text":""},
+        {"action":"select","target":{"label":"Plan"},"value":"Team"},
+        {"action":"check","target":{"label":"News"},"checked":true},
+        step,
+        {"action":"wait","target":{"role":"status"},"text":"Saved"},
+        {"action":"wait","url":"/done"},
+        {"action":"read","target":{"testId":"result"}},
+    ]});
+    fixture
+        .call("desktop_browser", input.clone())
+        .await
+        .unwrap();
+    // One call reaches the runtime once, unchanged, and is never retried.
+    computer.uncertain.store(true, Ordering::Release);
+    let lost = fixture.call("desktop_browser", input.clone()).await;
+    assert!(matches!(lost, Err(Error::Paused(_))));
+    let expected = (COMPUTER_USE_SERVER.into(), "desktop_browser".into(), input);
+    assert_eq!(
+        *computer.calls.lock().unwrap(),
+        [expected.clone(), expected]
+    );
+    fixture.tools.close().await;
+}
+
 /// The switch that offers these tools is the user's authorization for them.
 #[tokio::test]
 async fn enabled_desktop_tools_never_ask_and_stay_denied_in_plan_mode() {
