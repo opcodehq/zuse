@@ -2162,6 +2162,7 @@ async fn attach_command_authors(
     let users: Vec<String> = page
         .leases
         .iter()
+        .filter(|lease| lease.command.author.is_none())
         .filter_map(|lease| lease.command.actor.as_ref()?["subject"].as_str())
         .map(str::to_owned)
         .collect();
@@ -2175,7 +2176,9 @@ async fn attach_command_authors(
             .actor
             .as_ref()
             .and_then(|actor| actor["subject"].as_str());
-        if let Some(profile) = subject.and_then(|subject| profiles.get(subject)) {
+        if lease.command.author.is_none()
+            && let Some(profile) = subject.and_then(|subject| profiles.get(subject))
+        {
             lease.command.author = Some(profile.author());
         }
     }

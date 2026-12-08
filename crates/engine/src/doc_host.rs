@@ -5308,8 +5308,14 @@ impl DocHost {
         source: Option<&zuse_protocol::slack::MessageSource>,
         sessions: SessionsEngine,
     ) -> Result<(), EngineError> {
-        // Mailboxes relay Slack requests; only the local engine labels Zapper turns.
-        let source = source.filter(|source| source.is_slack());
+        // The mailbox verifies workspace actors and supplies their display profile.
+        let source = source.filter(|source| {
+            matches!(
+                source,
+                zuse_protocol::slack::MessageSource::Slack { .. }
+                    | zuse_protocol::slack::MessageSource::Member { .. }
+            )
+        });
         let handle = self.open_local(chat_id)?;
         let exclusive = handle.mailbox_admission.lock().await;
         let filesystem = sessions.chat_admission(chat_id).await;
