@@ -487,8 +487,10 @@ impl ProviderConnections {
     }
 
     /// The adapter for a workspace on `id`: the account's own connection,
-    /// ready and of the workspace's provider. Cached by (id, epoch).
-    pub async fn resolve(
+    /// ready and of the workspace's provider. Cached by (id, epoch). The
+    /// connection half of [`crate::runtime::resolver::Resolver::for_workspace`],
+    /// which callers use instead.
+    pub(crate) async fn resolve(
         &self,
         account: &str,
         id: &str,

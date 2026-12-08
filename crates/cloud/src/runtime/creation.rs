@@ -781,7 +781,7 @@ impl RuntimeControl {
             || (!managed
                 && layout.is_none()
                 && build["settings"]["rustRuntimeCheckoutProjectId"] != body.project_id)
-            || build["settings"]["providerConnectionId"].is_string()
+            || super::resolver::connection_id(&build["settings"]).is_some()
         {
             return Err(ApiError::conflict("cloud_project_runtime_update_required"));
         }

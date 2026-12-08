@@ -1071,6 +1071,9 @@ async fn assert_real_authority_withdrawal(control: &RuntimeControl, now: i64) {
 struct NoAllocationRpc;
 #[async_trait]
 impl super::super::allocation::AllocationProvider for NoAllocationRpc {
+    fn provider_id(&self) -> &'static str {
+        "boxd"
+    }
     async fn find(&self, _: &str) -> Result<Option<Machine>, ProviderError> {
         panic!("held original allocation must not inspect/find a provider resource")
     }

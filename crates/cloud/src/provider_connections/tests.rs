@@ -340,12 +340,6 @@ pub(crate) async fn connect(
         .unwrap();
     created["connectionId"].as_str().unwrap().to_owned()
 }
-fn rotation(key: &str) -> RotateConnection {
-    RotateConnection {
-        fields: fields(&[(API_KEY, key)]),
-        label: None,
-    }
-}
 
 struct Accounts;
 #[async_trait::async_trait]
@@ -664,87 +658,5 @@ async fn verification_sets_ready_or_failed_with_a_code() {
     assert!(!connections.verify_once(now).await.unwrap());
     assert!(connections.verify_once(now + 1000).await.unwrap());
     assert_eq!(db.status(&again).await.0, "ready");
-    db.close().await;
-}
-
-#[tokio::test]
-#[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn resolver_caches_by_epoch_and_refuses_other_connections() {
-    let db = Db::new().await;
-    let connections = db.connections();
-    let now = chrono::Utc::now().timestamp_millis();
-    let unique = uuid::Uuid::new_v4().simple().to_string();
-    let first = format!("lists-first-{unique}");
-    let id = connect(&connections, "user-a", &first, now).await;
-    let code = |result: Result<Arc<dyn Provider>, ApiError>| result.err().map(|e| e.code);
-    // Not verified yet.
-    assert_eq!(
-        code(connections.resolve("user-a", &id, ProviderId::Boxd).await),
-        Some("cloud_provider_connection_not_ready")
-    );
-    assert!(connections.verify_once(now).await.unwrap());
-    let resolved = connections
-        .resolve("user-a", &id, ProviderId::Boxd)
-        .await
-        .unwrap();
-    let again = connections
-        .resolve("user-a", &id, ProviderId::Boxd)
-        .await
-        .unwrap();
-    assert!(Arc::ptr_eq(&resolved, &again));
-    // Verification connected once; resolving connected once more, then cached.
-    assert_eq!(connects(&first), 2);
-    assert_eq!(
-        code(connections.resolve("user-b", &id, ProviderId::Boxd).await),
-        Some("cloud_provider_connection_not_found")
-    );
-    assert_eq!(
-        code(
-            connections
-                .resolve("user-a", "pconn_missing", ProviderId::Boxd)
-                .await
-        ),
-        Some("cloud_provider_connection_not_found")
-    );
-    assert_eq!(
-        code(connections.resolve("user-a", &id, ProviderId::E2b).await),
-        Some("cloud_provider_connection_mismatch")
-    );
-
-    // A new epoch is verified again and builds a new adapter.
-    let second = format!("lists-second-{unique}");
-    let later = now + CHANGE_INTERVAL_MS + 60_000;
-    connections
-        .rotate("user-a", &id, rotation(&second), later)
-        .await
-        .unwrap();
-    assert_eq!(
-        code(connections.resolve("user-a", &id, ProviderId::Boxd).await),
-        Some("cloud_provider_connection_not_ready")
-    );
-    assert!(connections.verify_once(later).await.unwrap());
-    let rotated = connections
-        .resolve("user-a", &id, ProviderId::Boxd)
-        .await
-        .unwrap();
-    assert!(!Arc::ptr_eq(&resolved, &rotated));
-    assert_eq!(connects(&second), 2);
-    assert_eq!(connects(&first), 2);
-    // Another process (no rotation seen here) still keys by epoch.
-    let other = db.connections();
-    let fresh = other
-        .resolve("user-a", &id, ProviderId::Boxd)
-        .await
-        .unwrap();
-    assert!(!Arc::ptr_eq(&fresh, &rotated));
-    assert_eq!(connects(&second), 3);
-    db.run(&format!(
-        "UPDATE zuse_rust_provider_connections SET status='failed' WHERE connection_id='{id}'"
-    ))
-    .await;
-    assert_eq!(
-        code(other.resolve("user-a", &id, ProviderId::Boxd).await),
-        Some("cloud_provider_connection_not_ready")
-    );
     db.close().await;
 }

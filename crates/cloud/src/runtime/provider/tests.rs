@@ -644,8 +644,8 @@ mod cadence;
 
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn provider_for_job_resolves_the_workspace_connection_only_when_enabled() {
-    use crate::provider_connections::tests::{Db, FAKE_PLUGINS, connect, master};
+async fn provider_for_job_runs_on_the_resolved_workspace_adapter() {
+    use crate::provider_connections::tests::{Db, connect, master};
     let db = Db::new().await;
     let connections = Arc::new(db.connections());
     let now = chrono::Utc::now().timestamp_millis();
@@ -667,17 +667,13 @@ async fn provider_for_job_resolves_the_workspace_connection_only_when_enabled() 
     while connections.verify_once(now).await.unwrap() {}
     let signing = ed25519_dalek::SigningKey::from_bytes(&[76; 32]);
     let jwk = json!({"kty":"OKP","crv":"Ed25519","d":URL_SAFE_NO_PAD.encode([76;32]),"x":URL_SAFE_NO_PAD.encode(signing.verifying_key().as_bytes())});
-    let control = |enabled: bool| {
-        let control = RuntimeControl::from_pool(
+    let control = || {
+        RuntimeControl::from_pool(
             db.pool.clone(),
             master(77),
             TicketSigner::from_jwk(&jwk.to_string(), "https://api.example.test").unwrap(),
-        );
-        if enabled {
-            control.with_provider_connections(connections.clone())
-        } else {
-            control
-        }
+        )
+        .with_provider_connections(connections.clone())
     };
     let job = jobs::Job {
         id: "job-provider".into(),
@@ -695,54 +691,27 @@ async fn provider_for_job_resolves_the_workspace_connection_only_when_enabled() 
     };
     db.run(&use_connection(&mine)).await;
     let managed = Registry::default();
-    let adapter = control(true)
+    let adapter = control()
         .provider_for_job(&managed, &job)
         .await
         .unwrap_or_else(|e| panic!("{}", e.code));
-    let resolved = connections
-        .resolve("user-bob", &mine, ProviderId::Boxd)
+    let resolved = control()
+        .resolver(&managed)
+        .for_workspace(&json!({"account_id":"user-bob","provider":"boxd","request_config":{"providerConnectionId":mine}}))
         .await
         .unwrap();
     assert!(Arc::ptr_eq(&adapter.provider, &resolved));
     assert_eq!(adapter.size, "large");
-    // Flag off: the managed path, unchanged (nothing managed here).
-    let code =
-        |result: Result<RuntimeProvider, crate::error::ApiError>| result.err().map(|e| e.code);
-    assert_eq!(
-        code(control(false).provider_for_job(&managed, &job).await),
-        Some("cloud_provider_not_configured")
-    );
-    // Another account's connection is never used.
+    // The Resolver's refusal codes reach the job (resolution cases are
+    // covered at the Resolver's interface).
     db.run(&use_connection(&foreign)).await;
     assert_eq!(
-        code(control(true).provider_for_job(&managed, &job).await),
+        control()
+            .provider_for_job(&managed, &job)
+            .await
+            .err()
+            .map(|e| e.code),
         Some("cloud_provider_connection_not_found")
     );
-    // A connection that is not ready is refused, not replaced by managed.
-    let mut with_managed = Registry::default();
-    let config = crate::providers::plugin::ProviderConfig::from_fields(
-        &crate::providers::boxd::MANIFEST,
-        &[("api_key".to_owned(), format!("lists-managed-{unique}"))].into(),
-    )
-    .unwrap();
-    let managed_provider = FAKE_PLUGINS[0].connect(&config).unwrap();
-    with_managed.insert(managed_provider.clone()).unwrap();
-    db.run(&use_connection(&mine)).await;
-    db.run(&format!(
-        "UPDATE zuse_rust_provider_connections SET status='failed' WHERE connection_id='{mine}'"
-    ))
-    .await;
-    assert_eq!(
-        code(control(true).provider_for_job(&with_managed, &job).await),
-        Some("cloud_provider_connection_not_ready")
-    );
-    // No connection: the managed registry.
-    db.run("UPDATE api_cloud_workspaces SET request_config='{}' WHERE workspace_id='ws-bob'")
-        .await;
-    let adapter = control(true)
-        .provider_for_job(&with_managed, &job)
-        .await
-        .unwrap_or_else(|e| panic!("{}", e.code));
-    assert!(Arc::ptr_eq(&adapter.provider, &managed_provider));
     db.close().await;
 }
