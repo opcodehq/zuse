@@ -104,6 +104,24 @@ impl RuntimeProvider {
             startup_timings: Default::default(),
         }
     }
+    /// The workspace's bound image, once it is valid for this provider and
+    /// the provider confirms the artifact; `None` when nothing is bound.
+    async fn verified_binding(
+        &self,
+    ) -> Result<Option<&crate::providers::artifact::ArtifactBinding>, ProviderError> {
+        let Some(binding) = &self.artifact_binding else {
+            return Ok(None);
+        };
+        binding.validate(self.provider.id(), &binding.artifact_id)?;
+        self.startup_timings
+            .measure(
+                "launchArtifactVerification",
+                self.provider
+                    .verify_artifact(&binding.artifact_id, Some(binding)),
+            )
+            .await?;
+        Ok(Some(binding))
+    }
 }
 #[async_trait]
 impl AllocationProvider for RuntimeProvider {
@@ -218,15 +236,7 @@ impl AllocationProvider for RuntimeProvider {
     async fn launch(&self, machine: &str, launch: &RuntimeLaunch) -> Result<(), ProviderError> {
         let layout = super::machine_layout::Layout::for_provider(self.provider.id());
         let mut verification = String::new();
-        if let Some(binding) = &self.artifact_binding {
-            binding.validate(self.provider.id(), &binding.artifact_id)?;
-            self.startup_timings
-                .measure(
-                    "launchArtifactVerification",
-                    self.provider
-                        .verify_artifact(&binding.artifact_id, Some(binding)),
-                )
-                .await?;
+        if let Some(binding) = self.verified_binding().await? {
             if self.fast_start {
                 verification = in_guest_hash_check(binding, layout);
             } else {
@@ -341,15 +351,7 @@ impl AllocationProvider for RuntimeProvider {
         // The bound image's runtime and manifest hashes are checked inside the
         // computer, after the wait, right before launch (exit 78 = mismatch).
         let mut verification = String::new();
-        if let Some(binding) = &self.artifact_binding {
-            binding.validate(self.provider.id(), &binding.artifact_id)?;
-            self.startup_timings
-                .measure(
-                    "launchArtifactVerification",
-                    self.provider
-                        .verify_artifact(&binding.artifact_id, Some(binding)),
-                )
-                .await?;
+        if let Some(binding) = self.verified_binding().await? {
             verification = in_guest_hash_check(binding, layout);
         }
         let operation = &request.operation_id;
