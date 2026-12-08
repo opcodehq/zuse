@@ -58,6 +58,8 @@ try {
  await page.screenshot(`${out}/plus-menu.png`);
  await page.eval(`(()=>{const entry=[...document.querySelectorAll('.ws-add-menu-row')].find(el=>el.textContent.includes('Pull requests'));if(!entry)throw new Error('Missing Pull requests entry');entry.click()})()`);
  await page.waitFor("document.querySelectorAll('.ws-pr-picker-row').length===3");
+ const searchFocusVisible = await page.eval("(() => { const input=document.querySelector('.ws-pr-picker-search'); return document.activeElement===input && getComputedStyle(input).boxShadow!=='none'; })()");
+ if(!searchFocusVisible) throw new Error('PR search must have a visible keyboard focus indicator');
  await page.screenshot(`${out}/picker.png`);
  const pickerClip=await page.eval(`(()=>{const r=document.querySelector('.ws-add-menu').getBoundingClientRect();return {x:r.x-4,y:r.y-4,width:r.width+8,height:r.height+8,scale:1}})()`);
  const pickerImage=await page.call('Page.captureScreenshot',{format:'png',clip:pickerClip});
@@ -77,7 +79,11 @@ try {
  if(!direct?.endsWith('/412'))throw new Error('Direct PR links must override the previous selection');
  console.log(JSON.stringify({out,chosen,direct,errors:page.errors}));
 } catch(error) {
- console.log('failed state',await page.eval('({active:document.activeElement?.outerHTML,menu:!!document.querySelector(".ws-add-menu"),list:!!document.querySelector(".ws-pr-list")})'));
- await page.screenshot(`${out}/failed.png`);
+ if (page) {
+   try {
+     console.log('failed state',await page.eval('({active:document.activeElement?.outerHTML,menu:!!document.querySelector(".ws-add-menu"),list:!!document.querySelector(".ws-pr-list")})'));
+     await page.screenshot(`${out}/failed.png`);
+   } catch (diagnosticError) { console.warn('Could not capture failure diagnostics', diagnosticError); }
+ }
  throw error;
 } finally {await page?.close();await server.close();}

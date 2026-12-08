@@ -1,3 +1,4 @@
+import { summaryKey } from "./pr-summary-refresh";
 import type { ChangeRequestSummary, OwnedPullRequest } from "./types";
 
 export interface LinkedPrRow {
@@ -20,11 +21,11 @@ export function linkedPrRows(owned: readonly OwnedPullRequest[], branch: ChangeR
 }
 
 /** Wait for every linked PR to load so a partial total never looks like the full change. */
-export function sumPrCounts(rows: readonly { url: string }[], metadata: Readonly<Record<string, { additions: number; deletions: number } | null>>) {
+export function sumPrCounts(rows: readonly { url: string; targetDeviceId?: string | null }[], metadata: Readonly<Record<string, { additions: number; deletions: number } | null>>) {
   if (!rows.length) return null;
   let additions = 0, deletions = 0;
   for (const row of rows) {
-    const detail = metadata[row.url];
+    const detail = metadata[summaryKey(row.url, row.targetDeviceId)];
     if (!detail) return null;
     additions += detail.additions;
     deletions += detail.deletions;

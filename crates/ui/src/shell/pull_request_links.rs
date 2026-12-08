@@ -2,6 +2,7 @@
 //! this computer's engine keeps, followed while connected.
 use super::*;
 use std::collections::HashMap;
+use std::time::Instant;
 use zuse_protocol::pull_request_links::OwnedPullRequest;
 
 #[derive(Default)]
@@ -9,6 +10,9 @@ pub(super) struct PullRequestLinks {
     pub(super) owned: Vec<OwnedPullRequest>,
     task: Option<Task<()>>,
     metadata: std::collections::HashMap<String, LinkedPrMetadata>,
+    metadata_refresh: Option<Task<()>>,
+    metadata_generation: u64,
+    metadata_wake: std::sync::Arc<tokio::sync::Notify>,
 }
 
 impl Shell {
@@ -141,7 +145,27 @@ pub(super) struct LinkedPrRow {
 struct LinkedPrMetadata {
     detail: Option<zuse_protocol::ChangeRequestDetail>,
     route: crate::state::PullRequestRoute,
-    _task: Task<()>,
+    generation: u64,
+    attempted_at: Option<Instant>,
+}
+
+/// At most four one-shot reads, with unseen keys ahead of retries. No watch slots are held.
+fn summary_batch<'a>(
+    attempts: impl Iterator<Item = (&'a String, Option<Instant>)>,
+    now: Instant,
+) -> Vec<String> {
+    let mut due: Vec<_> = attempts
+        .filter(|(_, attempted)| {
+            attempted.is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(60))
+        })
+        .collect();
+    due.sort_by(|(a_key, a_time), (b_key, b_time)| {
+        a_time.cmp(b_time).then_with(|| a_key.cmp(b_key))
+    });
+    due.into_iter()
+        .take(4)
+        .map(|(key, _)| key.clone())
+        .collect()
 }
 
 fn linked_pr_matches(pr: &OwnedPullRequest, row: &RowId) -> bool {
@@ -256,75 +280,123 @@ impl Shell {
                 }
             }
         }
+        let previous_len = self.pull_request_links.metadata.len();
         self.pull_request_links.metadata.retain(|url, entry| {
             routes
                 .get(url)
                 .is_some_and(|route| route.same(&entry.route))
         });
+        let mut changed = previous_len != self.pull_request_links.metadata.len();
         for (url, route) in routes {
             if self.pull_request_links.metadata.contains_key(&url) {
                 continue;
             }
-            let engine = route.engine.clone();
-            let mut params = serde_json::json!({"url": url});
-            route.apply(&mut params);
-            let key = url.clone();
-            let task = cx.spawn(async move |this, cx| {
-                let mut delay = 1;
-                loop {
-                    match engine
-                        .client()
-                        .subscribe_checked(methods::WATCH_CHANGE_REQUEST, params.clone())
-                        .await
-                    {
-                        Ok(mut stream) => {
-                            while let Some(value) = stream.recv().await {
-                                let Ok(frame) = serde_json::from_value::<
-                                    zuse_protocol::git_workspace::SourceControlFrame,
-                                >(value) else {
-                                    continue;
-                                };
-                                if this
-                                    .update(cx, |shell, cx| {
-                                        if let Some(entry) =
-                                            shell.pull_request_links.metadata.get_mut(&key)
-                                        {
-                                            if frame.reset {
-                                                entry.detail = None;
-                                            }
-                                            if let Some(value) = frame.snapshot {
-                                                if let Ok(detail) = serde_json::from_value(value) {
-                                                    entry.detail = Some(detail);
-                                                }
-                                            }
-                                            cx.notify();
-                                        }
-                                    })
-                                    .is_err()
-                                {
-                                    return;
-                                }
-                                delay = 1;
-                            }
-                        }
-                        Err(zuse_rpc::RpcError::UnknownMethod(_)) => return,
-                        Err(_) => {}
-                    }
-                    cx.background_executor()
-                        .timer(Duration::from_secs(delay))
-                        .await;
-                    delay = (delay * 2).min(60);
-                }
-            });
+            changed = true;
+            self.pull_request_links.metadata_generation += 1;
             self.pull_request_links.metadata.insert(
                 url,
                 LinkedPrMetadata {
                     detail: None,
-                    route: route.clone(),
-                    _task: task,
+                    route,
+                    generation: self.pull_request_links.metadata_generation,
+                    attempted_at: None,
                 },
             );
         }
+        if changed {
+            self.pull_request_links.metadata_wake.notify_one();
+        }
+        if self.pull_request_links.metadata.is_empty() {
+            self.pull_request_links.metadata_refresh = None;
+            return;
+        }
+        if self.pull_request_links.metadata_refresh.is_some() {
+            return;
+        }
+        let wake = self.pull_request_links.metadata_wake.clone();
+        self.pull_request_links.metadata_refresh = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let Ok((requests, delay)) = this.update(cx, |shell, _| {
+                    let metadata = &mut shell.pull_request_links.metadata;
+                    let now = Instant::now();
+                    let keys = summary_batch(
+                        metadata
+                            .iter()
+                            .map(|(key, entry)| (key, entry.attempted_at)),
+                        now,
+                    );
+                    let requests = keys
+                        .into_iter()
+                        .filter_map(|key| {
+                            let entry = metadata.get_mut(&key)?;
+                            entry.attempted_at = Some(now);
+                            Some((key, entry.route.clone(), entry.generation))
+                        })
+                        .collect::<Vec<_>>();
+                    let delay = metadata
+                        .values()
+                        .filter_map(|entry| entry.attempted_at)
+                        .map(|at| {
+                            Duration::from_secs(60)
+                                .saturating_sub(now.saturating_duration_since(at))
+                        })
+                        .min()
+                        .unwrap_or(Duration::from_secs(60));
+                    (requests, delay)
+                }) else {
+                    return;
+                };
+                if requests.is_empty() {
+                    let _ = futures::future::select(
+                        Box::pin(wake.notified()),
+                        Box::pin(cx.background_executor().timer(delay)),
+                    )
+                    .await;
+                    continue;
+                }
+                let reads = requests.into_iter().map(|(key, route, generation)| {
+                    let deadline = cx.background_executor().timer(Duration::from_secs(30));
+                    async move {
+                        let mut params =
+                            serde_json::json!({"url": key, "summary": true, "refresh": true});
+                        route.apply(&mut params);
+                        let read = route
+                            .engine
+                            .client()
+                            .call(methods::GET_CHANGE_REQUEST, params);
+                        let detail =
+                            match futures::future::select(Box::pin(read), Box::pin(deadline)).await
+                            {
+                                futures::future::Either::Left((Ok(value), _)) => {
+                                    serde_json::from_value::<zuse_protocol::ChangeRequestDetail>(
+                                        value,
+                                    )
+                                    .ok()
+                                }
+                                _ => None,
+                            };
+                        (key, generation, detail)
+                    }
+                });
+                let results = futures::future::join_all(reads).await;
+                if this
+                    .update(cx, |shell, cx| {
+                        for (key, generation, detail) in results {
+                            if let Some(entry) = shell.pull_request_links.metadata.get_mut(&key)
+                                && entry.generation == generation
+                                && let Some(detail) = detail
+                            {
+                                entry.detail = Some(detail);
+                                cx.notify();
+                            }
+                        }
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }));
     }
 
     pub(super) fn render_chat_pull_request_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -420,6 +492,31 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_summaries_load_all_500_keys_with_four_reads_at_a_time() {
+        let now = Instant::now();
+        let mut attempts: HashMap<_, _> = (0..500).map(|i| (format!("pr-{i:03}"), None)).collect();
+        let mut loaded = std::collections::HashSet::new();
+        for _ in 0..125 {
+            let batch = summary_batch(attempts.iter().map(|(key, at)| (key, *at)), now);
+            assert_eq!(batch.len(), 4);
+            for key in batch {
+                attempts.insert(key.clone(), Some(now));
+                assert!(loaded.insert(key));
+            }
+        }
+        assert_eq!(loaded.len(), 500);
+        assert!(summary_batch(attempts.iter().map(|(key, at)| (key, *at)), now).is_empty());
+        assert_eq!(
+            summary_batch(
+                attempts.iter().map(|(key, at)| (key, *at)),
+                now + Duration::from_secs(60)
+            )
+            .len(),
+            4
+        );
+    }
 
     #[test]
     fn linked_prs_keep_local_chats_and_cloud_workspaces_separate() {

@@ -22,7 +22,7 @@ import { type DiffFocus } from "./placement";
 import { PatchDiff } from "./PatchDiff";
 import { PullRequestReview } from "../reviews/PullRequestReview";
 import { Banner, DiffStat, Empty, PrStateIcon } from "./parts";
-import { errorText, linkedPullRequests, linkRoute, liveSubscribe, readErrorText, setWorkspace, workspace, type Target } from "./store";
+import { errorText, linkedPrMetadataFor, linkedPullRequests, linkRoute, liveSubscribe, readErrorText, setWorkspace, workspace, type Target } from "./store";
 import type { PullRequestEventAction, PullRequestPolicy } from "./types";
 import type { ChangeRequestCheck, ChangeRequestComment, ChangeRequestDetail, ChangeRequestListItem, ChangeRequestPage, ChangeRequestUpdate, SourceControlFrame } from "./types";
 import { copyText, plural, timeAgo } from "./util";
@@ -101,7 +101,7 @@ function LinkedPullRequestList(props: { target: Target; onOpen: (url: string) =>
             <PrStateIcon state={pr.state} draft={pr.isDraft} />
             <span class="ws-linked-pr-number">#{pr.number}</span>
             <span class="ws-linked-pr-title">{pr.title}</span>
-            <Show when={workspace.linkedPrMetadata[pr.url]}>{detail => <DiffStat additions={detail().additions} deletions={detail().deletions} />}</Show>
+            <Show when={linkedPrMetadataFor(pr.url, props.target.deviceId)}>{detail => <DiffStat additions={detail().additions} deletions={detail().deletions} />}</Show>
           </button>
         </div>}
       </For>

@@ -577,4 +577,4 @@
 .ws-pr-picker-search { display: block; width: calc(100% - 8px); margin: 4px; padding: 8px 4px; border: 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); border-radius: 0; outline: none; color: var(--text); background: transparent; font-size: var(--text-sm); }
 .ws-pr-picker-list { max-height: 360px; overflow: auto; padding-top: 4px; }
 
-input.ws-pr-picker-search:focus-visible { outline: none; box-shadow: none; }
+input.ws-pr-picker-search:focus-visible { outline: none; border-bottom-color: var(--accent); box-shadow: 0 1px 0 var(--accent); }

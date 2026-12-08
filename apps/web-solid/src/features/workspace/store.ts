@@ -1,3 +1,4 @@
+import { refreshPrSummaries, summaryKey, summaryRequests, summaryTarget } from "./pr-summary-refresh";
 // Workspace data for the selected chat: diff sizes, pull request, previews, live Git status.
 // Engine-owned rows live here keyed by id; components read them and send requests.
 import { linkedPrRows, sumPrCounts } from "./linked-prs";
@@ -194,11 +195,16 @@ export function ownedPullRequests(chatId: string): OwnedPullRequest[] {
 /** All PRs linked to a local chat or cloud workspace, plus branch discovery, deduplicated by URL. */
 export function linkedPullRequests(chatId: string, deviceId?: string) {
   const workspaceId = deviceId?.startsWith("cloud:") ? deviceId.slice(6) : null;
-  return linkedPrRows(workspace.ownedPullRequests, workspace.changeRequests[chatId]?.changeRequest, chatId, workspaceId);
+  const targetDeviceId = summaryTarget(deviceId ?? state.chats[chatId]?.deviceId, state.localDeviceId);
+  return linkedPrRows(workspace.ownedPullRequests, workspace.changeRequests[chatId]?.changeRequest, chatId, workspaceId).map(row => ({ ...row, targetDeviceId }));
 }
 
-export function linkedPrCounts(rows: readonly { url: string }[]) {
+export function linkedPrCounts(rows: readonly { url: string; targetDeviceId?: string | null }[]) {
   return sumPrCounts(rows, workspace.linkedPrMetadata);
+}
+
+export function linkedPrMetadataFor(url: string, deviceId: string) {
+  return workspace.linkedPrMetadata[summaryKey(url, summaryTarget(deviceId, state.localDeviceId))];
 }
 
 /** Where a link change for `target` goes: the engine hosting the chat, or for a cloud chat this computer's engine naming the chat's cloud computer. */
@@ -346,31 +352,23 @@ createRoot(() => {
         : undefined,
   );
 
-  // The same engine-owned GitHub summary watch used by PR details. No checkout reads or cloud wake.
+  // Bounded one-shot summaries leave all standing watch slots available to foreground views.
   let metadataEpoch = state.epoch;
   keyedWatch(() => {
-    const urls = new Set(workspace.ownedPullRequests.filter(pr => {
-      const chat = state.chats[pr.chatKey.slice(5)];
-      return pr.workspaceId || (chat && !chat.archived);
-    }).map(pr => pr.url));
-    for (const status of Object.values(workspace.changeRequests)) {
-      if (status?.changeRequest) urls.add(status.changeRequest.url);
-    }
-    return [JSON.stringify([...urls].sort()), state.epoch, connected()] as const;
+    const requests = summaryRequests(workspace.ownedPullRequests,
+      Object.values(workspace.changeRequests).filter(status => status !== null), state.chats, state.localDeviceId);
+    return [JSON.stringify(requests), state.epoch, connected()] as const;
   }, ([encoded, epoch, live]) => {
     if (metadataEpoch !== epoch || !live) {
       setWorkspace(draft => { draft.linkedPrMetadata = {}; });
       metadataEpoch = epoch;
     }
     if (!live) return;
-    const watches = (JSON.parse(encoded) as string[]).map(url =>
-      liveSubscribe<Omit<SourceControlFrame, "snapshot"> & { snapshot?: ChangeRequestDetail | null }>(M.WATCH_CHANGE_REQUEST, { url }, frame => {
-        setWorkspace(draft => {
-          if (frame.reset) draft.linkedPrMetadata[url] = null;
-          if (frame.snapshot) draft.linkedPrMetadata[url] = frame.snapshot;
-        });
-      }));
-    return { cancel: () => watches.forEach(watch => watch.cancel()) };
+    return refreshPrSummaries(JSON.parse(encoded) as ReturnType<typeof summaryRequests>,
+      request => rpc.call<ChangeRequestDetail>(M.GET_CHANGE_REQUEST, {
+        url: request.url, summary: true, refresh: true, targetDeviceId: request.targetDeviceId,
+      }),
+      (request, detail) => setWorkspace(draft => { draft.linkedPrMetadata[request.key] = detail; }));
   });
 
   // A branch's pull request nobody owns becomes this chat's, so its review
