@@ -13,6 +13,15 @@ fn create(key: &str) -> h::Create {
         destination_device_id: "device-laptop".into(),
         destination_name: "Laptop".into(),
         idempotency_key: key.into(),
+        capabilities: Vec::new(),
+    }
+}
+
+/// A create from an app that takes queued messages along.
+fn carrying(key: &str) -> h::Create {
+    h::Create {
+        capabilities: vec![h::CARRY_QUEUE_CAPABILITY.into()],
+        ..create(key)
     }
 }
 
@@ -672,6 +681,7 @@ async fn a_device_chat_moves_to_its_owners_computer_through_signed_links() {
                 destination_device_id: "device-laptop".into(),
                 destination_name: "Laptop".into(),
                 idempotency_key: "back-1".into(),
+                capabilities: Vec::new(),
             },
             now,
         )
@@ -679,5 +689,324 @@ async fn a_device_chat_moves_to_its_owners_computer_through_signed_links() {
         .unwrap();
     assert_eq!(back.direction, h::Direction::ToDevice);
     assert_eq!(back.state, h::State::Preparing);
+    fixture.close().await;
+}
+
+/// Queue `text` for the chat on the server, with these files.
+async fn queue(control: &RuntimeControl, id: &str, text: &str, assets: &[&Value], now: i64) {
+    let input: w::Input =
+        serde_json::from_value(json!({"text": text, "attachments": assets})).unwrap();
+    control
+        .task_command_submit(WS, &access(), queue_request(id, input), now)
+        .await
+        .unwrap();
+}
+
+fn queue_request(id: &str, input: w::Input) -> w::Request {
+    w::Request {
+        command_id: format!("queue-{id}"),
+        session_id: SESSION.into(),
+        action: w::Action::Queue {
+            queue_id: id.into(),
+            message_id: format!("m:{id}"),
+            input,
+            hold_for_turn_end: true,
+        },
+        wake: w::WakePolicy::PreserveSleep,
+    }
+}
+
+/// The chat's queue on the server, in order, and every row's state.
+async fn queue_rows(pool: &PgPool) -> (Vec<String>, Vec<(String, String)>) {
+    let order = sqlx::query_scalar("SELECT queue_id FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND state='queued' ORDER BY position,queue_id").bind(WS).bind(SESSION).fetch_all(pool).await.unwrap();
+    let states = sqlx::query_as("SELECT queue_id,state FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 ORDER BY queue_id").bind(WS).bind(SESSION).fetch_all(pool).await.unwrap();
+    (order, states)
+}
+
+/// How often the chat's queue was asked to drain.
+async fn drain_revision(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT COALESCE(MAX(revision),0) FROM zuse_rust_task_command_drains WHERE workspace_id=$1 AND session_id=$2").bind(WS).bind(SESSION).fetch_one(pool).await.unwrap()
+}
+
+/// The computer uploads a small checkpoint for handoff `id`.
+async fn uploaded(fixture: &super::asset_release::Fixture, id: &str) {
+    let checkpoint = b"checkpoint".to_vec();
+    let size = checkpoint.len() as u64;
+    let upload = fixture
+        .control
+        .runtime_handoff_upload(
+            WS,
+            "runtime-fixture",
+            id,
+            h::UploadStart {
+                size_bytes: size,
+                sha256: format!("{:x}", sha2::Sha256::digest(&checkpoint)),
+                source: source(),
+            },
+            fixture.now,
+        )
+        .await
+        .unwrap();
+    let key = zuse_protocol::cloud_assets::cipher::key(&upload.key).unwrap();
+    fixture.objects.put_link(
+        &upload.parts[0].url,
+        &cipher::seal(&key, id, 0, size, &checkpoint),
+    );
+    fixture
+        .control
+        .runtime_handoff_commit(WS, "runtime-fixture", id, fixture.now)
+        .await
+        .unwrap();
+}
+
+fn laptop() -> h::Claim {
+    h::Claim {
+        destination_device_id: "device-laptop".into(),
+    }
+}
+
+async fn carry_fixture() -> super::asset_release::Fixture {
+    use w::ExecutionState::{Completed, Starting};
+    let fixture = fixture(&[]).await;
+    for migration in [
+        crate::runtime::handoff::MIGRATION,
+        crate::runtime::handoff::CARRY_MIGRATION,
+    ] {
+        sqlx::raw_sql(migration)
+            .execute(&fixture.pool)
+            .await
+            .unwrap();
+    }
+    execute(
+        &fixture.control,
+        &format!("launch:{WS}"),
+        &[Starting, Completed],
+        fixture.now,
+    )
+    .await;
+    advertise(&fixture.application).await;
+    fixture
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn messages_queued_on_the_server_move_with_the_handoff_in_order() {
+    let fixture = carry_fixture().await;
+    let (control, application, now) = (
+        fixture.control.clone(),
+        fixture.application.clone(),
+        fixture.now,
+    );
+    let file = super::asset_release::upload(&control, "plan", now).await;
+    queue(&control, "q-a", "First", &[], now).await;
+    queue(&control, "q-b", "Second, with the plan", &[&file], now).await;
+    queue(&control, "q-c", "Third", &[], now).await;
+
+    // An app that can't take them along is still refused, and nothing moves.
+    assert_eq!(
+        code(
+            control
+                .handoff_create(WS, &access(), create("old-app"), now)
+                .await
+                .unwrap_err()
+        ),
+        h::MESSAGES_QUEUED
+    );
+    assert_eq!(queue_rows(&application).await.0, ["q-a", "q-b", "q-c"]);
+
+    let created = control
+        .handoff_create(WS, &access(), carrying("move-q"), now)
+        .await
+        .unwrap();
+    let id = created.handoff_id.as_str();
+    let (order, states) = queue_rows(&application).await;
+    assert!(order.is_empty(), "taken out of the queue: {states:?}");
+    assert!(states.iter().all(|(_, state)| state == "carried"));
+    // Nothing new queues behind the handoff's back.
+    let input: w::Input = serde_json::from_value(json!({"text": "Late"})).unwrap();
+    let late = control
+        .task_command_submit(WS, &access(), queue_request("q-late", input), now)
+        .await
+        .unwrap_err();
+    assert_eq!(code(late), h::IN_PROGRESS);
+
+    uploaded(&fixture, id).await;
+    let claimed = control
+        .handoff_claim(id, &access(), laptop(), now)
+        .await
+        .unwrap();
+    let carried: Vec<(&str, &str)> = claimed
+        .carried
+        .iter()
+        .map(|m| (m.message_id.as_str(), m.text.as_str()))
+        .collect();
+    assert_eq!(
+        carried,
+        [
+            ("m:q-a", "First"),
+            ("m:q-b", "Second, with the plan"),
+            ("m:q-c", "Third")
+        ]
+    );
+    assert!(!claimed.queue_paused);
+    // The file stays a reference the destination reads through its links.
+    assert_eq!(claimed.carried[1].attachments.len(), 1);
+    assert_eq!(
+        Some(claimed.carried[1].attachments[0].asset_id.as_str()),
+        file["assetId"].as_str()
+    );
+    assert!(claimed.carried[0].attachments.is_empty());
+    // A retried claim carries the same messages.
+    let again = control
+        .handoff_claim(id, &access(), laptop(), now)
+        .await
+        .unwrap();
+    assert_eq!(again.carried, claimed.carried);
+
+    control
+        .handoff_complete(
+            id,
+            &access(),
+            h::Complete {
+                destination_device_id: "device-laptop".into(),
+                local_chat_id: "local-chat".into(),
+            },
+            now,
+        )
+        .await
+        .unwrap();
+    let (order, states) = queue_rows(&application).await;
+    assert!(order.is_empty());
+    assert!(
+        states.iter().all(|(_, state)| state == "deleted"),
+        "{states:?}"
+    );
+    // The destination has the file: the server may let it go.
+    let holds: Vec<(String, bool)> = sqlx::query_as("SELECT kind,delivered_at IS NOT NULL FROM zuse_rust_launch_asset_holds WHERE workspace_id=$1 AND asset_id=$2").bind(WS).bind(file["assetId"].as_str().unwrap()).fetch_all(&application).await.unwrap();
+    assert_eq!(holds, [("command".to_owned(), true)]);
+    let file_id = file["assetId"].as_str().unwrap();
+    assert_eq!(fixture.objects.keys(file_id), 2);
+    control.sweep_asset_releases_once(now).await.unwrap();
+    assert_eq!(fixture.objects.keys(file_id), 0, "released after delivery");
+    // A failure after completion changes nothing.
+    let late_failure = h::Fail {
+        reason: "late".into(),
+    };
+    assert!(
+        control
+            .handoff_fail(id, &access(), late_failure, now)
+            .await
+            .is_err()
+    );
+    assert!(queue_rows(&application).await.0.is_empty());
+    fixture.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_failed_or_abandoned_handoff_puts_its_messages_back_once_in_order() {
+    let fixture = carry_fixture().await;
+    let (control, application, now) = (
+        fixture.control.clone(),
+        fixture.application.clone(),
+        fixture.now,
+    );
+    queue(&control, "q-a", "First", &[], now).await;
+    queue(&control, "q-b", "Second", &[], now).await;
+    queue(&control, "q-c", "Third", &[], now).await;
+    // The person reordered them: the third goes first.
+    control
+        .task_command_submit(
+            WS,
+            &access(),
+            w::Request {
+                command_id: "move-c".into(),
+                session_id: SESSION.into(),
+                action: w::Action::Move {
+                    queue_id: "q-c".into(),
+                    revision: 1,
+                    to_index: 0,
+                },
+                wake: w::WakePolicy::PreserveSleep,
+            },
+            now,
+        )
+        .await
+        .unwrap();
+    let order = ["q-c", "q-a", "q-b"];
+    assert_eq!(queue_rows(&application).await.0, order);
+    let revisions =
+        "SELECT revision FROM zuse_rust_task_command_queue WHERE workspace_id=$1 ORDER BY queue_id";
+
+    // Failed by the destination after its claim.
+    let first = control
+        .handoff_create(WS, &access(), carrying("move-a"), now)
+        .await
+        .unwrap();
+    assert!(queue_rows(&application).await.0.is_empty());
+    uploaded(&fixture, &first.handoff_id).await;
+    control
+        .handoff_claim(&first.handoff_id, &access(), laptop(), now)
+        .await
+        .unwrap();
+    let before = drain_revision(&application).await;
+    let fail = h::Fail {
+        reason: "The destination is offline".into(),
+    };
+    control
+        .handoff_fail(&first.handoff_id, &access(), fail.clone(), now)
+        .await
+        .unwrap();
+    let (back, states) = queue_rows(&application).await;
+    assert_eq!(back, order, "back where they were");
+    assert_eq!(states.len(), 3, "no copies: {states:?}");
+    assert!(
+        drain_revision(&application).await > before,
+        "the queue drains again"
+    );
+    // Failing again restores nothing twice.
+    let once: Vec<i64> = sqlx::query_scalar(revisions)
+        .bind(WS)
+        .fetch_all(&application)
+        .await
+        .unwrap();
+    control
+        .handoff_fail(&first.handoff_id, &access(), fail, now)
+        .await
+        .unwrap();
+    let twice: Vec<i64> = sqlx::query_scalar(revisions)
+        .bind(WS)
+        .fetch_all(&application)
+        .await
+        .unwrap();
+    assert_eq!(twice, once);
+    assert_eq!(queue_rows(&application).await.0, order);
+    // The chat takes messages again, behind the restored ones.
+    queue(&control, "q-d", "Fourth", &[], now).await;
+    let order = ["q-c", "q-a", "q-b", "q-d"];
+    assert_eq!(queue_rows(&application).await.0, order);
+
+    // Abandoned (the app closed mid-move): the sweep fails it past its
+    // deadline and the messages come back the same way.
+    let second = control
+        .handoff_create(WS, &access(), carrying("move-b"), now)
+        .await
+        .unwrap();
+    assert!(queue_rows(&application).await.0.is_empty());
+    let later = now + h::DEADLINE_MS;
+    assert!(control.sweep_handoffs_once(later).await.unwrap());
+    assert_eq!(
+        control
+            .handoff_get(&second.handoff_id, &access())
+            .await
+            .unwrap()
+            .state,
+        h::State::Failed
+    );
+    assert_eq!(queue_rows(&application).await.0, order);
+    control.sweep_handoffs_once(later).await.unwrap();
+    let (order_after, states) = queue_rows(&application).await;
+    assert_eq!(order_after, order);
+    assert_eq!(states.len(), 4);
     fixture.close().await;
 }

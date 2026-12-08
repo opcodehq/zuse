@@ -100,7 +100,7 @@ impl RuntimeControl {
         // the computer checks each is one of its own uploads.
         serde_json::from_value(json!({"kind":"run","messageId":message,"request":{"prompt":prompt,"harness":config["harness"],"model":config["model"],"reasoning":config["reasoning"],"modelOptions":config.get("modelOptions").cloned().unwrap_or(json!({})),"cwd":".","sandbox":sandbox,"autoApprove":auto,"resume":null,"worktree":null,"mcp":null,"attachments":input.computer_files}})).map_err(|_|error("cloud_task_session_config_invalid"))
     }
-    pub(super) fn open_queue_input(
+    pub(in crate::runtime) fn open_queue_input(
         &self,
         workspace: &Value,
         session: &str,

@@ -31,6 +31,10 @@ pub const CAPABILITY: &str = "rust-chat-handoff-v1";
 /// The computer's runtime can receive a device's chat
 /// ([`Direction::ToCloud`]).
 pub const TO_CLOUD_CAPABILITY: &str = "rust-chat-handoff-to-cloud-v1";
+/// The destination app takes the chat's server-queued messages with it
+/// ([`Create::capabilities`], [`Claimed::carried`]). Without it a chat with
+/// queued messages is refused with [`MESSAGES_QUEUED`].
+pub const CARRY_QUEUE_CAPABILITY: &str = "rust-chat-handoff-carry-queue-v1";
 /// What a device chat that moved to a cloud computer reads: "Moved to Cloud".
 pub const CLOUD_NAME: &str = "Cloud";
 /// Largest checkpoint, matching `zuse_handoff::v2::MAX_BYTES`.
@@ -51,6 +55,9 @@ pub const RUNTIME_UPDATE_REQUIRED: &str = "cloud_handoff_runtime_update_required
 /// computer ran; current servers leave that to the runtime's folder check.
 pub const OTHER_CHAT_RUNNING: &str = "cloud_handoff_other_chat_running";
 pub const IN_PROGRESS: &str = "cloud_handoff_in_progress";
+/// Messages are queued on the server for the chat and the destination app
+/// can't take them along ([`CARRY_QUEUE_CAPABILITY`]).
+pub const MESSAGES_QUEUED: &str = "cloud_handoff_messages_queued";
 pub const CHAT_MOVED: &str = "cloud_chat_moved";
 pub const NOT_FOUND: &str = "cloud_handoff_not_found";
 pub const STATE_CONFLICT: &str = "cloud_handoff_state_conflict";
@@ -135,6 +142,28 @@ pub struct Create {
     pub destination_name: String,
     /// Repeating a create with the same key returns the same handoff.
     pub idempotency_key: String,
+    /// What the destination app can do, e.g. [`CARRY_QUEUE_CAPABILITY`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
+}
+
+/// A message that was queued on the server for the chat and moves with the
+/// handoff, in queue order. Attachments stay where they are: server-held
+/// files as references read through their usual signed links, files on the
+/// computer as its paths, read from the computer while it is awake.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CarriedMessage {
+    pub queue_id: String,
+    pub message_id: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<crate::cloud_assets::Asset>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub computer_files: Vec<String>,
+    #[serde(default)]
+    pub hold_for_turn_end: bool,
+    pub queued_at: i64,
 }
 
 /// What the source looked like at handoff, kept for a later move back.
@@ -255,6 +284,13 @@ pub struct Claim {
 pub struct Claimed {
     pub handoff: Handoff,
     pub links: Links,
+    /// The chat's server-queued messages the handoff took along, in order;
+    /// the destination queues them behind the checkpoint's own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carried: Vec<CarriedMessage>,
+    /// The server queue was paused when the handoff took it.
+    #[serde(default)]
+    pub queue_paused: bool,
 }
 
 /// `POST /v1/cloud/handoffs/{handoff}/complete`.
@@ -376,6 +412,29 @@ mod tests {
         .unwrap();
         assert_eq!(json["direction"], "to-cloud");
         assert!(json.get("sourceChatId").is_none());
+    }
+
+    #[test]
+    fn older_apps_and_servers_carry_no_queued_messages() {
+        let create: Create = serde_json::from_value(serde_json::json!({
+            "sessionId": "s", "destinationDeviceId": "d",
+            "destinationName": "Laptop", "idempotencyKey": "k",
+        }))
+        .unwrap();
+        assert!(create.capabilities.is_empty());
+        let claimed: Claimed = serde_json::from_value(serde_json::json!({
+            "handoff": {
+                "handoffId": "handoff_a", "workspaceId": "ws", "sessionId": "s",
+                "destinationDeviceId": "d", "destinationName": "Laptop",
+                "state": "restoring", "createdAt": 1, "updatedAt": 2,
+            },
+            "links": {
+                "handoffId": "handoff_a", "key": "", "sizeBytes": 1, "sha256": "",
+                "partBytes": PART_BYTES, "parts": [], "expiresAt": 0,
+            },
+        }))
+        .unwrap();
+        assert!(claimed.carried.is_empty() && !claimed.queue_paused);
     }
 
     #[test]

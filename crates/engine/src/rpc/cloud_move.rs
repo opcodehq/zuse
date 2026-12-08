@@ -74,11 +74,14 @@ pub(crate) const CONTINUE_PROMPT: &str = "Continue the task that was interrupted
 
 /// The queue a moved chat starts with, and whether it stays paused. A turn
 /// the move stopped continues first (the "what moved" note leads its
-/// prompt), then the messages queued on the source, in order. Without an
+/// prompt), then the messages queued on the source, in order, then the
+/// messages still queued on the server (`carried`, in order). Without an
 /// interrupted turn nothing starts on its own: carried messages keep the
-/// source's pause.
+/// source's pause (either queue's).
 pub(crate) fn moved_queue(
     conversation: &serde_json::Value,
+    carried: Vec<zuse_doc::QueuedMessage>,
+    carried_paused: bool,
     chat_id: &str,
     device: &str,
 ) -> (Vec<zuse_doc::QueuedMessage>, bool) {
@@ -103,8 +106,22 @@ pub(crate) fn moved_queue(
         }
         rows.push(message);
     }
-    let paused = !interrupted && conversation["queuePaused"] == true;
+    rows.extend(carried);
+    let paused = !interrupted && (conversation["queuePaused"] == true || carried_paused);
     (rows, paused)
+}
+
+/// The text a carried message queues with here. A message of files only
+/// names them, as queued rows always have text.
+fn carried_text(message: &api::CarriedMessage, names: &[String]) -> String {
+    if !message.text.trim().is_empty() {
+        return message.text.clone();
+    }
+    names
+        .iter()
+        .map(|name| format!("[Attachment: {name}]"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 impl EngineRpc {
@@ -242,6 +259,7 @@ impl EngineRpc {
                 destination_device_id: device.clone(),
                 destination_name: request.destination_name.clone(),
                 idempotency_key: request.request_id.clone(),
+                capabilities: vec![api::CARRY_QUEUE_CAPABILITY.into()],
             })
             .await?;
         anyhow::ensure!(
@@ -325,6 +343,14 @@ impl EngineRpc {
             let _ = std::fs::remove_file(&file);
             return Err(error);
         }
+        // Before anything lands here: a file that can't be read fails the
+        // handoff, which puts the messages back in the server's queue.
+        let carried = self
+            .carried_rows(server, &id, &claimed.carried, &device)
+            .await
+            .inspect_err(|_| {
+                let _ = std::fs::remove_file(&file);
+            })?;
         let restoring = Instant::now();
         let (repository, url) = server.repository().await?;
         let clones: Vec<PathBuf> = self
@@ -386,7 +412,13 @@ impl EngineRpc {
             &request.destination_name,
         );
         self.sessions.set_handoff_note(&chat_id, &note)?;
-        let (rows, paused) = moved_queue(&opened.manifest.conversation, &chat_id, &device);
+        let (rows, paused) = moved_queue(
+            &opened.manifest.conversation,
+            carried,
+            claimed.queue_paused,
+            &chat_id,
+            &device,
+        );
         if !rows.is_empty() {
             self.doc_host.queue_moved_rows(&chat_id, &rows)?;
         }
@@ -412,6 +444,65 @@ impl EngineRpc {
             timings: Some(timings),
             ..MoveProgress::at(MoveStage::Done)
         })
+    }
+
+    /// The server-queued messages a handoff carried, as queue rows here, in
+    /// order. Their files are read the way the app reads them back and kept
+    /// with this computer's uploads.
+    pub(crate) async fn carried_rows(
+        &self,
+        server: &dyn Server,
+        handoff: &str,
+        carried: &[api::CarriedMessage],
+        device: &str,
+    ) -> anyhow::Result<Vec<zuse_doc::QueuedMessage>> {
+        use base64::Engine as _;
+        let mut rows = Vec::with_capacity(carried.len());
+        for message in carried {
+            let mut paths = Vec::new();
+            let mut names = Vec::new();
+            for asset in &message.attachments {
+                let reference = crate::cloud::task_commands::asset_ref(asset)?;
+                let (_, bytes) = server.read_file(&reference).await?;
+                paths.push(self.uploads.import_cloud_asset(asset, &bytes)?);
+                names.push(asset.original_name.clone());
+            }
+            for path in &message.computer_files {
+                let (name, bytes) = server.read_file(path).await?;
+                let name = if name.trim().is_empty() {
+                    Path::new(path)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "file".into())
+                } else {
+                    name
+                };
+                let asset = zuse_protocol::cloud_assets::Asset {
+                    asset_id: format!("{handoff}:{}:{path}", message.queue_id),
+                    mime_type: zuse_protocol::cloud_assets::mime_for_name(&name)
+                        .unwrap_or("application/octet-stream")
+                        .into(),
+                    original_name: name.clone(),
+                    size_bytes: bytes.len(),
+                    sha256: base64::engine::general_purpose::URL_SAFE_NO_PAD
+                        .encode(sha2::Sha256::digest(&bytes)),
+                };
+                paths.push(self.uploads.import_cloud_asset(&asset, &bytes)?);
+                names.push(name);
+            }
+            let text = carried_text(message, &names);
+            if text.trim().is_empty() || message.message_id.is_empty() {
+                continue;
+            }
+            let mut row = zuse_doc::QueuedMessage::new(message.message_id.clone(), text, device);
+            row.attachments = paths;
+            row.hold_for_turn_end = message.hold_for_turn_end;
+            if message.queued_at > 0 {
+                row.issued_at = message.queued_at;
+            }
+            rows.push(row);
+        }
+        Ok(rows)
     }
 
     /// Make the moved transcript a chat here, in the project of the user's
