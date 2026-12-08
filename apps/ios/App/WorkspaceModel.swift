@@ -1271,6 +1271,10 @@ private struct CloudLaunch {
   /// A computer's lists changed: the open chat follows its new title or model.
   func listsChanged(_ place: ComputerConnection, chats: [JSONValue]) {
     guard place === focused else { return }
+    if !startedSessions.isEmpty {
+      let listed = Set(chats.compactMap { $0["id"].string })
+      startedSessions.removeAll { listed.contains($0.id) }
+    }
     if let open = selectedSession,
       let chat = chats.first(where: { $0["id"].string == open.id }),
       let saved = CanonicalWorkspace.session(chat)
@@ -1929,7 +1933,11 @@ private struct CloudLaunch {
   func addedSessions(to chat: SessionRow) -> [SessionRow] {
     if source?.isCloud == true {
       guard openCloudChat?.sessionID == chat.id else { return [] }
-      return focused?.addedSessions.filter { $0.id != chat.id } ?? []
+      let known = focused?.addedSessions.filter { $0.id != chat.id } ?? []
+      return known
+        + startedSessions.filter { session in
+          session.threadId == chat.id && !known.contains { $0.id == session.id }
+        }
     }
     return (computer(with: chat) ?? focused)?.addedSessions.filter { $0.threadId == chat.id } ?? []
   }
@@ -1939,6 +1947,8 @@ private struct CloudLaunch {
     guard source?.isCloud != true, let computer = computer(with: chat) else { return false }
     return computer.connected && computer.sessions.contains { $0.id == chat.id }
   }
+  /// Cloud sessions started here that their computer hasn't listed yet.
+  private var startedSessions: [SessionRow] = []
   /// Adds a session to the open chat: a fresh conversation in the same checkout.
   func createSession(in chat: SessionRow) async throws -> SessionRow {
     guard let rpc, connectionState == "Connected", await rpc.canonical else {
@@ -1956,9 +1966,15 @@ private struct CloudLaunch {
     try await cloud.submitTaskCommand(
       workspaceID: workspaceID,
       request: CloudTaskCommands.createSession(commandID: UUID().uuidString, sessionID: id))
-    return SessionRow(
-      id: id, projectId: chat.projectId, title: "New chat", providerId: chat.providerId,
-      model: chat.model, worktreeId: nil, threadId: chat.id)
+    // Its first message runs what it shows: the chat's settings, with what is picked for the next.
+    let parent = sessions.first { $0.id == chat.id } ?? chat
+    cloudChoices.inherit(from: chat.id, to: id)
+    let session = SessionRow(
+      id: id, projectId: chat.projectId, title: "New chat", providerId: parent.providerId,
+      model: cloudChoices.value(.model, chat: id, saved: parent.model), worktreeId: nil,
+      threadId: chat.id)
+    startedSessions.append(session)
+    return session
   }
   private func chatConfig(_ session: SessionRow, via rpc: RPCClient) async throws -> JSONValue {
     try await CanonicalWorkspace(rpc).chatConfig(
@@ -1967,7 +1983,11 @@ private struct CloudLaunch {
   /// What a session showed last, for its page while another one is in front.
   private(set) var sessionPages: [String: [ChatMessage]] = [:]
   func keepSessionPage(_ id: String) {
-    if sessionPages.count > 8 { sessionPages = [:] }
+    if sessionPages.count > 8 {
+      // This chat's pages may be on screen; the others' can go.
+      let open = selectedChat.map { [$0.id] + addedSessions(to: $0).map(\.id) } ?? []
+      sessionPages = sessionPages.filter { open.contains($0.key) }
+    }
     if !transcript.messages.isEmpty { sessionPages[id] = transcript.messages }
   }
   func loadSessionPage(_ id: String) async {
@@ -2228,6 +2248,7 @@ private struct CloudLaunch {
     sent = []
     NewChatDraft.shared.erase()
     cloudChoices = CloudChatChoices()
+    startedSessions = []
     do {
       try account.signOut()
       for store in retiredArchives { try await store.erase() }

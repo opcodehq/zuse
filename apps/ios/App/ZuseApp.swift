@@ -502,7 +502,13 @@ struct WorkspaceView: View {
         if workspace.zappers.keepsChat(session.id) { return }
         // Only a chat the user asked for goes on screen; restores and reconnects stay put.
         guard workspace.takeOpenRequest(for: session.id) || newChat != nil else { return }
-        if selection?.id != workspace.chat(of: session).id || newChat != nil { openChat(session) }
+        let chat = workspace.chat(of: session)
+        if selection?.id != chat.id || newChat != nil || chat.id != session.id {
+          openChat(session)
+        } else if panes.deck(chat.id).focusedPane?.kind == .session {
+          // Already on screen, but on another of its sessions.
+          panes.focus(chat.id, ChatPaneDeck.mainID)
+        }
       }
       .onChange(of: chatsColumn) { _, column in
         // Popping the pushed page on iPhone returns to the list, and from a cloud chat, to
@@ -1291,7 +1297,7 @@ struct WorkspaceView: View {
         }
       }
     }
-    .task(id: drawn && !live) {
+    .task(id: drawn && !live && workspace.sessionPages[session.id] == nil) {
       if drawn && !live { await workspace.loadSessionPage(session.id) }
     }
   }

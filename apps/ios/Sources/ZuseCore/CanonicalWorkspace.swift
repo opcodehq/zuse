@@ -55,7 +55,8 @@ public struct CanonicalWorkspace: Sendable {
     }
     return (active, archived)
   }
-  /// The open sessions added to chats, oldest first.
+  /// The open sessions added to chats, oldest first. `WatchChats` sends `createdAt` as ISO 8601
+  /// text in UTC, so it sorts as it is.
   public static func addedSessions(_ chats: [JSONValue]) -> [SessionRow] {
     chats.filter {
       $0["threadId"].string != nil && $0["parentChatId"].string == nil && !$0["archived"].bool
@@ -252,6 +253,9 @@ public struct CanonicalWorkspace: Sendable {
       case .object(var config) = chat["config"]
     else { throw ClientError("This chat no longer exists.") }
     config["model"] = .string(model)
+    guard let session = Self.session(chat.setting("config", to: .object(config))) else {
+      throw ClientError("This chat no longer exists.")
+    }
     _ = try await rpc.call(
       "Mutate",
       [
@@ -260,10 +264,7 @@ public struct CanonicalWorkspace: Sendable {
         "config": .object(config),
       ])
     await configured(chatID, as: .object(config))
-    return SessionRow(
-      id: chatID, projectId: chat["spaceId"].string ?? Self.projectless,
-      title: chat["title"].string ?? "New chat", providerId: config["harness"]?.string ?? "",
-      model: model, worktreeId: nil)
+    return session
   }
 
   private func row(_ id: String, addedTo chatID: String?) async throws -> JSONValue? {

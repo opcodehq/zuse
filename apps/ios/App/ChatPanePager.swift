@@ -64,6 +64,9 @@ struct ChatPanePager<Page: View>: View {
   @State private var lift: (id: String, offset: CGFloat)?
   @State private var leaving: String?
   @State private var showsHint = false
+  /// The pages built so far. Opening a chat builds the one in front; the others follow.
+  @State private var built: Set<String> = []
+  @State private var building: Task<Void, Never>?
   @AppStorage("chat-panes.hint-shown") private var hintShown = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -110,6 +113,7 @@ struct ChatPanePager<Page: View>: View {
       // A swipe that settles on another page brings it to the front.
       .onScrollPhaseChange { _, phase in
         motion.active = phase != .idle
+        if phase == .interacting { buildNeighbours() }
         guard phase == .idle else { return }
         defer { store.swiping(chatID, at: nil) }
         guard magnification == nil, let id = scroll.viewID(type: String.self),
@@ -129,6 +133,14 @@ struct ChatPanePager<Page: View>: View {
       .onDisappear {
         motion.active = false
         store.swiping(chatID, at: nil)
+      }
+      .onChange(of: [chatID, deck.focus] + deck.pageIDs, initial: true) { old, new in
+        if old[0] != new[0] {
+          built = []
+        } else if old[1] != new[1] {
+          built.insert(old[1])
+        }
+        buildPages()
       }
       .onChange(of: deck.focus) { _, id in
         guard scroll.viewID(type: String.self) != id else { return }
@@ -245,7 +257,10 @@ struct ChatPanePager<Page: View>: View {
     let shadow = Color.black.opacity(picker ? 0 : 0.22 * progress)
     // As a card, the page draws a little inside its edges so its content gets a margin.
     let inset = picker ? 1 : 1 - 0.07 * progress
-    return self.page(page)
+    let shows =
+      overview || magnification != nil || built.contains(page.id)
+      || page.id == store.deck(chatID).focus
+    return Group { if shows { self.page(page) } else { Color.clear } }
       .frame(width: size.width, height: size.height)
       .scaleEffect(inset)
       .background(fill)
@@ -292,6 +307,36 @@ struct ChatPanePager<Page: View>: View {
         .accessibilityLabel("Close")
       }
     #endif
+  }
+
+  /// Builds the pages beside the one in front, nearest first, while nothing is moving.
+  private func buildPages() {
+    building?.cancel()
+    let deck = store.deck(chatID)
+    let front = deck.focusIndex
+    let waiting = deck.pageIDs.indices.filter { !built.contains(deck.pageIDs[$0]) }
+      .sorted { abs($0 - front) < abs($1 - front) }
+    guard !waiting.isEmpty else { return }
+    let opening = built.isEmpty
+    building = Task {
+      for (step, index) in waiting.enumerated() {
+        // The chat slides in first.
+        try? await Task.sleep(for: .milliseconds(opening && step == 0 ? 600 : 100))
+        while ScreenMotion.active, !Task.isCancelled {
+          try? await Task.sleep(for: .milliseconds(50))
+        }
+        guard !Task.isCancelled else { return }
+        built.insert(deck.pageIDs[index])
+      }
+    }
+  }
+
+  /// A swipe straight after the chat opens doesn't wait for the page it is heading to.
+  private func buildNeighbours() {
+    let deck = store.deck(chatID)
+    let near = [deck.focusIndex - 1, deck.focusIndex + 1].filter(deck.pageIDs.indices.contains)
+      .map { deck.pageIDs[$0] }
+    if !built.isSuperset(of: near) { built.formUnion(near) }
   }
 
   /// Scrolls to a page after the current update, so pages added with it are laid out first.

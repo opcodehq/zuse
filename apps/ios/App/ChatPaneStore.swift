@@ -118,9 +118,11 @@ import ZuseCore
   }
 
   private func update(_ chat: String, _ change: (inout ChatPaneDeck) -> Void) {
-    let before = archive
-    archive.update(chat, change)
-    guard archive != before else { return }
+    // Writing it back unchanged would still redraw the chat.
+    var next = archive
+    next.update(chat, change)
+    guard next != archive else { return }
+    archive = next
     #if DEBUG
       if ProcessInfo.processInfo.arguments.contains("--panes-preview")
         || ProcessInfo.processInfo.arguments.contains("--file-preview-fixture")

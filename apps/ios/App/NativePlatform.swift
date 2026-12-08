@@ -337,15 +337,23 @@ struct ProviderMark: View {
     let id = providerID.lowercased()
     if id == "preview" || id.contains("openai") || id.contains("codex") { return "provider-codex" }
     if id.contains("anthropic") || id.contains("claude") { return "provider-claude" }
+    if id == "cliproxyapi" { return "provider-claude" }
     if id.contains("google") || id.contains("gemini") { return "provider-gemini" }
-    return nil
+    // Added by hand, an agent has its name after "acp-".
+    let name = id.hasPrefix("acp-") ? String(id.dropFirst(4)) : id
+    return Self.logos.contains(name) ? "provider-\(name)" : nil
   }
+  private static let logos: Set<String> = [
+    "antigravity", "cursor", "devin", "grok", "hermes", "kiro", "muse", "omp", "opencode", "pi",
+    "zuse",
+  ]
   var body: some View {
     Group {
       if let asset {
         Image(asset).renderingMode(.template).resizable().scaledToFit()
       } else {
-        Image(systemName: "cpu").resizable().scaledToFit()
+        Image(systemName: providerID.hasPrefix("acp-") ? "terminal" : "cpu")
+          .resizable().scaledToFit()
       }
     }.frame(width: size, height: size).accessibilityHidden(true)
   }
