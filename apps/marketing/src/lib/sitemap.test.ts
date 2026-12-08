@@ -45,8 +45,6 @@ describe("public sitemap", () => {
 				"/pricing",
 				"/cloud-coding-agents",
 				"/developers",
-				"/product/desktop",
-				"/product/cloud",
 				"/tools/dither",
 				"/demo/guided-review",
 				"/changelog",

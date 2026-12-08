@@ -1,4 +1,3 @@
-import { PRODUCT_LINKS } from "@/components/site/product-menu";
 import { CHECKED_ON } from "@/lib/cloud-agents";
 import { LEGAL_PAGES } from "@/lib/legal";
 import { languageAlternates, localesFor, localizedPath } from "@/lib/localized-pages";
@@ -46,7 +45,7 @@ function localized(path: string, lastModified?: Date | string | null): SitemapEn
 export function sitemapEntries(posts: readonly SitemapPost[], releases: readonly SitemapRelease[]): SitemapEntry[] {
 	return [
 		...localized("/"),
-		...["/tools/dither", "/demo/guided-review", "/developers", ...Object.values(PRODUCT_LINKS)].map((path) => ({ url: url(path) })),
+		...["/tools/dither", "/demo/guided-review", "/developers"].map((path) => ({ url: url(path) })),
 		dated("/changelog", releases[0]?.date),
 		...localized("/pricing"),
 		{ url: url("/blog") },

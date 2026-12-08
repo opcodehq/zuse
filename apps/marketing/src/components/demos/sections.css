@@ -1599,22 +1599,3 @@
 	}
 }
 
-/* A single platform scene, on the product pages */
-.pg-solo .pg-stage {
-	height: 460px;
-}
-.pg-solo .zz-card,
-.pg-solo .pg-auto {
-	transform: scale(1.08);
-}
-
-.pg.pg-solo {
-	grid-template-columns: 1fr;
-}
-.pg-solo [data-tile="mobile"] .pg-stage {
-	height: 560px;
-}
-.pg-solo .pg-phone-slot {
-	width: 300px;
-}
-

@@ -9,7 +9,7 @@ import { progress, useLoop } from "./use-loop";
 // Zappers running a whole roadmap, and the run on iPhone and Android.
 
 type Copy = { title: string; body: string };
-export type TileId = "automations" | "plugins" | "zappers" | "mobile";
+type TileId = "automations" | "plugins" | "zappers" | "mobile";
 
 const ORDER: TileId[] = ["automations", "plugins", "zappers", "mobile"];
 
@@ -86,9 +86,9 @@ const TRIGGERS = [
 	{ icon: "hook", label: "POST /hooks/release-cut", run: "Drafted release notes for 2.8", pr: 514 },
 ] as const;
 
-export function Automations() {
+function Automations() {
 	const root = useRef<HTMLDivElement>(null);
-	const { t, loop } = useLoop(root, 7000);
+	const { t, loop, still } = useLoop(root, 7000);
 	const trigger = TRIGGERS[loop % TRIGGERS.length];
 	const fired = t > 700;
 	const travel = progress(t, 900, 2000);
@@ -98,7 +98,7 @@ export function Automations() {
 	const past = TRIGGERS[(loop + TRIGGERS.length - 1) % TRIGGERS.length];
 
 	return (
-		<div ref={root} className="pg-card pg-auto" data-fading={t > 6600 || undefined}>
+		<div ref={root} className="pg-card pg-auto" data-fading={(!still && t > 6600) || undefined}>
 			<div className="pg-auto-title">
 				<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
 					<path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z" />
@@ -188,7 +188,7 @@ function OrbitIcon({ o }: { o: Orbiter }) {
 	);
 }
 
-export function Plugins() {
+function Plugins() {
 	const root = useRef<HTMLDivElement>(null);
 	const { loop } = useLoop(root, 2600);
 	const event = EVENTS[loop % EVENTS.length];
@@ -247,9 +247,9 @@ const PrIcon = () => (
 	</svg>
 );
 
-export function Zappers() {
+function Zappers() {
 	const root = useRef<HTMLDivElement>(null);
-	const { t } = useLoop(root, 9600);
+	const { t, still } = useLoop(root, 9600);
 	const shown = THREADS.filter((_, i) => t > 900 + i * 320).length;
 	const doneAt = (i: number) => 2800 + i * 950;
 	const asking = t > 3300 && t < 5000;
@@ -259,7 +259,7 @@ export function Zappers() {
 	const merged = t > 7700;
 	const state = merged ? "Shipped" : asking ? "Needs you" : ready ? "Ready" : "Delegating";
 	return (
-		<div ref={root} className="zz" data-fading={t > 9200 || undefined}>
+		<div ref={root} className="zz" data-fading={(!still && t > 9200) || undefined}>
 			<div className="zz-crew">
 				<Mascot kind="cube" size={58} delay={0.4} className="zz-m1" />
 				<Mascot kind="bolt" size={112} className="zz-m2" />
@@ -327,7 +327,7 @@ export function Zappers() {
 
 /* Mobile: the same run on an iPhone and an Android phone, drawn from the apps. */
 
-export function Mobile() {
+function Mobile() {
 	return (
 		<div className="pg-phones">
 			<div className="pg-phone-slot pg-phone-ios">
@@ -335,26 +335,6 @@ export function Mobile() {
 			</div>
 			<div className="pg-phone-slot pg-phone-android">
 				<AndroidRun />
-			</div>
-		</div>
-	);
-}
-
-/** One platform scene on its own lit ground, for the product pages. */
-export function PlatformScene({ id }: { id: TileId }) {
-	const scenes: Record<TileId, React.ReactNode> = {
-		automations: <Automations />,
-		plugins: <Plugins />,
-		zappers: <Zappers />,
-		mobile: <Mobile />,
-	};
-	return (
-		<div className="pg pg-solo">
-			<div className="pg-cell" data-tile={id}>
-				<div className="pg-stage">
-					<div className="pg-ground" />
-					{scenes[id]}
-				</div>
 			</div>
 		</div>
 	);

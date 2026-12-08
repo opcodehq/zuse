@@ -13,8 +13,6 @@ import {
 	PRICING_PATH,
 } from "@/lib/site";
 import DownloadButton from "./DownloadButton.astro";
-import ProductPreview from "./ProductPreview.astro";
-import { PRODUCT_ICONS, PRODUCT_IDS, PRODUCT_LINKS, type ProductId, productMenu } from "./product-menu";
 import { SHORT_LANGUAGE_NAMES, SITE_COPY, siteLocale } from "./site-copy";
 import ThemeToggle from "./ThemeToggle.astro";
 
@@ -30,21 +28,12 @@ const stars = await getGitHubStars();
 const starCount = stars?.toLocaleString(locale);
 // Internal links go to the translated page when one exists, as on the previous site.
 const nav = [
+	{ label: t.nav.product, href: "/#product" },
 	{ label: t.nav.pricing, href: PRICING_PATH },
 	{ label: t.nav.docs, href: DOCS_START_URL },
 	{ label: t.nav.blog, href: BLOG_PATH },
 	{ label: t.nav.changelog, href: CHANGELOG_PATH },
 ].map((item) => ({ ...item, href: localizedHref(item.href, locale) }));
-const menu = productMenu(locale);
-const products = PRODUCT_IDS.map((id) => ({
-	id,
-	...menu.items[id],
-	icon: PRODUCT_ICONS[id],
-	href: localizedHref(PRODUCT_LINKS[id], locale),
-}));
-const MAIN: ProductId[] = ["desktop", "zappers", "plugins", "automations"];
-const mainProducts = MAIN.map((id) => products.find((item) => item.id === id)!);
-const sideProducts = products.filter((item) => !MAIN.includes(item.id));
 // The same page in each language when it exists, otherwise that page in English.
 const { path } = splitLocalizedPath(Astro.url.pathname);
 const languages = websiteLocales.map((value) => ({
@@ -61,63 +50,6 @@ const languages = websiteLocales.map((value) => ({
 			<span class="text-lg">Zuse</span>
 		</a>
 		<nav aria-label={t.mainNav} class="hidden items-center gap-1 md:flex">
-			<div class="product-menu group relative">
-				<button
-					type="button"
-					aria-haspopup="true"
-					class="text-ink-2 hover:text-ink group-hover:text-ink group-focus-within:text-ink flex items-center gap-1 rounded-md px-3 py-1.5 text-[15px] transition-colors"
-				>
-					{t.nav.product}
-					<svg aria-hidden="true" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="text-muted transition-transform duration-300 group-hover:rotate-180 group-focus-within:rotate-180"><path d="m4 6 4 4 4-4" /></svg>
-				</button>
-				<div class="product-panel invisible absolute top-full left-0 pt-3 opacity-0 transition-[opacity,transform,visibility] duration-200 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100">
-					<div class="bg-surface ring-line grid w-[820px] grid-cols-[1fr_224px] gap-2 rounded-2xl p-2 shadow-lg ring-1">
-						<ul class="grid grid-cols-2 gap-1">
-							{
-								mainProducts.map((item) => (
-									<li>
-										<a href={item.href} class="product-card group/card flex flex-col rounded-xl p-2 transition-colors">
-											<ProductPreview kind={item.id as "desktop" | "zappers" | "plugins" | "automations"} />
-											<span class="text-ink mt-2.5 flex items-center gap-1.5 px-1 text-sm font-medium">
-												{item.title}
-												<span aria-hidden="true" class="text-muted transition-transform group-hover/card:translate-x-0.5">→</span>
-											</span>
-											<span class="text-muted mt-0.5 px-1 pb-1 text-[12.5px] leading-snug">{item.body}</span>
-										</a>
-									</li>
-								))
-							}
-						</ul>
-						<div class="product-side flex flex-col gap-1 rounded-xl p-2">
-							<span class="text-muted px-2 pt-1 pb-1.5 text-[11px] font-medium tracking-[0.08em] uppercase">{menu.moreLabel}</span>
-							{
-								sideProducts.map((item) => (
-									<a href={item.href} class="product-item hover:bg-surface flex gap-3 rounded-lg p-2 transition-colors">
-										<span class="product-icon">
-											<svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d={item.icon} /></svg>
-										</span>
-										<span>
-											<span class="text-ink flex items-center gap-1.5 text-sm font-medium">
-												{item.title}
-												{item.id === "cloud" && <span class="product-beta">{menu.betaLabel}</span>}
-											</span>
-											<span class="text-muted mt-0.5 block text-[12.5px] leading-snug">{item.body}</span>
-										</span>
-									</a>
-								))
-							}
-							<a href={localizedHref(CHANGELOG_PATH, locale)} class="product-feature group/feature relative mt-auto flex flex-col overflow-hidden rounded-lg p-3">
-								<span class="text-ink relative text-[13px] font-medium">{menu.featureTitle}</span>
-								<span class="text-ink-2 relative mt-1 text-[12px] leading-snug">{menu.featureBody}</span>
-								<span class="text-ink relative mt-2 inline-flex items-center gap-1 text-[12px] font-medium">
-									{menu.featureCta}
-									<span aria-hidden="true" class="transition-transform group-hover/feature:translate-x-0.5">→</span>
-								</span>
-							</a>
-						</div>
-					</div>
-				</div>
-			</div>
 			{
 				nav.map((item) => (
 					<a

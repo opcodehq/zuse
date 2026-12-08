@@ -42,6 +42,9 @@ export default function FeatureTabs({ tabs }: { tabs: { title: string; body: str
 	const [active, setActive] = useState(0);
 	const [run, setRun] = useState(0);
 	const [visible, setVisible] = useState(false);
+	// A keyboard user on the tabs holds the tour, so the focused tab never changes underneath them
+	const [held, setHeld] = useState(false);
+	const playing = visible && !held;
 	const root = useRef<HTMLDivElement>(null);
 
 	useEffect(() => {
@@ -56,13 +59,13 @@ export default function FeatureTabs({ tabs }: { tabs: { title: string; body: str
 	}, []);
 
 	useEffect(() => {
-		if (!visible) return;
+		if (!playing) return;
 		const timer = window.setTimeout(() => {
 			setActive((i) => (i + 1) % FEATURES.length);
 			setRun((n) => n + 1);
 		}, FEATURES[active].duration);
 		return () => window.clearTimeout(timer);
-	}, [active, visible, run]);
+	}, [active, playing, run]);
 
 	// Choosing a tab replays it and the tour carries on from there
 	const choose = (index: number) => {
@@ -75,7 +78,16 @@ export default function FeatureTabs({ tabs }: { tabs: { title: string; body: str
 
 	return (
 		<div ref={root} className="grid gap-10 lg:grid-cols-[320px_1fr] lg:items-center lg:gap-16">
-			<div role="tablist" aria-label="Product features" aria-orientation="vertical" className="flex flex-col">
+			<div
+				role="tablist"
+				aria-label="Product features"
+				aria-orientation="vertical"
+				className="flex flex-col"
+				onFocus={(event) => setHeld(event.target.matches(":focus-visible"))}
+				onBlur={(event) => {
+					if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setHeld(false);
+				}}
+			>
 				{FEATURES.map((f, i) => {
 					const selected = i === active;
 					return (
@@ -112,12 +124,12 @@ export default function FeatureTabs({ tabs }: { tabs: { title: string; body: str
 							</span>
 							{selected && (
 								<span
-									key={`${run}-${visible}`}
+									key={`${run}-${playing}`}
 									aria-hidden="true"
 									className="feature-progress bg-ink absolute top-0 left-0 w-px"
 									style={{
 										animationDuration: `${f.duration}ms`,
-										animationPlayState: visible ? "running" : "paused",
+										animationPlayState: playing ? "running" : "paused",
 									}}
 								/>
 							)}

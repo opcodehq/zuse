@@ -78,7 +78,7 @@ type Copy = { title: string; body: string };
 
 export default function DelegateFlow({ cards }: { cards: Copy[] }) {
 	const root = useRef<HTMLDivElement>(null);
-	const { t, loop } = useLoop(root, LOOP);
+	const { t, loop, still } = useLoop(root, LOOP);
 	const run = RUNS[loop % RUNS.length];
 
 	// Card 1: the mention
@@ -100,7 +100,7 @@ export default function DelegateFlow({ cards }: { cards: Copy[] }) {
 	const stage = t > 8400 ? 2 : t > 6900 ? 1 : 0;
 	const ready = t > 8900;
 
-	const fading = t > LOOP - 600 || t < 250;
+	const fading = !still && (t > LOOP - 600 || t < 250);
 	const active = !sent ? 0 : !reviewing ? 1 : 2;
 
 	return (

@@ -3,14 +3,15 @@ import { type RefObject, useEffect, useState } from "react";
 /**
  * A looping clock for the landing scenes. Returns the time into the current
  * loop and how many loops have played. It only runs while the element is on
- * screen, and under reduced motion it holds the last frame of the first loop.
+ * screen, and under reduced motion it holds the last frame of the first loop
+ * and sets `still`, so callers can skip their loop-reset fade.
  */
 export function useLoop(ref: RefObject<HTMLElement | null>, duration: number, tick = 50) {
-	const [state, setState] = useState({ t: 0, loop: 0 });
+	const [state, setState] = useState({ t: 0, loop: 0, still: false });
 
 	useEffect(() => {
 		if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-			setState({ t: duration - 1, loop: 0 });
+			setState({ t: duration - 1, loop: 0, still: true });
 			return;
 		}
 		let elapsed = 0;
@@ -22,7 +23,7 @@ export function useLoop(ref: RefObject<HTMLElement | null>, duration: number, ti
 			const now = performance.now();
 			elapsed += now - last;
 			last = now;
-			setState({ t: elapsed % duration, loop: Math.floor(elapsed / duration) });
+			setState({ t: elapsed % duration, loop: Math.floor(elapsed / duration), still: false });
 		};
 		const start = () => {
 			if (timer) return;
