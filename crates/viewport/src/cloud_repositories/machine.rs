@@ -64,7 +64,7 @@ impl MachineView {
         });
         let instructions = cx.new(|cx| {
             TextInput::script(
-                "How you like agents to work, in every repository. For example: keep commits small and run the tests you touched.",
+                "Add instructions for every repository",
                 window,
                 cx,
             )
@@ -72,7 +72,7 @@ impl MachineView {
         });
         let personal_instructions = cx.new(|cx| {
             TextInput::script(
-                "Your own preferences, added to the chats you start. For example: explain changes briefly and ask before large refactors.",
+                "Add instructions for chats you start",
                 window,
                 cx,
             )
