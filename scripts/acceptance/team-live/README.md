@@ -44,11 +44,11 @@ For a fresh run alongside an existing stack, set `ZUSE_TEAM_LIVE_DATABASE=zuse_t
 
 ```sh
 CARGO_TARGET_DIR="$PWD/.context/native-typecheck-target" \
-  cargo build --locked -p zuse --features zuse-engine/local-acceptance
+  cargo build --locked -p zuse --features zuse-engine/local-acceptance,zuse-engine/test-support
 python3 scripts/acceptance/team-live/desktop.py alice bruno chen dana eli
 ```
 
-The launcher starts one Xvfb display and one native application profile per person. Keep it running while driving the windows. `--binary`, `--state`, and `--ipc-port` select an alternate build, profile root, and first loopback IPC port. Each run records its displays and ports in `desktops.json`. The profile directories contain fixture sign-in material and belong in the disposable workspace.
+The plugin client’s `test-support` feature allows the local HTTP endpoint at `127.0.0.1`. The launcher starts one Xvfb display and one native application profile per person. Keep it and the stack launcher running while driving the windows. `--binary`, `--state`, and `--ipc-port` select an alternate build, profile root, and first loopback IPC port. Each run records its displays and ports in `desktops.json`. The profile directories contain fixture sign-in material and belong in the disposable workspace.
 
 ```json
 [
