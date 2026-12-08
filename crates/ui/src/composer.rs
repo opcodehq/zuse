@@ -10916,7 +10916,7 @@ impl Composer {
                 // Working overlay until the host executes the queued command —
                 // without it a remote send flashed Completed (and could ring
                 // the done-chime) in the queue→drain→sync gap.
-                s.begin_pending_send(&chat_id, &message_id, chrono::Utc::now());
+                s.begin_watched_pending_send(&chat_id, &message_id, chrono::Utc::now(), cx);
             }
             cx.notify();
         });
