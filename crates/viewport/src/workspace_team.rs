@@ -225,6 +225,10 @@ impl TeamCard {
             .and_then(|row| row["name"].as_str())
             .map(str::to_owned)
     }
+    /// The role confirmed for the selected workspace's current identity.
+    pub fn selected_workspace_role(&self) -> Option<&str> {
+        self.data["role"].as_str()
+    }
     pub fn current_name(&self) -> String {
         let selected = self.owner.as_ref().and_then(|(_, org)| org.as_deref());
         self.workspaces

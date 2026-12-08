@@ -568,7 +568,11 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let state = self.state.read(cx);
-        if state.cloud_user_id().is_none() {
+        if state.cloud_user_id().is_none()
+            || self.workspace_card.as_ref().is_some_and(|card| {
+                card.read(cx).selected_workspace_role() == Some("billing")
+            })
+        {
             return None;
         }
         // Background refreshes stay silent: the rows are already on screen
