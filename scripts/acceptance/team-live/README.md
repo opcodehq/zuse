@@ -35,3 +35,29 @@ The billing check simulates checkout plus signed subscription and invoice delive
 At the end of a metering run, leave the launcher running and run `python3 scripts/acceptance/team-live/launch.py --settle`. The fixture reports elapsed guest process time at the moment of sampling. The real billing worker settles that time using a simulated end of day for this database. Reports with an unknown guest exit are incomplete. Use a fresh database for another metering scenario on the same UTC day because the worker deduplicates settled machine windows.
 
 The browser driver uses the repository acceptance harness. Pass a JSON file with ordered steps as the first argument, followed by optional names to limit the run to selected people. Each step names a `person` and may include `click` coordinates, `press`, `type`, `scroll` as coordinates and vertical distance, `viewport` as width and height, `wait` in milliseconds, or `shot`. Capture the scene before choosing canvas coordinates. Browser owner links and stack logs live under `.context/live-test-1208/`. Screenshots are written to `shots/`. Keep the browser owner links private to the VM.
+
+## Native Linux desktop
+
+Start the same loopback stack with `launch.py --api-only` or use the running team stack. Use a checkout with the native Linux build dependencies in [Development](../../../internal-docs/development.md), Xvfb, ImageMagick and Python Xlib.
+
+```sh
+CARGO_TARGET_DIR="$PWD/.context/native-typecheck-target" \
+  cargo build --locked -p zuse --features zuse-engine/local-acceptance
+python3 scripts/acceptance/team-live/desktop.py alice bruno chen dana eli
+```
+
+The launcher starts one Xvfb display and one native application profile per person. Keep it running while driving the windows. `--binary`, `--state`, and `--ipc-port` select an alternate build, profile root, and first loopback IPC port. Each run records its displays and ports in `desktops.json`. The profile directories contain fixture sign-in material and belong in the disposable workspace.
+
+```json
+[
+  {"person": "alice", "shot": "alice-start.png"},
+  {"person": "alice", "press": "Control+Alt+w", "shot": "alice-switcher.png"},
+  {"person": "bruno", "click": [110, 250], "wait": 1000, "shot": "bruno-chat.png"}
+]
+```
+
+```sh
+python3 scripts/acceptance/team-live/desktop-driver.py steps.json
+```
+
+The driver accepts `move` and `click` as window coordinates, `press` as an X key name or chord, `type` as text available on the X keyboard mapping, and `scroll` as coordinates and signed wheel ticks. `wait` is in milliseconds. It captures each named PNG in `.context/live-test-1208/desktop/` by default. Set `--desktops` to the manifest of an alternate launcher and `--output` to a separate screenshot directory.
