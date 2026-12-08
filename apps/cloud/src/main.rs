@@ -1005,6 +1005,13 @@ async fn main() -> Result<()> {
             }
         }
         Command::BillingWorker { once } => {
+            #[cfg(feature = "local-acceptance")]
+            let fixture_settlement_time = env::var("ZUSE_LOCAL_SETTLE_AT_MS")
+                .ok()
+                .map(|time| time.parse::<i64>())
+                .transpose()?;
+            #[cfg(feature = "local-acceptance")]
+            anyhow::ensure!(fixture_settlement_time.is_none() || once, "Local settlement requires --once");
             let settings = zuse_cloud::billing::MeterExportConfig::from_env()?;
             let settlement = zuse_cloud::billing::BoxdSettlementConfig::from_env()?;
             let storage = zuse_cloud::billing::SnapshotSettlementConfig::from_env()?;
@@ -1043,10 +1050,13 @@ async fn main() -> Result<()> {
                 None
             };
             let provider = if settlement.is_some() {
-                Some(managed_boxd(
+                let provider = managed_boxd(
                     "Boxd settlement",
                     "Invalid Boxd settlement configuration",
-                )?)
+                )?;
+                #[cfg(feature = "local-acceptance")]
+                let provider = provider.with_local_usage_endpoint()?;
+                Some(provider)
             } else {
                 None
             };
@@ -1091,8 +1101,11 @@ async fn main() -> Result<()> {
                         }
                     }
                     if let (Some(provider), Some(config)) = (&provider, settlement) {
+                        let settlement_time = now_ms();
+                        #[cfg(feature = "local-acceptance")]
+                        let settlement_time = fixture_settlement_time.unwrap_or(settlement_time);
                         match control
-                            .settle_boxd_once(provider, config, now_ms(), pass)
+                            .settle_boxd_once(provider, config, settlement_time, pass)
                             .await
                         {
                             Ok(report) => {

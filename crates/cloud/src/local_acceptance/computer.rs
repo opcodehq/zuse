@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
+    io::Write,
     os::unix::fs::OpenOptionsExt,
     path::PathBuf,
     process::Stdio,
@@ -20,7 +21,24 @@ use zuse_protocol::cloud_computers::ProviderId;
 
 struct Computer {
     machine: Machine,
-    runtime: Option<Child>,
+    runtime: Option<RunningGuest>,
+}
+
+struct RunningGuest {
+    child: Child,
+    usage: File,
+}
+
+impl Drop for RunningGuest {
+    fn drop(&mut self) {
+        let now = chrono::Utc::now().timestamp_millis();
+        if self.child.try_wait().is_ok_and(|status| status.is_none()) {
+            let _ = self.child.start_kill();
+            let _ = writeln!(self.usage, "stop {now}");
+        } else {
+            let _ = writeln!(self.usage, "lost {now}");
+        }
+    }
 }
 
 pub struct LocalComputer {
@@ -88,7 +106,6 @@ impl LocalComputer {
             fs::create_dir_all(path).map_err(|_| ProviderError::Unavailable)?;
         }
         let boot = root.join("boot");
-        use std::io::Write as _;
         OpenOptions::new()
             .write(true)
             .create(true)
@@ -98,6 +115,11 @@ impl LocalComputer {
             .and_then(|mut file| file.write_all(launch.boot_token.as_bytes()))
             .map_err(|_| ProviderError::Unavailable)?;
         let log = File::create(root.join("runtime.log")).map_err(|_| ProviderError::Unavailable)?;
+        let mut usage = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(root.join("usage.log"))
+            .map_err(|_| ProviderError::Unavailable)?;
         let path = std::env::join_paths([
             self.harness_path.clone(),
             PathBuf::from("/usr/bin"),
@@ -141,7 +163,10 @@ impl LocalComputer {
             .kill_on_drop(true)
             .spawn()
             .map_err(|_| ProviderError::Unavailable)?;
-        computer.runtime = Some(child);
+        let pid = child.id().ok_or(ProviderError::Unavailable)?;
+        let now = chrono::Utc::now().timestamp_millis();
+        writeln!(usage, "start {now} {pid}").map_err(|_| ProviderError::Unavailable)?;
+        computer.runtime = Some(RunningGuest { child, usage });
         Ok(())
     }
 }

@@ -13,6 +13,8 @@ import time
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 from uuid import uuid4
 
+from metering import UsageReports
+
 PEOPLE = {"alice": "owner", "bruno": "member", "chen": "billing",
           "dana": "developer", "eli": "admin"}
 CLIENT = "client_team_live"
@@ -49,6 +51,7 @@ class Services:
                 self.add_member(WORKSPACE, user(person)["id"], role)
         self.invites = {}
         self.objects = {}
+        self.meter = UsageReports(root / "computers")
         self.subscriptions = {}
         self.checkouts = {}
         self.customers = {}
@@ -136,6 +139,20 @@ class Handler(BaseHTTPRequestHandler):
         get = method in ("GET", "HEAD")
         if path == "/health":
             return send(200, {"ok": True})
+        if path == "/fixture/freeze-usage" and method == "POST":
+            return send(200, {"timestampMs": server.meter.freeze()})
+        if path == "/boxd/token" and method == "POST":
+            if body.get("api_key") != "team-live-provider":
+                return send(403, {})
+            return send(200, {"token": "team-live-meter", "expires_at": int(time.time()) + 3600})
+        if parts[:2] == ["boxd", "boxd.api.v1.BoxdApi"] and method == "POST":
+            if self.headers.get("Authorization") != "Bearer team-live-meter":
+                return send(403, {})
+            try:
+                report = server.meter.rpc(parts[-1], content)
+            except (ValueError, IndexError, KeyError):
+                return send(400, {"error": "invalid_usage_report_request"})
+            return send(200, report, "application/grpc-web+proto")
         if path == f"/sso/jwks/{CLIENT}":
             return send(200, {"keys": [server.jwk]})
         if path.startswith("/fixture/sign-in/") and get:
@@ -372,18 +389,48 @@ class Handler(BaseHTTPRequestHandler):
             return send(200, repository)
         if path == "/repos/team-live/test/commits/main":
             return send(200, {"sha": (server.root / "repo-head").read_text().strip()})
+        if path == "/repos/team-live/test/pulls/1":
+            return send(200, {"number": 1, "state": "open", "draft": False,
+                              "title": "Team Live fixture PR",
+                              "html_url": "https://github.com/team-live/test/pull/1",
+                              "base": {"ref": "main", "repo": repository},
+                              "head": {"ref": "fixture-pr", "sha": (server.root / "repo-head").read_text().strip()}})
+        if path == "/repos/team-live/test/forks" and method == "POST":
+            actor = token.removeprefix("github-")
+            if token == actor or actor not in PEOPLE:
+                return send(403, {})
+            fork = server.root / f"fork-{actor}.git"
+            if not fork.exists():
+                run("/usr/bin/git", "clone", "--bare", str(server.root / "repo.git"), str(fork),
+                    stderr=subprocess.DEVNULL)
+            server.record(service="github", method=method, path=path, token=token)
+            return send(202, {**repository, "id": list(PEOPLE).index(actor) + 200,
+                              "full_name": f"{actor}/test", "fork": True, "parent": repository,
+                              "owner": {"id": list(PEOPLE).index(actor) + 101, "login": actor}})
         if path.startswith("/git/"):
             route, _, resource = path[len("/git/"):].partition(".git/")
-            if route != "team-live/test" or ".." in resource.split("/"):
+            owner, _, name = route.partition("/")
+            repo = "repo.git" if owner == "team-live" else f"fork-{owner}.git"
+            if (name != "test" or (owner != "team-live" and owner not in PEOPLE)
+                    or ".." in resource.split("/") or not (server.root / repo).is_dir()):
                 return send(404, {})
             receive = resource == "git-receive-pack" or query.get("service") == "git-receive-pack"
+            auth = self.headers.get("Authorization", "")
+            if auth.startswith("Basic "):
+                try:
+                    _, _, token = base64.b64decode(auth[6:], validate=True).decode().partition(":")
+                except (ValueError, UnicodeError):
+                    return send(400, {})
             if receive:
                 server.record(service="fork-push", method=method, path=path,
-                              token=self.headers.get("Authorization", ""))
+                              token=token if token in {f"github-{p}" for p in PEOPLE} else "")
+                if owner not in PEOPLE or token != f"github-{owner}":
+                    return send(401, {}, WWW_Authenticate='Basic realm="Team Live"')
             git_backend = Path(run("/usr/bin/git", "--exec-path").decode().strip()) / "git-http-backend"
             response = run(str(git_backend), input=content, env={
                 "PATH": "/usr/bin:/bin", "GIT_PROJECT_ROOT": str(server.root),
-                "GIT_HTTP_EXPORT_ALL": "1", "PATH_INFO": "/repo.git/" + resource,
+                "GIT_HTTP_EXPORT_ALL": "1", "PATH_INFO": f"/{repo}/{resource}",
+                "REMOTE_USER": owner if receive else "",
                 "REQUEST_METHOD": method, "QUERY_STRING": urlsplit(self.path).query,
                 "CONTENT_TYPE": self.headers.get("Content-Type", ""),
                 "CONTENT_LENGTH": str(len(content)),

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build and supervise the isolated team acceptance stack."""
 import argparse
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -185,6 +186,21 @@ def wait_http(url):
     raise RuntimeError(f"Service did not become ready at {url}")
 
 
+def settle():
+    snapshot = json_http(f"{DIRECTORY}/fixture/freeze-usage", {})
+    sampled_at = datetime.fromtimestamp(snapshot["timestampMs"] / 1000, timezone.utc)
+    start = sampled_at.replace(hour=0, minute=0, second=0, microsecond=0)
+    after_close = start + timedelta(days=1, hours=2)
+    env = {
+        **local_environment(),
+        "BOXD_BILLING_ENABLED": "true", "BOXD_ADAPTER_ENABLED": "true",
+        "BOXD_BILLING_CUTOVER_AT": start.isoformat(),
+        "BOXD_API_KEY": "team-live-provider", "BOXD_ORG": "team-live",
+        "ZUSE_LOCAL_SETTLE_AT_MS": str(int(after_close.timestamp() * 1000)),
+    }
+    subprocess.run([str(CLOUD), "billing-worker", "--once"], env=env, check=True)
+
+
 def stack(run_clients):
     env = local_environment()
     prepare_database()
@@ -273,7 +289,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--no-build", action="store_true")
     parser.add_argument("--api-only", action="store_true")
+    parser.add_argument("--settle", action="store_true", help="Settle measured fixture time as a closed UTC day")
     args = parser.parse_args()
+    if args.settle:
+        settle()
+        sys.exit(0)
     if not args.no_build:
         build()
     stack(not args.api_only)
