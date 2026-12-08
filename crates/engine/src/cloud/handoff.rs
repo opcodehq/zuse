@@ -3,6 +3,10 @@
 //! storage, and the folder the code lands in
 //! (`~/zuse/cloud/handoff/<owner>-<repo>/<chat>`, next to synced folders).
 //! The move itself (restore and adopt) is `rpc::cloud_move`.
+//!
+//! The way back up, a chat of this computer moving to a cloud computer, is
+//! [`ToCloud`]: a new computer, the handoff record, the checkpoint upload
+//! straight to object storage and the computer's import (`rpc::to_cloud`).
 use super::checkout_sync::repo;
 use super::*;
 use anyhow::Context;
@@ -240,6 +244,304 @@ impl Server for Api {
     }
 }
 
+/// What a move to the cloud needs from the API. A trait so tests can stand
+/// in for it.
+#[async_trait::async_trait]
+pub trait ToCloud: Send + Sync {
+    /// Start the new computer: `(workspace, its first conversation)`.
+    async fn create_computer(
+        &self,
+        create: &zuse_protocol::cloud::CloudWorkspaceCreateRequest,
+    ) -> Result<(String, String)>;
+    /// The handoff record and PUT links for the checkpoint's parts.
+    async fn start(&self, workspace: &str, request: &wire::CreateToCloud) -> Result<wire::Started>;
+    /// Every part is up.
+    async fn commit(&self, handoff_id: &str) -> Result<wire::Handoff>;
+    /// Wake the computer once it is ready and ask it to import the chat; it
+    /// reports on the record.
+    async fn import(&self, workspace: &str, handoff: &wire::Handoff) -> Result<()>;
+    async fn get(&self, handoff_id: &str) -> Result<wire::Handoff>;
+    async fn fail(&self, handoff_id: &str, reason: &str) -> Result<()>;
+    /// Admit one command for the computer's conversation, as the app's own
+    /// cloud commands are admitted.
+    async fn command(
+        &self,
+        workspace: &str,
+        request: zuse_protocol::cloud_task_commands::Request,
+    ) -> Result<()>;
+}
+
+/// The API, as the signed-in user on this computer, for a move to a new
+/// cloud computer.
+pub struct ToCloudApi {
+    api: Arc<CloudApi>,
+    auth: Auth,
+    account: String,
+    organization: Option<String>,
+}
+
+impl ToCloudApi {
+    pub fn new(
+        auth: Auth,
+        expected_account: &str,
+        expected_organization: Option<&str>,
+    ) -> Result<Self> {
+        let api = CloudApi::shared()?;
+        ensure!(
+            auth.workos_enabled() || api.loopback,
+            "Sign in to move chats to the cloud."
+        );
+        let account = auth
+            .user_id()
+            .ok_or_else(|| anyhow::anyhow!("Sign in to move chats to the cloud."))?;
+        let organization = auth.state().org_id().map(str::to_owned);
+        ensure!(
+            account == expected_account && organization.as_deref() == expected_organization,
+            "The account changed. Start the handoff again."
+        );
+        Ok(Self {
+            api,
+            auth,
+            account,
+            organization,
+        })
+    }
+
+    async fn call<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &[&str],
+        body: Option<Value>,
+    ) -> Result<T> {
+        let token = self
+            .auth
+            .access_token()
+            .await
+            .map_err(|_| anyhow::anyhow!("Sign in to move chats to the cloud."))?;
+        ensure!(
+            self.auth.user_id().as_deref() == Some(self.account.as_str())
+                && self.auth.state().org_id() == self.organization.as_deref(),
+            "The account changed. Start the handoff again."
+        );
+        let value = self
+            .api
+            .request_scoped(&token, path, body, self.organization.as_deref(), &[])
+            .await?;
+        serde_json::from_value(value).context("The cloud service sent an unexpected handoff.")
+    }
+}
+
+#[async_trait::async_trait]
+impl ToCloud for ToCloudApi {
+    async fn create_computer(
+        &self,
+        create: &zuse_protocol::cloud::CloudWorkspaceCreateRequest,
+    ) -> Result<(String, String)> {
+        let value: Value = self
+            .call(
+                &["v1", "cloud", "workspaces"],
+                Some(serde_json::to_value(create)?),
+            )
+            .await?;
+        let row = value.get("workspace").unwrap_or(&value);
+        let text = |key: &str| {
+            row[key]
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+        };
+        match (text("workspaceId"), text("initialSessionId")) {
+            (Some(workspace), Some(session)) => Ok((workspace, session)),
+            _ => anyhow::bail!("The cloud service didn't start a computer for this chat."),
+        }
+    }
+
+    async fn start(&self, workspace: &str, request: &wire::CreateToCloud) -> Result<wire::Started> {
+        self.call(
+            &[
+                "v1",
+                "cloud",
+                "workspaces",
+                workspace,
+                "handoffs",
+                "to-cloud",
+            ],
+            Some(serde_json::to_value(request)?),
+        )
+        .await
+    }
+
+    async fn commit(&self, handoff_id: &str) -> Result<wire::Handoff> {
+        self.call(
+            &["v1", "cloud", "handoffs", handoff_id, "commit"],
+            Some(json!({})),
+        )
+        .await
+    }
+
+    async fn import(&self, workspace: &str, handoff: &wire::Handoff) -> Result<()> {
+        let request = zuse_protocol::handoff::CloudImportRequest {
+            handoff_id: handoff.handoff_id.clone(),
+            chat_id: handoff.session_id.clone(),
+        };
+        let reply = environment::call_when_ready(
+            self.api.clone(),
+            &self.auth,
+            workspace,
+            zuse_protocol::handoff::IMPORT_CLOUD,
+            serde_json::to_value(request)?,
+            WAKE,
+        )
+        .await;
+        match reply {
+            Ok(_) => Ok(()),
+            Err(error)
+                if error
+                    .downcast_ref::<zuse_rpc::RpcError>()
+                    .is_some_and(|e| matches!(e, zuse_rpc::RpcError::UnknownMethod(_))) =>
+            {
+                anyhow::bail!(
+                    "{}",
+                    message(wire::RUNTIME_UPDATE_REQUIRED).unwrap_or_default()
+                )
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn get(&self, handoff_id: &str) -> Result<wire::Handoff> {
+        self.call(&["v1", "cloud", "handoffs", handoff_id], None)
+            .await
+    }
+
+    async fn fail(&self, handoff_id: &str, reason: &str) -> Result<()> {
+        let reason: String = reason.chars().take(300).collect();
+        let _: Value = self
+            .call(
+                &["v1", "cloud", "handoffs", handoff_id, "fail"],
+                Some(serde_json::to_value(wire::Fail { reason })?),
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn command(
+        &self,
+        workspace: &str,
+        request: zuse_protocol::cloud_task_commands::Request,
+    ) -> Result<()> {
+        let reply = task_commands::maybe_forward(
+            self.api.clone(),
+            self.auth.clone(),
+            self.account.clone(),
+            self.organization.clone(),
+            workspace.to_owned(),
+            zuse_protocol::methods::CLOUD_TASK_COMMAND,
+            json!({ "request": request }),
+            0,
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+        if let Some(zuse_rpc::RpcReply::Stream(mut stream)) = reply
+            && let Some(frame) = stream.next().await
+            && let Some(error) = frame["err"].as_str()
+        {
+            anyhow::bail!("{error}");
+        }
+        Ok(())
+    }
+}
+
+async fn put_part(
+    client: reqwest::Client,
+    link: wire::PartLink,
+    key: [u8; 32],
+    handoff: String,
+    file: PathBuf,
+    size: u64,
+) -> Result<()> {
+    let url = reqwest::Url::parse(&link.url)
+        .ok()
+        .filter(link_allowed)
+        .context("The checkpoint link is invalid.")?;
+    let seq = link.seq;
+    let sealed = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
+        let key = zeroize::Zeroizing::new(key);
+        let mut handle = std::fs::File::open(&file)?;
+        handle.seek(SeekFrom::Start(seq * wire::PART_BYTES))?;
+        let mut part = vec![0; wire::part_len(size, seq) as usize];
+        handle.read_exact(&mut part)?;
+        Ok(cipher::seal(&key, &handoff, seq, size, &part))
+    })
+    .await??;
+    let mut attempt = 0u64;
+    loop {
+        attempt += 1;
+        let failure = match client
+            .put(url.clone())
+            .header("if-none-match", "*")
+            .header(reqwest::header::CONTENT_LENGTH, sealed.len())
+            .body(sealed.clone())
+            .send()
+            .await
+        {
+            // 412: an earlier attempt already stored this same sealed part.
+            Ok(response)
+                if response.status().is_success()
+                    || response.status() == reqwest::StatusCode::PRECONDITION_FAILED =>
+            {
+                return Ok(());
+            }
+            Ok(response) if !response.status().is_server_error() => {
+                anyhow::bail!("The checkpoint upload failed ({}).", response.status())
+            }
+            Ok(response) => response.status().to_string(),
+            Err(error) => error.to_string(),
+        };
+        if attempt >= 3 {
+            anyhow::bail!("The checkpoint upload failed: {failure}");
+        }
+        tokio::time::sleep(Duration::from_millis(500 * attempt)).await;
+    }
+}
+
+/// Seal and PUT every part of `file` straight to object storage through the
+/// signed links. No byte passes through the API.
+pub async fn upload(links: &wire::Links, file: &Path) -> Result<()> {
+    let size = std::fs::metadata(file)?.len();
+    ensure!(
+        size > 0
+            && size == links.size_bytes
+            && links.part_bytes == wire::PART_BYTES
+            && links.parts.len() as u64 == wire::part_count(size)
+            && links
+                .parts
+                .iter()
+                .enumerate()
+                .all(|(index, link)| link.seq == index as u64),
+        "The cloud service sent invalid checkpoint links."
+    );
+    let key = zuse_protocol::cloud_assets::cipher::key(&links.key)
+        .context("The cloud service sent invalid checkpoint links.")?;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(300))
+        .build()?;
+    futures::stream::iter(links.parts.iter().cloned().map(|link| {
+        put_part(
+            client.clone(),
+            link,
+            key,
+            links.handoff_id.clone(),
+            file.to_path_buf(),
+            size,
+        )
+    }))
+    .buffer_unordered(PARALLEL)
+    .try_collect::<Vec<()>>()
+    .await?;
+    Ok(())
+}
+
 /// What a handoff error code means for the user, for codes the app knows.
 pub fn message(code: &str) -> Option<&'static str> {
     Some(match code {
@@ -413,28 +715,36 @@ pub fn prepare_folder(
         repo::Made::Clone => Made::Clone,
         _ => Made::Empty,
     };
-    if let Some(base) = base
-        && repo::commit(&path, base)?.is_none()
-    {
-        let shallow = repo::git_ok(&path, &["rev-parse", "--is-shallow-repository"])
-            .is_ok_and(|v| v == "true");
-        let mut args = vec!["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"];
-        if shallow {
-            args.push("--depth=1");
-        }
-        args.extend(["origin", base]);
-        repo::git_ok(&path, &args).with_context(|| {
-            format!(
-                "Couldn't fetch the chat's base commit {} from {repository}. Check this computer can reach the repository.",
-                &base[..12.min(base.len())]
-            )
-        })?;
-        ensure!(
-            repo::commit(&path, base)?.is_some(),
-            "The repository is missing the chat's base commit."
-        );
+    if let Some(base) = base {
+        fetch_base(&path, base, repository)?;
     }
     Ok((path, made))
+}
+
+/// Make sure checkout `path` holds commit `base`, fetching it from the
+/// checkout's `origin` (the Git host) with this computer's own credentials.
+pub fn fetch_base(path: &Path, base: &str, repository: &str) -> Result<()> {
+    if repo::commit(path, base)?.is_some() {
+        return Ok(());
+    }
+    let shallow =
+        repo::git_ok(path, &["rev-parse", "--is-shallow-repository"]).is_ok_and(|v| v == "true");
+    let mut args = vec!["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"];
+    if shallow {
+        args.push("--depth=1");
+    }
+    args.extend(["origin", base]);
+    repo::git_ok(path, &args).with_context(|| {
+        format!(
+            "Couldn't fetch the chat's base commit {} from {repository}. Check this computer can reach the repository.",
+            &base[..12.min(base.len())]
+        )
+    })?;
+    ensure!(
+        repo::commit(path, base)?.is_some(),
+        "The repository is missing the chat's base commit."
+    );
+    Ok(())
 }
 
 /// The "what moved" note the agent reads ahead of its next prompt.
@@ -444,8 +754,20 @@ pub fn what_moved(
     restored: &zuse_handoff::v2::Restored,
     device: &str,
 ) -> String {
+    what_moved_between(manifest, folder, restored, "a cloud computer", device)
+}
+
+/// The "what moved" note for a move from `from` to `to` ("a cloud computer",
+/// "this device", "a cloud computer").
+pub fn what_moved_between(
+    manifest: &zuse_handoff::v2::Manifest,
+    folder: &Path,
+    restored: &zuse_handoff::v2::Restored,
+    from: &str,
+    to: &str,
+) -> String {
     let mut note = format!(
-        "<handoff>\nThis chat just moved from a cloud computer to {device}. Your working folder is now {}.",
+        "<handoff>\nThis chat just moved from {from} to {to}. Your working folder is now {}.",
         restored.cwd.display()
     );
     if manifest.source_root != folder.to_string_lossy() {
@@ -457,7 +779,7 @@ pub fn what_moved(
     }
     match (&restored.branch, &manifest.branch) {
         (Some(here), Some(there)) if here != there => note.push_str(&format!(
-            "\nBranch: {here} (named {there} on the cloud computer; that name is taken here)."
+            "\nBranch: {here} (named {there} on {from}; that name is taken here)."
         )),
         (Some(here), _) => note.push_str(&format!("\nBranch: {here}.")),
         (None, _) => note.push_str("\nHEAD is detached, as it was."),
@@ -491,7 +813,7 @@ pub fn what_moved(
     note.push_str(&list("Untracked, still untracked", &moved.untracked));
     let left = zuse_handoff::v2::left_behind_by_reason(manifest);
     if !left.is_empty() || manifest.ignored_more > 0 {
-        note.push_str("\nLeft behind on the cloud computer:");
+        note.push_str(&format!("\nLeft behind on {from}:"));
         for (reason, paths) in &left {
             note.push_str(&list(&format!("- {reason}"), paths));
         }
@@ -511,9 +833,9 @@ pub fn what_moved(
     if conversation["approvalCancelled"] == true {
         note.push_str("\nA pending approval or question was cancelled by the move. Ask again if you still need it.");
     }
-    note.push_str(
-        "\nNothing that was running moved: dev servers, watchers and other processes stopped with the cloud computer. Ignored files such as dependencies and build output were not copied; reinstall or rebuild them here before relying on them.\n</handoff>",
-    );
+    note.push_str(&format!(
+        "\nNothing that was running moved: dev servers, watchers and other processes stayed on {from}. Ignored files such as dependencies and build output were not copied; reinstall or rebuild them here before relying on them.\n</handoff>"
+    ));
     note
 }
 

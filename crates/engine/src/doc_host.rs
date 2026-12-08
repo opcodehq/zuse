@@ -3947,6 +3947,9 @@ impl DocHost {
                 ));
             }
         }
+        if let Some(moved) = self.sessions().and_then(|s| s.chat_move(chat_id)) {
+            return Err(EngineError::Other(crate::sessions::moved_away(&moved)));
+        }
         Ok(())
     }
 

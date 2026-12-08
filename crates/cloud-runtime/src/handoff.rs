@@ -2,6 +2,10 @@
 //! a checkpoint and PUTs its sealed parts straight to object storage through
 //! links the API signs for that handoff; no checkpoint byte passes through
 //! the API (`zuse_protocol::cloud_handoff`).
+//!
+//! The other way, a device's chat moving here: the computer claims the
+//! device's uploaded checkpoint (signed GET links) and completes the move
+//! once it restored the chat.
 use crate::authority::Authority;
 use anyhow::{Context, Result, ensure};
 use futures::{StreamExt as _, TryStreamExt as _};
@@ -149,6 +153,47 @@ pub async fn upload(
             &["runtime", "handoffs", handoff, "commit"],
             &bootstrap.runtime_credential,
             &serde_json::json!({}),
+        )
+        .await?;
+    Ok(())
+}
+
+/// Claim a device's uploaded checkpoint for a move to this computer: its
+/// signed GET links.
+pub async fn claim(
+    authority: &Authority,
+    bootstrap: &CloudRuntimeBootstrap,
+    handoff: &str,
+) -> Result<wire::Claimed> {
+    serde_json::from_value(
+        authority
+            .post(
+                &bootstrap.workspace_id,
+                &["runtime", "handoffs", handoff, "claim"],
+                &bootstrap.runtime_credential,
+                &serde_json::json!({}),
+            )
+            .await?,
+    )
+    .context("runtime_handoff_links_invalid")
+}
+
+/// The device's chat is restored into conversation `session`: the API lets
+/// it take commands and deletes the checkpoint.
+pub async fn complete(
+    authority: &Authority,
+    bootstrap: &CloudRuntimeBootstrap,
+    handoff: &str,
+    session: &str,
+) -> Result<()> {
+    authority
+        .post(
+            &bootstrap.workspace_id,
+            &["runtime", "handoffs", handoff, "complete"],
+            &bootstrap.runtime_credential,
+            &serde_json::to_value(wire::RuntimeComplete {
+                session_id: session.into(),
+            })?,
         )
         .await?;
     Ok(())

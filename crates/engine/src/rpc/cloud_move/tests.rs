@@ -69,6 +69,9 @@ impl Server for Fake {
                 paused: false,
                 created_at: 1,
                 updated_at: 1,
+                direction: Default::default(),
+                source_device_id: None,
+                source_chat_id: None,
             };
         }
         Ok(handoff.clone())
@@ -385,6 +388,9 @@ async fn world_with(
             paused: false,
             created_at: 0,
             updated_at: 0,
+            direction: Default::default(),
+            source_device_id: None,
+            source_chat_id: None,
         }),
         upload: Mutex::new(None),
         repository: (crate::cloud::checkout_sync::normalize(HOST_URL), Some(url)),

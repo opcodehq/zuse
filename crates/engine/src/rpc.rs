@@ -66,6 +66,8 @@ mod git_workspace;
 pub mod handoff;
 mod list_watch;
 mod simulators;
+#[cfg(unix)]
+pub mod to_cloud;
 mod transcript_window;
 mod usage;
 mod visuals;
@@ -3005,6 +3007,18 @@ impl EngineRpc {
         #[cfg(unix)]
         if method == zuse_protocol::handoff::CLOUD_HANDOFF_STATUS {
             return self.cloud_handoff_status(params).await;
+        }
+        if method == zuse_protocol::handoff::MOVE_CHAT_TO_CLOUD {
+            #[cfg(unix)]
+            return self.move_chat_to_cloud(params).await;
+            #[cfg(not(unix))]
+            return Err(RpcError::Failed(
+                "Handing off to the cloud needs macOS or Linux.".into(),
+            ));
+        }
+        #[cfg(unix)]
+        if method == zuse_protocol::handoff::LOCAL_CHAT_MOVE {
+            return self.local_chat_move(params).await;
         }
         if method == zuse_protocol::handoff::MOVE_CLOUD_CHAT {
             #[cfg(unix)]
