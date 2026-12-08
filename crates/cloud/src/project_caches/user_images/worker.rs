@@ -116,6 +116,62 @@ pub(crate) async fn enqueue_on_tx(
     Ok(true)
 }
 
+/// Quick rebuilds after a setup script failed on the network, on top of the
+/// failed build itself. They don't count toward the hourly pass's
+/// `schedule::MAX_FAILED_ATTEMPTS`; a further network failure does.
+pub const NETWORK_RETRIES: i64 = 2;
+/// Wait before the first quick rebuild; doubles for the next one.
+pub const NETWORK_RETRY_MS: i64 = 120_000;
+
+/// SQL: network failures for these inputs (`$1` owner, `$2` provider, `$3`
+/// base release, `$4` script digest, `$5` network code) since the account's
+/// last "Rebuild now", that request included, other than image `$6`.
+const EARLIER_NETWORK_FAILURES: &str = "SELECT count(*) FROM cloud_machine_images WHERE owner_id=$1 AND provider=$2 AND base_release_id=$3 AND recipe_digest=$4 AND state='failed' AND error_code=$5 AND image_id<>$6 AND created_at>=coalesce((SELECT max(created_at) FROM cloud_machine_images WHERE owner_id=$1 AND provider=$2 AND reason='manual' AND state<>'superseded'),0)";
+
+/// A build whose setup failed on the network has just finished its cleanup:
+/// queue a fresh build of the account's current recipe on a new builder after
+/// a short backoff, at most [`NETWORK_RETRIES`] times for the same inputs.
+/// Returns whether one was queued.
+pub(crate) async fn retry_after_network_failure_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    failed: &Value,
+    now: i64,
+) -> Result<bool, ApiError> {
+    let field = |name: &str| failed[name].as_str();
+    let (Some(image), Some(owner), Some(provider), Some(base), Some(digest), Some(reason)) = (
+        field("image_id"),
+        field("owner_id"),
+        field("provider").and_then(provider_id),
+        field("base_release_id"),
+        field("recipe_digest"),
+        field("reason"),
+    ) else {
+        return Ok(false);
+    };
+    let earlier: i64 = sqlx::query_scalar(EARLIER_NETWORK_FAILURES)
+        .bind(owner)
+        .bind(provider.as_str())
+        .bind(base)
+        .bind(digest)
+        .bind(SETUP_NETWORK)
+        .bind(image)
+        .fetch_one(&mut **tx)
+        .await?;
+    if earlier >= NETWORK_RETRIES {
+        return Ok(false);
+    }
+    // A retried "Rebuild now" still builds an image identical to the ready
+    // one, but must not reset the failure count the way a new request does.
+    let reason = if reason == "manual" {
+        "refresh"
+    } else {
+        reason
+    };
+    let delay = NETWORK_RETRY_MS << earlier.clamp(0, 8);
+    tracing::info!(image = %image, attempt = earlier + 1, "User image setup hit a network error; rebuilding");
+    enqueue_on_tx(tx, owner, &[provider], reason, now + delay, now).await
+}
+
 /// The newest verified base a builder may start from, with its fresh-boot pins
 /// (root bases) or its admitted runtime (home-directory bases).
 pub(crate) fn base_from_row(row: &Value, provider: ProviderId) -> Option<ManagedBaseRelease> {
@@ -739,6 +795,9 @@ impl UserImageControl {
         sqlx::query("UPDATE cloud_machine_images SET phase=$3,state=$4,resources=$5,error_code=CASE WHEN $4='ready' THEN NULL ELSE coalesce($6,error_code) END,log_excerpt=coalesce($7,log_excerpt),retired_at=CASE WHEN $4='retired' THEN $8 ELSE retired_at END,next_attempt_at=$9,lease_id=NULL,lease_expires_at=NULL,updated_at=$8 WHERE image_id=$1 AND lease_id=$2")
             .bind(&id).bind(&lease).bind(&next_phase).bind(&next_state).bind(&merged).bind(error).bind(log)
             .bind(finished).bind(finished + wait).execute(&mut *tx).await?;
+        if next_state == "failed" && locked["error_code"] == SETUP_NETWORK {
+            retry_after_network_failure_tx(&mut tx, &locked, finished).await?;
+        }
         tx.commit().await?;
         if next_state == "ready" {
             tracing::info!(image = %id, "User image published");

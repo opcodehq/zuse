@@ -212,9 +212,10 @@ fn step_of(phase: &str) -> Option<usize> {
 /// so only codes that name their step map; others name none.
 pub fn failed_step(code: &str) -> Option<&'static str> {
     let phase = match code {
-        "user_image_setup_failed" | "user_image_setup_timeout" | "user_image_setup_interrupted" => {
-            "setup"
-        }
+        "user_image_setup_failed"
+        | "user_image_setup_timeout"
+        | "user_image_setup_interrupted"
+        | "user_image_setup_network" => "setup",
         "user_image_runtime_files_changed"
         | "user_image_runtime_started"
         | "user_image_processes_running"

@@ -119,6 +119,55 @@ fn log_excerpt_is_bounded_and_redacted() {
     assert!(!excerpt.contains('\x1b'));
 }
 
+#[test]
+fn setup_failures_on_the_network_are_told_apart_from_script_errors() {
+    for log in [
+        "Ign:1 http://deb.debian.org/debian bookworm InRelease\nErr:1 http://deb.debian.org/debian bookworm InRelease\n  Temporary failure resolving 'deb.debian.org'\nE: Failed to fetch\n",
+        "info: downloading installer\ncurl: (7) Failed to connect to static.rust-lang.org port 443: Network is unreachable\n",
+        "error: could not download file from 'https://static.rust-lang.org/dist/channel-rust-stable.toml.sha256'\ncaused by: error sending request: dns error: failed to lookup address information\n",
+        "npm error code EAI_AGAIN\nnpm error request to https://registry.npmjs.org/pnpm failed\n",
+        "fatal: unable to access 'https://github.com/a/b/': Could not resolve host: github.com\n",
+        "zuse-image: network unreachable after 60s; running setup anyway\n+ make\nmake: *** No rule to make target\n",
+    ] {
+        assert_eq!(setup_failure(Some(100), Some(log)), SETUP_NETWORK, "{log}");
+    }
+    for log in [
+        "E: Unable to locate package nope\n",
+        "error[E0425]: cannot find value `x` in this scope\n",
+        "curl: (22) The requested URL returned error: 404\n",
+    ] {
+        assert_eq!(setup_failure(Some(1), Some(log)), "user_image_setup_failed");
+    }
+    assert_eq!(setup_failure(Some(1), None), "user_image_setup_failed");
+    // A timeout stays a timeout whatever it printed.
+    assert_eq!(
+        setup_failure(Some(124), Some("Network is unreachable")),
+        "user_image_setup_timeout"
+    );
+    // An old warning the script recovered from doesn't decide a later failure.
+    let recovered = format!(
+        "W: Temporary failure resolving 'deb.debian.org'\n{}E: Unable to locate package nope\n",
+        "Get: ok\n".repeat(60)
+    );
+    assert_eq!(
+        setup_failure(Some(100), Some(&recovered)),
+        "user_image_setup_failed"
+    );
+}
+
+#[test]
+fn quick_network_rebuilds_cost_one_hourly_attempt() {
+    use super::schedule::{MAX_FAILED_ATTEMPTS, counted_failures};
+    assert_eq!(counted_failures(0, 0), 0);
+    assert_eq!(counted_failures(2, 0), 2);
+    // One failure and its two quick rebuilds count once.
+    assert_eq!(counted_failures(3, 3), 1);
+    assert_eq!(counted_failures(4, 3), 2);
+    // Network failures beyond the quick rebuilds count again, so a script
+    // that always fails on the network still stops.
+    assert_eq!(counted_failures(5, 5), MAX_FAILED_ATTEMPTS);
+}
+
 /// What the guest answers, per build.
 #[derive(Clone)]
 pub(super) struct Guest {
@@ -632,6 +681,14 @@ async fn boxd_rejects_images_that_changed_the_runtime_or_leaked_state() {
                 ..Default::default()
             },
             ("setup", "user_image_setup_timeout"),
+        ),
+        (
+            Guest {
+                setup_exit: 100,
+                setup_log: "Err:1 http://deb.debian.org bookworm InRelease\n  Temporary failure resolving 'deb.debian.org'\n".into(),
+                ..Default::default()
+            },
+            ("setup", SETUP_NETWORK),
         ),
         (
             Guest {

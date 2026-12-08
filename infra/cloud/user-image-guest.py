@@ -8,7 +8,9 @@ made from the captured snapshot:
   pins PINS_JSON       pinned runtime/supervisor/unit/helper/manifest files are
                        byte-identical to the base (same checks as fresh boot)
   setup-start SECONDS  run /opt/zuse/user-image/setup.sh once as `zuse` (who has
-                       sudo) under a time limit, detached from the exec session
+                       sudo) under a time limit, detached from the exec session,
+                       after waiting for a working network and with retries
+                       around curl, git and apt for the length of the run
   setup-status         not-started | running | exited (with exit code and a
                        bounded log tail) | lost
   sanitize PINS_JSON   stop leftover user processes, require the runtime unit
@@ -37,7 +39,7 @@ cleanliness check refuses any repository whose config could hold one.
 The resident supervisor is deliberately never started on the builder, so the
 captured image is in the same stopped state as the base itself.
 """
-import hashlib, json, os, pwd, re, shutil, signal, stat, subprocess, sys, tarfile, time
+import hashlib, json, os, pwd, re, shutil, signal, socket, stat, subprocess, sys, tarfile, time
 from pathlib import Path
 
 VERSION = 1
@@ -93,6 +95,64 @@ REPO_MEMBER = re.compile(
     r'|objects/[0-9a-f]{2}/[0-9a-f]{38,62}|refs|refs/heads|refs/tags|refs/heads/[A-Za-z0-9._/+-]+)$')
 REPO_CONFIG_MARKERS = ('url', 'remote', 'credential', 'extraheader', 'http', '@', 'include', 'hookspath',
                        'fsmonitor', 'sshcommand', 'askpass', 'proxy')
+
+# Network-bound setup. Provider DNS and routing can lag a fresh boot by
+# seconds, and a lookup can fail at any time; the script itself is not ours
+# to change, so the runner waits for a working network first and puts retries
+# around the common download tools for the length of the run.
+NETWORK_PROBES = (('github.com', 443), ('deb.debian.org', 443), ('static.rust-lang.org', 443))
+NETWORK_WAIT_SECONDS = 60
+NETWORK_UNREACHABLE = 'zuse-image: network unreachable after {}s; running setup anyway\n'
+# Retry counts read by tools that have one (sudo drops them; apt uses APT_RETRIES).
+RETRY_ENVIRONMENT = ('RUSTUP_MAX_RETRIES=8', 'CARGO_NET_RETRY=8', 'npm_config_fetch_retries=6')
+APT_RETRIES = '/etc/apt/apt.conf.d/80zuse-user-image-network'
+APT_RETRIES_TEXT = 'Acquire::Retries "6";\n'
+# Wrappers found first on PATH during setup; removed afterwards.
+RETRY_BIN = '/opt/zuse/user-image-network'
+RETRY_PRELUDE = r"""#!/bin/bash
+# Image setup only: retry this command through transient network failures.
+IFS=: read -ra parts <<<"$PATH"
+kept=()
+for part in "${parts[@]}"; do [[ $part == "@DIR@" ]] || kept+=("$part"); done
+PATH=$(IFS=:; printf %s "${kept[*]}")
+export PATH
+real=$(command -v @NAME@) || { echo "@NAME@: command not found" >&2; exit 127; }
+"""
+# curl: retry only failures before any data moved (proxy/host lookup,
+# connect, TLS handshake), so a piped download is never written twice.
+RETRY_CURL = RETRY_PRELUDE + r"""attempt=1
+while :; do
+  "$real" "$@"
+  code=$?
+  case $code in 5|6|7|35) ;; *) exit "$code" ;; esac
+  (( attempt >= 5 )) && exit "$code"
+  echo "zuse-image: curl network error (exit $code), retry $attempt in $((2 ** attempt))s" >&2
+  sleep $((2 ** attempt))
+  attempt=$((attempt + 1))
+done
+"""
+# git: retry network subcommands whose error output names a network failure.
+RETRY_GIT = RETRY_PRELUDE + r"""network=0
+for arg in "$@"; do
+  case $arg in clone|fetch|pull|ls-remote|submodule|lfs) network=1; break ;; esac
+done
+(( network )) || exec "$real" "$@"
+errors=$(mktemp) || exec "$real" "$@"
+trap 'rm -f "$errors"' EXIT
+attempt=1
+while :; do
+  "$real" "$@" 2>"$errors"
+  code=$?
+  cat "$errors" >&2
+  (( code == 0 )) && exit 0
+  grep -qiE 'could not resolve host|temporary failure in name resolution|name or service not known|network is unreachable|no route to host|connection timed out|connection reset|failed to connect' "$errors" || exit "$code"
+  (( attempt >= 5 )) && exit "$code"
+  echo "zuse-image: git network error, retry $attempt in $((2 ** attempt))s" >&2
+  sleep $((2 ** attempt))
+  attempt=$((attempt + 1))
+done
+"""
+RETRY_WRAPPERS = {'curl': RETRY_CURL, 'git': RETRY_GIT}
 
 
 class Rejected(Exception):
@@ -250,7 +310,7 @@ def leftovers(layout):
     ssh = layout.home / '.ssh'
     if os.path.lexists(ssh) and (ssh.is_symlink() or not ssh.is_dir() or any(ssh.iterdir())):
         found.append('~/.ssh')
-    for name in ('/root/.bash_history', '/root/.python_history', '/root/.lesshst', JOURNAL):
+    for name in ('/root/.bash_history', '/root/.python_history', '/root/.lesshst', JOURNAL, RETRY_BIN, APT_RETRIES):
         if os.path.lexists(layout.at(name)):
             found.append(name)
     for name in ('.npmrc', '.yarnrc', '.yarnrc.yml'):
@@ -379,22 +439,74 @@ def resolver_fallback(runtime=RUNTIME):
         return False
 
 
-def setup_run(layout, seconds):
+def network_ready(probes=NETWORK_PROBES, budget=NETWORK_WAIT_SECONDS, connect=socket.create_connection,
+                  clock=time.monotonic, sleep=time.sleep):
+    """Wait up to `budget` seconds until one probe resolves and connects."""
+    deadline = clock() + budget
+    delay = 1
+    while True:
+        for host, port in probes:
+            try:
+                connect((host, port), timeout=5).close()
+                return True
+            except OSError:
+                pass
+        if clock() + delay > deadline:
+            return False
+        sleep(delay)
+        delay = min(delay * 2, 8)
+
+
+def install_network_retries(layout):
+    """Retry wrappers and apt's retry count for the length of the setup run."""
+    remove_network_retries(layout)
+    directory = layout.at(RETRY_BIN)
+    directory.mkdir(mode=0o755, parents=True)
+    directory.chmod(0o755)
+    for name, text in RETRY_WRAPPERS.items():
+        path = directory / name
+        path.write_text(text.replace('@DIR@', RETRY_BIN).replace('@NAME@', name))
+        path.chmod(0o755)
+    apt = layout.at(APT_RETRIES)
+    if apt.parent.is_dir() and not apt.parent.is_symlink():
+        apt.write_text(APT_RETRIES_TEXT)
+        apt.chmod(0o644)
+
+
+def remove_network_retries(layout):
+    for path in (layout.at(RETRY_BIN), layout.at(APT_RETRIES)):
+        if os.path.lexists(path):
+            remove(path)
+
+
+def setup_command(journal, seconds):
+    environment = ['HOME=' + HOME, 'USER=' + USER, 'LOGNAME=' + USER, 'SHELL=/bin/bash',
+                   'PATH=' + RETRY_BIN + ':/home/zuse/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+                   'LANG=C.UTF-8', 'DEBIAN_FRONTEND=noninteractive', 'CI=1', *RETRY_ENVIRONMENT]
+    # sudo and PAM may hand `zuse` a group-writable umask; agents refuse
+    # profiles made under it, so the script always runs under 022.
+    return ['/usr/bin/timeout', '--kill-after=30', str(seconds), '/usr/bin/sudo', '-n', '-u', USER, '-H',
+            '/usr/bin/env', '-i', *environment, '/bin/bash', '--noprofile', '--norc', '-c',
+            f'umask {SETUP_UMASK} && exec /bin/bash --noprofile --norc -e "$0"', str(journal / 'setup.sh')]
+
+
+def setup_run(layout, seconds, ready=network_ready):
     """Runs detached as root: the script runs as `zuse`, output to the log."""
     journal = layout.journal
     (journal / 'runner.pid').write_text(str(os.getpid()))
     resolver_fallback()
-    environment = ['HOME=' + HOME, 'USER=' + USER, 'LOGNAME=' + USER, 'SHELL=/bin/bash',
-                   'PATH=/home/zuse/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
-                   'LANG=C.UTF-8', 'DEBIAN_FRONTEND=noninteractive', 'CI=1']
-    # sudo and PAM may hand `zuse` a group-writable umask; agents refuse
-    # profiles made under it, so the script always runs under 022.
-    command = ['/usr/bin/timeout', '--kill-after=30', str(seconds), '/usr/bin/sudo', '-n', '-u', USER, '-H',
-               '/usr/bin/env', '-i', *environment, '/bin/bash', '--noprofile', '--norc', '-c',
-               f'umask {SETUP_UMASK} && exec /bin/bash --noprofile --norc -e "$0"', str(journal / 'setup.sh')]
-    with open(journal / 'setup.log', 'wb') as log:
-        code = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                              cwd=HOME).returncode
+    reachable = ready()
+    install_network_retries(layout)
+    try:
+        with open(journal / 'setup.log', 'wb') as log:
+            if not reachable:
+                # The control plane reads this line as a network failure.
+                log.write(NETWORK_UNREACHABLE.format(NETWORK_WAIT_SECONDS).encode())
+                log.flush()
+            code = subprocess.run(setup_command(journal, seconds), stdin=subprocess.DEVNULL, stdout=log,
+                                  stderr=subprocess.STDOUT, cwd=HOME).returncode
+    finally:
+        remove_network_retries(layout)
     temporary = journal / '.exit.tmp'
     temporary.write_text(json.dumps({'version': VERSION, 'exitCode': code}))
     os.replace(temporary, journal / 'exit.json')
@@ -478,6 +590,8 @@ def sanitize(layout, host, pins):
             for entry in directory.iterdir():
                 remove(entry)
     normalize_profiles(layout)
+    # A runner that died mid-script leaves its retry wrappers behind.
+    remove_network_retries(layout)
     remove(layout.journal)
     verify_pins(layout, pins)
     require(not leftovers(layout), 'user_image_sanitize_incomplete')

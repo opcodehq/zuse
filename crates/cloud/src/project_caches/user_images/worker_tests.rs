@@ -243,3 +243,97 @@ async fn saved_setup_script_builds_one_verified_image_and_failures_keep_it() {
     assert_eq!(all[2]["identity_key"], all[0]["identity_key"]);
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn setup_network_failures_rebuild_within_minutes_up_to_a_cap() {
+    let db = Database::new("uimg_net").await;
+    let pool = db.pool.clone();
+    db.base("base-v1", "base-snapshot", 1).await;
+    let host = FakeHost::new();
+    let control = control(&pool, &host);
+    {
+        let mut state = host.0.lock().unwrap();
+        state.guest.setup_exit = 100;
+        state.guest.setup_log =
+            "Err:1 http://deb.debian.org/debian bookworm InRelease\n  Temporary failure resolving 'deb.debian.org'\nE: Failed to fetch\n".into();
+    }
+    save(&pool, "user-alice", 0, "apt-get update", 1_000).await;
+    let mut now = 1_000 + SAVE_DEBOUNCE_MS;
+    let mut all = Vec::new();
+    for _ in 0..30 {
+        now = run(&control, now, 1).await;
+        all = images(&pool).await;
+        if all.len() > 1 {
+            break;
+        }
+    }
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert_eq!(
+        (all[0]["state"].as_str(), all[0]["error_code"].as_str()),
+        (Some("failed"), Some(SETUP_NETWORK))
+    );
+    // A fresh build waits a short backoff from the failure, not an hour.
+    assert_eq!(all[1]["state"], "queued");
+    assert_eq!(all[1]["reason"], "recipe");
+    assert_eq!(
+        all[1]["next_attempt_at"].as_i64().unwrap(),
+        all[0]["updated_at"].as_i64().unwrap() + NETWORK_RETRY_MS
+    );
+    {
+        let state = host.0.lock().unwrap();
+        assert!(state.machines.is_empty(), "the failed builder is gone");
+    }
+
+    // Two quick rebuilds, then it stops: the hourly pass takes over.
+    let now = run(&control, now, 120).await;
+    let all = images(&pool).await;
+    let failed: Vec<_> = all
+        .iter()
+        .filter(|i| i["state"] == "failed" && i["error_code"] == SETUP_NETWORK)
+        .collect();
+    assert_eq!(failed.len() as i64, 1 + NETWORK_RETRIES, "{all:?}");
+    assert!(all.iter().all(|i| i["state"] == "failed"), "{all:?}");
+    assert_eq!(host.0.lock().unwrap().creates, 3, "one builder per attempt");
+    // Each rebuild is queued as its predecessor fails; the second waits twice as long.
+    for (earlier, later, wait) in [(0, 1, NETWORK_RETRY_MS), (1, 2, 2 * NETWORK_RETRY_MS)] {
+        let failed_at = all[earlier]["updated_at"].as_i64().unwrap();
+        assert_eq!(all[later]["created_at"].as_i64().unwrap(), failed_at);
+        assert!(all[later]["started_at"].as_i64().unwrap() >= failed_at + wait);
+    }
+
+    // A blip that clears: the quick rebuild publishes the image.
+    host.0.lock().unwrap().guest.setup_log =
+        "curl: (7) Failed to connect to sh.rustup.rs port 443: Network is unreachable\n".into();
+    save(
+        &pool,
+        "user-alice",
+        1,
+        "curl -fsSL https://sh.rustup.rs | sh",
+        now,
+    )
+    .await;
+    let mut now = run(&control, now + SAVE_DEBOUNCE_MS, 1).await;
+    for _ in 0..40 {
+        now = run(&control, now, 1).await;
+        let queued: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM cloud_machine_images WHERE state='queued')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        if queued {
+            break;
+        }
+    }
+    host.0.lock().unwrap().guest.setup_exit = 0;
+    run(&control, now, 60).await;
+    let all = images(&pool).await;
+    let last = all.last().unwrap();
+    assert_eq!(last["state"], "ready", "{all:?}");
+    assert_eq!(
+        last["plan"]["setupScript"],
+        "curl -fsSL https://sh.rustup.rs | sh"
+    );
+    db.drop().await;
+}

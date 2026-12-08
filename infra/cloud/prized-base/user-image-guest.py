@@ -28,7 +28,7 @@ managed tree (~/.zuse minus its state folders) must be byte-identical to the
 fork it started from. Nothing here reads or writes a secret; the builder has
 no task, agent or Git credential.
 """
-import hashlib, json, os, shutil, signal, stat, subprocess, sys, time
+import hashlib, json, os, shutil, signal, socket, stat, subprocess, sys, time
 from pathlib import Path
 
 VERSION = 1
@@ -63,6 +63,55 @@ AGENT_PROFILES = ('.codex', '.claude', '.agents', '.grok', '.cursor', '.gemini',
 SETUP_UMASK = '022'
 TOKEN_LINES = ('_authToken', '_auth=', '_auth =', '_password', 'always-auth')
 PATH = HOME + '/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+# Network-bound setup: wait for a working network before the script, and put
+# retries around the common download tools for the length of the run. Same
+# rules as the root guest helper; the wrappers live in the journal, which
+# sanitize removes.
+NETWORK_PROBES = (('github.com', 443), ('deb.debian.org', 443), ('static.rust-lang.org', 443))
+NETWORK_WAIT_SECONDS = 60
+NETWORK_UNREACHABLE = 'zuse-image: network unreachable after {}s; running setup anyway\n'
+RETRY_ENVIRONMENT = ('RUSTUP_MAX_RETRIES=8', 'CARGO_NET_RETRY=8', 'npm_config_fetch_retries=6')
+RETRY_PRELUDE = r"""#!/bin/bash
+# Image setup only: retry this command through transient network failures.
+IFS=: read -ra parts <<<"$PATH"
+kept=()
+for part in "${parts[@]}"; do [[ $part == "@DIR@" ]] || kept+=("$part"); done
+PATH=$(IFS=:; printf %s "${kept[*]}")
+export PATH
+real=$(command -v @NAME@) || { echo "@NAME@: command not found" >&2; exit 127; }
+"""
+RETRY_CURL = RETRY_PRELUDE + r"""attempt=1
+while :; do
+  "$real" "$@"
+  code=$?
+  case $code in 5|6|7|35) ;; *) exit "$code" ;; esac
+  (( attempt >= 5 )) && exit "$code"
+  echo "zuse-image: curl network error (exit $code), retry $attempt in $((2 ** attempt))s" >&2
+  sleep $((2 ** attempt))
+  attempt=$((attempt + 1))
+done
+"""
+RETRY_GIT = RETRY_PRELUDE + r"""network=0
+for arg in "$@"; do
+  case $arg in clone|fetch|pull|ls-remote|submodule|lfs) network=1; break ;; esac
+done
+(( network )) || exec "$real" "$@"
+errors=$(mktemp) || exec "$real" "$@"
+trap 'rm -f "$errors"' EXIT
+attempt=1
+while :; do
+  "$real" "$@" 2>"$errors"
+  code=$?
+  cat "$errors" >&2
+  (( code == 0 )) && exit 0
+  grep -qiE 'could not resolve host|temporary failure in name resolution|name or service not known|network is unreachable|no route to host|connection timed out|connection reset|failed to connect' "$errors" || exit "$code"
+  (( attempt >= 5 )) && exit "$code"
+  echo "zuse-image: git network error, retry $attempt in $((2 ** attempt))s" >&2
+  sleep $((2 ** attempt))
+  attempt=$((attempt + 1))
+done
+"""
+RETRY_WRAPPERS = {'curl': RETRY_CURL, 'git': RETRY_GIT}
 
 
 class Rejected(Exception):
@@ -363,19 +412,60 @@ def setup_start(layout, host, seconds):
     return {'version': VERSION, 'state': 'running'}
 
 
-def setup_run(layout, seconds):
+def network_ready(probes=NETWORK_PROBES, budget=NETWORK_WAIT_SECONDS, connect=socket.create_connection,
+                  clock=time.monotonic, sleep=time.sleep):
+    """Wait up to `budget` seconds until one probe resolves and connects."""
+    deadline = clock() + budget
+    delay = 1
+    while True:
+        for host, port in probes:
+            try:
+                connect((host, port), timeout=5).close()
+                return True
+            except OSError:
+                pass
+        if clock() + delay > deadline:
+            return False
+        sleep(delay)
+        delay = min(delay * 2, 8)
+
+
+def install_network_retries(layout):
+    """Retry wrappers in the journal; returns their directory."""
+    directory = layout.journal / 'network'
+    if os.path.lexists(directory):
+        remove(directory)
+    directory.mkdir(mode=0o755)
+    for name, text in RETRY_WRAPPERS.items():
+        path = directory / name
+        path.write_text(text.replace('@DIR@', str(directory)).replace('@NAME@', name))
+        path.chmod(0o755)
+    return directory
+
+
+def setup_command(layout, seconds, retries):
+    environment = ['HOME=' + str(layout.home), 'USER=' + USER, 'LOGNAME=' + USER, 'SHELL=/bin/bash',
+                   'PATH=' + str(retries) + ':' + PATH, 'LANG=C.UTF-8', 'CI=1', *RETRY_ENVIRONMENT]
+    # Agents refuse profiles made under a group-writable umask.
+    return ['/usr/bin/timeout', '--kill-after=30', str(seconds), '/usr/bin/env', '-i', *environment,
+            '/bin/bash', '--noprofile', '--norc', '-c',
+            f'umask {SETUP_UMASK} && exec /bin/bash --noprofile --norc -e "$0"', str(layout.journal / 'setup.sh')]
+
+
+def setup_run(layout, seconds, ready=network_ready):
     """Runs detached: the script's output goes to the journal's log."""
     journal = layout.journal
     (journal / 'runner.pid').write_text(str(os.getpid()))
-    environment = ['HOME=' + str(layout.home), 'USER=' + USER, 'LOGNAME=' + USER, 'SHELL=/bin/bash',
-                   'PATH=' + PATH, 'LANG=C.UTF-8', 'CI=1']
-    # Agents refuse profiles made under a group-writable umask.
-    command = ['/usr/bin/timeout', '--kill-after=30', str(seconds), '/usr/bin/env', '-i', *environment,
-               '/bin/bash', '--noprofile', '--norc', '-c',
-               f'umask {SETUP_UMASK} && exec /bin/bash --noprofile --norc -e "$0"', str(journal / 'setup.sh')]
+    reachable = ready()
+    retries = install_network_retries(layout)
     with open(journal / 'setup.log', 'wb') as log:
-        code = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                              cwd=str(layout.home)).returncode
+        if not reachable:
+            # The control plane reads this line as a network failure.
+            log.write(NETWORK_UNREACHABLE.format(NETWORK_WAIT_SECONDS).encode())
+            log.flush()
+        code = subprocess.run(setup_command(layout, seconds, retries), stdin=subprocess.DEVNULL, stdout=log,
+                              stderr=subprocess.STDOUT, cwd=str(layout.home)).returncode
+    remove(retries)
     temporary = journal / '.exit.tmp'
     temporary.write_text(json.dumps({'version': VERSION, 'exitCode': code}))
     os.replace(temporary, journal / 'exit.json')

@@ -8,9 +8,10 @@
 //! older than `repositories::MAX_AGE_MS`. Inactive accounts are rebuilt lazily when they
 //! start their next computer. A failed build keeps the previous image
 //! serving and is retried on later passes with exponential backoff, at most
-//! `MAX_FAILED_ATTEMPTS` times for the same inputs. Images no computer
-//! references and no admission can select are retired and their provider
-//! snapshots deleted.
+//! `MAX_FAILED_ATTEMPTS` times for the same inputs. A setup script that failed
+//! on the network is rebuilt within minutes instead (`worker::NETWORK_RETRIES`).
+//! Images no computer references and no admission can select are retired and
+//! their provider snapshots deleted.
 use super::worker::{UserImageControl, enqueue_on_tx};
 use super::*;
 use serde_json::json;
@@ -92,13 +93,15 @@ pub(crate) async fn stale_reason_tx(
         Some((_, built, _, _, _)) if built == digest => "base",
         _ => "recipe",
     };
-    let (failures, last): (i64, Option<i64>) = sqlx::query_as("SELECT count(*),max(updated_at) FROM cloud_machine_images WHERE owner_id=$1 AND provider=$2 AND base_release_id=$3 AND recipe_digest=$4 AND state='failed' AND created_at>coalesce((SELECT max(created_at) FROM cloud_machine_images WHERE owner_id=$1 AND provider=$2 AND reason='manual' AND state<>'superseded'),0)")
+    let (failures, network, last): (i64, i64, Option<i64>) = sqlx::query_as("SELECT count(*),count(*) FILTER (WHERE error_code=$5),max(updated_at) FROM cloud_machine_images WHERE owner_id=$1 AND provider=$2 AND base_release_id=$3 AND recipe_digest=$4 AND state='failed' AND created_at>coalesce((SELECT max(created_at) FROM cloud_machine_images WHERE owner_id=$1 AND provider=$2 AND reason='manual' AND state<>'superseded'),0)")
         .bind(owner)
         .bind(provider)
         .bind(&newest)
         .bind(digest)
+        .bind(SETUP_NETWORK)
         .fetch_one(&mut **tx)
         .await?;
+    let failures = counted_failures(failures, network);
     if failures >= MAX_FAILED_ATTEMPTS
         || last
             .is_some_and(|at| now < at + SCHEDULE_INTERVAL_MS * (1 << (failures - 1).clamp(0, 8)))
@@ -106,6 +109,13 @@ pub(crate) async fn stale_reason_tx(
         return Ok(None);
     }
     Ok(Some(reason))
+}
+
+/// Failures that count toward [`MAX_FAILED_ATTEMPTS`]: all of them but the
+/// quick network rebuilds (`worker::NETWORK_RETRIES`) that follow a first
+/// network failure, so a network blip costs one attempt, not three.
+pub(crate) fn counted_failures(failures: i64, network: i64) -> i64 {
+    failures - (network - 1).clamp(0, super::worker::NETWORK_RETRIES)
 }
 
 /// Lazy rebuild for an account starting a computer: same staleness rule as

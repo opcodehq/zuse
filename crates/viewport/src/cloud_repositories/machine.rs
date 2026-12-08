@@ -174,6 +174,9 @@ pub(super) fn error_copy(code: &str) -> &'static str {
         "user_image_setup_interrupted" => {
             "The build machine stopped while the script ran. Rebuild to try again."
         }
+        "user_image_setup_network" => {
+            "The build machine lost its network connection while the script ran. Zuse tries again automatically."
+        }
         "user_image_runtime_files_changed" => {
             "The setup script changed Zuse's own runtime files. Leave /usr/local/bin/zuse-cloud-runtime and /usr/local/lib/zuse alone."
         }

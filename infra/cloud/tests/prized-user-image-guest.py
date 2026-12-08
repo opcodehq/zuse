@@ -83,6 +83,27 @@ class PrizedUserImageGuestTest(unittest.TestCase):
         (journal / 'exit.json').write_text(json.dumps({'version': 1, 'exitCode': 0}))
         return base['treeSha256']
 
+    def test_setup_waits_for_the_network_and_retries_downloads_without_leaving_wrappers(self):
+        from unittest import mock
+        self.build()
+        journal = self.layout.journal
+        (journal / 'exit.json').unlink()
+        seen = []
+
+        def run(command, **kwargs):
+            seen.append(command)
+            path = next(item for item in command if item.startswith('PATH='))
+            self.assertTrue(path.startswith('PATH=' + str(journal / 'network') + ':'))
+            self.assertTrue((journal / 'network' / 'curl').is_file())
+            self.assertIn('RUSTUP_MAX_RETRIES=8', command)
+            return mock.Mock(returncode=0)
+
+        with mock.patch.object(guest.subprocess, 'run', run):
+            self.assertEqual(guest.setup_run(self.layout, 600, ready=lambda: False), 0)
+        self.assertEqual(len(seen), 1)
+        self.assertFalse(os.path.lexists(journal / 'network'))
+        self.assertTrue((journal / 'setup.log').read_text().startswith('zuse-image: network unreachable'))
+
     def test_a_changed_runtime_or_managed_file_is_refused(self):
         tree = self.build()
         (self.layout.root / 'lib/zuse-launch').write_text('#!/bin/sh\nexit 1\n')
