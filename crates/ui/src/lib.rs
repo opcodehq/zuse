@@ -28,6 +28,7 @@ pub mod changes;
 mod chat_configuration;
 pub(crate) mod chat_find;
 pub(crate) mod cloud_destination;
+pub(crate) mod computers;
 pub(crate) mod squircle;
 pub use zuse_engine::cloud_ssh;
 mod background_work;

@@ -1,0 +1,643 @@
+//! Every computer this app holds a connection to, with this computer pinned first.
+//!
+//! The root shell owns the one [`Computers`]. Each other computer still opens as
+//! its own shell (to be retired); that shell holds a follower: a weak mirror of
+//! the owner's list that the owner publishes before each frame. A follower never
+//! reads back through the owner, because the owner is usually the one updating it.
+//!
+//! A computer's key is the stable recipe key it was connected with (`"local"` for
+//! this computer). Its id is its verified device id once its engine has answered,
+//! else that key. [`Computers::get`] accepts either.
+
+use crate::shell::Shell;
+use crate::state::{AppState, ConnectionStatus, EngineHandle, RemoteTarget};
+use gpui::{App, Context, Entity, Subscription, WeakEntity};
+
+pub(crate) mod saved;
+
+/// This computer's key.
+pub(crate) const LOCAL: &str = "local";
+
+/// How a computer is reached, so it can be reconnected after a restart.
+#[derive(Clone)]
+pub(crate) enum Recipe {
+    /// This computer's own engine.
+    Local,
+    Paired(zuse_remote::PairedTarget),
+    Account(crate::state::AccountTarget),
+    /// A connection with nothing to reconnect from (fixtures); never saved.
+    Unsaved,
+}
+
+impl Recipe {
+    pub(crate) fn from_target(target: Option<&RemoteTarget>) -> Self {
+        match target {
+            Some(RemoteTarget::Paired(target)) => Self::Paired(target.clone()),
+            Some(RemoteTarget::Account(target)) => Self::Account(target.clone()),
+            Some(RemoteTarget::Cloud(_)) | None => Self::Unsaved,
+        }
+    }
+}
+
+/// One computer: how it is reached and the state its engine keeps current.
+pub(crate) struct ComputerConnection {
+    pub(crate) key: String,
+    pub(crate) label: String,
+    pub(crate) state: Entity<AppState>,
+    pub(crate) recipe: Recipe,
+    /// Its sidebar group is folded.
+    pub(crate) collapsed: bool,
+    /// Removed while it still held unsent work: hidden and no longer saved, but
+    /// kept until that work is gone.
+    pub(crate) removed: bool,
+}
+
+impl ComputerConnection {
+    /// The device id its engine reported. A restored snapshot's id is only a
+    /// guess until the engine is attached or the connection is ready.
+    pub(crate) fn verified_device<'a>(&self, cx: &'a App) -> Option<&'a str> {
+        verified_device(&self.state, cx)
+    }
+
+    /// Its verified device id, else its key.
+    // Read by tests until chat references carry a computer id.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn id(&self, cx: &App) -> String {
+        self.verified_device(cx)
+            .map_or_else(|| self.key.clone(), str::to_owned)
+    }
+
+    fn matches(&self, id: &str, cx: &App) -> bool {
+        self.key == id || self.verified_device(cx) == Some(id)
+    }
+}
+
+fn verified_device<'a>(state: &Entity<AppState>, cx: &'a App) -> Option<&'a str> {
+    let state = state.read(cx);
+    if state.engine().is_none() && !matches!(state.connection, ConnectionStatus::Ready) {
+        return None;
+    }
+    state.local_device_id.as_deref()
+}
+
+/// Another computer, with the shell that still renders it.
+pub(crate) struct RemoteComputer {
+    connection: ComputerConnection,
+    pub(crate) shell: Entity<Shell>,
+    _observation: Subscription,
+}
+
+impl RemoteComputer {
+    /// `state` is `shell`'s state; the owner redraws whenever `shell` changes.
+    pub(crate) fn new(
+        key: String,
+        label: String,
+        recipe: Recipe,
+        state: Entity<AppState>,
+        shell: Entity<Shell>,
+        cx: &mut Context<Shell>,
+    ) -> Self {
+        let observation = cx.observe(&shell, |_, _, cx| cx.notify());
+        Self {
+            connection: ComputerConnection {
+                key,
+                label,
+                state,
+                recipe,
+                collapsed: false,
+                removed: false,
+            },
+            shell,
+            _observation: observation,
+        }
+    }
+}
+
+impl std::ops::Deref for RemoteComputer {
+    type Target = ComputerConnection;
+    fn deref(&self) -> &ComputerConnection {
+        &self.connection
+    }
+}
+
+impl std::ops::DerefMut for RemoteComputer {
+    fn deref_mut(&mut self) -> &mut ComputerConnection {
+        &mut self.connection
+    }
+}
+
+/// A computer's key, label and state, as listed across computers.
+#[derive(Clone)]
+pub(crate) struct ComputerSource {
+    pub key: String,
+    pub label: String,
+    pub state: Entity<AppState>,
+}
+
+/// A [`ComputerSource`] a follower holds without keeping the state alive.
+#[derive(Clone)]
+pub(crate) struct ComputerSourceRef {
+    key: String,
+    label: String,
+    state: WeakEntity<AppState>,
+}
+
+impl ComputerSourceRef {
+    fn upgrade(&self) -> Option<ComputerSource> {
+        Some(ComputerSource {
+            key: self.key.clone(),
+            label: self.label.clone(),
+            state: self.state.upgrade()?,
+        })
+    }
+}
+
+pub(crate) struct Computers {
+    local: ComputerConnection,
+    remote: Vec<RemoteComputer>,
+    /// The other computer whose shell is in front, `None` for this computer.
+    focus: Option<usize>,
+    /// Saved connections and caches; see [`saved`].
+    pub(crate) saved: saved::Registry,
+    /// Set on a follower: the owner's list as last published.
+    mirror: Option<Vec<ComputerSourceRef>>,
+}
+
+impl Computers {
+    pub(crate) fn new(local_state: Entity<AppState>) -> Self {
+        Self {
+            local: ComputerConnection {
+                key: LOCAL.into(),
+                label: "This computer".into(),
+                state: local_state,
+                recipe: Recipe::Local,
+                collapsed: false,
+                removed: false,
+            },
+            remote: Vec::new(),
+            focus: None,
+            saved: Default::default(),
+            mirror: None,
+        }
+    }
+
+    /// Follow an owner: list computers from what it publishes, starting empty.
+    pub(crate) fn follow(&mut self) {
+        self.mirror.get_or_insert_with(Vec::new);
+    }
+
+    pub(crate) fn is_follower(&self) -> bool {
+        self.mirror.is_some()
+    }
+
+    /// The owner's computers, held weakly, for its followers.
+    pub(crate) fn publish(&self) -> Vec<ComputerSourceRef> {
+        self.iter()
+            .map(|computer| ComputerSourceRef {
+                key: computer.key.clone(),
+                label: computer.label.clone(),
+                state: computer.state.downgrade(),
+            })
+            .collect()
+    }
+
+    /// Take what the owner published. Only a follower keeps it.
+    pub(crate) fn receive(&mut self, published: Vec<ComputerSourceRef>) {
+        if let Some(mirror) = &mut self.mirror {
+            *mirror = published;
+        }
+    }
+
+    /// Every computer in order: this computer first, then the others as connected.
+    /// Empty on a follower.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &ComputerConnection> {
+        self.local()
+            .into_iter()
+            .chain(self.remote.iter().map(|remote| &remote.connection))
+    }
+
+    /// The other computers, in order. Their indices are what [`Self::focus`] holds.
+    pub(crate) fn remote(&self) -> &[RemoteComputer] {
+        &self.remote
+    }
+
+    pub(crate) fn remote_mut(&mut self, index: usize) -> Option<&mut RemoteComputer> {
+        self.remote.get_mut(index)
+    }
+
+    pub(crate) fn position(&self, key: &str) -> Option<usize> {
+        self.remote.iter().position(|remote| remote.key == key)
+    }
+
+    /// The computer with this key or verified device id.
+    pub(crate) fn get(&self, id: &str, cx: &App) -> Option<&ComputerConnection> {
+        self.iter().find(|computer| computer.matches(id, cx))
+    }
+
+    /// This computer. `None` on a follower, which reads it from the mirror.
+    pub(crate) fn local(&self) -> Option<&ComputerConnection> {
+        (!self.is_follower()).then_some(&self.local)
+    }
+
+    /// Each computer's key, label and state, this computer first. A follower
+    /// lists what its owner last published.
+    pub(crate) fn sources(&self) -> Vec<ComputerSource> {
+        if let Some(mirror) = &self.mirror {
+            return mirror
+                .iter()
+                .filter_map(ComputerSourceRef::upgrade)
+                .collect();
+        }
+        self.iter()
+            .map(|computer| ComputerSource {
+                key: computer.key.clone(),
+                label: computer.label.clone(),
+                state: computer.state.clone(),
+            })
+            .collect()
+    }
+
+    /// This computer's engine, whichever shell asks.
+    pub(crate) fn local_engine(&self, cx: &App) -> Option<EngineHandle> {
+        self.engine_for(LOCAL, cx)
+    }
+
+    /// The engine of the computer with this key or verified device id. `None`
+    /// when it has none right now; never another computer's engine instead.
+    pub(crate) fn engine_for(&self, id: &str, cx: &App) -> Option<EngineHandle> {
+        let state = if self.is_follower() {
+            self.sources()
+                .into_iter()
+                .find(|source| source.key == id || verified_device(&source.state, cx) == Some(id))?
+                .state
+        } else {
+            self.get(id, cx)?.state.clone()
+        };
+        state.read(cx).engine().cloned()
+    }
+
+    /// The index of the other computer in front, `None` for this computer.
+    pub(crate) fn focus(&self) -> Option<usize> {
+        self.focus
+    }
+
+    pub(crate) fn set_focus(&mut self, focus: Option<usize>) {
+        self.focus = focus;
+    }
+
+    pub(crate) fn focused(&self) -> Option<&RemoteComputer> {
+        self.focus.and_then(|index| self.remote.get(index))
+    }
+
+    /// Bring the other computer with this key to the front, if connected.
+    pub(crate) fn focus_key(&mut self, key: &str) -> bool {
+        match self.position(key) {
+            Some(index) => {
+                self.focus = Some(index);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Add another computer behind the rest. Returns its index.
+    pub(crate) fn add(&mut self, remote: RemoteComputer) -> usize {
+        self.remote.push(remote);
+        self.remote.len() - 1
+    }
+
+    /// Keep the other computers `keep` accepts. The computer in front stays in
+    /// front if kept.
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&mut RemoteComputer) -> bool) {
+        let focused = self.focused().map(|remote| remote.key.clone());
+        self.remote.retain_mut(|remote| keep(remote));
+        self.focus = focused.and_then(|key| self.position(&key));
+    }
+
+    /// Several pairing links or routes can resolve to the same computer. Once a
+    /// device id is verified, drop later connections to a device already listed
+    /// (this computer included), keeping the first one's view and drafts. Focus
+    /// on a dropped duplicate moves to the kept one. Returns whether any went.
+    pub(crate) fn reconcile_identities(&mut self, cx: &App) -> bool {
+        let mut seen = std::collections::HashMap::new();
+        if let Some(local) = self.local.state.read(cx).local_device_id.clone() {
+            seen.insert(local, None);
+        }
+        let mut selected = self.focused().map(|remote| remote.shell.clone());
+        let previous = self.remote.len();
+        self.remote.retain(|remote| {
+            let Some(device) = remote.verified_device(cx).map(str::to_owned) else {
+                return true;
+            };
+            if let Some(existing) = seen.get(&device) {
+                if selected.as_ref() == Some(&remote.shell) {
+                    selected = existing.clone();
+                }
+                return false;
+            }
+            seen.insert(device, Some(remote.shell.clone()));
+            true
+        });
+        self.focus = selected.and_then(|selected| {
+            self.remote
+                .iter()
+                .position(|remote| remote.shell == selected)
+        });
+        self.remote.len() != previous
+    }
+}
+
+/// This computer's own engine, for code that cannot reach the root shell's
+/// [`Computers`] (pull request routes inside `AppState`). A thin alias of
+/// [`Computers::local_engine`]'s role, kept until those callers are handed an
+/// engine from `Computers`.
+#[derive(Default)]
+struct ThisComputerEngine(Option<EngineHandle>);
+
+impl gpui::Global for ThisComputerEngine {}
+
+pub(crate) fn this_computer_engine(cx: &App) -> Option<EngineHandle> {
+    cx.try_global::<ThisComputerEngine>()
+        .and_then(|global| global.0.clone())
+}
+
+pub(crate) fn set_this_computer_engine(engine: Option<EngineHandle>, cx: &mut App) {
+    cx.set_global(ThisComputerEngine(engine));
+}
+
+/// Call `f` whenever [`this_computer_engine`] changes.
+pub(crate) fn observe_this_computer_engine<T: 'static>(
+    cx: &mut Context<T>,
+    f: impl Fn(&mut T, &mut Context<T>) + 'static,
+) -> Subscription {
+    cx.observe_global::<ThisComputerEngine>(f)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::EngineBootConfig;
+    use gpui::{AppContext as _, TestAppContext};
+
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        boot: EngineBootConfig,
+        window: gpui::WindowHandle<Shell>,
+        local: Entity<AppState>,
+    }
+
+    fn fixture(cx: &mut TestAppContext) -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_tokio::init(cx);
+            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
+            crate::history::init(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                cx,
+            );
+            gpui_base::init(cx);
+            cx.set_global(crate::theme::Theme::default());
+            crate::app_menus::init(cx);
+        });
+        let boot = EngineBootConfig {
+            target: None,
+            data_dir: dir.path().into(),
+            ipc_port: 0,
+            edge_url: "http://127.0.0.1:1".into(),
+            edge_token: None,
+            org_id: None,
+            workos_client_id: None,
+            default_harness: zuse_protocol::HarnessId::Mock,
+        };
+        let local = cx.new(|_| AppState::new());
+        let window = cx.add_window({
+            let (local, boot) = (local.clone(), boot.clone());
+            move |_, cx| Shell::new(local, boot, cx)
+        });
+        Fixture {
+            _dir: dir,
+            boot,
+            window,
+            local,
+        }
+    }
+
+    fn remote(
+        key: &str,
+        recipe: Recipe,
+        boot: &EngineBootConfig,
+        cx: &mut Context<Shell>,
+    ) -> RemoteComputer {
+        let state = cx.new(|_| AppState::new());
+        let shell = cx.new(|cx| Shell::new(state.clone(), boot.clone(), cx));
+        RemoteComputer::new(key.into(), key.into(), recipe, state, shell, cx)
+    }
+
+    /// The engine answered with this device id.
+    fn verify(state: &Entity<AppState>, device: &str, cx: &mut App) {
+        state.update(cx, |state, _| {
+            state.connection = ConnectionStatus::Ready;
+            state.local_device_id = Some(device.into());
+        });
+    }
+
+    fn engine() -> EngineHandle {
+        let (send, _requests) = tokio::sync::mpsc::channel(1);
+        let (_reply, receive) = tokio::sync::mpsc::channel(1);
+        EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, receive))
+    }
+
+    fn keys(computers: &Computers) -> Vec<String> {
+        computers
+            .iter()
+            .map(|computer| computer.key.clone())
+            .collect()
+    }
+
+    #[gpui::test]
+    fn this_computer_is_always_listed_first(cx: &mut TestAppContext) {
+        let f = fixture(cx);
+        f.window
+            .update(cx, |_, _, cx| {
+                let mut computers = Computers::new(f.local.clone());
+                assert_eq!(keys(&computers), [LOCAL]);
+                computers.add(remote("server", Recipe::Unsaved, &f.boot, cx));
+                computers.add(remote("macbook", Recipe::Unsaved, &f.boot, cx));
+                assert_eq!(keys(&computers), [LOCAL, "server", "macbook"]);
+                let sources: Vec<_> = computers.sources().into_iter().map(|s| s.key).collect();
+                assert_eq!(sources, [LOCAL, "server", "macbook"]);
+                assert_eq!(computers.sources()[0].state, f.local);
+
+                computers.set_focus(Some(1));
+                computers.retain(|remote| remote.key != "server");
+                assert_eq!(keys(&computers), [LOCAL, "macbook"]);
+                assert_eq!(computers.focus(), Some(0), "focus follows its computer");
+                computers.retain(|_| false);
+                assert_eq!(keys(&computers), [LOCAL]);
+                assert_eq!(computers.focus(), None);
+
+                // A follower lists what its owner published, in the same order.
+                computers.add(remote("server", Recipe::Unsaved, &f.boot, cx));
+                let mut follower = Computers::new(cx.new(|_| AppState::new()));
+                follower.follow();
+                assert!(follower.local().is_none());
+                assert!(follower.sources().is_empty());
+                follower.receive(computers.publish());
+                let sources: Vec<_> = follower.sources().into_iter().map(|s| s.key).collect();
+                assert_eq!(sources, [LOCAL, "server"]);
+                assert_eq!(follower.sources()[0].state, f.local);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn two_links_to_one_device_become_one_computer(cx: &mut TestAppContext) {
+        let f = fixture(cx);
+        f.window
+            .update(cx, |_, _, cx| {
+                let mut computers = Computers::new(f.local.clone());
+                verify(&f.local, "laptop", cx);
+                for key in ["paired-a", "paired-b", "unverified", "back-to-me"] {
+                    computers.add(remote(key, Recipe::Unsaved, &f.boot, cx));
+                }
+                let state =
+                    |index: usize, computers: &Computers| computers.remote()[index].state.clone();
+                verify(&state(0, &computers), "macbook", cx);
+                verify(&state(1, &computers), "macbook", cx);
+                // A restored snapshot's device id is not verified yet.
+                state(2, &computers).update(cx, |state, _| {
+                    state.local_device_id = Some("macbook".into());
+                });
+                verify(&state(3, &computers), "laptop", cx);
+                computers.set_focus(Some(1));
+
+                assert!(computers.reconcile_identities(cx));
+                assert_eq!(keys(&computers), [LOCAL, "paired-a", "unverified"]);
+                assert_eq!(
+                    computers.focused().map(|remote| remote.key.as_str()),
+                    Some("paired-a"),
+                    "focus on a dropped duplicate moves to the kept one"
+                );
+                assert_eq!(computers.get("macbook", cx).unwrap().key, "paired-a");
+                assert_eq!(computers.get("paired-a", cx).unwrap().id(cx), "macbook");
+                assert_eq!(
+                    computers.get("unverified", cx).unwrap().id(cx),
+                    "unverified"
+                );
+                assert!(!computers.reconcile_identities(cx));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn removing_a_computer_forgets_its_snapshot_but_losing_it_keeps_it(cx: &mut TestAppContext) {
+        let f = fixture(cx);
+        let authority = zuse_remote::authority::Authority::open(f.boot.data_dir.as_path()).unwrap();
+        let recipe = || {
+            let (_, invitation) = authority.create("Saved computer").unwrap();
+            Recipe::Paired(
+                zuse_remote::PairedTarget::new("http://127.0.0.1:1", invitation).unwrap(),
+            )
+        };
+        let root = f.boot.data_dir.clone();
+        f.window
+            .update(cx, |_, _, cx| {
+                let mut computers = Computers::new(f.local.clone());
+                computers.saved.loaded = true;
+                for key in ["server", "macbook"] {
+                    let remote = remote(key, recipe(), &f.boot, cx);
+                    remote.state.update(cx, |state, _| {
+                        state.local_device_id = Some(key.into());
+                        state.selected_chat = Some(format!("{key}-chat"));
+                    });
+                    computers.add(remote);
+                }
+                let saved = |computers: &Computers, cx: &App| -> Vec<(String, Option<String>)> {
+                    let saved: saved::Saved =
+                        serde_json::from_slice(&computers.encode(cx).unwrap()).unwrap();
+                    saved
+                        .computers
+                        .into_iter()
+                        .map(|computer| (computer.key, computer.snapshot.selected))
+                        .collect()
+                };
+                let both = vec![
+                    ("server".to_owned(), Some("server-chat".to_owned())),
+                    ("macbook".to_owned(), Some("macbook-chat".to_owned())),
+                ];
+                assert_eq!(saved(&computers, cx), both);
+
+                // Losing the connection keeps the computer and what it showed.
+                computers.remote()[0].state.update(cx, |state, _| {
+                    state.connection = ConnectionStatus::Failed("offline".into());
+                });
+                assert_eq!(saved(&computers, cx), both);
+
+                saved::write_transcript(
+                    &root,
+                    "server",
+                    &saved::CachedChat {
+                        chat: "server-chat".into(),
+                        entries: Vec::new(),
+                    },
+                )
+                .unwrap();
+                computers.forget("server", &root);
+                assert_eq!(keys(&computers), [LOCAL, "macbook"]);
+                assert_eq!(saved(&computers, cx), both[1..]);
+                assert!(saved::read_transcript(&root, "server").is_none());
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn each_computer_resolves_to_its_own_engine(cx: &mut TestAppContext) {
+        let f = fixture(cx);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let (local, server) = (engine(), engine());
+        f.window
+            .update(cx, |_, _, cx| {
+                let mut computers = Computers::new(f.local.clone());
+                assert!(computers.local_engine(cx).is_none());
+                f.local
+                    .update(cx, |state, _| state.set_test_engine(local.clone()));
+                verify(&f.local, "laptop", cx);
+                for key in ["server", "asleep"] {
+                    computers.add(remote(key, Recipe::Unsaved, &f.boot, cx));
+                }
+                let server_state = computers.remote()[0].state.clone();
+                server_state.update(cx, |state, _| state.set_test_engine(server.clone()));
+                verify(&server_state, "server-device", cx);
+                computers.set_focus(Some(0));
+
+                let same = |engine: Option<EngineHandle>, expected: &EngineHandle| {
+                    engine.is_some_and(|engine| engine.same_connection(expected))
+                };
+                assert!(
+                    same(computers.local_engine(cx), &local),
+                    "focus never moves it"
+                );
+                assert!(same(computers.engine_for(LOCAL, cx), &local));
+                assert!(same(computers.engine_for("laptop", cx), &local));
+                assert!(same(computers.engine_for("server", cx), &server));
+                assert!(same(computers.engine_for("server-device", cx), &server));
+                assert!(computers.engine_for("asleep", cx).is_none(), "no fallback");
+                assert!(computers.engine_for("unknown", cx).is_none());
+
+                let mut follower = Computers::new(server_state.clone());
+                follower.follow();
+                follower.receive(computers.publish());
+                assert!(same(follower.local_engine(cx), &local));
+                assert!(same(follower.engine_for("server-device", cx), &server));
+                assert!(follower.engine_for("asleep", cx).is_none());
+            })
+            .unwrap();
+    }
+}

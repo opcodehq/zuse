@@ -1461,8 +1461,8 @@ impl Shell {
         self.close_spaces_menu(cx);
         self.schedule_save(cx);
         let catalog = self.sidebar_project_spaces(cx);
-        if let Some(index) = self.active_remote_workspace {
-            self.remote_workspaces[index]
+        if let Some(index) = self.computers.focus() {
+            self.computers.remote()[index]
                 .shell
                 .clone()
                 .update(cx, |shell, cx| {

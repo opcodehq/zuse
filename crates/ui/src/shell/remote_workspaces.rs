@@ -3,32 +3,8 @@
 use super::activity::ActivityEntry;
 use super::sidebar_model::{self, ComputerRow, SharedPart, SharedPlace};
 use super::*;
+use crate::computers::{ComputerSource, Recipe, RemoteComputer};
 mod registry;
-pub(super) use registry::Registry;
-
-#[derive(Clone)]
-pub(super) struct ComputerSource {
-    pub key: String,
-    pub label: String,
-    pub state: Entity<AppState>,
-}
-
-#[derive(Clone)]
-pub(super) struct ComputerSourceRef {
-    key: String,
-    label: String,
-    state: gpui::WeakEntity<AppState>,
-}
-
-impl ComputerSourceRef {
-    fn upgrade(&self) -> Option<ComputerSource> {
-        Some(ComputerSource {
-            key: self.key.clone(),
-            label: self.label.clone(),
-            state: self.state.upgrade()?,
-        })
-    }
-}
 
 pub(super) fn shared_project_key(space: &zuse_protocol::Space) -> String {
     if let Some(repository) = &space.repository_id {
@@ -89,15 +65,6 @@ fn project_filter_target(filter: &str) -> Option<(String, String, Option<String>
     }
 }
 
-pub(super) struct Workspace {
-    pub(super) key: String,
-    label: String,
-    collapsed: bool,
-    removed: bool,
-    pub shell: Entity<Shell>,
-    _observation: Subscription,
-}
-
 impl Shell {
     /// Publish the same verified computer identities to every new-chat picker.
     pub(super) fn sync_computer_choices(&self, cx: &mut Context<Self>) {
@@ -107,7 +74,8 @@ impl Shell {
         let computers = self.computer_choices(cx);
         let pickers = std::iter::once(self.composer.read(cx).pickers().clone())
             .chain(
-                self.remote_workspaces
+                self.computers
+                    .remote()
                     .iter()
                     .map(|workspace| workspace.shell.read(cx).composer.read(cx).pickers().clone()),
             )
@@ -124,7 +92,8 @@ impl Shell {
                 let state = source.state.read(cx);
                 let device = state.local_device_id.as_ref()?;
                 if self
-                    .remote_workspaces
+                    .computers
+                    .remote()
                     .iter()
                     .any(|w| w.key == source.key && w.removed)
                 {
@@ -151,12 +120,8 @@ impl Shell {
         self.computer_choices(cx)
             .into_iter()
             .filter(|computer| {
-                self.remote_workspaces.iter().any(|workspace| {
-                    workspace.key == computer.key
-                        && matches!(
-                            workspace.shell.read(cx).boot.target,
-                            Some(crate::state::RemoteTarget::Paired(_))
-                        )
+                self.computers.remote().iter().any(|workspace| {
+                    workspace.key == computer.key && matches!(workspace.recipe, Recipe::Paired(_))
                 })
             })
             .collect()
@@ -179,18 +144,19 @@ impl Shell {
         }
         if key == "local" {
             if self.start_computer_canvas(project, from, cx) {
-                self.active_remote_workspace = None;
+                self.computers.set_focus(None);
             }
         } else if let Some(index) = self
-            .remote_workspaces
+            .computers
+            .remote()
             .iter()
             .position(|w| w.key == key && !w.removed)
         {
-            let shell = self.remote_workspaces[index].shell.clone();
+            let shell = self.computers.remote()[index].shell.clone();
             if shell.update(cx, |shell, cx| {
                 shell.start_computer_canvas(project, from, cx)
             }) {
-                self.active_remote_workspace = Some(index);
+                self.computers.set_focus(Some(index));
             }
         }
         cx.notify();
@@ -207,7 +173,7 @@ impl Shell {
 
     fn route_filtered_project(&mut self, carry_draft: bool, cx: &mut Context<Self>) -> bool {
         // Standalone engines already route their own synced checkouts and Cloud destinations.
-        if self.sidebar_owner.is_none() && self.remote_workspaces.is_empty() {
+        if self.sidebar_owner.is_none() && self.computers.remote().is_empty() {
             return false;
         }
         let Some(space) = self
@@ -267,7 +233,8 @@ impl Shell {
             } else if key == "local" {
                 self.open_new_session(Some(space), cx);
             } else if let Some(workspace) = self
-                .remote_workspaces
+                .computers
+                .remote()
                 .iter()
                 .find(|workspace| workspace.key == key)
             {
@@ -330,51 +297,34 @@ impl Shell {
         true
     }
 
-    pub(super) fn computer_sources(&self, cx: &App) -> Vec<ComputerSource> {
-        if self.sidebar_owner.is_some() {
-            // Live states are published weakly by the owner before rendering.
-            // Reading through the owner would read this shell again while leased.
-            return self
-                .sidebar_computer_sources
-                .iter()
-                .filter_map(ComputerSourceRef::upgrade)
-                .collect();
-        }
-        let mut sources = vec![ComputerSource {
-            key: "local".into(),
-            label: "This computer".into(),
-            state: self.state.clone(),
-        }];
-        sources.extend(
-            self.remote_workspaces
-                .iter()
-                .map(|workspace| ComputerSource {
-                    key: workspace.key.clone(),
-                    label: workspace.label.clone(),
-                    state: workspace.shell.read(cx).state.clone(),
-                }),
-        );
-        sources
+    pub(super) fn computer_sources(&self, _cx: &App) -> Vec<ComputerSource> {
+        self.computers.sources()
     }
 
+    /// Hand every remote computer's shell the computers it lists, before rendering.
     pub(super) fn sync_sidebar_computer_sources(&self, cx: &mut Context<Self>) {
-        if self.sidebar_owner.is_some() || self.remote_workspaces.is_empty() {
+        if self.sidebar_owner.is_some() || self.computers.remote().is_empty() {
             return;
         }
-        let sources: Vec<_> = self
-            .computer_sources(cx)
-            .into_iter()
-            .map(|source| ComputerSourceRef {
-                key: source.key,
-                label: source.label,
-                state: source.state.downgrade(),
-            })
-            .collect();
-        for workspace in &self.remote_workspaces {
+        let sources = self.computers.publish();
+        for workspace in self.computers.remote() {
             workspace.shell.update(cx, |shell, _| {
-                shell.sidebar_computer_sources = sources.clone();
+                shell.computers.receive(sources.clone());
             });
         }
+    }
+
+    /// Make this the shell of a remote computer listed in `owner`'s sidebar.
+    fn follow_sidebar_owner(
+        &mut self,
+        owner: gpui::WeakEntity<Shell>,
+        sidebar_pane: Entity<SidebarPane>,
+        sidebar_scroll: gpui::ScrollHandle,
+    ) {
+        self.sidebar_owner = Some(owner);
+        self.sidebar_pane = sidebar_pane;
+        self.sidebar_scroll = sidebar_scroll;
+        self.computers.follow();
     }
 
     /// All checkouts remain available to the shared project filter, including remote-only projects.
@@ -445,7 +395,8 @@ impl Shell {
         }
         sections.push(self.render_zapper_sidebar_rows(theme, cx));
         let shells: Vec<_> = self
-            .remote_workspaces
+            .computers
+            .remote()
             .iter()
             .filter(|workspace| !workspace.removed)
             .map(|workspace| workspace.shell.clone())
@@ -493,15 +444,16 @@ impl Shell {
     fn start_zapper_on_computer(&mut self, key: &str, cx: &mut Context<Self>) {
         self.zapper_ui.choosing_computer = false;
         if key == "local" {
-            self.active_remote_workspace = None;
+            self.computers.set_focus(None);
             self.open_new_zapper(cx);
         } else if let Some(index) = self
-            .remote_workspaces
+            .computers
+            .remote()
             .iter()
             .position(|workspace| workspace.key == key)
         {
-            self.active_remote_workspace = Some(index);
-            let shell = self.remote_workspaces[index].shell.clone();
+            self.computers.set_focus(Some(index));
+            let shell = self.computers.remote()[index].shell.clone();
             shell.update(cx, |shell, cx| shell.open_new_zapper(cx));
         }
         cx.notify();
@@ -579,12 +531,13 @@ impl Shell {
         if target.computer == "local" {
             self.open_sidebar_row(target.row, cx);
         } else if let Some(index) = self
-            .remote_workspaces
+            .computers
+            .remote()
             .iter()
             .position(|workspace| workspace.key == target.computer)
         {
-            self.active_remote_workspace = Some(index);
-            self.remote_workspaces[index]
+            self.computers.set_focus(Some(index));
+            self.computers.remote()[index]
                 .shell
                 .clone()
                 .update(cx, |shell, cx| shell.open_sidebar_row(target.row, cx));
@@ -606,16 +559,17 @@ impl Shell {
             });
             return true;
         }
-        if self.remote_workspaces.is_empty() {
+        if self.computers.remote().is_empty() {
             return false;
         }
         let active = self
-            .active_remote_workspace
-            .and_then(|index| self.remote_workspaces.get(index))
+            .computers
+            .focus()
+            .and_then(|index| self.computers.remote().get(index))
             .map(|workspace| workspace.key.as_str())
             .unwrap_or("local");
-        let selected = if let Some(index) = self.active_remote_workspace {
-            self.remote_workspaces[index]
+        let selected = if let Some(index) = self.computers.focus() {
+            self.computers.remote()[index]
                 .shell
                 .read(cx)
                 .current_sidebar_thread(cx)
@@ -760,7 +714,8 @@ impl Shell {
             let mut computers = Vec::new();
             let mut keep = Vec::new();
             let shells = std::iter::once(("local".to_owned(), self)).chain(
-                self.remote_workspaces
+                self.computers
+                    .remote()
                     .iter()
                     .map(|workspace| (workspace.key.clone(), workspace.shell.read(cx))),
             );
@@ -786,7 +741,8 @@ impl Shell {
         if self.sidebar_activity() {
             let entries = std::iter::once((None, self))
                 .chain(
-                    self.remote_workspaces
+                    self.computers
+                        .remote()
                         .iter()
                         .enumerate()
                         .map(|(index, workspace)| (Some(index), workspace.shell.read(cx))),
@@ -802,7 +758,8 @@ impl Shell {
         }
         let local = (!self.local_computer_collapsed).then(|| ("local".to_owned(), self));
         let remote = self
-            .remote_workspaces
+            .computers
+            .remote()
             .iter()
             .filter(|workspace| !workspace.collapsed)
             .map(|workspace| (workspace.key.clone(), workspace.shell.read(cx)));
@@ -883,7 +840,8 @@ impl Shell {
         let computers: Vec<_> =
             std::iter::once((None, "local".to_owned(), "This computer".to_owned(), None))
                 .chain(
-                    self.remote_workspaces
+                    self.computers
+                        .remote()
                         .iter()
                         .enumerate()
                         .map(|(index, workspace)| {
@@ -897,9 +855,10 @@ impl Shell {
                 )
                 .collect();
         let overlay = self
-            .active_remote_workspace
+            .computers
+            .focus()
             .map(|index| {
-                self.remote_workspaces[index]
+                self.computers.remote()[index]
                     .shell
                     .read(cx)
                     .overlay_owns_keyboard(cx)
@@ -921,13 +880,13 @@ impl Shell {
             let slots = computer_slots(&navigation, &key);
             let mut rows = if let Some(shell) = shell {
                 shell.update(cx, |shell, cx| {
-                    shell.sidebar_is_active = self.active_remote_workspace == index;
+                    shell.sidebar_is_active = self.computers.focus() == index;
                     shell.computer_jump_slots = Some(slots);
                     shell.jump_hints = hints;
                     shell.collect_shared_project_rows(view, theme, cx)
                 })
             } else {
-                self.sidebar_is_active = self.active_remote_workspace.is_none();
+                self.sidebar_is_active = self.computers.focus().is_none();
                 self.computer_jump_slots = Some(slots);
                 self.jump_hints = hints;
                 self.collect_shared_project_rows(view, theme, cx)
@@ -1069,7 +1028,7 @@ impl Shell {
     }
 
     pub(super) fn sidebar_owns_device(&self, state: &AppState, device: &str) -> bool {
-        (self.sidebar_owner.is_none() && self.remote_workspaces.is_empty())
+        (self.sidebar_owner.is_none() && self.computers.remote().is_empty())
             || state
                 .local_device_id
                 .as_deref()
@@ -1094,41 +1053,11 @@ impl Shell {
     /// Several pairing links or routes can resolve to the same computer.
     /// Keep its existing view, including drafts, when the stable identity arrives.
     pub(super) fn reconcile_computer_identities(&mut self, cx: &mut Context<Self>) {
-        let mut seen = std::collections::HashMap::new();
-        if let Some(local) = self.state.read(cx).local_device_id.clone() {
-            seen.insert(local, None);
-        }
-        let mut selected = self
-            .active_remote_workspace
-            .and_then(|index| self.remote_workspaces.get(index))
-            .map(|workspace| workspace.shell.clone());
-        let previous = self.remote_workspaces.len();
-        self.remote_workspaces.retain(|workspace| {
-            let state = workspace.shell.read(cx).state.read(cx);
-            if state.engine().is_none() && !matches!(state.connection, ConnectionStatus::Ready) {
-                return true;
-            }
-            let Some(device) = state.local_device_id.clone() else {
-                return true;
-            };
-            if let Some(existing) = seen.get(&device) {
-                if selected.as_ref() == Some(&workspace.shell) {
-                    selected = existing.clone();
-                }
-                return false;
-            }
-            seen.insert(device, Some(workspace.shell.clone()));
-            true
-        });
-        self.active_remote_workspace = selected.and_then(|selected| {
-            self.remote_workspaces
-                .iter()
-                .position(|workspace| workspace.shell == selected)
-        });
-        if self.remote_workspaces.is_empty() {
+        let changed = self.computers.reconcile_identities(cx);
+        if self.computers.remote().is_empty() {
             self.sidebar_is_active = true;
         }
-        if self.remote_workspaces.len() != previous {
+        if changed {
             cx.notify();
         }
     }
@@ -1140,16 +1069,18 @@ impl Shell {
             cx.defer(move |cx| {
                 let _ = owner.update(cx, |owner, cx| {
                     if let Some(index) = owner
-                        .remote_workspaces
+                        .computers
+                        .remote()
                         .iter()
                         .position(|workspace| workspace.shell == shell)
                     {
-                        owner.active_remote_workspace = Some(index);
+                        owner.computers.set_focus(Some(index));
                         cx.notify();
                     }
                 });
             });
-        } else if self.active_remote_workspace.take().is_some() {
+        } else if self.computers.focus().is_some() {
+            self.computers.set_focus(None);
             cx.notify();
         }
     }
@@ -1178,21 +1109,23 @@ impl Shell {
         });
         let owner = cx.entity().downgrade();
         let shell = cx.new(|cx| {
-            let mut shell = Shell::new(state, self.boot.clone(), cx);
-            shell.sidebar_owner = Some(owner);
-            shell.sidebar_pane = self.sidebar_pane.clone();
-            shell.sidebar_scroll = self.sidebar_scroll.clone();
+            let mut shell = Shell::new(state.clone(), self.boot.clone(), cx);
+            shell.follow_sidebar_owner(
+                owner,
+                self.sidebar_pane.clone(),
+                self.sidebar_scroll.clone(),
+            );
             shell
         });
-        let observation = cx.observe(&shell, |_, _, cx| cx.notify());
-        self.remote_workspaces.push(Workspace {
-            key: "fixture-remote".into(),
-            label: "Build server".into(),
-            collapsed: false,
-            removed: false,
+        let remote = RemoteComputer::new(
+            "fixture-remote".into(),
+            "Build server".into(),
+            Recipe::Unsaved,
+            state,
             shell,
-            _observation: observation,
-        });
+            cx,
+        );
+        self.computers.add(remote);
         cx.notify();
     }
 
@@ -1216,15 +1149,11 @@ impl Shell {
             ),
             crate::state::RemoteTarget::Cloud(_) => return,
         };
-        if let Some(index) = self
-            .remote_workspaces
-            .iter()
-            .position(|workspace| workspace.key == key)
-        {
-            self.active_remote_workspace = Some(index);
+        if self.computers.focus_key(&key) {
             cx.notify();
             return;
         }
+        let recipe = Recipe::from_target(Some(&target));
         let mut boot = self.boot.clone();
         boot.target = Some(target);
         let state = cx.new(|cx| {
@@ -1238,22 +1167,13 @@ impl Shell {
         let shared_sidebar = self.sidebar_pane.clone();
         let shared_scroll = self.sidebar_scroll.clone();
         let shell = cx.new(|cx| {
-            let mut shell = Shell::new(state, boot, cx);
-            shell.sidebar_owner = Some(owner);
-            shell.sidebar_pane = shared_sidebar;
-            shell.sidebar_scroll = shared_scroll;
+            let mut shell = Shell::new(state.clone(), boot, cx);
+            shell.follow_sidebar_owner(owner, shared_sidebar, shared_scroll);
             shell
         });
-        let observation = cx.observe(&shell, |_, _, cx| cx.notify());
-        self.remote_workspaces.push(Workspace {
-            key,
-            label,
-            collapsed: false,
-            removed: false,
-            shell,
-            _observation: observation,
-        });
-        self.active_remote_workspace = Some(self.remote_workspaces.len() - 1);
+        let remote = RemoteComputer::new(key, label, recipe, state, shell, cx);
+        let index = self.computers.add(remote);
+        self.computers.set_focus(Some(index));
         cx.notify();
     }
 
@@ -1266,7 +1186,7 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let active = self.active_remote_workspace == index;
+        let active = self.computers.focus() == index;
         let id = index.map_or_else(
             || "local-computer".to_owned(),
             |index| format!("remote-computer-{index}"),
@@ -1300,7 +1220,9 @@ impl Shell {
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(index) = index {
-                            this.remote_workspaces[index].collapsed = !collapsed;
+                            if let Some(remote) = this.computers.remote_mut(index) {
+                                remote.collapsed = !collapsed;
+                            }
                         } else {
                             this.local_computer_collapsed = !collapsed;
                         }
@@ -1351,7 +1273,7 @@ impl Shell {
                     .hover(|el| el.bg(theme.glass_hover()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(index) = index {
-                            this.remote_workspaces[index]
+                            this.computers.remote()[index]
                                 .shell
                                 .clone()
                                 .update(cx, |shell, cx| shell.open_new_session(None, cx));
@@ -1379,7 +1301,7 @@ impl Shell {
         let layout = self.settings.sidebar_layout;
         let catalog = self.sidebar_project_spaces(cx);
         self.sidebar_project_catalog = catalog.clone();
-        for workspace in &self.remote_workspaces {
+        for workspace in self.computers.remote() {
             workspace.shell.update(cx, |shell, cx| {
                 shell.sidebar_project_catalog = catalog.clone();
                 if shell.settings.sidebar_layout != layout {
@@ -1420,7 +1342,7 @@ impl Shell {
                 .then_with(|| a.id.key().cmp(&b.id.key()))
         });
         let selected = |index: Option<usize>, entry: &ActivityEntry| {
-            let shell = index.map_or(self, |index| self.remote_workspaces[index].shell.read(cx));
+            let shell = index.map_or(self, |index| self.computers.remote()[index].shell.read(cx));
             entry.selected(shell, cx)
         };
         // Several computers can list the same cloud chat. Use the computer with that chat open
@@ -1428,16 +1350,14 @@ impl Shell {
         let open: std::collections::HashSet<RowId> = entries
             .iter()
             .filter(|(index, entry)| {
-                entry.id.is_cloud()
-                    && *index == self.active_remote_workspace
-                    && selected(*index, entry)
+                entry.id.is_cloud() && *index == self.computers.focus() && selected(*index, entry)
             })
             .map(|(_, entry)| entry.id.clone())
             .collect();
         let mut seen = std::collections::HashSet::new();
         entries.retain(|(index, entry)| {
             !entry.id.is_cloud()
-                || ((!open.contains(&entry.id) || *index == self.active_remote_workspace)
+                || ((!open.contains(&entry.id) || *index == self.computers.focus())
                     && seen.insert(entry.id.clone()))
         });
         let shown = self.activity_shown(
@@ -1455,7 +1375,7 @@ impl Shell {
     fn computer_key(&self, index: Option<usize>) -> String {
         index.map_or_else(
             || "local".into(),
-            |index| self.remote_workspaces[index].key.clone(),
+            |index| self.computers.remote()[index].key.clone(),
         )
     }
 
@@ -1475,7 +1395,7 @@ impl Shell {
     }
 
     fn render_shared_activity(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        self.sidebar_is_active = self.active_remote_workspace.is_none();
+        self.sidebar_is_active = self.computers.focus().is_none();
         let mut entries: Vec<_> = self
             .activity_entries_for_filter(None, cx)
             .into_iter()
@@ -1483,14 +1403,15 @@ impl Shell {
             .collect();
         self.schedule_activity_wake(cx);
         let computers: Vec<_> = self
-            .remote_workspaces
+            .computers
+            .remote()
             .iter()
             .enumerate()
             .map(|(index, workspace)| (index, workspace.shell.clone()))
             .collect();
         for (index, shell) in &computers {
             entries.extend(shell.update(cx, |shell, cx| {
-                shell.sidebar_is_active = self.active_remote_workspace == Some(*index);
+                shell.sidebar_is_active = self.computers.focus() == Some(*index);
                 let entries = shell.activity_entries_for_filter(None, cx);
                 shell.schedule_activity_wake(cx);
                 entries
@@ -1505,7 +1426,7 @@ impl Shell {
         self.computer_jump_slots = Some(slots("local"));
         self.jump_hints = self.computer_jump_hints;
         for (index, shell) in &computers {
-            let slots = slots(&self.remote_workspaces[*index].key);
+            let slots = slots(&self.computers.remote()[*index].key);
             shell.update(cx, |shell, _| {
                 shell.computer_jump_slots = Some(slots);
                 shell.jump_hints = self.computer_jump_hints;
@@ -1516,7 +1437,7 @@ impl Shell {
             .map(|(index, entry, shown)| {
                 let slots = slots(&self.computer_key(index));
                 let row = if let Some(index) = index {
-                    self.remote_workspaces[index]
+                    self.computers.remote()[index]
                         .shell
                         .clone()
                         .update(cx, |shell, cx| {
@@ -1597,7 +1518,7 @@ impl Shell {
 
     /// One group per computer, each under its heading.
     fn render_computer_groups(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        self.sidebar_is_active = self.active_remote_workspace.is_none();
+        self.sidebar_is_active = self.computers.focus().is_none();
         let navigation = self.computer_navigation(cx);
         let slots = |computer: &str| computer_slots(&navigation, computer);
         self.computer_jump_slots = Some(slots("local"));
@@ -1626,7 +1547,8 @@ impl Shell {
         ];
         // Clone handles first: every row still dispatches to the computer that owns it.
         let computers: Vec<_> = self
-            .remote_workspaces
+            .computers
+            .remote()
             .iter()
             .enumerate()
             .map(|(index, workspace)| {
@@ -1639,7 +1561,7 @@ impl Shell {
             })
             .collect();
         for (index, label, collapsed, shell) in computers {
-            let key = self.remote_workspaces[index].key.clone();
+            let key = self.computers.remote()[index].key.clone();
             let (label, status, items, moving) = shell.update(cx, |shell, cx| {
                 shell.pull_settings(cx);
                 let label = {
@@ -1651,7 +1573,7 @@ impl Shell {
                         .map(|device| device.name.clone())
                         .unwrap_or(label)
                 };
-                shell.sidebar_is_active = self.active_remote_workspace == Some(index);
+                shell.sidebar_is_active = self.computers.focus() == Some(index);
                 let status = shell.computer_status(cx);
                 shell.computer_jump_slots = Some(slots(&key));
                 shell.jump_hints = self.computer_jump_hints;
@@ -1736,18 +1658,18 @@ mod tests {
                 assert_eq!(shell.settings.sidebar_sort, SidebarSort::Created);
                 assert_eq!(shell.settings.space_filter.as_deref(), Some("keep-project"));
                 assert_eq!(cx.windows().len(), 1);
-                assert_eq!(shell.remote_workspaces.len(), 1);
-                let remote = shell.remote_workspaces[0].shell.clone();
+                assert_eq!(shell.computers.remote().len(), 1);
+                let remote = shell.computers.remote()[0].shell.clone();
                 remote.update(cx, |shell, cx| {
                     shell.composer.update(cx, |composer, cx| {
                         composer.suggest_prompt("Keep my remote draft", cx)
                     });
                 });
-                shell.active_remote_workspace = None;
+                shell.computers.set_focus(None);
                 shell.open_remote_workspace(target, cx);
-                assert_eq!(shell.active_remote_workspace, Some(0));
-                assert_eq!(shell.remote_workspaces.len(), 1);
-                assert_eq!(shell.remote_workspaces[0].shell, remote);
+                assert_eq!(shell.computers.focus(), Some(0));
+                assert_eq!(shell.computers.remote().len(), 1);
+                assert_eq!(shell.computers.remote()[0].shell, remote);
                 assert_eq!(shell.state, local_state);
                 assert_eq!(shell.composer, local_composer);
                 assert!(local_composer.read(cx).has_draft(cx));
@@ -1910,30 +1832,28 @@ mod tests {
                     let owner = cx.entity().downgrade();
                     let sidebar = root.sidebar_pane.clone();
                     let scroll = root.sidebar_scroll.clone();
+                    let state = cx.new(|_| AppState::new());
                     let shell = cx.new(|cx| {
-                        let state = cx.new(|_| AppState::new());
-                        let mut shell = Shell::new(state, boot.clone(), cx);
-                        shell.sidebar_owner = Some(owner);
-                        shell.sidebar_pane = sidebar;
-                        shell.sidebar_scroll = scroll;
+                        let mut shell = Shell::new(state.clone(), boot.clone(), cx);
+                        shell.follow_sidebar_owner(owner, sidebar, scroll);
                         seed(&mut shell, name, device, cx);
                         shell
                     });
-                    let observation = cx.observe(&shell, |_, _, cx| cx.notify());
-                    root.remote_workspaces.push(Workspace {
-                        key: name.into(),
-                        label: format!("http://{name}:27657"),
-                        collapsed: false,
-                        removed: false,
+                    let remote = RemoteComputer::new(
+                        name.into(),
+                        format!("http://{name}:27657"),
+                        Recipe::Unsaved,
+                        state,
                         shell,
-                        _observation: observation,
-                    });
+                        cx,
+                    );
+                    root.computers.add(remote);
                 }
             });
             SidebarHost(root, true)
         });
         let root = host.read_with(cx, |host, _| host.0.clone());
-        let server = root.read_with(cx, |root, _| root.remote_workspaces[1].shell.clone());
+        let server = root.read_with(cx, |root, _| root.computers.remote()[1].shell.clone());
         menu_redraw(cx);
         focus_prompt(&root, cx);
         cx.simulate_input("Carry this prompt");
@@ -1992,7 +1912,8 @@ mod tests {
 
     fn workspace_keys(root: &Entity<Shell>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
         root.read_with(cx, |root, _| {
-            root.remote_workspaces
+            root.computers
+                .remote()
                 .iter()
                 .map(|workspace| workspace.key.clone())
                 .collect()
@@ -2055,7 +1976,7 @@ mod tests {
                     zuse_remote::PairedTarget::new("http://127.0.0.1:1", invitation).unwrap(),
                 );
                 root.open_remote_workspace(target, cx);
-                let remote = root.remote_workspaces.last().unwrap().shell.clone();
+                let remote = root.computers.remote().last().unwrap().shell.clone();
                 remote.update(cx, |remote, cx| {
                     remote.state.update(cx, |state, cx| {
                         state.local_device_id = Some(name.into());
@@ -2069,7 +1990,7 @@ mod tests {
                     })
                 });
             }
-            root.active_remote_workspace = None;
+            root.computers.set_focus(None);
             root.open_settings(SettingsSection::Devices, cx);
         });
         settings_redraw(cx_ref);
@@ -2119,7 +2040,7 @@ mod tests {
             window.replace_root(cx, |_, _| SidebarHost(root.clone(), false));
         });
         let (remote, key) = root.read_with(&mut cx, |root, _| {
-            let workspace = &root.remote_workspaces[0];
+            let workspace = &root.computers.remote()[0];
             (workspace.shell.clone(), workspace.key.clone())
         });
         root.update(&mut cx, |root, cx| {
@@ -2198,20 +2119,18 @@ mod tests {
         cx: &mut gpui::VisualTestContext,
     ) -> Vec<SharedString> {
         root.update(cx, |root, cx| {
-            root.active_remote_workspace = None;
+            root.computers.set_focus(None);
             root.open_settings(SettingsSection::Devices, cx);
         });
         settings_click("saved-computer-remove-Server", cx);
         assert_eq!(workspace_keys(root, cx).len(), 2, "Server was removed");
-        root.read_with(cx, |root, _| {
-            assert_eq!(root.active_remote_workspace, Some(1))
-        });
+        root.read_with(cx, |root, _| assert_eq!(root.computers.focus(), Some(1)));
         cx.update(|_, cx| crate::toast::messages(cx))
     }
 
     fn removing_server_succeeds(root: &Entity<Shell>, cx: &mut gpui::VisualTestContext) {
         root.update(cx, |root, cx| {
-            root.active_remote_workspace = None;
+            root.computers.set_focus(None);
             root.open_settings(SettingsSection::Devices, cx);
         });
         settings_click("saved-computer-remove-Server", cx);
@@ -2222,7 +2141,7 @@ mod tests {
     fn a_draft_behind_a_question_blocks_removing_its_computer(cx: &mut TestAppContext) {
         let (_dir, _runtime, _, root, mut cx) = saved_computers_fixture(cx);
         let cx = &mut cx;
-        let server = root.read_with(cx, |root, _| root.remote_workspaces[1].shell.clone());
+        let server = root.read_with(cx, |root, _| root.computers.remote()[1].shell.clone());
         let composer = server.read_with(cx, |server, _| server.composer.clone());
         seed_server_chat(&server, cx);
         set_prompt(&composer, "Follow-up", cx);
@@ -2279,7 +2198,7 @@ mod tests {
     fn parked_files_screenshots_and_notes_block_removing_their_computer(cx: &mut TestAppContext) {
         let (_dir, _runtime, _, root, mut cx) = saved_computers_fixture(cx);
         let cx = &mut cx;
-        let server = root.read_with(cx, |root, _| root.remote_workspaces[1].shell.clone());
+        let server = root.read_with(cx, |root, _| root.computers.remote()[1].shell.clone());
         let composer = server.read_with(cx, |server, _| server.composer.clone());
         seed_server_chat(&server, cx);
         server.update(cx, |server, cx| server.open_new_session(None, cx));
@@ -2380,7 +2299,7 @@ mod tests {
         let (_dir, _runtime, _, root, mut cx) = saved_computers_fixture(cx);
         let _guard = _runtime.enter();
         let cx = &mut cx;
-        let server = root.read_with(cx, |root, _| root.remote_workspaces[1].shell.clone());
+        let server = root.read_with(cx, |root, _| root.computers.remote()[1].shell.clone());
         seed_server_chat(&server, cx);
         let held = hold_server_engine(&server, cx);
         server.update(cx, |server, cx| {
@@ -2444,7 +2363,7 @@ mod tests {
     fn a_cloud_chat_draft_blocks_removing_its_computer(cx: &mut TestAppContext) {
         let (_dir, runtime, _, root, mut cx) = saved_computers_fixture(cx);
         let cx = &mut cx;
-        let server = root.read_with(cx, |root, _| root.remote_workspaces[1].shell.clone());
+        let server = root.read_with(cx, |root, _| root.computers.remote()[1].shell.clone());
         let _entered = runtime.enter();
         let view = server.update(cx, |server, cx| {
             let target = crate::state::CloudTarget {
