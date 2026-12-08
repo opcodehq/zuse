@@ -216,8 +216,10 @@ impl RepositoryPanel {
                     column()
                         .size_full()
                         .child(title(
-                            "Add variables".into(),
-                            if one_by_one {
+                            if self.secrets.personal { "Add secrets" } else { "Add variables" }.into(),
+                            if one_by_one && self.secrets.personal {
+                                "Enter one name and value."
+                            } else if one_by_one {
                                 "One name and value. Turn Secret off for non-sensitive settings."
                             } else {
                                 "Paste a .env file. Every line becomes a row you can review before saving."
@@ -226,7 +228,13 @@ impl RepositoryPanel {
                         ))
                         .child(body)
                         .child(div().flex_1())
-                        .child(footer(Some(toggle), label, false, count > 0, cx)),
+                        .child(footer(
+                            (!self.secrets.personal).then_some(toggle),
+                            label,
+                            false,
+                            count > 0,
+                            cx,
+                        )),
                     true,
                 )
             }
@@ -265,7 +273,8 @@ impl RepositoryPanel {
                     },
                 ));
                 let bind = id.clone();
-                body = body.child(
+                if !self.secrets.personal {
+                    body = body.child(
                     row()
                         .items_center()
                         .gap(px(12.))
@@ -291,7 +300,8 @@ impl RepositoryPanel {
                                     }))
                                 }),
                         ),
-                );
+                    );
+                }
                 if let Some(error) = &error {
                     body = body.child(form::message(error, true));
                 }
