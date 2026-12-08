@@ -1298,3 +1298,6 @@ native-background_work_collapse = 백그라운드 작업 숨기기
 
 # Context: composer tray, accessible label of a running subagent row; opens its transcript.
 native-background_work_open_agent = 에이전트 열기
+
+# Context: composer, caption under an attached context card's title (for example a pull request under review).
+native-context_for_message = 이 메시지의 컨텍스트

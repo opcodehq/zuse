@@ -250,6 +250,13 @@ pub(crate) struct TabChip {
     pub dirty: bool,
     /// The leading 18px slot's content, usually [`tab_chip_icon`].
     pub leading: gpui::AnyElement,
+    /// On hover the leading glyph steps aside, giving a short title (a pull
+    /// request's number) its room beside the close button.
+    pub leading_yields_on_hover: bool,
+    /// The pointer is over this chip (tracked by the caller, since a hover
+    /// style cannot change layout): with `leading_yields_on_hover` the
+    /// leading slot is dropped and the close button shown.
+    pub hovered: bool,
 }
 
 /// A pane tab (reference workspace-panel-tab: 24px tall, `px-1.5`, 11px
@@ -271,7 +278,10 @@ pub(crate) fn tab_chip(
         title,
         dirty,
         leading,
+        leading_yields_on_hover,
+        hovered,
     } = chip;
+    let yielded = leading_yields_on_hover && hovered;
     let group: gpui::SharedString = format!("{id}-{ix}").into();
     let selector = group.clone();
     let frame = if workspace_style {
@@ -310,24 +320,40 @@ pub(crate) fn tab_chip(
         .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
             window.prevent_default()
         })
+        .when(!yielded, |chip| {
+            chip.child(
+                div()
+                    .flex_none()
+                    .size(px(14.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(leading),
+            )
+        })
         .child(
             div()
-                .flex_none()
-                .size(px(14.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(leading),
-        )
-        .child(
-            div()
+                .ml(px(2.0))
+                // Bounded either way: a number fits the chip (its caller
+                // sizes chips to the longest), while a long title elides
+                // rather than pushing the close button out of the chip.
                 .flex_1()
                 .min_w_0()
-                .ml(px(2.0))
                 .truncate()
+                // Hovered, a number centres in the room left of the close
+                // button rather than hugging the edge.
+                .when(yielded, |label| label.text_center())
                 .text_size(crate::typography::text_xs())
                 .when(active && workspace_style, |label| {
                     label.font_weight(gpui::FontWeight::MEDIUM)
+                })
+                // A number label: one size and weight whether or not the
+                // chip is hovered or selected.
+                .when(leading_yields_on_hover, |label| {
+                    label
+                        .text_size(crate::typography::text_sm())
+                        .line_height(px(16.0))
+                        .font_weight(gpui::FontWeight::MEDIUM)
                 })
                 .child(title),
         )
@@ -338,8 +364,9 @@ pub(crate) fn tab_chip(
                 .id((close_id, ix))
                 .debug_selector(move || format!("{close_id}-{ix}"))
                 .flex_none()
+                .when(leading_yields_on_hover, |slot| slot.ml_auto())
                 .h(px(16.0))
-                .w(px(if dirty { 16.0 } else { 0.0 }))
+                .w(px(if dirty || yielded { 16.0 } else { 0.0 }))
                 .overflow_hidden()
                 .group_hover(group.clone(), |s| s.w(px(16.0)))
                 .rounded(px(4.0))
@@ -378,7 +405,7 @@ pub(crate) fn tab_chip(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .opacity(0.0)
+                        .opacity(if yielded { 1.0 } else { 0.0 })
                         .group_hover(group, |s| s.opacity(1.0))
                         .child(
                             crate::icons::icon(crate::icons::CLOSE)

@@ -15,12 +15,19 @@ const TREE_ROW_HEIGHT: f32 = 24.0;
 const TREE_INDENT: f32 = 12.0;
 const PICKER_WIDTH: f32 = 320.0;
 const PICKER_HEIGHT: f32 = 320.0;
-/// Each file is a card: inset from the pane edges, rounded, a step apart.
-const CARD_INSET_X: f32 = 12.0;
+/// Each file is a card inset from the pane edges, level with the pane's
+/// toolbar above. Folded files run together as one list, split by hairlines;
+/// an unfolded file stands apart as its own card, a step from its neighbours.
+const CARD_INSET_X: f32 = 8.0;
 const CARD_RADIUS: f32 = 8.0;
-const CARD_GAP: f32 = 10.0;
+const CARD_GAP: f32 = 8.0;
 /// Room above the first card, below the toolbar.
-const CARD_TOP: f32 = 4.0;
+const CARD_TOP: f32 = 6.0;
+/// The Files/Commits bar over the stream, and its space from the pane's
+/// toolbar; the Files picker opens just below it.
+const TOOLBAR_HEIGHT: f32 = 36.0;
+const TOOLBAR_TOP: f32 = 6.0;
+const PICKER_TOP: f32 = TOOLBAR_TOP + TOOLBAR_HEIGHT + 4.0;
 
 /// Frosted pinned header: blur and veil strong enough to erase the text
 /// scrolling under it, light enough to keep the header rows' tone.
@@ -810,16 +817,31 @@ impl PullRequestDetailPage {
             .cloned()
             .unwrap_or(index..index + 1);
         let (first, last) = (index == range.start, index + 1 == range.end);
+        // A folded file joins the folded files beside it in one card; an
+        // unfolded one is a card of its own.
+        let folded = |file: usize| self.review.collapsed.contains(&file);
+        let file_count = self.review.ranges.len();
+        let opens_card = file == 0 || !folded(file) || !folded(file - 1);
+        let closes_card = file + 1 >= file_count || !folded(file) || !folded(file + 1);
+        let (top, bottom) = (first && opens_card, last && closes_card);
         let card = div()
             .bg(theme.card_bg())
             .overflow_hidden()
-            .when(first, |el| el.rounded_t(px(CARD_RADIUS)))
-            .when(last, |el| el.rounded_b(px(CARD_RADIUS)))
+            .when(top, |el| el.rounded_t(px(CARD_RADIUS)))
+            .when(bottom, |el| el.rounded_b(px(CARD_RADIUS)))
+            .when(first && !opens_card, |el| {
+                el.child(
+                    div()
+                        .mx(px(STREAM_PAD_X - 4.0))
+                        .h(px(1.0))
+                        .bg(theme.card_divider()),
+                )
+            })
             .child(rendered);
         div()
             .px(px(CARD_INSET_X))
             .when(first, |el| el.pt(px(header_divider(file))))
-            .when(last, |el| el.pb(px(CARD_GAP)))
+            .when(bottom, |el| el.pb(px(CARD_GAP)))
             .when(index + 1 == self.review.stream.len(), |el| {
                 el.pb(px(PAGE_END_PAD))
             })
@@ -1289,16 +1311,18 @@ impl PullRequestDetailPage {
                 .aria_expanded(open)
                 .tab_index(0)
                 .flex_none()
-                .h(px(28.0))
+                .h(px(26.0))
                 .px(px(8.0))
                 .rounded(px(6.0))
                 .flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(5.0))
                 .cursor_pointer()
                 .text_size(crate::typography::text_sm())
                 .text_color(theme.text)
-                .when(open, |el| el.bg(theme.glass_hover()))
+                // The open Files button sits inside its search field, which
+                // already carries the fill.
+                .when(open && id != "pr-files", |el| el.bg(theme.glass_hover()))
                 .hover(|style| style.bg(theme.glass_hover()))
                 .child(label)
                 .children(
@@ -1314,17 +1338,17 @@ impl PullRequestDetailPage {
             .id("pr-file-navigation")
             .debug_selector(|| "pr-file-navigation".into())
             .relative()
-            .h(px(40.0))
+            .h(px(TOOLBAR_HEIGHT))
             .flex_none()
             .min_w_0()
             .mx(px(CARD_INSET_X))
-            .mt(px(4.0))
-            .px(px(6.0))
+            .mt(px(TOOLBAR_TOP))
+            .px(px(4.0))
             .rounded(px(CARD_RADIUS))
             .bg(theme.card_bg())
             .flex()
             .items_center()
-            .gap(px(2.0))
+            .gap(px(4.0))
             .child(
                 div()
                     .flex()
@@ -1332,10 +1356,12 @@ impl PullRequestDetailPage {
                     .min_w_0()
                     .rounded(px(6.0))
                     .when(self.files_expanded, |el| {
-                        // Searching, the field keeps room to type in.
+                        // Searching, the button and its query read as one
+                        // field with room to type in.
                         el.flex_1()
-                            .min_w(px(180.0))
-                            .max_w(px(300.0))
+                            .min_w(px(200.0))
+                            .max_w(px(PICKER_WIDTH))
+                            .gap(px(2.0))
                             .bg(theme.glass_hover())
                     })
                     .child(
@@ -1363,7 +1389,21 @@ impl PullRequestDetailPage {
                                 .debug_selector(|| "pr-file-search".into())
                                 .flex_1()
                                 .min_w_0()
+                                .h(px(26.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .pl(px(6.0))
                                 .pr(px(8.0))
+                                .border_l_1()
+                                .border_color(theme.separator())
+                                .text_size(crate::typography::text_sm())
+                                .child(
+                                    crate::icons::icon(crate::icons::MAGNIFER)
+                                        .size(px(12.0))
+                                        .flex_none()
+                                        .text_color(theme.text_muted),
+                                )
                                 .child(div().flex_1().min_w_0().child(self.file_search.clone()))
                                 .on_key_down(cx.listener(
                                     |page, event: &gpui::KeyDownEvent, window, cx| {
@@ -1467,6 +1507,7 @@ impl PullRequestDetailPage {
                                 page.select_commit(picked.clone(), cx);
                             }
                         }))
+                        .gap(px(12.0))
                         .child(div().flex_1().min_w_0().truncate().child(title))
                         .children(short.map(|short| {
                             div()
@@ -1487,9 +1528,12 @@ impl PullRequestDetailPage {
                         .debug_selector(|| "pr-commits-menu".into())
                         .absolute()
                         .top_full()
-                        .left(px(6.0))
+                        .left(px(4.0))
                         .mt(px(4.0))
-                        .w(px(360.0))
+                        // Hugs its longest commit, so each hash sits close
+                        // after its title.
+                        .min_w(px(220.0))
+                        .max_w(px(420.0))
                         .max_h(px(320.0))
                         .overflow_y_scroll()
                         .flex()
@@ -1563,7 +1607,7 @@ impl PullRequestDetailPage {
                     div()
                         .id("pr-file-picker-dismiss")
                         .absolute()
-                        .top(px(48.0))
+                        .top(px(PICKER_TOP))
                         .bottom_0()
                         .left_0()
                         .right_0()
@@ -1581,8 +1625,8 @@ impl PullRequestDetailPage {
                         .id("pr-file-picker")
                         .debug_selector(|| "pr-file-picker".into())
                         .absolute()
-                        .top(px(48.0))
-                        .left(px(CARD_INSET_X + 6.0))
+                        .top(px(PICKER_TOP))
+                        .left(px(CARD_INSET_X + 4.0))
                         .w(px(PICKER_WIDTH))
                         .max_w(gpui::relative(0.9))
                         .h(px(PICKER_HEIGHT))

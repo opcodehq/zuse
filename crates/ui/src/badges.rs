@@ -65,8 +65,8 @@ pub const BADGE_HEIGHT: f32 = 28.0;
 
 const ICON_SIZE: f32 = 14.0;
 const TEXT_SIZE: f32 = 12.0;
-const CARD_WIDTH: f32 = 416.0;
-const CARD_MAX_HEIGHT: f32 = 320.0;
+const CARD_WIDTH: f32 = 380.0;
+const CARD_MAX_HEIGHT: f32 = 260.0;
 const HOVER_DELAY: Duration = Duration::from_millis(200);
 /// Grace for the pointer to cross from the pill into its card.
 const LEAVE_DELAY: Duration = Duration::from_millis(150);
@@ -394,13 +394,69 @@ fn card(
                 .into_any_element(),
         }
     };
+    // Context a message carries opens on what it is: its glyph and name over
+    // a hairline, then the brief itself.
+    let header = (!browser && badge.markdown.is_some()).then(|| {
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .px(px(4.0))
+            .pb(px(8.0))
+            .mb(px(8.0))
+            .border_b_1()
+            .border_color(theme.border.opacity(0.5))
+            .child(
+                div()
+                    .size(px(22.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.0))
+                    .bg(theme.muted_fill())
+                    .child(
+                        crate::icons::icon(badge.icon)
+                            .size(px(12.0))
+                            .text_color(theme.text_muted),
+                    ),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.0))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.text_strong)
+                            .child(badge.label.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(theme.text_muted)
+                            .child(crate::localization::message(
+                                cx,
+                                zuse_i18n::messages::native::context_for_message,
+                            )),
+                    ),
+            )
+    });
     let hover_state = popover.clone();
     let out_state = popover.clone();
     crate::popover::popover_card(theme)
         .id(SharedString::from(format!("{id}-card-surface")))
         .debug_selector(|| "message-badge-card".into())
         .w(px(width))
-        .p(px(8.0))
+        .p(px(10.0))
+        .flex()
+        .flex_col()
+        .children(header)
         .on_hover(move |hovered, _, cx| {
             hover_state.update(cx, |popover, cx| popover.hover_card(*hovered, cx))
         })
