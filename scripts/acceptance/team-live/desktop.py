@@ -9,6 +9,7 @@ import select
 import signal
 import socket
 import subprocess
+import tempfile
 import time
 
 from launch import API, CLIENT, DIRECTORY, PEOPLE, STATE, TARGET, json_http, wait_http
@@ -33,7 +34,7 @@ def display(processes, log):
         return f":{number}"
 
 
-def launch(args, processes):
+def launch(args, processes, runtime_root):
     wait_http(f"{API}/readyz")
     targets = {}
     for index, person in enumerate(args.people):
@@ -43,6 +44,10 @@ def launch(args, processes):
         profile = args.state / "profiles" / person
         account = profile / "account"
         account.mkdir(parents=True, exist_ok=True)
+        home = profile / "home"
+        runtime = runtime_root / person
+        home.mkdir(exist_ok=True)
+        runtime.mkdir(mode=0o700, exist_ok=True)
         signed_in = json_http(f"{DIRECTORY}/fixture/sign-in/{person}")
         user = signed_in["user"]
         (account / "session.json").write_text(json.dumps({
@@ -55,6 +60,12 @@ def launch(args, processes):
             env.pop("WAYLAND_DISPLAY", None)
             env.update({
                 "DISPLAY": screen,
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(home / ".config"),
+                "XDG_DATA_HOME": str(home / ".local/share"),
+                "XDG_CACHE_HOME": str(home / ".cache"),
+                "XDG_STATE_HOME": str(home / ".local/state"),
+                "XDG_RUNTIME_DIR": str(runtime),
                 "PATH": f"{STATE / 'harness'}:{os.environ['PATH']}",
                 "NO_PROXY": "127.0.0.1",
                 "HTTP_PROXY": "http://127.0.0.1:1",
@@ -112,19 +123,20 @@ def main():
     args.state.mkdir(parents=True, exist_ok=True)
     signal.signal(signal.SIGTERM, stop)
     processes = []
-    try:
-        launch(args, processes)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        for process in reversed(processes):
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
+    with tempfile.TemporaryDirectory(prefix="zuse-desktop-") as runtime:
+        try:
+            launch(args, processes, Path(runtime))
+        except KeyboardInterrupt:
+            pass
+        finally:
+            for process in reversed(processes):
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
 
 
 if __name__ == "__main__":
