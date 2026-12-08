@@ -2329,6 +2329,7 @@ pub struct Shell {
     remote_workspaces: Vec<remote_workspaces::Workspace>,
     active_remote_workspace: Option<usize>,
     sidebar_project_catalog: Vec<zuse_protocol::Space>,
+    sidebar_computer_sources: Vec<remote_workspaces::ComputerSourceRef>,
     sidebar_owner: Option<gpui::WeakEntity<Shell>>,
     sidebar_is_active: bool,
     local_computer_collapsed: bool,
@@ -3424,6 +3425,7 @@ impl Shell {
             remote_workspaces: Vec::new(),
             active_remote_workspace: None,
             sidebar_project_catalog: Vec::new(),
+            sidebar_computer_sources: Vec::new(),
             sidebar_owner: None,
             sidebar_is_active: true,
             local_computer_collapsed: false,
@@ -16518,6 +16520,7 @@ impl Render for Shell {
         self.restore_computers(cx);
         self.reconcile_computer_identities(cx);
         self.sync_computer_choices(cx);
+        self.sync_sidebar_computer_sources(cx);
         self.persist_computers(cx);
         if let Some(index) = self.active_remote_workspace {
             let remote = self.remote_workspaces[index].shell.clone();
