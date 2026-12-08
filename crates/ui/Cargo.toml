@@ -114,6 +114,10 @@ name = "pull-request-fixture"
 required-features = ["pull-request-fixture"]
 
 [[example]]
+name = "zuse-review-fixture"
+required-features = ["pull-request-fixture"]
+
+[[example]]
 name = "pr-ci-watch-fixture"
 required-features = ["browser-fixture", "pull-request-fixture"]
 

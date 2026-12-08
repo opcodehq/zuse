@@ -467,6 +467,10 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             post(github_pull_request).layer(DefaultBodyLimit::max(70 * 1024)),
         )
         .route(
+            "/v1/cloud/github/reviews",
+            post(github_code_review).layer(DefaultBodyLimit::max(1024 * 1024)),
+        )
+        .route(
             "/v1/cloud/workspaces/{id}/runtime/github/grant",
             post(runtime_github_grant).layer(DefaultBodyLimit::max(24 * 1024)),
         )
@@ -3418,6 +3422,20 @@ async fn github_pull_request(
                 &request.body,
                 request.draft,
             )
+            .await?,
+    ))
+}
+
+/// A Zuse Review run on the user's device, posted as the Zuse GitHub App.
+async fn github_code_review(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(plan): Json<crate::github::native::ReviewPlan>,
+) -> Result<Json<Value>, ApiError> {
+    let access = state.access(&headers, AccessKind::Content).await?;
+    Ok(Json(
+        native_github(&state)?
+            .post_code_review(&access, &plan)
             .await?,
     ))
 }

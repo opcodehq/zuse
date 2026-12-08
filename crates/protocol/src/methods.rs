@@ -490,3 +490,10 @@ pub const SLACK_CHAT_LINK_CREATE: &str = "SlackChatLinkCreate";
 pub const SLACK_CHAT_LINK_UPDATE: &str = "SlackChatLinkUpdate";
 /// Unlink a chat from its Slack thread (`{chatId}`).
 pub const SLACK_CHAT_LINK_REMOVE: &str = "SlackChatLinkRemove";
+
+// Subscription-backed review runs, owned and executed by the addressed device.
+pub const START_CODE_REVIEW: &str = "StartCodeReview";
+pub const LIST_CODE_REVIEWS: &str = "ListCodeReviews";
+pub const GET_CODE_REVIEW: &str = "GetCodeReview";
+pub const CANCEL_CODE_REVIEW: &str = "CancelCodeReview";
+pub const GET_CODE_REVIEW_SETUP: &str = "GetCodeReviewSetup";

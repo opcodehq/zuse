@@ -125,14 +125,15 @@ export function cleanBody(body: string) {
     .trim();
 }
 
-/** Severity and a one-line title: the first bold line, else the first line that is not only a severity tag. */
+/** Severity and a one-line title: the first heading, else the first bold line, else the first line that is not only a severity tag. */
 export function feedbackSummary(body: string): { severity: string | null; title: string } {
   const lines = cleanBody(body).split("\n").map((line) => line.trim()).filter(Boolean);
   const found = SEVERITY.exec(lines.slice(0, 3).join(" "))?.[1] ?? null;
   const severity = found ? found[0]!.toUpperCase() + found.slice(1).toLowerCase() : null;
+  const heading = lines.find((line) => /^#{1,6}\s+\S/.test(line));
   const bold = lines.find((line) => /^\*\*[^*]+\*\*/.test(line));
   const tagOnly = (line: string) => SEVERITY.test(line) && plain(line).split(/[\s|·]+/).filter(Boolean).length <= 6 && !/[.:]$/.test(plain(line));
-  const title = plain(bold ? /^\*\*([^*]+)\*\*/.exec(bold)![1]! : lines.find((line) => !tagOnly(line)) ?? lines[0] ?? "");
+  const title = plain(heading ?? (bold ? /^\*\*([^*]+)\*\*/.exec(bold)![1]! : lines.find((line) => !tagOnly(line)) ?? lines[0] ?? ""));
   return { severity, title: title.length > 160 ? `${title.slice(0, 159).trimEnd()}…` : title };
 }
 

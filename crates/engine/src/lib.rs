@@ -53,6 +53,7 @@ pub mod chat_runtime;
 pub use chat_runtime::{ChatRuntime, ParkedExecution};
 pub mod chat_commands;
 mod chat_persistence;
+mod code_reviews;
 pub mod desktop_import;
 pub mod desktop_shutdown;
 pub mod diff_sync;
