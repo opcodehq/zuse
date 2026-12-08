@@ -854,3 +854,415 @@ async fn usage_limit_stop_cancels_its_schedule() {
     assert_eq!(requests.lock().unwrap().len(), 1);
     core.shutdown().await;
 }
+
+/// Mock harness that establishes a session and crashes mid-turn on the first
+/// `crash_runs` dispatches, then succeeds (or emits a non-crash error).
+struct MidTurnCrashHarness {
+    requests: RequestLog,
+    crashes_left: std::sync::Mutex<usize>,
+    error_message: String,
+    session_id: String,
+    steerable: bool,
+}
+
+#[async_trait]
+impl Harness for MidTurnCrashHarness {
+    fn id(&self) -> HarnessId {
+        HarnessId::Mock
+    }
+    fn display_name(&self) -> &str {
+        "MidTurnCrash"
+    }
+    fn supports_steering(&self) -> bool {
+        self.steerable
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::TurnBoundary
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[]
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        Ok(vec![])
+    }
+    async fn run(
+        &self,
+        request: RunRequest,
+        controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        self.requests.lock().unwrap().push(request.clone());
+        let should_crash = {
+            let mut left = self.crashes_left.lock().unwrap();
+            if *left > 0 {
+                *left -= 1;
+                true
+            } else {
+                false
+            }
+        };
+        let sid = self.session_id.clone();
+        let cwd = request.cwd.clone();
+        let err_msg = self.error_message.clone();
+        if should_crash {
+            return Ok(futures::stream::iter(vec![
+                Ok(AgentEvent::SessionStarted {
+                    harness: HarnessId::Mock,
+                    model: "mock-1".into(),
+                    tools: vec![],
+                    cwd,
+                    session_id: sid.clone(),
+                    assistant_message_id: "a-crash".into(),
+                }),
+                Ok(AgentEvent::TextDelta {
+                    text: "partial progress ".into(),
+                }),
+                Ok(AgentEvent::Done {
+                    status: DoneStatus::Errored,
+                    result: None,
+                    error: Some(err_msg),
+                    session_id: Some(sid),
+                }),
+            ])
+            .boxed());
+        }
+        let events = vec![
+            Ok(AgentEvent::SessionStarted {
+                harness: HarnessId::Mock,
+                model: "mock-1".into(),
+                tools: vec![],
+                cwd,
+                session_id: sid.clone(),
+                assistant_message_id: "a-ok".into(),
+            }),
+            Ok(AgentEvent::TextDelta {
+                text: format!("resumed ok (resume={:?})", request.resume),
+            }),
+            Ok(AgentEvent::Done {
+                status: DoneStatus::Completed,
+                result: None,
+                error: None,
+                session_id: Some(sid),
+            }),
+        ];
+        if !self.steerable {
+            return Ok(futures::stream::iter(events).boxed());
+        }
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            for ev in events {
+                if tx.send(ev).is_err() {
+                    return;
+                }
+            }
+            controls.interrupt.cancelled().await;
+            drop(tx);
+        });
+        let stream =
+            futures::stream::unfold(
+                rx,
+                |mut rx| async move { rx.recv().await.map(|ev| (ev, rx)) },
+            );
+        Ok(stream.boxed())
+    }
+}
+
+fn assemble_crash_harness(
+    dir: &std::path::Path,
+    requests: RequestLog,
+    crashes: usize,
+    error_message: &str,
+    steerable: bool,
+) -> EngineCore {
+    let registry = HarnessRegistry::new();
+    registry.register(Arc::new(MidTurnCrashHarness {
+        requests,
+        crashes_left: std::sync::Mutex::new(crashes),
+        error_message: error_message.into(),
+        session_id: "sid-crash-1".into(),
+        steerable,
+    }));
+    EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock, None).unwrap()
+}
+
+#[tokio::test]
+async fn mid_turn_harness_crash_auto_resumes_once_with_session_id() {
+    use zuse_protocol::SessionStatus;
+    let tmp = tempfile::tempdir().unwrap();
+    let requests: RequestLog = Default::default();
+    let core = assemble_crash_harness(
+        tmp.path(),
+        requests.clone(),
+        1,
+        "claude exited unexpectedly (signal 9)",
+        false,
+    );
+    pre_title(&core);
+    queue_run(&core, "finish my task", "/tmp", "u-crash-1");
+
+    wait_for(
+        || {
+            requests.lock().unwrap().len() == 2
+                && core.sessions.session_status(CHAT).map(|s| s.status) == Some(SessionStatus::Idle)
+                && !core.sessions.has_run(CHAT)
+        },
+        "mid-turn crash to auto-resume and complete cleanly",
+    )
+    .await;
+
+    let log = requests.lock().unwrap().clone();
+    assert_eq!(log.len(), 2);
+    assert_eq!(log[0].resume, None);
+    assert_eq!(log[1].resume.as_deref(), Some("sid-crash-1"));
+    assert!(log[1].prompt.contains("finish my task"));
+
+    // User entry must NOT be duplicated in the transcript.
+    let entries = core
+        .doc_host
+        .open(CHAT)
+        .unwrap()
+        .doc()
+        .read_entries()
+        .unwrap();
+    let user_entries: Vec<_> = entries
+        .iter()
+        .filter(|e| e.role == MessageRole::User)
+        .collect();
+    assert_eq!(
+        user_entries.len(),
+        1,
+        "auto-resume must dedupe user message"
+    );
+    assert!(
+        entries.iter().any(|e| {
+            e.role == MessageRole::Assistant
+                && e.parts.iter().any(
+                    |p| matches!(p, MessagePart::Text { text, .. } if text.contains("resumed ok")),
+                )
+        }),
+        "resumed reply should land in transcript"
+    );
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn mid_turn_consecutive_crashes_stop_after_one_auto_resume() {
+    use zuse_protocol::SessionStatus;
+    let tmp = tempfile::tempdir().unwrap();
+    let requests: RequestLog = Default::default();
+    let core = assemble_crash_harness(
+        tmp.path(),
+        requests.clone(),
+        5,
+        "claude exited unexpectedly (signal 9)",
+        false,
+    );
+    pre_title(&core);
+    queue_run(&core, "keep crashing", "/tmp", "u-crash-2");
+
+    wait_for(
+        || {
+            core.sessions.session_status(CHAT).map(|s| s.status) == Some(SessionStatus::Errored)
+                && !core.sessions.has_run(CHAT)
+        },
+        "second crash to terminate in Errored without looping",
+    )
+    .await;
+
+    assert_eq!(
+        requests.lock().unwrap().len(),
+        2,
+        "must attempt at most 1 auto-resume"
+    );
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn mid_turn_non_crash_error_does_not_auto_resume() {
+    use zuse_protocol::SessionStatus;
+    let tmp = tempfile::tempdir().unwrap();
+    let requests: RequestLog = Default::default();
+    let core = assemble_crash_harness(
+        tmp.path(),
+        requests.clone(),
+        1,
+        "401 Unauthorized: invalid api key",
+        false,
+    );
+    pre_title(&core);
+    queue_run(&core, "auth error test", "/tmp", "u-auth-1");
+
+    wait_for(
+        || {
+            core.sessions.session_status(CHAT).map(|s| s.status) == Some(SessionStatus::Errored)
+                && !core.sessions.has_run(CHAT)
+        },
+        "auth error to end in Errored immediately",
+    )
+    .await;
+
+    assert_eq!(
+        requests.lock().unwrap().len(),
+        1,
+        "auth failures must never auto-resume"
+    );
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn parked_runtime_lru_evicts_oldest_parked_and_keeps_newest_warm() {
+    use zuse_protocol::SessionStatus;
+    let tmp = tempfile::tempdir().unwrap();
+    let requests: RequestLog = Default::default();
+    let core = assemble_crash_harness(tmp.path(), requests.clone(), 0, "", true);
+
+    let chat_a = "chat-lru-a";
+    let chat_b = "chat-lru-b";
+    let chat_c = "chat-lru-c";
+    for (chat, msg_id) in [(chat_a, "u-a"), (chat_b, "u-b"), (chat_c, "u-c")] {
+        core.doc_host
+            .queue_command(
+                chat,
+                SessionCommandPayload::Run {
+                    request: run_request(&format!("hi {chat}"), "/tmp"),
+                    message_id: msg_id.into(),
+                },
+            )
+            .expect("queue run");
+        wait_for(
+            || {
+                core.sessions.session_status(chat).map(|s| s.status) == Some(SessionStatus::Idle)
+                    && core.sessions.has_run(chat)
+            },
+            "chat turn to complete and park warm",
+        )
+        .await;
+    }
+
+    // With default DEFAULT_MAX_PARKED_RUNTIMES = 1, chat_a and chat_b must be
+    // evicted while the most recently parked chat_c stays warm.
+    wait_for(
+        || !core.sessions.has_run(chat_a) && !core.sessions.has_run(chat_b),
+        "older parked runtimes to be evicted by LRU budget",
+    )
+    .await;
+    assert!(
+        core.sessions.has_run(chat_c),
+        "most recently parked runtime should remain warm"
+    );
+    core.shutdown().await;
+}
+
+struct PreStartCrashHarness {
+    requests: RequestLog,
+    crashes_left: std::sync::Mutex<usize>,
+}
+
+#[async_trait]
+impl Harness for PreStartCrashHarness {
+    fn id(&self) -> HarnessId {
+        HarnessId::Mock
+    }
+    fn display_name(&self) -> &str {
+        "PreStartCrash"
+    }
+    fn supports_steering(&self) -> bool {
+        false
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::TurnBoundary
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[]
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        Ok(vec![])
+    }
+    async fn run(
+        &self,
+        request: RunRequest,
+        _controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        self.requests.lock().unwrap().push(request.clone());
+        let should_crash = {
+            let mut left = self.crashes_left.lock().unwrap();
+            if *left > 0 {
+                *left -= 1;
+                true
+            } else {
+                false
+            }
+        };
+        if should_crash {
+            return Ok(futures::stream::iter(vec![Ok(AgentEvent::Done {
+                status: DoneStatus::Errored,
+                result: None,
+                error: Some("claude exited unexpectedly (signal 9)".into()),
+                session_id: None,
+            })])
+            .boxed());
+        }
+        Ok(futures::stream::iter(vec![
+            Ok(AgentEvent::SessionStarted {
+                harness: HarnessId::Mock,
+                model: "mock-1".into(),
+                tools: vec![],
+                cwd: request.cwd,
+                session_id: "sid-prestart-ok".into(),
+                assistant_message_id: "a-prestart-ok".into(),
+            }),
+            Ok(AgentEvent::TextDelta {
+                text: "recovered after pre-start crash".into(),
+            }),
+            Ok(AgentEvent::Done {
+                status: DoneStatus::Completed,
+                result: None,
+                error: None,
+                session_id: Some("sid-prestart-ok".into()),
+            }),
+        ])
+        .boxed())
+    }
+}
+
+#[tokio::test]
+async fn fresh_turn_pre_start_harness_crash_retries_once() {
+    use zuse_protocol::SessionStatus;
+    let tmp = tempfile::tempdir().unwrap();
+    let requests: RequestLog = Default::default();
+    let registry = HarnessRegistry::new();
+    registry.register(Arc::new(PreStartCrashHarness {
+        requests: requests.clone(),
+        crashes_left: std::sync::Mutex::new(1),
+    }));
+    let core = EngineCore::assemble(tmp.path(), Arc::new(registry), HarnessId::Mock, None).unwrap();
+    pre_title(&core);
+    queue_run(&core, "hello before init", "/tmp", "u-prestart-1");
+
+    wait_for(
+        || {
+            requests.lock().unwrap().len() == 2
+                && core.sessions.session_status(CHAT).map(|s| s.status) == Some(SessionStatus::Idle)
+                && !core.sessions.has_run(CHAT)
+        },
+        "pre-start crash to retry once and complete cleanly",
+    )
+    .await;
+
+    let entries = core
+        .doc_host
+        .open(CHAT)
+        .unwrap()
+        .doc()
+        .read_entries()
+        .unwrap();
+    let user_entries: Vec<_> = entries
+        .iter()
+        .filter(|e| e.role == MessageRole::User)
+        .collect();
+    assert_eq!(
+        user_entries.len(),
+        1,
+        "pre-start retry must dedupe user message"
+    );
+    core.shutdown().await;
+}

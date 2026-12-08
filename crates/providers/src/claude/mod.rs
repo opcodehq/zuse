@@ -1260,6 +1260,9 @@ async fn run_session(session: Session) {
                         }
                     }
                     credential_boundary = false;
+                    // A new turn is starting on this live process; clear `any_done`
+                    // so an unexpected exit mid-turn still emits `Done::Errored`.
+                    any_done = false;
                     // A message of ours now owns whatever result comes next.
                     active_since_stop = true;
                     // A changed configuration applies before the prompt, on
@@ -1428,7 +1431,10 @@ async fn run_session(session: Session) {
                 }))
                 .await;
         } else if !interrupted && !any_done {
-            let status = child.try_wait().ok().flatten();
+            let status = match tokio::time::timeout(Duration::from_millis(50), child.wait()).await {
+                Ok(Ok(status)) => Some(status),
+                _ => child.try_wait().ok().flatten(),
+            };
             let _ = event_tx
                 .send(Ok(AgentEvent::Done {
                     status: DoneStatus::Errored,
