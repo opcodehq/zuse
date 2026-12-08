@@ -95,13 +95,15 @@ export function RowHover(props: { list: () => HTMLElement | undefined }) {
         show(candidate!, row);
       }
     };
+    // A scrolling list or page closes the card, but a tall card scrolls inside itself.
+    const scroll = (e: Event) => { if (!(card && e.target instanceof Node && card.contains(e.target))) hide(); };
     const key = (e: KeyboardEvent) => { if (shown() && (e.key === "Escape" || e.target instanceof Element && list.contains(e.target) && e.key !== "Tab" && !e.key.startsWith("Arrow"))) hide(); };
     list.addEventListener("pointermove", move);
     list.addEventListener("pointerleave", hideSoon);
     for (const type of ["pointerdown", "dragstart", "contextmenu", "focusout"]) list.addEventListener(type, hide);
     list.addEventListener("focusin", focus);
     document.addEventListener("keydown", key, true);
-    window.addEventListener("scroll", hide, true);
+    window.addEventListener("scroll", scroll, true);
     window.addEventListener("blur", hide);
     onCleanup(() => {
       list.removeEventListener("pointermove", move);
@@ -109,7 +111,7 @@ export function RowHover(props: { list: () => HTMLElement | undefined }) {
       for (const type of ["pointerdown", "dragstart", "contextmenu", "focusout"]) list.removeEventListener(type, hide);
       list.removeEventListener("focusin", focus);
       document.removeEventListener("keydown", key, true);
-      window.removeEventListener("scroll", hide, true);
+      window.removeEventListener("scroll", scroll, true);
       window.removeEventListener("blur", hide);
       cancelOpen();
       cancelClose();
