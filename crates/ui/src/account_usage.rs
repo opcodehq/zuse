@@ -381,7 +381,7 @@ impl AccountUsage {
         };
         cx.default_global::<AccountsSnapshotCache>()
             .0
-            .insert(self.target.clone(), snapshot);
+            .insert((self.target.clone(), self.owner.clone()), snapshot);
         cx.notify();
     }
 
