@@ -62,7 +62,8 @@ try {
     assert.equal(await top(".sb-nav"), navBefore - 150, `${label}: the nav scrolls with the list`);
     await page.eval(`document.querySelector(".sb-slab").scrollTop = 1e6; true`);
     await settle();
-    assert.equal(await page.eval(`(() => { const s = document.querySelector(".sb-slab").getBoundingClientRect(), rows = [...document.querySelectorAll(".sb-row")]; return rows.length > 0 && rows.at(-1).getBoundingClientRect().bottom <= s.bottom })()`), true, `${label}: the last row is reachable`);
+    // The list is newest first, so the oldest chat is the final row. Name it, so a list that drops its trailing chats fails.
+    assert.equal(await page.eval(`(() => { const s = document.querySelector(".sb-slab").getBoundingClientRect(), row = document.querySelector('[data-chat-id="region-000"]'); if (!row) return false; const r = row.getBoundingClientRect(); return r.top >= s.top && r.bottom <= s.bottom })()`), true, `${label}: the final chat is reachable`);
     await page.eval(`document.querySelector(".sb-slab").scrollTop = 0; true`);
     await settle();
 
