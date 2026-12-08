@@ -1,4 +1,31 @@
 {
+	"0.27.19": {
+		"summary": "Move a chat mid-turn",
+		"scene": "chat-move",
+		"tint": "teal",
+		"highlights": [
+			{
+				"icon": "cloud",
+				"title": "Hand off mid-turn",
+				"body": "Move a chat between this computer and Cloud while it works. Queued messages go with it, the agent carries on where it lands, and Move back brings it home."
+			},
+			{
+				"icon": "refresh",
+				"title": "Steadier cloud chats",
+				"body": "Cloud chats keep working when another desktop closes or a live feed drops."
+			},
+			{
+				"icon": "pull-request",
+				"title": "Pull requests",
+				"body": "A tidier board and detail pane, linked PR counts, a searchable PR picker and Zuse Review in the PR pane."
+			},
+			{
+				"icon": "bolt",
+				"title": "Lighter and faster",
+				"body": "Less memory and idle CPU, and a quicker first word from the agent."
+			}
+		]
+	},
 	"0.27.18": {
 		"summary": "A PR pane that shows what's left",
 		"scene": "pr-status",

@@ -2567,6 +2567,323 @@ fn pr_status_scene(theme: &Theme, k: Scale) -> AnyElement {
         .into_any_element()
 }
 
+/// Mid-turn handoff scene in scene units: this laptop's chat on the left,
+/// the move between them, and the cloud computer it carries on in.
+const MOVE_WIDTH: f32 = 476.0;
+const MOVE_CARD_WIDTH: f32 = 180.0;
+const MOVE_CARD_HEIGHT: f32 = 150.0;
+const MOVE_HEIGHT: f32 = MOVE_CARD_HEIGHT + HANDOFF_BASE_HEIGHT;
+
+/// A local chat handed off to Cloud mid-turn from its environment card: the
+/// laptop's copy dims with Move back on its composer, and the cloud chat
+/// picks up the interrupted turn with the queued messages that came along.
+fn chat_move_scene(theme: &Theme, k: Scale) -> AnyElement {
+    // Placeholder lines for the agent's reply.
+    let lines = |widths: [f32; 2]| {
+        div()
+            .flex()
+            .flex_col()
+            .gap(k.px(5.0))
+            .children(widths.map(|width| {
+                div()
+                    .flex_none()
+                    .h(k.px(4.0))
+                    .w(k.px(width))
+                    .rounded(k.px(2.0))
+                    .bg(theme.text_faint.opacity(0.35))
+            }))
+    };
+    let bubble = || {
+        div()
+            .flex_none()
+            .self_end()
+            .px(k.px(9.0))
+            .py(k.px(3.0))
+            .rounded(k.px(9.0))
+            .bg(theme.muted_fill())
+            .text_size(k.px(10.5))
+            .line_height(k.px(15.0))
+            .text_color(theme.text)
+            .child("Fix the flaky login test")
+    };
+    let header = |glyph: &'static str, title: &'static str, status: AnyElement| {
+        div()
+            .flex_none()
+            .h(k.px(28.0))
+            .px(k.px(10.0))
+            .flex()
+            .items_center()
+            .gap(k.px(6.0))
+            .border_b_1()
+            .border_color(theme.border)
+            .text_size(k.px(11.0))
+            .child(
+                icon(glyph)
+                    .flex_none()
+                    .size(k.px(12.0))
+                    .text_color(theme.text_muted),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(theme.text_strong)
+                    .child(title),
+            )
+            .child(status)
+    };
+    let status = |glyph: &'static str, label: &'static str, color: gpui::Hsla| {
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(k.px(3.0))
+            .text_size(k.px(10.0))
+            .text_color(color)
+            .child(icon(glyph).size(k.px(10.0)).text_color(color))
+            .child(label)
+            .into_any_element()
+    };
+    // The laptop's composer, dimmed and read-only, offering the way back.
+    let move_back = div()
+        .flex_none()
+        .h(k.px(30.0))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .gap(k.px(6.0))
+        .border_t_1()
+        .border_color(theme.border)
+        .text_size(k.px(10.5))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(theme.text_faint)
+                .child("Moved to Cloud"),
+        )
+        .child(
+            div()
+                .flex_none()
+                .h(k.px(20.0))
+                .px(k.px(8.0))
+                .flex()
+                .items_center()
+                .rounded_full()
+                .bg(theme.pill_bg())
+                .text_size(k.px(10.0))
+                .text_color(theme.text)
+                .child("Move back"),
+        );
+    let screen = scene_panel(theme, k, MOVE_CARD_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(MOVE_CARD_HEIGHT))
+        .rounded_b(k.px(3.0))
+        .overflow_hidden()
+        .child(header(
+            icons::LAPTOP,
+            "MacBook",
+            status(icons::CLOUD, "Moved", theme.text_muted),
+        ))
+        .child(
+            div()
+                .flex_1()
+                .p(k.px(10.0))
+                .flex()
+                .flex_col()
+                .gap(k.px(8.0))
+                .opacity(0.55)
+                .child(bubble())
+                .child(lines([140.0, 112.0])),
+        )
+        .child(move_back);
+    // The laptop's base, with the notch where the lid opens.
+    let base = div()
+        .flex_none()
+        .w(k.px(HANDOFF_BASE_WIDTH))
+        .h(k.px(HANDOFF_BASE_HEIGHT))
+        .flex()
+        .justify_center()
+        .rounded_t(k.px(2.0))
+        .rounded_b(k.px(HANDOFF_BASE_HEIGHT / 2.0))
+        .border_1()
+        .border_color(theme.border_strong)
+        .bg(mix(theme.surface_dialog, theme.text_strong, 0.22))
+        .shadow_md()
+        .child(
+            div()
+                .w(k.px(36.0))
+                .h(k.px(3.0))
+                .rounded_b(k.px(2.0))
+                .bg(theme.border_strong),
+        );
+    let laptop = div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .items_center()
+        .child(screen)
+        .child(base);
+    // The move: the Hand off menu's Cloud row above a trail of dots, with
+    // the queued messages riding along under it.
+    let label = div()
+        .flex_none()
+        .h(k.px(22.0))
+        .px(k.px(8.0))
+        .flex()
+        .items_center()
+        .gap(k.px(4.0))
+        .rounded_full()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.surface_dialog)
+        .shadow_sm()
+        .text_size(k.px(10.5))
+        .text_color(theme.text)
+        .child(
+            icon(icons::CLOUD)
+                .size(k.px(11.0))
+                .text_color(theme.text_muted),
+        )
+        .child("Hand off");
+    let trail = div()
+        .flex()
+        .items_center()
+        .gap(k.px(4.0))
+        .children([0.25, 0.45, 0.7, 1.0].map(|alpha| {
+            div()
+                .flex_none()
+                .size(k.px(4.0))
+                .rounded_full()
+                .bg(theme.accent.opacity(alpha))
+        }))
+        .child(
+            icon(icons::ALT_ARROW_RIGHT)
+                .flex_none()
+                .size(k.px(14.0))
+                .text_color(theme.accent),
+        );
+    let queued = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(k.px(3.0))
+        .text_size(k.px(10.0))
+        .text_color(theme.text_muted)
+        .child(
+            icon(icons::STATUS_QUEUED)
+                .size(k.px(10.0))
+                .text_color(theme.text_muted),
+        )
+        .child("2 queued");
+    let middle = div()
+        .h(k.px(MOVE_CARD_HEIGHT))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(k.px(8.0))
+        .child(label)
+        .child(trail)
+        .child(queued);
+    // The cloud chat: the turn picks up where it stopped, and the carried
+    // messages wait their turn behind it.
+    let resumed = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(k.px(5.0))
+        .text_size(k.px(10.0))
+        .text_color(theme.text_muted)
+        .child(
+            icon(icons::RESTART)
+                .flex_none()
+                .size(k.px(10.0))
+                .text_color(theme.accent),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .child("Continuing after the move"),
+        );
+    let queue_row = |text: &'static str| {
+        div()
+            .flex_none()
+            .h(k.px(22.0))
+            .px(k.px(10.0))
+            .flex()
+            .items_center()
+            .gap(k.px(6.0))
+            .border_t_1()
+            .border_color(theme.border)
+            .text_size(k.px(10.0))
+            .child(
+                icon(icons::QUEUE_SEND)
+                    .flex_none()
+                    .size(k.px(10.0))
+                    .text_color(theme.text_muted),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.text_muted)
+                    .child(text),
+            )
+    };
+    let cloud = scene_panel(theme, k, MOVE_CARD_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(MOVE_CARD_HEIGHT))
+        .overflow_hidden()
+        .child(header(
+            icons::CLOUD,
+            "Cloud",
+            status(icons::HALF_CIRCLE_FILLED, "Working", theme.accent),
+        ))
+        .child(
+            div()
+                .flex_1()
+                .p(k.px(10.0))
+                .flex()
+                .flex_col()
+                .gap(k.px(8.0))
+                .child(bubble())
+                .child(resumed)
+                .child(lines([136.0, 96.0])),
+        )
+        .child(queue_row("Add a regression test"))
+        .child(queue_row("Then open a PR"));
+    div()
+        .w(k.px(MOVE_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(
+            div()
+                .flex_none()
+                .h(k.px(MOVE_HEIGHT))
+                .flex()
+                .items_end()
+                .child(laptop)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .pb(k.px(HANDOFF_BASE_HEIGHT))
+                        .child(middle),
+                )
+                .child(div().flex_none().pb(k.px(HANDOFF_BASE_HEIGHT)).child(cloud)),
+        )
+        .into_any_element()
+}
+
 /// The release's stage, or `None` when its notes name no scene: the scene
 /// rising from the bottom edge of a grain field in the release's tint. `top_radius` and `bottom_radius` are the frame's rounding, which
 /// the field's cells stay inside.
@@ -2615,6 +2932,10 @@ fn stage(
         ),
         "pr-status" => (
             pr_status_scene(theme, fit_scale(k, height, PR_STATUS_HEIGHT)),
+            None,
+        ),
+        "chat-move" => (
+            chat_move_scene(theme, fit_scale(k, height, MOVE_HEIGHT)),
             None,
         ),
         _ => return None,
@@ -3291,7 +3612,7 @@ mod tests {
     use super::*;
 
     /// Scene names usable in `whats-new.json`; each needs an arm in [`stage`].
-    const SCENES: [&str; 11] = [
+    const SCENES: [&str; 12] = [
         "update-channel",
         "model-picker",
         "computer-approval",
@@ -3303,6 +3624,7 @@ mod tests {
         "fast-attachments",
         "cloud-handoff",
         "pr-status",
+        "chat-move",
     ];
 
     /// Release guard: the version being built and the newest changelog
@@ -3349,5 +3671,17 @@ mod tests {
             "PR status scene overflows the sidebar thumbnail"
         );
         assert!(PR_STATUS_WIDTH <= STAGE_DESIGN_WIDTH);
+    }
+
+    #[test]
+    fn chat_move_scene_fits_short_stages_and_its_width() {
+        assert_eq!(fit_scale(Scale(1.0), STAGE_HEIGHT, MOVE_HEIGHT).0, 1.0);
+        let compact = fit_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT, MOVE_HEIGHT).0;
+        assert!(
+            (MOVE_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
+            "chat move scene overflows the sidebar thumbnail"
+        );
+        assert!(MOVE_WIDTH <= STAGE_DESIGN_WIDTH);
+        assert!(MOVE_CARD_WIDTH + HANDOFF_BASE_WIDTH < MOVE_WIDTH);
     }
 }
