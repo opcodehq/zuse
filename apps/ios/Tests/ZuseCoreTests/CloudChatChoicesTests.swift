@@ -34,3 +34,18 @@ private func config(_ sandbox: String, model: String = "sonnet") -> JSONValue {
   // Set back on another device, it stays back.
   #expect(choices.value(.sandbox, chat: "c", saved: AccessLevel.ask) == AccessLevel.ask)
 }
+
+@Test func anAddedCloudSessionStartsWithItsChatsPicks() {
+  var choices = CloudChatChoices()
+  choices.pick(.model, "opus", chat: "c", saved: "sonnet")
+  choices.inherit(from: "c", to: "added")
+  choices.inherit(from: "unpicked", to: "other")
+  // Its computer doesn't know it yet, so its first message starts from the chat's config.
+  let first = choices.applied(to: config(AccessLevel.ask), chat: "added")
+  #expect(first["model"].string == "opus")
+  #expect(choices.value(.model, chat: "added", saved: "sonnet") == "opus")
+  #expect(choices.applied(to: config(AccessLevel.ask), chat: "other") == config(AccessLevel.ask))
+  // From then on each has its own.
+  choices.pick(.model, "sonnet", chat: "added", saved: "sonnet")
+  #expect(choices.value(.model, chat: "c", saved: "sonnet") == "opus")
+}

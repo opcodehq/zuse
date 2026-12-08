@@ -25,6 +25,10 @@ public struct CloudChatChoices: Codable, Equatable, Sendable {
       value == saved ? nil : Pick(over: saved, value: value)
     if picks[chat]?.isEmpty == true { picks[chat] = nil }
   }
+  /// A session added to a chat starts with what is picked there.
+  public mutating func inherit(from chat: String, to session: String) {
+    if let chosen = picks[chat] { picks[session] = chosen }
+  }
   /// A chat's saved config with its picks.
   public func applied(to config: JSONValue, chat: String) -> JSONValue {
     Field.allCases.reduce(config) { config, field in

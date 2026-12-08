@@ -17,13 +17,15 @@
         id: current.id, projectId: current.projectId, title: current.title,
         providerId: (try? Self.previewModelCatalog().first {
           $0.models.contains { $0.id == model }
-        }?.id) ?? current.providerId, model: model, worktreeId: current.worktreeId)
+        }?.id) ?? current.providerId, model: model, worktreeId: current.worktreeId,
+        threadId: current.threadId)
       selectedSession = updated
       if let index = sessions.firstIndex(where: { $0.id == current.id }) {
         sessions[index] = updated
       }
     }
     func loadPreview(selected: SessionRow? = nil) throws {
+      if let old = selectedSession, selected != nil { keepSessionPage(old.id) }
       let session =
         selected
         ?? SessionRow(
@@ -56,6 +58,16 @@
           SessionRow(
             id: "preview-\(index + 6)", projectId: "preview-project", title: title,
             providerId: "Preview", model: "sample-balanced", worktreeId: nil)
+        }
+        if ProcessInfo.processInfo.arguments.contains("--panes-preview") {
+          // The first chat has two more sessions.
+          focused?.addedSessions = [
+            ("preview-session", "Dark mode for pricing"), ("preview-new-session", "New chat"),
+          ].map { id, title in
+            SessionRow(
+              id: id, projectId: "preview-project", title: title, providerId: "Preview",
+              model: "sample-balanced", worktreeId: nil, threadId: "preview-0")
+          }
         }
         archivedSessions = [
           SessionRow(
@@ -189,7 +201,13 @@
         let running = arguments.contains("--running-preview") || streaming
         var fold = CanonicalTranscript()
         try fold.apply(
-          .object(["reset": .array(PreviewConversation.entries(running: running))]))
+          .object([
+            "reset": .array(
+              selected?.threadId == nil
+                ? PreviewConversation.entries(running: running)
+                : session.id == "preview-session"
+                  ? PreviewConversation.cloudEntries(finished: true) : [])
+          ]))
         transcript = Transcript()
         transcript.replaceCanonical(
           fold.messages(sessionID: session.id), interactions: fold.interactions)

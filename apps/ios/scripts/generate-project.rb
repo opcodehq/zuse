@@ -145,6 +145,8 @@ ios_info = {
   'CFBundleVersion' => '$(CURRENT_PROJECT_VERSION)',
   'LSRequiresIPhoneOS' => true,
   'UILaunchScreen' => {},
+  # Animations run at the screen's full rate, 120 Hz on iPhone Pro, instead of 60.
+  'CADisableMinimumFrameDurationOnPhone' => true,
   'NSCameraUsageDescription' => 'Take photos to add to a chat, and scan a pairing QR code to connect to your computer.',
   'NSLocalNetworkUsageDescription' => 'Connect to your Zuse computer on the local network.',
   # A tailnet address (*.ts.net) carries only end-to-end encrypted pairing records, so plain
@@ -175,7 +177,7 @@ ios_info = {
   # key is true but the code is empty and documentation is on file.
 }
 Xcodeproj::Plist.write_to_path(ios_info, File.join(ROOT, 'App/Info.plist'))
-mac_info = ios_info.reject { |key, _| key.start_with?('UI') || key == 'LSRequiresIPhoneOS' }
+mac_info = ios_info.reject { |key, _| key.start_with?('UI') || %w[LSRequiresIPhoneOS CADisableMinimumFrameDurationOnPhone].include?(key) }
 mac_info['NSPrincipalClass'] = 'NSApplication'
 mac_info['LSMinimumSystemVersion'] = '$(MACOSX_DEPLOYMENT_TARGET)'
 Xcodeproj::Plist.write_to_path(mac_info, File.join(ROOT, 'App/MacInfo.plist'))

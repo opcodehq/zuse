@@ -406,6 +406,10 @@ public struct CloudLaunchOptions: Sendable {
 public enum CloudErrorText {
   public static func message(for code: String) -> String {
     switch code {
+    case "cloud_task_steer_turn_required", "cloud_task_steer_turn_changed":
+      return "The agent just finished that turn. Your message is still queued."
+    case "cloud_task_steer_selection_changed":
+      return "This message uses a different model, so it waits for the next turn."
     case "agent_connection_required":
       return "Connect this agent before starting a cloud chat."
     case "agent_connection_not_found": return "That agent connection no longer exists."
@@ -429,6 +433,8 @@ public enum CloudErrorText {
       return "This repository’s cloud computer needs an update before new chats can take files."
     case "cloud_launch_upload_expired", "launch_asset_unavailable", "launch_asset_released":
       return "The files couldn’t be uploaded. Send again."
+    case "server_command_admission_update_required":
+      return "This chat’s computer needs an update before it can have more sessions."
     case "runtime_agent_unsupported": return "This agent can't run in the cloud yet."
     case "organization_workspaces_disabled":
       return "Cloud isn't enabled for this organization."

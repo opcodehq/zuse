@@ -11,6 +11,7 @@ import ZuseCore
   var body: some Scene {
     WindowGroup {
       WorkspaceView(workspace: workspace).tint(AppTheme.accent)
+        .background { ChatMarkdownWarmUp() }
         .background(AppTheme.surface.ignoresSafeArea())
         .preferredColorScheme(appearance == "dark" ? .dark : appearance == "light" ? .light : nil)
         .nativeWindowMinimum()
@@ -48,7 +49,12 @@ struct WorkspaceView: View {
   @State private var modelCatalog: [ModelProvider] = []
   @State private var branchName: String?
   #if os(iOS)
-    @State private var composerFocused = false
+    /// Kept out of this view's own state, where the keyboard coming up would redraw the whole app.
+    @State private var composerFocus = ComposerFocus()
+    private var composerFocused: Bool {
+      get { composerFocus.active }
+      nonmutating set { if composerFocus.active != newValue { composerFocus.active = newValue } }
+    }
   #else
     @FocusState private var composerFocused: Bool
   #endif
@@ -153,7 +159,13 @@ struct WorkspaceView: View {
     if newChat != nil { closeNewChat() }
     tab = .chats
     section = .chats
-    selection = session
+    let chat = workspace.chat(of: session)
+    // A further session opens as its pane.
+    if chat.id != session.id {
+      panes.open(chat.id, .session, target: session.id, title: session.title)
+      panes.setOverview(chat.id, false)
+    }
+    selection = chat
     chatsColumn = .detail
   }
   /// Leaves the chat open in the Chats tab, back to its list.
@@ -237,7 +249,10 @@ struct WorkspaceView: View {
           },
           showChanges: { showDiff = true },
           showPanes: {
-            if let session = workspace.selectedSession { togglePaneOverview(session) }
+            if let chat = workspace.selectedChat { togglePaneOverview(chat) }
+          },
+          newSession: {
+            if let chat = workspace.selectedChat { paneContext(chat).newSession() }
           },
           left: {
             switch target {
@@ -428,13 +443,13 @@ struct WorkspaceView: View {
       .onReceive(NotificationCenter.default.publisher(for: .nativeOpenPullRequest)) { note in
         if let url = note.object as? String { openPullRequestLink(url) }
       }
-      .task(id: "pr|" + workspace.connectionState + (workspace.selectedSession?.id ?? "")) {
+      .task(id: "pr|" + workspace.connectionState + (workspace.selectedChat?.id ?? "")) {
         chatPullRequest = nil
-        guard workspace.connectionState == "Connected", let session = workspace.selectedSession
+        guard workspace.connectionState == "Connected", let session = workspace.selectedChat
         else { return }
         chatPullRequest = await workspace.pullRequests.checkoutPullRequest(chatID: session.id)
       }
-      .task(id: workspace.connectionState + (workspace.selectedSession?.id ?? "")) {
+      .task(id: workspace.connectionState + (workspace.selectedChat?.id ?? "")) {
         modelCatalog = []
         branchName = nil
         #if DEBUG
@@ -450,7 +465,7 @@ struct WorkspaceView: View {
             let models = try await ModelProvider.load(rpc)
             try Task.checkCancellation()
             modelCatalog = models
-            if let session = workspace.selectedSession {
+            if let session = workspace.selectedChat {
               let branch: String?
               if await rpc.canonical {
                 branch = try await CanonicalWorkspace(rpc).branch(chatID: session.id)
@@ -487,7 +502,13 @@ struct WorkspaceView: View {
         if workspace.zappers.keepsChat(session.id) { return }
         // Only a chat the user asked for goes on screen; restores and reconnects stay put.
         guard workspace.takeOpenRequest(for: session.id) || newChat != nil else { return }
-        if selection?.id != session.id || newChat != nil { openChat(session) }
+        let chat = workspace.chat(of: session)
+        if selection?.id != chat.id || newChat != nil || chat.id != session.id {
+          openChat(session)
+        } else if panes.deck(chat.id).focusedPane?.kind == .session {
+          // Already on screen, but on another of its sessions.
+          panes.focus(chat.id, ChatPaneDeck.mainID)
+        }
       }
       .onChange(of: chatsColumn) { _, column in
         // Popping the pushed page on iPhone returns to the list, and from a cloud chat, to
@@ -506,9 +527,7 @@ struct WorkspaceView: View {
       .onChange(of: selection) {
         if selection != nil && newChat != nil { closeNewChat() }
         if selection != nil { chatsColumn = .detail }
-        if let selection, selection.id != workspace.selectedSession?.id {
-          workspace.selectSession(selection)
-        }
+        if let selection { bringForward(selection) }
       }
       .onChange(of: tab) { old, new in
         if new == .search && old != .search { tabBeforeSearch = old }
@@ -526,7 +545,6 @@ struct WorkspaceView: View {
         showDiff = false
         chatActions = nil
       }
-      .onChange(of: workspace.draft) { workspace.persistDraft() }
       .onChange(of: workspace.connectionState) { _, state in
         if state != "Connected" { showDiff = false }
       }
@@ -546,8 +564,7 @@ struct WorkspaceView: View {
     await cloud
     let launchTab = AppTab.launchArgument
     if let session = workspace.selectedSession, !workspace.zappers.keepsChat(session.id) {
-      selection = session
-      chatsColumn = .detail
+      openChat(session)
       if launchTab == nil { tab = .chats }
     }
     if let launchTab {
@@ -750,7 +767,7 @@ struct WorkspaceView: View {
     .inspector(isPresented: $showDiff) {
       // Built only while open: a hidden inspector still adds its toolbar to the chat's, which
       // put a stray "Done" beside a live chat's buttons on iPad.
-      if showDiff, let session = workspace.selectedSession, let rpc = workspace.rpc {
+      if showDiff, let session = workspace.selectedChat, let rpc = workspace.rpc {
         DiffView(rpc: rpc, session: session).inspectorColumnWidth(min: 320, ideal: 440, max: 680)
       }
     }
@@ -882,7 +899,7 @@ struct WorkspaceView: View {
     .inspector(isPresented: $showDiff) {
       // Built only while open: a hidden inspector still adds its toolbar to the chat's, which
       // put a stray "Done" beside a live chat's buttons on iPad.
-      if showDiff, let session = workspace.selectedSession, let rpc = workspace.rpc {
+      if showDiff, let session = workspace.selectedChat, let rpc = workspace.rpc {
         DiffView(rpc: rpc, session: session).inspectorColumnWidth(min: 320, ideal: 440, max: 680)
       }
     }
@@ -987,23 +1004,36 @@ struct WorkspaceView: View {
   /// One chat's transcript and composer, shown from the home list or inside a Zapper.
   /// A chat page owns the bottom edge for its composer, so the tab bar steps aside.
   private func chatScreen(_ session: SessionRow) -> some View {
-    chatPage(session).hidesTabBar()
+    Isolated { chatPage(session) }.hidesTabBar()
   }
   @ViewBuilder private func chatPage(_ session: SessionRow) -> some View {
     let deck = panes.deck(session.id)
-    ChatPaneHost(context: paneContext(session)) {
-      chatBody(session)
+    let front = frontSession(session)
+    let known = KnownSessions(
+      sessions: workspace.addedSessions(to: session),
+      complete: workspace.knowsAllSessions(of: session))
+    ChatPaneHost(context: paneContext(session)) { pane in
+      let shown = pane.map { self.session($0, of: session) } ?? session
+      let page = pane?.id ?? ChatPaneDeck.mainID
+      Isolated {
+        chatBody(
+          shown, of: session, drawn: draws(page, deck, session.id), front: page == deck.focus)
+      }
     }
-    .navigationTitle(session.title.isEmpty ? "Chat" : session.title)
+    .navigationTitle(front.title.isEmpty ? "Chat" : front.title)
     .compactNavigationTitle()
     .hidesTabBarWhenCompact()
     // Each stack shows its own chat; the one transcript follows whichever is on screen.
-    .onAppear {
-      if workspace.selectedSession?.id != session.id { workspace.selectSession(session) }
+    .onAppear { bringForward(session) }
+    .onChange(of: [session.id, deck.focus], initial: true) { panes.drawAround(session.id) }
+    // Moving off a conversation puts the keyboard away.
+    .onChange(of: deck.focus) {
+      composerFocused = false
+      bringForward(session)
     }
-    // Moving off the conversation puts the keyboard away.
-    .onChange(of: deck.focus) { _, focus in
-      if focus != ChatPaneDeck.mainID { composerFocused = false }
+    // Sessions started elsewhere get their panes here too.
+    .onChange(of: known, initial: true) { _, known in
+      panes.sync(session.id, sessions: known.sessions, complete: known.complete)
     }
     #if DEBUG
       // `--draft=<text>` writes a draft and `--focus-composer` raises the keyboard, for
@@ -1027,7 +1057,44 @@ struct WorkspaceView: View {
         }
       }
     #endif
-    .toolbar { chatToolbar(session, deck: deck) }
+    .toolbar { chatToolbar(session, front: front, deck: deck) }
+  }
+  private struct KnownSessions: Equatable {
+    let sessions: [SessionRow]
+    let complete: Bool
+  }
+  /// The session in one of a chat's panes.
+  private func session(_ pane: ChatPane, of chat: SessionRow) -> SessionRow {
+    workspace.addedSessions(to: chat).first { $0.id == pane.target }
+      ?? SessionRow(
+        id: pane.target ?? "", projectId: chat.projectId, title: pane.title,
+        providerId: chat.providerId, model: chat.model, worktreeId: chat.worktreeId,
+        threadId: chat.id)
+  }
+  /// The session of a chat that is in front. Beside a terminal or files, it is the last one.
+  private func frontSession(_ chat: SessionRow) -> SessionRow {
+    let deck = panes.deck(chat.id)
+    var front = chat
+    if let pane = deck.focusedPane, pane.kind == .session {
+      front = session(pane, of: chat)
+    } else if deck.focus != ChatPaneDeck.mainID, let open = workspace.selectedSession,
+      workspace.chat(of: open).id == chat.id
+    {
+      return open
+    }
+    // The open session has the latest title and model.
+    if let open = workspace.selectedSession, open.id == front.id { return open }
+    return front
+  }
+  /// The one live transcript and composer go to the session in front.
+  private func bringForward(_ chat: SessionRow) {
+    let front = frontSession(chat)
+    if workspace.selectedSession?.id != front.id { workspace.selectSession(front) }
+  }
+  /// Conversations wait to be drawn until they are about to be swiped to.
+  private func draws(_ page: String, _ deck: ChatPaneDeck, _ chat: String) -> Bool {
+    page == deck.focus || panes.spread == chat
+      || (panes.drawn.chat == chat && panes.drawn.pages.contains(page))
   }
   /// What a chat's panes can reach on this page.
   private func paneContext(_ session: SessionRow) -> ChatPaneContext {
@@ -1041,18 +1108,10 @@ struct WorkspaceView: View {
     #endif
     return ChatPaneContext(
       workspace: workspace, store: panes, session: session, zapper: zapper,
-      pullRequest: workspace.selectedSession?.id == session.id ? pullRequest : nil,
+      pullRequest: workspace.selectedChat?.id == session.id ? pullRequest : nil,
       showsChanges: workspace.rpc != nil && workspace.connectionState == "Connected"
         && !workspace.zappers.keepsChat(session.id),
-      preview: preview, push: push,
-      openChat: { thread in
-        if zapper != nil || workspace.zappers.keepsChat(session.id) {
-          push(.chat(thread))
-        } else {
-          openChat(thread)
-        }
-      },
-      closeZapper: closeZapper)
+      preview: preview, push: push, closeZapper: closeZapper)
   }
   /// Zooms a chat's pages out to the overview, or back to the page in front.
   private func togglePaneOverview(_ session: SessionRow) {
@@ -1060,9 +1119,9 @@ struct WorkspaceView: View {
       panes.setOverview(session.id, !panes.isOverview(session.id))
     }
   }
-  @ToolbarContentBuilder private func chatToolbar(_ session: SessionRow, deck: ChatPaneDeck)
-    -> some ToolbarContent
-  {
+  @ToolbarContentBuilder private func chatToolbar(
+    _ session: SessionRow, front: SessionRow, deck: ChatPaneDeck
+  ) -> some ToolbarContent {
     if let zapper = coordinatedBy(session) {
       // A Zapper's conversation: its face and name lead to the overview.
       ToolbarItem(placement: .principal) {
@@ -1077,7 +1136,10 @@ struct WorkspaceView: View {
           }
           .buttonStyle(.plain)
           .accessibilityLabel("\(zapper.config.name) overview")
-          ChatPageDots(count: deck.pageIDs.count, index: deck.focusIndex) {
+          ChatPageDots(
+            count: deck.pageIDs.count, index: deck.focusIndex,
+            position: { panes.swipePosition(session.id) }
+          ) {
             togglePaneOverview(session)
           }
         }
@@ -1103,7 +1165,7 @@ struct WorkspaceView: View {
     } else {
       ToolbarItem(placement: .principal) {
         ChatHeaderTitle(
-          title: session.title.isEmpty ? "Chat" : session.title,
+          title: front.title.isEmpty ? "Chat" : front.title,
           subtitle: [
             workspace.projects.first { $0.id == session.projectId }?.name
               ?? workspace.openCloudChat?.repositoryName, branchName,
@@ -1112,6 +1174,7 @@ struct WorkspaceView: View {
           pullRequest: chatPullRequest,
           openPullRequest: { openPullRequestLink($0.url) },
           pages: (deck.pageIDs.count, deck.focusIndex),
+          pagePosition: { panes.swipePosition(session.id) },
           openPanes: { togglePaneOverview(session) })
       }
       if !isCompact && !workspace.zappers.keepsChat(session.id) {
@@ -1122,7 +1185,7 @@ struct WorkspaceView: View {
       }
       if !workspace.zappers.keepsChat(session.id) {
         ToolbarItem(placement: .primaryAction) {
-          Button("More", systemImage: "ellipsis") { chatActions = .chat(session) }
+          Button("More", systemImage: "ellipsis") { chatActions = .chat(front) }
             .tint(.primary)
             .accessibilityIdentifier("chat-actions")
         }
@@ -1130,18 +1193,32 @@ struct WorkspaceView: View {
     }
   }
   /// The conversation itself: transcript, pending sends, questions and the composer.
-  private func chatBody(_ session: SessionRow) -> some View {
-    ChatColumn {
-      composer
+  /// Only the open session is live; the others show what they last had. Unless `drawn`, not even
+  /// that.
+  private func chatBody(_ session: SessionRow, of chat: SessionRow, drawn: Bool, front: Bool)
+    -> some View
+  {
+    let live =
+      workspace.selectedSession.map { $0.id == session.id } ?? (session.id == chat.id)
+    let kept = drawn ? workspace.sessionPages[session.id] ?? [] : []
+    let opening =
+      !workspace.sessionReady || workspace.openingTranscript || workspace.loadingHistory
+      || (workspace.isCloudActive && workspace.connectionState != "Connected"
+        && !workspace.connectionIssue)
+    let messages =
+      live && !(workspace.transcript.messages.isEmpty && opening)
+      ? workspace.transcript.messages : kept
+    return ChatColumn {
+      Isolated { if live { composer } else { restingComposer(session) } }
     } conversation: { composerHeight in
-      if workspace.transcript.olderSequence != nil {
+      if live, workspace.transcript.olderSequence != nil {
         Button(workspace.paging ? "Loading…" : "Load earlier messages") {
           Task { await workspace.loadOlder() }
         }
         .font(.caption).disabled(workspace.paging || !workspace.sessionReady).padding(6)
       }
       #if os(macOS)
-        if workspace.hasEarlierMessages {
+        if live, workspace.hasEarlierMessages {
           Button(workspace.loadingEarlier ? "Loading…" : "Load earlier messages") {
             workspace.loadEarlierMessages()
           }
@@ -1149,39 +1226,40 @@ struct WorkspaceView: View {
         }
       #endif
       TranscriptView(
-        messages: workspace.transcript.messages, sending: workspace.sendingMessages,
+        messages: messages, sending: live ? workspace.sendingMessages : [],
         sessionID: session.id, rpc: workspace.rpc,
-        running: workspace.transcript.activeTurnID != nil,
-        starting: workspace.cloudStartup?.inline,
+        running: live && workspace.transcript.activeTurnID != nil,
+        starting: live ? workspace.cloudStartup?.inline : nil,
         // Clear of the fade above the composer, so the latest line reads at full strength.
         bottomInset: composerHeight + 44,
-        hasEarlier: workspace.hasEarlierMessages, loadingEarlier: workspace.loadingEarlier,
+        hasEarlier: live && workspace.hasEarlierMessages, loadingEarlier: workspace.loadingEarlier,
+        front: front,
         loadEarlier: { workspace.loadEarlierMessages() },
         respond: { message, text in try await workspace.respondToUI(message, text: text) },
         openChanges: workspace.rpc != nil && workspace.connectionState == "Connected"
-          && !workspace.zappers.keepsChat(session.id) ? { showDiff = true } : nil,
+          && !workspace.zappers.keepsChat(chat.id) ? { showDiff = true } : nil,
         openFile: { target, name in
           composerFocused = false
-          paneContext(session).open(.filePreview, target: target.identity, title: name)
+          paneContext(chat).open(.filePreview, target: target.identity, title: name)
         }
       )
       .environment(\.retryCloudStart, { workspace.retryCloudStart() })
       // With no rows yet the list has no width of its own.
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .overlay {
-        if workspace.transcript.messages.isEmpty && workspace.sendingMessages.isEmpty
+        if live && messages.isEmpty && workspace.sendingMessages.isEmpty
           && workspace.transcript.activeTurnID == nil
         {
           ChatEmptyState(
             zapper: coordinatedBy(session),
-            loading: (!workspace.sessionReady || workspace.openingTranscript)
+            loading: opening
               && workspace.connectionState != "Preview · offline"
           )
           .padding(.bottom, composerHeight)
           .allowsHitTesting(false)
         }
       }
-      if !workspace.waitingMessages.isEmpty {
+      if live, !workspace.waitingMessages.isEmpty {
         ScrollView(.horizontal) {
           HStack {
             ForEach(workspace.waitingMessages) { message in
@@ -1205,7 +1283,7 @@ struct WorkspaceView: View {
           }.padding(.horizontal)
         }.frame(maxHeight: 100)
       }
-      if !workspace.transcript.interactions.isEmpty {
+      if live, !workspace.transcript.interactions.isEmpty {
         ForEach(workspace.transcript.interactions, id: \.interactionIdentity) { interaction in
           if interaction["_tag"].string == "Permission", let id = interaction["id"].string {
             PermissionView(
@@ -1219,6 +1297,26 @@ struct WorkspaceView: View {
         }
       }
     }
+    .task(id: drawn && !live && workspace.sessionPages[session.id] == nil) {
+      if drawn && !live { await workspace.loadSessionPage(session.id) }
+    }
+  }
+  /// The composer's place in a session that isn't open.
+  private func restingComposer(_ session: SessionRow) -> some View {
+    HStack(spacing: 4) {
+      Image(systemName: "plus").font(.system(size: 20)).frame(width: 44, height: 48)
+      Text("Ask Zuse").font(.system(size: 17)).foregroundStyle(.tertiary)
+      Spacer()
+      modelMenu(session).frame(maxWidth: 128).fixedSize()
+      ComposerSendGlyph(symbol: "arrow.up", enabled: false, busy: false)
+    }
+    .foregroundStyle(.secondary).padding(.horizontal, 3)
+    .frame(height: 46)
+    .allowsHitTesting(false)
+    .composerGlass()
+    .frame(maxWidth: 720).frame(maxWidth: .infinity)
+    .padding(.horizontal, 12).padding(.vertical, 6)
+    .accessibilityHidden(true)
   }
   /// The Zapper whose coordinator conversation this is, if any.
   private func coordinatedBy(_ session: SessionRow) -> Zapper? {
@@ -1244,11 +1342,12 @@ struct WorkspaceView: View {
     !workspace.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       || !workspace.attachments.isEmpty
   }
-  /// Mid-turn a written message is a follow-up, and the host queues it.
+  /// Mid-turn a written message is a follow-up that waits for the agent to finish.
   private var stopsTurn: Bool { workspace.transcript.activeTurnID != nil && !hasDraft }
   private var composer: some View {
     VStack(spacing: 8) {
       connectionNotice
+      QueuedMessages(workspace: workspace) { composerFocused = true }
       VStack(spacing: 0) {
         if !workspace.attachments.isEmpty {
           ScrollView(.horizontal) {
@@ -1278,7 +1377,7 @@ struct WorkspaceView: View {
           HStack(spacing: 4) {
             attachmentMenu
             Spacer(minLength: 4)
-            modelMenu
+            modelMenu(workspace.selectedSession)
             sendControl
           }.padding(.horizontal, 4)
         }
@@ -1287,7 +1386,7 @@ struct WorkspaceView: View {
       .overlay(alignment: .trailing) {
         if !composerExpanded {
           HStack(spacing: 4) {
-            modelMenu.frame(maxWidth: 128)
+            modelMenu(workspace.selectedSession).frame(maxWidth: 128)
             sendControl
           }.padding(.trailing, 3)
         }
@@ -1300,7 +1399,11 @@ struct WorkspaceView: View {
     .frame(maxWidth: 720).frame(maxWidth: .infinity)
     .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 6)
   }
-  @ViewBuilder private var composerInput: some View {
+  private var composerInput: some View {
+    // Here rather than on the whole app, which would redraw with every letter.
+    composerField.onChange(of: workspace.draft) { workspace.persistDraft() }
+  }
+  @ViewBuilder private var composerField: some View {
     #if os(iOS)
       ComposerInput(
         text: $workspace.draft,
@@ -1365,8 +1468,8 @@ struct WorkspaceView: View {
         !workspace.composerEditable || workspace.uploading || workspace.importingAttachment
           || workspace.connectionState != "Connected")
   }
-  @ViewBuilder private var modelMenu: some View {
-    if let session = workspace.selectedSession {
+  @ViewBuilder private func modelMenu(_ session: SessionRow?) -> some View {
+    if let session {
       ModelPickerButton(
         catalog: modelCatalog, providerID: session.providerId, modelID: session.model,
         lockedProvider: isSampleCatalog ? nil : session.providerId, sample: isSampleCatalog,
@@ -1465,6 +1568,7 @@ private struct ChatHeaderTitle: View {
   var openPullRequest: (PullRequestCheckoutSummary) -> Void = { _ in }
   /// How many pages the chat has and which is in front, drawn as dots.
   var pages: (count: Int, index: Int)?
+  var pagePosition: () -> CGFloat? = { nil }
   var openPanes: (() -> Void)?
   var body: some View {
     VStack(spacing: 1) {
@@ -1496,7 +1600,9 @@ private struct ChatHeaderTitle: View {
         }
       }
       if let pages {
-        ChatPageDots(count: pages.count, index: pages.index, action: openPanes).padding(.top, 2)
+        ChatPageDots(
+          count: pages.count, index: pages.index, position: pagePosition, action: openPanes
+        ).padding(.top, 2)
       }
     }
     .animation(.easeOut(duration: 0.25), value: status)

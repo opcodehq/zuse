@@ -13,6 +13,8 @@ import ZuseCore
   var projects: [ProjectRow] = []
   var sessions: [SessionRow] = []
   var archivedSessions: [SessionRow] = []
+  /// Sessions added to the chats here, oldest first.
+  var addedSessions: [SessionRow] = []
   var listProblem: String?
   private(set) var rpc: RPCClient?
   private(set) var loading = false
@@ -216,6 +218,7 @@ import ZuseCore
     projects = []
     sessions = []
     archivedSessions = []
+    addedSessions = []
     listProblem = nil
     if let archive { Task { await archive.releaseMemory() } }
     archive = nil
@@ -530,7 +533,9 @@ import ZuseCore
     let chats = try await client.chats.rows()
     let listed = CanonicalWorkspace.projects(try await spaces)
     guard rpc === client, !Task.isCancelled else { return }
-    let (active, archived) = CanonicalWorkspace.partition(chats)
+    // Every conversation on a cloud computer is a session of its one chat.
+    let (active, archived) = CanonicalWorkspace.partition(chats, listingSessions: source.isCloud)
+    let added = CanonicalWorkspace.addedSessions(chats)
     let known = Set(listed.map(\.id))
     let shown = active.filter { known.contains($0.projectId) }
     let put = archived.filter { known.contains($0.projectId) }
@@ -539,6 +544,7 @@ import ZuseCore
     if listed != projects { projects = listed }
     if shown != sessions { sessions = shown }
     if put != archivedSessions { archivedSessions = put }
+    if added != addedSessions { addedSessions = added }
     workspace?.listsChanged(self, chats: chats)
     if changed { scheduleSave() }
   }

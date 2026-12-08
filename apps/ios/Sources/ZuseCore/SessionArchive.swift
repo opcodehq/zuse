@@ -16,12 +16,16 @@ public struct PendingMessage: Codable, Identifiable, Sendable, Equatable {
   public let modelOptions: [String: String]?
   public let createdAt: Date
   public var delivery: Delivery
+  /// Sent while the agent was working: it waits for the turn to end.
+  public var followUp: Bool?
 
   public init(
-    sessionID: String, text: String, input: JSONValue? = nil, modelOptions: [String: String]? = nil
+    sessionID: String, text: String, input: JSONValue? = nil, modelOptions: [String: String]? = nil,
+    messageID: String? = nil, followUp: Bool = false
   ) {
     id = UUID().uuidString
-    messageID = UUID().uuidString
+    self.messageID = messageID ?? UUID().uuidString
+    self.followUp = followUp ? true : nil
     self.sessionID = sessionID
     self.text = text
     self.input = input
