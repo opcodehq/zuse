@@ -90,7 +90,7 @@ assets!(
     "more-horizontal",
     "restart",
     "return",
-    "users-group-rounded",
+    "tool-agent",
     "dither-branch",
     "dither-cloud",
     "dither-key",

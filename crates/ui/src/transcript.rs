@@ -12848,14 +12848,13 @@ fn activity_rail(
     } else {
         theme.text_muted
     };
-    // A command on one of the owner's computers leads with that computer.
-    let device = (tool.kind == ToolItemKind::Call)
+    let computer_icon = (tool.kind == ToolItemKind::Call)
         .then(|| computer_command(&tool.call))
         .flatten()
-        .map(|(_, device)| {
+        .and_then(|(_, device)| {
             computer_label(device.as_deref(), tool.computer_request.as_deref(), cx)
-                .map_or(crate::icons::LAPTOP, |(_, icon)| icon)
-        });
+        })
+        .map(|(_, icon)| icon);
     let (_, branch_reveal) = tool_connector_parts(reveal, has_predecessor);
     activity_connectors(
         has_predecessor,
@@ -12867,7 +12866,7 @@ fn activity_rail(
         theme,
     )
     .child(
-        match (device, (tool.kind == ToolItemKind::Call)
+        match (computer_icon, (tool.kind == ToolItemKind::Call)
             .then(|| plugin_tool_logo(&tool.call))
             .flatten())
         {
@@ -12880,12 +12879,10 @@ fn activity_rail(
                 .rounded(px(3.0))
                 .opacity(branch_reveal)
                 .into_any_element(),
-            (device, _) => crate::icons::icon(device.unwrap_or_else(|| match tool.kind {
+            (computer_icon, _) => crate::icons::icon(computer_icon.unwrap_or_else(|| match tool.kind {
                 ToolItemKind::Thought => crate::icons::BRAIN,
                 ToolItemKind::Note => crate::icons::PEN,
-                ToolItemKind::Call => computer_command(&tool.call)
-                    .and_then(|(_, device)| computer_label(device.as_deref(), tool.computer_request.as_deref(), cx))
-                    .map_or_else(|| tool_icon_path(&tool.call), |(_, icon)| icon),
+                ToolItemKind::Call => tool_icon_path(&tool.call),
             }))
             .absolute()
             .left(px(ACTIVITY_ICON_LEFT))

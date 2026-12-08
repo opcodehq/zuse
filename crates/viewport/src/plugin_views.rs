@@ -521,7 +521,7 @@ impl WorkspaceView {
                         .into_iter()
                         .map(|action| {
                             let glyph = match action {
-                                crate::plugin_share::RowAction::Share => "users-group-rounded",
+                                crate::plugin_share::RowAction::Share => "tool-agent",
                                 crate::plugin_share::RowAction::MakePersonal => "login",
                                 _ => "link-broken",
                             };

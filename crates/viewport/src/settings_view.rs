@@ -120,12 +120,12 @@ impl Section {
     fn icon(self) -> &'static str {
         match self {
             Self::Cloud => "cloud",
-            Self::CloudRepositories => "git-lane-branch",
-            Self::CloudEnvironments => "dither-term",
-            Self::CloudMachine => "dither-monitor",
-            Self::CloudAgents => "dither-key",
+            Self::CloudRepositories => "git-branch",
+            Self::CloudEnvironments => "terminal",
+            Self::CloudMachine => "monitor",
+            Self::CloudAgents => "key-minimalistic",
             Self::General => "settings-general",
-            Self::Workspace => "users-group-rounded",
+            Self::Workspace => "tool-agent",
             Self::Providers => "settings-providers",
             Self::Defaults => "settings-defaults",
             Self::Devices => "settings-remote",

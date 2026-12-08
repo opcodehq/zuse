@@ -11144,7 +11144,7 @@ impl Shell {
                         .aria_label(sharing.tooltip.clone())
                         .flex_none()
                         .child(
-                            icon(icons::USERS_GROUP_ROUNDED)
+                            icon(icons::TOOL_AGENT)
                                 .size(px(12.0))
                                 .text_color(faint),
                         )

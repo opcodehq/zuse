@@ -462,7 +462,7 @@ impl TeamCard {
                 s::row(false)
                     .flex_nowrap()
                     .child(div().flex_1().min_w_0().child(s::title_text("Name")))
-                    .child(s::field().flex_none().w(px(220.)).child(
+                    .child(s::field().border_color(s::card_border()).flex_none().w(px(220.)).child(
                         div().flex_1().min_w_0().child(self.rename.clone()),
                     ))
                     .child(s::button("workspace-rename", "Rename").tab_index(0).on_click(
@@ -625,7 +625,7 @@ impl TeamCard {
         if !admin && members.is_empty() {
             card = card.child(kit::row_item(
                 true,
-                Some(kit::icon_tile("users-group-rounded", 28.).into_any_element()),
+                Some(kit::icon_tile("tool-agent", 28.).into_any_element()),
                 "Owners and admins manage members",
                 "",
                 None,
@@ -638,7 +638,7 @@ impl TeamCard {
                 s::row(true)
                     .flex_nowrap()
                     .child(
-                        s::field()
+                        s::field().border_color(s::card_border())
                             .child(div().flex_1().min_w_0().child(self.email.clone())),
                     )
                     .child(
@@ -773,7 +773,7 @@ impl TeamCard {
             s::row(self.workspaces.is_empty())
                 .flex_nowrap()
                 .child(kit::icon_tile("plus", 28.))
-                .child(s::field().child(div().flex_1().min_w_0().child(self.name.clone())))
+                .child(s::field().border_color(s::card_border()).child(div().flex_1().min_w_0().child(self.name.clone())))
                 .child(s::button("workspace-create", "Create").tab_index(0).on_click(
                     cx.listener(|this, _, _, cx| {
                         let name = this.name.read(cx).value(cx).trim().to_owned();
@@ -954,7 +954,7 @@ impl Render for TeamCard {
                     "",
                     None,
                     kit::empty_state(
-                        "users-group-rounded",
+                        "tool-agent",
                         "Sign in to use workspaces",
                         "Share projects, connections and billing with your team.",
                         None,

@@ -287,10 +287,7 @@ pub fn field() -> Div {
         .px(px(16.))
         .rounded(px(7.))
         .border_1()
-        .border_color(tone(
-            hsla(128. / 360., 0.05, 0.17, 1.),
-            hsla(110. / 360., 0.13, 0.84, 1.),
-        ))
+        .border_color(hsla(128. / 360., 0.05, 0.17, 1.))
         .bg(card_bg())
 }
 

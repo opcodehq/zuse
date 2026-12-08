@@ -2037,7 +2037,7 @@ impl PluginsCard {
                             .map(|action| {
                                 let glyph = match action {
                                     RowAction::Share | RowAction::MakePersonal => {
-                                        crate::icons::USERS_GROUP_ROUNDED
+                                        crate::icons::TOOL_AGENT
                                     }
                                     _ => crate::icons::TRASH_BIN_MINIMALISTIC,
                                 };

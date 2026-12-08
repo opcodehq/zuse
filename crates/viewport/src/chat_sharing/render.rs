@@ -98,7 +98,7 @@ impl ChatSharing {
             .text_size(px(12.))
             .text_color(rgb(TEXT))
             .child(
-                crate::assets::icon("users-group-rounded")
+                crate::assets::icon("tool-agent")
                     .size(px(14.))
                     .text_color(rgb(MUTED)),
             )
@@ -366,7 +366,7 @@ impl ChatSharing {
             panel = panel
                 .child(
                     div().px(px(12.)).child(
-                        s::field()
+                        s::field().border_color(s::card_border())
                             .w_full()
                             .child(div().flex_1().min_w_0().child(self.query.clone())),
                     ),

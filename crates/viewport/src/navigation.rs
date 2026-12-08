@@ -852,7 +852,7 @@ impl WorkspaceView {
                             .aria_label(sharing.tooltip.clone())
                             .flex_none()
                             .child(
-                                icon("users-group-rounded")
+                                icon("tool-agent")
                                     .size(px(12.))
                                     .text_color(rgb(FAINT)),
                             )

@@ -166,9 +166,9 @@ impl TeamCard {
                     },
                 )),
             )
-            .child(s::field().flex_none().w_full().child(div().flex_1().min_w_0().child(self.automation.name.clone())))
+            .child(s::field().border_color(s::card_border()).flex_none().w_full().child(div().flex_1().min_w_0().child(self.automation.name.clone())))
             .child(div().min_h(px(72.)).p(px(8.)).rounded(px(7.)).border_1().border_color(crate::palette::rgb(crate::shell::BORDER)).bg(s::card_bg()).child(self.automation.message.clone()))
-            .child(s::field().flex_none().w_full().child(div().flex_1().min_w_0().child(self.automation.branch.clone())))
+            .child(s::field().border_color(s::card_border()).flex_none().w_full().child(div().flex_1().min_w_0().child(self.automation.branch.clone())))
             .child("Project");
         for (i, project) in catalog["projects"]
             .as_array()
@@ -386,13 +386,13 @@ impl TeamCard {
             );
         }
         if self.automation.trigger == "cron" {
-            panel = panel.child(s::field().flex_none().w_full().child(div().flex_1().min_w_0().child(self.automation.schedule.clone())));
+            panel = panel.child(s::field().border_color(s::card_border()).flex_none().w_full().child(div().flex_1().min_w_0().child(self.automation.schedule.clone())));
         }
         if matches!(self.automation.trigger, "event" | "linear") {
-            panel = panel.child(s::field().flex_none().w_full().child(div().flex_1().min_w_0().child(self.automation.external.clone())));
+            panel = panel.child(s::field().border_color(s::card_border()).flex_none().w_full().child(div().flex_1().min_w_0().child(self.automation.external.clone())));
         }
         if self.automation.trigger == "linear" {
-            panel=panel.child(s::field().flex_none().w_full().child(div().flex_1().min_w_0().child(self.automation.channel.clone()))).child("An operator must configure a signed webhook and link the external workspace. Zuse only receives events.");
+            panel=panel.child(s::field().border_color(s::card_border()).flex_none().w_full().child(div().flex_1().min_w_0().child(self.automation.channel.clone()))).child("An operator must configure a signed webhook and link the external workspace. Zuse only receives events.");
         }
         panel
             .child(
