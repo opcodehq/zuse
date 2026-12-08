@@ -42,6 +42,14 @@ pub enum ImageStrategy {
     None,
 }
 
+/// How a provider prepares project caches.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ProjectPreparation {
+    /// The error when preparation is on (or still owns operations here) but
+    /// the managed connection has no config for this provider.
+    pub not_configured: &'static str,
+}
+
 /// One setting a provider connection takes. The managed connection (our own
 /// provider accounts) reads each field from the worker environment variable
 /// `env`.
@@ -95,6 +103,8 @@ pub struct ProviderManifest {
     pub initial_bootstrap: Option<&'static str>,
     pub artifact_binding: ArtifactBinding,
     pub images: ImageStrategy,
+    /// Project caches are prepared on this provider, if at all.
+    pub project_preparation: Option<ProjectPreparation>,
     /// The provider can end a running computer mid-task unless kept alive.
     pub running_limit: bool,
     /// Workspaces on this provider run on the provider controller even when
@@ -235,6 +245,19 @@ mod tests {
         assert_eq!(binding, [E2b]);
         assert_eq!(IMAGE_PROVIDERS, [Boxd, Boat, Prized]);
         assert_eq!(manifest(Prized).images, ImageStrategy::PausedFork);
+        let preparing: Vec<_> = ProviderId::ALL
+            .into_iter()
+            .filter_map(|id| {
+                Some((
+                    id,
+                    manifest(id).project_preparation.as_ref()?.not_configured,
+                ))
+            })
+            .collect();
+        assert_eq!(
+            preparing,
+            [(Boxd, "project_preparation_boxd_not_configured")]
+        );
         let home: Vec<_> = ProviderId::ALL
             .into_iter()
             .filter(|id| manifest(*id).home_layout())

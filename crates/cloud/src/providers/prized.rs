@@ -39,6 +39,7 @@ pub const MANIFEST: super::manifest::ProviderManifest = super::manifest::Provide
     first_start: super::manifest::FirstStart::SnapshotResume,
     initial_bootstrap: None,
     artifact_binding: super::manifest::ArtifactBinding::Forbidden,
+    project_preparation: None,
     images: super::manifest::ImageStrategy::PausedFork,
     running_limit: true,
     legacy_controller: false,
@@ -492,5 +493,18 @@ impl super::plugin::ProviderPlugin for Plugin {
         config: &super::plugin::ProviderConfig,
     ) -> Result<std::sync::Arc<dyn super::contract::Provider>, ProviderError> {
         Ok(std::sync::Arc::new(Prized::from_config(config)?))
+    }
+    fn user_images(
+        &self,
+        config: &super::plugin::ProviderConfig,
+    ) -> Result<
+        Option<std::sync::Arc<dyn crate::project_caches::user_images::UserImageBackend>>,
+        ProviderError,
+    > {
+        Ok(Some(std::sync::Arc::new(
+            crate::project_caches::user_images::prized::PrizedUserImages::on(Prized::from_config(
+                config,
+            )?),
+        )))
     }
 }

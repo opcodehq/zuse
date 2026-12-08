@@ -32,7 +32,7 @@
 
 **Manifest**: The static description each provider adapter publishes: what a connection needs, where the runtime lives on its machines, how it sleeps and starts, and which worker paths it takes part in. Code asks the manifest instead of comparing provider ids.
 
-**Plugin**: One provider's constructor: it turns a validated connection config into a live provider adapter.
+**Plugin**: One provider's constructor: it turns a validated connection config into a live provider adapter, and into that provider's own image builder and project preparation where its manifest says it has them.
 
 **Managed connection**: Our own account with a provider, configured from worker settings. A workspace that names no connection runs here.
 

@@ -39,6 +39,7 @@ pub const MANIFEST: super::manifest::ProviderManifest = super::manifest::Provide
     first_start: super::manifest::FirstStart::SnapshotResume,
     initial_bootstrap: None,
     artifact_binding: super::manifest::ArtifactBinding::Forbidden,
+    project_preparation: None,
     images: super::manifest::ImageStrategy::None,
     running_limit: false,
     legacy_controller: false,

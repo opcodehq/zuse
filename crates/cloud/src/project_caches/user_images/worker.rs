@@ -5,9 +5,8 @@
 use super::*;
 use crate::managed_bases::ManagedBaseRelease;
 use crate::providers::{
-    boxd::Boxd,
-    plugin::{ConfigError, ProviderConfig},
-    prized::Prized,
+    manifest::ImageStrategy,
+    plugin::{ConfigError, PLUGINS, ProviderConfig},
 };
 use serde_json::json;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -834,9 +833,10 @@ impl crate::runtime::RuntimeControl {
             }
         });
     }
-    /// Builders are on for each provider the worker has credentials for
-    /// (Boxd, Prized), unless `ZUSE_CLOUD_USER_IMAGES=0`. Accounts on other
-    /// providers use the managed base.
+    /// Builders are on for each image provider (manifest `images` not
+    /// `None`) the worker has a managed connection for, unless
+    /// `ZUSE_CLOUD_USER_IMAGES=0`. Each plugin hands back its own builder.
+    /// Accounts on other providers use the managed base.
     pub async fn configure_user_images_from_env(&self) -> Result<bool, ApiError> {
         if std::env::var("ZUSE_CLOUD_USER_IMAGES").as_deref() == Ok("0")
             || !self.user_image_control.available().await?
@@ -851,27 +851,17 @@ impl crate::runtime::RuntimeControl {
             Err(ConfigError::Missing(_)) => Ok(None),
             Err(ConfigError::Empty(_) | ConfigError::Unknown) => Err(invalid()),
         };
-        if let Some(config) = managed(&crate::providers::boxd::MANIFEST)? {
-            let provider = Boxd::from_config(&config).map_err(|_| invalid())?;
-            backends.insert(
-                ProviderId::Boxd,
-                Arc::new(super::boxd::BoxdUserImages::new(Arc::new(provider))),
-            );
-        }
-        if let Some(config) = managed(&crate::providers::boat::MANIFEST)? {
-            let provider =
-                crate::providers::boat::Boat::from_config(&config).map_err(|_| invalid())?;
-            backends.insert(
-                ProviderId::Boat,
-                Arc::new(super::boat::BoatUserImages::new(Arc::new(provider))),
-            );
-        }
-        if let Some(config) = managed(&crate::providers::prized::MANIFEST)? {
-            let provider = Prized::from_config(&config).map_err(|_| invalid())?;
-            backends.insert(
-                ProviderId::Prized,
-                Arc::new(super::prized::PrizedUserImages::new(Arc::new(provider))),
-            );
+        for plugin in PLUGINS {
+            let manifest = plugin.manifest();
+            if manifest.images == ImageStrategy::None {
+                continue;
+            }
+            let Some(config) = managed(manifest)? else {
+                continue;
+            };
+            if let Some(backend) = plugin.user_images(&config).map_err(|_| invalid())? {
+                backends.insert(manifest.id, backend);
+            }
         }
         if backends.is_empty() {
             return Ok(false);

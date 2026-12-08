@@ -22,10 +22,10 @@ const BUILDER_RUNTIME_MIN: u32 = 120;
 const VERIFIER_RUNTIME_MIN: u32 = 30;
 const JOURNAL: &str = "/home/prized/.zuse-user-image";
 
-/// The provider calls the builder needs, so the phase logic is testable
-/// without a provider account.
+/// The provider calls the builder needs. Private: production always builds
+/// on [`Prized`] (see [`PrizedUserImages::on`]).
 #[async_trait::async_trait]
-pub trait SandboxHost: Send + Sync {
+trait SandboxHost: Send + Sync {
     async fn inspect(&self, id: &str) -> Result<Option<Machine>, ProviderError>;
     /// The live sandbox carrying this name, if any.
     async fn find(&self, name: &str) -> Result<Option<Machine>, ProviderError>;
@@ -71,13 +71,16 @@ impl SandboxHost for Prized {
     }
 }
 
-pub struct PrizedUserImages {
+pub(crate) struct PrizedUserImages {
     host: Arc<dyn SandboxHost>,
 }
 
 impl PrizedUserImages {
-    pub fn new(host: Arc<dyn SandboxHost>) -> Self {
-        Self { host }
+    /// The builder on a Prized connection.
+    pub(crate) fn on(provider: Prized) -> Self {
+        Self {
+            host: Arc::new(provider),
+        }
     }
     /// Run the guest helper inline: the copy in the journal is used only by
     /// the detached setup runner, never for a check.

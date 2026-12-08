@@ -12,9 +12,10 @@ use serde_json::json;
 use std::sync::Arc;
 
 /// The provider calls the builder needs, so the phase logic is testable
-/// without a provider account.
+/// without a provider account. An internal seam: production always builds on
+/// [`Boxd`] (see [`BoxdUserImages::on`]).
 #[async_trait::async_trait]
-pub trait ImageHost: Send + Sync {
+pub(super) trait ImageHost: Send + Sync {
     async fn inspect(&self, reference: &str) -> Result<Option<Machine>, ProviderError>;
     async fn create_from_snapshot(
         &self,
@@ -97,7 +98,7 @@ impl ImageHost for Boxd {
     }
 }
 
-pub struct BoxdUserImages {
+pub(crate) struct BoxdUserImages {
     host: Arc<dyn ImageHost>,
 }
 
@@ -140,7 +141,11 @@ pub(crate) fn quote(value: &str) -> String {
 const JOURNAL: &str = "/opt/zuse/user-image";
 
 impl BoxdUserImages {
-    pub fn new(host: Arc<dyn ImageHost>) -> Self {
+    /// The builder on a Boxd connection.
+    pub(crate) fn on(provider: Boxd) -> Self {
+        Self::new(Arc::new(provider))
+    }
+    pub(super) fn new(host: Arc<dyn ImageHost>) -> Self {
         Self { host }
     }
     /// Run the guest helper as root, inline: the copy on the image is never
