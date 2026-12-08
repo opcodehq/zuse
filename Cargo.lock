@@ -14913,6 +14913,7 @@ dependencies = [
  "zuse-cloud-projection",
  "zuse-doc",
  "zuse-engine",
+ "zuse-handoff",
  "zuse-protocol",
  "zuse-providers",
  "zuse-rpc",

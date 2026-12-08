@@ -62,6 +62,7 @@ pub(crate) mod computers;
 pub(crate) mod draft_store;
 mod editing;
 mod message_recall;
+mod moved;
 pub use editing::StashedPrompt;
 mod project_creation;
 mod send_plan;
@@ -6853,6 +6854,8 @@ pub struct Composer {
     send_task: Option<Task<()>>,
     unarchive_task: Option<Task<()>>,
     unarchiving: Option<String>,
+    /// The editor's own placeholder while a moved chat's replaces it.
+    moved_placeholder: Option<SharedString>,
     /// The queued message being edited in the composer (see
     /// [`Composer::begin_queue_edit`]).
     pub(crate) editing_queued: Option<String>,
@@ -7737,6 +7740,7 @@ impl Composer {
             parked_launch_run: false,
             unarchive_task: None,
             unarchiving: None,
+            moved_placeholder: None,
             interrupting: HashSet::new(),
             interrupt_tasks: HashMap::new(),
             editing_queued: None,
@@ -10299,6 +10303,9 @@ impl Composer {
         }
         if self.cached_cloud() {
             return None;
+        }
+        if let Some(moved) = self.moved_away(cx) {
+            return Some(Some(Refusal::MovedAway(moved)));
         }
         let state = self.state.read(cx);
         if state
@@ -13617,6 +13624,8 @@ impl Render for Composer {
         if let Some(chat) = archived {
             return self.render_archived_footer(&chat, cx);
         }
+        self.sync_moved(cx);
+        let moved_away = self.moved_away(cx);
         if self.dictation_blur.is_none() {
             // Stop, Send and keyboard navigation within the composer must not
             // discard capture. Only leaving the whole composer invalidates it.
@@ -14415,6 +14424,12 @@ impl Render for Composer {
         let pill_surface = div()
             .relative()
             .id("composer-surface")
+            // A chat handed off elsewhere: the card stays, dimmed and closed.
+            .when_some(moved_away, |surface, _| {
+                surface.opacity(0.55).tip(
+                    "This chat continues elsewhere. Open its environment card to move it back.",
+                )
+            })
             .child(if use_composer_backdrop_blur {
                 crate::frost::floating_glass(surface_radius, 20.0, body).into_any_element()
             } else {

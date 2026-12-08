@@ -16548,6 +16548,18 @@ impl Render for Shell {
             return remote.into_any_element();
         }
         self.sync_cloud_tab_scope(cx);
+        // A local chat handed off elsewhere takes no messages here; read
+        // once where the chat in front moved.
+        let local_chat = {
+            let state = self.state.read(cx);
+            state
+                .selected_chat_row()
+                .filter(|chat| state.local_device_id.as_deref() == Some(chat.device_id.as_str()))
+                .map(|chat| chat.id.clone())
+        };
+        if let Some(chat) = local_chat {
+            self.read_chat_move(&chat, cx);
+        }
         // Every repaint (state frame, input, or the clock firing) reschedules
         // the next clock-driven one; the sidebar and transcript follow this
         // view's notifications.
@@ -18165,8 +18177,14 @@ impl Shell {
             self.toggle_command_palette(window, cx);
         } else if route.ends_with("handoff-menu") {
             // The environment card of a local chat whose turn is running;
-            // `stopping-handoff-menu` shows the handoff stopping it.
-            self.fixture_running_handoff(route.ends_with("stopping-handoff-menu"), cx);
+            // `stopping-handoff-menu` shows the handoff stopping it,
+            // `cloud-handoff-menu` the destinations beside the card and
+            // `moved-handoff-menu` the chat after it moved to Cloud.
+            let variant = ["stopping", "cloud", "moved"]
+                .into_iter()
+                .find(|variant| route.ends_with(&format!("{variant}-handoff-menu")))
+                .unwrap_or("");
+            self.fixture_running_handoff(variant, cx);
         } else if route.ends_with("sidebar-view-menu") {
             self.open_sidebar_view_menu(window, cx);
         } else if route.ends_with("branch-menu") {

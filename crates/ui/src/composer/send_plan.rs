@@ -71,6 +71,9 @@ pub(crate) struct Outgoing<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Refusal {
     Archived,
+    /// The chat was handed off and continues elsewhere (the placeholder
+    /// saying where).
+    MovedAway(SharedString),
     AccessUnconfirmed,
     ReferencesNeedUpdate,
     EngineOffline,
@@ -108,6 +111,7 @@ impl Refusal {
     pub(crate) fn reason(&self, cx: &App) -> SharedString {
         let text = match self {
             Self::Archived => "Unarchive this thread before sending another message.".into(),
+            Self::MovedAway(moved) => moved.to_string(),
             Self::AccessUnconfirmed => "Confirm this chat’s saved choices before sending. Open the access menu to refresh them.".into(),
             Self::ReferencesNeedUpdate => format!("Update the selected device’s Zuse to send file, command, or skill references. {PRESERVED}"),
             Self::EngineOffline => ENGINE_OFFLINE.into(),

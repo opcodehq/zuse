@@ -448,6 +448,9 @@ pub fn bootstrap_capabilities() -> Vec<String> {
     // move to a device (`HandoffRpc`).
     #[cfg(feature = "engine")]
     capabilities.push(zuse_protocol::cloud_handoff::CAPABILITY.into());
+    // ...and receive a device's chat (`ImportHandoffCheckpoint`).
+    #[cfg(feature = "engine")]
+    capabilities.push(zuse_protocol::cloud_handoff::TO_CLOUD_CAPABILITY.into());
     capabilities
 }
 fn validate_binding(stored: &Stored, boot: &CloudRuntimeBootstrap, generation: i64) -> Result<()> {

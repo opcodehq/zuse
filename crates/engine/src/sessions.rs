@@ -873,6 +873,47 @@ impl SessionsEngine {
                 ));
             }
         }
+        // One chat, one active location: a chat that moved away is inactive.
+        if let Some(moved) = self.chat_move(chat_id) {
+            return Err(EngineError::Other(moved_away(&moved)));
+        }
+        Ok(())
+    }
+
+    /// Where `chat_id` moved, while it is inactive here.
+    pub fn chat_move(&self, chat_id: &str) -> Option<zuse_protocol::handoff::LocalMove> {
+        let path = self.inner.chat_move_path(chat_id)?;
+        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    }
+
+    /// Record (or with `None` clear) that `chat_id` moved to another
+    /// computer. Kept on disk, so the chat stays inactive across restarts.
+    pub fn set_chat_move(
+        &self,
+        chat_id: &str,
+        moved: Option<&zuse_protocol::handoff::LocalMove>,
+    ) -> Result<(), EngineError> {
+        let path = self
+            .inner
+            .chat_move_path(chat_id)
+            .ok_or_else(|| EngineError::Other("Chat moves are unavailable".into()))?;
+        match moved {
+            Some(moved) => {
+                std::fs::create_dir_all(path.parent().unwrap_or(&path))?;
+                let temporary = path.with_extension("tmp");
+                std::fs::write(
+                    &temporary,
+                    serde_json::to_vec(moved).map_err(|e| EngineError::Other(e.to_string()))?,
+                )?;
+                std::fs::rename(temporary, path)?;
+            }
+            None => match std::fs::remove_file(&path) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(error.into());
+                }
+                _ => {}
+            },
+        }
         Ok(())
     }
 
@@ -3366,6 +3407,15 @@ impl Inner {
         for notify in victims {
             notify.notify_one();
         }
+    }
+
+    fn chat_move_path(&self, chat_id: &str) -> Option<std::path::PathBuf> {
+        use sha2::Digest as _;
+        let root = self.scratch_root.get()?.parent()?.join("handoff-moves");
+        Some(root.join(format!(
+            "{:x}.json",
+            sha2::Sha256::digest(chat_id.as_bytes())
+        )))
     }
 
     fn handoff_note_path(&self, chat_id: &str) -> Option<std::path::PathBuf> {
@@ -7372,5 +7422,20 @@ mod slack_tests {
         assert_eq!(results["slack-user"]["text"], "Fixed the test.");
         assert_eq!(results["slack-user"]["status"], "completed");
         assert!(!results.to_string().contains("Private reasoning"));
+    }
+}
+
+/// Why a chat that moved away runs nothing here.
+pub fn moved_away(moved: &zuse_protocol::handoff::LocalMove) -> String {
+    if moved.moving {
+        format!(
+            "This chat is moving to {}. Wait for the handoff to finish.",
+            moved.destination_name
+        )
+    } else {
+        format!(
+            "This chat moved to {}. Move it back to continue here.",
+            moved.destination_name
+        )
     }
 }

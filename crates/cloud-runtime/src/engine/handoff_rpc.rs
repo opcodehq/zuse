@@ -1,6 +1,11 @@
 //! Serves `ExportHandoffCheckpoint`: capture a chat and upload it for a move
 //! to a connected device. The export runs in the background and reports on
 //! the handoff record, so a dropped gateway connection never stops it.
+//!
+//! And `ImportHandoffCheckpoint`, the way in: claim a device's checkpoint
+//! (the owner created that handoff for one of this computer's
+//! conversations on the API), receive it into that conversation and
+//! complete it, in the background too.
 use crate::authority::Authority;
 use serde_json::Value;
 use std::{
@@ -115,9 +120,120 @@ async fn export(
     Ok(())
 }
 
+/// The handoff record calls a move to this computer makes. A trait so
+/// tests can stand in for the API.
+#[async_trait::async_trait]
+pub(crate) trait Records: Send + Sync {
+    async fn claim(&self, handoff: &str) -> anyhow::Result<zuse_protocol::cloud_handoff::Claimed>;
+    async fn complete(&self, handoff: &str, session: &str) -> anyhow::Result<()>;
+}
+
+struct Api {
+    authority: Authority,
+    bootstrap: tokio::sync::watch::Receiver<CloudRuntimeBootstrap>,
+}
+
+#[async_trait::async_trait]
+impl Records for Api {
+    async fn claim(&self, handoff: &str) -> anyhow::Result<zuse_protocol::cloud_handoff::Claimed> {
+        let boot = self.bootstrap.borrow().clone();
+        crate::handoff::claim(&self.authority, &boot, handoff).await
+    }
+    async fn complete(&self, handoff: &str, session: &str) -> anyhow::Result<()> {
+        let boot = self.bootstrap.borrow().clone();
+        crate::handoff::complete(&self.authority, &boot, handoff, session).await
+    }
+}
+
+/// Take a device's chat into conversation `request.chat_id`: only the
+/// handoff the API holds for exactly this conversation is received.
+pub(crate) async fn import(
+    engine: &EngineRpc,
+    records: &dyn Records,
+    request: &wire::CloudImportRequest,
+) -> anyhow::Result<zuse_engine::rpc::to_cloud::Received> {
+    let claimed = records.claim(&request.handoff_id).await?;
+    anyhow::ensure!(
+        claimed.handoff.direction == zuse_protocol::cloud_handoff::Direction::ToCloud
+            && claimed.handoff.handoff_id == request.handoff_id
+            && claimed.handoff.session_id == request.chat_id,
+        "runtime_handoff_conversation_mismatch"
+    );
+    let received = engine
+        .receive_moved_chat(&request.chat_id, &claimed.links)
+        .await?;
+    records
+        .complete(&request.handoff_id, &request.chat_id)
+        .await?;
+    Ok(received)
+}
+
+impl HandoffRpc {
+    fn start_import(&self, request: wire::CloudImportRequest) -> Result<RpcReply, RpcError> {
+        let accepted = wire::CloudExportAccepted {
+            handoff_id: request.handoff_id.clone(),
+        };
+        if !self
+            .running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(request.handoff_id.clone())
+        {
+            return RpcReply::value(&accepted);
+        }
+        let (engine, authority, bootstrap, running) = (
+            self.engine.clone(),
+            self.authority.clone(),
+            self.bootstrap.clone(),
+            self.running.clone(),
+        );
+        tokio::spawn(async move {
+            let handoff = request.handoff_id.clone();
+            let api = Api {
+                authority: authority.clone(),
+                bootstrap: bootstrap.clone(),
+            };
+            match import(&engine, &api, &request).await {
+                Ok(received) => tracing::info!(
+                    handoff = %handoff,
+                    size_bytes = received.size_bytes,
+                    download_ms = received.download_ms,
+                    restore_ms = received.restore_ms,
+                    "Device chat received"
+                ),
+                Err(error) => {
+                    let reason = error.to_string();
+                    tracing::warn!(handoff = %handoff, reason = %reason, "Handoff import failed");
+                    let boot = bootstrap.borrow().clone();
+                    if let Err(error) =
+                        crate::handoff::report_failure(&authority, &boot, &handoff, &reason).await
+                    {
+                        tracing::warn!(error = %error, "Handoff failure report deferred");
+                    }
+                }
+            }
+            running
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&handoff);
+        });
+        RpcReply::value(&accepted)
+    }
+}
+
 #[async_trait::async_trait]
 impl RpcService for HandoffRpc {
     async fn handle(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
+        if method == wire::IMPORT_CLOUD {
+            let request: wire::CloudImportRequest = zuse_rpc::parse_params(params)?;
+            if !valid(&request.handoff_id)
+                || !request.handoff_id.starts_with("handoff_")
+                || !valid(&request.chat_id)
+            {
+                return Err(RpcError::BadParams("invalid handoff import".into()));
+            }
+            return self.start_import(request);
+        }
         if method != wire::EXPORT_CLOUD {
             return self.inner.handle(method, params).await;
         }
@@ -163,3 +279,6 @@ impl RpcService for HandoffRpc {
         RpcReply::value(&accepted)
     }
 }
+
+#[cfg(test)]
+mod tests;

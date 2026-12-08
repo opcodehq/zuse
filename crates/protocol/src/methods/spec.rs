@@ -530,6 +530,14 @@ pub const METHODS: &[Method] = &[
         .stream()
         .guest_blocked(),
     m(handoff::EXPORT_CLOUD),
+    // A cloud computer receives a device's chat only through a handoff the
+    // owner created on the server (`IMPORT_CLOUD`); it never starts one.
+    m(handoff::IMPORT_CLOUD),
+    m(handoff::MOVE_CHAT_TO_CLOUD)
+        .device()
+        .stream()
+        .guest_blocked(),
+    m(handoff::LOCAL_CHAT_MOVE).device().read(),
     m(handoff::CLOUD_HANDOFF_STATUS).beta(),
     // The workspace file surface. The checkout lives on the target device.
     m(WORKSPACE_SYNC_SNAPSHOT).device().stream().read(),

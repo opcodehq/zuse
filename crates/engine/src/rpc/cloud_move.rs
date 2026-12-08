@@ -49,7 +49,7 @@ pub(crate) fn moved_chat_id(handoff: &str) -> String {
     format!("moved-{}", &digest[..24])
 }
 
-fn progress_stream(
+pub(super) fn progress_stream(
     receiver: tokio::sync::watch::Receiver<MoveProgress>,
 ) -> futures::stream::BoxStream<'static, serde_json::Value> {
     futures::stream::unfold(
@@ -403,6 +403,7 @@ impl EngineRpc {
             size_bytes: claimed.links.size_bytes,
         };
         tracing::info!(handoff = %id, ?timings, "Cloud chat moved here");
+        self.note_moved_back(&request.workspace_id, &request.session_id, &chat_id);
         Ok(MoveProgress {
             handoff_id: Some(id),
             chat_id: Some(chat_id),
@@ -428,8 +429,65 @@ impl EngineRpc {
         clones: &[PathBuf],
         destination: &Destination,
     ) -> anyhow::Result<String> {
-        let manifest = &opened.manifest;
-        let conversation = &manifest.conversation;
+        let conversation = &opened.manifest.conversation;
+        let device = self.doc_host.device_id().to_owned();
+        let messages = self.import_moved_transcript(chat_id, conversation)?;
+
+        let spaces = self.workspace.read_spaces()?;
+        let project = spaces.iter().find(|space| {
+            space.device_id == device
+                && clones.iter().any(|c| c == Path::new(&space.path))
+                && crate::cloud::checkout_sync::repo::remote(Path::new(&space.path))
+                    .map(|remote| crate::cloud::checkout_sync::normalize(&remote))
+                    .as_deref()
+                    == Some(repository)
+        });
+        let space_id = match project {
+            Some(space) => space.id.clone(),
+            None => {
+                let path = folder.to_string_lossy().into_owned();
+                let id = format!(
+                    "handoff-project-{:x}",
+                    sha2::Sha256::digest(format!("{device}\0{path}"))
+                );
+                let name = repository.rsplit('/').next().map(str::to_owned);
+                self.workspace
+                    .create_space(&id, &device, &path, name, true)?;
+                self.repos.add(&path).await?;
+                id
+            }
+        };
+        let cwd = restored.cwd.to_string_lossy().into_owned();
+        let config: Option<ChatConfig> =
+            serde_json::from_value(conversation["config"].clone()).unwrap_or(None);
+        self.workspace.create_chat(
+            chat_id,
+            Some(&space_id),
+            Some(&device),
+            config.clone(),
+            Some(cwd.clone()),
+        )?;
+        self.finish_moved_import(
+            chat_id,
+            opened,
+            folder,
+            &cwd,
+            config.map(|c| c.harness),
+            &messages,
+            &destination.stores,
+        )
+        .await?;
+        Ok(space_id)
+    }
+
+    /// Put a moved transcript into `chat_id` here, with the full tool
+    /// results that moved saved under this chat. Messages it already has
+    /// stay as they are, so a retried import adds nothing twice.
+    pub(crate) fn import_moved_transcript(
+        &self,
+        chat_id: &str,
+        conversation: &serde_json::Value,
+    ) -> anyhow::Result<Vec<zuse_doc::SessionMessageEntry>> {
         let device = self.doc_host.device_id().to_owned();
         let mut messages: Vec<zuse_doc::SessionMessageEntry> =
             serde_json::from_value(conversation["messages"].clone())?;
@@ -478,43 +536,26 @@ impl EngineRpc {
             Ok(())
         })?;
         self.doc_host.flush_chat_checked(&handle)?;
+        Ok(messages)
+    }
 
-        let spaces = self.workspace.read_spaces()?;
-        let project = spaces.iter().find(|space| {
-            space.device_id == device
-                && clones.iter().any(|c| c == Path::new(&space.path))
-                && crate::cloud::checkout_sync::repo::remote(Path::new(&space.path))
-                    .map(|remote| crate::cloud::checkout_sync::normalize(&remote))
-                    .as_deref()
-                    == Some(repository)
-        });
-        let space_id = match project {
-            Some(space) => space.id.clone(),
-            None => {
-                let path = folder.to_string_lossy().into_owned();
-                let id = format!(
-                    "handoff-project-{:x}",
-                    sha2::Sha256::digest(format!("{device}\0{path}"))
-                );
-                let name = repository.rsplit('/').next().map(str::to_owned);
-                self.workspace
-                    .create_space(&id, &device, &path, name, true)?;
-                self.repos.add(&path).await?;
-                id
-            }
-        };
-        let cwd = restored.cwd.to_string_lossy().into_owned();
-        let config: Option<ChatConfig> =
-            serde_json::from_value(conversation["config"].clone()).unwrap_or(None);
-        self.workspace.create_chat(
-            chat_id,
-            Some(&space_id),
-            Some(&device),
-            config.clone(),
-            Some(cwd.clone()),
-        )?;
-
-        // The agent CLI's own session, when the same CLI runs here.
+    /// Finish a moved chat here: its title, last message, and its agent
+    /// CLI's own session when `harness` (the chat's agent here) is the one
+    /// that wrote the moved log. Paths under the source checkout in that
+    /// log now point under `folder`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn finish_moved_import(
+        &self,
+        chat_id: &str,
+        opened: &zuse_handoff::v2::Opened,
+        folder: &Path,
+        cwd: &str,
+        harness_here: Option<HarnessId>,
+        messages: &[zuse_doc::SessionMessageEntry],
+        stores: &crate::handoff_sessions::Stores,
+    ) -> anyhow::Result<()> {
+        let manifest = &opened.manifest;
+        let conversation = &manifest.conversation;
         let mut harness_session = None;
         let moved = &conversation["harnessSession"];
         if let (Some(session), Some(file_name), Some(from)) = (
@@ -522,25 +563,19 @@ impl EngineRpc {
             moved["fileName"].as_str(),
             moved["cwd"].as_str(),
         ) && let Ok(harness) = serde_json::from_value::<HarnessId>(moved["harness"].clone())
-            && config.as_ref().is_some_and(|c| c.harness == harness)
+            && harness_here == Some(harness)
             && let Some(log) = opened.attachment(super::handoff::HARNESS_LOG)?
         {
             let root = folder.to_string_lossy();
             let to = match Path::new(from).strip_prefix(&manifest.source_root) {
                 Ok(rest) if rest.as_os_str().is_empty() => root.to_string(),
                 Ok(rest) => folder.join(rest).to_string_lossy().into_owned(),
-                Err(_) => cwd.clone(),
+                Err(_) => cwd.to_owned(),
             };
             let log = crate::handoff_sessions::rewrite(&log, &manifest.source_root, &root);
             let log = crate::handoff_sessions::rewrite(&log, from, &to);
             match crate::handoff_sessions::install(
-                &destination.stores,
-                harness,
-                session,
-                file_name,
-                &log,
-                &to,
-                &to,
+                stores, harness, session, file_name, &log, &to, &to,
             ) {
                 Ok(_) => harness_session = Some((session.to_owned(), to, harness)),
                 Err(error) => {
@@ -574,8 +609,8 @@ impl EngineRpc {
             &preview,
             updated_at,
         )?;
-        self.doc_host.stamp_source_context(chat_id, &cwd).await;
-        Ok(space_id)
+        self.doc_host.stamp_source_context(chat_id, cwd).await;
+        Ok(())
     }
 }
 

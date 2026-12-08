@@ -9,7 +9,7 @@ mod checkout_sync;
 mod computer;
 mod computer_dialog;
 mod environment_card;
-mod handoff;
+pub(super) mod handoff;
 mod monitor;
 mod open_menu;
 mod reconnect;

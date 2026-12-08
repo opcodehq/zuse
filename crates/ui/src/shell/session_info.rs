@@ -716,7 +716,7 @@ impl Shell {
             })
             .child(fade_rule(&theme))
             .child(side_chat)
-            .children(handoff)
+            .children(handoff.into_iter().flatten())
             .children(actions)
             .child(self.recovery.clone());
 
@@ -742,7 +742,10 @@ impl Shell {
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     // The pull request menu floats beside the card and
                     // dismisses itself first.
-                    if !this.summary_pr.menu_open && !this.branch_menu.menu.is_open() {
+                    if !this.summary_pr.menu_open
+                        && !this.session_handoff.menu_open
+                        && !this.branch_menu.menu.is_open()
+                    {
                         this.close_session_info_overlay(cx);
                     }
                 }))

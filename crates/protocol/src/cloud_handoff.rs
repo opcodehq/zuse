@@ -12,11 +12,27 @@
 //!
 //! Checkpoint bytes go from the computer straight to object storage and from
 //! there straight to the destination; the API server only signs links.
+//!
+//! The other way, a device's chat moves to a cloud computer
+//! ([`Direction::ToCloud`]):
+//!
+//! ```text
+//! device:   create ─▶ 'uploading' + sealed part PUT links (chat fenced)
+//! device:   commit ─▶ every part present ─▶ 'uploaded'
+//! computer: claim  ─▶ 'restoring' + part GET links
+//! computer: complete ─▶ 'completed', parts deleted, the chat takes commands
+//! either:   fail   ─▶ 'failed', the device chat stays where it was
+//! ```
 use serde::{Deserialize, Serialize};
 
 /// The computer's runtime can export and upload a handoff checkpoint.
 /// Older runtimes never advertised it: "Update computer to hand off".
 pub const CAPABILITY: &str = "rust-chat-handoff-v1";
+/// The computer's runtime can receive a device's chat
+/// ([`Direction::ToCloud`]).
+pub const TO_CLOUD_CAPABILITY: &str = "rust-chat-handoff-to-cloud-v1";
+/// What a device chat that moved to a cloud computer reads: "Moved to Cloud".
+pub const CLOUD_NAME: &str = "Cloud";
 /// Largest checkpoint, matching `zuse_handoff::v2::MAX_BYTES`.
 pub const MAX_BYTES: u64 = 200 * 1024 * 1024;
 /// Each part is its own object with its own signed link.
@@ -40,6 +56,8 @@ pub const NOT_FOUND: &str = "cloud_handoff_not_found";
 pub const STATE_CONFLICT: &str = "cloud_handoff_state_conflict";
 pub const INCOMPLETE: &str = "cloud_handoff_incomplete";
 pub const TOO_LARGE: &str = "cloud_handoff_too_large";
+/// The handoff goes the other way for this call.
+pub const WRONG_DIRECTION: &str = "cloud_handoff_wrong_direction";
 
 pub fn part_count(size: u64) -> u64 {
     size.div_ceil(PART_BYTES)
@@ -84,6 +102,27 @@ impl State {
     }
     pub fn finished(self) -> bool {
         matches!(self, Self::Completed | Self::Failed)
+    }
+}
+
+/// Which way a chat moves. Records from servers without it are
+/// [`Direction::ToDevice`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Direction {
+    /// A cloud chat moves to a connected device.
+    #[default]
+    ToDevice,
+    /// A device's chat moves to a cloud computer.
+    ToCloud,
+}
+
+impl Direction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ToDevice => "to-device",
+            Self::ToCloud => "to-cloud",
+        }
     }
 }
 
@@ -135,6 +174,39 @@ pub struct Handoff {
     pub paused: bool,
     pub created_at: i64,
     pub updated_at: i64,
+    #[serde(default)]
+    pub direction: Direction,
+    /// [`Direction::ToCloud`]: the device the chat came from and its chat
+    /// there, for a later move back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_device_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_chat_id: Option<String>,
+}
+
+/// `POST /v1/cloud/workspaces/{id}/handoffs/to-cloud`: a device moves its
+/// chat into conversation `session_id` of computer `{id}`. The device has
+/// captured the checkpoint already; the reply carries its PUT links.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateToCloud {
+    pub session_id: String,
+    pub source_device_id: String,
+    pub source_chat_id: String,
+    /// Repeating a create with the same key returns the same handoff.
+    pub idempotency_key: String,
+    pub size_bytes: u64,
+    /// Lowercase hex SHA-256 of the whole checkpoint.
+    pub sha256: String,
+    pub source: Source,
+}
+
+/// A [`CreateToCloud`] reply: the record and the device's PUT links.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Started {
+    pub handoff: Handoff,
+    pub links: Links,
 }
 
 /// `POST /v1/cloud/workspaces/{id}/runtime/handoffs/{handoff}/upload`
@@ -191,6 +263,15 @@ pub struct Claimed {
 pub struct Complete {
     pub destination_device_id: String,
     pub local_chat_id: String,
+}
+
+/// `POST /v1/cloud/workspaces/{id}/runtime/handoffs/{handoff}/complete`
+/// (runtime credential, [`Direction::ToCloud`]): the computer restored the
+/// chat into the handoff's conversation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeComplete {
+    pub session_id: String,
 }
 
 /// `POST /v1/cloud/handoffs/{handoff}/fail` (destination) and
@@ -278,6 +359,24 @@ pub mod cipher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn records_from_older_servers_move_to_a_device() {
+        let record: Handoff = serde_json::from_value(serde_json::json!({
+            "handoffId": "handoff_a", "workspaceId": "ws", "sessionId": "s",
+            "destinationDeviceId": "d", "destinationName": "Laptop",
+            "state": "completed", "createdAt": 1, "updatedAt": 2,
+        }))
+        .unwrap();
+        assert_eq!(record.direction, Direction::ToDevice);
+        let json = serde_json::to_value(Handoff {
+            direction: Direction::ToCloud,
+            ..record
+        })
+        .unwrap();
+        assert_eq!(json["direction"], "to-cloud");
+        assert!(json.get("sourceChatId").is_none());
+    }
 
     #[test]
     fn parts_cover_the_checkpoint_exactly() {
