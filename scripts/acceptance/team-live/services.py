@@ -277,6 +277,8 @@ class Handler(BaseHTTPRequestHandler):
             return send(204)
         else:
             org = server.orgs.get(parts[-1])
+            if org is not None and method == "PUT":
+                org["name"] = body["name"]
         return send(200 if org else 404, org)
 
     def directory(self, server, method, parts, query, body):
