@@ -754,9 +754,14 @@ pub(crate) fn typed_call_from_name_and_args(
 /// Title is only used when it looks like a real arg — never a placeholder
 /// label or markdown-escaped summary.
 fn typed_call(update: &Value) -> ToolCall {
+    typed_call_with_fallback(update, None)
+}
+
+fn typed_call_with_fallback(update: &Value, fallback_kind: Option<&str>) -> ToolCall {
     let kind = update
         .get("kind")
         .and_then(Value::as_str)
+        .or(fallback_kind)
         .unwrap_or("other");
     let title = str_field(update, "title");
     let raw = update
@@ -1147,9 +1152,40 @@ fn antigravity_url_artifact(update: &Value) -> Option<UrlArtifactBookmark> {
 /// edit finishes. Carrying diff & call state across frames keyed by `toolCallId`
 /// ensures `ToolResult.diff` (and therefore `+X -Y` line counts and sidecar
 /// diffs) survives to completion.
+struct ServedClientRead {
+    paths: Vec<String>,
+    start_line: Option<usize>,
+    limit: Option<usize>,
+}
+
+/// Split an optional trailing `:start` or `:start-end` range from a `ReadFile` path.
+fn parse_read_path_range(path: &str) -> (&str, Option<usize>, Option<usize>) {
+    let Some((base, suffix)) = path.rsplit_once(':') else {
+        return (path, None, None);
+    };
+    if base.is_empty() || suffix.is_empty() {
+        return (path, None, None);
+    }
+    if let Some((s, e)) = suffix.split_once('-')
+        && let (Ok(start), Ok(end)) = (s.parse::<usize>(), e.parse::<usize>())
+        && start >= 1
+        && end >= start
+    {
+        return (base, Some(start), Some(end));
+    }
+    if let Ok(start) = suffix.parse::<usize>()
+        && start >= 1
+    {
+        return (base, Some(start), None);
+    }
+    (path, None, None)
+}
+
 #[derive(Default)]
 pub(crate) struct UpdateNormalizer {
-    diffs: HashMap<String, ToolDiff>,
+    /// Cached diff per `toolCallId`, paired with `is_protocol` (`true` for
+    /// structured protocol `{type: "diff"}`, `false` for synthetic `rawInput` diffs).
+    diffs: HashMap<String, (ToolDiff, bool)>,
     calls: HashMap<String, ToolCall>,
     /// Wire `toolCallId`s belonging to Antigravity `update_steps` calls,
     /// folded into `LIVE_PLAN_TOOL_ID` so stripped completion frames are dropped.
@@ -1160,20 +1196,39 @@ pub(crate) struct UpdateNormalizer {
     /// completion; Antigravity occasionally forgets to close these after
     /// `fs/read_text_file` returns.
     pending_client_reads: HashMap<String, String>,
-    /// File paths successfully served via `fs/read_text_file` in the current turn.
-    served_client_reads: HashSet<String>,
+    /// Completed `fs/read_text_file` requests served in the current turn.
+    served_client_reads: Vec<ServedClientRead>,
 }
 
 impl UpdateNormalizer {
-    /// Record that `fs/read_text_file` succeeded for `path` (raw or canonicalized).
-    pub(crate) fn record_client_read(&mut self, path: &str) {
-        if !path.is_empty() {
-            self.served_client_reads.insert(path.to_owned());
+    /// Record one succeeded `fs/read_text_file` request (with its raw and
+    /// canonicalized paths and optional 1-indexed `line`/`limit` range).
+    pub(crate) fn record_client_read(
+        &mut self,
+        raw_path: &str,
+        canonical_path: &str,
+        start_line: Option<usize>,
+        limit: Option<usize>,
+    ) {
+        let mut paths = Vec::new();
+        if !raw_path.is_empty() {
+            paths.push(raw_path.to_owned());
+        }
+        if !canonical_path.is_empty() && canonical_path != raw_path {
+            paths.push(canonical_path.to_owned());
+        }
+        if !paths.is_empty() {
+            self.served_client_reads.push(ServedClientRead {
+                paths,
+                start_line,
+                limit,
+            });
         }
     }
 
-    /// Close any open `client_view_file` tool calls whose path was already
-    /// served by `fs/read_text_file`, clearing turn-scoped read tracking.
+    /// Close any open `client_view_file` tool calls whose path (and line range
+    /// when present) unambiguously matches a completed `fs/read_text_file`
+    /// request, consuming each served read at most once and clearing turn state.
     pub(crate) fn repair_open_client_reads(&mut self) -> Vec<AgentEvent> {
         let mut events = Vec::new();
         let served = std::mem::take(&mut self.served_client_reads);
@@ -1181,19 +1236,102 @@ impl UpdateNormalizer {
             self.pending_client_reads.clear();
             return events;
         }
-        let matching: Vec<String> = self
-            .pending_client_reads
-            .iter()
-            .filter(|(_, path)| {
-                served.contains(path.as_str())
-                    || path
-                        .rsplit_once(':')
-                        .is_some_and(|(base, _)| served.contains(base))
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in matching {
-            self.pending_client_reads.remove(&id);
+
+        let mut pending: Vec<(String, String)> = self.pending_client_reads.drain().collect();
+        pending.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut served_used = vec![false; served.len()];
+        let mut pending_repaired = vec![false; pending.len()];
+
+        let exact_match = |pending_path: &str, read: &ServedClientRead| -> bool {
+            let (base, start, end) = parse_read_path_range(pending_path);
+            if !read.paths.iter().any(|p| p == base) {
+                return false;
+            }
+            match (start, end) {
+                (Some(s), Some(e)) => {
+                    let expected_limit = e.saturating_sub(s).saturating_add(1);
+                    read.start_line == Some(s) && read.limit == Some(expected_limit)
+                }
+                (Some(s), None) => read.start_line == Some(s) && read.limit.is_none(),
+                (None, None) => read.start_line.is_none() && read.limit.is_none(),
+                (None, Some(_)) => false,
+            }
+        };
+
+        let full_read_fallback_match = |pending_path: &str, read: &ServedClientRead| -> bool {
+            let (base, _, _) = parse_read_path_range(pending_path);
+            read.start_line.is_none()
+                && read.limit.is_none()
+                && read.paths.iter().any(|p| p == base)
+        };
+
+        // Pass 1: exact path + range matches. Only repair a group when there are
+        // at least as many matching served reads as matching pending reads so a
+        // failed sibling read is never falsely marked completed.
+        let mut repaired_ids = Vec::new();
+        for (p_idx, (id, path)) in pending.iter().enumerate() {
+            if pending_repaired[p_idx] {
+                continue;
+            }
+            let matching_served: Vec<usize> = served
+                .iter()
+                .enumerate()
+                .filter(|(s_idx, r)| !served_used[*s_idx] && exact_match(path, r))
+                .map(|(s_idx, _)| s_idx)
+                .collect();
+            if matching_served.is_empty() {
+                continue;
+            }
+            let competing_pending = pending
+                .iter()
+                .enumerate()
+                .filter(|(other_idx, (_, other_path))| {
+                    !pending_repaired[*other_idx]
+                        && matching_served
+                            .iter()
+                            .any(|&s_idx| exact_match(other_path, &served[s_idx]))
+                })
+                .count();
+            if competing_pending <= matching_served.len() {
+                served_used[matching_served[0]] = true;
+                pending_repaired[p_idx] = true;
+                repaired_ids.push(id.clone());
+            }
+        }
+
+        // Pass 2: unambiguous fallback for full-file served reads matching a
+        // single remaining ranged pending read on the same file.
+        for (p_idx, (id, path)) in pending.iter().enumerate() {
+            if pending_repaired[p_idx] {
+                continue;
+            }
+            let matching_served: Vec<usize> = served
+                .iter()
+                .enumerate()
+                .filter(|(s_idx, r)| !served_used[*s_idx] && full_read_fallback_match(path, r))
+                .map(|(s_idx, _)| s_idx)
+                .collect();
+            if matching_served.is_empty() {
+                continue;
+            }
+            let competing_pending = pending
+                .iter()
+                .enumerate()
+                .filter(|(other_idx, (_, other_path))| {
+                    !pending_repaired[*other_idx]
+                        && matching_served
+                            .iter()
+                            .any(|&s_idx| full_read_fallback_match(other_path, &served[s_idx]))
+                })
+                .count();
+            if competing_pending <= matching_served.len() {
+                served_used[matching_served[0]] = true;
+                pending_repaired[p_idx] = true;
+                repaired_ids.push(id.clone());
+            }
+        }
+
+        for id in repaired_ids {
             self.calls.remove(&id);
             self.diffs.remove(&id);
             events.push(AgentEvent::ToolResult {
@@ -1203,7 +1341,6 @@ impl UpdateNormalizer {
                 diff: None,
             });
         }
-        self.pending_client_reads.clear();
         events
     }
 
@@ -1212,9 +1349,15 @@ impl UpdateNormalizer {
             return;
         }
         if let Some(diff) = tool_diff(update) {
-            self.diffs.insert(id.to_owned(), diff);
+            self.diffs.insert(id.to_owned(), (diff, true));
         } else if let Some(diff) = raw_input_diff(update) {
-            self.diffs.entry(id.to_owned()).or_insert(diff);
+            let has_protocol_diff = self
+                .diffs
+                .get(id)
+                .is_some_and(|(_, is_protocol)| *is_protocol);
+            if !has_protocol_diff {
+                self.diffs.insert(id.to_owned(), (diff, false));
+            }
         }
     }
 
@@ -1255,6 +1398,22 @@ impl UpdateNormalizer {
             {
                 ToolCall::ReadFile { path: prev.clone() }
             }
+            // Preserve earlier Search pattern/path when a follow-up Search frame
+            // drops one or both fields while allowing populated fields to update.
+            (
+                Some(ToolCall::Search {
+                    pattern: prev_pattern,
+                    path: prev_path,
+                }),
+                ToolCall::Search { pattern, path },
+            ) => ToolCall::Search {
+                pattern: if pattern.is_empty() {
+                    prev_pattern.clone()
+                } else {
+                    pattern
+                },
+                path: path.or_else(|| prev_path.clone()),
+            },
             // Never downgrade a named subagent spawn chip ("Agent: ...") to a
             // generic Unknown or bare "Agent" when a follow-up frame strips rawInput.
             (
@@ -1477,10 +1636,20 @@ impl UpdateNormalizer {
                 if update.get("kind").is_some()
                     || update.get("title").is_some()
                     || update.get("rawInput").is_some()
+                    || update.get("args").is_some_and(|v| !v.is_null())
                     || update.get("name").is_some()
                     || extract_tool_diff(update).is_some()
                 {
-                    let call = self.merge_call(&id, typed_call(update));
+                    let fallback_kind = self.calls.get(&id).and_then(|prev| match prev {
+                        ToolCall::Exec { .. } => Some("execute"),
+                        ToolCall::ReadFile { .. } => Some("read"),
+                        ToolCall::EditFile { .. } | ToolCall::WriteFile { .. } => Some("edit"),
+                        ToolCall::Search { .. } => Some("search"),
+                        ToolCall::WebFetch { .. } | ToolCall::WebSearch { .. } => Some("fetch"),
+                        _ => None,
+                    });
+                    let call =
+                        self.merge_call(&id, typed_call_with_fallback(update, fallback_kind));
                     if !id.is_empty()
                         && antigravity_tool_name(update) == Some("client_view_file")
                         && let ToolCall::ReadFile { path } = &call
@@ -1560,7 +1729,7 @@ impl UpdateNormalizer {
             "failed" => true,
             _ => return None,
         };
-        let cached_diff = self.diffs.remove(&id);
+        let cached_diff = self.diffs.remove(&id).map(|(diff, _)| diff);
         self.calls.remove(&id);
         self.pending_client_reads.remove(&id);
         let explicit_diff = tool_diff(update);
@@ -2259,7 +2428,16 @@ mod tests {
             "status": "in_progress",
             "rawInput": { "Path": "/repo/README.md", "StartLine": 1, "EndLine": 40 },
         }));
-        norm.record_client_read("/repo/README.md");
+        norm.map_update(&json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "cvf-2",
+            "name": "client_view_file",
+            "kind": "read",
+            "status": "in_progress",
+            "rawInput": { "Path": "/repo/README.md", "StartLine": 41, "EndLine": 80 },
+        }));
+        // Only the 1..=40 range succeeded; cvf-2 (41..=80) must NOT be falsely repaired.
+        norm.record_client_read("/repo/README.md", "/repo/README.md", Some(1), Some(40));
         assert_eq!(
             norm.repair_open_client_reads(),
             vec![AgentEvent::ToolResult {
@@ -2269,6 +2447,134 @@ mod tests {
                 diff: None,
             }]
         );
+
+        // Two identical pending reads competing for one served read are ambiguous and stay unrepaired.
+        norm.map_update(&json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "cvf-a",
+            "name": "client_view_file",
+            "kind": "read",
+            "status": "in_progress",
+            "rawInput": { "Path": "/repo/README.md" },
+        }));
+        norm.map_update(&json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "cvf-b",
+            "name": "client_view_file",
+            "kind": "read",
+            "status": "in_progress",
+            "rawInput": { "Path": "/repo/README.md" },
+        }));
+        norm.record_client_read("/repo/README.md", "/repo/README.md", None, None);
+        assert!(norm.repair_open_client_reads().is_empty());
+    }
+
+    #[test]
+    fn search_merge_preserves_pattern_and_path_and_args_only_update_refreshes() {
+        let mut norm = UpdateNormalizer::default();
+        norm.map_update(&json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "grep-1",
+            "kind": "search",
+            "status": "pending",
+            "rawInput": { "Query": "needle", "SearchPath": "src/" },
+        }));
+        // Stripped follow-up Search frame omits path and query -> preserves both.
+        let stripped = norm.map_update(&json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "grep-1",
+            "kind": "search",
+            "status": "in_progress",
+        }));
+        assert!(matches!(
+            stripped.as_slice(),
+            [AgentEvent::ToolCall {
+                call: ToolCall::Search { pattern, path },
+                ..
+            }] if pattern == "needle" && path.as_deref() == Some("src/")
+        ));
+
+        // Args-only follow-up frame updates an empty opening call.
+        norm.map_update(&json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "cmd-1",
+            "kind": "execute",
+            "status": "pending",
+        }));
+        let refreshed = norm.map_update(&json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "cmd-1",
+            "args": { "command": "cargo test" },
+            "status": "in_progress",
+        }));
+        assert!(matches!(
+            refreshed.as_slice(),
+            [AgentEvent::ToolCall {
+                call: ToolCall::Exec { command },
+                ..
+            }] if command == "cargo test"
+        ));
+    }
+
+    #[test]
+    fn synthetic_diff_updates_until_protocol_diff_arrives() {
+        let mut norm = UpdateNormalizer::default();
+        norm.map_update(&json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "edit-1",
+            "kind": "edit",
+            "status": "pending",
+            "rawInput": {
+                "TargetFile": "src/lib.rs",
+                "TargetContent": "old1",
+                "ReplacementContent": "new1"
+            }
+        }));
+        // Newer synthetic rawInput diff replaces older synthetic diff.
+        norm.map_update(&json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "edit-1",
+            "status": "in_progress",
+            "rawInput": {
+                "TargetFile": "src/lib.rs",
+                "TargetContent": "old2",
+                "ReplacementContent": "new2"
+            }
+        }));
+        // Protocol diff overrides synthetic diff and cannot be overwritten by a later synthetic diff.
+        norm.map_update(&json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "edit-1",
+            "status": "in_progress",
+            "content": [{
+                "type": "diff",
+                "path": "src/lib.rs",
+                "oldText": "proto_old",
+                "newText": "proto_new"
+            }]
+        }));
+        norm.map_update(&json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "edit-1",
+            "status": "in_progress",
+            "rawInput": {
+                "TargetFile": "src/lib.rs",
+                "TargetContent": "stale",
+                "ReplacementContent": "stale2"
+            }
+        }));
+        let done = norm.map_update(&json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "edit-1",
+            "status": "completed",
+        }));
+        assert!(matches!(
+            done.as_slice(),
+            [AgentEvent::ToolResult {
+                diff: Some(ToolDiff { old_text, new_text, .. }),
+                ..
+            }] if old_text.as_deref() == Some("proto_old") && new_text == "proto_new"
+        ));
     }
 
     #[test]

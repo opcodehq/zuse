@@ -151,6 +151,25 @@ impl AntigravityTracker {
         if id.is_empty() {
             return Vec::new();
         }
+        if update.get("status").and_then(Value::as_str) == Some("failed") {
+            let mut state = self.state.lock().expect("antigravity subagent lock");
+            if let Some(existing) = state.spawns.iter_mut().find(|s| s.tool_call_id == id)
+                && existing.bound_children.is_empty()
+                && !existing.settled
+            {
+                existing.settled = true;
+                return vec![tag(
+                    id,
+                    AgentEvent::Done {
+                        status: DoneStatus::Errored,
+                        result: None,
+                        error: None,
+                        session_id: None,
+                    },
+                )];
+            }
+            return Vec::new();
+        }
         let Some(tool_name) = antigravity_tool_name(update) else {
             return Vec::new();
         };
@@ -233,10 +252,15 @@ impl AntigravityTracker {
 
         tokio::spawn(async move {
             loop {
-                let events = {
-                    let mut guard = state.lock().expect("antigravity subagent lock");
-                    poll_once(&brain_root, &session_id, &mut guard)
-                };
+                let brain_for_poll = brain_root.clone();
+                let session_for_poll = session_id.clone();
+                let state_for_poll = Arc::clone(&state);
+                let events = tokio::task::spawn_blocking(move || {
+                    let mut guard = state_for_poll.lock().expect("antigravity subagent lock");
+                    poll_once(&brain_for_poll, &session_for_poll, &mut guard)
+                })
+                .await
+                .unwrap_or_default();
                 for ev in events {
                     if event_tx.send(Ok(ev)).await.is_err() {
                         return;
@@ -244,11 +268,16 @@ impl AntigravityTracker {
                 }
                 tokio::select! {
                     _ = &mut stop_rx => {
-                        // One final synchronous drain before exiting.
-                        let final_events = {
-                            let mut guard = state.lock().expect("antigravity subagent lock");
-                            poll_once(&brain_root, &session_id, &mut guard)
-                        };
+                        // One final blocking drain before exiting.
+                        let brain_for_poll = brain_root.clone();
+                        let session_for_poll = session_id.clone();
+                        let state_for_poll = Arc::clone(&state);
+                        let final_events = tokio::task::spawn_blocking(move || {
+                            let mut guard = state_for_poll.lock().expect("antigravity subagent lock");
+                            poll_once(&brain_for_poll, &session_for_poll, &mut guard)
+                        })
+                        .await
+                        .unwrap_or_default();
                         for ev in final_events {
                             let _ = event_tx.send(Ok(ev)).await;
                         }
@@ -596,21 +625,25 @@ fn poll_once(brain_root: &Path, session_id: &str, state: &mut TrackerState) -> V
         let child_inbox = read_inbox_messages(brain_root, &rec.conversation_id);
         let wire_tool_call_id = child_inbox.iter().find_map(|m| m.tool_call_id.as_deref());
 
-        let matched_idx = wire_tool_call_id
-            .and_then(|tcid| state.spawns.iter().position(|s| s.tool_call_id == tcid))
-            .or_else(|| {
+        let matched_idx = match wire_tool_call_id {
+            Some(tcid) => state.spawns.iter().position(|s| s.tool_call_id == tcid),
+            None => {
                 let role_lower = rec.role.to_ascii_lowercase();
-                state.spawns.iter().position(|s| {
-                    s.bound_children.len() < s.expected_children
-                        && s.expected_roles.iter().any(|r| r == &role_lower)
-                })
-            })
-            .or_else(|| {
                 state
                     .spawns
                     .iter()
-                    .position(|s| s.bound_children.len() < s.expected_children)
-            });
+                    .position(|s| {
+                        !s.settled
+                            && s.bound_children.len() < s.expected_children
+                            && s.expected_roles.iter().any(|r| r == &role_lower)
+                    })
+                    .or_else(|| {
+                        state.spawns.iter().position(|s| {
+                            !s.settled && s.bound_children.len() < s.expected_children
+                        })
+                    })
+            }
+        };
 
         if let Some(idx) = matched_idx {
             let parent_id = state.spawns[idx].tool_call_id.clone();
@@ -651,7 +684,7 @@ fn poll_once(brain_root: &Path, session_id: &str, state: &mut TrackerState) -> V
             .find(|s| s.tool_call_id == parent_id)
             .is_some_and(|s| s.expected_children > 1 || s.bound_children.len() > 1);
 
-        // Check for revival (parent sent a newer message to child inbox after last report).
+        // Check for revival (parent sent a newer message to child inbox after last processed report).
         let child_inbox = read_inbox_messages(brain_root, &cid);
         let newest_dispatch = child_inbox
             .iter()
@@ -667,10 +700,14 @@ fn poll_once(brain_root: &Path, session_id: &str, state: &mut TrackerState) -> V
                     .last_dispatch_ts
                     .as_ref()
                     .is_none_or(|prev| dispatch_ts > prev)
-                && newest_report.as_ref().is_none_or(|rep| dispatch_ts > rep);
+                && child
+                    .last_report_ts
+                    .as_ref()
+                    .is_none_or(|rep| dispatch_ts > rep);
             if is_revival {
                 child.completed = None;
                 child.drain_ticks_left = 0;
+                child.saw_planner_response = false;
                 child.last_dispatch_ts = Some(dispatch_ts.clone());
                 events.push(tag(
                     &parent_id,
@@ -813,21 +850,31 @@ fn tail_child_transcript(
     child: &mut ChildTailState,
     multi_child: bool,
 ) -> (Vec<AgentEvent>, Option<String>) {
-    let Ok(bytes) = fs::read(path) else {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+
+    let Ok(mut file) = fs::File::open(path) else {
         return (Vec::new(), None);
     };
-    let start = usize::try_from(child.file_offset).unwrap_or(0);
-    if bytes.len() <= start {
+    let Ok(meta) = file.metadata() else {
+        return (Vec::new(), None);
+    };
+    if meta.len() <= child.file_offset {
         return (Vec::new(), None);
     }
-    let slice = &bytes[start..];
+    if file.seek(SeekFrom::Start(child.file_offset)).is_err() {
+        return (Vec::new(), None);
+    }
+    let mut slice = Vec::new();
+    if file.read_to_end(&mut slice).is_err() || slice.is_empty() {
+        return (Vec::new(), None);
+    }
     // Only consume complete newline-terminated lines so a partial concurrent
     // write never drops a step.
     let Some(last_nl) = slice.iter().rposition(|&b| b == b'\n') else {
         return (Vec::new(), None);
     };
     let complete = &slice[..=last_nl];
-    child.file_offset = (start + complete.len()) as u64;
+    child.file_offset = child.file_offset.saturating_add(complete.len() as u64);
 
     let text = String::from_utf8_lossy(complete);
     let mut events = Vec::new();
@@ -1233,5 +1280,186 @@ mod tests {
                 session_id: None,
             }
         )));
+    }
+
+    #[tokio::test]
+    async fn mismatched_wire_tool_call_id_never_falls_back_to_new_spawn() {
+        let dir = tempfile::tempdir().unwrap();
+        let brain = dir.path();
+        let (tx, _rx) = mpsc::channel(16);
+        let mut tracker = AntigravityTracker::new("root-3".into(), tx, Some(brain.to_path_buf()));
+
+        // Historical child from an earlier turn names call-old in its inbox.
+        write_json(
+            &brain.join("root-3/.system_generated/subagents/child-old.json"),
+            &json!({
+                "conversationId": "child-old",
+                "subagentDescriptor": { "typeName": "research", "role": "Researcher" },
+                "state": "SUBAGENT_STATE_IDLE",
+            }),
+        );
+        write_json(
+            &brain.join("child-old/.system_generated/messages/m1.json"),
+            &json!({
+                "sender": "root-3",
+                "timestamp": "2026-12-08T09:00:00Z",
+                "sourceMetadata": { "tool": { "toolCall": { "id": "call-old" } } }
+            }),
+        );
+
+        // New spawn in the current turn has the same role, different toolCallId.
+        tracker.observe(&json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call-new",
+            "name": "invoke_subagent",
+            "rawInput": { "Role": "Researcher", "Prompt": "Fresh search" },
+        }));
+
+        let mut state = tracker.state.lock().unwrap();
+        let events = poll_once(brain, "root-3", &mut state);
+        assert!(events.is_empty());
+        assert!(!state.children.contains_key("child-old"));
+        assert!(state.spawns[0].bound_children.is_empty());
+    }
+
+    #[tokio::test]
+    async fn revival_triggers_when_followup_dispatch_and_reply_arrive_between_polls() {
+        let dir = tempfile::tempdir().unwrap();
+        let brain = dir.path();
+        let (tx, _rx) = mpsc::channel(16);
+        let mut tracker = AntigravityTracker::new("root-4".into(), tx, Some(brain.to_path_buf()));
+
+        tracker.observe(&json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call-fast",
+            "name": "invoke_subagent",
+            "rawInput": { "Role": "Worker", "Prompt": "First pass" },
+        }));
+        write_json(
+            &brain.join("root-4/.system_generated/subagents/child-fast.json"),
+            &json!({
+                "conversationId": "child-fast",
+                "subagentDescriptor": { "typeName": "self", "role": "Worker" },
+                "state": "SUBAGENT_STATE_IDLE",
+            }),
+        );
+        write_json(
+            &brain.join("child-fast/.system_generated/messages/m1.json"),
+            &json!({
+                "sender": "root-4",
+                "timestamp": "2026-12-08T10:00:00Z",
+                "sourceMetadata": { "tool": { "toolCall": { "id": "call-fast" } } }
+            }),
+        );
+        let transcript = brain.join("child-fast/.system_generated/logs/transcript.jsonl");
+        append_jsonl(
+            &transcript,
+            &json!({ "step_index": 1, "type": "PLANNER_RESPONSE", "content": "First result." }),
+        );
+        write_json(
+            &brain.join("root-4/.system_generated/messages/rep1.json"),
+            &json!({ "sender": "child-fast", "timestamp": "2026-12-08T10:01:00Z", "content": "Done 1" }),
+        );
+        {
+            let mut state = tracker.state.lock().unwrap();
+            let first = poll_once(brain, "root-4", &mut state);
+            assert!(first.contains(&tag(
+                "call-fast",
+                AgentEvent::Done {
+                    status: DoneStatus::Completed,
+                    result: None,
+                    error: None,
+                    session_id: None,
+                }
+            )));
+        }
+
+        // Follow-up dispatch AND fast completion reply both land before the next poll.
+        write_json(
+            &brain.join("child-fast/.system_generated/messages/m2.json"),
+            &json!({ "sender": "root-4", "timestamp": "2026-12-08T10:02:00Z", "content": "Second pass" }),
+        );
+        append_jsonl(
+            &transcript,
+            &json!({ "step_index": 2, "type": "PLANNER_RESPONSE", "content": "Second result." }),
+        );
+        write_json(
+            &brain.join("root-4/.system_generated/messages/rep2.json"),
+            &json!({ "sender": "child-fast", "timestamp": "2026-12-08T10:02:05Z", "content": "Done 2" }),
+        );
+
+        let revived = {
+            let mut state = tracker.state.lock().unwrap();
+            poll_once(brain, "root-4", &mut state)
+        };
+        assert!(revived.iter().any(|ev| matches!(
+            ev,
+            AgentEvent::Subagent { parent_tool_use_id, event }
+                if parent_tool_use_id == "call-fast" && matches!(event.as_ref(), AgentEvent::Steered { .. })
+        )));
+        assert!(revived.contains(&tag(
+            "call-fast",
+            AgentEvent::TextDelta {
+                text: "Second result.".into(),
+            }
+        )));
+        assert!(revived.contains(&tag(
+            "call-fast",
+            AgentEvent::Done {
+                status: DoneStatus::Completed,
+                result: None,
+                error: None,
+                session_id: None,
+            }
+        )));
+    }
+
+    #[tokio::test]
+    async fn failed_invoke_subagent_settles_provisional_spawn_and_ignores_unseen_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, _rx) = mpsc::channel(16);
+        let mut tracker =
+            AntigravityTracker::new("root-5".into(), tx, Some(dir.path().to_path_buf()));
+
+        // Unseen failed invoke_subagent creates no spawn and emits no event.
+        assert!(
+            tracker
+                .observe(&json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "call-dead-early",
+                    "name": "invoke_subagent",
+                    "status": "failed",
+                    "rawInput": { "Role": "Worker", "Prompt": "Bad args" },
+                }))
+                .is_empty()
+        );
+        assert!(tracker.state.lock().unwrap().spawns.is_empty());
+
+        // Provisional spawn followed by a stripped failed update settles as Errored.
+        let started = tracker.observe(&json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call-fail-later",
+            "name": "invoke_subagent",
+            "status": "pending",
+            "rawInput": { "Role": "Worker", "Prompt": "Try work" },
+        }));
+        assert_eq!(started.len(), 1);
+        let failed = tracker.observe(&json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call-fail-later",
+            "status": "failed",
+        }));
+        assert_eq!(
+            failed,
+            vec![tag(
+                "call-fail-later",
+                AgentEvent::Done {
+                    status: DoneStatus::Errored,
+                    result: None,
+                    error: None,
+                    session_id: None,
+                }
+            )]
+        );
     }
 }

@@ -480,10 +480,10 @@ fn codex_deduplicates_identical_token_counts_and_tracks_service_tier_fast() {
         &[
             json!({"type":"session_meta","payload":{"cwd":"/projects/codex","service_tier":"priority"}}),
             json!({"type":"turn_context","payload":{"model":"gpt-6.1-sol","service_tier":"priority"}}),
-            json!({"type":"event_msg","timestamp":"2026-10-23T10:00:00Z","payload":{"type":"token_count","info":{"total_token_usage":usage(100,20,30,5,130)}}}),
-            // Identical total_token_usage emitted twice -> must be skipped
-            json!({"type":"event_msg","timestamp":"2026-10-23T10:00:01Z","payload":{"type":"token_count","info":{"total_token_usage":usage(100,20,30,5,130)}}}),
-            json!({"type":"event_msg","timestamp":"2026-10-23T10:05:00Z","payload":{"type":"token_count","info":{"total_token_usage":usage(250,50,80,10,330)}}}),
+            json!({"type":"event_msg","timestamp":"2026-10-23T10:00:00Z","payload":{"type":"token_count","info":{"total_token_usage":usage(100,20,30,5,130),"last_token_usage":usage(100,20,30,5,130)}}}),
+            // Identical total_token_usage emitted twice with non-zero last_token_usage -> must be skipped
+            json!({"type":"event_msg","timestamp":"2026-10-23T10:00:01Z","payload":{"type":"token_count","info":{"total_token_usage":usage(100,20,30,5,130),"last_token_usage":usage(100,20,30,5,130)}}}),
+            json!({"type":"event_msg","timestamp":"2026-10-23T10:05:00Z","payload":{"type":"token_count","info":{"total_token_usage":usage(250,50,80,10,330),"last_token_usage":usage(150,30,50,5,200)}}}),
         ],
     );
     let sources = [Source::new(
@@ -494,11 +494,214 @@ fn codex_deduplicates_identical_token_counts_and_tracks_service_tier_fast() {
     )];
     let data = Importer::default().scan(&sources);
     assert_eq!(data.records.len(), 2);
-    assert!(data.records.iter().all(|r| r.fast));
+    assert!(
+        data.records
+            .iter()
+            .all(|r| r.fast && r.service_tier_known == Some(true))
+    );
     let total_input: u64 = data
         .records
         .iter()
         .map(|r| r.tokens.input_tokens + r.tokens.cache_read_tokens)
         .sum();
     assert_eq!(total_input, 250);
+}
+
+#[test]
+fn codex_unknown_service_tier_uses_zuse_window_or_stays_unpriced_for_priority_models() {
+    let temp = tempfile::tempdir().unwrap();
+    let codex_dir = temp.path().join("codex");
+    let zuse_dir = temp.path().join("journals");
+    let usage = |input, cached, output| {
+        json!({
+            "input_tokens": input,
+            "cached_input_tokens": cached,
+            "output_tokens": output,
+            "reasoning_output_tokens": 0,
+            "total_tokens": input + output
+        })
+    };
+    lines(
+        &codex_dir.join("rollout-abc.jsonl"),
+        &[
+            json!({"type":"session_meta","payload":{"id":"codex-sess-1","cwd":"/projects/app"}}),
+            json!({"type":"turn_context","payload":{"model":"gpt-6.1-sol"}}),
+            json!({"type":"event_msg","timestamp":"2026-10-23T10:00:30Z","payload":{"type":"token_count","info":{"total_token_usage":usage(100_000,0,0)}}}),
+            json!({"type":"event_msg","timestamp":"2026-10-23T11:00:30Z","payload":{"type":"token_count","info":{"total_token_usage":usage(200_000,0,0)}}}),
+        ],
+    );
+    lines(
+        &zuse_dir.join("chat-1.jsonl"),
+        &[
+            json!({"at":"2026-10-23T10:00:00Z","event":{"type":"sessionStarted","harness":"codex","sessionId":"codex-sess-1","cwd":"/projects/app"}}),
+            json!({"at":"2026-10-23T10:00:05Z","event":{"type":"requestUsage","details":{"serviceTier":"fast"}}}),
+            json!({"at":"2026-10-23T10:01:00Z","event":{"type":"done","status":"completed"}}),
+        ],
+    );
+    let sources = [
+        Source::new("zuse", "Zuse (Beta)", Format::Native, vec![zuse_dir]),
+        Source::new("codex", "Codex", Format::Codex, vec![codex_dir]),
+    ];
+    let mut data = Importer::default().scan(&sources);
+    zuse_usage::pricing::Catalogue::bundled().apply(&mut data);
+    let codex_rows: Vec<_> = data
+        .records
+        .iter()
+        .filter(|r| r.source_id == "codex")
+        .collect();
+    assert_eq!(codex_rows.len(), 2);
+    // First turn falls inside the Zuse serviceTier="fast" window -> fast=true, priced at $4/M ($0.40 for 100k).
+    assert!(codex_rows[0].fast);
+    assert_eq!(codex_rows[0].service_tier_known, Some(true));
+    assert!((codex_rows[0].cost_usd.unwrap() - 0.4).abs() < 1e-6);
+    // Second turn has no rollout tier and no Zuse window -> unknown tier stays unpriced.
+    assert!(!codex_rows[1].fast);
+    assert_eq!(codex_rows[1].service_tier_known, Some(false));
+    assert_eq!(codex_rows[1].cost_usd, None);
+}
+
+#[test]
+fn ledger_reconciles_stale_codex_ids_while_preserving_pruned_rollouts() {
+    let temp = tempfile::tempdir().unwrap();
+    let codex_dir = temp.path().join("codex");
+    let ledger_path = temp.path().join("usage.sqlite");
+    let live_file = codex_dir.join("live.jsonl");
+    let pruned_file = codex_dir.join("pruned.jsonl");
+    let usage = |input| {
+        json!({
+            "input_tokens": input,
+            "cached_input_tokens": 0,
+            "output_tokens": 10,
+            "reasoning_output_tokens": 0,
+            "total_tokens": input + 10
+        })
+    };
+    lines(
+        &live_file,
+        &[
+            json!({"type":"session_meta","payload":{"id":"s-live","cwd":"/projects/a","service_tier":"default"}}),
+            json!({"type":"turn_context","payload":{"model":"gpt-6.1-sol"}}),
+            json!({"type":"event_msg","timestamp":"2026-10-23T10:00:00Z","payload":{"type":"token_count","info":{"total_token_usage":usage(100)}}}),
+        ],
+    );
+    lines(
+        &pruned_file,
+        &[
+            json!({"type":"session_meta","payload":{"id":"s-pruned","cwd":"/projects/a","service_tier":"default"}}),
+            json!({"type":"turn_context","payload":{"model":"gpt-6.1-sol"}}),
+            json!({"type":"event_msg","timestamp":"2026-10-23T09:00:00Z","payload":{"type":"token_count","info":{"total_token_usage":usage(200)}}}),
+        ],
+    );
+    let sources = [Source::new(
+        "codex",
+        "Codex",
+        Format::Codex,
+        vec![codex_dir],
+    )];
+    let mut ledger = zuse_usage::ledger::Ledger::open(&ledger_path).unwrap();
+    let first = ledger.merge(Importer::default().scan(&sources)).unwrap();
+    assert_eq!(first.records.len(), 2);
+
+    // Inject a legacy duplicate Codex record with the same live provenance file, then delete pruned_file.
+    let mut legacy = first.records[0].clone();
+    legacy.id = "codex:legacy-dup".into();
+    legacy.provenance = live_file.display().to_string();
+    let mut injected = zuse_usage::Data::default();
+    injected.records.push(legacy);
+    let _ = ledger.merge(injected).unwrap();
+    std::fs::remove_file(&pruned_file).unwrap();
+
+    // Rescanning reconciles away codex:legacy-dup for live_file while preserving s-pruned.
+    let second = ledger.merge(Importer::default().scan(&sources)).unwrap();
+    let ids: Vec<&str> = second.records.iter().map(|r| r.id.as_str()).collect();
+    assert!(!ids.contains(&"codex:legacy-dup"));
+    assert_eq!(second.records.len(), 2);
+}
+
+#[test]
+fn antigravity_db_extracts_workspace_path_counts_malformed_and_keeps_same_ts_retries() {
+    let temp = tempfile::tempdir().unwrap();
+    let conv_dir = temp.path().join("conversations");
+    std::fs::create_dir_all(&conv_dir).unwrap();
+    let db_path = conv_dir.join("ag-sess-1.db");
+
+    // trajectory_metadata_blob: field 1 -> WorkspaceMetadata { field 1: "file:///projects/my%20repo" }
+    let mut ws_msg = Vec::new();
+    pb_bytes(&mut ws_msg, 1, b"file:///projects/my%20repo");
+    let mut traj_blob = Vec::new();
+    pb_bytes(&mut traj_blob, 1, &ws_msg);
+
+    // Valid gen_metadata with model, usage, identical created_at timestamp, and distinct request_id.
+    let make_meta = |req_id: &str| {
+        let mut usage_msg = Vec::new();
+        pb_u64(&mut usage_msg, 1, 1037);
+        pb_u64(&mut usage_msg, 2, 1000);
+        pb_u64(&mut usage_msg, 3, 500);
+        pb_bytes(&mut usage_msg, 11, req_id.as_bytes());
+        let mut ts_wrap = Vec::new();
+        pb_bytes(&mut ts_wrap, 4, &pb_timestamp(1_760_000_000));
+        let mut gen_inner = Vec::new();
+        pb_u64(&mut gen_inner, 3, 1037);
+        pb_bytes(&mut gen_inner, 4, &usage_msg);
+        pb_bytes(&mut gen_inner, 9, &ts_wrap);
+        pb_bytes(&mut gen_inner, 19, b"gemini-4-hydrogen");
+        let mut gen_root = Vec::new();
+        pb_bytes(&mut gen_root, 1, &gen_inner);
+        gen_root
+    };
+
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE trajectory_metadata_blob (id TEXT PRIMARY KEY, data BLOB);
+         CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER);
+         CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB);",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO trajectory_metadata_blob (id, data) VALUES ('main', ?1)",
+        [&traj_blob],
+    )
+    .unwrap();
+    let m1 = make_meta("req-1");
+    conn.execute(
+        "INSERT INTO gen_metadata (idx, data, size) VALUES (0, ?1, ?2)",
+        rusqlite::params![&m1, m1.len() as i64],
+    )
+    .unwrap();
+    let m2 = make_meta("req-2");
+    conn.execute(
+        "INSERT INTO gen_metadata (idx, data, size) VALUES (1, ?1, ?2)",
+        rusqlite::params![&m2, m2.len() as i64],
+    )
+    .unwrap();
+    // Malformed protobuf (truncated length-delimited payload) must increment skipped.
+    let bad: &[u8] = &[0x0a, 0xff, 0xff];
+    conn.execute(
+        "INSERT INTO gen_metadata (idx, data, size) VALUES (2, ?1, ?2)",
+        rusqlite::params![bad, bad.len() as i64],
+    )
+    .unwrap();
+    drop(conn);
+
+    let sources = [Source::new(
+        "antigravity",
+        "Antigravity",
+        Format::Antigravity,
+        vec![conv_dir],
+    )];
+    let data = Importer::default().scan(&sources);
+    assert_eq!(data.records.len(), 2);
+    assert!(data.records.iter().all(|r| {
+        r.workspace_path.as_deref() == Some("/projects/my repo")
+            && r.project_path.as_deref() == Some("/projects/my repo")
+            && !r.possible_duplicate
+    }));
+    assert!(
+        data.sources
+            .iter()
+            .filter_map(|s| s.warning.as_deref())
+            .any(|w| w.contains("1 usage rows")),
+        "expected skipped warning, got {:?}",
+        data.sources
+    );
 }

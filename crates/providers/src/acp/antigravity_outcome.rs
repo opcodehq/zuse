@@ -56,16 +56,32 @@ fn open_readonly(path: &Path) -> Option<Connection> {
     Some(conn)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StepCursor {
+    /// Conversation DB does not exist yet or `steps` has no rows; include step `0`.
+    Empty,
+    /// Inspect only steps strictly after `idx`.
+    After(i64),
+    /// Pre-turn snapshot failed (e.g. locked or corrupt DB); skip post-turn
+    /// inspection so historical errors from prior turns cannot be re-reported.
+    Unavailable,
+}
+
 /// Snapshot the highest `steps.idx` before sending `session/prompt`.
-/// Returns `0` (or `None` if DB doesn't exist yet — caller treats `None` as `-1`
-/// so step `0` is included when the DB is created during the first turn).
-pub(crate) fn snapshot_max_step_idx(path: &Path) -> Option<i64> {
-    let conn = open_readonly(path)?;
-    conn.query_row("SELECT MAX(idx) FROM steps", [], |row| {
+pub(crate) fn snapshot_max_step_idx(path: &Path) -> StepCursor {
+    if !path.exists() {
+        return StepCursor::Empty;
+    }
+    let Some(conn) = open_readonly(path) else {
+        return StepCursor::Unavailable;
+    };
+    match conn.query_row("SELECT MAX(idx) FROM steps", [], |row| {
         row.get::<_, Option<i64>>(0)
-    })
-    .ok()
-    .flatten()
+    }) {
+        Ok(Some(idx)) => StepCursor::After(idx),
+        Ok(None) => StepCursor::Empty,
+        Err(_) => StepCursor::Unavailable,
+    }
 }
 
 /// Inspect new steps (`idx > after_idx`) written during the just-settled turn.
@@ -74,10 +90,14 @@ pub(crate) fn snapshot_max_step_idx(path: &Path) -> Option<i64> {
 /// the same turn, so recovered transient retries are never misreported.
 pub(crate) fn inspect_turn_outcome(
     path: &Path,
-    after_idx: Option<i64>,
+    cursor: StepCursor,
 ) -> Option<AntigravityTurnFailure> {
+    let threshold = match cursor {
+        StepCursor::Empty => -1,
+        StepCursor::After(idx) => idx,
+        StepCursor::Unavailable => return None,
+    };
     let conn = open_readonly(path)?;
-    let threshold = after_idx.unwrap_or(-1);
     let mut stmt = conn
         .prepare(
             "SELECT idx, step_type, status, error_details, step_payload \
@@ -255,7 +275,7 @@ fn classify_error_strings(strings: &[String], now_ms: i64) -> Option<Antigravity
         || lower.contains("quota")
         || lower.contains("rate limit")
         || lower.contains("rate_limit")
-        || lower.contains("429");
+        || mentions_http_429(&lower);
     if is_quota {
         let resets_at = parse_reset_time_ms(&joined, now_ms);
         let summary = best_human_message(strings)
@@ -273,6 +293,42 @@ fn classify_error_strings(strings: &[String], now_ms: i64) -> Option<Antigravity
         message: summary,
         is_quota: false,
         resets_at: None,
+    })
+}
+
+fn mentions_http_429(lower: &str) -> bool {
+    if lower.contains("too many requests") {
+        return true;
+    }
+    const PATTERNS: &[&str] = &[
+        "http 429",
+        "http/1.1 429",
+        "http/2 429",
+        "status 429",
+        "status: 429",
+        "code 429",
+        "code: 429",
+        "error 429",
+        "(429)",
+        "(429 ",
+        "429 too many",
+        "429 resource",
+        "\"code\":429",
+        "\"code\": 429",
+        "\"status\":429",
+        "\"status\": 429",
+    ];
+    PATTERNS.iter().any(|pat| {
+        let mut search = lower;
+        while let Some(idx) = search.find(pat) {
+            let after = &search[idx + pat.len()..];
+            if !pat.ends_with("429") || after.as_bytes().first().is_none_or(|b| !b.is_ascii_digit())
+            {
+                return true;
+            }
+            search = after;
+        }
+        false
     })
 }
 
@@ -364,33 +420,29 @@ fn parse_reset_time_ms(text: &str, now_ms: i64) -> Option<i64> {
         if ch.is_ascii_digit() {
             num.push(ch);
         } else if !num.is_empty() {
-            let n = num.parse::<i64>().unwrap_or(0);
+            let n = num.parse::<i64>().ok()?;
             num.clear();
-            match ch {
-                'd' => {
-                    total_secs += n * 86_400;
-                    matched = true;
-                }
-                'h' => {
-                    total_secs += n * 3_600;
-                    matched = true;
-                }
-                'm' => {
-                    total_secs += n * 60;
-                    matched = true;
-                }
-                's' => {
-                    total_secs += n;
-                    matched = true;
-                }
-                ' ' => {}
+            let unit_secs = match ch {
+                'd' => 86_400,
+                'h' => 3_600,
+                'm' => 60,
+                's' => 1,
+                ' ' => continue,
                 _ => break,
-            }
+            };
+            let delta = n.checked_mul(unit_secs)?;
+            total_secs = total_secs.checked_add(delta)?;
+            matched = true;
         } else if matches!(ch, '.' | ',' | '\n' | ')' | '"') {
             break;
         }
     }
-    (matched && total_secs > 0).then(|| now_ms + total_secs * 1000)
+    if !matched || total_secs <= 0 {
+        return None;
+    }
+    total_secs
+        .checked_mul(1_000)
+        .and_then(|ms| now_ms.checked_add(ms))
 }
 
 #[cfg(test)]
@@ -440,13 +492,17 @@ mod tests {
     fn quota_error_extracts_message_and_reset_time() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("sess.db");
+        assert_eq!(snapshot_max_step_idx(&db), StepCursor::Empty);
+
         let conn = create_test_db(&db);
+        assert_eq!(snapshot_max_step_idx(&db), StepCursor::Empty);
+
         conn.execute(
             "INSERT INTO steps (idx, step_type, status, error_details, step_payload) VALUES (1, 15, 3, NULL, NULL)",
             [],
         )
         .unwrap();
-        assert_eq!(snapshot_max_step_idx(&db), Some(1));
+        assert_eq!(snapshot_max_step_idx(&db), StepCursor::After(1));
 
         let err_blob = encode_proto_string(
             1,
@@ -458,10 +514,30 @@ mod tests {
         )
         .unwrap();
 
-        let failure = inspect_turn_outcome(&db, Some(1)).expect("expected quota failure");
+        let failure =
+            inspect_turn_outcome(&db, StepCursor::After(1)).expect("expected quota failure");
         assert!(failure.is_quota);
         assert!(failure.message.contains("quota exhausted"));
         assert!(failure.resets_at.is_some());
+    }
+
+    #[test]
+    fn unavailable_snapshot_skips_post_turn_inspection() {
+        let dir = tempfile::tempdir().unwrap();
+        let corrupt = dir.path().join("corrupt.db");
+        std::fs::write(&corrupt, b"not a sqlite database").unwrap();
+        assert_eq!(snapshot_max_step_idx(&corrupt), StepCursor::Unavailable);
+
+        let valid = dir.path().join("valid.db");
+        let conn = create_test_db(&valid);
+        let err_blob = encode_proto_string(1, "Historical error from prior turn");
+        conn.execute(
+            "INSERT INTO steps (idx, step_type, status, error_details, step_payload) VALUES (0, 17, 7, ?1, NULL)",
+            [&err_blob],
+        )
+        .unwrap();
+        assert_eq!(inspect_turn_outcome(&valid, StepCursor::Unavailable), None);
+        assert!(inspect_turn_outcome(&valid, StepCursor::Empty).is_some());
     }
 
     #[test]
@@ -480,7 +556,7 @@ mod tests {
             [],
         )
         .unwrap();
-        assert_eq!(inspect_turn_outcome(&db, Some(1)), None);
+        assert_eq!(inspect_turn_outcome(&db, StepCursor::After(1)), None);
     }
 
     #[test]
@@ -508,7 +584,22 @@ mod tests {
     }
 
     #[test]
-    fn parses_rfc3339_and_relative_reset_times() {
+    fn non_quota_error_containing_digits_429_is_not_misclassified() {
+        let err = classify_error_strings(
+            &["Upstream 503 Service Unavailable (request 429701)".into()],
+            1_000_000,
+        )
+        .unwrap();
+        assert!(!err.is_quota);
+        assert!(err.message.contains("503"));
+
+        let quota =
+            classify_error_strings(&["HTTP 429 Too Many Requests".into()], 1_000_000).unwrap();
+        assert!(quota.is_quota);
+    }
+
+    #[test]
+    fn parses_rfc3339_and_relative_reset_times_without_overflow() {
         let abs = parse_reset_time_ms("Quota resets at 2026-12-08T18:00:00Z", 0).unwrap();
         assert_eq!(
             abs,
@@ -518,5 +609,13 @@ mod tests {
         );
         let rel = parse_reset_time_ms("Rate limit hit. Resets in 1h 15m.", 10_000).unwrap();
         assert_eq!(rel, 10_000 + (3600 + 15 * 60) * 1000);
+
+        let overflow = classify_error_strings(
+            &["Model quota exhausted. Resets in 9223372036854775807s.".into()],
+            10_000,
+        )
+        .unwrap();
+        assert!(overflow.is_quota);
+        assert_eq!(overflow.resets_at, None);
     }
 }

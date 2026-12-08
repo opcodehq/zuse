@@ -1,5 +1,7 @@
 //! Source importers inspect usage metadata without launching a provider or writing its files.
-use crate::{Data, FundingWindow, Record, SessionLink, SourceStatus, TokenCounts};
+use crate::{
+    Data, FundingWindow, Record, ServiceTierWindow, SessionLink, SourceStatus, TokenCounts,
+};
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
@@ -45,12 +47,15 @@ impl Source {
 struct Parsed {
     modified: Option<SystemTime>,
     size: u64,
+    #[cfg(unix)]
+    identity: (u64, i64, i64),
     wal_modified: Option<SystemTime>,
     wal_size: Option<u64>,
     format: Format,
     records: Vec<Record>,
     session_links: Vec<SessionLink>,
     funding_windows: Vec<FundingWindow>,
+    service_tier_windows: Vec<ServiceTierWindow>,
     skipped: usize,
 }
 #[derive(Default)]
@@ -82,6 +87,9 @@ impl Importer {
                         records.extend(parsed.records);
                         result.session_links.extend(parsed.session_links);
                         result.funding_windows.extend(parsed.funding_windows);
+                        result
+                            .service_tier_windows
+                            .extend(parsed.service_tier_windows);
                         skipped += parsed.skipped;
                     }
                     Err(_) => failures += 1,
@@ -133,6 +141,7 @@ impl Importer {
             result.records.extend(records);
         }
         self.files.retain(|path, _| visited.contains(path));
+        result.apply_service_tier_windows();
         result.deduplicate();
         let mut merged: BTreeMap<String, SourceStatus> = BTreeMap::new();
         for status in result.sources.drain(..) {
@@ -175,11 +184,20 @@ impl Importer {
     fn read(&mut self, path: &Path, source: &Source) -> Result<Parsed, Box<dyn std::error::Error>> {
         let metadata = fs::metadata(path)?;
         let modified = metadata.modified().ok();
+        #[cfg(unix)]
+        let identity = {
+            use std::os::unix::fs::MetadataExt;
+            (metadata.ino(), metadata.ctime(), metadata.ctime_nsec())
+        };
         // SQLite may change through its WAL without changing the database's metadata.
         let database = matches!(
             path.extension().and_then(|s| s.to_str()),
             Some("db" | "sqlite")
         );
+        // Only cache per-conversation Antigravity DBs (which are numerous);
+        // single-file SQLite sources (OpenCode, Legacy) reopen each scan so a
+        // restored DB with identical size and mtime is never served stale.
+        let cacheable_db = !database || source.format == Format::Antigravity;
         let (wal_modified, wal_size) = if database {
             let mut wal = path.as_os_str().to_owned();
             wal.push("-wal");
@@ -190,9 +208,14 @@ impl Importer {
         } else {
             (None, None)
         };
-        if let Some(cached) = self.files.get(path) {
+        if cacheable_db && let Some(cached) = self.files.get(path) {
+            #[cfg(unix)]
+            let same_identity = cached.identity == identity;
+            #[cfg(not(unix))]
+            let same_identity = true;
             if cached.modified == modified
                 && cached.size == metadata.len()
+                && same_identity
                 && cached.wal_modified == wal_modified
                 && cached.wal_size == wal_size
                 && cached.format == source.format
@@ -203,12 +226,15 @@ impl Importer {
         let mut parsed = Parsed {
             modified,
             size: metadata.len(),
+            #[cfg(unix)]
+            identity,
             wal_modified,
             wal_size,
             format: source.format,
             records: Vec::new(),
             session_links: Vec::new(),
             funding_windows: Vec::new(),
+            service_tier_windows: Vec::new(),
             skipped: 0,
         };
         if database {
@@ -319,10 +345,14 @@ fn record(source: &Source, path: &Path, time: DateTime<Utc>, tokens: TokenCounts
         tokens,
         cost_usd: None,
         fast: false,
+        service_tier_known: None,
         provenance: path.to_string_lossy().into_owned(),
         confidence: "exact".into(),
         possible_duplicate: false,
     }
+}
+fn is_fast_service_tier(tier: &str) -> bool {
+    matches!(tier, "fast" | "priority" | "ultrafast")
 }
 fn file_session(path: &Path) -> Option<String> {
     path.file_stem().map(|s| s.to_string_lossy().into_owned())
@@ -403,7 +433,7 @@ fn read_codex(lines: impl Iterator<Item = Value>, path: &Path, source: &Source, 
     let mut cwd = None;
     let mut harness_session_id = None;
     let mut previous = CodexCount::default();
-    let mut fast = false;
+    let mut service_tier: Option<bool> = None;
     let session = source
         .roots
         .iter()
@@ -418,7 +448,7 @@ fn read_codex(lines: impl Iterator<Item = Value>, path: &Path, source: &Source, 
         if v["type"] == "session_meta" || v["type"] == "turn_context" {
             cwd = text(&p["cwd"]).or(cwd);
             if let Some(tier) = text(&p["service_tier"]) {
-                fast = matches!(tier.as_str(), "fast" | "priority" | "ultrafast");
+                service_tier = Some(is_fast_service_tier(&tier));
             }
         }
         let found = text(&p["info"]["model"])
@@ -465,7 +495,11 @@ fn read_codex(lines: impl Iterator<Item = Value>, path: &Path, source: &Source, 
         };
         let mut row = record(source, path, time, tokens);
         row.model = model.clone();
-        row.fast = fast;
+        row.fast = service_tier.unwrap_or(false);
+        row.service_tier_known = Some(service_tier.is_some());
+        if service_tier.is_none() {
+            row.confidence = "estimated".into();
+        }
         row.session_id = session.clone();
         row.harness_session_id = harness_session_id.clone();
         row.project_path = cwd.clone();
@@ -636,6 +670,7 @@ fn read_native(lines: impl Iterator<Item = Value>, path: &Path, source: &Source,
     let mut native = false;
     let mut codex_session = None;
     let mut funded_turn = None;
+    let mut tier_turn: Option<(DateTime<Utc>, bool)> = None;
     for v in lines {
         let e = &v["event"];
         if e["type"] == "sessionStarted" {
@@ -646,6 +681,7 @@ fn read_native(lines: impl Iterator<Item = Value>, path: &Path, source: &Source,
                 .then(|| text(&e["sessionId"]))
                 .flatten();
             funded_turn = None;
+            tier_turn = None;
             if let Some(chat_id) = file_session(path)
                 && let Some(session_id) = text(&e["sessionId"])
                 && let Ok(harness) = serde_json::from_value(e["harness"].clone())
@@ -660,23 +696,50 @@ fn read_native(lines: impl Iterator<Item = Value>, path: &Path, source: &Source,
         }
         if e["type"] == "requestUsage"
             && let Some(start) = timestamp(&v["at"])
-            && let Ok(funding) = serde_json::from_value(e["details"]["fundingSource"].clone())
         {
-            funded_turn = Some((start, funding));
+            if let Ok(funding) = serde_json::from_value(e["details"]["fundingSource"].clone()) {
+                funded_turn = Some((start, funding));
+            }
+            if let Some(tier) = text(&e["details"]["serviceTier"]) {
+                // Close any earlier open turn window at the start of the new turn.
+                if let Some((prev_start, prev_fast)) = tier_turn.take()
+                    && let Some(chat_id) = file_session(path)
+                    && let Some(session_id) = codex_session.as_ref()
+                {
+                    out.service_tier_windows.push(ServiceTierWindow {
+                        chat_id,
+                        session_id: session_id.clone(),
+                        start: prev_start,
+                        end: start,
+                        fast: prev_fast,
+                    });
+                }
+                tier_turn = Some((start, is_fast_service_tier(&tier)));
+            }
         }
         if e["type"] == "done"
-            && let Some((start, funding)) = funded_turn.take()
             && let Some(end) = timestamp(&v["at"])
             && let Some(chat_id) = file_session(path)
             && let Some(session_id) = codex_session.as_ref()
         {
-            out.funding_windows.push(FundingWindow {
-                chat_id,
-                session_id: session_id.clone(),
-                start,
-                end,
-                funding,
-            });
+            if let Some((start, funding)) = funded_turn.take() {
+                out.funding_windows.push(FundingWindow {
+                    chat_id: chat_id.clone(),
+                    session_id: session_id.clone(),
+                    start,
+                    end,
+                    funding,
+                });
+            }
+            if let Some((start, fast)) = tier_turn.take() {
+                out.service_tier_windows.push(ServiceTierWindow {
+                    chat_id,
+                    session_id: session_id.clone(),
+                    start,
+                    end,
+                    fast,
+                });
+            }
         }
         if e["type"] != "usage" || !native {
             continue;
@@ -702,6 +765,18 @@ fn read_native(lines: impl Iterator<Item = Value>, path: &Path, source: &Source,
         row.confidence = "partial".into();
         row.identify(&format!("journal:{}:{}", path.display(), v["seq"]));
         out.records.push(row);
+    }
+    if let Some((start, fast)) = tier_turn.take()
+        && let Some(chat_id) = file_session(path)
+        && let Some(session_id) = codex_session
+    {
+        out.service_tier_windows.push(ServiceTierWindow {
+            chat_id,
+            session_id,
+            start,
+            end: DateTime::<Utc>::MAX_UTC,
+            fast,
+        });
     }
 }
 fn read_database(
@@ -1123,17 +1198,97 @@ fn decode_antigravity_metadata(
     })
 }
 
+fn file_uri_to_path(uri: &str) -> Option<String> {
+    let raw = uri
+        .strip_prefix("file://localhost")
+        .or_else(|| uri.strip_prefix("file://"))?;
+    let mut decoded = Vec::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(byte) = u8::from_str_radix(hex, 16)
+        {
+            decoded.push(byte);
+            i += 3;
+            continue;
+        }
+        decoded.push(bytes[i]);
+        i += 1;
+    }
+    let path = String::from_utf8(decoded).ok()?;
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Strip leading slash on Windows drive URIs like `/C:/repo`.
+    let normalized = if trimmed.len() >= 3
+        && trimmed.as_bytes()[0] == b'/'
+        && trimmed.as_bytes()[1].is_ascii_alphabetic()
+        && trimmed.as_bytes()[2] == b':'
+    {
+        &trimmed[1..]
+    } else {
+        trimmed
+    };
+    Some(normalized.to_owned())
+}
+
+fn decode_antigravity_trajectory_meta(
+    bytes: &[u8],
+) -> (Option<i64>, Option<String>, Option<String>) {
+    let Ok(fields) = decode_proto(bytes, &[1, 2, 7]) else {
+        return (None, None, None);
+    };
+    let trajectory_ms = proto_bytes(&fields, 2).and_then(proto_timestamp_ms);
+    let mut workspace_path = None;
+    let mut project_path = None;
+    if let Some(ws_bytes) = proto_bytes(&fields, 1)
+        && let Ok(ws) = decode_proto(ws_bytes, &[1, 2])
+    {
+        workspace_path = file_uri_to_path(&proto_text(&ws, 1));
+        project_path = file_uri_to_path(&proto_text(&ws, 2));
+    }
+    if workspace_path.is_none()
+        && let Some(vals) = fields.get(&7)
+    {
+        for val in vals {
+            if let ProtoVal::Bytes(b) = val
+                && let Ok(s) = std::str::from_utf8(b)
+                && let Some(path) = file_uri_to_path(s)
+                && !path.ends_with("/skills")
+            {
+                workspace_path = Some(path);
+                break;
+            }
+        }
+    }
+    if project_path.is_none() {
+        project_path = workspace_path.clone();
+    }
+    if workspace_path.is_none() {
+        workspace_path = project_path.clone();
+    }
+    (trajectory_ms, project_path, workspace_path)
+}
+
 fn read_antigravity_db(
     db: &Connection,
     path: &Path,
     source: &Source,
     out: &mut Parsed,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut table_stmt = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'")?;
-    let tables: std::collections::HashSet<String> = table_stmt
-        .query_map([], |row| row.get::<_, String>(0))?
-        .filter_map(Result::ok)
-        .collect();
+    let tx = db.unchecked_transaction()?;
+    let tables: std::collections::HashSet<String> = {
+        let mut table_stmt = tx.prepare("SELECT name FROM sqlite_master WHERE type = 'table'")?;
+        let rows = table_stmt
+            .query_map([], |row| row.get::<_, String>(0))?
+            .filter_map(Result::ok)
+            .collect();
+        rows
+    };
     if !tables.contains("gen_metadata") && !tables.contains("steps") {
         return Ok(());
     }
@@ -1144,47 +1299,48 @@ fn read_antigravity_db(
         .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
-    let trajectory_ms = if tables.contains("trajectory_metadata_blob") {
-        db.query_row(
-            "SELECT data FROM trajectory_metadata_blob WHERE id = 'main' LIMIT 1",
-            [],
-            |row| row.get::<_, Vec<u8>>(0),
-        )
-        .ok()
-        .and_then(|bytes| {
-            decode_proto(&bytes, &[2])
-                .ok()
-                .and_then(|f| proto_bytes(&f, 2).and_then(proto_timestamp_ms))
-        })
-    } else {
-        None
-    };
+    let (trajectory_ms, project_path, workspace_path) =
+        if tables.contains("trajectory_metadata_blob") {
+            tx.query_row(
+                "SELECT data FROM trajectory_metadata_blob WHERE id = 'main' LIMIT 1",
+                [],
+                |row| row.get::<_, Vec<u8>>(0),
+            )
+            .ok()
+            .map(|bytes| decode_antigravity_trajectory_meta(&bytes))
+            .unwrap_or((None, None, None))
+        } else {
+            (None, None, None)
+        };
 
     let mut generations: Vec<(i64, AntigravityMetadata)> = Vec::new();
     if tables.contains("gen_metadata") {
-        let mut stmt = db.prepare("SELECT idx, data FROM gen_metadata ORDER BY idx")?;
+        let mut stmt = tx.prepare("SELECT idx, data FROM gen_metadata ORDER BY idx")?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
             let idx: i64 = row.get(0)?;
             let blob: Vec<u8> = row.get(1)?;
-            if let Ok(meta) = decode_antigravity_metadata(&blob, false) {
-                generations.push((idx, meta));
+            match decode_antigravity_metadata(&blob, false) {
+                Ok(meta) => generations.push((idx, meta)),
+                Err(_) => out.skipped += 1,
             }
         }
     }
     let mut steps: Vec<(i64, AntigravityMetadata)> = Vec::new();
     if tables.contains("steps") {
         let mut stmt =
-            db.prepare("SELECT idx, metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx")?;
+            tx.prepare("SELECT idx, metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx")?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
             let idx: i64 = row.get(0)?;
             let blob: Vec<u8> = row.get(1)?;
-            if let Ok(meta) = decode_antigravity_metadata(&blob, true) {
-                steps.push((idx, meta));
+            match decode_antigravity_metadata(&blob, true) {
+                Ok(meta) => steps.push((idx, meta)),
+                Err(_) => out.skipped += 1,
             }
         }
     }
+    drop(tx);
 
     // Learn model_id -> concrete name within this DB when names are present.
     let mut learned_models: HashMap<u64, String> = HashMap::new();
@@ -1240,6 +1396,8 @@ fn read_antigravity_db(
                 row.model = model.clone();
                 row.session_id = Some(session_id.clone());
                 row.harness_session_id = Some(session_id.clone());
+                row.project_path = project_path.clone();
+                row.workspace_path = workspace_path.clone();
                 let dedupe_key = usage.keys.first().cloned().unwrap_or_else(|| {
                     format!("antigravity:{session_id}:{src_kind}:{entry_idx}:{usage_idx}")
                 });

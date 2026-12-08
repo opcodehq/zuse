@@ -115,4 +115,99 @@ fn resolves_antigravity_orchestrator_and_effort_model_aliases() {
         0.75,
     );
     close(table.estimate("claude-opus-5-5-high", &sample, false), 4.0);
+    close(table.estimate("claude-opus-5", &sample, false), 5.0);
+    close(table.estimate("claude-sonnet-5", &sample, false), 3.0);
+    close(table.estimate("claude-sonnet-5-5", &sample, false), 2.0);
+}
+
+#[test]
+fn prices_terra_and_astra_priority_rates() {
+    let table = Catalogue::bundled();
+    let under = TokenCounts {
+        input_tokens: 10_000,
+        cache_read_tokens: 100_000,
+        output_tokens: 10_000,
+        ..Default::default()
+    };
+    let over = TokenCounts {
+        input_tokens: 10_000,
+        cache_read_tokens: 300_000,
+        output_tokens: 10_000,
+        ..Default::default()
+    };
+
+    // gpt-6.1-terra above 272k priority: $4/M in, $0.20/M cached, $15/M out.
+    close(
+        table.estimate("gpt-6.1-terra", &over, true),
+        10_000. * 4e-6 + 300_000. * 2e-7 + 10_000. * 1.5e-5,
+    );
+
+    // gpt-6.2-astra short-context priority: $16/M in, $0.80/M cached, $80/M out.
+    close(
+        table.estimate("gpt-6.2-astra", &under, true),
+        10_000. * 1.6e-5 + 100_000. * 8e-7 + 10_000. * 8e-5,
+    );
+    // gpt-6.2-astra above 272k priority: $32/M in, $1.60/M cached, $120/M out.
+    close(
+        table.estimate("gpt-6.2-astra", &over, true),
+        10_000. * 3.2e-5 + 300_000. * 1.6e-6 + 10_000. * 1.2e-4,
+    );
+}
+
+#[test]
+fn fuzzy_match_prefers_unstripped_variant_before_stripping_effort_suffix() {
+    let table = catalogue(
+        r#"{
+        "dashscope/qwen3-vl-32b-instruct":{"input_cost_per_token":0.000001},
+        "dashscope/qwen3-vl-32b-thinking":{"input_cost_per_token":0.000005}
+    }"#,
+    );
+    close(
+        table.estimate("qwen3-vl-32b-thinking", &input(1_000_000), false),
+        5.0,
+    );
+}
+
+#[test]
+fn unknown_service_tier_skips_cost_only_for_models_with_distinct_fast_rate() {
+    let table = Catalogue::bundled();
+    let mut data = zuse_usage::Data::default();
+    let now = chrono::Utc::now();
+    let make_record = |id: &str, model: &str, known: Option<bool>| zuse_usage::Record {
+        id: id.into(),
+        source_id: "codex".into(),
+        source_label: "Codex".into(),
+        session_id: Some("s1".into()),
+        harness_session_id: Some("s1".into()),
+        project_path: None,
+        workspace_path: None,
+        provider_id: "openai".into(),
+        model: model.into(),
+        started_at: now,
+        ended_at: now,
+        tokens: input(100_000),
+        cost_usd: None,
+        fast: false,
+        service_tier_known: known,
+        confidence: "exact".into(),
+        possible_duplicate: false,
+        provenance: "test".into(),
+    };
+    data.records.push(make_record(
+        "r-unknown-priority",
+        "gpt-6.1-sol",
+        Some(false),
+    ));
+    data.records
+        .push(make_record("r-known-priority", "gpt-6.1-sol", Some(true)));
+    data.records.push(make_record(
+        "r-unknown-flat",
+        "gemini-4-hydrogen",
+        Some(false),
+    ));
+
+    table.apply(&mut data);
+    assert_eq!(data.records[0].cost_usd, None);
+    close(data.records[1].cost_usd, 0.2);
+    close(data.records[2].cost_usd, 0.15);
 }

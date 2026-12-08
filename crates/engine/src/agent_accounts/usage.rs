@@ -630,8 +630,12 @@ impl AgentAccounts {
             if let Err(err) = private_dir(&usage_cli_dir) {
                 tracing::debug!(error = %err, "antigravity usage-home setup failed");
             } else {
-                let src_token = home.join("antigravity-acp").join("antigravity-oauth-token");
-                if let Ok(bytes) = std::fs::read(&src_token) {
+                let mut src_tokens =
+                    vec![home.join("antigravity-acp").join("antigravity-oauth-token")];
+                if method == "oauth-personal" {
+                    src_tokens.push(home.join("antigravity-cli").join("antigravity-oauth-token"));
+                }
+                if let Some(bytes) = src_tokens.iter().find_map(|path| std::fs::read(path).ok()) {
                     let dst_token = usage_cli_dir.join("antigravity-oauth-token");
                     let _ = write_file_atomic(&dst_token, &bytes, true);
                 }

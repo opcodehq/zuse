@@ -231,6 +231,20 @@ impl Catalogue {
         }
         None
     }
+    fn fuzzy_match(&self, needle: &str) -> Option<usize> {
+        let lower = needle.to_lowercase();
+        let length = lower.encode_utf16().count();
+        self.entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (key, _))| {
+                let key = key.to_lowercase();
+                (key.contains(&lower) || lower.contains(&key))
+                    .then(|| (i, key.encode_utf16().count().abs_diff(length)))
+            })
+            .min_by_key(|(_, difference)| *difference)
+            .map(|(i, _)| i)
+    }
     fn find(&self, model: &str) -> Option<usize> {
         let name = model.trim();
         if name.is_empty() || name == "unknown" {
@@ -247,24 +261,19 @@ impl Catalogue {
             return Some(i);
         }
         let stripped = strip_effort_suffix(canonical.as_ref());
-        if stripped != canonical.as_ref() {
-            let canonical_stripped = canonical_rate_model(stripped);
-            if let Some(i) = self.exact_or_prefixed(canonical_stripped.as_ref()) {
-                return Some(i);
-            }
+        let canonical_stripped =
+            (stripped != canonical.as_ref()).then(|| canonical_rate_model(stripped));
+        if let Some(ref stripped_name) = canonical_stripped
+            && let Some(i) = self.exact_or_prefixed(stripped_name.as_ref())
+        {
+            return Some(i);
         }
-        let lower = canonical_rate_model(stripped).to_lowercase();
-        let length = lower.encode_utf16().count();
-        self.entries
-            .iter()
-            .enumerate()
-            .filter_map(|(i, (key, _))| {
-                let key = key.to_lowercase();
-                (key.contains(&lower) || lower.contains(&key))
-                    .then(|| (i, key.encode_utf16().count().abs_diff(length)))
-            })
-            .min_by_key(|(_, difference)| *difference)
-            .map(|(i, _)| i)
+        if let Some(i) = self.fuzzy_match(canonical.as_ref()) {
+            return Some(i);
+        }
+        canonical_stripped
+            .as_deref()
+            .and_then(|stripped_name| self.fuzzy_match(stripped_name))
     }
 }
 
@@ -297,6 +306,14 @@ fn canonical_rate_model(model: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Borrowed(mapped)
 }
 
+impl Rates {
+    fn has_distinct_fast_rate(&self) -> bool {
+        self.priority.is_some()
+            || self.long_context_priority.is_some()
+            || self.fast.is_some_and(|m| (m - 1.).abs() > f64::EPSILON)
+    }
+}
+
 impl Catalogue {
     pub fn estimate(&self, model: &str, tokens: &TokenCounts, fast: bool) -> Option<f64> {
         self.entries.get(self.find(model)?)?.1.cost(tokens, fast)
@@ -310,8 +327,13 @@ impl Catalogue {
             let index = matches
                 .entry(record.model.as_str())
                 .or_insert_with(|| self.find(&record.model));
-            record.cost_usd =
-                index.and_then(|i| self.entries[i].1.cost(&record.tokens, record.fast));
+            record.cost_usd = index.and_then(|i| {
+                let rates = &self.entries[i].1;
+                if record.service_tier_known == Some(false) && rates.has_distinct_fast_rate() {
+                    return None;
+                }
+                rates.cost(&record.tokens, record.fast)
+            });
         }
     }
 }

@@ -1086,7 +1086,8 @@ impl AgentAccounts {
         // Antigravity keeps one active, unswitchable login whose quota is
         // probed locally via `agy usage --json`.
         if let Some(login) = antigravity {
-            let entry = usage.get(&usage_key(HarnessId::Antigravity, &login.method));
+            let key = self.antigravity_usage_key(&login.method);
+            let entry = usage.get(&key);
             accounts.push(login.account(entry, now));
         }
         self.note_logins(&accounts);
@@ -1358,6 +1359,19 @@ impl AgentAccounts {
                         "Antigravity reported sign-out, but a login is still saved. Try again."
                             .into(),
                     ));
+                }
+                let prefix = usage_key(HarnessId::Antigravity, "");
+                let file = {
+                    let mut usage = lock(&self.inner.usage);
+                    usage.retain(|key, _| !key.starts_with(&prefix));
+                    UsageCacheFile {
+                        entries: usage.clone(),
+                    }
+                };
+                if let Ok(json) = serde_json::to_vec_pretty(&file)
+                    && self.inner.config.private_root().is_ok()
+                {
+                    let _ = write_file_atomic(&self.inner.config.usage_cache_file(), &json, true);
                 }
             }
             HarnessId::Opencode | HarnessId::Pi => {
@@ -2696,8 +2710,8 @@ impl AgentAccounts {
                 });
             }
             if let Some(login) = antigravity {
-                let key = usage_key(HarnessId::Antigravity, &login.method);
                 let credentials = self.antigravity_usage_fingerprint(&login.method);
+                let key = antigravity_usage_key(&login.method, &credentials);
                 let due = usage.get(&key).is_none_or(|entry| {
                     entry.probe_due_with_interval(
                         &credentials,
@@ -2726,7 +2740,7 @@ impl AgentAccounts {
         }
         let (mut results, agy_result) =
             futures::future::join(futures::future::join_all(probes), async {
-                if let Some((key, credentials, method)) = antigravity_task {
+                if let Some((_pre_key, _pre_credentials, method)) = antigravity_task {
                     let result = self.antigravity_usage(&method).await;
                     if let Err(error) = &result
                         && !matches!(error, ProbeError::NoCredentials { .. })
@@ -2739,6 +2753,8 @@ impl AgentAccounts {
                             "agent usage unavailable"
                         );
                     }
+                    let credentials = self.antigravity_usage_fingerprint(&method);
+                    let key = antigravity_usage_key(&method, &credentials);
                     Some((key, credentials, result))
                 } else {
                     None
@@ -2762,7 +2778,7 @@ impl AgentAccounts {
             .map(|(harness, slot, _)| usage_key(*harness, &slot.account_key))
             .collect();
         if let Some(login) = antigravity {
-            live.insert(usage_key(HarnessId::Antigravity, &login.method));
+            live.insert(self.antigravity_usage_key(&login.method));
         }
         usage.retain(|key, _| live.contains(key));
         // Persist under the lock: overlapping lists must not interleave
@@ -2779,6 +2795,11 @@ impl AgentAccounts {
         if let Err(err) = persisted {
             tracing::warn!(error = %err, "agent usage cache write failed");
         }
+    }
+
+    fn antigravity_usage_key(&self, method: &str) -> String {
+        let fingerprint = self.antigravity_usage_fingerprint(method);
+        antigravity_usage_key(method, &fingerprint)
     }
 
     fn antigravity_usage_fingerprint(&self, method: &str) -> String {
@@ -3653,6 +3674,11 @@ fn parse_when(value: Option<&serde_json::Value>) -> Option<DateTime<Utc>> {
 
 fn usage_key(harness: HarnessId, account_key: &str) -> String {
     format!("{}:{account_key}", harness_slug(harness))
+}
+
+fn antigravity_usage_key(method: &str, fingerprint: &str) -> String {
+    let short = &fingerprint[..fingerprint.len().min(16)];
+    usage_key(HarnessId::Antigravity, &format!("{method}:{short}"))
 }
 
 /// A short digest of a slot's credential blob — tells "same token that was

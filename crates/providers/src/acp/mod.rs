@@ -1135,48 +1135,12 @@ fn is_antigravity_cli_binary(path: &Path) -> bool {
         .is_some_and(|stem| stem.eq_ignore_ascii_case("agy"))
 }
 
-fn parse_antigravity_cli_version(output: &str) -> Option<semver::Version> {
-    for line in output.lines() {
-        for token in line.split_whitespace() {
-            let trimmed = token
-                .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-')
-                .trim_start_matches('v');
-            if let Ok(version) = semver::Version::parse(trimmed) {
-                return Some(version);
-            }
-        }
-    }
-    None
-}
-
-/// `agy acp` shipped in CLI 1.5.1. Cache the probe by `(path, mtime)` so
-/// synchronous `installed()` / `find_server()` calls never re-run `agy --version`.
+/// `agy acp` shipped in CLI 1.5.1. Delegate to `executable::binary_version`,
+/// which runs `--version` with a bounded 2s timeout, process-group cleanup,
+/// and per-binary caching so synchronous `installed()` / `find_server()` calls
+/// can never hang indefinitely.
 fn antigravity_cli_supports_acp(path: &Path) -> bool {
-    static CACHE: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<(PathBuf, Option<std::time::SystemTime>), bool>>,
-    > = std::sync::OnceLock::new();
-    let mtime = std::fs::metadata(path).ok().and_then(|m| m.modified().ok());
-    let key = (path.to_path_buf(), mtime);
-    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
-    if let Ok(guard) = cache.lock()
-        && let Some(&cached) = guard.get(&key)
-    {
-        return cached;
-    }
-    let supported = std::process::Command::new(path)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .and_then(|out| parse_antigravity_cli_version(&String::from_utf8_lossy(&out.stdout)))
-        .is_some_and(|v| v >= semver::Version::new(1, 5, 1));
-    if let Ok(mut guard) = cache.lock() {
-        guard.insert(key, supported);
-    }
-    supported
+    crate::executable::binary_version(path).is_some_and(|v| v >= semver::Version::new(1, 5, 1))
 }
 
 fn antigravity_launch_args(program: &Path, spec_args: &[String]) -> Vec<String> {
@@ -3915,26 +3879,273 @@ fn try_auto_permission_reply(
 /// Maximum file size served via ACP `fs/read_text_file` (8 MiB, matching T3 Code).
 const MAX_CLIENT_READ_BYTES: u64 = 8 * 1024 * 1024;
 
-/// Serve an ACP `fs/read_text_file` request strictly confined to `cwd`
-/// (resolving symlinks before checking containment, rejecting binary files and
-/// files larger than 8 MiB, supporting 1-indexed `line` and `limit`).
-fn read_workspace_text_file(
-    cwd: &str,
-    params: &Value,
-) -> Result<(String, String, String), (i64, String)> {
-    let raw_path = params
-        .get("path")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| (-32602, "fs/read_text_file: missing path".to_owned()))?;
+#[derive(Debug)]
+struct WorkspaceTextRead {
+    content: String,
+    raw_path: String,
+    canonical_path: String,
+    start_line: Option<usize>,
+    limit: Option<usize>,
+}
 
-    let root = std::fs::canonicalize(cwd).map_err(|e| {
+fn strip_workspace_prefix<'a>(path: &'a Path, root: &Path, cwd: &Path) -> Option<&'a Path> {
+    path.strip_prefix(root)
+        .ok()
+        .or_else(|| path.strip_prefix(cwd).ok())
+}
+
+#[cfg(unix)]
+fn readlinkat_os(dir_fd: std::os::fd::RawFd, name: &std::ffi::CStr) -> std::io::Result<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let mut cap = 4096usize;
+    loop {
+        let mut buf = vec![0u8; cap];
+        let n = unsafe {
+            libc::readlinkat(
+                dir_fd,
+                name.as_ptr(),
+                buf.as_mut_ptr().cast::<libc::c_char>(),
+                buf.len(),
+            )
+        };
+        if n < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let n = n as usize;
+        if n < buf.len() {
+            buf.truncate(n);
+            return Ok(PathBuf::from(OsString::from_vec(buf)));
+        }
+        if cap >= 65_536 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "symlink target too long",
+            ));
+        }
+        cap *= 2;
+    }
+}
+
+#[cfg(unix)]
+fn open_workspace_file_confined(
+    cwd: &str,
+    root: &Path,
+    raw_path: &str,
+) -> Result<(std::fs::File, PathBuf), (i64, String)> {
+    use std::collections::VecDeque;
+    use std::ffi::{CString, OsString};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Component;
+
+    let cwd_path = Path::new(cwd);
+    let raw = Path::new(raw_path);
+    let initial_rel = if raw.is_absolute() {
+        if let Some(rel) = strip_workspace_prefix(raw, root, cwd_path) {
+            rel.to_path_buf()
+        } else if let Ok(canon) = std::fs::canonicalize(raw) {
+            if let Ok(rel) = canon.strip_prefix(root) {
+                rel.to_path_buf()
+            } else {
+                return Err((
+                    -32001,
+                    format!("fs/read_text_file: path {raw_path} is outside workspace root"),
+                ));
+            }
+        } else {
+            return Err((
+                -32001,
+                format!("fs/read_text_file: path {raw_path} is outside workspace root"),
+            ));
+        }
+    } else {
+        raw.to_path_buf()
+    };
+
+    let root_c = CString::new(root.as_os_str().as_bytes()).map_err(|_| {
         (
             -32000,
-            format!("fs/read_text_file: invalid workspace cwd: {e}"),
+            "fs/read_text_file: invalid workspace cwd".to_owned(),
         )
     })?;
+    let root_raw = unsafe {
+        libc::open(
+            root_c.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if root_raw < 0 {
+        let e = std::io::Error::last_os_error();
+        return Err((
+            -32000,
+            format!("fs/read_text_file: invalid workspace cwd: {e}"),
+        ));
+    }
+    let root_fd = unsafe { OwnedFd::from_raw_fd(root_raw) };
+
+    enum Step {
+        Parent,
+        Name(OsString),
+    }
+    let push_path_steps = |queue: &mut VecDeque<Step>, path: &Path, front: bool| {
+        let mut steps = Vec::new();
+        for comp in path.components() {
+            match comp {
+                Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
+                Component::ParentDir => steps.push(Step::Parent),
+                Component::Normal(name) => steps.push(Step::Name(name.to_os_string())),
+            }
+        }
+        if front {
+            for step in steps.into_iter().rev() {
+                queue.push_front(step);
+            }
+        } else {
+            queue.extend(steps);
+        }
+    };
+
+    let mut queue = VecDeque::new();
+    push_path_steps(&mut queue, &initial_rel, false);
+    let mut dirs: Vec<(OwnedFd, OsString)> = Vec::new();
+    let mut symlink_hops = 0usize;
+    const MAX_SYMLINK_HOPS: usize = 40;
+
+    while let Some(step) = queue.pop_front() {
+        match step {
+            Step::Parent => {
+                if dirs.pop().is_none() {
+                    return Err((
+                        -32001,
+                        format!("fs/read_text_file: path {raw_path} is outside workspace root"),
+                    ));
+                }
+            }
+            Step::Name(name) => {
+                let c_name = CString::new(name.as_bytes()).map_err(|_| {
+                    (
+                        -32002,
+                        format!("fs/read_text_file: invalid path component in {raw_path}"),
+                    )
+                })?;
+                let cur_fd = dirs
+                    .last()
+                    .map_or(root_fd.as_raw_fd(), |(fd, _)| fd.as_raw_fd());
+                let is_last = queue.is_empty();
+                if is_last {
+                    let fd = unsafe {
+                        libc::openat(
+                            cur_fd,
+                            c_name.as_ptr(),
+                            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+                        )
+                    };
+                    if fd >= 0 {
+                        let file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+                        let mut resolved = root.to_path_buf();
+                        for (_, seg) in &dirs {
+                            resolved.push(seg);
+                        }
+                        resolved.push(&name);
+                        return Ok((file, resolved));
+                    }
+                    let err = std::io::Error::last_os_error();
+                    if err.raw_os_error() == Some(libc::ELOOP) {
+                        let target = readlinkat_os(cur_fd, &c_name).map_err(|e| {
+                            (
+                                -32002,
+                                format!("fs/read_text_file: cannot access {raw_path}: {e}"),
+                            )
+                        })?;
+                        symlink_hops += 1;
+                        if symlink_hops > MAX_SYMLINK_HOPS {
+                            return Err((
+                                -32002,
+                                format!("fs/read_text_file: too many symlinks for {raw_path}"),
+                            ));
+                        }
+                        if target.is_absolute() {
+                            let Some(rel) = strip_workspace_prefix(&target, root, cwd_path) else {
+                                return Err((
+                                    -32001,
+                                    format!(
+                                        "fs/read_text_file: path {raw_path} is outside workspace root"
+                                    ),
+                                ));
+                            };
+                            dirs.clear();
+                            push_path_steps(&mut queue, rel, true);
+                        } else {
+                            push_path_steps(&mut queue, &target, true);
+                        }
+                        continue;
+                    }
+                    return Err((
+                        -32002,
+                        format!("fs/read_text_file: cannot access {raw_path}: {err}"),
+                    ));
+                } else {
+                    let fd = unsafe {
+                        libc::openat(
+                            cur_fd,
+                            c_name.as_ptr(),
+                            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                        )
+                    };
+                    if fd >= 0 {
+                        dirs.push((unsafe { OwnedFd::from_raw_fd(fd) }, name));
+                        continue;
+                    }
+                    let err = std::io::Error::last_os_error();
+                    if matches!(err.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR))
+                        && let Ok(target) = readlinkat_os(cur_fd, &c_name)
+                    {
+                        symlink_hops += 1;
+                        if symlink_hops > MAX_SYMLINK_HOPS {
+                            return Err((
+                                -32002,
+                                format!("fs/read_text_file: too many symlinks for {raw_path}"),
+                            ));
+                        }
+                        if target.is_absolute() {
+                            let Some(rel) = strip_workspace_prefix(&target, root, cwd_path) else {
+                                return Err((
+                                    -32001,
+                                    format!(
+                                        "fs/read_text_file: path {raw_path} is outside workspace root"
+                                    ),
+                                ));
+                            };
+                            dirs.clear();
+                            push_path_steps(&mut queue, rel, true);
+                        } else {
+                            push_path_steps(&mut queue, &target, true);
+                        }
+                        continue;
+                    }
+                    return Err((
+                        -32002,
+                        format!("fs/read_text_file: cannot access {raw_path}: {err}"),
+                    ));
+                }
+            }
+        }
+    }
+
+    Err((
+        -32002,
+        format!("fs/read_text_file: {raw_path} is not a file"),
+    ))
+}
+
+#[cfg(not(unix))]
+fn open_workspace_file_confined(
+    _cwd: &str,
+    root: &Path,
+    raw_path: &str,
+) -> Result<(std::fs::File, PathBuf), (i64, String)> {
     let candidate = {
         let p = Path::new(raw_path);
         if p.is_absolute() {
@@ -3949,13 +4160,40 @@ fn read_workspace_text_file(
             format!("fs/read_text_file: cannot access {raw_path}: {e}"),
         )
     })?;
-    if !canonical.starts_with(&root) {
+    if !canonical.starts_with(root) {
         return Err((
             -32001,
             format!("fs/read_text_file: path {raw_path} is outside workspace root"),
         ));
     }
-    let meta = std::fs::metadata(&canonical)
+    let file = std::fs::File::open(&canonical)
+        .map_err(|e| (-32002, format!("fs/read_text_file: open failed: {e}")))?;
+    Ok((file, canonical))
+}
+
+/// Serve an ACP `fs/read_text_file` request strictly confined to `cwd`
+/// (enforcing open-time containment, checking the opened file descriptor,
+/// capping reads at 8 MiB, rejecting binary files, and supporting 1-indexed
+/// `line` and `limit`).
+fn read_workspace_text_file(cwd: &str, params: &Value) -> Result<WorkspaceTextRead, (i64, String)> {
+    use std::io::Read as _;
+
+    let raw_path = params
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| (-32602, "fs/read_text_file: missing path".to_owned()))?;
+
+    let root = std::fs::canonicalize(cwd).map_err(|e| {
+        (
+            -32000,
+            format!("fs/read_text_file: invalid workspace cwd: {e}"),
+        )
+    })?;
+    let (file, canonical) = open_workspace_file_confined(cwd, &root, raw_path)?;
+    let meta = file
+        .metadata()
         .map_err(|e| (-32002, format!("fs/read_text_file: stat failed: {e}")))?;
     if !meta.is_file() {
         return Err((
@@ -3969,8 +4207,16 @@ fn read_workspace_text_file(
             format!("fs/read_text_file: {raw_path} exceeds 8 MiB limit"),
         ));
     }
-    let bytes = std::fs::read(&canonical)
+    let mut bytes = Vec::new();
+    file.take(MAX_CLIENT_READ_BYTES + 1)
+        .read_to_end(&mut bytes)
         .map_err(|e| (-32002, format!("fs/read_text_file: read failed: {e}")))?;
+    if bytes.len() as u64 > MAX_CLIENT_READ_BYTES {
+        return Err((
+            -32002,
+            format!("fs/read_text_file: {raw_path} exceeds 8 MiB limit"),
+        ));
+    }
     if bytes.contains(&0) {
         return Err((
             -32002,
@@ -4005,11 +4251,13 @@ fn read_workspace_text_file(
             }
         }
     };
-    Ok((
+    Ok(WorkspaceTextRead {
         content,
-        raw_path.to_owned(),
-        canonical.to_string_lossy().into_owned(),
-    ))
+        raw_path: raw_path.to_owned(),
+        canonical_path: canonical.to_string_lossy().into_owned(),
+        start_line,
+        limit,
+    })
 }
 
 /// Natural sort key so Antigravity `elicitation/create` keys `q1, q2, ..., q10`
@@ -4037,6 +4285,7 @@ enum ElicitationKind {
     String,
     MultiSelect,
     Boolean,
+    Integer,
     Number,
 }
 
@@ -4132,7 +4381,8 @@ fn parse_elicitation_questions(
                     .unwrap_or_default();
                 (ElicitationKind::MultiSelect, opts)
             }
-            "number" | "integer" => (ElicitationKind::Number, Vec::new()),
+            "integer" => (ElicitationKind::Integer, Vec::new()),
+            "number" => (ElicitationKind::Number, Vec::new()),
             _ => {
                 let opts = schema
                     .get("enum")
@@ -4166,10 +4416,12 @@ fn parse_elicitation_questions(
             .or(top_message)
             .unwrap_or("The agent needs your input.")
             .to_owned();
-        let prefill = schema
-            .get("default")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
+        let prefill = schema.get("default").and_then(|value| match value {
+            Value::String(s) => Some(s.clone()),
+            Value::Number(n) => Some(n.to_string()),
+            Value::Bool(b) => Some(if *b { "Yes" } else { "No" }.to_owned()),
+            _ => None,
+        });
 
         questions.push(UserInputQuestion {
             id: key.clone(),
@@ -4216,6 +4468,11 @@ fn build_elicitation_content(
                     || first == "1";
                 content.insert(field.key.clone(), Value::Bool(truthy));
             }
+            ElicitationKind::Integer => {
+                let raw = ans.labels[0].trim();
+                let n = raw.parse::<i64>().ok()?;
+                content.insert(field.key.clone(), Value::Number(n.into()));
+            }
             ElicitationKind::Number => {
                 let raw = ans.labels[0].trim();
                 if let Ok(n) = raw.parse::<i64>() {
@@ -4225,7 +4482,7 @@ fn build_elicitation_content(
                 {
                     content.insert(field.key.clone(), Value::Number(n));
                 } else {
-                    content.insert(field.key.clone(), Value::String(raw.to_owned()));
+                    return None;
                 }
             }
             ElicitationKind::MultiSelect => {
@@ -4311,20 +4568,23 @@ async fn wait_for_antigravity_mcp_servers(session_id: &str, interrupt: &Cancella
     }
 }
 
-async fn snapshot_antigravity_step_cursor(db_path: &Option<PathBuf>) -> Option<i64> {
-    let path = db_path.clone()?;
+async fn snapshot_antigravity_step_cursor(
+    db_path: &Option<PathBuf>,
+) -> antigravity_outcome::StepCursor {
+    let Some(path) = db_path.clone() else {
+        return antigravity_outcome::StepCursor::Unavailable;
+    };
     tokio::task::spawn_blocking(move || antigravity_outcome::snapshot_max_step_idx(&path))
         .await
-        .ok()
-        .flatten()
+        .unwrap_or(antigravity_outcome::StepCursor::Unavailable)
 }
 
 async fn inspect_antigravity_turn_outcome(
     db_path: &Path,
-    after_idx: Option<i64>,
+    cursor: antigravity_outcome::StepCursor,
 ) -> Option<antigravity_outcome::AntigravityTurnFailure> {
     let path = db_path.to_path_buf();
-    tokio::task::spawn_blocking(move || antigravity_outcome::inspect_turn_outcome(&path, after_idx))
+    tokio::task::spawn_blocking(move || antigravity_outcome::inspect_turn_outcome(&path, cursor))
         .await
         .ok()
         .flatten()
@@ -4346,10 +4606,14 @@ fn handle_server_request_live(
 ) -> Vec<AgentEvent> {
     if method == "fs/read_text_file" {
         match read_workspace_text_file(&request.cwd, params) {
-            Ok((content, raw_path, canonical_path)) => {
-                normalizer.record_client_read(&raw_path);
-                normalizer.record_client_read(&canonical_path);
-                client.respond(&id, json!({ "content": content }));
+            Ok(read) => {
+                normalizer.record_client_read(
+                    &read.raw_path,
+                    &read.canonical_path,
+                    read.start_line,
+                    read.limit,
+                );
+                client.respond(&id, json!({ "content": read.content }));
             }
             Err((code, message)) => {
                 client.respond_error(&id, code, &message);
@@ -4615,10 +4879,11 @@ fn is_session_locked(error: &HarnessError) -> bool {
             || message.contains("\"cognition.ai/errorKind\":\"session_locked\""))
 }
 
-const EFFORT_SUFFIXES: [(&str, &str, ReasoningLevel); 3] = [
+const EFFORT_SUFFIXES: [(&str, &str, ReasoningLevel); 4] = [
     ("-low", " (Low)", ReasoningLevel::Low),
     ("-medium", " (Medium)", ReasoningLevel::Medium),
     ("-high", " (High)", ReasoningLevel::High),
+    ("-xhigh", " (XHigh)", ReasoningLevel::XHigh),
 ];
 
 /// one picker row: either a single advertised model, or the effort variants
@@ -4630,7 +4895,7 @@ struct EffortGroup<'a> {
 }
 
 /// group advertised `(id, name)` choices by their display name. antigravity
-/// names every effort variant "<model> (Low|Medium|High)", but its ids don't
+/// names every effort variant "<model> (Low|Medium|High|XHigh)", but its ids don't
 /// always follow (a signed-in account pairs `gemini-3.1-pro-low` with
 /// `gemini-pro-agent` for High), so the name is the only reliable key. A
 /// group's id is a variant id minus its level suffix, falling back to the
@@ -4748,6 +5013,7 @@ fn effort_variant_id(
         .and_then(offered)
         .or_else(|| {
             [
+                ReasoningLevel::XHigh,
                 ReasoningLevel::High,
                 ReasoningLevel::Medium,
                 ReasoningLevel::Low,
@@ -5816,6 +6082,12 @@ async fn run_session(session: Session) {
                 {
                     break 'main;
                 }
+                for ev in normalizer.repair_open_client_reads() {
+                    track_open_tools(&ev, &mut open_tools);
+                    if !send(&event_tx, ev).await {
+                        break 'main;
+                    }
+                }
                 // The settled prompt's tool calls are over with it; a tool
                 // still reported open would read as an unowned turn.
                 open_tools.clear();
@@ -5915,12 +6187,6 @@ async fn run_session(session: Session) {
                 let (mut status, mut error, usage) = merged_prompt_outcome(
                     &res, std::mem::take(&mut settled_injections), interrupted || stopping,
                 );
-                for ev in normalizer.repair_open_client_reads() {
-                    track_open_tools(&ev, &mut open_tools);
-                    if !send(&event_tx, ev).await {
-                        break 'main;
-                    }
-                }
                 let at = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
@@ -7298,7 +7564,7 @@ for line in sys.stdin:
             vec!["--uid="]
         );
         assert_eq!(
-            parse_antigravity_cli_version("1.5.26\n"),
+            crate::executable::parse_version(b"1.5.26\n"),
             Some(semver::Version::new(1, 5, 26))
         );
 
@@ -7353,36 +7619,55 @@ for line in sys.stdin:
         std::fs::write(&secret, "top-secret").unwrap();
         let binary = workspace.join("bin.dat");
         std::fs::write(&binary, b"abc\0def").unwrap();
+        let oversized = workspace.join("huge.txt");
+        std::fs::write(&oversized, vec![b'a'; (MAX_CLIENT_READ_BYTES as usize) + 1]).unwrap();
 
         let cwd = workspace.to_string_lossy().into_owned();
 
         // Full read + line/limit slicing.
-        let (full, _, _) = read_workspace_text_file(&cwd, &json!({ "path": "sample.rs" })).unwrap();
-        assert_eq!(full, "line1\nline2\nline3\nline4\n");
+        let full = read_workspace_text_file(&cwd, &json!({ "path": "sample.rs" })).unwrap();
+        assert_eq!(full.content, "line1\nline2\nline3\nline4\n");
+        assert_eq!(full.start_line, None);
+        assert_eq!(full.limit, None);
 
-        let (slice, _, _) = read_workspace_text_file(
+        let slice = read_workspace_text_file(
             &cwd,
             &json!({ "path": target.to_string_lossy(), "line": 2, "limit": 2 }),
         )
         .unwrap();
-        assert_eq!(slice, "line2\nline3\n");
+        assert_eq!(slice.content, "line2\nline3\n");
+        assert_eq!(slice.start_line, Some(2));
+        assert_eq!(slice.limit, Some(2));
 
         // Path traversal rejected.
         let err = read_workspace_text_file(&cwd, &json!({ "path": "../outside/secret.txt" }))
             .unwrap_err();
         assert_eq!(err.0, -32001);
 
-        // Symlink escaping workspace rejected.
+        // Symlink inside workspace works; symlinks escaping workspace rejected.
         #[cfg(unix)]
         {
+            let ok_link = workspace.join("alias.rs");
+            std::os::unix::fs::symlink("sample.rs", &ok_link).unwrap();
+            let aliased = read_workspace_text_file(&cwd, &json!({ "path": "alias.rs" })).unwrap();
+            assert_eq!(aliased.content, "line1\nline2\nline3\nline4\n");
+
             let link = workspace.join("escape.txt");
             std::os::unix::fs::symlink(&secret, &link).unwrap();
             let err = read_workspace_text_file(&cwd, &json!({ "path": "escape.txt" })).unwrap_err();
             assert_eq!(err.0, -32001);
+
+            let rel_escape = workspace.join("rel_escape.txt");
+            std::os::unix::fs::symlink("../outside/secret.txt", &rel_escape).unwrap();
+            let err =
+                read_workspace_text_file(&cwd, &json!({ "path": "rel_escape.txt" })).unwrap_err();
+            assert_eq!(err.0, -32001);
         }
 
-        // Binary file with NUL byte rejected.
+        // Binary file with NUL byte and oversized file rejected.
         let err = read_workspace_text_file(&cwd, &json!({ "path": "bin.dat" })).unwrap_err();
+        assert_eq!(err.0, -32002);
+        let err = read_workspace_text_file(&cwd, &json!({ "path": "huge.txt" })).unwrap_err();
         assert_eq!(err.0, -32002);
     }
 
@@ -7395,7 +7680,8 @@ for line in sys.stdin:
                 "properties": {
                     "q10": {
                         "type": "boolean",
-                        "title": "Enable telemetry?"
+                        "title": "Enable telemetry?",
+                        "default": true
                     },
                     "q2": {
                         "type": "array",
@@ -7408,18 +7694,31 @@ for line in sys.stdin:
                         "title": "Framework",
                         "enum": ["Solid", "React"]
                     },
-                    "q1_other": { "type": "string", "title": "Other framework" }
+                    "q1_other": { "type": "string", "title": "Other framework" },
+                    "q3": {
+                        "type": "integer",
+                        "title": "Workers",
+                        "default": 4
+                    },
+                    "q4": {
+                        "type": "number",
+                        "title": "Ratio",
+                        "default": 0.5
+                    }
                 }
             }
         });
 
         let (questions, fields) = parse_elicitation_questions(&params).unwrap();
-        // Numeric order: q1, q2, q10; *_other fields folded rather than shown separately.
+        // Numeric order: q1, q2, q3, q4, q10; *_other fields folded rather than shown separately.
         let ids: Vec<&str> = questions.iter().map(|q| q.id.as_str()).collect();
-        assert_eq!(ids, vec!["q1", "q2", "q10"]);
+        assert_eq!(ids, vec!["q1", "q2", "q3", "q4", "q10"]);
         assert_eq!(fields[0].other_key.as_deref(), Some("q1_other"));
         assert_eq!(fields[1].other_key.as_deref(), Some("q2_other"));
         assert!(questions[1].multi_select);
+        assert_eq!(questions[2].prefill.as_deref(), Some("4"));
+        assert_eq!(questions[3].prefill.as_deref(), Some("0.5"));
+        assert_eq!(questions[4].prefill.as_deref(), Some("Yes"));
 
         let answers = vec![
             UserInputAnswer {
@@ -7431,17 +7730,64 @@ for line in sys.stdin:
                 labels: vec!["Web".into(), "Mobile".into()],
             },
             UserInputAnswer {
+                question_id: "q3".into(),
+                labels: vec!["8".into()],
+            },
+            UserInputAnswer {
+                question_id: "q4".into(),
+                labels: vec!["1.25".into()],
+            },
+            UserInputAnswer {
                 question_id: "q10".into(),
                 labels: vec!["Yes".into()],
             },
         ];
         let content = build_elicitation_content(&fields, &answers).unwrap();
-        // q1 custom answer routed to q1_other; q2 split into enum + q2_other; q10 parsed as bool.
+        // q1 custom answer routed to q1_other; q2 split into enum + q2_other; q3/q4/q10 typed.
         assert_eq!(content.get("q1"), None);
         assert_eq!(content.get("q1_other"), Some(&json!("Svelte")));
         assert_eq!(content.get("q2"), Some(&json!(["Web"])));
         assert_eq!(content.get("q2_other"), Some(&json!("Mobile")));
+        assert_eq!(content.get("q3"), Some(&json!(8)));
+        assert_eq!(content.get("q4"), Some(&json!(1.25)));
         assert_eq!(content.get("q10"), Some(&json!(true)));
+
+        // Non-integral value for integer field or non-numeric value for number field is rejected.
+        let bad_int = vec![UserInputAnswer {
+            question_id: "q3".into(),
+            labels: vec!["1.5".into()],
+        }];
+        assert!(build_elicitation_content(&fields, &bad_int).is_none());
+
+        let bad_num = vec![UserInputAnswer {
+            question_id: "q4".into(),
+            labels: vec!["not-a-number".into()],
+        }];
+        assert!(build_elicitation_content(&fields, &bad_num).is_none());
+    }
+
+    #[test]
+    fn effort_grouping_supports_xhigh_variants() {
+        let session = json!({
+            "configOptions": [{
+                "id": "model",
+                "category": "model",
+                "type": "select",
+                "options": [
+                    { "value": "gemini-pro-low", "name": "Gemini Pro (Low)" },
+                    { "value": "gemini-pro-high", "name": "Gemini Pro (High)" },
+                    { "value": "gemini-pro-xhigh", "name": "Gemini Pro (XHigh)" }
+                ]
+            }]
+        });
+        assert_eq!(
+            effort_variant_id(&session, "gemini-pro", Some(ReasoningLevel::XHigh)),
+            "gemini-pro-xhigh"
+        );
+        assert_eq!(
+            effort_variant_id(&session, "gemini-pro", None),
+            "gemini-pro-xhigh"
+        );
     }
 
     #[test]

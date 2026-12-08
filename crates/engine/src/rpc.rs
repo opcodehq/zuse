@@ -3320,7 +3320,13 @@ impl EngineRpc {
                 let request: zuse_protocol::usage::Request = parse_params(params)?;
                 let spaces = self.workspace.read_spaces().map_err(failed)?;
                 usage
-                    .handle(method, request, &spaces, self.doc_host.device_id())
+                    .handle(
+                        method,
+                        request,
+                        &self.workspace,
+                        &spaces,
+                        self.doc_host.device_id(),
+                    )
                     .await
             }
             zuse_protocol::control::API_INFO => {
