@@ -26,6 +26,33 @@
 - A steered Devin turn no longer leaves the running command's chip stuck before the steer.
 - Devin retries reopening a conversation another process still holds for about five seconds before starting a fresh session; if it stays locked, the new session starts without the earlier context.
 
+## 0.27.19 - 2026-12-08
+
+### Added
+
+- Hand off a local chat to Cloud from its environment card, and move it back. The move's progress shows on the card; once moved, the local chat reads Moved to Cloud with a dimmed composer and Move back.
+- Pull requests: a Zuse Review section in the PR pane. The review runs on your device with your own agent subscription, its findings open at the flagged lines of the diff, and the finished review is posted by the Zuse GitHub App.
+- Pull requests: a searchable PR picker, and linked PR counts.
+- iPhone: chats hold several sessions as panes you swipe between, and follow-ups queue while a turn runs.
+- iPhone: dictate messages with on-device speech recognition, open each subagent a turn starts to see what it did, and change a chat's model or agent mid-chat.
+
+### Changed
+
+- Hand off a chat mid-turn without stopping the rest of the computer. Only chats working in the same folder hold a handoff back, and the card names the one that does. A running turn stops as Stop would, its queued messages travel with the chat, and the agent continues on its own where it lands.
+- The Pull Requests board and detail pane are tidier: compact controls, a grey status card, Activity inside Summary, a reviewers popover, number-only PR tabs and a purple merged state.
+- The model picker's controls are refined, and you can rename the account labels in the sidebar.
+- Lower memory and idle CPU, a faster first word from the agent, and quicker recovery after a crash.
+- Archive failure notifications are compact.
+- iPhone: typing, swiping and opening chats are smoother, replies are selectable, and every agent shows its own logo.
+- Image builds wait for the network and retry on network errors, and a setup that failed on the network rebuilds on its own.
+
+### Fixed
+
+- Cloud chats keep working when another desktop on your account closes or a live feed drops. Only a definite change, such as signing out, removes a chat; dropped feeds reconnect without clearing it.
+- The command palette no longer crashes across computer connections.
+- Chat status, quota recovery and history loading are correct again.
+- A cloud computer left in standby is no longer treated as asleep: its sleep finishes, and standby time raises a cost alert.
+
 ## 0.27.18 - 2026-12-07
 
 ### Added
