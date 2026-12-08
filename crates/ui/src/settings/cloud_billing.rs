@@ -376,7 +376,7 @@ impl CloudBillingPage {
             reload_from_feed: false,
             limits: None,
             limits_task: None,
-            limit_inputs: ["Minutes per member", "Minutes for this member"]
+            limit_inputs: ["No limit", "No limit"]
                 .map(|label| cx.new(|cx| zuse_viewport::input::TextInput::new(label, window, cx))),
             limit_member: None,
             limit_menu: None,

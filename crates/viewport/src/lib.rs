@@ -836,7 +836,7 @@ impl WorkspaceView {
             billing: Default::default(),
             cloud_settings_focus: std::array::from_fn(|_| cx.focus_handle()),
             cloud_credit_focus: std::array::from_fn(|_| cx.focus_handle()),
-            billing_limit_inputs: ["Minutes per member", "Minutes for this member"]
+            billing_limit_inputs: ["No limit", "No limit"]
             .map(|placeholder| cx.new(|cx| input::TextInput::new(placeholder, window, cx))),
             billing_cap: cx
                 .new(|cx| input::TextInput::new("Monthly overage cap in dollars", window, cx)),

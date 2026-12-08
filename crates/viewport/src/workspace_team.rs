@@ -193,14 +193,17 @@ impl TeamCard {
         cx.stop_propagation();
         cx.notify();
     }
-    /// Members of the active workspace visible to this account, as
-    /// (membership id, display name). Empty unless an admin view loaded them.
+    /// Active workspace members visible to this account's billing view.
     pub fn members(&self) -> Vec<(String, String)> {
-        self.data["members"]
+        self.data["billingMembers"]
             .as_array()
+            .or_else(|| self.data["members"].as_array())
             .into_iter()
             .flatten()
             .filter_map(|member| {
+                if member["status"].as_str().is_some_and(|status| status != "active") {
+                    return None;
+                }
                 let id = member["id"].as_str()?.to_owned();
                 let name = member["displayName"]
                     .as_str()

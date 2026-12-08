@@ -538,6 +538,35 @@ async fn team(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<
             .unwrap_or(Value::Null),
         None => Value::Null,
     };
+    if role.as_deref() == Some("billing") {
+        let directory = directory(&state)?;
+        let organization = org(&access)?;
+        let roster: Vec<_> = directory
+            .members(organization)
+            .await?
+            .into_iter()
+            .filter(|m| m.organization_id == organization && m.status == "active")
+            .collect();
+        let profiles = super::chat_sharing::cached_profiles(
+            directory,
+            roster.iter().map(|member| member.user_id.clone()),
+        )
+        .await;
+        let billing_members: Vec<_> = roster
+            .iter()
+            .map(|member| {
+                json!({
+                    "id": member.id,
+                    "displayName": profiles.get(&member.user_id).map(|profile| profile.display_name()),
+                })
+            })
+            .collect();
+        return Ok(Json(json!({
+            "role": role, "membershipId": membership_id, "members": [],
+            "invitations": [], "resources": [], "defaults": defaults,
+            "billingMembers": billing_members,
+        })));
+    }
     if !role
         .as_deref()
         .is_some_and(|r| matches!(r, "owner" | "admin"))

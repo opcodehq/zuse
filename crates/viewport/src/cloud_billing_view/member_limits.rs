@@ -363,7 +363,7 @@ pub(super) fn card<T: 'static>(
         } else {
             usage_meter(row.used_machine_minutes, row.limit_machine_minutes, 150.)
         });
-        if manage {
+        if manage && data.members.iter().any(|(id, _)| *id == row.membership_id) {
             trailing = trailing.child(member_menu(
                 i,
                 row,
