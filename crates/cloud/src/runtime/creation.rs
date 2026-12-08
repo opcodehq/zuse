@@ -781,7 +781,7 @@ impl RuntimeControl {
             || (!managed
                 && layout.is_none()
                 && build["settings"]["rustRuntimeCheckoutProjectId"] != body.project_id)
-            || build["settings"]["providerConnectionId"].is_string()
+            || super::resolver::connection_id(&build["settings"]).is_some()
         {
             return Err(ApiError::conflict("cloud_project_runtime_update_required"));
         }
@@ -1015,7 +1015,10 @@ impl RuntimeControl {
         if managed && brokered && self.fast_start_accounts.contains(owner) {
             config["rustFastStartVersion"] = json!(1);
         }
-        if managed && body.provider_id == "boat" {
+        if managed
+            && crate::providers::manifest::by_name(&body.provider_id)
+                .is_some_and(|m| m.guest_start())
+        {
             // The first start waits inside the computer (allocation::guest_start).
             config[crate::runtime::allocation::guest_start::VERSION_KEY] = json!(1);
         }

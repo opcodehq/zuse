@@ -140,11 +140,15 @@ pub struct CapturePlan {
     pub source_machine_id: String,
     pub config: Zeroizing<String>,
 }
+/// Internal seam: the only production adapter is
+/// [`crate::runtime::provider::RuntimeProvider`], which translates these calls
+/// onto [`crate::providers::contract::Provider`]. Public only so the crate's
+/// integration tests can fake it.
 #[async_trait]
 pub trait RecoveryProvider: Send + Sync {
-    fn provider_id(&self) -> &'static str {
-        "boxd"
-    }
+    /// The provider this adapter talks to; jobs whose workspace names another
+    /// provider are fenced. No default: no adapter may silently claim one.
+    fn provider_id(&self) -> &'static str;
     async fn inspect(&self, id: &str) -> Result<Option<Machine>, ProviderError>;
     async fn wake(&self, id: &str, state: &MachineState) -> Result<(), ProviderError>;
     async fn capture(&self, plan: &CapturePlan) -> Result<(), ProviderError>;
@@ -175,24 +179,12 @@ pub trait RecoveryProvider: Send + Sync {
         &self,
         receipt: &ProviderOperation,
     ) -> Result<OperationState, ProviderError> {
-        if receipt.operation_id.is_some() {
-            return Err(ProviderError::InvalidResponse);
-        }
-        let machine = self.inspect(&receipt.resource_id).await?;
-        let completed = match (receipt.desired, machine.as_ref().map(|m| &m.state)) {
-            (DesiredState::Deleted, None) => true,
-            (DesiredState::Running, Some(MachineState::Running)) => true,
-            (
-                DesiredState::Sleeping,
-                Some(MachineState::Standby | MachineState::Paused | MachineState::Stopped),
-            ) => true,
-            _ => false,
-        };
-        Ok(if completed {
-            OperationState::Completed
-        } else {
-            OperationState::Pending
-        })
+        crate::providers::contract::inspected(
+            receipt,
+            crate::providers::contract::Inspected::Any,
+            self.inspect(&receipt.resource_id),
+        )
+        .await
     }
     /// Where the capture helper launched for `operation` stands on the guest.
     /// Adapters without a guest status read report it running; the upload
@@ -216,14 +208,12 @@ pub trait RecoveryProvider: Send + Sync {
         &self,
         receipt: &ProviderOperation,
     ) -> Result<OperationState, ProviderError> {
-        if receipt.operation_id.is_some() || receipt.desired != DesiredState::Deleted {
-            return Err(ProviderError::InvalidResponse);
-        }
-        Ok(if self.inspect(&receipt.resource_id).await?.is_none() {
-            OperationState::Completed
-        } else {
-            OperationState::Pending
-        })
+        crate::providers::contract::inspected(
+            receipt,
+            crate::providers::contract::Inspected::Only(DesiredState::Deleted),
+            self.inspect(&receipt.resource_id),
+        )
+        .await
     }
 }
 impl RuntimeControl {
@@ -314,9 +304,7 @@ impl RuntimeControl {
         if deleted(&row)
             || (!super::recreation::capture_intent(&row)
                 && (row["state"] != "archived" || row["desired_state"] != "archived" || !due))
-            || !(row["provider"] == "boxd"
-                || config["rustProviderControllerVersion"] == 1
-                    && matches!(row["provider"].as_str(), Some("boat" | "e2b" | "daytona")))
+            || !super::resolver::Controller::of(&row).archive_recovery()
             || !storage_enrolled(&row)
             || config["rustLifecycleOperation"]["phase"] != "paused"
             || config["providerAuthMode"] != "broker-v1"
@@ -639,56 +627,6 @@ pub(super) fn capture_launch_result(
         "Recovery capture launch command failed on the computer"
     );
     Err(ProviderError::Unavailable)
-}
-#[async_trait]
-impl RecoveryProvider for crate::providers::boxd::Boxd {
-    async fn inspect(&self, id: &str) -> Result<Option<Machine>, ProviderError> {
-        self.inspect(id).await
-    }
-    async fn wake(&self, id: &str, state: &MachineState) -> Result<(), ProviderError> {
-        self.activate(id, state).await
-    }
-    async fn capture(&self, plan: &CapturePlan) -> Result<(), ProviderError> {
-        let (staged, command) = capture_command(plan);
-        self.upload(&plan.source_machine_id, &staged, plan.config.as_bytes())
-            .await?;
-        capture_launch_result(
-            &self.exec(&plan.source_machine_id, &command).await?,
-            &plan.source_machine_id,
-        )
-    }
-    async fn stop_capture(&self, id: &str, operation: &str) -> Result<(), ProviderError> {
-        if self
-            .exec(
-                id,
-                &format!(
-                    "sudo -n -u zuse /usr/local/lib/zuse/launch-rust-recovery {} --cancel",
-                    quote(operation)
-                ),
-            )
-            .await?
-            .exit_code
-            != 0
-        {
-            return Err(ProviderError::Unavailable);
-        }
-        Ok(())
-    }
-    async fn capture_status(
-        &self,
-        id: &str,
-        operation: &str,
-    ) -> Result<CaptureStatus, ProviderError> {
-        let command =
-            capture_status_command("sudo -n -u zuse env", "/var/lib/zuse/recovery", operation);
-        capture_status(&self.exec(id, &command).await?)
-    }
-    async fn pause(&self, id: &str) -> Result<(), ProviderError> {
-        self.hibernate(id).await
-    }
-    async fn retire(&self, id: &str) -> Result<(), ProviderError> {
-        self.destroy(id).await
-    }
 }
 struct Reader {
     objects: Arc<dyn Objects>,

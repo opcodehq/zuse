@@ -234,41 +234,62 @@ fn schedule_pulse_every(view: EntityId, stride: u64, cx: &mut App) {
                 // an OS thread cannot schedule its thread-local tasks safely.
                 None
             };
+            let mut next_stride = 1u64;
             loop {
                 #[cfg(windows)]
                 let precise_tick = if let Some(clock) = precise_clock.as_mut() {
-                    clock.tick().await
+                    let mut ticked = false;
+                    for _ in 0..next_stride {
+                        ticked = clock.tick().await;
+                        if !ticked {
+                            break;
+                        }
+                    }
+                    ticked
                 } else {
                     false
                 };
                 #[cfg(not(windows))]
                 let precise_tick = false;
                 if !precise_tick {
-                    cx.background_executor().timer(PULSE_TICK).await;
+                    cx.background_executor()
+                        .timer(PULSE_TICK.saturating_mul(next_stride as u32))
+                        .await;
                 }
-                let parked = cx.update(|cx| {
+                let next = cx.update(|cx| {
                     let clock = cx.default_global::<PulseClock>();
                     let now = Instant::now();
                     clock.leases.retain(|_, lease| lease.until > now);
                     if clock.leases.is_empty() {
                         clock.running = false;
-                        return true;
+                        return None;
                     }
-                    clock.tick = clock.tick.wrapping_add(1);
+                    clock.tick = clock.tick.wrapping_add(next_stride);
                     let tick = clock.tick;
+                    let mut fastest_next = u64::MAX;
                     let views: Vec<EntityId> = clock
                         .leases
                         .iter_mut()
-                        .filter_map(|(view, lease)| lease.take_tick(tick).then_some(*view))
+                        .filter_map(|(view, lease)| {
+                            let lease_stride = lease.stride;
+                            if lease.take_tick(tick) {
+                                fastest_next = fastest_next.min(lease_stride);
+                                Some(*view)
+                            } else {
+                                fastest_next = fastest_next.min(lease_stride);
+                                None
+                            }
+                        })
                         .collect();
                     for view in views {
                         cx.notify(view);
                     }
-                    false
+                    Some(fastest_next.clamp(1, 4))
                 });
-                if parked {
+                let Some(stride) = next else {
                     break;
-                }
+                };
+                next_stride = stride;
             }
         })
         .detach();

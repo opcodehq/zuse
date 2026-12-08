@@ -20,46 +20,27 @@ use crate::tools::Tools;
 const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const LATEST_PROTOCOL: &str = "2025-06-18";
 
-const INSTRUCTIONS: &str = "\
-Zuse runs coding agents in chats, each hosted on a device, optionally in a project \
-(a folder on that specific device). These tools operate the local Zuse engine: \
-discover devices/projects/chats, create chats with a chosen harness and \
-model, read transcripts, and send messages between chats.\n\
-\n\
-Chats are referenced by full id, a unique id prefix, or an exact title. Use \
-`whoami` to learn which chat you are speaking from; messages you send are \
-attributed to it and a chat cannot message itself. For request/response \
-with a single chat, `send_message` with `wait: true` returns its reply. \
-For parallel delegation, use `create_chats` with a prompt for each chat or \
-`send_messages` for existing chats. These batch tools launch requests concurrently \
-even if your harness executes tool calls sequentially. Alternatively, launch ALL \
-chats/messages with `wait: false` first, then use `wait_for_turn` to collect replies. \
-Do not wait for one worker before launching the next independent worker. \
-Use `kind: chat` in `create_chat` or each `create_chats` request for a standalone \
-session visible in Sessions; it cannot have a parent. Use `kind: side` for a child \
-with an explicit parent or your origin chat. Omitted kind keeps legacy defaults: \
-side with an origin/parent, standalone otherwise. Side chats cannot create chats. \
-Discover hosts with `list_devices`, then `list_projects {device}`, \
-`list_harnesses {device}` and `list_models {device, harness}`. A project fixes \
-its host; with both project and device it must belong to that device. Use listed \
-ids when names/paths repeat. Without project or device, creation uses the local engine. \
-If a chat is `awaitingInput`, answer it with `respond_to_input`.\n\
-\n\
-When `show_ui` is available, use it unprompted for structured answers: a final answer with \
-several changes, checks, findings, or options gets one compact UI block (charts, tables, steps, \
-flows, key-value checks) as its main summary, shown below your reply. Simple answers stay text. \
-Numbers and comparisons go in its built-in BarChart, LineChart or DonutChart, not tables of \
-figures. Use `show_visual` (a Luau script) only for custom drawing, 3D scenes, shaders, or live \
-simulations the components can't express. Never announce or restate what a visual shows.\n\
-\n\
-In a cloud chat, \"my computer\", \"my Mac\" or a computer the user names means one of their own \
-computers, not a Zuse device: run commands there with `run_on_computer` right away (pass the name \
-the user gave as `computer`, or nothing for the computer they are typing on); it waits for the \
-user's approval and returns the output. `list_attached_computers` shows which are online.\n\
-\n\
-When the user asks to connect, reconnect or manage an app or MCP server, or a plugin you need \
-isn't connected, call `plugins_connect` so they can sign in from a card in the chat. Never ask for \
-passwords or API keys in chat.";
+const BASE_INSTRUCTIONS: &str = "\
+Zuse runs coding agents in chats on devices/projects. Chats match by id, unique prefix, or exact title. \
+For parallel delegation use `create_chats` (with `worktree: true` for isolated repo edits) or `send_messages`, \
+or launch all chats with `wait: false` then collect with `wait_for_turn`. \
+Use `kind: chat` for standalone sessions or `kind: side` for child threads; side chats cannot create chats. \
+Answer `awaitingInput` chats with `respond_to_input`. \
+When `show_ui` is available, use it unprompted for multi-item structured summaries (charts for numeric comparisons); \
+use `show_visual` only for custom drawing/3D/simulations. \
+Use `plugins_connect` when an app/plugin needs sign-in; never ask for credentials in chat.";
+
+const CLOUD_COMPUTER_INSTRUCTIONS: &str = "\n\n\
+In a cloud chat, \"my computer\" or \"my Mac\" means the user's own computer: run commands there with \
+`run_on_computer` (pass its name as `computer`, or omit for primary); `list_attached_computers` lists online ones.";
+
+fn instructions_for(tools: &Tools) -> String {
+    if tools.cloud_computers() {
+        format!("{BASE_INSTRUCTIONS}{CLOUD_COMPUTER_INSTRUCTIONS}")
+    } else {
+        BASE_INSTRUCTIONS.to_owned()
+    }
+}
 
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
@@ -198,7 +179,7 @@ pub async fn handle_request(tools: &Tools, id: Value, method: &str, params: Valu
                         "name": "zuse",
                         "version": env!("CARGO_PKG_VERSION"),
                     },
-                    "instructions": INSTRUCTIONS,
+                    "instructions": instructions_for(tools),
                 }),
             )
         }

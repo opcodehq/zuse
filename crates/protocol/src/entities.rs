@@ -1360,6 +1360,9 @@ pub struct ChangeRequestReviewThread {
     pub diff_side: String,
     pub start_diff_side: Option<String>,
     pub comments: Vec<ChangeRequestComment>,
+    /// The Zuse Review finding this thread was posted for, parsed from its first comment's
+    /// `zuse-finding:` marker by the engine.
+    pub zuse_finding: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

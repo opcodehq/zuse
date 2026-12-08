@@ -5,6 +5,7 @@
 use gpui::{AnimationExt, AnyElement, Context, ListOffset, SharedString, div, prelude::*, px};
 use std::{
     collections::HashMap,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -511,22 +512,39 @@ impl Transcript {
         if !self.rail_enabled() {
             return gpui::Empty.into_any_element();
         }
-        let pairs = {
+        let cache_key = {
             let state = self.state_entity().read(cx);
-            position_ticks(
-                rail_ticks(&state.transcript, state.pending_echoes()),
-                self.rows()
-                    .iter()
-                    .enumerate()
-                    .map(|(index, row)| (index, row.id.as_ref())),
+            (
+                state.selected_chat.clone(),
+                state.transcript_revision,
+                state.pending_echoes().len(),
+                self.rows_generation(),
             )
         };
+        if self.outline_menu().cached_key.as_ref() != Some(&cache_key) {
+            let pairs = {
+                let state = self.state_entity().read(cx);
+                position_ticks(
+                    rail_ticks(&state.transcript, state.pending_echoes()),
+                    self.rows()
+                        .iter()
+                        .enumerate()
+                        .map(|(index, row)| (index, row.id.as_ref())),
+                )
+            };
+            let tick_rows: Vec<usize> = pairs.iter().map(|(_, row)| *row).collect();
+            let menu = self.outline_menu_mut();
+            menu.cached_key = Some(cache_key);
+            menu.cached_pairs = Rc::new(pairs);
+            menu.cached_tick_rows = Rc::new(tick_rows);
+        }
+        let pairs = self.outline_menu().cached_pairs.clone();
         // A minimap of one exchange is noise, not navigation — the original
         // rail hides below two marks (message-rail.tsx `marks.length < 2`).
         if pairs.len() < 2 {
             return gpui::Empty.into_any_element();
         }
-        let tick_rows: Vec<usize> = pairs.iter().map(|(_, row)| *row).collect();
+        let tick_rows = self.outline_menu().cached_tick_rows.clone();
         // Active detection reads from the READING line, not the raw clip top:
         // the titlebar overlays the list, so a row whose top sits within that
         // chrome band is what you're reading — the sliver of the previous row
@@ -722,7 +740,7 @@ impl Transcript {
                     .into_any_element()
             })
         });
-        let rows_for_keys: Vec<usize> = pairs.iter().map(|(_, row)| *row).collect();
+        let rows_for_keys = tick_rows;
         div()
             .id("transcript-outline")
             .debug_selector(|| "transcript-outline".into())
@@ -779,6 +797,9 @@ pub struct OutlineMenu {
     pub(crate) highlighted: Option<usize>,
     pub(crate) close_task: Option<gpui::Task<()>>,
     pub(crate) focus: gpui::FocusHandle,
+    pub(crate) cached_key: Option<(Option<String>, u64, usize, u64)>,
+    pub(crate) cached_pairs: Rc<Vec<(RailTick, usize)>>,
+    pub(crate) cached_tick_rows: Rc<Vec<usize>>,
 }
 
 #[cfg(feature = "browser-fixture")]
@@ -799,6 +820,15 @@ impl OutlineMenu {
             highlighted: None,
             close_task: None,
             focus: cx.focus_handle(),
+            cached_key: None,
+            cached_pairs: Rc::new(Vec::new()),
+            cached_tick_rows: Rc::new(Vec::new()),
         }
+    }
+
+    pub(crate) fn clear_cache(&mut self) {
+        self.cached_key = None;
+        self.cached_pairs = Rc::new(Vec::new());
+        self.cached_tick_rows = Rc::new(Vec::new());
     }
 }

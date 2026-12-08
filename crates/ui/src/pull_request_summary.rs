@@ -1744,6 +1744,7 @@ impl PullRequestDetailPage {
             })
             .children(description)
             .children(self.stack_section(detail, theme, cx))
+            .children(self.zuse_review.clone())
             .children(activity_section)
             .child(section_gap())
             .child(agent_toggle)

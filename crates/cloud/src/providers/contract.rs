@@ -207,7 +207,9 @@ pub trait Provider: Send + Sync {
     }
 }
 
-pub(super) fn observed(receipt: &ProviderOperation, machine: Option<&Machine>) -> OperationState {
+/// The one rule for whether an operation receipt is done, judged from the
+/// machine the provider reports now (`None`: no such machine).
+pub(crate) fn observed(receipt: &ProviderOperation, machine: Option<&Machine>) -> OperationState {
     use super::MachineState;
     let done = match (receipt.desired, machine) {
         (DesiredState::Deleted, None) => true,
@@ -223,4 +225,39 @@ pub(super) fn observed(receipt: &ProviderOperation, machine: Option<&Machine>) -
     } else {
         OperationState::Pending
     }
+}
+
+/// Which receipts without a provider operation id an adapter judges by
+/// inspecting the machine. Completion itself is always [`observed`]; these
+/// only narrow which receipts reach it.
+#[derive(Clone, Copy)]
+pub(crate) enum Inspected {
+    /// Every desired state, completed exactly as [`observed`] says.
+    Any,
+    /// Only receipts for this desired state; any other is invalid.
+    Only(DesiredState),
+    /// Sleep and wake receipts (retained lifecycle): a Deleted receipt is
+    /// accepted but never completes, even once the machine is gone.
+    NeverDeleted,
+}
+
+/// Completion of a receipt that carries no provider operation id, judged from
+/// the machine `inspect` reports. A receipt with an id belongs to the
+/// provider's own [`Provider::operation`] and is invalid here. `inspect` is
+/// awaited only once the receipt is accepted.
+pub(crate) async fn inspected(
+    receipt: &ProviderOperation,
+    accepts: Inspected,
+    inspect: impl std::future::Future<Output = Result<Option<Machine>, ProviderError>>,
+) -> Result<OperationState, ProviderError> {
+    if receipt.operation_id.is_some()
+        || matches!(accepts, Inspected::Only(desired) if receipt.desired != desired)
+    {
+        return Err(ProviderError::InvalidResponse);
+    }
+    let machine = inspect.await?;
+    if matches!(accepts, Inspected::NeverDeleted) && receipt.desired == DesiredState::Deleted {
+        return Ok(OperationState::Pending);
+    }
+    Ok(observed(receipt, machine.as_ref()))
 }

@@ -365,38 +365,6 @@ impl CloudConversation {
             cx.notify();
         });
     }
-    pub(super) fn render_older_history(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.availability.owner()
-            || self.state.read(cx).engine().is_some()
-            || self.history.retains_complete_live()
-            || self.history.head.as_ref()?.older_message_sequence.is_none()
-        {
-            return None;
-        }
-        let loading = self.history.older_read.is_some();
-        let enabled = !loading && self.history_read.is_none();
-        let theme = Theme::of(cx).clone();
-        Some(
-            popover::btn_ghost(
-                &theme,
-                if loading {
-                    "Loading earlier messages…"
-                } else {
-                    "Load earlier messages"
-                },
-                "native-cloud-history-older",
-            )
-            .id("native-cloud-history-older")
-            .debug_selector(|| "native-cloud-history-older".into())
-            .opacity(if enabled { 1. } else { 0.5 })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if enabled {
-                    this.load_older(cx);
-                }
-            }))
-            .into_any_element(),
-        )
-    }
 }
 
 #[cfg(test)]

@@ -17,6 +17,9 @@ struct Provider {
 }
 #[async_trait]
 impl RetainedProvider for Provider {
+    fn provider_id(&self) -> &'static str {
+        "boxd"
+    }
     async fn inspect_retained(&self, id: &str) -> Result<Option<Machine>, ProviderError> {
         assert_eq!(id, "machine-bob");
         Ok(Some(Machine {

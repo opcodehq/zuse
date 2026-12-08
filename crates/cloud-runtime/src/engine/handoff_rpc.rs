@@ -9,6 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 use zuse_engine::EngineRpc;
+use zuse_engine::rpc::handoff::HandoffTurn;
+use zuse_protocol::SessionStatus;
 use zuse_protocol::cloud::CloudRuntimeBootstrap;
 use zuse_protocol::handoff as wire;
 use zuse_rpc::{RpcError, RpcReply, RpcService};
@@ -56,8 +58,20 @@ async fn export(
     request: wire::CloudExportRequest,
 ) -> anyhow::Result<()> {
     let started = Instant::now();
+    // What the handoff's interrupt did to the chat's turn moves with it: the
+    // destination continues a stopped turn. Other chats on this computer go
+    // on; only one working in the same folder refuses the capture.
+    let mut turn = HandoffTurn::default();
     let capture = loop {
-        match engine.capture_chat_handoff(&request.chat_id).await {
+        match engine.chat_turn_status(&request.chat_id) {
+            Some(SessionStatus::Working) => turn.interrupted = true,
+            Some(SessionStatus::AwaitingInput) => {
+                turn.interrupted = true;
+                turn.approval_cancelled = true;
+            }
+            _ => {}
+        }
+        match engine.capture_chat_handoff(&request.chat_id, turn).await {
             Err(RpcError::Failed(reason))
                 if reason == zuse_engine::rpc::handoff::CHAT_RUNNING
                     && started.elapsed() < SETTLE =>

@@ -713,6 +713,9 @@ struct LostRetirement {
 }
 #[async_trait::async_trait]
 impl recovery::RecoveryProvider for LostRetirement {
+    fn provider_id(&self) -> &'static str {
+        "boxd"
+    }
     async fn inspect(
         &self,
         id: &str,
@@ -817,6 +820,9 @@ fn computer_recreation_environment_receipt_requires_every_bound_identity() {
 struct NoLifecycleEffects;
 #[async_trait::async_trait]
 impl lifecycle::RetainedProvider for NoLifecycleEffects {
+    fn provider_id(&self) -> &'static str {
+        "boxd"
+    }
     async fn inspect_retained(
         &self,
         _: &str,

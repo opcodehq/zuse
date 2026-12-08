@@ -2112,7 +2112,10 @@ pub fn rows_for_entry(
                             turn_start: false,
                             kind: RowKind::ErrorChip {
                                 // Harness-generated; the chip is one line.
-                                message: single_line(message).into(),
+                                message: single_line(
+                                    crate::composer::tray::provider_error_message(entry, message),
+                                )
+                                .into(),
                             },
                             entry_id: entry_id.clone(),
                             timestamp: None,
@@ -3726,6 +3729,7 @@ pub struct Transcript {
     history_loader: Option<SharedString>,
     /// Mirrors the loader's in-flight state so a label change repaints.
     history_loading: bool,
+    saved_history: Option<bool>,
     /// First row id an automatic load was last requested from. A page that
     /// adds nothing leaves it unchanged, which falls back to a manual click
     /// instead of requesting the same page forever.
@@ -3808,6 +3812,13 @@ pub struct Transcript {
     /// link-roots revision that resets `file_link_roots`.
     inline_code_links: crate::markdown::inline_code_links::InlineCodeLinkCache,
     rendered_rows: HashSet<SharedString>,
+    /// Recently rendered rows kept warm in `render_cache` / `user_markdown`
+    /// across short back-and-forth scrolls while keeping memory bounded.
+    recent_cache_order: VecDeque<SharedString>,
+    recent_cache_set: HashSet<SharedString>,
+    /// Bumped whenever `row_model` rows splice or the attached chat changes,
+    /// invalidating memoized rail tick positions.
+    rows_generation: u64,
     /// Last UI typography generation reflected in `list` item measurements.
     /// Family and size changes can alter prose wrapping without changing row
     /// identity, so the virtual list must explicitly discard cached heights.
@@ -3994,6 +4005,7 @@ enum BlobFetch {
 /// Shell-facing events (the transcript itself hosts no surfaces).
 #[derive(Debug, Clone)]
 pub enum TranscriptEvent {
+    LoadEarlierHistory,
     /// Staged alongside other context in the composer that owns this transcript.
     StageContext(crate::context_items::ContextItem),
     /// A spawn chip's "Open subagent" affordance: open the subagent's
@@ -4016,13 +4028,19 @@ pub enum TranscriptEvent {
     /// An assistant message's Fork menu: branch `chat_id` into `target`.
     /// The engine copies the conversation through its latest completed
     /// response (it has no per-message fork point).
-    ForkChat { chat_id: String, target: ForkTarget },
+    ForkChat {
+        chat_id: String,
+        target: ForkTarget,
+    },
     /// The find bar closed; focus returns to the composer.
     FindClosed,
     /// A UI block's form or follow-up: send `text` as the user's next
     /// message through this transcript's composer, then report back with
     /// [`Transcript::ui_block_reply_sent`].
-    SendUiBlockReply { row_id: SharedString, text: String },
+    SendUiBlockReply {
+        row_id: SharedString,
+        text: String,
+    },
     /// A plugin card's button (connect, manage, browse, sign in).
     UiBlockPlugin(zuse_viewport::ui_block::PluginAction),
     /// The not-sent line's Retry ([`Line::NotSent`]): send the messages the
@@ -4414,6 +4432,7 @@ impl Transcript {
             saved_viewports: SavedViewportCache::default(),
             history_loader: None,
             history_loading: false,
+            saved_history: None,
             history_auto_from: None,
             pending_viewport: None,
             viewport_generation: 0,
@@ -4440,6 +4459,9 @@ impl Transcript {
             file_link_roots: Default::default(),
             inline_code_links: Default::default(),
             rendered_rows: HashSet::new(),
+            recent_cache_order: VecDeque::new(),
+            recent_cache_set: HashSet::new(),
+            rows_generation: 0,
             typography_generation: crate::typography::generation(cx),
             content_width: crate::settings::transcript_width(cx),
             #[cfg(feature = "browser-fixture")]
@@ -4636,6 +4658,10 @@ impl Transcript {
 
     pub(crate) fn rows(&self) -> &[Row] {
         self.row_model.rows()
+    }
+
+    pub(crate) fn rows_generation(&self) -> u64 {
+        self.rows_generation
     }
 
     pub(crate) fn list_state(&self) -> &ListState {
@@ -4892,6 +4918,9 @@ impl Transcript {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if self.pinned {
+            return div().h(px(HISTORY_LOADER_HEIGHT)).into_any_element();
+        }
         let auto = !self.history_loading && self.history_auto_from.as_ref() != Some(first_row);
         if auto {
             self.history_auto_from = Some(first_row.clone());
@@ -4926,7 +4955,23 @@ impl Transcript {
             .into_any_element()
     }
 
+    pub(crate) fn set_saved_history(&mut self, status: Option<bool>, cx: &mut Context<Self>) {
+        if self.saved_history != status {
+            self.saved_history = status;
+            self.sync(cx);
+            cx.notify();
+        }
+    }
+
     fn request_earlier_history(&mut self, cx: &mut Context<Self>) {
+        if self.state.read(cx).engine().is_none() && self.saved_history.is_some() {
+            let transcript = cx.entity();
+            cx.defer(move |cx| {
+                transcript.update(cx, |_, cx| cx.emit(TranscriptEvent::LoadEarlierHistory))
+            });
+            return;
+        }
+
         let state = self.state.clone();
         let doc = self.doc_override.clone();
         // Called while rendering rows: update app state after this frame.
@@ -5869,10 +5914,13 @@ impl Transcript {
             }
         };
 
-        let history = self
-            .state
-            .read(cx)
-            .native_history_status(self.doc_override.as_deref());
+        let history = if self.doc_override.is_none() && self.state.read(cx).engine().is_none() {
+            self.saved_history
+        } else {
+            self.state
+                .read(cx)
+                .native_history_status(self.doc_override.as_deref())
+        };
         let history_loading = history == Some(true);
         if history_loading != self.history_loading {
             self.history_loading = history_loading;
@@ -5942,6 +5990,10 @@ impl Transcript {
             self.user_folds.clear();
             self.user_heights.clear();
             self.user_markdown.clear();
+            self.recent_cache_order.clear();
+            self.recent_cache_set.clear();
+            self.outline_menu.clear_cache();
+            self.rows_generation = self.rows_generation.wrapping_add(1);
             self.compact_fold_heights.clear();
             self.compact_fold_settle = None;
             self.user_hold_token = self.user_hold_token.wrapping_add(1);
@@ -6081,12 +6133,14 @@ impl Transcript {
         // Runtime scroll handles follow the stable code rows exactly. A live
         // block keeps its handle through completion; deleted/reindexed tail
         // blocks and the previous chat cannot accumulate stale handles.
-        let active_code_fences: HashSet<SharedString> = model
-            .rows()
-            .iter()
-            .flat_map(|row| match &row.kind {
-                RowKind::Markdown { tree, block_ix } | RowKind::LiveMarkdown { tree, block_ix } => {
-                    tree.blocks
+        if !self.code_fences.is_empty() {
+            let active_code_fences: HashSet<SharedString> = model
+                .rows()
+                .iter()
+                .flat_map(|row| match &row.kind {
+                    RowKind::Markdown { tree, block_ix }
+                    | RowKind::LiveMarkdown { tree, block_ix } => tree
+                        .blocks
                         .get(*block_ix)
                         .map(|top| {
                             render::code_block_indices(&top.block, *block_ix)
@@ -6094,13 +6148,13 @@ impl Transcript {
                                 .map(|ix| format!("{}#code{ix}", row.id).into())
                                 .collect()
                         })
-                        .unwrap_or_default()
-                }
-                _ => Vec::new(),
-            })
-            .collect();
-        self.code_fences
-            .retain(|key, _| active_code_fences.contains(key));
+                        .unwrap_or_default(),
+                    _ => Vec::new(),
+                })
+                .collect();
+            self.code_fences
+                .retain(|key, _| active_code_fences.contains(key));
+        }
         // Diagram source toggles follow the same stable row identity.
         if self.diagrams.borrow().has_source_toggles() {
             let row_ids: HashSet<&str> = model.rows().iter().map(|row| row.id.as_ref()).collect();
@@ -6125,6 +6179,7 @@ impl Transcript {
                 return;
             }
             Some((old_range, count)) => {
+                self.rows_generation = self.rows_generation.wrapping_add(1);
                 // Any replaced row's cached flatten results are stale — and
                 // because live replies splice only the rows whose content hash
                 // changed (the tail), this is O(changed rows) per commit, never
@@ -7691,7 +7746,7 @@ impl Transcript {
             .or_insert_with(|| (text.clone(), Arc::new(parse_full(text))));
         if cached.0 != *text {
             *cached = (text.clone(), Arc::new(parse_full(text)));
-            self.render_cache.borrow_mut().clear();
+            self.render_cache.borrow_mut().invalidate_row(row_id);
         }
         let tree = cached.1.clone();
         let link = self.link_ui(cx);
@@ -13250,11 +13305,31 @@ impl Render for Transcript {
                 "transcript motion state"
             );
         }
+        const RECENT_RENDER_CACHE_ROWS: usize = 96;
+        for id in &self.rendered_rows {
+            if self.recent_cache_set.insert(id.clone()) {
+                self.recent_cache_order.push_back(id.clone());
+            }
+        }
+        let mut rotated = 0usize;
+        while self.recent_cache_order.len() > RECENT_RENDER_CACHE_ROWS
+            && rotated < self.recent_cache_order.len()
+        {
+            if let Some(oldest) = self.recent_cache_order.pop_front() {
+                if self.rendered_rows.contains(&oldest) {
+                    self.recent_cache_order.push_back(oldest);
+                    rotated += 1;
+                } else {
+                    self.recent_cache_set.remove(&oldest);
+                    rotated = 0;
+                }
+            }
+        }
         self.render_cache
             .borrow_mut()
-            .retain_rows(&self.rendered_rows);
+            .retain_rows(&self.recent_cache_set);
         self.user_markdown
-            .retain(|id, _| self.rendered_rows.contains(id));
+            .retain(|id, _| self.recent_cache_set.contains(id));
         // Release embedded browser pages once their rows leave the viewport.
         self.html_visuals
             .retain(|id, _| self.rendered_rows.contains(id));
@@ -13679,6 +13754,76 @@ mod tests {
                 cx,
             );
         });
+    }
+
+    #[gpui::test]
+    fn saved_history_loads_only_above_messages_after_scrolling_up(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::dark());
+            crate::settings::init(Default::default(), dir.path(), cx);
+        });
+        let state = cloud_chat_state(cx, "history-host");
+        state.update(cx, |state, _| {
+            state.apply_transcript(vec![assistant(
+                "latest",
+                MessageStatus::Complete,
+                vec![text_part("body", "Latest message")],
+            )])
+        });
+        let view = cx.new(|cx| Transcript::new(state.clone(), cx));
+        let requests = Rc::new(RefCell::new(0));
+        let received = requests.clone();
+        let _observer = cx.new(|cx| {
+            cx.subscribe(&view, move |_: &mut (), _, event, _| {
+                if matches!(event, TranscriptEvent::LoadEarlierHistory) {
+                    *received.borrow_mut() += 1;
+                }
+            })
+            .detach();
+        });
+        view.update(cx, |view, cx| {
+            view.set_saved_history(Some(false), cx);
+            assert!(view.pinned);
+            let first = view
+                .history_loader
+                .clone()
+                .expect("loader belongs to the first message");
+            assert_eq!(
+                Some(&first),
+                view.row_model.rows().first().map(|row| &row.id)
+            );
+            drop(view.render_history_loader(&first, &Theme::dark(), cx));
+            assert!(
+                view.history_auto_from.is_none(),
+                "opening at the bottom must not request earlier messages"
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(*requests.borrow(), 0);
+        view.update(cx, |view, cx| {
+            view.pinned = false; // The user's upward scroll releases the bottom pin.
+            let first = view.history_loader.clone().unwrap();
+            drop(view.render_history_loader(&first, &Theme::dark(), cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(*requests.borrow(), 1);
+        view.update(cx, |view, cx| {
+            let first = view.history_loader.clone().unwrap();
+            drop(view.render_history_loader(&first, &Theme::dark(), cx));
+            view.set_saved_history(None, cx);
+            assert!(
+                view.history_loader.is_none(),
+                "exhausted history removes the loader"
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            *requests.borrow(),
+            1,
+            "repainting the same first message must not page twice"
+        );
     }
 
     #[gpui::test]

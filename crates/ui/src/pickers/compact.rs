@@ -25,7 +25,8 @@ enum EffortStops {
 
 #[derive(Default)]
 pub(super) struct CompactMotion {
-    drag_fraction: Option<f32>,
+    pub(super) drag_fraction: Option<f32>,
+    pub(super) overshoot: f32,
     pub frame_height: f32,
 }
 
@@ -566,6 +567,15 @@ impl Pickers {
             let fraction =
                 effort_fraction(f32::from(x - bounds.left()), f32::from(bounds.size.width));
             self.compact_motion.drag_fraction = Some(if count > 1 { fraction } else { 0.0 });
+            let local = f32::from(x - bounds.left()) - THUMB_INSET;
+            let width = f32::from(bounds.size.width) - THUMB_INSET * 2.;
+            let past = if local < 0. {
+                local
+            } else {
+                (local - width).max(0.)
+            };
+            self.compact_motion.overshoot =
+                past.signum() * 28. * (1. - 1. / (past.abs() * 0.55 / 28. + 1.));
             cx.notify();
         }
         self.pick_compact_effort(effort, index, cx);

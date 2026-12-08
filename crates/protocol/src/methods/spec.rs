@@ -597,6 +597,12 @@ pub const METHODS: &[Method] = &[
     m(LIST_CHANGE_REQUEST_PAGE).device(),
     m(GET_CHANGE_REQUEST_REPOSITORY).device(),
     m(GET_CHANGE_REQUEST).device(),
+    // Zuse Review runs on the device with the checkout and its agent accounts.
+    m(GET_CODE_REVIEW_SETUP).device(),
+    m(START_CODE_REVIEW).device(),
+    m(LIST_CODE_REVIEWS).device(),
+    m(GET_CODE_REVIEW).device(),
+    m(CANCEL_CODE_REVIEW).device(),
     m(POST_CHANGE_REQUEST_COMMENT)
         .device()
         .activity()
@@ -618,6 +624,8 @@ pub const METHODS: &[Method] = &[
         .feature("checkout discarded"),
     m(GET_CHECKOUT_FILE_DIFF_TEXT).device().read(),
     // Agent accounts are per-device CLI logins.
+    m(LIST_PICKER_LABELS).device().read(),
+    m(SET_PICKER_LABEL).device(),
     m(LIST_AGENT_ACCOUNTS).device().read(),
     m(ACTIVATE_AGENT_ACCOUNT)
         .device()

@@ -845,16 +845,7 @@ async fn main() -> Result<()> {
                 accounts,
                 settings,
             );
-            let mut provider = zuse_cloud::providers::boxd::Boxd::new(
-                env::var("BOXD_API_KEY").context("Image worker requires BOXD_API_KEY")?,
-                env::var("BOXD_ORG").ok(),
-            )
-            .map_err(|_| anyhow::anyhow!("Invalid Boxd image configuration"))?;
-            if let Ok(base) = env::var("BOXD_BASE_URL") {
-                provider = provider
-                    .with_base_url(&base)
-                    .map_err(|_| anyhow::anyhow!("Invalid Boxd image endpoint"))?;
-            }
+            let provider = managed_boxd("Image worker", "Invalid Boxd image configuration")?;
             let issuer = zuse_cloud::images::github::GithubIssuer::from_env()?;
             loop {
                 let result = control
@@ -914,17 +905,10 @@ async fn main() -> Result<()> {
                 None
             };
             let provider = if settlement.is_some() {
-                let mut provider = zuse_cloud::providers::boxd::Boxd::new(
-                    env::var("BOXD_API_KEY").context("Boxd settlement requires BOXD_API_KEY")?,
-                    env::var("BOXD_ORG").ok(),
-                )
-                .map_err(|_| anyhow::anyhow!("Invalid Boxd settlement configuration"))?;
-                if let Ok(base) = env::var("BOXD_BASE_URL") {
-                    provider = provider
-                        .with_base_url(&base)
-                        .map_err(|_| anyhow::anyhow!("Invalid Boxd base URL"))?;
-                }
-                Some(provider)
+                Some(managed_boxd(
+                    "Boxd settlement",
+                    "Invalid Boxd settlement configuration",
+                )?)
             } else {
                 None
             };
@@ -1255,6 +1239,30 @@ async fn main() -> Result<()> {
                     }
                 }))
             };
+            // Accounts' own provider connections, verified with one cheap read
+            // each. Only when the feature flag is on.
+            let connection_task =
+                runtime
+                    .provider_connections()
+                    .filter(|_| !once)
+                    .map(|connections| {
+                        tokio::spawn(async move {
+                            loop {
+                                match connections.verify_once(now_ms()).await {
+                                    Ok(true) => continue,
+                                    Ok(false) => {}
+                                    Err(error) => {
+                                        tracing::warn!(
+                                            code = error.code,
+                                            "Provider connection verification deferred"
+                                        );
+                                    }
+                                }
+                                tokio::time::sleep(zuse_cloud::provider_connections::POLL_INTERVAL)
+                                    .await;
+                            }
+                        })
+                    });
             // Provider running limits (E2B: one hour) must not pause a busy computer.
             let keep_running_task = if once {
                 None
@@ -1724,6 +1732,9 @@ async fn main() -> Result<()> {
             if let Some(task) = keep_running_task {
                 task.abort();
             }
+            if let Some(task) = connection_task {
+                task.abort();
+            }
             if let Some(task) = reconciliation_task {
                 task.abort();
             }
@@ -1784,6 +1795,9 @@ async fn main() -> Result<()> {
                         auth_accounts,
                     ));
             }
+            store = store.with_provider_connections(
+                zuse_cloud::provider_connections::ProviderConnections::from_env(db.pool.clone())?,
+            );
             store.devices = zuse_cloud::devices::Authority::from_env(&db).await?;
             store =
                 store.with_project_templates(zuse_cloud::projects::template_versions_from_env()?);
@@ -1984,6 +1998,20 @@ async fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The Boxd adapter on the managed connection, for workers that need Boxd
+/// itself rather than any configured provider.
+fn managed_boxd(worker: &str, invalid: &'static str) -> Result<zuse_cloud::providers::boxd::Boxd> {
+    use zuse_cloud::providers::{
+        boxd::{Boxd, MANIFEST},
+        plugin::{ConfigError, ProviderConfig},
+    };
+    let config = ProviderConfig::managed(&MANIFEST).map_err(|error| match error {
+        ConfigError::Missing(env) => anyhow::anyhow!("{worker} requires {env}"),
+        ConfigError::Empty(_) | ConfigError::Unknown => anyhow::anyhow!(invalid),
+    })?;
+    Boxd::from_config(&config).map_err(|_| anyhow::anyhow!(invalid))
 }
 
 fn env_ms(name: &str, default: u64, range: std::ops::RangeInclusive<u64>) -> Result<u64> {

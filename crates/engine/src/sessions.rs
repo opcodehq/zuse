@@ -17,7 +17,10 @@
 //! Every dying path must instead carry its own visible error (child crash with stderr,
 //! spawn failure, stream error, engine-restart recovery).
 
+mod handoff_fence;
 mod usage_resume;
+
+pub(crate) use handoff_fence::HandoffFence;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -183,6 +186,36 @@ struct RunHandle {
     retiring: Arc<std::sync::atomic::AtomicBool>,
     /// Epoch ms the run task last proved it is alive (see `run_alive_at`).
     alive_at: Arc<std::sync::atomic::AtomicI64>,
+    /// Monotonic sequence stamped when this runtime enters idle/parked state,
+    /// or `0` while a turn is active. Used for LRU eviction across chats so
+    /// switching through many chats never leaves dozens of idle agent processes
+    /// resident in memory.
+    parked_seq: Arc<std::sync::atomic::AtomicU64>,
+    /// Wakes the run task's select loop to re-check whether it can cleanly
+    /// retire under the parked-runtime memory budget.
+    evict_parked: Arc<tokio::sync::Notify>,
+    /// Harnesses with an explicit long parked window (e.g. Devin whose resume
+    /// replays history) are exempt from aggressive LRU eviction.
+    preserve_long_parked: bool,
+}
+
+/// Default number of idle between-turn agent runtimes kept warm across all
+/// chats. Keeping 1 warm gives instant back-to-back replies in the active
+/// thread while preventing multi-chat workflows from retaining gigabytes of
+/// idle agent + MCP processes. Override with `ZUSE_MAX_PARKED_RUNTIMES`.
+const DEFAULT_MAX_PARKED_RUNTIMES: usize = 1;
+
+static NEXT_PARKED_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_parked_seq() -> u64 {
+    NEXT_PARKED_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+fn max_parked_runtimes() -> usize {
+    std::env::var("ZUSE_MAX_PARKED_RUNTIMES")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(DEFAULT_MAX_PARKED_RUNTIMES)
 }
 
 /// One accepted-but-unconfirmed steer: enough to re-dispatch it verbatim.
@@ -291,6 +324,10 @@ struct Inner {
     execution: crate::execution::ExecutionAdmission,
     filesystem_gate: Arc<tokio::sync::RwLock<()>>,
     filesystem_admissions: Mutex<HashMap<String, usize>>,
+    /// Chats a handoff capture is reading the folder of: their new turns
+    /// wait until it finishes (see [`handoff_fence`]).
+    handoff_fenced: Mutex<HashMap<String, usize>>,
+    handoff_released: tokio::sync::Notify,
     voice: crate::voice::VoiceManager,
     device_id: String,
     /// The engine is shutting down: dying runs re-dispatch nothing.
@@ -539,6 +576,8 @@ impl SessionsEngine {
                 execution: crate::execution::ExecutionAdmission::default(),
                 filesystem_gate: Arc::new(tokio::sync::RwLock::new(())),
                 filesystem_admissions: Mutex::new(HashMap::new()),
+                handoff_fenced: Mutex::new(HashMap::new()),
+                handoff_released: tokio::sync::Notify::new(),
                 voice: crate::voice::VoiceManager::default(),
                 device_id,
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
@@ -1189,7 +1228,7 @@ impl SessionsEngine {
         idle: bool,
         turn_protection: Option<Arc<str>>,
     ) -> Result<String, EngineError> {
-        let admission = self.filesystem_admission().await;
+        let admission = self.chat_admission(chat_id).await;
         self.require_unarchived(chat_id)?;
         if !idle {
             let user_id = message_id.get_or_insert_with(new_id);
@@ -1592,6 +1631,14 @@ impl SessionsEngine {
             turn: turn.clone(),
         };
 
+        let parked_seq = Arc::new(std::sync::atomic::AtomicU64::new(if idle {
+            next_parked_seq()
+        } else {
+            0
+        }));
+        let evict_parked = Arc::new(tokio::sync::Notify::new());
+        let preserve_long_parked = harness.parked_idle_window().is_some();
+
         lock(&self.inner.runs).insert(
             chat_id.to_string(),
             RunHandle {
@@ -1613,6 +1660,9 @@ impl SessionsEngine {
                 fork_history_sent: fork_history_sent.clone(),
                 retiring: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 alive_at: Arc::new(std::sync::atomic::AtomicI64::new(now_ms())),
+                parked_seq: parked_seq.clone(),
+                evict_parked: evict_parked.clone(),
+                preserve_long_parked,
             },
         );
         self.set_status(
@@ -1663,6 +1713,8 @@ impl SessionsEngine {
                 startup_retry,
                 fork_history_sent,
                 started,
+                parked_seq,
+                evict_parked,
             },
             turn,
         ));
@@ -1764,7 +1816,7 @@ impl SessionsEngine {
         message_id: Option<String>,
         issued_at: i64,
     ) -> Result<SteerOutcome, EngineError> {
-        let admission = self.filesystem_admission().await;
+        let admission = self.chat_admission(chat_id).await;
         self.require_unarchived(chat_id)?;
         let _activity = self.claim_filesystem_admission(chat_id);
         drop(admission);
@@ -3268,6 +3320,54 @@ fn note_fork_history_session(doc: &SessionDoc, carried: bool, session_id: &str) 
 }
 
 impl Inner {
+    /// Enforce the global parked-runtime LRU budget (`ZUSE_MAX_PARKED_RUNTIMES`,
+    /// default 1). Notifies the oldest idle runtimes beyond the cap to re-check
+    /// and cleanly retire from inside their own run loop. Never touches active
+    /// turns, voice calls, runtimes with background work or pending steers, or
+    /// harnesses with explicit long parked windows (e.g. Devin).
+    fn enforce_parked_budget(&self, just_parked_chat: &str) {
+        let budget = max_parked_runtimes();
+        let victims: Vec<Arc<tokio::sync::Notify>> = {
+            let runs = lock(&self.runs);
+            let mut candidates: Vec<(u64, bool, Arc<tokio::sync::Notify>)> = runs
+                .iter()
+                .filter_map(|(chat_id, handle)| {
+                    if handle.preserve_long_parked
+                        || handle.retiring.load(std::sync::atomic::Ordering::Acquire)
+                        || handle.voice_active.live()
+                        || handle.turn.background_live()
+                        || !lock(&handle.routed_steers).is_empty()
+                    {
+                        return None;
+                    }
+                    let seq = handle.parked_seq.load(std::sync::atomic::Ordering::Acquire);
+                    (seq > 0).then(|| {
+                        (
+                            seq,
+                            chat_id == just_parked_chat,
+                            handle.evict_parked.clone(),
+                        )
+                    })
+                })
+                .collect();
+            if candidates.len() <= budget {
+                return;
+            }
+            // Oldest first; if budget > 0, never evict the just-parked chat ahead
+            // of older parked chats.
+            candidates.sort_by_key(|(seq, is_current, _)| (*is_current, *seq));
+            let evict_count = candidates.len().saturating_sub(budget);
+            candidates
+                .into_iter()
+                .take(evict_count)
+                .map(|(_, _, notify)| notify)
+                .collect()
+        };
+        for notify in victims {
+            notify.notify_one();
+        }
+    }
+
     fn handoff_note_path(&self, chat_id: &str) -> Option<std::path::PathBuf> {
         use sha2::Digest as _;
         let root = self.scratch_root.get()?.parent()?.join("handoff-notes");
@@ -4022,6 +4122,8 @@ struct RunResumeState {
     fork_history_sent: Arc<std::sync::atomic::AtomicBool>,
     /// Set once the harness stream is open (see [`RunHandle::started`]).
     started: Arc<std::sync::atomic::AtomicBool>,
+    parked_seq: Arc<std::sync::atomic::AtomicU64>,
+    evict_parked: Arc<tokio::sync::Notify>,
 }
 
 fn cursor_unstarted_history(
@@ -4417,7 +4519,7 @@ async fn drive_run(
     let session_idle = idle_override.unwrap_or_else(|| {
         harness
             .parked_idle_window()
-            .unwrap_or(std::time::Duration::from_secs(5 * 60))
+            .unwrap_or(std::time::Duration::from_secs(45))
     });
     // Keep the existing lost-subagent grace independent of ordinary idle
     // retention. Reducing parked-process memory must not shorten the window
@@ -4432,6 +4534,10 @@ async fn drive_run(
     });
     let mut idle_since: Option<tokio::time::Instant> =
         resume_state.idle.then(tokio::time::Instant::now);
+    if resume_state.idle {
+        inner.enforce_parked_budget(&chat_id);
+    }
+    let mut flushed_visible_in_turn = false;
     // A parked runtime whose agent reports background work (see
     // `TurnControl::background_live`) is not idle: reaping it killed that
     // work. The reaper re-checks a full idle window later instead.
@@ -4602,6 +4708,41 @@ async fn drive_run(
                     }
                     break SessionStatus::Idle;
                 }
+                // Parked-runtime LRU budget eviction: another chat finished and
+                // parked, pushing idle runtimes past `ZUSE_MAX_PARKED_RUNTIMES`.
+                // Re-check all guards inside this run loop so active steers,
+                // voice calls, background work, or open subagents are never
+                // disturbed.
+                _ = resume_state.evict_parked.notified(),
+                    if idle_since.is_some()
+                        && !resume_state.voice_active.live()
+                        && !turn.background_live()
+                        && !held_for_background
+                        && subagents.is_empty() =>
+                {
+                    let has_routed_steer = lock(&inner.runs)
+                        .get(&chat_id)
+                        .filter(|h| h.run_id == run_id)
+                        .is_some_and(|h| !lock(&h.routed_steers).is_empty());
+                    if !has_routed_steer
+                        && !resume_state.voice_active.live()
+                        && !turn.background_live()
+                    {
+                        tracing::info!(
+                            chat = %chat_id,
+                            "evicting parked persistent session for memory budget"
+                        );
+                        if let Some(token) = lock(&inner.runs)
+                            .get(&chat_id)
+                            .filter(|h| h.run_id == run_id)
+                            .map(|h| h.interrupt_token.clone())
+                        {
+                            token.cancel();
+                        }
+                        break SessionStatus::Idle;
+                    }
+                    continue;
+                }
                 // Idle reaper (zuse SESSION_IDLE_MS): a parked persistent session
                 // nobody returned to within its window releases its child. The turn
                 // was finalized at Done, so this end is clean — no aborted stamp.
@@ -4770,14 +4911,19 @@ async fn drive_run(
                     folded.clear();
                     open_tools.clear();
                     dirty = false;
+                    flushed_visible_in_turn = false;
                     entry_id = new_id();
                     segment_started = now_ms();
                     idle_since = Some(tokio::time::Instant::now());
+                    resume_state
+                        .parked_seq
+                        .store(next_parked_seq(), std::sync::atomic::Ordering::Release);
                     reap_deferred_until = None;
                     self_continued_turn = false;
                     inner.set_status_with_completion(
                         &chat_id, SessionStatus::Idle, false, completed_turn,
                     );
+                    inner.enforce_parked_budget(&chat_id);
                     continue;
                 }
                 // Turn-stall watchdog (see the knob above). Subagent and workflow traffic
@@ -5247,6 +5393,10 @@ async fn drive_run(
                     "parked session resumed by self-continued agent output"
                 );
                 idle_since = None;
+                resume_state
+                    .parked_seq
+                    .store(0, std::sync::atomic::Ordering::Release);
+                flushed_visible_in_turn = false;
                 self_continued_turn = true;
                 // The park cleared the fold; rotate to a fresh entry and
                 // fall through — this event is the new segment's first part.
@@ -5259,10 +5409,17 @@ async fn drive_run(
                         if resume_state.idle && !saw_session_started => {}
                     AgentEvent::Steered { .. } => {
                         idle_since = None;
+                        resume_state
+                            .parked_seq
+                            .store(0, std::sync::atomic::Ordering::Release);
+                        flushed_visible_in_turn = false;
                         inner.set_status(&chat_id, SessionStatus::Working, true);
                     }
                     AgentEvent::Done { .. } => {
                         idle_since = None;
+                        resume_state
+                            .parked_seq
+                            .store(0, std::sync::atomic::Ordering::Release);
                     }
                     // A question with NO turn behind it (post-turn permission
                     // noise): answer it empty right here. Un-parking into
@@ -5339,24 +5496,45 @@ async fn drive_run(
         // user entry, resume and all, in case the crash was transient. A
         // helper that is down hard fails the retry too and surfaces its
         // crash text (the harness now appends exit status + stderr).
-        if resume_state.resume_injected
-            && !resume_state.idle
+        let pre_start_crash_retry = !resume_state.idle
             && !resume_state.startup_retry
             && !saw_session_started
             && folded.is_empty()
             && !interrupted
-            && matches!(
-                &event,
+            && !stalled
+            && !usage_blocked
+            && !inner
+                .shutting_down
+                .load(std::sync::atomic::Ordering::Acquire)
+            && !inner
+                .managed_recovery
+                .load(std::sync::atomic::Ordering::Acquire)
+            && match &event {
                 AgentEvent::Done {
                     status: DoneStatus::Errored,
+                    error,
                     ..
+                } => {
+                    if resume_state.resume_injected {
+                        true
+                    } else {
+                        let err_text = error.as_deref().unwrap_or_default();
+                        inner.journal.resume_attempts(&chat_id) == 0
+                            && crate::execution_progress::FailureClass::classify(err_text)
+                                == crate::execution_progress::FailureClass::HarnessCrash
+                            && !usage_resume::is_usage_limit(err_text)
+                    }
                 }
-            )
-            && let Some(retry) = retry_request.take()
-        {
+                _ => false,
+            };
+        if pre_start_crash_retry && let Some(retry) = retry_request.take() {
+            if !resume_state.resume_injected {
+                let _ = inner.journal.note_resume_attempt(&chat_id);
+            }
             tracing::warn!(
                 chat = %chat_id,
-                "run died before session start; retrying once (resume kept)"
+                resume_injected = resume_state.resume_injected,
+                "run died before session start; retrying once"
             );
             inner.remove_run(&chat_id, &run_id);
             if continuing {
@@ -5393,6 +5571,173 @@ async fn drive_run(
             return;
         }
 
+        // Mid-turn harness crash recovery: if the agent child died unexpectedly
+        // (e.g. SIGKILL / unexpected EOF) AFTER establishing a resumable session,
+        // automatically resume ONCE with `--resume <session_id>` so a transient
+        // child crash does not abandon an active turn. Strictly gated:
+        // - Only `FailureClass::HarnessCrash` (never auth, capacity, network, timeout, stall).
+        // - Never on user interrupt, usage limit, shutdown, or managed cloud recovery.
+        // - Bounded to 1 consecutive auto-resume (reset on any clean turn completion).
+        if saw_session_started
+            && !interrupted
+            && !stalled
+            && !usage_blocked
+            && !inner
+                .shutting_down
+                .load(std::sync::atomic::Ordering::Acquire)
+            && !inner
+                .managed_recovery
+                .load(std::sync::atomic::Ordering::Acquire)
+            && inner.journal.resume_attempts(&chat_id) == 0
+            && let AgentEvent::Done {
+                status: DoneStatus::Errored,
+                error,
+                session_id,
+                ..
+            } = &event
+        {
+            if let Some(sid) = session_id.as_deref() {
+                inner.remember_owned_harness_session(&chat_id, sid, &run_cwd, harness_id);
+                note_fork_history_session(&doc, carried_history, sid);
+            }
+            let err_text = error.as_deref().unwrap_or_default();
+            let is_crash = crate::execution_progress::FailureClass::classify(err_text)
+                == crate::execution_progress::FailureClass::HarnessCrash
+                && !usage_resume::is_usage_limit(err_text);
+            let has_orphans = lock(&inner.runs)
+                .get(&chat_id)
+                .filter(|h| h.run_id == run_id)
+                .is_some_and(|h| !lock(&h.routed_steers).is_empty());
+            if is_crash && !has_orphans {
+                let engine = SessionsEngine {
+                    inner: inner.clone(),
+                };
+                let base_request = consumed_request
+                    .clone()
+                    .or_else(|| retry_request.clone())
+                    .or_else(|| engine.last_request(&chat_id));
+                if let Some(mut resume_req) = base_request.filter(|req| {
+                    inner
+                        .resume_for_harness(&chat_id, &req.cwd, harness_id)
+                        .is_some()
+                }) {
+                    let attempt = inner.journal.note_resume_attempt(&chat_id);
+                    tracing::warn!(
+                        chat = %chat_id,
+                        harness = ?harness_id,
+                        attempt,
+                        error = %err_text,
+                        "agent process crashed mid-turn; auto-resuming session once"
+                    );
+                    let pending = lock(&inner.runs)
+                        .get(&chat_id)
+                        .filter(|h| h.run_id == run_id)
+                        .map(|h| h.pending_inputs.clone());
+                    if let Some(pending) = pending {
+                        for (_, tx) in lock(&pending).drain() {
+                            let _ = tx.send(Vec::new());
+                        }
+                    }
+                    for part in folded.iter_mut() {
+                        if let MessagePart::Input { resolved, .. } = part {
+                            *resolved = true;
+                        }
+                    }
+                    if writer.is_some() || !folded.is_empty() {
+                        if let Err(err) = finish_segment(
+                            doc_ref,
+                            writer.take(),
+                            &entry_id,
+                            &device_id,
+                            segment_started,
+                            &folded,
+                            MessageStatus::Complete,
+                        ) {
+                            tracing::warn!(
+                                chat = %chat_id,
+                                error = %err,
+                                "crash-resume partial segment finish failed"
+                            );
+                        }
+                        inner.note_message(&chat_id, &folded_text(&folded));
+                    }
+                    for (parent_id, sink) in subagents.drain() {
+                        let doc_id = sink.doc_id.clone();
+                        let _ =
+                            doc_ref.update_subagent_chip(&parent_id, None, Some("failed"), None);
+                        if let Some(json) = sink.finish(&device_id, MessageStatus::Aborted)
+                            && let Some(host) = inner.doc_host()
+                        {
+                            host.upload_tool_sidecar(
+                                &chat_id,
+                                zuse_doc::SidecarPayload {
+                                    part_id: doc_id,
+                                    output: Some(json),
+                                    diff: None,
+                                },
+                            );
+                        }
+                    }
+                    inner.set_running_subagents(&chat_id, 0);
+                    flush_workflows(doc_ref, &chat_id, &mut pending_workflows);
+                    for tool_id in live_workflows.drain() {
+                        let _ = doc_ref.update_subagent_chip(&tool_id, None, Some("failed"), None);
+                    }
+                    inner.set_background_tasks(&chat_id, Vec::new());
+
+                    let original = resume_req.prompt.trim().to_owned();
+                    resume_req.prompt = if original.is_empty() {
+                        "Continue from where you left off.".into()
+                    } else {
+                        format!(
+                            "The previous agent process exited unexpectedly mid-turn. Resume from where you left off without repeating completed work, and finish this request:\n\n{original}"
+                        )
+                    };
+                    resume_req.resume = None;
+
+                    let notice = "Agent exited unexpectedly — resuming…".to_owned();
+                    inner.set_notice(&chat_id, Some(notice.clone()));
+                    inner.publish(
+                        &chat_id,
+                        &AgentEvent::Notice {
+                            message: Some(notice),
+                        },
+                    );
+                    inner.remove_run(&chat_id, &run_id);
+                    if continuing {
+                        lock(&inner.continuing_turns).insert(chat_id.clone());
+                    }
+                    let chat = chat_id.clone();
+                    let message_id = source_message_id.clone();
+                    let retry_protection = turn_protection.clone();
+                    tokio::spawn(async move {
+                        if let Err(err) = engine
+                            .dispatch_with(
+                                &chat,
+                                harness_id,
+                                resume_req,
+                                Some(message_id),
+                                true,
+                                retry_protection,
+                            )
+                            .await
+                        {
+                            tracing::error!(
+                                chat = %chat,
+                                error = %err,
+                                "mid-turn crash auto-resume dispatch failed"
+                            );
+                            engine.inner.set_notice(&chat, None);
+                            engine
+                                .inner
+                                .set_status(&chat, SessionStatus::Errored, false);
+                        }
+                    });
+                    return;
+                }
+            }
+        }
+
         // A steer boundary splits the assistant entry exactly where the fold resets.
         if let AgentEvent::Steered {
             next_assistant_message_id,
@@ -5420,6 +5765,7 @@ async fn drive_run(
             inner.note_message(&chat_id, &folded_text(&folded));
             folded.clear();
             dirty = false;
+            flushed_visible_in_turn = false;
             entry_id = next_assistant_message_id.clone().unwrap_or_else(new_id);
             segment_started = now_ms();
             // The elapsed timer is per user message, not per child process: a
@@ -5780,11 +6126,16 @@ async fn drive_run(
                 usage_reset_unknown = false;
                 folded.clear();
                 dirty = false;
+                flushed_visible_in_turn = false;
                 entry_id = new_id();
                 segment_started = now_ms();
                 // Resume-retry is strictly a first-turn concern.
                 saw_session_started = true;
                 idle_since = Some(tokio::time::Instant::now());
+                resume_state.parked_seq.store(
+                    if pending_steer { 0 } else { next_parked_seq() },
+                    std::sync::atomic::Ordering::Release,
+                );
                 reap_deferred_until = None;
                 self_continued_turn = false;
                 // Accepted steers still own this runtime. Publishing Idle
@@ -5802,6 +6153,9 @@ async fn drive_run(
                 if stopped_in_place {
                     turn.settle_stop();
                 }
+                if !pending_steer {
+                    inner.enforce_parked_budget(&chat_id);
+                }
                 continue;
             }
             final_completed_turn = completed_turn;
@@ -5811,10 +6165,30 @@ async fn drive_run(
             };
         }
 
-        if !folded.is_empty() && !dirty {
-            dirty = true;
-            flush_at =
-                tokio::time::Instant::now() + std::time::Duration::from_millis(STREAM_COMMIT_MS);
+        if !folded.is_empty() {
+            let first_visible_text = !flushed_visible_in_turn
+                && matches!(&event, AgentEvent::TextDelta { text } if !text.is_empty());
+            if first_visible_text {
+                // Publish the first visible word immediately instead of
+                // holding it for STREAM_COMMIT_MS (120ms). Subsequent chunks
+                // in the turn still coalesce at STREAM_COMMIT_MS.
+                if let Err(err) = sync_segment(
+                    doc_ref,
+                    &mut writer,
+                    &entry_id,
+                    &device_id,
+                    segment_started,
+                    &folded,
+                ) {
+                    tracing::warn!(chat = %chat_id, error = %err, "first-delta segment sync failed");
+                }
+                flushed_visible_in_turn = true;
+                dirty = false;
+            } else if !dirty {
+                dirty = true;
+                flush_at = tokio::time::Instant::now()
+                    + std::time::Duration::from_millis(STREAM_COMMIT_MS);
+            }
         }
     };
 

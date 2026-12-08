@@ -161,8 +161,10 @@ impl RuntimeControl {
     }
 
     /// Begin moving `session` on computer `id` to a device. Refuses when the
-    /// runtime cannot export a checkpoint, when another chat on the computer
-    /// is running (it is paused at the end), and when messages are queued.
+    /// runtime cannot export a checkpoint and when messages are queued.
+    /// Other chats on the computer keep running: the runtime refuses the
+    /// capture only when one works in the same folder, and completion leaves
+    /// the computer awake while any of them runs.
     pub async fn handoff_create(
         &self,
         id: &str,
@@ -211,10 +213,6 @@ impl RuntimeControl {
         }
         if let Some(code) = fence_tx(&mut tx, id, &request.session_id, now).await? {
             return Err(ApiError::conflict(code));
-        }
-        let others: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id<>$2 AND state IN ('queued','starting','running','waiting-input'))").bind(id).bind(&request.session_id).fetch_one(&mut *tx).await?;
-        if others {
-            return Err(ApiError::conflict(wire::OTHER_CHAT_RUNNING));
         }
         let queued: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND state='queued')").bind(id).bind(&request.session_id).fetch_one(&mut *tx).await?;
         if queued {

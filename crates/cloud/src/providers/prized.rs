@@ -29,6 +29,22 @@ const HOME: &str = "/home/prized/";
 /// Paid plans allow at most seven days of running time per resume.
 const MAX_RUNTIME_MIN: u32 = 7 * 24 * 60;
 
+pub const MANIFEST: super::manifest::ProviderManifest = super::manifest::ProviderManifest {
+    config: &[super::manifest::ConfigField::api_key("PRIZED_API_KEY")],
+    id: zuse_protocol::cloud_computers::ProviderId::Prized,
+    layout: super::manifest::MachineLayout::Home {
+        dir: "/home/prized/.zuse",
+    },
+    memory_sleep: false,
+    first_start: super::manifest::FirstStart::SnapshotResume,
+    initial_bootstrap: None,
+    artifact_binding: super::manifest::ArtifactBinding::Forbidden,
+    images: super::manifest::ImageStrategy::PausedFork,
+    running_limit: true,
+    legacy_controller: false,
+    archive_recovery: false,
+};
+
 pub struct Prized {
     pub(super) rest: Rest,
     edges: Mutex<HashMap<String, (Url, Instant)>>,
@@ -46,6 +62,10 @@ impl Prized {
             edges: Mutex::new(HashMap::new()),
             edge_origins: vec!["https://term.prized.dev".into()],
         })
+    }
+
+    pub fn from_config(config: &super::plugin::ProviderConfig) -> Result<Self, ProviderError> {
+        Self::new(config.api_key_for(MANIFEST.id)?)
     }
     fn machine(value: &Value) -> Result<Machine, ProviderError> {
         let id = text(value, "id")?;
@@ -458,5 +478,19 @@ impl Provider for Prized {
     }
     fn has_running_limit(&self) -> bool {
         true
+    }
+}
+
+pub struct Plugin;
+pub static PLUGIN: Plugin = Plugin;
+impl super::plugin::ProviderPlugin for Plugin {
+    fn manifest(&self) -> &'static super::manifest::ProviderManifest {
+        &MANIFEST
+    }
+    fn connect(
+        &self,
+        config: &super::plugin::ProviderConfig,
+    ) -> Result<std::sync::Arc<dyn super::contract::Provider>, ProviderError> {
+        Ok(std::sync::Arc::new(Prized::from_config(config)?))
     }
 }

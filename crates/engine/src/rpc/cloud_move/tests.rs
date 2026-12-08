@@ -45,6 +45,8 @@ struct Fake {
     interrupted: AtomicBool,
     export_error: Option<String>,
     failed: Mutex<Option<String>>,
+    /// What the computer saw of the chat's turn when the export began.
+    turn: super::super::handoff::HandoffTurn,
 }
 
 #[async_trait::async_trait]
@@ -85,7 +87,7 @@ impl Server for Fake {
         }
         let capture = self
             .source
-            .capture_chat_handoff(&handoff.session_id)
+            .capture_chat_handoff(&handoff.session_id, self.turn)
             .await
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         let bytes = std::fs::read(capture.checkpoint.file.path())?;
@@ -187,9 +189,13 @@ async fn storage(objects: Arc<Mutex<BTreeMap<u64, Vec<u8>>>>) -> String {
 }
 
 fn engine(root: &Path) -> crate::EngineCore {
+    engine_with(root, Arc::new(HarnessRegistry::new()))
+}
+
+fn engine_with(root: &Path, registry: Arc<HarnessRegistry>) -> crate::EngineCore {
     crate::EngineCore::assemble_with_profile(
         crate::EngineProfile::local(root).unwrap(),
-        Arc::new(HarnessRegistry::new()),
+        registry,
         HarnessId::Mock,
         None,
     )
@@ -228,6 +234,19 @@ fn entry(
 /// it with every kind of change, and a chat whose transcript has a full
 /// tool result saved.
 async fn world(export_error: Option<&str>) -> World {
+    world_with(
+        export_error,
+        Arc::new(HarnessRegistry::new()),
+        Default::default(),
+    )
+    .await
+}
+
+async fn world_with(
+    export_error: Option<&str>,
+    registry: Arc<HarnessRegistry>,
+    turn: super::super::handoff::HandoffTurn,
+) -> World {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().to_path_buf();
     let origin_repo = root.join("host/acme/app.git");
@@ -342,7 +361,7 @@ async fn world(export_error: Option<&str>) -> World {
         doc.doc().push_message(&message).unwrap();
     }
 
-    let destination = engine(&root.join("device/data"));
+    let destination = engine_with(&root.join("device/data"), registry);
     let objects = Arc::new(Mutex::new(BTreeMap::new()));
     let origin = storage(objects.clone()).await;
     let url = origin_repo.to_string_lossy().into_owned();
@@ -372,6 +391,7 @@ async fn world(export_error: Option<&str>) -> World {
         interrupted: AtomicBool::new(false),
         export_error: export_error.map(str::to_owned),
         failed: Mutex::new(None),
+        turn,
     });
     World {
         _temporary: temporary,
@@ -573,6 +593,17 @@ async fn a_cloud_chat_moves_into_a_worktree_of_the_users_clone_with_its_history_
     assert!(note.contains("Untracked, still untracked: notes.txt"));
     assert!(note.contains("ignored by .gitignore"), "{note}");
 
+    // The turn was idle on the computer: nothing starts here on its own.
+    let queue = world
+        .destination
+        .doc_host
+        .open(&chat_id)
+        .unwrap()
+        .doc()
+        .read_queue()
+        .unwrap();
+    assert!(queue.is_empty());
+
     // The computer was told; the same request returns the same chat.
     assert_eq!(world.fake.handoff.lock().unwrap().state, State::Completed);
     let again = run(&world, &home).await;
@@ -608,4 +639,140 @@ async fn a_refused_export_leaves_the_chat_on_its_computer() {
     assert!(!home.join("zuse").exists());
     world.source.sessions.shutdown().await;
     world.destination.sessions.shutdown().await;
+}
+
+/// Records each prompt the agent is given.
+struct Prompts(Arc<Mutex<Vec<String>>>);
+
+#[async_trait::async_trait]
+impl zuse_providers::Harness for Prompts {
+    fn id(&self) -> HarnessId {
+        HarnessId::Mock
+    }
+    fn display_name(&self) -> &str {
+        "Prompt fixture"
+    }
+    fn supports_steering(&self) -> bool {
+        false
+    }
+    fn steering_mode(&self) -> zuse_protocol::SteeringMode {
+        zuse_protocol::SteeringMode::TurnBoundary
+    }
+    fn reasoning_levels(&self) -> &[zuse_protocol::ReasoningLevel] {
+        &[]
+    }
+    async fn models(&self) -> Result<Vec<zuse_protocol::Model>, zuse_providers::HarnessError> {
+        Ok(vec![])
+    }
+    async fn run(
+        &self,
+        request: zuse_protocol::RunRequest,
+        mut controls: zuse_providers::RunControls,
+    ) -> Result<
+        futures::stream::BoxStream<'static, Result<AgentEvent, zuse_providers::HarnessError>>,
+        zuse_providers::HarnessError,
+    > {
+        self.0.lock().unwrap().push(request.prompt);
+        // A message sent while the runtime is still warm arrives here.
+        let prompts = self.0.clone();
+        tokio::spawn(async move {
+            while let Some(message) = controls.steering.recv().await {
+                prompts.lock().unwrap().push(message.prompt);
+            }
+        });
+        Ok(futures::stream::iter(vec![Ok(AgentEvent::Done {
+            status: zuse_protocol::DoneStatus::Completed,
+            result: None,
+            error: None,
+            session_id: None,
+        })])
+        .boxed())
+    }
+}
+
+#[tokio::test]
+async fn a_turn_the_move_stopped_continues_on_the_device_then_its_queue_runs() {
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let registry = Arc::new(HarnessRegistry::new());
+    registry.register(Arc::new(Prompts(prompts.clone())));
+    let turn = super::super::handoff::HandoffTurn {
+        interrupted: true,
+        approval_cancelled: true,
+    };
+    let world = world_with(None, registry, turn).await;
+    let mut queued = zuse_doc::QueuedMessage::new("q-docs", "Then update the docs", "cloud");
+    queued.issued_at = 5;
+    // Queued behind the turn on the computer (paused there, as the
+    // handoff's stop leaves it).
+    world
+        .source
+        .doc_host
+        .queue_moved_rows("session-1", &[queued])
+        .unwrap();
+    let home = world.root.join("device/home");
+    let done = run(&world, &home).await;
+    assert_eq!(done.stage, MoveStage::Done, "{:?}", done.error);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while prompts.lock().unwrap().len() < 2 {
+        if Instant::now() >= deadline {
+            let doc = world
+                .destination
+                .doc_host
+                .open(&moved_chat_id(HANDOFF))
+                .unwrap();
+            panic!(
+                "{:?} queue={:?} paused={} status={:?}",
+                prompts.lock().unwrap(),
+                doc.doc().read_queue().unwrap(),
+                doc.queue_paused(),
+                world
+                    .destination
+                    .sessions
+                    .session_status(&moved_chat_id(HANDOFF))
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let prompts = prompts.lock().unwrap().clone();
+    // First the stopped turn continues, led by what moved and what the
+    // move did to the turn; then the message queued on the computer.
+    assert!(prompts[0].contains("<handoff>"), "{}", prompts[0]);
+    assert!(
+        prompts[0].contains("stopped your last turn"),
+        "{}",
+        prompts[0]
+    );
+    assert!(prompts[0].contains("approval or question was cancelled"));
+    assert!(prompts[0].ends_with(CONTINUE_PROMPT), "{}", prompts[0]);
+    assert!(
+        prompts[1].contains("Then update the docs"),
+        "{}",
+        prompts[1]
+    );
+    assert!(!prompts[1].contains("<handoff>"));
+    world.source.sessions.shutdown().await;
+    world.destination.sessions.shutdown().await;
+}
+
+#[test]
+fn only_an_interrupted_turn_continues_on_its_own() {
+    let queued = serde_json::json!([{"id": "q1", "text": "Next", "issuedAt": 3}]);
+    let (rows, paused) = moved_queue(
+        &serde_json::json!({"interrupted": true, "queued": queued, "queuePaused": true}),
+        "chat",
+        "device",
+    );
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].text, CONTINUE_PROMPT);
+    assert_eq!((rows[1].id.as_str(), rows[1].issued_at), ("q1", 3));
+    assert!(!paused);
+    let (rows, paused) = moved_queue(
+        &serde_json::json!({"interrupted": false, "queued": queued, "queuePaused": true}),
+        "chat",
+        "device",
+    );
+    assert_eq!(rows.len(), 1);
+    assert!(paused, "the source's pause moves with its messages");
+    let (rows, _) = moved_queue(&serde_json::json!({"version": 2}), "chat", "device");
+    assert!(rows.is_empty(), "older checkpoints start nothing");
 }

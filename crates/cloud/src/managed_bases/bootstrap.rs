@@ -95,11 +95,8 @@ impl InitialRuntimeBootstrap {
         pins
     }
     pub fn valid(&self, provider: ProviderId) -> bool {
-        matches!(
-            (provider, self.mode.as_str()),
-            (ProviderId::Boxd, "stopped-memory-snapshot-v1")
-                | (ProviderId::Boat, "post-hydration-first-start-v1")
-        ) && self.version == 1
+        crate::providers::manifest::manifest(provider).initial_bootstrap == Some(self.mode.as_str())
+            && self.version == 1
             && self.pins().valid()
     }
     /// Base registration only: the installed manifest is base sanitation
@@ -174,9 +171,11 @@ pub const BOAT_SETTLE_WAIT_SECONDS: u32 = 15;
 impl Request {
     pub fn valid(&self) -> bool {
         self.version == 1
-            && matches!(self.provider, ProviderId::Boxd | ProviderId::Boat)
+            && crate::providers::manifest::manifest(self.provider)
+                .initial_bootstrap
+                .is_some()
             && (!matches!(self.purpose, Purpose::RetainedResume)
-                || self.provider == ProviderId::Boat)
+                || crate::providers::manifest::manifest(self.provider).guest_start())
             && self.generation > 0
             && identifier(&self.operation_id, 160)
             && identifier(&self.workspace_id, 180)

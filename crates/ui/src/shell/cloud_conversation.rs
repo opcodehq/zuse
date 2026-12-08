@@ -332,6 +332,7 @@ impl CloudConversation {
                 _ => {}
             }),
             cx.subscribe(&transcript, |this: &mut Self, _, event, cx| match event {
+                crate::transcript::TranscriptEvent::LoadEarlierHistory => this.load_older(cx),
                 crate::transcript::TranscriptEvent::StageContext(context) => {
                     this.composer.update(cx, |composer, cx| {
                         composer.stage_context(context.clone(), cx)
@@ -1780,6 +1781,18 @@ impl Render for CloudConversation {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx).clone();
         self.sync_progress(cx);
+        let saved_history = (self.availability.owner()
+            && self.state.read(cx).engine().is_none()
+            && !self.history.retains_complete_live()
+            && self
+                .history
+                .head
+                .as_ref()
+                .is_some_and(|head| head.older_message_sequence.is_some()))
+        .then_some(self.history.older_read.is_some());
+        self.transcript.update(cx, |transcript, cx| {
+            transcript.set_saved_history(saved_history, cx)
+        });
         let composer_visible = self.availability.owner() && self.computer.composer_enabled();
         let composer_width =
             settings::current(cx).transcript_width + 2. * crate::composer::COMPOSER_OUTER_PAD;
@@ -1796,7 +1809,6 @@ impl Render for CloudConversation {
             .flex()
             .flex_col()
             .pt(px(Theme::SESSION_TITLEBAR_HEIGHT))
-            .children(self.render_older_history(cx))
             .child(div().flex_1().min_h_0().child(self.transcript.clone()))
             .when(show_tray || composer_visible, |view| {
                 view.child(

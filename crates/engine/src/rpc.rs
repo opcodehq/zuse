@@ -56,6 +56,7 @@ mod attention_tests;
 mod automations;
 #[cfg(unix)]
 mod cloud_move;
+mod code_reviews;
 mod creation_sources;
 mod desktop_import;
 mod dictation;
@@ -767,6 +768,7 @@ enum MutateParams {
 pub struct EngineRpc {
     analytics: Option<zuse_analytics::Analytics>,
     archives: crate::archives::Archives,
+    code_reviews: crate::code_reviews::CodeReviews,
     usage: Option<crate::usage::Usage>,
     paired_usage: usage::PairedUsageCache,
     pairings: Option<zuse_remote::authority::Authority>,
@@ -837,9 +839,11 @@ impl EngineRpc {
         };
         let github = GitHubCli::new().with_store(repos.data_dir());
         let archives = crate::archives::Archives::new(repos.data_dir());
+        let code_reviews = crate::code_reviews::CodeReviews::new(repos.data_dir());
         Self {
             analytics: None,
             archives,
+            code_reviews,
             usage: None,
             paired_usage: Default::default(),
             pairings: None,
@@ -3090,8 +3094,21 @@ impl EngineRpc {
         ) {
             return self.git_workspace(method, params).await;
         }
+        if matches!(
+            method,
+            methods::GET_CODE_REVIEW_SETUP
+                | methods::START_CODE_REVIEW
+                | methods::LIST_CODE_REVIEWS
+                | methods::GET_CODE_REVIEW
+                | methods::CANCEL_CODE_REVIEW
+        ) {
+            return self.code_review(method, params).await;
+        }
         let _filesystem_admission = if spec.admission == methods::Admission::Filesystem {
-            let lease = self.sessions.filesystem_admission().await;
+            let lease = match params["chatId"].as_str() {
+                Some(id) => self.sessions.chat_admission(id).await,
+                None => self.sessions.filesystem_admission().await,
+            };
             if let Some(id) = params["chatId"].as_str() {
                 if self
                     .workspace
@@ -3306,7 +3323,13 @@ impl EngineRpc {
                 let request: zuse_protocol::usage::Request = parse_params(params)?;
                 let spaces = self.workspace.read_spaces().map_err(failed)?;
                 usage
-                    .handle(method, request, &spaces, self.doc_host.device_id())
+                    .handle(
+                        method,
+                        request,
+                        &self.workspace,
+                        &spaces,
+                        self.doc_host.device_id(),
+                    )
                     .await
             }
             zuse_protocol::control::API_INFO => {
@@ -6621,6 +6644,21 @@ impl EngineRpc {
                     .close(&p.terminal_id)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "ok": true }))
+            }
+            methods::LIST_PICKER_LABELS => {
+                RpcReply::value(&crate::picker_labels::list(self.repos.data_dir()).map_err(failed)?)
+            }
+            methods::SET_PICKER_LABEL => {
+                #[derive(Deserialize)]
+                struct P {
+                    key: String,
+                    label: String,
+                }
+                let p: P = parse_params(params)?;
+                RpcReply::value(
+                    &crate::picker_labels::set(self.repos.data_dir(), &p.key, &p.label)
+                        .map_err(failed)?,
+                )
             }
             methods::LIST_AGENT_ACCOUNTS => {
                 let p: ListAgentAccountsParams = parse_params(params)?;

@@ -225,16 +225,19 @@ impl RuntimeControl {
         );
         let mut backend = crate::project_caches::backends::Registry::new(bundles.clone());
         if enabled || boxd_owned {
-            let key = std::env::var("BOXD_API_KEY")
-                .map_err(|_| ApiError::unavailable("project_preparation_boxd_not_configured"))?;
-            let mut provider =
-                crate::providers::boxd::Boxd::new(key, std::env::var("BOXD_ORG").ok())
-                    .map_err(|_| ApiError::unavailable("project_preparation_provider_invalid"))?;
-            if let Ok(base) = std::env::var("BOXD_BASE_URL") {
-                provider = provider
-                    .with_base_url(&base)
-                    .map_err(|_| ApiError::unavailable("project_preparation_provider_invalid"))?;
-            }
+            use crate::providers::plugin::{ConfigError, ProviderConfig};
+            let invalid = || ApiError::unavailable("project_preparation_provider_invalid");
+            let config =
+                ProviderConfig::managed(&crate::providers::boxd::MANIFEST).map_err(|error| {
+                    match error {
+                        ConfigError::Missing(_) => {
+                            ApiError::unavailable("project_preparation_boxd_not_configured")
+                        }
+                        ConfigError::Empty(_) | ConfigError::Unknown => invalid(),
+                    }
+                })?;
+            let provider =
+                crate::providers::boxd::Boxd::from_config(&config).map_err(|_| invalid())?;
             backend.register(
                 zuse_protocol::cloud_computers::ProviderId::Boxd,
                 Arc::new(crate::project_caches::boxd::BoxdPreparation::new(

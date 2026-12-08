@@ -2331,6 +2331,7 @@ pub struct Shell {
     remote_workspaces: Vec<remote_workspaces::Workspace>,
     active_remote_workspace: Option<usize>,
     sidebar_project_catalog: Vec<zuse_protocol::Space>,
+    sidebar_computer_sources: Vec<remote_workspaces::ComputerSourceRef>,
     sidebar_owner: Option<gpui::WeakEntity<Shell>>,
     sidebar_is_active: bool,
     local_computer_collapsed: bool,
@@ -3426,6 +3427,7 @@ impl Shell {
             remote_workspaces: Vec::new(),
             active_remote_workspace: None,
             sidebar_project_catalog: Vec::new(),
+            sidebar_computer_sources: Vec::new(),
             sidebar_owner: None,
             sidebar_is_active: true,
             local_computer_collapsed: false,
@@ -5463,7 +5465,8 @@ impl Shell {
                 self.run_ui_block_plugin_action(action.clone(), cx)
             }
             // A cloud chat's own conversation answers its not-sent line.
-            TranscriptEvent::RetryNotSent
+            TranscriptEvent::LoadEarlierHistory
+            | TranscriptEvent::RetryNotSent
             | TranscriptEvent::RemoveNotSent
             | TranscriptEvent::FocusRefusedDraft => {}
         }
@@ -6510,6 +6513,7 @@ impl Shell {
         let shell = cx.weak_entity();
         crate::toast::error_with_action(
             cx,
+            Some("Couldn’t archive session"),
             message,
             chat_id.clone(),
             "Force delete…",
@@ -15066,6 +15070,15 @@ impl Shell {
             // No label: the QuestionPanel right below IS the awaiting-input
             // surface — a strip caption above it was redundant (user request).
             Indicator::AwaitingInput => strip.into_any_element(),
+            Indicator::Errored
+                if crate::composer::tray::latest_transcript_error(&state.transcript)
+                    .is_some_and(|(_, message)| {
+                        crate::composer::tray::classify_provider_error(&message)
+                            == crate::composer::tray::ProviderErrorKind::UsageLimit
+                    }) =>
+            {
+                strip.into_any_element()
+            }
             Indicator::Errored => strip
                 .text_color(theme.danger)
                 .child(SharedString::from("Run failed"))
@@ -16519,6 +16532,7 @@ impl Render for Shell {
         self.restore_computers(cx);
         self.reconcile_computer_identities(cx);
         self.sync_computer_choices(cx);
+        self.sync_sidebar_computer_sources(cx);
         self.persist_computers(cx);
         if let Some(index) = self.active_remote_workspace {
             let remote = self.remote_workspaces[index].shell.clone();
@@ -18140,6 +18154,10 @@ impl Shell {
             });
         } else if route.ends_with("palette-menu") {
             self.toggle_command_palette(window, cx);
+        } else if route.ends_with("handoff-menu") {
+            // The environment card of a local chat whose turn is running;
+            // `stopping-handoff-menu` shows the handoff stopping it.
+            self.fixture_running_handoff(route.ends_with("stopping-handoff-menu"), cx);
         } else if route.ends_with("sidebar-view-menu") {
             self.open_sidebar_view_menu(window, cx);
         } else if route.ends_with("branch-menu") {

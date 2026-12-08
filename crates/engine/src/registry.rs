@@ -931,7 +931,12 @@ pub fn default_registry() -> HarnessRegistry {
             name: "Antigravity".into(),
             supports_steering: true,
             steering_mode: SteeringMode::TurnBoundary,
-            reasoning_levels: Vec::new(),
+            reasoning_levels: vec![
+                ReasoningLevel::Low,
+                ReasoningLevel::Medium,
+                ReasoningLevel::High,
+                ReasoningLevel::XHigh,
+            ],
             installed: true,
             can_install: false,
             enabled: None,

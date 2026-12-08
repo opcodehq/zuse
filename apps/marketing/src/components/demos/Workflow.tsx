@@ -1,18 +1,47 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AppIcon, PROVIDERS, type Provider } from "./zuse-ui";
+import { BRANDS, Brand, type BrandName } from "./brands";
+import { AppIcon } from "./zuse-ui";
 
 // From one prompt to a merged pull request, as a diagram: what goes in on the
 // left, the task fanning out to agents in the middle, what comes out on the
 // right. The middle card works through its steps on a loop; hovering any
 // card lights the lines it is wired to.
 
-const TASKS = [
-	{ label: "Reproduce the redirect loop", agent: "claude" as Provider },
-	{ label: "Patch the expired-session check", agent: "claude" as Provider },
-	{ label: "Add regression tests", agent: "codex" as Provider },
-	{ label: "Update the login copy", agent: "gemini" as Provider },
-	{ label: "Verify in the browser", agent: "codex" as Provider },
-	{ label: "Open pull request #482", agent: "claude" as Provider },
+const TASKS: { label: string; agent: BrandName; time: string }[] = [
+	{ label: "Reproduce the redirect loop", agent: "claude", time: "18s" },
+	{ label: "Patch the expired-session check", agent: "claude", time: "41s" },
+	{ label: "Add regression tests", agent: "codex", time: "33s" },
+	{ label: "Update the login copy", agent: "antigravity", time: "9s" },
+	{ label: "Verify in the browser", agent: "codex", time: "26s" },
+	{ label: "Open pull request #482", agent: "claude", time: "4s" },
+];
+
+const SUBS: { brand: BrandName; plan: string }[] = [
+	{ brand: "claude", plan: "Max plan" },
+	{ brand: "codex", plan: "ChatGPT Pro" },
+	{ brand: "antigravity", plan: "Google AI Pro" },
+];
+
+const TOOLS: { label: string; brand?: BrandName; img?: string; glyph?: string }[] = [
+	{ label: "GitHub", brand: "github" },
+	{ label: "Linear", brand: "linear" },
+	{ label: "Sentry", img: "/brands/sentry.svg" },
+	{ label: "Notion", brand: "notion" },
+	{ label: "/review-pr", glyph: "/" },
+	{ label: "postgres", glyph: "{}" },
+];
+
+const SOURCES: { label: string; brand?: BrandName }[] = [
+	{ label: "Desktop" },
+	{ label: "Slack", brand: "slack" },
+	{ label: "Linear", brand: "linear" },
+	{ label: "GitHub", brand: "github" },
+];
+
+const CHECKS = [
+	{ name: "Unit tests", result: "124 passed" },
+	{ name: "Browser check", result: "verified" },
+	{ name: "CI", result: "3m 12s" },
 ];
 
 const INPUTS = ["subs", "tools", "prompt"] as const;
@@ -102,110 +131,166 @@ export default function Workflow() {
 				))}
 			</svg>
 
-			<div className="relative grid gap-5 lg:grid-cols-[minmax(0,300px)_minmax(0,360px)_minmax(0,300px)] lg:items-center lg:justify-between">
+			<div className="relative grid gap-5 lg:grid-cols-[minmax(0,300px)_minmax(0,370px)_minmax(0,300px)] lg:items-center lg:justify-between">
 				<div className="grid gap-4">
 					<div className="wf-card" {...bind("subs")}>
-						<WfLabel icon="automation">Bring your existing subscriptions</WfLabel>
-						<div className="mt-3 flex gap-2">
-							{(Object.keys(PROVIDERS) as Provider[]).map((p) => (
-								<span key={p} className="wf-tile" title={PROVIDERS[p].label} style={{ color: PROVIDERS[p].color ?? "var(--ink)" }}>
-									<AppIcon name={p} size={16} />
-								</span>
+						<WfLabel icon="automation" meta="3 connected">Your existing subscriptions</WfLabel>
+						<ul className="wf-list mt-3">
+							{SUBS.map((sub) => (
+								<li key={sub.brand} className="wf-li">
+									<span className="wf-li-logo">
+										<Brand name={sub.brand} size={14} />
+									</span>
+									<span className="text-ink truncate font-medium">{BRANDS[sub.brand].label}</span>
+									<span className="text-faint truncate">{sub.plan}</span>
+									<span className="wf-on ml-auto" />
+								</li>
 							))}
-						</div>
+						</ul>
 					</div>
 					<div className="wf-card" {...bind("tools")}>
-						<WfLabel icon="folder">Repos, skills and MCP servers</WfLabel>
-						<div className="mt-3 flex flex-wrap gap-1.5">
-							{["GitHub", "Linear", "Sentry", "Skills", "MCP servers"].map((name) => (
-								<span key={name} className="wf-chip">
-									{name}
-									<span className="wf-on" />
+						<WfLabel icon="folder" meta="acme/web">Repos, skills and MCP servers</WfLabel>
+						<div className="mt-3 grid grid-cols-2 gap-1.5">
+							{TOOLS.map((tool) => (
+								<span key={tool.label} className="wf-chip">
+									{tool.brand ? (
+										<Brand name={tool.brand} size={12} />
+									) : tool.img ? (
+										<img src={tool.img} alt="" width={12} height={12} className="rounded-[3px]" />
+									) : (
+										<span className="wf-glyph">{tool.glyph}</span>
+									)}
+									<span className="truncate">{tool.label}</span>
+									<span className="wf-on ml-auto" />
 								</span>
 							))}
 						</div>
 					</div>
 					<div className="wf-card" {...bind("prompt")}>
 						<WfLabel icon="chat">Describe it anywhere</WfLabel>
-						<div className="wf-input mt-3">
+						<div className="wf-sources mt-3">
+							{SOURCES.map((src, i) => (
+								<span key={src.label} className="wf-source" data-on={i === 0 || undefined}>
+									{src.brand ? <Brand name={src.brand} size={11} /> : <AppIcon name="monitor" size={11} />}
+									{src.label}
+								</span>
+							))}
+						</div>
+						<div className="wf-input mt-2">
 							<span className="truncate">Fix the login redirect loop</span>
 							<span className="wf-send">
 								<AppIcon name="arrowUp" size={12} />
 							</span>
 						</div>
+						<p className="text-faint mt-2 flex items-center gap-1.5 font-mono text-[10.5px]">
+							<AppIcon name="branch" size={10} />
+							acme/web · main · worktree
+						</p>
 					</div>
 				</div>
 
 				<div className="wf-card wf-task" {...bind("task")}>
 					<div className="flex items-center gap-3">
 						<span className="wf-logo">
-							<img src="/app-icon.png" alt="" width={28} height={28} />
+							<img src="/app-icon.png" alt="" width={30} height={30} />
 						</span>
-						<div className="min-w-0">
+						<div className="min-w-0 flex-1">
 							<p className="text-ink truncate text-[15px] font-medium">Fix login redirect loop</p>
-							<p className="text-muted text-xs">Zuse · {complete ? "done" : "3 agents running"}</p>
+							<p className="text-muted flex items-center gap-1.5 text-xs">
+								{complete ? <span className="wf-on" /> : <span className="wf-pulse" />}
+								{complete ? "Done · ready for review" : "3 agents running"}
+							</p>
 						</div>
+						<span className="wf-timer">{clock(shown)}</span>
 					</div>
-					<ol className="mt-4 grid gap-0.5">
+					<div className="mt-3 flex flex-wrap gap-1.5">
+						<span className="wf-tag">
+							<AppIcon name="branch" size={10} />
+							zuse/fix-login
+						</span>
+						<span className="wf-tag">worktree</span>
+						<span className="wf-tag wf-tag-agents">
+							{(["claude", "codex", "antigravity"] as BrandName[]).map((b) => (
+								<Brand key={b} name={b} size={10} />
+							))}
+						</span>
+					</div>
+					<ol className="mt-3 grid gap-0.5">
 						{TASKS.map((task, i) => {
 							const state = i < shown ? "done" : i === shown ? "now" : "todo";
 							return (
 								<li key={task.label} className="wf-step" data-state={state}>
 									<StepMark state={state} />
 									<span className="flex-1 truncate">{task.label}</span>
-									<span className="wf-agent" style={{ color: PROVIDERS[task.agent].color ?? "var(--ink)" }}>
-										<AppIcon name={task.agent} size={12} />
+									<span className="wf-step-time">{state === "done" ? task.time : state === "now" ? "…" : ""}</span>
+									<span className="wf-agent">
+										<Brand name={task.agent} size={12} />
 									</span>
 								</li>
 							);
 						})}
 					</ol>
-					<div className="mt-4">
+					<div className="wf-task-foot mt-3">
 						<div className="wf-bar">
 							<span style={{ width: `${(shown / TASKS.length) * 100}%` }} />
 						</div>
-						<p className="text-faint mt-2 font-mono text-[11px]">
-							{shown} of {TASKS.length} steps done
+						<p className="text-faint mt-2 flex justify-between font-mono text-[11px]">
+							<span>
+								{shown} of {TASKS.length} steps
+							</span>
+							<span>
+								<span className="text-[#15803d] dark:text-[#4ade80]">+{Math.round((42 * shown) / TASKS.length)}</span>{" "}
+								<span className="text-[#b91c1c] dark:text-[#f87171]">−{Math.round((8 * shown) / TASKS.length)}</span> · 5 files
+							</span>
 						</p>
 					</div>
 				</div>
 
 				<div className="grid gap-4">
 					<div className="wf-card" {...bind("pr")}>
-						<WfLabel icon="pullRequest">A green pull request</WfLabel>
-						<div className="mt-3 flex items-center gap-2 text-sm">
-							<span className="text-ink truncate font-medium">Fix redirect loop</span>
-							<span className="text-faint ml-auto font-mono text-xs">#482</span>
+						<WfLabel icon="pullRequest" meta="#482">A green pull request</WfLabel>
+						<div className="mt-3 flex items-center gap-2">
+							<span className="wf-pr-state" data-ready={complete || undefined}>
+								<AppIcon name="pullRequest" size={11} />
+								{complete ? "Ready" : "Draft"}
+							</span>
+							<span className="text-ink truncate text-sm font-medium">Fix redirect loop</span>
 						</div>
-						<p className="mt-1 font-mono text-[11px]">
+						<p className="text-faint mt-1.5 truncate font-mono text-[11px]">
 							<span className="text-[#15803d] dark:text-[#4ade80]">+42</span>{" "}
-							<span className="text-[#b91c1c] dark:text-[#f87171]">−8</span>
-							<span className="text-faint"> · zuse/fix-login → main</span>
+							<span className="text-[#b91c1c] dark:text-[#f87171]">−8</span> · zuse/fix-login → main
 						</p>
-						<div className="mt-3 flex gap-1.5">
-							{["Tests", "Browser", "CI"].map((c) => (
-								<span key={c} className="wf-chip" data-ok={complete || undefined}>
+						<ul className="wf-checks mt-3">
+							{CHECKS.map((c) => (
+								<li key={c.name}>
 									<StepMark state={complete ? "done" : "now"} small />
-									{c}
-								</span>
+									<span className="text-ink-2">{c.name}</span>
+									<span className="text-faint ml-auto font-mono text-[10.5px]">{complete ? c.result : "running"}</span>
+								</li>
 							))}
-						</div>
+						</ul>
 						<div className="wf-merge mt-3" data-ready={complete || undefined}>
 							<AppIcon name="pullRequest" size={12} />
 							Squash and merge
 						</div>
 					</div>
 					<div className="wf-card" {...bind("preview")}>
-						<WfLabel icon="monitor">A preview of every change</WfLabel>
+						<WfLabel icon="monitor" meta={complete ? "Live" : "Building"}>A preview of every change</WfLabel>
 						<div className="wf-browser mt-3">
 							<div className="wf-browser-bar">
 								<span className="wf-dots" />
-								<span className="font-mono">pr-482.zuse.dev</span>
+								<span className="wf-url">
+									<svg viewBox="0 0 16 16" width="8" height="8" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+										<rect x="3.5" y="7" width="9" height="6.5" rx="1.5" />
+										<path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
+									</svg>
+									pr-482.zuse.dev/login
+								</span>
 							</div>
-							<div className="grid gap-2 p-3">
+							<div className="grid gap-1.5 p-3">
 								<p className="wf-notice">Your session expired. Sign in again.</p>
-								<span className="wf-field" />
-								<span className="wf-field" />
+								<span className="wf-field">you@acme.com</span>
+								<span className="wf-field">••••••••••</span>
 								<span className="wf-button">Sign in</span>
 							</div>
 						</div>
@@ -216,13 +301,19 @@ export default function Workflow() {
 	);
 }
 
-function WfLabel({ icon, children }: { icon: Parameters<typeof AppIcon>[0]["name"]; children: string }) {
+function clock(steps: number) {
+	const sec = 14 + steps * 19;
+	return `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
+}
+
+function WfLabel({ icon, meta, children }: { icon: Parameters<typeof AppIcon>[0]["name"]; meta?: string; children: string }) {
 	return (
 		<p className="text-ink flex items-center gap-2 text-sm font-medium">
 			<span className="wf-icon">
 				<AppIcon name={icon} size={12} />
 			</span>
-			{children}
+			<span className="truncate">{children}</span>
+			{meta && <span className="wf-meta">{meta}</span>}
 		</p>
 	);
 }

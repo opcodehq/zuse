@@ -1662,8 +1662,11 @@ async fn run_session(session: Session) {
         )
     });
     if !idle {
-        if let Some(funding) = funding
-            && !send(&event_tx, funding_event(funding)).await
+        if !send(
+            &event_tx,
+            turn_usage_event(funding, service_tier(&live).as_deref()),
+        )
+        .await
         {
             shutdown_child(&mut child, kill_grace).await;
             return;
@@ -2532,9 +2535,20 @@ fn send_turn_interrupt(client: &RpcClient, thread_id: &str, turn: String) {
     });
 }
 
-fn funding_event(funding: zuse_protocol::usage::FundingSource) -> AgentEvent {
+fn turn_usage_event(
+    funding: Option<zuse_protocol::usage::FundingSource>,
+    tier: Option<&str>,
+) -> AgentEvent {
+    let mut details = serde_json::Map::new();
+    if let Some(funding) = funding {
+        details.insert("fundingSource".into(), json!(funding));
+    }
+    details.insert(
+        "serviceTier".into(),
+        Value::String(tier.unwrap_or("standard").to_owned()),
+    );
     AgentEvent::RequestUsage {
-        details: json!({"fundingSource": funding}),
+        details: Value::Object(details),
     }
 }
 
@@ -2553,17 +2567,19 @@ async fn steer_as_new_turn(
     // A retained app-server keeps its in-memory auth across machine sleep.
     // Refresh the explicitly selected connection before starting the next
     // turn, using its supported login RPC rather than changing process env.
+    let mut funding = None;
     if let Some(credentials) = credentials {
-        let funding = match auth::login_before_turn(client, credentials).await {
-            Ok(funding) => funding,
+        match auth::login_before_turn(client, credentials).await {
+            Ok(source) => funding = Some(source),
             Err(error) => {
                 let _ = event_tx.send(Err(error)).await;
                 return false;
             }
-        };
-        if !send(event_tx, funding_event(funding)).await {
-            return false;
         }
+    }
+    let tier = params.get("serviceTier").and_then(Value::as_str);
+    if !send(event_tx, turn_usage_event(funding, tier)).await {
+        return false;
     }
     match start_turn(client, params).await {
         Ok(id) => {

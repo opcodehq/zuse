@@ -2,6 +2,7 @@
 //! install as root (a `zuse` task user, /usr/local, sudo). Prized has no root:
 //! its base installs under /home/prized/.zuse and is driven by one entry
 //! point, `zuse-launch`, which also restarts the supervisor after a cold boot.
+use crate::providers::manifest::MachineLayout;
 use zuse_protocol::cloud_computers::ProviderId;
 
 const HOME_ROOT: &str = "/home/prized/.zuse";
@@ -13,9 +14,9 @@ pub(crate) enum Layout {
 }
 impl Layout {
     pub(crate) fn for_provider(provider: ProviderId) -> Self {
-        match provider {
-            ProviderId::Prized => Self::Home,
-            _ => Self::Root,
+        match crate::providers::manifest::manifest(provider).layout {
+            MachineLayout::Home { .. } => Self::Home,
+            MachineLayout::Root => Self::Root,
         }
     }
     pub(crate) fn runtime_binary(self) -> &'static str {
@@ -82,6 +83,26 @@ impl Layout {
             Self::Home => {
                 "ZUSE_USER_DATA=/home/prized/.zuse-data ZUSE_RECOVERY_STATUS_ROOT=/home/prized/.zuse/recovery /home/prized/.zuse/lib/launch-rust-recovery"
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn home_root_is_the_manifest_home_dir() {
+        assert_eq!(
+            crate::providers::manifest::manifest(ProviderId::Prized).layout,
+            MachineLayout::Home { dir: HOME_ROOT }
+        );
+        for id in ProviderId::ALL {
+            let expected = if id == ProviderId::Prized {
+                Layout::Home
+            } else {
+                Layout::Root
+            };
+            assert_eq!(Layout::for_provider(id), expected);
         }
     }
 }

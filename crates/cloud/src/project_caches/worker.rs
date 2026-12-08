@@ -58,7 +58,9 @@ impl PreparationPlan {
             {
                 return Err(ApiError::conflict("project_cache_artifact_binding_invalid"));
             }
-        } else if self.identity.provider == zuse_protocol::cloud_computers::ProviderId::E2b {
+        } else if crate::providers::manifest::manifest(self.identity.provider)
+            .requires_artifact_binding()
+        {
             return Err(ApiError::conflict(
                 "project_cache_artifact_binding_required",
             ));
@@ -866,7 +868,8 @@ impl CacheControl {
                             ));
                         }
                     }
-                    if plan.identity.provider == zuse_protocol::cloud_computers::ProviderId::E2b
+                    if crate::providers::manifest::manifest(plan.identity.provider)
+                        .requires_artifact_binding()
                         && artifact_binding.is_none()
                     {
                         return Err(ApiError::conflict(
