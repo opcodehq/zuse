@@ -298,6 +298,8 @@
 .ws-diff-comment .ws-markdown h3 { margin: 0 0 4px; font-size: var(--text-sm); }
 .ws-diff-line[data-kind="del"] { background: color-mix(in srgb, var(--danger) 11%, transparent); }
 .ws-diff-line[data-kind="meta"] { color: var(--text-faint); }
+.ws-diff-line[data-kind="add"] .ws-diff-word { background: color-mix(in srgb, var(--success) 28%, transparent); border-radius: 2px; }
+.ws-diff-line[data-kind="del"] .ws-diff-word { background: color-mix(in srgb, var(--danger) 28%, transparent); border-radius: 2px; }
 .ws-diff-no { width: 44px; flex-shrink: 0; padding-right: 8px; text-align: right; color: var(--text-faint); user-select: none; font-variant-numeric: tabular-nums; }
 .ws-diff-line[data-kind="add"] .ws-diff-no { color: color-mix(in srgb, var(--success) 80%, var(--text-faint)); }
 .ws-diff-line[data-kind="del"] .ws-diff-no { color: color-mix(in srgb, var(--danger) 80%, var(--text-faint)); }

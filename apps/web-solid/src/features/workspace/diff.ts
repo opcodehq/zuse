@@ -7,6 +7,13 @@ export interface DiffLine {
   oldNo: number | null;
   newNo: number | null;
   text: string;
+  /** The line on the other side of a paired change; set by `parsePatch`. */
+  pair?: DiffLine;
+}
+
+export interface Seg {
+  text: string;
+  changed: boolean;
 }
 
 export interface Hunk {
@@ -122,7 +129,124 @@ export function parsePatch(patch: string): FileDiff[] {
     const tail = last?.lines[last.lines.length - 1];
     if (tail && tail.kind === "context" && tail.text === "") last!.lines.pop();
   }
+  for (const file of files) for (const hunk of file.hunks) pairChanges(hunk.lines);
   return files;
+}
+
+/** Link each run of removed lines to the run of added lines that follows it, when both runs have the same length. */
+function pairChanges(lines: DiffLine[]) {
+  let i = 0;
+  while (i < lines.length) {
+    if (lines[i]!.kind !== "del") {
+      i++;
+      continue;
+    }
+    let mid = i;
+    while (mid < lines.length && lines[mid]!.kind === "del") mid++;
+    let end = mid;
+    while (end < lines.length && lines[end]!.kind === "add") end++;
+    if (mid - i === end - mid) {
+      for (let k = 0; k < mid - i; k++) {
+        lines[i + k]!.pair = lines[mid + k];
+        lines[mid + k]!.pair = lines[i + k];
+      }
+    }
+    i = end > mid ? end : mid;
+  }
+}
+
+const MAX_INLINE_CHARS = 2000;
+const MAX_INLINE_TOKENS = 600;
+const MAX_CHANGED_RATIO = 0.6;
+const TOKEN = /[\p{L}\p{N}_]+|\s+|[^\p{L}\p{N}_\s]/gu;
+const segmentCache = new WeakMap<DiffLine, Seg[] | null>();
+
+/** The parts of a changed line that differ from its paired line, or null when highlighting them adds nothing. */
+export function lineSegments(line: DiffLine): Seg[] | null {
+  if (!line.pair) return null;
+  if (!segmentCache.has(line)) {
+    const [del, add] = line.kind === "del" ? [line, line.pair] : [line.pair, line];
+    const result = inlineSegments(del.text, add.text);
+    segmentCache.set(del, result?.old ?? null);
+    segmentCache.set(add, result?.new ?? null);
+  }
+  return segmentCache.get(line) ?? null;
+}
+
+/** Token-level diff of two lines. Returns null when the lines are too long, identical, or mostly different. */
+export function inlineSegments(oldText: string, newText: string): { old: Seg[]; new: Seg[] } | null {
+  if (oldText === newText || oldText.length > MAX_INLINE_CHARS || newText.length > MAX_INLINE_CHARS) return null;
+  const a = oldText.match(TOKEN) ?? [];
+  const b = newText.match(TOKEN) ?? [];
+  let head = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) head++;
+  let tail = 0;
+  while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+  const midA = a.slice(head, a.length - tail);
+  const midB = b.slice(head, b.length - tail);
+  if (midA.length > MAX_INLINE_TOKENS || midB.length > MAX_INLINE_TOKENS) return null;
+
+  // LCS table over the differing middle; walk it forwards to mark the tokens outside the LCS.
+  const width = midB.length + 1;
+  const table = new Uint16Array((midA.length + 1) * width);
+  for (let i = midA.length - 1; i >= 0; i--) {
+    for (let j = midB.length - 1; j >= 0; j--) {
+      table[i * width + j] = midA[i] === midB[j] ? table[(i + 1) * width + j + 1]! + 1 : Math.max(table[(i + 1) * width + j]!, table[i * width + j + 1]!);
+    }
+  }
+  const oldChanged = new Array<boolean>(a.length).fill(false);
+  const newChanged = new Array<boolean>(b.length).fill(false);
+  let i = 0;
+  let j = 0;
+  while (i < midA.length && j < midB.length) {
+    if (midA[i] === midB[j]) {
+      i++;
+      j++;
+    } else if (table[(i + 1) * width + j]! >= table[i * width + j + 1]!) oldChanged[head + i++] = true;
+    else newChanged[head + j++] = true;
+  }
+  while (i < midA.length) oldChanged[head + i++] = true;
+  while (j < midB.length) newChanged[head + j++] = true;
+
+  const old = mergeSegments(a, oldChanged);
+  const next = mergeSegments(b, newChanged);
+  const changed = (segs: Seg[]) => segs.reduce((n, s) => n + (s.changed ? s.text.length : 0), 0);
+  const total = Math.max(oldText.length, newText.length);
+  if (total === 0 || Math.max(changed(old), changed(next)) / total > MAX_CHANGED_RATIO) return null;
+  return { old, new: next };
+}
+
+/** Cut segments at a character offset, for rendering the leading indent apart from the code. */
+export function splitSegments(segs: Seg[], at: number): [Seg[], Seg[]] {
+  const head: Seg[] = [];
+  const tail: Seg[] = [];
+  let pos = 0;
+  for (const seg of segs) {
+    const cut = Math.min(Math.max(at - pos, 0), seg.text.length);
+    if (cut > 0) head.push({ text: seg.text.slice(0, cut), changed: seg.changed });
+    if (cut < seg.text.length) tail.push({ text: seg.text.slice(cut), changed: seg.changed });
+    pos += seg.text.length;
+  }
+  return [head, tail];
+}
+
+/** Join tokens into segments. A whitespace-only gap between two changed runs joins them. */
+function mergeSegments(tokens: string[], changed: boolean[]): Seg[] {
+  const segs: Seg[] = [];
+  tokens.forEach((text, index) => {
+    const flag = changed[index]!;
+    const last = segs[segs.length - 1];
+    if (last && last.changed === flag) last.text += text;
+    else segs.push({ text, changed: flag });
+  });
+  for (let k = segs.length - 2; k > 0; k--) {
+    const seg = segs[k]!;
+    if (!seg.changed && /^\s+$/.test(seg.text) && segs[k - 1]!.changed && segs[k + 1]!.changed) {
+      segs[k - 1]!.text += seg.text + segs[k + 1]!.text;
+      segs.splice(k, 2);
+    }
+  }
+  return segs;
 }
 
 export function fileNotices(file: FileDiff) {

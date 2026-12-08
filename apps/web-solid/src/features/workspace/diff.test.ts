@@ -1,0 +1,63 @@
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { inlineSegments, lineSegments, parsePatch, splitSegments } from "./diff";
+
+const join = (segs: { text: string; changed: boolean }[]) => segs.map((s) => (s.changed ? `[${s.text}]` : s.text)).join("");
+
+describe("inlineSegments", () => {
+  test("marks a single changed word", () => {
+    const r = inlineSegments("const value = compute(a);", "const value = compute(b);")!;
+    assert.equal(join(r.old), "const value = compute([a]);");
+    assert.equal(join(r.new), "const value = compute([b]);");
+  });
+
+  test("marks an insertion on the new side only", () => {
+    const r = inlineSegments("call(x)", "call(x, y)")!;
+    assert.equal(join(r.old), "call(x)");
+    assert.equal(join(r.new), "call(x[, y])");
+  });
+
+  test("returns null for identical, mostly different or very long lines", () => {
+    assert.equal(inlineSegments("same", "same"), null);
+    assert.equal(inlineSegments("alpha beta gamma", "one two three four"), null);
+    assert.equal(inlineSegments("a".repeat(2001), "b".repeat(2001)), null);
+  });
+
+  test("joins changed words across a whitespace gap", () => {
+    const r = inlineSegments("keep one two keep keep keep", "keep 1 2 keep keep keep")!;
+    assert.equal(join(r.old), "keep [one two] keep keep keep");
+  });
+});
+
+describe("parsePatch pairing", () => {
+  const patch = (body: string) => `diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,4 +1,4 @@\n${body}\n`;
+
+  test("pairs equal-length removed and added runs line by line", () => {
+    const [file] = parsePatch(patch(" keep\n-let a = 1;\n-let b = 2;\n+let a = 3;\n+let b = 4;\n keep"));
+    const lines = file!.hunks[0]!.lines;
+    assert.equal(lines[1]!.pair, lines[3]);
+    assert.equal(lines[4]!.pair, lines[2]);
+    assert.equal(join(lineSegments(lines[3]!)!), "let a = [3];");
+  });
+
+  test("leaves uneven runs and untracked-style hunks unpaired", () => {
+    const [uneven] = parsePatch(patch("-one\n-two\n+three"));
+    assert.equal(uneven!.hunks[0]!.lines.every((l) => !l.pair), true);
+    const [added] = parsePatch(patch("+one\n+two"));
+    assert.equal(added!.hunks[0]!.lines.every((l) => lineSegments(l) === null), true);
+  });
+});
+
+describe("splitSegments", () => {
+  test("cuts a segment that spans the offset", () => {
+    const [head, tail] = splitSegments([{ text: "  ab", changed: true }, { text: "cd", changed: false }], 2);
+    assert.equal(join(head), "[  ]");
+    assert.equal(join(tail), "[ab]cd");
+  });
+
+  test("returns an empty head for offset 0", () => {
+    const [head, tail] = splitSegments([{ text: "ab", changed: false }], 0);
+    assert.equal(head.length, 0);
+    assert.equal(join(tail), "ab");
+  });
+});
