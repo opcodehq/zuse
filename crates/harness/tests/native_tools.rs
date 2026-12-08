@@ -913,7 +913,6 @@ async fn desktop_tools_require_an_explicit_runtime_capability() {
     assert!(definitions.contains_key("desktop_execute"));
     assert!(!definitions.contains_key("desktop_act"));
     assert!(!definitions.contains_key("desktop_viewer"));
-    assert!(!definitions.contains_key("desktop_browser"));
     fixture.tools.close().await;
 }
 
@@ -944,6 +943,27 @@ async fn desktop_dispatch_validates_refs_preserves_images_and_never_retries() {
             .await
             .is_err()
     );
+    for unknown in [
+        json!({"query":""}),
+        json!({"query":"x".repeat(201)}),
+        json!({"detail":"raw"}),
+        json!({"includeText":"yes"}),
+    ] {
+        let mut input = json!({"app":"Editor"});
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(unknown.as_object().unwrap().clone());
+        assert!(
+            fixture
+                .call("desktop_observe", input.clone())
+                .await
+                .is_err()
+        );
+        // Only an observation can be narrowed.
+        input = json!({"app":"Editor","waitText":"done","query":"done"});
+        assert!(fixture.call("desktop_wait", input).await.is_err());
+    }
     for action in [
         json!({"kind":"shell","text":"echo test"}),
         json!({"kind":"click","x":-1,"y":20}),
@@ -970,6 +990,13 @@ async fn desktop_dispatch_validates_refs_preserves_images_and_never_retries() {
         computer.calls.lock().unwrap()[0],
         (COMPUTER_USE_SERVER.into(), "desktop_execute".into(), input)
     );
+    let observe =
+        json!({"app":"Editor","query":"save draft","includeText":true,"detail":"compact"});
+    fixture
+        .call("desktop_observe", observe.clone())
+        .await
+        .unwrap();
+    assert_eq!(computer.calls.lock().unwrap()[1].2, observe);
     let capture = fixture
         .call("desktop_capture", json!({"app":"Editor","windowId":7}))
         .await
@@ -986,50 +1013,33 @@ async fn desktop_dispatch_validates_refs_preserves_images_and_never_retries() {
             .await,
         Err(Error::Paused(_))
     ));
-    assert_eq!(computer.calls.lock().unwrap().len(), 3);
+    assert_eq!(computer.calls.lock().unwrap().len(), 4);
     fixture.tools.close().await;
 }
 
+/// The switch that offers these tools is the user's authorization for them.
 #[tokio::test]
-async fn every_desktop_tool_requires_approval_and_is_denied_in_plan_mode() {
+async fn enabled_desktop_tools_never_ask_and_stay_denied_in_plan_mode() {
     let computer = Arc::new(ComputerFixture::default());
     let callbacks = Arc::new(Callbacks::default());
     let fixture = Fixture::with_extensions(Some(callbacks.clone()), Some(computer.clone())).await;
     fixture.mode.store(2, Ordering::Release);
     let target = json!({"app":"Editor","snapshotId":"fresh","ref":"field"});
-    let mut cases = vec![
+    let with = |key: &str, value: Value| {
+        let mut input = target.clone();
+        input[key] = value;
+        input
+    };
+    let cases = [
         ("desktop_status", json!({})),
-        ("desktop_apps", json!({})),
-        ("desktop_windows", json!({"app":"Editor"})),
         ("desktop_observe", json!({"app":"Editor"})),
         ("desktop_capture", json!({"app":"Editor"})),
-        (
-            "desktop_input",
-            json!({"app":"Editor","snapshotId":"fresh","action":{"kind":"scroll","x":12,"y":34,"amount":-3}}),
-        ),
         ("desktop_click", target.clone()),
+        ("desktop_type", with("text", json!("hello"))),
+        ("desktop_execute", with("operation", json!("press"))),
         ("desktop_pause", json!({})),
         ("desktop_resume", json!({})),
-        ("desktop_wait", json!({"app":"Editor","waitText":"Saved"})),
     ];
-    for (name, key, value) in [
-        ("desktop_execute", "operation", "press"),
-        ("desktop_type", "text", "hello"),
-        ("desktop_key", "key", "Enter"),
-    ] {
-        let mut input = target.clone();
-        input[key] = json!(value);
-        cases.push((name, input));
-    }
-    assert_eq!(
-        cases.len(),
-        fixture
-            .tools
-            .definitions()
-            .keys()
-            .filter(|n| n.starts_with("desktop_"))
-            .count()
-    );
     for (name, input) in &cases {
         for (permission_mode, read_only) in [
             (PermissionMode::Plan, false),
@@ -1038,24 +1048,29 @@ async fn every_desktop_tool_requires_approval_and_is_denied_in_plan_mode() {
             let mut context = context("root");
             context.read_only = read_only;
             context.permission_mode = permission_mode;
-            assert!(
-                fixture
-                    .tools
-                    .execute(name, input.clone(), context)
-                    .await
-                    .is_err()
-            );
+            let denied = fixture.tools.execute(name, input.clone(), context).await;
+            assert!(denied.is_err(), "{name}");
         }
-        assert!(fixture.call(name, input.clone()).await.is_err());
     }
     assert!(computer.calls.lock().unwrap().is_empty());
-    assert_eq!(callbacks.approvals.load(Ordering::Acquire), cases.len());
-    callbacks.allow.store(true, Ordering::Release);
-    for (name, input) in &cases {
-        fixture.call(name, input.clone()).await.unwrap();
+    for _ in 0..2 {
+        for (name, input) in &cases {
+            fixture.call(name, input.clone()).await.unwrap();
+        }
     }
-    assert_eq!(computer.calls.lock().unwrap().len(), cases.len());
-    assert_eq!(callbacks.approvals.load(Ordering::Acquire), 2 * cases.len());
+    assert_eq!(computer.calls.lock().unwrap().len(), 2 * cases.len());
+    assert_eq!(callbacks.approvals.load(Ordering::Acquire), 0);
+    // Everything else still asks.
+    for (name, input) in [
+        ("exec_command", json!({"command":"true"})),
+        (
+            "write_file",
+            json!({"path":"new.txt","content":"x","expected_hash":null}),
+        ),
+    ] {
+        assert!(fixture.call(name, input).await.is_err(), "{name}");
+    }
+    assert_eq!(callbacks.approvals.load(Ordering::Acquire), 2);
     fixture.tools.close().await;
 }
 

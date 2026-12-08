@@ -23,10 +23,20 @@ pub(super) fn configure(cmd: &mut Command, request: &RunRequest) -> Result<Guard
     if mode != "full" {
         cmd.arg("--no-extensions");
     }
+    let authorized: Vec<String> = request
+        .mcp
+        .iter()
+        .flat_map(|mcp| {
+            zuse_protocol::desktop::TOOLS
+                .iter()
+                .filter(|tool| mcp.authorizes_desktop_tool(tool))
+                .map(|tool| format!("{}_{tool}", mcp.name))
+        })
+        .collect();
     let ready = format!("zuse-access-{}", uuid::Uuid::new_v4().simple());
     cmd.arg("--extension").arg(extension).env(
         "ZUSE_PI_ACCESS",
-        serde_json::json!({"mode":mode,"ready":ready}).to_string(),
+        serde_json::json!({"mode":mode,"ready":ready,"authorized":authorized}).to_string(),
     );
     Ok(Guard {
         ready,

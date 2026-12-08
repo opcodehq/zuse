@@ -1348,7 +1348,9 @@ impl Tools {
             #[cfg(unix)]
             name if name.starts_with("desktop_") => {
                 if !self.computer_use {
-                    return Err("Computer access is off for this chat".into());
+                    return Err(
+                        "Computer use was off on this computer when this session started".into(),
+                    );
                 }
                 let origin = self.zuse.origin();
                 let chat = origin

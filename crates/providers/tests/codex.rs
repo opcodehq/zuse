@@ -2132,6 +2132,357 @@ async fn access_policy_preserves_sandbox_and_routes_only_explicit_approvals() {
     }
 }
 
+/// The frame codex-cli 0.174.0 sends to approve one MCP tool call.
+fn mcp_tool_approval() -> serde_json::Value {
+    serde_json::json!({
+        "id": 901,
+        "method": "mcpServer/elicitation/request",
+        "params": {
+            "threadId": "th-1",
+            "turnId": "mcp-turn",
+            "serverName": "zuse",
+            "environmentId": null,
+            "mode": "form",
+            "_meta": {
+                "codex_approval_kind": "mcp_tool_call",
+                "persist": ["session", "always"],
+                "tool_name": "desktop_status",
+                "tool_description": "Report computer use status",
+                "tool_params": {},
+                "tool_params_display": []
+            },
+            "message": "Allow the zuse MCP server to run tool \"desktop_status\"?",
+            "requestedSchema": {"type": "object", "properties": {}}
+        }
+    })
+}
+
+fn mcp_replies(dir: &std::path::Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(dir.join("replies.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|reply: &serde_json::Value| reply["id"] == 901)
+        .collect()
+}
+
+fn mcp_request(
+    dir: &std::path::Path,
+    frame: &serde_json::Value,
+    (sandbox, auto_approve, plan): (SandboxLevel, bool, bool),
+) -> RunRequest {
+    std::fs::write(dir.join("request.json"), frame.to_string()).unwrap();
+    let mut req = request("scenario:mcp-elicitation");
+    req.cwd = dir.display().to_string();
+    req.sandbox = sandbox;
+    req.auto_approve = auto_approve;
+    req.plan = plan;
+    req
+}
+
+/// Runs one elicitation to the end, answering any card with `answer`.
+async fn mcp_elicitation(
+    frame: &serde_json::Value,
+    posture: (SandboxLevel, bool, bool),
+    answer: &'static str,
+) -> (serde_json::Value, Vec<UserInputQuestion>) {
+    mcp_elicitation_with(None, frame, posture, answer).await
+}
+
+async fn mcp_elicitation_with(
+    mcp: Option<zuse_protocol::McpServer>,
+    frame: &serde_json::Value,
+    posture: (SandboxLevel, bool, bool),
+    answer: &'static str,
+) -> (serde_json::Value, Vec<UserInputQuestion>) {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut controls, _steer, _token) = controls(answer);
+    let cards = Arc::new(Mutex::new(Vec::new()));
+    let seen = cards.clone();
+    let original = controls.request_input;
+    controls.request_input = Box::new(move |questions| {
+        seen.lock().unwrap().extend(questions.clone());
+        original(questions)
+    });
+    let mut req = mcp_request(dir.path(), frame, posture);
+    req.mcp = mcp;
+    run_to_end(&harness(), req, controls).await;
+    let mut replies = mcp_replies(dir.path());
+    assert_eq!(replies.len(), 1, "exactly one reply: {replies:?}");
+    let reply = replies.remove(0);
+    assert!(reply.get("error").is_none(), "{reply}");
+    let cards = cards.lock().unwrap().clone();
+    (reply["result"].clone(), cards)
+}
+
+#[tokio::test]
+async fn mcp_tool_approvals_follow_the_access_posture() {
+    use SandboxLevel::{Auto, DangerFullAccess, WorkspaceWrite};
+    let accept = serde_json::json!({"action": "accept", "content": {}});
+    let decline = serde_json::json!({"action": "decline"});
+    for (posture, answer, expected, cards) in [
+        // Ask for approval, including a stale auto-approve flag.
+        ((WorkspaceWrite, false, false), "Yes", &accept, 1),
+        ((WorkspaceWrite, true, false), "Yes", &accept, 1),
+        ((WorkspaceWrite, false, false), "No", &decline, 1),
+        // Approve for me: what reaches the client is the reviewer's escalation.
+        ((Auto, true, false), "Yes", &accept, 1),
+        ((Auto, true, false), "No", &decline, 1),
+        ((DangerFullAccess, false, false), "No", &decline, 1),
+        // Full access never asks; plan mode never allows.
+        ((DangerFullAccess, true, false), "No", &accept, 0),
+        ((DangerFullAccess, true, true), "Yes", &decline, 0),
+        ((WorkspaceWrite, false, true), "Yes", &decline, 0),
+    ] {
+        let (result, asked) = mcp_elicitation(&mcp_tool_approval(), posture, answer).await;
+        assert_eq!(&result, expected, "{posture:?} {answer}");
+        assert_eq!(asked.len(), cards, "{posture:?} {answer}");
+        for card in asked {
+            assert!(card.question.contains("desktop_status"), "{card:?}");
+            assert_eq!(card.options, ["Yes", "No"]);
+            assert!(card.approval.is_some(), "host rules must see the approval");
+        }
+    }
+}
+
+#[tokio::test]
+async fn desktop_tools_allowed_in_settings_never_show_a_card() {
+    use SandboxLevel::{Auto, DangerFullAccess, WorkspaceWrite};
+    let server = |env: Option<&str>| {
+        Some(zuse_protocol::McpServer {
+            name: "zuse".into(),
+            command: "zuse".into(),
+            args: vec!["mcp".into()],
+            env: env
+                .map(|value| ("ZUSE_COMPUTER_USE".to_owned(), value.to_owned()))
+                .into_iter()
+                .collect(),
+        })
+    };
+    let on = || server(Some("1"));
+    let ask = (WorkspaceWrite, false, false);
+    let tool = |name: &str| {
+        let mut frame = mcp_tool_approval();
+        frame["params"]["_meta"]["tool_name"] = name.into();
+        frame
+    };
+    for name in [
+        "desktop_status",
+        "desktop_observe",
+        "desktop_click",
+        "desktop_type",
+    ] {
+        for posture in [ask, (Auto, true, false), (DangerFullAccess, false, false)] {
+            let (result, cards) = mcp_elicitation_with(on(), &tool(name), posture, "No").await;
+            assert_eq!(
+                result,
+                serde_json::json!({"action": "accept", "content": {}}),
+                "{name} {posture:?}"
+            );
+            assert!(cards.is_empty(), "{name} {posture:?}");
+        }
+    }
+    let with = |pointer: &str, value: serde_json::Value| {
+        let mut frame = mcp_tool_approval();
+        *frame["params"].pointer_mut(pointer).unwrap() = value;
+        frame
+    };
+    let mut person = mcp_tool_approval();
+    person["params"]["_meta"]["codex_requires_user_input"] = true.into();
+    for (why, mcp, frame) in [
+        ("another Zuse tool", on(), tool("create_chat")),
+        ("an unknown desktop tool", on(), tool("desktop_act")),
+        ("another server", on(), with("/serverName", "plugin".into())),
+        (
+            "another environment",
+            on(),
+            with("/environmentId", "remote".into()),
+        ),
+        ("only a person may answer", on(), person),
+        ("switched off", server(None), mcp_tool_approval()),
+        (
+            "not a switch value",
+            server(Some("true")),
+            mcp_tool_approval(),
+        ),
+        ("no injected server", None, mcp_tool_approval()),
+    ] {
+        let (result, cards) = mcp_elicitation_with(mcp, &frame, ask, "No").await;
+        assert_eq!(result, serde_json::json!({"action": "decline"}), "{why}");
+        assert_eq!(cards.len(), 1, "{why}");
+    }
+    let plan = (DangerFullAccess, true, true);
+    let (result, cards) = mcp_elicitation_with(on(), &mcp_tool_approval(), plan, "Yes").await;
+    assert_eq!(result, serde_json::json!({"action": "decline"}));
+    assert!(cards.is_empty());
+    // Never a way into forms or sign-in.
+    let fields = serde_json::json!({"type": "object", "properties": {"token": {"type": "string"}}});
+    for frame in [
+        with("/mode", "url".into()),
+        with("/requestedSchema", fields),
+    ] {
+        let (result, cards) = mcp_elicitation_with(on(), &frame, ask, "Yes").await;
+        assert_eq!(result, serde_json::json!({"action": "cancel"}));
+        assert!(cards.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn mcp_approval_marked_for_a_person_asks_even_under_full_access() {
+    let mut frame = mcp_tool_approval();
+    frame["params"]["_meta"]["codex_requires_user_input"] = true.into();
+    let posture = (SandboxLevel::DangerFullAccess, true, false);
+    let (result, cards) = mcp_elicitation(&frame, posture, "No").await;
+    assert_eq!(result, serde_json::json!({"action": "decline"}));
+    assert_eq!(cards.len(), 1);
+}
+
+/// The reported bug: the tool was declined milliseconds after it was asked
+/// for, with no card shown.
+#[tokio::test]
+async fn mcp_approval_stays_unanswered_until_the_user_decides() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut controls, _steer, _token) = controls("unused");
+    let (cards_tx, mut cards) = mpsc::unbounded_channel();
+    controls.request_input = Box::new(move |questions| {
+        let (tx, rx) = oneshot::channel();
+        cards_tx.send((questions, tx)).unwrap();
+        rx
+    });
+    let posture = (SandboxLevel::WorkspaceWrite, false, false);
+    let req = mcp_request(dir.path(), &mcp_tool_approval(), posture);
+    let run = tokio::spawn(async move { run_to_end(&harness(), req, controls).await });
+    let (questions, answer) = tokio::time::timeout(Duration::from_secs(5), cards.recv())
+        .await
+        .expect("the approval card appears")
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(mcp_replies(dir.path()).is_empty(), "answered by itself");
+    assert!(!run.is_finished());
+    answer
+        .send(vec![UserInputAnswer {
+            question_id: questions[0].id.clone(),
+            labels: vec!["Yes".into()],
+        }])
+        .unwrap();
+    run.await.unwrap();
+    assert_eq!(mcp_replies(dir.path())[0]["result"]["action"], "accept");
+}
+
+#[tokio::test]
+async fn mcp_approval_without_an_answer_fails_closed() {
+    let dropped: fn() -> oneshot::Receiver<Vec<UserInputAnswer>> = || oneshot::channel().1;
+    let empty: fn() -> oneshot::Receiver<Vec<UserInputAnswer>> = || {
+        let (tx, rx) = oneshot::channel();
+        tx.send(Vec::new()).unwrap();
+        rx
+    };
+    for bridge in [dropped, empty] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut controls, _steer, _token) = controls("unused");
+        controls.request_input = Box::new(move |_| bridge());
+        let posture = (SandboxLevel::WorkspaceWrite, false, false);
+        let req = mcp_request(dir.path(), &mcp_tool_approval(), posture);
+        run_to_end(&harness(), req, controls).await;
+        let replies = mcp_replies(dir.path());
+        assert_eq!(replies.len(), 1);
+        assert_eq!(
+            replies[0]["result"],
+            serde_json::json!({"action": "cancel"})
+        );
+    }
+}
+
+#[tokio::test]
+async fn interrupting_a_pending_mcp_approval_never_accepts_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut controls, _steer, token) = controls("unused");
+    let parked = Arc::new(Mutex::new(Vec::new()));
+    let keep = parked.clone();
+    let shown = Arc::new(tokio::sync::Notify::new());
+    let show = shown.clone();
+    controls.request_input = Box::new(move |_| {
+        let (tx, rx) = oneshot::channel();
+        keep.lock().unwrap().push(tx);
+        show.notify_one();
+        rx
+    });
+    let posture = (SandboxLevel::WorkspaceWrite, false, false);
+    let req = mcp_request(dir.path(), &mcp_tool_approval(), posture);
+    let run = tokio::spawn(async move { run_to_end(&harness(), req, controls).await });
+    tokio::time::timeout(Duration::from_secs(5), shown.notified())
+        .await
+        .expect("the approval card appears");
+    token.cancel();
+    let events = run.await.unwrap();
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            AgentEvent::Done {
+                status: DoneStatus::Interrupted,
+                ..
+            }
+        )),
+        "{events:?}"
+    );
+    assert!(mcp_replies(dir.path()).is_empty());
+}
+
+#[tokio::test]
+async fn other_mcp_elicitations_are_cancelled_without_asking_or_accepting() {
+    let with = |patch: serde_json::Value| {
+        let mut frame = mcp_tool_approval();
+        for (key, value) in patch.as_object().unwrap() {
+            frame["params"][key] = value.clone();
+        }
+        frame
+    };
+    let fields = serde_json::json!({"type": "object", "properties": {"token": {"type": "string"}}});
+    let frames = [
+        ("plain form", with(serde_json::json!({"_meta": null}))),
+        (
+            "another approval kind",
+            with(serde_json::json!({"_meta": {"codex_approval_kind": "browser_auth"}})),
+        ),
+        (
+            "form with fields claiming to be an approval",
+            with(serde_json::json!({"requestedSchema": fields})),
+        ),
+        (
+            "sign-in link claiming to be an approval",
+            with(serde_json::json!({
+                "mode": "url", "url": "https://example.test/login", "elicitationId": "e1"
+            })),
+        ),
+        (
+            "openai/form",
+            with(serde_json::json!({"mode": "openai/form"})),
+        ),
+        (
+            "openaiForm",
+            with(serde_json::json!({"mode": "openaiForm"})),
+        ),
+        (
+            "device verification",
+            with(serde_json::json!({"mode": "openai/userVerification", "challenge": "c"})),
+        ),
+        (
+            "malformed",
+            with(serde_json::json!({"mode": null, "requestedSchema": null})),
+        ),
+    ];
+    for (name, frame) in frames {
+        for posture in [
+            (SandboxLevel::DangerFullAccess, true, false),
+            (SandboxLevel::WorkspaceWrite, false, false),
+        ] {
+            let (result, cards) = mcp_elicitation(&frame, posture, "Yes").await;
+            assert_eq!(result, serde_json::json!({"action": "cancel"}), "{name}");
+            assert!(cards.is_empty(), "{name}");
+        }
+    }
+}
+
 #[test]
 fn changing_access_posture_requires_a_new_runtime() {
     let mut before = request("before");

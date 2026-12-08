@@ -286,7 +286,16 @@ impl NativeTools {
         } else {
             self.definitions[name].category
         };
-        match permission::decide((self.runtime_mode)(), mode, category, sensitive, can_prompt) {
+        // Offered only while the host's computer-use switch is on, which is the
+        // user's authorization for them. The dispatch below checks it again.
+        let verdict = if !name.starts_with("desktop_") {
+            permission::decide((self.runtime_mode)(), mode, category, sensitive, can_prompt)
+        } else if mode == PermissionMode::Plan {
+            Verdict::Deny
+        } else {
+            Verdict::Allow
+        };
+        match verdict {
             Verdict::Deny => return Err(error("Tool permission denied")),
             Verdict::Prompt => {
                 let _approval = self.approval_gate.lock().await;

@@ -291,6 +291,17 @@ pub(crate) struct ControlRequestBody {
     pub tool_name: String,
     #[serde(default)]
     pub input: Value,
+    /// The server the CLI resolved an MCP tool to (newer CLIs).
+    #[serde(default)]
+    pub mcp_server: Value,
+    /// Only a person may answer, such as a call auto mode's classifier blocked.
+    #[serde(default)]
+    pub requires_user_interaction: Option<bool>,
+    /// Why the CLI asks: `rule` and `hook` are the user's own configuration.
+    #[serde(default)]
+    pub decision_reason_type: Option<String>,
+    #[serde(default)]
+    pub hook_asked: Option<bool>,
 }
 
 /// Parse one stdout JSONL line. `Err` = not JSON; unknown types = `Other`.

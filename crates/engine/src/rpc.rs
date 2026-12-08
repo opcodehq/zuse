@@ -1469,6 +1469,7 @@ impl EngineRpc {
                 method,
                 methods::OWN_VOICE_V2
                     | methods::SIMULATOR_FRAMES
+                    | methods::WATCH_DESKTOP_FRAMES
                     | methods::WATCH_CHECKOUT_CHANGE_REQUEST
                     | methods::WATCH_WORKSPACE_GIT_STATUS
                     | methods::WATCH_GIT_WORKSPACE
@@ -2014,7 +2015,7 @@ fn forward_deadline(method: &str) -> std::time::Duration {
             Duration::from_secs(15 * 60)
         }
         methods::COMPUTER_USE_SETUP => Duration::from_secs(12 * 60),
-        methods::COMPUTER_USE_STATUS | methods::DESKTOP_ACCESS => Duration::from_secs(100),
+        methods::COMPUTER_USE_STATUS => Duration::from_secs(100),
         methods::COMPUTER_USE_PERMISSION
         | methods::REQUEST_PRIVATE_OPERATION
         | methods::DESKTOP_TOOL => Duration::from_secs(11 * 60),
@@ -2119,7 +2120,6 @@ fn forwardable(method: &str) -> bool {
             | methods::COMPUTER_USE_STATUS
             | methods::COMPUTER_USE_SETUP
             | methods::COMPUTER_USE_PERMISSION
-            | methods::DESKTOP_ACCESS
             | methods::DESKTOP_TOOL
             | methods::WATCH_DESKTOP
             | methods::WATCH_DESKTOP_FRAMES
@@ -3577,23 +3577,22 @@ impl EngineRpc {
                 let registry = self.sessions.desktop_registry().ok_or_else(|| {
                     RpcError::Failed("Computer use is unavailable on this host".into())
                 })?;
-                let _admission = registry.setup_admission.lock().await;
                 if method == methods::COMPUTER_USE_SETUP {
                     let executable = params["executable"].as_str();
                     let enabled = params["enabled"]
                         .as_bool()
                         .ok_or_else(|| RpcError::BadParams("Missing enabled choice".into()))?;
+                    // Held only for the change itself: turning computer use
+                    // off never waits for a slow check, prompt or install.
+                    let admission = registry.setup_admission.lock().await;
                     crate::computer_setup::configure(registry.profile(), executable, enabled)
                         .map_err(|e| RpcError::Failed(e.to_string()))?;
                     // Existing scopes lose desktop authority immediately. New turns
                     // load the new registry; other MCP servers keep their scopes.
-                    registry
-                        .reload()
-                        .map_err(|e| RpcError::Failed(e.to_string()))?;
                     self.sessions
-                        .desktops()
-                        .clear_access()
+                        .reload_desktop()
                         .map_err(|e| RpcError::Failed(e.to_string()))?;
+                    drop(admission);
                     if params["install"].as_bool() == Some(true) {
                         crate::computer_setup::operation(registry.profile(), "install")
                             .await
@@ -3616,45 +3615,6 @@ impl EngineRpc {
                 RpcReply::value(&status)
             }
             #[cfg(unix)]
-            methods::DESKTOP_ACCESS => {
-                let chat = params["chatId"]
-                    .as_str()
-                    .ok_or_else(|| RpcError::BadParams("Missing chat".into()))?;
-                if !self.workspace.is_host(chat) {
-                    return Err(RpcError::BadParams(
-                        "Computer access belongs to the chat's execution host".into(),
-                    ));
-                }
-                if let Some(mode) = params.get("mode") {
-                    let mode: zuse_protocol::desktop::AccessMode =
-                        serde_json::from_value(mode.clone()).map_err(|_| {
-                            RpcError::BadParams("Invalid computer access choice".into())
-                        })?;
-                    if mode != zuse_protocol::desktop::AccessMode::Off {
-                        if self.sessions.turn_in_flight(chat) {
-                            return Err(RpcError::Failed(
-                                "Stop the current turn before enabling computer access".into(),
-                            ));
-                        }
-                        let registry = self.sessions.desktop_registry().ok_or_else(|| {
-                            RpcError::Failed("Computer use is unavailable".into())
-                        })?;
-                        let _admission = registry.setup_admission.lock().await;
-                        let status = crate::computer_setup::status(registry.profile())
-                            .await
-                            .map_err(|e| RpcError::Failed(e.to_string()))?;
-                        if !status.enabled || !status.ready {
-                            return Err(RpcError::Failed("Finish Settings → Computer use before enabling this chat. Your draft has not been sent.".into()));
-                        }
-                    }
-                    self.sessions
-                        .desktops()
-                        .set_access(chat, mode)
-                        .map_err(|e| RpcError::Failed(e.to_string()))?;
-                }
-                RpcReply::value(&self.sessions.desktops().access(chat))
-            }
-            #[cfg(unix)]
             methods::WATCH_DESKTOP | methods::WATCH_DESKTOP_FRAMES | methods::DESKTOP_PREVIEW => {
                 let chat = params["chatId"]
                     .as_str()
@@ -3670,28 +3630,38 @@ impl EngineRpc {
                     let live = params["live"].as_bool().unwrap_or(false);
                     let watch = sessions.desktops().watch(&chat);
                     return Ok(RpcReply::Stream(Box::pin(futures::stream::unfold(
-                        (sessions, chat, watch, false, 0u64),
-                        move |(sessions, chat, mut watch, done, delay)| async move {
-                            if done {
+                        (sessions, chat, watch, 0u32, 0u64),
+                        move |(sessions, chat, mut watch, mut failures, mut delay)| async move {
+                            // One slow or refused capture is not the end of the preview.
+                            const ATTEMPTS: u32 = 4;
+                            if failures >= ATTEMPTS {
                                 return None;
                             }
-                            if delay > 0 {
-                                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-                            }
-                            while live && watch.borrow().window_id.is_none() {
-                                watch.changed().await.ok()?;
-                            }
-                            let (value, done, delay) =
-                                match sessions.desktop_preview(&chat, live).await {
+                            loop {
+                                if delay > 0 {
+                                    tokio::time::sleep(std::time::Duration::from_millis(delay))
+                                        .await;
+                                }
+                                while live && watch.borrow_and_update().target().is_none() {
+                                    watch.changed().await.ok()?;
+                                }
+                                let value = match sessions.desktop_preview(&chat, live).await {
                                     Ok(preview) => {
-                                        let delay = if preview.streaming { 67 } else { 1000 };
-                                        (serde_json::to_value(preview).ok()?, false, delay)
+                                        failures = 0;
+                                        delay = if preview.streaming { 67 } else { 1000 };
+                                        serde_json::to_value(preview).ok()?
                                     }
                                     Err(error) => {
-                                        (serde_json::json!({"error":error.to_string()}), true, 0)
+                                        failures += 1;
+                                        delay = 500;
+                                        if failures < ATTEMPTS {
+                                            continue;
+                                        }
+                                        serde_json::json!({"error":crate::desktop::readable(&error)})
                                     }
                                 };
-                            Some((value, (sessions, chat, watch, done, delay)))
+                                return Some((value, (sessions, chat, watch, failures, delay)));
+                            }
                         },
                     ))));
                 }

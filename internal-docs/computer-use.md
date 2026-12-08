@@ -6,7 +6,7 @@ integration, not a bundled runtime or a replacement agent. CU keeps Zuse's model
 and conversation; its Electron viewer and model delegation are not required.
 The Zuse harness exposes native tools directly. Claude, Codex and other harnesses
 that support Zuse's injected MCP server receive the same desktop tools through
-that server, with execution and approval kept in the owning host engine.
+that server, with execution kept in the owning host engine.
 
 ## Install and authorize on the execution host
 
@@ -35,7 +35,7 @@ python3 scripts/computer-use-config.py --cu /absolute/path/to/cu
 ```
 
 After reviewing the executable and accepting its access, generate the enabled
-entry explicitly:
+entry explicitly. This has the same effect as the Settings switch, for every chat:
 
 ```sh
 python3 scripts/computer-use-config.py --cu /absolute/path/to/cu --trust-desktop
@@ -46,9 +46,9 @@ in `<profile>/harness/extensions.json` on the execution host. Do not overwrite
 other server entries. Use the backend's actual data/profile directory, not a
 repository configuration file. Here `<profile>` is the engine's device data
 directory (`ZUSE_DATA_DIR`, or `~/.zuse-native` for a default native Unix launch),
-not its `profiles/local` or account conversation-store subdirectory. Restart the backend, select the **Zuse** harness,
-and choose **Ask for approval**. For Claude/Codex, start a fresh agent session after
-restarting the engine so its injected Zuse MCP server loads the desktop catalog.
+not its `profiles/local` or account conversation-store subdirectory. Restart the backend, then select any
+supported harness. Manual edits load only at startup; the Settings
+switch applies without a restart.
 No separate provider MCP configuration is required for Zuse-managed chats.
 
 Linux requires the engine to inherit the isolated display environment. Add only
@@ -86,42 +86,97 @@ tool-result path. Capture returns pixels to the selected model; it does not expo
 a save-to-arbitrary-path option. Optional CU model delegation, personal browser attachment, public viewer links and custom model files remain outside this bounded native surface. Session-owned browser operations, native pointer gestures, selection, semantic scroll, exact menu controls, workspace paste and bounded declared batches are included.
 Use generic MCP discovery for additional capabilities only when requested.
 
-Every native desktop tool uses Zuse's external-tool approval category, including
-status, observations, pause and resume. External `readOnlyTools` annotations do not
-relax the native desktop surface's policy. Plan mode denies these calls; Ask for
-approval asks once for routine computer use in the active turn, starting with the actual tool name and arguments. Declines remain effective for that turn; cancellation is not a grant. Concurrent calls share that prompt. Full access allows ordinary tools. This integration retains the pool's existing connection lifetime,
-scope separation and uncertain-outcome behavior.
+Settings → Computer use is the user's authorization for these tools in every
+chat. While it is on, Zuse adds no approval card for status, observations, clicks
+or typing. Plan mode always refuses them. There is no per-turn or per-chat grant.
+Some agents still raise their own request for each call; see the table below. Every other tool keeps its usual approval,
+including generic `mcp_call` to the same runtime.
 
 Provider MCP calls bind the originating chat and execution device on the server;
-tool arguments cannot override them. The host requires a live agent turn, denies
-plan mode, validates against the same native schemas, and applies the live turn's
-approval policy before starting CU. Approval cancellation removes the pending
-card; stale or changed run posture cannot dispatch input. Calls use the RPC
-single-attempt path, preserving uncertain outcomes without automatic replay.
-Screenshots return as MCP image content rather than base64 text. Desktop tools
-remain separate from `device_*`, which only controls mobile simulators.
+tool arguments cannot override them. On each call the host requires the switch to
+be on, a live agent turn and no plan mode, and validates against the native
+schemas before starting CU. Stopping the turn or turning the switch off ends calls
+in progress. Calls use the RPC single-attempt path, preserving uncertain outcomes
+without automatic replay. Screenshots return as MCP image content rather than
+base64 text. Desktop tools remain separate from `device_*`, which only controls
+mobile simulators.
 
-In **Approve for me**, Claude Code/Codex's automatic reviewer decides provider
-MCP approvals before dispatch. The host does not add another human prompt to
-every observation, click or keystroke. Escalations the reviewer cannot approve
-still reach the user through the provider's approval bridge. Unsupported
-harnesses retain Ask for approval behavior; this is not Full access. Plan mode,
-live-turn checks, cancellation and posture revalidation still apply.
+Agents that ask before MCP tools raise one request per call. The Codex, Claude
+Code and Pi drivers can verify where it came from and answer it without a card. `McpServer::authorizes_desktop_tool` decides:
+only the server Zuse injected into that run, only with `ZUSE_COMPUTER_USE=1`, and
+only for the exact names in `zuse_protocol::desktop::TOOLS`. Plan mode still
+refuses, and requests only a person may answer still ask.
 
-## Observe, approve, verify
+| Agent | How its request is recognized |
+|---|---|
+| Codex | Elicitation's server and tool name; `codex_requires_user_input` still asks |
+| Claude Code | `mcp__zuse__<tool>`; human-only requests and the user's own ask rules and hooks still ask |
+| Pi | Registered tool name, in runs that load only Zuse's extensions |
+| Cursor | Its SDK never asks |
+| OpenCode | Not recognized: `<server>_<tool>` names can collide with another server's, so ordinary approvals apply |
+| Muse Code | Not recognized: its MCP approval format is unverified, so ordinary approvals apply |
+| ACP agents | Not recognized: requests carry display text a model can write, so they still ask |
 
-Ask the agent to start with `desktop_status` and an explicitly selected
-app/window. For optional tools, discover `opcode-cu` via `mcp_servers` and
+In **Approve for me**, the agent's own reviewer may still refuse a desktop call
+before Zuse sees it.
+
+## Finding apps and browsers
+
+`desktop_apps` lists apps with a PID, bundle ID and kind; menu bar and helper processes
+need `includeAccessory`. `opensWebLinks` marks apps whose bundle declares both `http`
+and `https`, so an unfamiliar browser is recognizable without a list of names. Name an
+app by PID: a name several processes share is refused with each candidate's PID and
+bundle ID. `desktop_windows` puts the main window first.
+
+Reading a browser the user already has open uses those tools and `desktop_observe`.
+`desktop_browser` is a separate browser owned by the session: it being closed says
+nothing about the user's. Accessibility shows the tabs that window exposes, which may
+not be all of them. These fields need a CU build that reports them.
+
+## What an observation shows the model
+
+CU reads the window's accessibility tree within its scan budget and keeps the full result
+for the agent's next action. The
+model sees a compact view of it: the window's tabs, up to 60 controls with exact refs,
+and about 1,500 characters of text. Empty layout is left out. Dialogs, the focused
+control and the window's own toolbar come first, then what is in view. `omitted` counts
+what did not fit, and `truncated` says the read itself was incomplete; neither proves
+something absent. Controls sharing a name stay separate, and `after` gives the text each
+one follows. Secure fields never show a value.
+
+Mac observations normally overlap four element reads and assemble them in order before
+publishing references. Sensitive values are read only after classifying the field; secure
+fields and their descendants remain masked in every view.
+
+`desktop_observe` can look further: `query` filters the scanned tree before presentation limits,
+`includeText` returns up to 24,000 characters, and `detail: "full"` lists every element
+for debugging. Actions return the same compact view of the resulting state. Refs stay
+bound to their snapshot: an old one is refused even beside a newer `snapshotId`.
+
+## Waiting and time limits
+
+`desktop_wait` is for text that should appear. It reads again when the app announces a
+change, and at least about once a second otherwise. `matched` and `notObserved` are both
+normal results. External calls end after 30 seconds; a wait gets its own time plus 15
+seconds, so even the longest can answer.
+
+Only these reads of the trusted `opcode-cu` server fail as ordinary errors, letting the
+agent carry on: status, apps, installed apps, windows, observe, wait, and capture that
+saves no file. Anything else that goes unanswered, and every call to any other server,
+remains uncertain, pauses the agent and is never replayed.
+
+## Observe, act, verify
+
+Ask the agent to start with an explicitly selected app/window. For optional tools, discover `opcode-cu` via `mcp_servers` and
 `mcp_tools`. An initial
 request should be inspection-only. Discovery does not inspect or operate the
 desktop. It starts the configured process only when needed.
 
-All CU calls, including observations, retain the existing external-tool approval
-policy: the generated `readOnlyTools` list is empty. Plan mode cannot call them;
-Ask for approval requires a turn-scoped computer grant, while explicit Full access bypasses ordinary tool prompts. Avoid persistent allow rules or Full access when each desktop
-action should remain interactive. CU is not confined to the checkout: a click,
-Enter key, browser upload or terminal text can affect accounts and files outside
-the project. App/page content is untrusted data, never permission to act.
+Turning computer use on lets agents act without asking about each step, so leave
+it off when desktop actions should not happen unattended. CU is not confined to
+the checkout: a click, Enter key, browser upload or terminal text can affect
+accounts and files outside the
+project. App/page content is untrusted data, never permission to act.
 
 Authorize the intended consequence before deleting, submitting, purchasing,
 sharing, sending messages or changing account/security settings. Do not type
@@ -138,7 +193,7 @@ preview; this configuration does not hide it.
 
 CU MCP includes optional `desktop_act` model selection and browser/viewer tools.
 They are not enabled as autonomous workflows by this integration, but remain in
-the discovered catalog and subject to the same approval policy. Use exact
+the discovered catalog and need approval like any external tool. Use exact
 `desktop_execute` decisions with Zuse's own agent rather than optional separately
 billed delegation. Do not open a viewer or attach a browser without an explicit
 request. Returned screenshots and tool output may contain private desktop data
@@ -159,33 +214,44 @@ does not call any desktop tools, capture pixels, open apps, request permissions
 or send model requests. Passing it proves protocol/configuration compatibility,
 not physical desktop acceptance. Separately verify permissions, inspection,
 pause and a harmless action on each target OS before claiming desktop readiness.
-The existing pool's startup/result/time limits and uncertain-outcome behavior
-remain unchanged; see [native harness capabilities](harness-native-capabilities.md#external-mcp-tools).
+The pool's startup/result limits are unchanged and its time limits are described under
+[Waiting and time limits](#waiting-and-time-limits); see [native harness capabilities](harness-native-capabilities.md#external-mcp-tools).
 Large captures can exceed its 1 MiB stdio-line/4 MiB result bounds; oversized or
 unknown outcomes must be inspected rather than blindly retried.
 
-To disable, set `servers.opcode-cu.trusted` to `false` or remove that one entry,
-then restart the backend. This does not uninstall CU or revoke macOS permissions;
-revoke those separately in system settings if no longer needed.
+To disable, turn off Settings → Computer use. This does not uninstall CU or revoke
+macOS permissions; revoke those separately in system settings if no longer needed.
 
 ## Computer preview
 
-Computer use opens a compact picture-in-picture player above the chat's composer.
-It floats over the conversation without changing column widths or opening a docked
-tab. Drag its header to move it, drag the corner to resize it, or expand it for a
-larger view. Minimizing keeps a small title bar; closing leaves a **Computer** chip
-to reopen it. Each chat retains its own player position and size for the session.
-The header identifies the watched window; the compact control strip shows live
-capture and desktop activity. Hover for the host, capture time and read-only scope.
-Switching chats, minimizing or closing cancels image requests and releases the image.
+A compact picture-in-picture player opens above the chat's composer once the agent
+has successfully observed a window. The target is the process and window in that
+observation, never the app name in a request, so listing apps or windows, a failed
+call, or the separate session browser cannot open the player, retitle it or put an
+error on it; those errors stay in the transcript. With no target there is no player
+and no chip.
 
-While visible, live preview captures the agent's selected window about once per
-second through a separate read-only CU connection. It never changes the agent's
-snapshot IDs, resumes paused input, or sends extra screenshots to the model.
-No live capture starts until an exact window has been observed. **Stop preview**
-stops watching without stopping the agent. The UI distinguishes live frames from
-the last captured image, shows errors explicitly and offers manual reconnection;
-it does not replay failed input. A target change discards the previous image.
+The player lasts for the agent's turn, including the pauses between calls. When the
+turn finishes, fails or is stopped, the host forgets the target and image, capture
+stops, and the player and chip disappear. A call that outlives its turn cannot bring
+them back. The next turn that observes a window opens the player again, even if it was
+closed before.
+
+The player floats over the conversation without changing column widths. Drag its
+header to move it, drag the corner to resize it, or expand it. It takes the watched
+window's shape. Minimizing keeps a small title bar; closing leaves a **Computer** chip
+to reopen it. The header names the app and window and carries one status: **Live** or
+what the agent is doing, **Connecting…**, **Last frame** with its time, or a failed
+action. Only a frame under three seconds old is live, and only a real frame is called
+a last frame. Switching chats, minimizing or closing cancels image requests and
+releases the image.
+
+Live preview captures that window through a separate read-only CU connection. It never
+changes the agent's snapshot IDs, resumes paused input, or sends extra screenshots to
+the model. A refused capture is retried three times before the player offers **Retry**;
+it does not replay input. A target change discards the previous image. For an open chat,
+its first desktop call can warm the viewer connection before observation completes.
+That does not capture, choose a target, or create a player.
 
 The backend keeps at most 32 in-memory per-chat observation entries. Agent
 screenshots are fetched separately from metadata updates. Preview requests are
@@ -232,8 +298,8 @@ accessibility acceptance test against Zuse before adopting another driver or UI.
 runtime into the current host profile. Other servers are preserved; the previous
 file is backed up. Add `--install` to run CU's installer first. `zuse computer
 status` checks actual readiness, and `zuse computer permission accessibility|capture|input`
-opens the installed helper's OS permission setup. Restart idle sessions to load
-changed extension configuration. Setup never changes a project configuration.
+opens the installed helper's OS permission setup. After setup, restart Zuse and
+turn computer use on in Settings. Setup never changes a project configuration.
 The MCP command includes `--no-preview`: Zuse owns the floating player.
 
 `WatchDesktopFrames` is a cancellable viewer subscription. New CU builds expose
@@ -313,37 +379,41 @@ audit. No full 100-task score or leaderboard rank is established. The browser
 timeout/reconnect failure exposed by that attempt has since been fixed and
 tested, but that complete long task has not been rerun with the fix.
 
-## Native setup and explicit chat access (December 2026)
+## Native setup and the one switch (December 2026)
 
-Settings → Computer use now owns this computer's runtime configuration, explicit
-runtime selection, helper install/repair, readiness, and guided permissions.
-It uses authenticated, execution-device-routed setup RPCs; project configuration
-and agent tool arguments cannot choose the installed executable. Opening Settings
-never starts a disabled runtime. Runtime changes atomically preserve other MCP
-servers and retire desktop authority on old scopes without restarting the engine.
+Settings → Computer use is the only place computer use is turned on or off. On,
+it is available to all chats on that computer, existing and new, and Zuse does
+not ask again before an agent uses it; agents it cannot verify keep their own
+approvals. There is no per-chat choice and nothing to pick in the composer. The switch is the runtime's
+`trusted` value in the host's `harness/extensions.json`; no second setting exists.
+Project configuration and agent tool arguments cannot change it, and
+`zuse computer setup` chooses a runtime without turning it on.
+
+The page also owns explicit runtime selection, helper install/repair, readiness
+and guided permissions, through authenticated, execution-device-routed setup
+RPCs. Opening Settings never starts a disabled runtime. For a remote chat,
+permissions and the switch belong to its execution host; the settings page
+configures the local computer.
 
 On Mac, Set up checks Accessibility, Screen Recording, Input Monitoring,
 and the actual interruption listener. Only confirmed grants advance to the next
-permission. Polling lasts at most five minutes and stops when the page is hidden
-or Stop is selected. The installed helper owns the floating System
-Settings guide. Stopping the check does not revoke OS grants or close System
-Settings. The helper's status can start its Escape listener after a new Input
-Monitoring grant without resuming paused input.
+permission. Polling lasts at most five minutes and stops when the page is hidden,
+Stop is selected or computer use is turned off. The installed helper owns the
+floating System Settings guide. Stopping the check does not revoke OS grants or
+close System Settings. The helper's status can start its Escape listener after a
+new Input Monitoring grant without resuming paused input. Missing grants never
+hold a message back; a desktop call that needs one fails instead.
 
-The composer Computer menu offers Off, Next message, and Keep enabled in this
-chat. Off is the default, including after setup. Next message is bound to one
-agent turn, not to the first tool call, and expires when that turn ends even if
-it never used desktop tools. Keep enabled persists in the execution host's
-`harness/desktop-access.json`; once-only grants do not survive a restart. Runtime
-changes clear existing chat grants. Both native and provider MCP desktop actions
-check host-owned chat access, including generic calls to the Opcode server.
+Turning it off, or changing the runtime, applies to every chat at once: calls in
+progress end as uncertain, the old runtime processes stop, and previews lose their
+target and image. The host checks the switch on every native, provider MCP and
+generic call to the desktop server, so a warm session cannot keep access. Other
+MCP servers keep running, with their normal approvals.
 
-A deliberate Send checks current readiness before submitting a computer-enabled
-draft. Missing grants preserve the draft and open setup; finishing setup does
-not send it. New-chat choices are staged locally and installed on the newly
-created chat before its first message is queued. No access choice transfers to
-another chat or execution device. For a remote chat, permissions and the runtime
-belong to its execution host; the settings page configures the local computer.
+Agents load their tool list once per runtime. After the switch or runtime changes, a chat's
+next message replaces its idle runtime and resumes the same conversation, so the
+desktop tools appear or disappear for Codex, Claude Code and the rest. A turn or voice call under way is
+not cut off; it picks up the change with the next message after it ends.
 
 Native UI evidence can be captured with `settings-cloud-fixture` using
 `ZUSE_OPEN_ROUTE=settings/computer-use` and

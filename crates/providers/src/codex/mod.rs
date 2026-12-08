@@ -42,6 +42,7 @@
 
 pub mod auth;
 pub(crate) mod catalog;
+mod mcp_approval;
 pub mod memory;
 mod normalize;
 mod raw_tools;
@@ -2219,6 +2220,8 @@ async fn run_session(session: Session) {
                         &params,
                         live.auto_approves_tools(),
                         live.plan,
+                        // The server this app-server was started with.
+                        request.mcp.as_ref(),
                         &request_input,
                     );
                 }
@@ -2616,6 +2619,8 @@ fn policy_for(request: &RunRequest) -> &'static str {
 /// message loop keeps flowing); with `auto_approve` they're accepted outright
 /// when paired with full access. Plan mode declines escalations. Anything else is
 /// rejected as unsupported so the server never wedges awaiting a reply.
+/// MCP elicitations always get a typed result: Codex reports an RPC error to
+/// the model as the user rejecting the tool.
 fn handle_server_request(
     client: &RpcClient,
     id: Value,
@@ -2623,6 +2628,7 @@ fn handle_server_request(
     params: &Value,
     auto_approve: bool,
     plan: bool,
+    mcp: Option<&zuse_protocol::McpServer>,
     request_input: &Arc<RequestInputFn>,
 ) {
     // A tool's user-input request (EXPERIMENTAL, codex 0.146.x) is a CONTENT
@@ -2649,6 +2655,38 @@ fn handle_server_request(
                 by_id.insert(wire_id.clone(), json!({ "answers": labels }));
             }
             client.respond(&id, json!({ "answers": by_id }));
+        });
+        return;
+    }
+    if method == mcp_approval::METHOD {
+        use mcp_approval::Action;
+        if !mcp_approval::is_tool_approval(params) {
+            tracing::warn!(
+                target: "zuse_providers::codex",
+                mode = mcp_approval::mode(params),
+                "cancelled an MCP server's input request: only tool approvals are supported"
+            );
+            client.respond(&id, mcp_approval::response(Action::Cancel));
+            return;
+        }
+        if plan {
+            client.respond(&id, mcp_approval::response(Action::Decline));
+            return;
+        }
+        let authorized = auto_approve || mcp_approval::authorized_desktop_tool(params, mcp);
+        if authorized && !mcp_approval::requires_user(params) {
+            client.respond(&id, mcp_approval::response(Action::Accept));
+            return;
+        }
+        let question = mcp_approval::question(params);
+        let client = client.clone();
+        let request_input = Arc::clone(request_input);
+        tokio::spawn(async move {
+            let answers = (request_input)(vec![question.clone()])
+                .await
+                .unwrap_or_default();
+            let action = mcp_approval::action_for(&question, &answers);
+            client.respond(&id, mcp_approval::response(action));
         });
         return;
     }

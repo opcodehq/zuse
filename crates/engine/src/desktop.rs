@@ -4,10 +4,8 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::Value;
 use std::{
     collections::HashMap,
-    io::{Read, Write},
-    path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -15,150 +13,111 @@ use tokio::sync::watch;
 use zuse_harness::{Error, ToolContext, ToolOutput, native_tools::Extensions};
 use zuse_protocol::{desktop::State, simulators::Frame};
 
+/// Every refusal names the one switch, so agents never hunt for another.
+pub(crate) const OFF: &str = "Computer use is off on this computer, or was changed during this turn. It is controlled only by the user in Settings → Computer use.";
+
+/// Calls about no particular window. They never select, replace or fault what
+/// the preview shows; their errors belong to the transcript.
+const UNTARGETED: &[&str] = &[
+    "desktop_apps",
+    "desktop_browser",
+    "desktop_installed_apps",
+    "desktop_launch",
+    "desktop_status",
+    "desktop_windows",
+];
+/// Interrupting these leaves nothing uncertain.
+const READS: &[&str] = &["desktop_capture", "desktop_observe", "desktop_wait"];
+
 struct Entry {
     state: watch::Sender<State>,
     frame: Option<Arc<Frame>>,
+    /// How the agent names the observed app.
+    alias: Option<String>,
+    /// The call the target came from; a slower earlier call cannot replace it.
+    observed: u64,
+    /// The last turn its preview was prepared for.
+    prepared: u64,
+}
+impl Entry {
+    /// Forget the target and pixels. The newer revision keeps calls still
+    /// unwinding from restoring them.
+    fn reset(&mut self, revision: u64) {
+        self.frame = None;
+        self.alias = None;
+        self.observed = revision;
+        self.state.send_replace(State {
+            revision,
+            phase: "idle".into(),
+            ..State::default()
+        });
+    }
+}
+#[derive(Clone, Copy)]
+struct Call {
+    revision: u64,
+    turn: u64,
+    /// Addresses the watched window, so its failure is worth showing there.
+    watched: bool,
 }
 #[derive(Clone, Default)]
 pub(crate) struct Desktops(
     Arc<Mutex<HashMap<String, Entry>>>,
     Arc<AtomicU64>,
-    Arc<Mutex<HashMap<String, ChatAccess>>>,
-    Arc<std::sync::OnceLock<PathBuf>>,
+    /// Each chat's turn in progress. Locked after the entries.
+    Arc<Mutex<HashMap<String, u64>>>,
+    Prepare,
 );
-#[derive(Clone, Default)]
-struct ChatAccess {
-    mode: zuse_protocol::desktop::AccessMode,
-    run: Option<String>,
-    pending: bool,
-    cancel: tokio_util::sync::CancellationToken,
-}
+/// Gets a chat's preview ready to be shown.
+type Prepare = Arc<OnceLock<Box<dyn Fn(String) + Send + Sync>>>;
 impl Desktops {
-    pub(crate) fn access(&self, chat: &str) -> zuse_protocol::desktop::Access {
-        let access = self.2.lock().unwrap_or_else(|e| e.into_inner());
-        let entry = access.get(chat);
-        zuse_protocol::desktop::Access {
-            mode: entry.map(|e| e.mode).unwrap_or_default(),
-            active: entry.is_some_and(|e| {
-                e.mode == zuse_protocol::desktop::AccessMode::Chat || e.run.is_some()
-            }),
+    /// Forget every chat's target and pixels once computer use changes.
+    pub(crate) fn clear(&self) {
+        let mut entries = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        for entry in entries.values_mut() {
+            entry.reset(self.next());
         }
     }
-    pub(crate) fn load(profile: &Path) -> Self {
-        let desktop = Self::default();
-        let path = profile.join("harness/desktop-access.json");
-        let _ = desktop.3.set(path.clone());
-        let mut options = std::fs::OpenOptions::new();
-        use std::os::unix::fs::OpenOptionsExt;
-        options.read(true).custom_flags(libc::O_NOFOLLOW);
-        if let Ok(file) = options.open(&path) {
-            let mut bytes = Vec::new();
-            if file.take(128 * 1024 + 1).read_to_end(&mut bytes).is_ok()
-                && bytes.len() <= 128 * 1024
-            {
-                if let Ok(chats) = serde_json::from_slice::<Vec<String>>(&bytes) {
-                    let mut access = desktop.2.lock().unwrap_or_else(|e| e.into_inner());
-                    for chat in chats.into_iter().take(4096) {
-                        access.insert(
-                            chat,
-                            ChatAccess {
-                                mode: zuse_protocol::desktop::AccessMode::Chat,
-                                ..Default::default()
-                            },
-                        );
-                    }
-                }
-            }
-        }
-        desktop
+    fn next(&self) -> u64 {
+        self.1.fetch_add(1, Ordering::Relaxed) + 1
     }
-    fn save_access(&self, access: &HashMap<String, ChatAccess>) -> std::io::Result<()> {
-        let Some(path) = self.3.get() else {
-            return Ok(());
-        };
-        let directory = path.parent().unwrap();
-        std::fs::create_dir_all(directory)?;
-        if path
-            .symlink_metadata()
-            .is_ok_and(|m| m.file_type().is_symlink())
+    fn turn(&self, chat: &str) -> Option<u64> {
+        let turns = self.2.lock().unwrap_or_else(|e| e.into_inner());
+        turns.get(chat).copied()
+    }
+    pub(crate) fn on_prepare(&self, prepare: impl Fn(String) + Send + Sync + 'static) {
+        let _ = self.3.set(Box::new(prepare));
+    }
+    /// The agent has started using the computer. Once a turn, and only while
+    /// somebody has the chat open, get ready to show the window it will choose.
+    fn prepare(&self, chat: &str) {
         {
-            return Err(std::io::Error::other(
-                "Computer access file must not be a symlink",
-            ));
+            let mut entries = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(turn) = self.turn(chat) else { return };
+            let Some(entry) = entries
+                .get_mut(chat)
+                .filter(|entry| entry.prepared != turn && entry.state.receiver_count() > 0)
+            else {
+                return;
+            };
+            entry.prepared = turn;
         }
-        let mut chats: Vec<_> = access
-            .iter()
-            .filter(|(_, entry)| entry.mode == zuse_protocol::desktop::AccessMode::Chat)
-            .map(|(chat, _)| chat)
-            .collect();
-        chats.sort();
-        let mut file = tempfile::NamedTempFile::new_in(directory)?;
-        file.write_all(&serde_json::to_vec(&chats)?)?;
-        file.as_file().sync_all()?;
-        file.persist(path).map_err(|e| e.error)?;
-        Ok(())
-    }
-    pub(crate) fn set_access(
-        &self,
-        chat: &str,
-        mode: zuse_protocol::desktop::AccessMode,
-    ) -> std::io::Result<()> {
-        let mut access = self.2.lock().unwrap_or_else(|e| e.into_inner());
-        let mut next = access.clone();
-        next.insert(
-            chat.into(),
-            ChatAccess {
-                mode,
-                run: None,
-                pending: mode == zuse_protocol::desktop::AccessMode::Once,
-                cancel: tokio_util::sync::CancellationToken::new(),
-            },
-        );
-        self.save_access(&next)?;
-        if let Some(previous) = access.get(chat) {
-            previous.cancel.cancel();
+        if let Some(prepare) = self.3.get() {
+            prepare(chat.into());
         }
-        *access = next;
-        Ok(())
     }
-    pub(crate) fn begin_turn(&self, chat: &str, run: &str) {
-        if let Some(entry) = self
-            .2
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get_mut(chat)
+    /// Whether the chat's agent is in a turn. What it watches ends with the
+    /// turn, and calls outliving it are no longer shown.
+    pub(crate) fn set_turn(&self, chat: &str, active: bool) {
+        let mut entries = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut turns = self.2.lock().unwrap_or_else(|e| e.into_inner());
+        if active {
+            turns.entry(chat.into()).or_insert_with(|| self.next());
+        } else if turns.remove(chat).is_some()
+            && let Some(entry) = entries.get_mut(chat)
         {
-            if entry.mode == zuse_protocol::desktop::AccessMode::Once {
-                if entry.pending {
-                    entry.run = Some(run.into());
-                    entry.pending = false;
-                } else {
-                    entry.cancel.cancel();
-                    *entry = ChatAccess::default();
-                }
-            }
+            entry.reset(self.next());
         }
-    }
-    pub(crate) fn end_turn(&self, chat: &str, run: &str) {
-        if let Some(entry) = self
-            .2
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get_mut(chat)
-        {
-            if entry.run.as_deref() == Some(run) {
-                entry.cancel.cancel();
-                *entry = ChatAccess::default();
-            }
-        }
-    }
-    pub(crate) fn clear_access(&self) -> std::io::Result<()> {
-        let mut access = self.2.lock().unwrap_or_else(|e| e.into_inner());
-        for entry in access.values() {
-            entry.cancel.cancel();
-        }
-        access.clear();
-        self.save_access(&access)
     }
     fn with<T>(&self, chat: &str, f: impl FnOnce(&mut Entry) -> T) -> T {
         let mut entries = self.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -183,6 +142,9 @@ impl Desktops {
             })
             .0,
             frame: None,
+            alias: None,
+            observed: 0,
+            prepared: 0,
         }))
     }
     pub(crate) fn watch(&self, chat: &str) -> watch::Receiver<State> {
@@ -200,19 +162,14 @@ impl Desktops {
             inner,
         })
     }
-    fn begin(&self, chat: &str, tool: &str, input: &Value) -> u64 {
+    /// `None` outside a turn: there is nobody to show the call to.
+    fn begin(&self, chat: &str, tool: &str, input: &Value) -> Option<Call> {
         self.with(chat, |entry| {
+            let turn = self.turn(chat)?;
             let mut state = entry.state.borrow().clone();
-            state.revision = self.1.fetch_add(1, Ordering::Relaxed) + 1;
-            state.phase = if matches!(
-                tool,
-                "desktop_status"
-                    | "desktop_apps"
-                    | "desktop_windows"
-                    | "desktop_observe"
-                    | "desktop_capture"
-                    | "desktop_wait"
-            ) {
+            state.turn = turn;
+            state.revision = self.next();
+            state.phase = if READS.contains(&tool) {
                 "observing"
             } else {
                 "acting"
@@ -221,80 +178,100 @@ impl Desktops {
             state.tool = Some(tool.into());
             state.updated_at = Some(chrono::Utc::now().to_rfc3339());
             state.error = None;
-            if let Some(app) = input["app"].as_str() {
-                let different = state.app.as_deref() != Some(app)
-                    || input["windowId"]
-                        .as_u64()
-                        .is_some_and(|w| Some(w) != state.window_id);
-                if different {
-                    state.app = Some(app.into());
-                    state.window_id = input["windowId"].as_u64();
-                    state.title = None;
-                    state.captured_at = None;
-                    entry.frame = None;
-                }
-            }
+            let watched = state.target().is_some_and(|(pid, window)| {
+                input["windowId"].as_u64().is_none_or(|id| id == window)
+                    && input["app"].as_str().is_none_or(|app| {
+                        app == pid.to_string()
+                            || [&state.app, &entry.alias]
+                                .into_iter()
+                                .flatten()
+                                .any(|name| name.eq_ignore_ascii_case(app))
+                    })
+            });
             let revision = state.revision;
             entry.state.send_replace(state);
-            revision
+            Some(Call {
+                revision,
+                turn,
+                watched,
+            })
         })
     }
     fn finish(
         &self,
         chat: &str,
-        revision: u64,
+        call: Call,
         tool: &str,
+        app: Option<&str>,
         result: Option<&Result<ToolOutput, Error>>,
     ) {
         self.with(chat, |entry| {
-            let mut state = entry.state.borrow().clone();
-            if state.revision != revision {
+            if self.turn(chat) != Some(call.turn) {
                 return;
             }
-            state.updated_at = Some(chrono::Utc::now().to_rfc3339());
-            match result {
-                Some(Ok(output)) => {
-                    state.phase = if tool == "desktop_pause" {
-                        "paused"
-                    } else {
-                        "idle"
+            let mut state = entry.state.borrow().clone();
+            let now = chrono::Utc::now().to_rfc3339();
+            // Only a successful observation says which window is in use.
+            if let Some(Ok(output)) = result
+                && call.revision > entry.observed
+            {
+                let (snapshot, frame) = observation(output);
+                if let Some((snapshot, target)) = snapshot.and_then(|snapshot| {
+                    let target = snapshot["pid"].as_u64()?;
+                    Some((target, snapshot["windowId"].as_u64()?)).map(|t| (snapshot, t))
+                }) {
+                    entry.observed = call.revision;
+                    entry.alias = app.map(Into::into);
+                    if state.target() != Some(target) {
+                        entry.frame = None;
+                        state.captured_at = None;
+                        state.error = None;
                     }
-                    .into();
-                    let (snapshot, frame) = observation(output);
-                    if let Some(snapshot) = snapshot {
-                        if let Some(window) = snapshot["windowId"].as_u64() {
-                            if state.window_id != Some(window) {
-                                entry.frame = None;
-                                state.captured_at = None;
-                                state.title = None;
-                            }
-                            state.window_id = Some(window);
-                        }
-                        if let Some(title) = snapshot["title"].as_str() {
-                            state.title = Some(title.into());
-                        }
-                    }
+                    let text = |key: &str| {
+                        snapshot[key]
+                            .as_str()
+                            .filter(|text| !text.trim().is_empty())
+                            .map(str::to_owned)
+                    };
+                    (state.pid, state.window_id) = (Some(target.0), Some(target.1));
+                    state.app = text("app").or_else(|| {
+                        app.filter(|app| app.parse::<u64>().is_err())
+                            .map(Into::into)
+                    });
+                    state.title = text("title");
                     if let Some(frame) = frame {
                         entry.frame = Some(Arc::new(frame));
-                        state.captured_at = state.updated_at.clone();
+                        state.captured_at = Some(now.clone());
                     }
                 }
-                Some(Err(error)) => {
-                    state.phase = if matches!(error, Error::Paused(_)) {
-                        "uncertain"
-                    } else {
-                        "error"
-                    }
-                    .into();
-                    state.error = Some(error.to_string().chars().take(2000).collect());
-                }
-                None => {
-                    state.phase = "uncertain".into();
-                    state.error = Some(
-                        "Desktop call interrupted. Inspect the target before retrying input."
-                            .into(),
-                    );
-                }
+            }
+            // A newer call owns the activity line.
+            if state.revision == call.revision {
+                let read = READS.contains(&tool);
+                let (phase, error) = match result {
+                    Some(Ok(_)) if tool == "desktop_pause" => ("paused", None),
+                    Some(Ok(_)) => ("idle", None),
+                    _ if !call.watched => ("idle", None),
+                    None | Some(Err(Error::Interrupted)) if read => ("idle", None),
+                    Some(Err(error)) => (
+                        if matches!(error, Error::Paused(_)) && !read {
+                            "uncertain"
+                        } else {
+                            "error"
+                        },
+                        Some(readable(error)),
+                    ),
+                    None => (
+                        "uncertain",
+                        Some(
+                            "Desktop call interrupted. Inspect the target before retrying input."
+                                .into(),
+                        ),
+                    ),
+                };
+                state.phase = phase.into();
+                state.error = error;
+                state.updated_at = Some(now);
             }
             entry.state.send_replace(state);
         });
@@ -312,7 +289,7 @@ impl Extensions for Observed {
         self.inner.servers()
     }
     fn computer_use(&self) -> bool {
-        self.desktop.access(&self.chat).active && self.inner.computer_use()
+        self.inner.computer_use()
     }
     fn read_only(&self, server: &str, tool: &str) -> bool {
         self.inner.read_only(server, tool)
@@ -332,21 +309,23 @@ impl Extensions for Observed {
         arguments: Value,
         context: ToolContext,
     ) -> Result<ToolOutput, Error> {
-        if server == zuse_harness::native_tools::COMPUTER_USE_SERVER
-            && !self.desktop.access(&self.chat).active
-        {
-            return Err(Error::Tool("Computer access is off for this chat. Enable it in the composer before sending a new task.".into()));
-        }
         if server != zuse_harness::native_tools::COMPUTER_USE_SERVER {
             return self.inner.call(server, tool, arguments, context).await;
         }
-        if !self.desktop.access(&self.chat).active {
-            return Err(Error::Tool("Computer access is off for this chat. Enable it in the composer before sending a new task.".into()));
+        if !self.inner.computer_use() {
+            return Err(Error::Tool(OFF.into()));
         }
+        self.desktop.prepare(&self.chat);
+        if UNTARGETED.contains(&tool) {
+            return self.inner.call(server, tool, arguments, context).await;
+        }
+        let Some(call) = self.desktop.begin(&self.chat, tool, &arguments) else {
+            return self.inner.call(server, tool, arguments, context).await;
+        };
         struct Pending<'a> {
             owner: &'a Observed,
             tool: &'a str,
-            revision: u64,
+            call: Call,
             done: bool,
         }
         impl Drop for Pending<'_> {
@@ -354,36 +333,42 @@ impl Extensions for Observed {
                 if !self.done {
                     self.owner
                         .desktop
-                        .finish(&self.owner.chat, self.revision, self.tool, None);
+                        .finish(&self.owner.chat, self.call, self.tool, None, None);
                 }
             }
         }
         let mut pending = Pending {
             owner: self,
             tool,
-            revision: self.desktop.begin(&self.chat, tool, &arguments),
+            call,
             done: false,
         };
-        let access_cancel = self
-            .desktop
-            .2
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&self.chat)
-            .filter(|entry| {
-                entry.mode == zuse_protocol::desktop::AccessMode::Chat || entry.run.is_some()
-            })
-            .map(|entry| entry.cancel.clone())
-            .ok_or_else(|| Error::Tool("Computer access is off for this chat".into()))?;
-        let result = tokio::select! { biased;
-            _ = access_cancel.cancelled() => Err(Error::Paused("Computer access was turned off during a desktop call. Inspect the target before retrying input.".into())),
-            result = self.inner.call(server, tool, arguments, context) => result,
-        };
-        self.desktop
-            .finish(&self.chat, pending.revision, tool, Some(&result));
+        let app = arguments["app"].as_str().map(str::to_owned);
+        let result = self.inner.call(server, tool, arguments, context).await;
+        self.desktop.finish(
+            &self.chat,
+            pending.call,
+            tool,
+            app.as_deref(),
+            Some(&result),
+        );
         pending.done = true;
         result
     }
+}
+
+/// A runtime error's own sentence, out of its MCP and JSON wrapping.
+pub(crate) fn readable(error: &Error) -> String {
+    let text = error.to_string();
+    let message = text.find('{').and_then(|start| {
+        let reply: Value = serde_json::from_str(&text[start..]).ok()?;
+        let inner = reply["content"][0]["text"].as_str()?;
+        Some(match serde_json::from_str::<Value>(inner) {
+            Ok(value) => value["error"]["message"].as_str()?.to_owned(),
+            Err(_) => inner.to_owned(),
+        })
+    });
+    message.unwrap_or(text).chars().take(2000).collect()
 }
 
 /// CU uses JSON text observations and native image parts. Keep the last real pixels.
@@ -479,106 +464,255 @@ fn preview_pixels(value: &Value) -> Option<Frame> {
 mod tests {
     use super::*;
     use serde_json::json;
-    #[tokio::test]
-    async fn turning_access_off_interrupts_an_inflight_generic_opcode_call() {
-        struct PendingCall(Arc<tokio::sync::Notify>);
-        #[async_trait]
-        impl Extensions for PendingCall {
-            fn servers(&self) -> Value {
-                json!({})
-            }
-            fn computer_use(&self) -> bool {
-                true
-            }
-            fn read_only(&self, _: &str, _: &str) -> bool {
-                false
-            }
-            async fn tools(
-                &self,
-                _: &str,
-                _: Option<String>,
-                _: ToolContext,
-            ) -> Result<Value, Error> {
-                Ok(json!({}))
-            }
-            async fn call(
-                &self,
-                _: &str,
-                _: &str,
-                _: Value,
-                _: ToolContext,
-            ) -> Result<ToolOutput, Error> {
-                self.0.notify_one();
-                std::future::pending().await
-            }
+
+    /// Answers each call with the next recorded runtime reply.
+    struct Replies(Mutex<std::collections::VecDeque<Result<ToolOutput, Error>>>);
+    #[async_trait]
+    impl Extensions for Replies {
+        fn servers(&self) -> Value {
+            Value::Null
         }
-        let desktop = Desktops::default();
-        desktop
-            .set_access("a", zuse_protocol::desktop::AccessMode::Chat)
-            .unwrap();
-        let entered = Arc::new(tokio::sync::Notify::new());
-        let scope = desktop.wrap("a".into(), Arc::new(PendingCall(entered.clone())));
-        let task = tokio::spawn(async move {
-            scope
+        fn computer_use(&self) -> bool {
+            true
+        }
+        fn read_only(&self, _: &str, _: &str) -> bool {
+            false
+        }
+        async fn tools(&self, _: &str, _: Option<String>, _: ToolContext) -> Result<Value, Error> {
+            Ok(Value::Null)
+        }
+        async fn call(
+            &self,
+            _: &str,
+            _: &str,
+            _: Value,
+            _: ToolContext,
+        ) -> Result<ToolOutput, Error> {
+            self.0.lock().unwrap().pop_front().unwrap()
+        }
+    }
+    async fn play(desktop: &Desktops, calls: Vec<(&str, Value, Result<ToolOutput, Error>)>) {
+        desktop.set_turn("chat", true);
+        let (inputs, replies): (Vec<_>, Vec<_>) = calls
+            .into_iter()
+            .map(|(tool, input, reply)| ((tool, input), reply))
+            .unzip();
+        let scope = desktop.wrap(
+            "chat".into(),
+            Arc::new(Replies(Mutex::new(replies.into_iter().collect()))),
+        );
+        for (tool, input) in inputs {
+            let context = ToolContext {
+                agent_id: "chat".into(),
+                call_id: tool.into(),
+                cancel: Default::default(),
+                permission_mode: zuse_harness::PermissionMode::Default,
+                read_only: false,
+            };
+            let _ = scope
                 .call(
                     zuse_harness::native_tools::COMPUTER_USE_SERVER,
-                    "execute",
-                    json!({}),
-                    ToolContext {
-                        agent_id: "test".into(),
-                        call_id: "test".into(),
-                        cancel: tokio_util::sync::CancellationToken::new(),
-                        permission_mode: zuse_harness::PermissionMode::Default,
-                        read_only: false,
-                    },
+                    tool,
+                    input,
+                    context,
                 )
-                .await
-        });
-        entered.notified().await;
-        desktop
-            .set_access("a", zuse_protocol::desktop::AccessMode::Off)
-            .unwrap();
-        let result = tokio::time::timeout(std::time::Duration::from_secs(1), task)
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(matches!(result, Err(Error::Paused(_))));
+                .await;
+        }
     }
-    #[test]
-    fn access_is_explicit_and_once_is_bound_to_one_turn() {
-        use zuse_protocol::desktop::AccessMode;
+    fn reply(value: Value) -> Result<ToolOutput, Error> {
+        Ok(ToolOutput::Text(
+            json!({"content":[{"type":"text","text":value.to_string()}]}).to_string(),
+        ))
+    }
+    fn refusal(message: &str) -> Result<ToolOutput, Error> {
+        Err(Error::Tool(message.into()))
+    }
+    /// The reported chat: a listing, the separate browser closed, an ambiguous name.
+    fn failed_discovery() -> Vec<(&'static str, Value, Result<ToolOutput, Error>)> {
+        vec![
+            (
+                "desktop_apps",
+                json!({}),
+                reply(json!([{"pid":10,"name":"Wander"},{"pid":20,"name":"Zuse"}])),
+            ),
+            (
+                "desktop_browser",
+                json!({"operation":"tabs"}),
+                refusal("Open the session browser first."),
+            ),
+            (
+                "desktop_windows",
+                json!({"app":"Zuse"}),
+                refusal("App must match exactly one running application name or PID."),
+            ),
+        ]
+    }
+    #[tokio::test]
+    async fn failed_discovery_never_selects_a_preview_target() {
         let desktop = Desktops::default();
-        assert!(!desktop.access("a").active);
-        desktop.set_access("a", AccessMode::Once).unwrap();
-        assert!(!desktop.access("a").active);
-        desktop.begin_turn("a", "first");
-        assert!(desktop.access("a").active);
-        assert!(!desktop.access("b").active);
-        desktop.end_turn("a", "stale");
-        assert!(desktop.access("a").active);
-        desktop.end_turn("a", "first");
-        assert_eq!(desktop.access("a").mode, AccessMode::Off);
-        desktop.begin_turn("a", "second");
-        assert!(!desktop.access("a").active);
-        desktop.set_access("a", AccessMode::Chat).unwrap();
-        desktop.begin_turn("a", "third");
-        desktop.end_turn("a", "third");
-        assert!(desktop.access("a").active);
-        desktop.set_access("a", AccessMode::Off).unwrap();
-        assert!(!desktop.access("a").active);
+        play(&desktop, failed_discovery()).await;
+        let (state, frame) = desktop.current("chat");
+        assert_eq!(
+            (state.app, state.window_id, state.title),
+            (None, None, None)
+        );
+        assert_eq!((state.phase.as_str(), state.error), ("idle", None));
+        assert!(frame.is_none());
+    }
+    fn observed(pid: u64, window: u64, title: &str) -> Result<ToolOutput, Error> {
+        reply(json!({"id":"s","app":"Wander","pid":pid,"windowId":window,"title":title}))
+    }
+    /// What `desktop_capture` returns: the observation and a one-pixel PNG.
+    fn captured(pid: u64, window: u64) -> Result<ToolOutput, Error> {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(1, 1)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        Ok(ToolOutput::Mixed {
+            r#type: "mixed".into(),
+            parts: vec![
+                json!({"type":"text","text":json!({"pid":pid,"windowId":window,"title":"Page"}).to_string()}),
+                json!({"type":"file","mediaType":"image/png","data":{"type":"data","data":STANDARD.encode(bytes.into_inner())}}),
+            ],
+        })
+    }
+    fn show(app: &str, window: u64) -> Value {
+        json!({"app":app,"windowId":window})
+    }
+    #[tokio::test]
+    async fn an_observed_window_becomes_the_target_and_survives_unrelated_failures() {
+        let desktop = Desktops::default();
+        play(
+            &desktop,
+            vec![("desktop_capture", show("10", 7), captured(10, 7))],
+        )
+        .await;
+        let mut others = failed_discovery();
+        // Failing to read some other app or window says nothing about this one.
+        others.push((
+            "desktop_observe",
+            json!({"app":"Zuse"}),
+            refusal("ambiguous"),
+        ));
+        others.push(("desktop_observe", show("10", 8), refusal("StaleTarget")));
+        // Pixels of the separate browser are not pixels of this window.
+        others.push((
+            "desktop_browser",
+            json!({"operation":"capture"}),
+            captured(99, 99),
+        ));
+        play(&desktop, others).await;
+        let (state, frame) = desktop.current("chat");
+        assert_eq!(state.target(), Some((10, 7)));
+        assert_eq!(state.title.as_deref(), Some("Page"));
+        assert_eq!((state.phase.as_str(), state.error), ("idle", None));
+        assert!(frame.is_some() && state.captured_at.is_some());
+        // Failing on the watched window itself is shown, and keeps the last image.
+        play(
+            &desktop,
+            vec![("desktop_click", json!({"app":"10"}), refusal("refused"))],
+        )
+        .await;
+        let (state, frame) = desktop.current("chat");
+        assert_eq!(state.phase, "error");
+        assert_eq!(state.error.as_deref(), Some("refused"));
+        assert!(state.target() == Some((10, 7)) && frame.is_some());
     }
     #[test]
-    fn only_keep_enabled_survives_restart_and_disable_clears_it() {
-        use zuse_protocol::desktop::AccessMode;
-        let root = tempfile::tempdir().unwrap();
-        let desktop = Desktops::load(root.path());
-        desktop.set_access("keep", AccessMode::Chat).unwrap();
-        desktop.set_access("once", AccessMode::Once).unwrap();
-        let reopened = Desktops::load(root.path());
-        assert!(reopened.access("keep").active);
-        assert!(!reopened.access("once").active);
-        reopened.clear_access().unwrap();
-        assert!(!Desktops::load(root.path()).access("keep").active);
+    fn runtime_errors_read_as_sentences() {
+        let body = |text: &str| {
+            let reply = json!({"content":[{"type":"text","text":text}],"isError":true});
+            Error::Tool(format!("External server reported an error: {reply}"))
+        };
+        let wrapped = json!({"status":"error","error":{"code":"StaleTarget","message":"The window is gone."}});
+        assert_eq!(readable(&body(&wrapped.to_string())), "The window is gone.");
+        assert_eq!(readable(&body("Plain refusal")), "Plain refusal");
+        assert_eq!(readable(&Error::Tool("Off {".into())), "Off {");
+    }
+    #[tokio::test]
+    async fn targets_need_a_process_and_window_and_name_the_real_app() {
+        let desktop = Desktops::default();
+        for reply in [
+            reply(json!({"windowId":7,"title":"No process"})),
+            reply(json!({"pid":10,"title":"No window"})),
+        ] {
+            play(&desktop, vec![("desktop_observe", show("10", 7), reply)]).await;
+            assert_eq!(desktop.current("chat").0.target(), None);
+        }
+        play(
+            &desktop,
+            vec![("desktop_observe", show("10", 7), observed(10, 7, ""))],
+        )
+        .await;
+        let state = desktop.current("chat").0;
+        assert_eq!(state.app.as_deref(), Some("Wander"));
+        assert_eq!(state.title, None, "a blank title is no title");
+    }
+    #[test]
+    fn a_slow_observation_still_counts_but_never_overrides_a_newer_one() {
+        let desktop = Desktops::default();
+        desktop.set_turn("chat", true);
+        let begin = |input| desktop.begin("chat", "desktop_observe", &input).unwrap();
+        let old = begin(show("10", 7));
+        let new = begin(show("20", 8));
+        let finish = |call, reply| {
+            desktop.finish("chat", call, "desktop_observe", Some("x"), Some(&reply));
+            desktop.current("chat").0
+        };
+        let state = finish(old, observed(10, 7, "Old"));
+        assert_eq!(state.target(), Some((10, 7)));
+        assert_eq!(state.phase, "observing", "the newer call is still running");
+        assert_eq!(finish(new, observed(20, 8, "New")).target(), Some((20, 8)));
+        assert_eq!(finish(old, observed(10, 7, "Old")).target(), Some((20, 8)));
+    }
+    #[tokio::test]
+    async fn settings_changes_drop_every_chats_target_and_outrun_unwinding_calls() {
+        let desktop = Desktops::default();
+        play(
+            &desktop,
+            vec![("desktop_capture", show("10", 7), captured(10, 7))],
+        )
+        .await;
+        let call = desktop
+            .begin("chat", "desktop_capture", &show("10", 7))
+            .unwrap();
+        let mut watch = desktop.watch("chat");
+        desktop.clear();
+        assert!(watch.has_changed().unwrap());
+        assert_eq!(watch.borrow_and_update().target(), None);
+        for result in [None, Some(&captured(10, 7))] {
+            desktop.finish("chat", call, "desktop_capture", Some("10"), result);
+            let (state, frame) = desktop.current("chat");
+            assert!(state.target().is_none() && state.app.is_none() && frame.is_none());
+            assert_eq!(state.phase, "idle");
+        }
+    }
+    #[tokio::test]
+    async fn calls_outliving_their_turn_never_bring_the_preview_back() {
+        let desktop = Desktops::default();
+        let capture = || vec![("desktop_capture", show("10", 7), captured(10, 7))];
+        play(&desktop, capture()).await;
+        let begin = || desktop.begin("chat", "desktop_capture", &show("10", 7));
+        let late = begin().unwrap();
+        // However many terminal events arrive, and into whichever later turn.
+        for active in [false, false, true] {
+            desktop.set_turn("chat", active);
+            for result in [None, Some(&captured(10, 7)), Some(&refusal("gone"))] {
+                desktop.finish("chat", late, "desktop_capture", Some("10"), result);
+                let (state, frame) = desktop.current("chat");
+                assert!(state.target().is_none() && state.app.is_none() && frame.is_none());
+                assert_eq!((state.phase.as_str(), state.error), ("idle", None));
+            }
+            assert_eq!(begin().is_some(), active, "a call made too late");
+        }
+        play(&desktop, capture()).await;
+        let (state, frame) = desktop.current("chat");
+        assert!(state.target() == Some((10, 7)) && frame.is_some());
+        assert!(state.turn > late.turn, "viewers can tell the turns apart");
+        // Steers keep the turn, and so the preview.
+        desktop.set_turn("chat", true);
+        assert_eq!(desktop.current("chat").0.turn, state.turn);
+        assert!(desktop.current("chat").0.target().is_some());
     }
     #[test]
     fn preview_accepts_jpeg_and_png_and_rejects_forged_dimensions() {
@@ -600,32 +734,6 @@ mod tests {
         }
     }
     #[test]
-    fn target_changes_discard_old_frames_and_stale_calls_cannot_relabel_the_target() {
-        let desktop = Desktops::default();
-        let old = desktop.begin(
-            "chat",
-            "desktop_capture",
-            &json!({"app":"Editor","windowId":1}),
-        );
-        let new = desktop.begin(
-            "chat",
-            "desktop_observe",
-            &json!({"app":"Firefox","windowId":2}),
-        );
-        desktop.finish("chat", old, "desktop_capture", None);
-        assert_eq!(desktop.current("chat").0.phase, "observing");
-        let output=ToolOutput::Text(json!({"content":[{"type":"text","text":json!({"windowId":2,"title":"Firefox"}).to_string()}]}).to_string());
-        desktop.finish("chat", new, "desktop_observe", Some(&Ok(output)));
-        let (state, frame) = desktop.current("chat");
-        assert_eq!(state.app.as_deref(), Some("Firefox"));
-        assert_eq!(state.title.as_deref(), Some("Firefox"));
-        assert_eq!(state.phase, "idle");
-        assert!(frame.is_none());
-        let revision = desktop.begin("chat", "desktop_input", &json!({"app":"Firefox"}));
-        desktop.finish("chat", revision, "desktop_input", None);
-        assert_eq!(desktop.current("chat").0.phase, "uncertain");
-    }
-    #[test]
     fn observation_requires_supported_bounded_pixels() {
         let invalid = ToolOutput::Mixed {
             r#type: "mixed".into(),
@@ -645,31 +753,43 @@ mod tests {
         };
         assert!(observation(&oversized).1.is_none());
     }
-    #[test]
-    fn switching_windows_without_requesting_an_id_drops_the_previous_window_image() {
+    #[tokio::test]
+    async fn switching_windows_drops_the_previous_image_even_without_a_requested_id() {
         let desktop = Desktops::default();
-        desktop.begin(
-            "chat",
-            "desktop_capture",
-            &json!({"app":"Editor","windowId":1}),
-        );
-        desktop.with("chat", |entry| {
-            entry.frame = Some(Arc::new(Frame {
-                data: "previous pixels".into(),
-                mime_type: "image/png".into(),
-                width: 1,
-                height: 1,
-            }));
-            let mut state = entry.state.borrow().clone();
-            state.captured_at = Some("earlier".into());
-            entry.state.send_replace(state);
-        });
-        let revision = desktop.begin("chat", "desktop_observe", &json!({"app":"Editor"}));
-        let output=ToolOutput::Text(json!({"content":[{"type":"text","text":json!({"windowId":2,"title":"New document"}).to_string()}]}).to_string());
-        desktop.finish("chat", revision, "desktop_observe", Some(&Ok(output)));
+        play(
+            &desktop,
+            vec![
+                ("desktop_capture", show("10", 7), captured(10, 7)),
+                (
+                    "desktop_observe",
+                    json!({"app":"10"}),
+                    observed(10, 8, "New"),
+                ),
+            ],
+        )
+        .await;
         let (state, frame) = desktop.current("chat");
-        assert_eq!(state.window_id, Some(2));
-        assert!(state.captured_at.is_none());
-        assert!(frame.is_none());
+        assert_eq!(state.target(), Some((10, 8)));
+        assert!(state.captured_at.is_none() && frame.is_none());
+    }
+    #[tokio::test]
+    async fn only_interrupted_input_needs_review() {
+        let desktop = Desktops::default();
+        play(
+            &desktop,
+            vec![(
+                "desktop_observe",
+                show("Wander", 7),
+                observed(10, 7, "Page"),
+            )],
+        )
+        .await;
+        for (tool, phase) in [("desktop_observe", "idle"), ("desktop_click", "uncertain")] {
+            let call = desktop
+                .begin("chat", tool, &json!({"app":"wander"}))
+                .unwrap();
+            desktop.finish("chat", call, tool, Some("wander"), None);
+            assert_eq!(desktop.current("chat").0.phase, phase);
+        }
     }
 }

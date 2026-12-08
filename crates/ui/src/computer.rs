@@ -1,8 +1,14 @@
-//! A read-only view of this chat's exact desktop target and agent activity.
-use crate::{state::EngineHandle, theme::Theme};
+//! A read-only view of the window this chat's agent is using. The shell owns
+//! the surrounding player and feeds it the agent's activity.
+use crate::{
+    icons::{self, icon},
+    settings::widgets::{ActionTone, action_button},
+    state::EngineHandle,
+    theme::Theme,
+};
 use gpui::{
-    Context, ImageSource, KeyDownEvent, ObjectFit, Render, RenderImage, Role, Task, Window, div,
-    img, prelude::*, px,
+    Context, ImageSource, KeyDownEvent, ObjectFit, Render, RenderImage, Role, SharedString, Task,
+    Window, div, img, prelude::*, px,
 };
 use serde_json::json;
 use std::{
@@ -12,67 +18,173 @@ use std::{
 use zuse_protocol::desktop::{Preview, State};
 use zuse_rpc::methods;
 
+/// How long one frame may be called live.
+const FRESH: Duration = Duration::from_secs(3);
+
+/// What the picture is, so that nothing empty or old is ever called live.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Picture {
+    Connecting,
+    Live,
+    /// A real but old frame.
+    Stale,
+    /// No frame, and not trying for one.
+    Failed,
+}
+fn picture(image: bool, age: Option<Duration>, failed: bool) -> Picture {
+    match (image, failed) {
+        (false, true) => Picture::Failed,
+        (false, false) => Picture::Connecting,
+        (true, false) if age.is_some_and(|age| age < FRESH) => Picture::Live,
+        (true, _) => Picture::Stale,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Tone {
+    Live,
+    Quiet,
+    Warning,
+    Danger,
+}
+/// The header's one status: trouble with the agent's action first, then the
+/// picture, then what the agent is doing.
+fn status(state: &State, picture: Option<Picture>, captured: Option<&str>) -> (Tone, SharedString) {
+    match state.phase.as_str() {
+        "error" => return (Tone::Danger, "Action failed".into()),
+        "uncertain" => return (Tone::Warning, "Check result".into()),
+        _ => {}
+    }
+    let tone = match picture {
+        Some(Picture::Connecting) => return (Tone::Quiet, "Connecting…".into()),
+        Some(Picture::Failed) => return (Tone::Quiet, "No preview".into()),
+        Some(Picture::Stale) => {
+            return (
+                Tone::Quiet,
+                captured.map_or("Last frame".into(), |at| format!("Last frame {at}").into()),
+            );
+        }
+        Some(Picture::Live) => Tone::Live,
+        None => Tone::Quiet,
+    };
+    let label = match (state.phase.as_str(), state.tool.as_deref()) {
+        ("observing", _) => "Reading",
+        ("acting", Some("desktop_type" | "desktop_paste" | "desktop_key")) => "Typing",
+        ("acting", Some("desktop_click" | "desktop_pointer")) => "Clicking",
+        ("acting", Some("desktop_scroll")) => "Scrolling",
+        ("acting", _) => "Working",
+        ("paused", _) => "Input paused",
+        _ if tone == Tone::Live => "Live",
+        _ => "",
+    };
+    (tone, label.into())
+}
+
 pub(crate) struct ComputerPane {
     engine: EngineHandle,
     chat: String,
     host: String,
-    host_name: String,
     state: State,
     active: bool,
-    live: bool,
     image: Option<Arc<RenderImage>>,
-    frame_live: bool,
     received_at: Option<Instant>,
     captured_at: Option<String>,
-    agent_frame_at: Option<String>,
+    aspect: Option<f32>,
     error: Option<String>,
-    watch: Option<Task<()>>,
     frames: Option<Task<()>>,
     clock: Option<Task<()>>,
 }
 impl ComputerPane {
-    pub(crate) fn new(engine: EngineHandle, chat: String, host: String, host_name: String) -> Self {
+    pub(crate) fn new(engine: EngineHandle, chat: String, host: String) -> Self {
         Self {
             engine,
             chat,
             host,
-            host_name,
             state: State::default(),
             active: false,
-            live: true,
             image: None,
-            frame_live: false,
             received_at: None,
             captured_at: None,
-            agent_frame_at: None,
+            aspect: None,
             error: None,
-            watch: None,
             frames: None,
             clock: None,
         }
+    }
+    /// The chat and turn this shows.
+    pub(crate) fn turn(&self) -> (&str, u64) {
+        (&self.chat, self.state.turn)
+    }
+    /// The watched app, and its window's title where that adds something.
+    pub(crate) fn title(&self) -> (SharedString, Option<SharedString>) {
+        let title = self.state.title.clone();
+        match (self.state.app.clone(), title) {
+            (Some(app), Some(title)) if !title.eq_ignore_ascii_case(&app) => {
+                (app.into(), Some(title.into()))
+            }
+            (Some(app), _) => (app.into(), None),
+            (None, Some(title)) => (title.into(), None),
+            (None, None) => ("Window".into(), None),
+        }
+    }
+    pub(crate) fn status(&self) -> (Tone, SharedString) {
+        status(
+            &self.state,
+            self.active.then(|| self.picture()),
+            self.captured_at.as_deref(),
+        )
+    }
+    /// What went wrong with the agent's last action on this window.
+    pub(crate) fn action_error(&self) -> Option<SharedString> {
+        self.state.error.clone().map(Into::into)
+    }
+    /// Width over height of the watched window, remembered while hidden.
+    pub(crate) fn aspect(&self) -> Option<f32> {
+        self.aspect
+    }
+    fn picture(&self) -> Picture {
+        picture(
+            self.image.is_some(),
+            self.received_at.map(|at| at.elapsed()),
+            self.error.is_some(),
+        )
     }
     fn clear_image(&mut self, cx: &mut Context<Self>) {
         if let Some(image) = self.image.take() {
             cx.defer(move |cx| ImageSource::Render(image).evict(None, cx));
         }
         self.captured_at = None;
-        self.frame_live = false;
         self.received_at = None;
-        self.agent_frame_at = None;
+    }
+    pub(crate) fn set_state(&mut self, state: State, cx: &mut Context<Self>) {
+        let moved = self.state.target() != state.target();
+        // Newer activity on the same window is a reason to try again.
+        let recovered = self.error.is_some() && self.state.revision != state.revision;
+        self.state = state;
+        if moved {
+            self.clear_image(cx);
+            self.aspect = None;
+        }
+        if self.active && (moved || recovered) {
+            self.start_frames(cx);
+        }
+        cx.notify();
+    }
+    #[cfg(test)]
+    pub(crate) fn is_active(&self) -> bool {
+        self.active
     }
     pub(crate) fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
         if self.active == active {
             return;
         }
         self.active = active;
-        self.watch = None;
         self.frames = None;
         self.clock = None;
         if !active {
             self.clear_image(cx);
             return;
         }
-        self.error = None;
         self.clock = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
@@ -81,63 +193,20 @@ impl ComputerPane {
                 }
             }
         }));
-        let engine = self.engine.clone();
-        let chat = self.chat.clone();
-        let host = self.host.clone();
-        self.watch = Some(cx.spawn(async move |this, cx| {
-            let result: Result<(), String> = async {
-                let mut stream = engine
-                    .client()
-                    .subscribe_checked(
-                        methods::WATCH_DESKTOP,
-                        json!({"chatId":chat,"targetDeviceId":host}),
-                    )
-                    .await
-                    .map_err(|e| e.to_string())?;
-                while let Some(value) = stream.recv().await {
-                    let state: State = serde_json::from_value(value).map_err(|e| e.to_string())?;
-                    this.update(cx, |this, cx| {
-                        let changed =
-                            this.state.app != state.app || this.state.window_id != state.window_id;
-                        if changed {
-                            this.clear_image(cx);
-                            this.error = None;
-                            this.frames = None;
-                        }
-                        this.state = state;
-                        if changed && this.active {
-                            this.start_frames(cx);
-                        }
-                        cx.notify();
-                    })
-                    .map_err(|e| e.to_string())?;
-                }
-                Err("Desktop connection closed. Reconnect to resume watching.".into())
-            }
-            .await;
-            if let Err(error) = result {
-                let _ = this.update(cx, |this, cx| {
-                    this.error = Some(error);
-                    this.frames = None;
-                    this.clear_image(cx);
-                    cx.notify();
-                });
-            }
-        }));
         self.start_frames(cx);
     }
     fn start_frames(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
         let engine = self.engine.clone();
         let chat = self.chat.clone();
         let host = self.host.clone();
-        let live = self.live;
         self.frames = Some(cx.spawn(async move |this, cx| {
             let result: Result<(), String> = async {
                 let mut frames = engine
                     .client()
                     .subscribe_checked(
                         methods::WATCH_DESKTOP_FRAMES,
-                        json!({"chatId":chat,"targetDeviceId":host,"live":live}),
+                        json!({"chatId":chat,"targetDeviceId":host,"live":true}),
                     )
                     .await
                     .map_err(|e| e.to_string())?;
@@ -150,235 +219,177 @@ impl ComputerPane {
                     let Some(frame) = preview.frame else {
                         continue;
                     };
+                    let aspect = frame.width as f32 / frame.height.max(1) as f32;
                     let image = cx
                         .background_executor()
                         .spawn(async move { crate::simulator::decode_frame(frame) })
                         .await?;
                     this.update(cx, |this, cx| {
-                        if this.live != live
-                            || this.state.app != preview.state.app
-                            || this.state.window_id != preview.state.window_id
-                        {
+                        if this.state.target() != preview.state.target() {
                             return;
                         }
                         this.clear_image(cx);
                         this.image = Some(image);
-                        this.frame_live = preview.live;
+                        this.aspect = Some(aspect);
                         this.received_at = Some(Instant::now());
-                        this.captured_at = preview.state.captured_at;
-                        this.error = None;
+                        this.captured_at = preview.state.captured_at.and_then(|at| {
+                            let at = chrono::DateTime::parse_from_rfc3339(&at).ok()?;
+                            let at = at.with_timezone(&chrono::Local);
+                            Some(at.format("%H:%M").to_string())
+                        });
                         cx.notify();
                     })
                     .map_err(|e| e.to_string())?;
                 }
-                Err("Desktop preview disconnected. Reconnect to watch again.".into())
+                Err("The connection to this computer closed.".into())
             }
             .await;
             if let Err(error) = result {
                 let _ = this.update(cx, |this, cx| {
                     this.error = Some(error);
-                    this.clear_image(cx);
                     cx.notify();
                 });
             }
         }));
-    }
-    fn toggle_live(&mut self, cx: &mut Context<Self>) {
-        if self.error.is_some() {
-            self.set_active(false, cx);
-            self.set_active(true, cx);
-            cx.notify();
-            return;
-        }
-        self.live = !self.live;
-        self.frame_live = false;
-        if !self.live {
-            self.agent_frame_at = self.state.captured_at.clone();
-        }
-        self.error = None;
-        self.frames = None;
-        self.start_frames(cx);
         cx.notify();
     }
-}
-
-fn activity(state: &State) -> &'static str {
-    match state.phase.as_str() {
-        "observing" => "Agent observing",
-        "acting" => match state.tool.as_deref() {
-            Some("desktop_type") => "Agent typing",
-            Some("desktop_click") => "Agent clicking",
-            Some("desktop_key") => "Agent pressing a key",
-            _ => "Agent acting",
-        },
-        "paused" => "Input pause requested",
-        "error" => "Desktop action failed",
-        "uncertain" => "Action needs review",
-        _ => "Waiting for next desktop action",
+    fn retry_button(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        action_button(theme, ActionTone::Filled)
+            .min_h(px(22.))
+            .px(px(10.))
+            .id("computer-retry")
+            .role(Role::Button)
+            .aria_label("Retry preview")
+            .tab_index(0)
+            .focus_visible(|s| s.bg(theme.element_active))
+            .child("Retry")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.start_frames(cx);
+                cx.stop_propagation();
+            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    this.start_frames(cx);
+                    cx.stop_propagation();
+                }
+            }))
     }
 }
 impl Render for ComputerPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx).clone();
-        let label = if self.error.is_some() {
-            "Reconnect preview"
-        } else if self.live {
-            "Stop preview"
-        } else {
-            "Watch live"
-        };
-        let target = self
-            .state
-            .title
-            .as_deref()
-            .or(self.state.app.as_deref())
-            .unwrap_or("No window selected");
-        let time = self
-            .captured_at
-            .as_ref()
-            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-            .map(|t| {
-                t.with_timezone(&chrono::Local)
-                    .format("%H:%M:%S")
-                    .to_string()
-            });
-        let live = self.live
-            && self.frame_live
-            && self.image.is_some()
-            && self.error.is_none()
-            && self
-                .received_at
-                .is_some_and(|at| at.elapsed() < Duration::from_secs(3));
-        let detail = format!(
-            "{} · {}{} · Read-only preview",
-            self.host_name,
-            target,
-            time.map(|t| format!(" · Captured {t}")).unwrap_or_default()
-        );
-        let mut viewport = div()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .overflow_hidden();
-        if let Some(image) = self.image.clone() {
-            viewport = viewport.child(
-                img(ImageSource::Render(image))
-                    .size_full()
-                    .object_fit(ObjectFit::Contain),
-            );
-        } else {
-            viewport = viewport.child(
-                div()
-                    .px(px(16.))
-                    .text_size(crate::typography::text_xs())
-                    .text_color(theme.text_muted)
-                    .child(if self.error.is_some() {
-                        "Preview unavailable"
-                    } else if self.state.window_id.is_none() {
-                        "Waiting for the agent to select a window…"
-                    } else if self.live {
-                        "Connecting…"
-                    } else {
-                        "Start preview to watch this window"
-                    }),
-            );
-        }
-        div()
+        let picture = self.picture();
+        let detail: SharedString = self.error.clone().unwrap_or_default().into();
+        let view = div()
             .size_full()
+            .relative()
             .flex()
             .flex_col()
-            .bg(theme.bg)
-            .child(viewport)
-            .child(
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .rounded(px(8.))
+            .overflow_hidden()
+            .bg(theme.surface)
+            .text_size(crate::typography::text_xs())
+            .text_color(theme.text_muted);
+        let Some(image) = self.image.clone() else {
+            return view
+                .child(
+                    icon(icons::MONITOR)
+                        .size(px(16.))
+                        .text_color(theme.text_faint),
+                )
+                .child(if picture == Picture::Failed {
+                    "Can’t show this window right now"
+                } else {
+                    "Connecting to window…"
+                })
+                .when(picture == Picture::Failed, |view| {
+                    view.child(
+                        div()
+                            .max_w(px(280.))
+                            .px(px(12.))
+                            .text_center()
+                            .line_clamp(2)
+                            .text_color(theme.text_faint)
+                            .child(detail),
+                    )
+                    .child(self.retry_button(&theme, cx))
+                });
+        };
+        view.child(
+            img(ImageSource::Render(image))
+                .size_full()
+                .rounded(px(8.))
+                .object_fit(ObjectFit::Contain)
+                .when(picture == Picture::Stale, |image| image.opacity(0.6)),
+        )
+        .when(self.error.is_some(), |view| {
+            view.child(
                 div()
-                    .id("computer-player-status")
-                    .w_full()
-                    .h(px(28.))
-                    .flex_none()
-                    .px(px(8.))
+                    .id("computer-stale")
+                    .absolute()
+                    .bottom(px(8.))
+                    .pl(px(10.))
+                    .pr(px(4.))
+                    .py(px(4.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(crate::popover::surface_bg(&theme))
                     .flex()
                     .items_center()
-                    .gap(px(7.))
-                    .bg(theme.surface_card)
-                    .tooltip(crate::settings::widgets::text_tooltip(detail))
-                    .child(div().size(px(5.)).rounded_full().bg(if live {
-                        theme.accent
-                    } else {
-                        theme.text_muted
-                    }))
-                    .child(
-                        div()
-                            .text_size(crate::typography::text_xs())
-                            .text_color(theme.text_muted)
-                            .child(if live { "Live" } else { "Last frame" }),
-                    )
-                    .child(
-                        div()
-                            .id("computer-player-activity")
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(crate::typography::text_xs())
-                            .text_color(if self.error.is_some() {
-                                theme.danger
-                            } else {
-                                theme.text_muted
-                            })
-                            .child(if self.error.is_some() {
-                                "Preview unavailable"
-                            } else {
-                                activity(&self.state)
-                            })
-                            .when_some(
-                                self.error.clone().or_else(|| self.state.error.clone()),
-                                |view, error| {
-                                    view.tooltip(crate::settings::widgets::text_tooltip(error))
-                                },
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("computer-live")
-                            .role(Role::Button)
-                            .aria_label(label)
-                            .tab_index(0)
-                            .size(px(24.))
-                            .flex_none()
-                            .mr(px(6.))
-                            .rounded(px(4.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .text_color(theme.text_muted)
-                            .hover(|s| s.bg(theme.surface).text_color(theme.text_strong))
-                            .focus_visible(|s| s.border_1().border_color(theme.accent))
-                            .tooltip(crate::settings::widgets::text_tooltip(label))
-                            .child(
-                                crate::icons::icon(if self.error.is_some() {
-                                    crate::icons::REFRESH
-                                } else if self.live {
-                                    crate::icons::STOP
-                                } else {
-                                    crate::icons::ACTION_PLAY
-                                })
-                                .size(px(11.))
-                                .text_color(theme.text_muted),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_live(cx);
-                                cx.stop_propagation();
-                            }))
-                            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                    this.toggle_live(cx);
-                                    cx.stop_propagation();
-                                }
-                            })),
-                    ),
+                    .gap(px(8.))
+                    .child("Preview stopped")
+                    .child(self.retry_button(&theme, cx))
+                    .tooltip(crate::settings::widgets::text_tooltip(detail)),
             )
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_recent_real_frame_is_live_and_only_a_real_frame_is_a_last_frame() {
+        let recent = Some(Duration::from_millis(200));
+        let old = Some(FRESH);
+        assert_eq!(picture(false, None, false), Picture::Connecting);
+        assert_eq!(picture(false, None, true), Picture::Failed);
+        assert_eq!(picture(true, recent, false), Picture::Live);
+        assert_eq!(picture(true, old, false), Picture::Stale);
+        assert_eq!(picture(true, recent, true), Picture::Stale);
+        for shown in [Picture::Connecting, Picture::Failed, Picture::Live] {
+            let (_, label) = status(&State::default(), Some(shown), Some("14:02"));
+            assert!(!label.contains("Last frame"), "{shown:?}: {label}");
+        }
+        let (_, label) = status(&State::default(), Some(Picture::Stale), Some("14:02"));
+        assert_eq!(label, "Last frame 14:02");
+    }
+
+    #[test]
+    fn status_puts_failed_actions_first_and_names_activity_only_over_a_live_picture() {
+        let state = |phase: &str, tool: &str| State {
+            phase: phase.into(),
+            tool: Some(tool.into()),
+            ..State::default()
+        };
+        let live = Some(Picture::Live);
+        let failed = status(&state("error", "desktop_click"), live, None);
+        assert_eq!(failed, (Tone::Danger, "Action failed".into()));
+        let unsure = status(&state("uncertain", "desktop_click"), live, None);
+        assert_eq!(unsure, (Tone::Warning, "Check result".into()));
+        let typing = status(&state("acting", "desktop_type"), live, None);
+        assert_eq!(typing, (Tone::Live, "Typing".into()));
+        let typing = state("acting", "desktop_type");
+        let connecting = status(&typing, Some(Picture::Connecting), None);
+        assert_eq!(connecting, (Tone::Quiet, "Connecting…".into()));
+        // Minimized: no picture, so nothing claims to be live.
+        let idle = state("idle", "desktop_observe");
+        assert_eq!(status(&idle, live, None), (Tone::Live, "Live".into()));
+        assert_eq!(status(&idle, None, None), (Tone::Quiet, "".into()));
     }
 }

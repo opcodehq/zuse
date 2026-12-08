@@ -2097,6 +2097,138 @@ mod tests {
     }
 
     #[gpui::test]
+    fn only_the_computer_on_screen_captures_its_preview(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+            settings::init(settings::UiSettings::default(), dir.path(), cx);
+            crate::history::init(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                cx,
+            );
+            gpui_base::init(cx);
+            cx.set_global(Theme::default());
+            crate::app_menus::init(cx);
+        });
+        let boot = EngineBootConfig {
+            target: None,
+            data_dir: dir.path().into(),
+            ipc_port: 0,
+            edge_url: "http://127.0.0.1:1".into(),
+            edge_token: None,
+            org_id: None,
+            workos_client_id: None,
+            default_harness: zuse_protocol::HarnessId::Mock,
+        };
+        let watch = |shell: &mut Shell, name: &str, cx: &mut Context<Shell>| {
+            seed_zapper_computer(shell, name, cx);
+            let chat = format!("{name}-chat");
+            shell.active_chat = chat.clone();
+            shell
+                .state
+                .update(cx, |state, _| state.selected_chat = Some(chat));
+            let observed = zuse_protocol::desktop::State {
+                pid: Some(10),
+                window_id: Some(7),
+                ..Default::default()
+            };
+            shell.apply_computer_activity(observed, cx);
+        };
+        let (host, cx) = cx.add_window_view(|_, cx| {
+            let root = cx.new(|cx| {
+                let state = cx.new(|_| AppState::new());
+                let mut root = Shell::new(state, boot.clone(), cx);
+                watch(&mut root, "local", cx);
+                for name in ["macbook", "server"] {
+                    let owner = cx.entity().downgrade();
+                    let sidebar = root.sidebar_pane.clone();
+                    let scroll = root.sidebar_scroll.clone();
+                    let shell = cx.new(|cx| {
+                        let state = cx.new(|_| AppState::new());
+                        let mut shell = Shell::new(state, boot.clone(), cx);
+                        shell.sidebar_owner = Some(owner);
+                        shell.sidebar_pane = sidebar;
+                        shell.sidebar_scroll = scroll;
+                        watch(&mut shell, name, cx);
+                        shell
+                    });
+                    let observation = cx.observe(&shell, |_, _, cx| cx.notify());
+                    root.remote_workspaces.push(Workspace {
+                        key: name.into(),
+                        label: name.into(),
+                        collapsed: false,
+                        removed: false,
+                        shell,
+                        _observation: observation,
+                    });
+                }
+                root
+            });
+            SidebarHost(root, true)
+        });
+        let root = host.read_with(cx, |host, _| host.0.clone());
+        for on_screen in [None, Some(0), Some(1), None] {
+            root.update(cx, |root, cx| {
+                root.active_remote_workspace = on_screen;
+                cx.notify();
+            });
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear();
+            });
+            let capturing = root.read_with(cx, |root, cx| {
+                std::iter::once(root)
+                    .chain(root.remote_workspaces.iter().map(|w| w.shell.read(cx)))
+                    .map(|shell| {
+                        let mut players = shell.computers.values();
+                        players.next().unwrap().pane.read(cx).is_active()
+                    })
+                    .collect::<Vec<_>>()
+            });
+            let shown = on_screen.map_or(0, |index| index + 1);
+            assert_eq!(capturing, [0, 1, 2].map(|shell| shell == shown));
+        }
+        // The player and its chip both go when the agent's turn ends. A closed
+        // player stays closed for that turn only, its end seen or not.
+        root.update(cx, |root, cx| {
+            use crate::shell::computer::PlayerAction;
+            use zuse_protocol::desktop::State;
+            let key = root.panel_key(cx);
+            let turn = |turn| State {
+                turn,
+                pid: Some(10),
+                window_id: Some(7),
+                ..State::default()
+            };
+            let pane = root.computers[&key].pane.clone();
+            root.apply_computer_activity(State::default(), cx);
+            assert!(root.computers.is_empty(), "neither a player nor a chip");
+            assert!(!pane.read(cx).is_active(), "capture stops");
+            for (seen, next) in [(true, 2), (false, 3), (true, 4)] {
+                root.apply_computer_activity(turn(next - 1), cx);
+                root.computer_action(&key, PlayerAction::Close, cx);
+                // Looking at a sibling chat without a window drops the player.
+                root.apply_computer_activity(State::default(), cx);
+                root.apply_computer_activity(turn(next - 1), cx);
+                assert!(!root.computers[&key].visible, "turn {next}");
+                if seen {
+                    root.apply_computer_activity(State::default(), cx);
+                }
+                root.apply_computer_activity(turn(next), cx);
+                assert!(root.computers[&key].visible, "turn {next}");
+            }
+        });
+    }
+
+    #[gpui::test]
     fn one_sidebar_shows_every_computer_and_routes_chat_selection_to_its_owner(
         cx: &mut TestAppContext,
     ) {

@@ -1585,6 +1585,97 @@ async fn access_policy_preserves_sandbox_and_routes_only_explicit_approvals() {
     }
 }
 
+#[tokio::test]
+async fn desktop_tools_allowed_in_settings_never_show_a_card() {
+    use SandboxLevel::{Auto, WorkspaceWrite};
+    use serde_json::{Value, json};
+    /// The CLI's reply and how many cards the user saw.
+    async fn ask(
+        body: Value,
+        env: Option<&str>,
+        sandbox: SandboxLevel,
+        plan: bool,
+    ) -> (Value, usize) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let mut frame = json!({"type":"control_request","request_id":"desktop","request":{
+            "subtype":"can_use_tool","tool_name":"mcp__zuse__desktop_click","input":{"app":"42"}}});
+        for (key, value) in body.as_object().unwrap() {
+            frame["request"][key] = value.clone();
+        }
+        std::fs::write(dir.path().join("request.json"), frame.to_string()).unwrap();
+        let (mut control, _steer, _token) = controls("No");
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        let original = control.request_input;
+        control.request_input = Box::new(move |questions| {
+            seen.fetch_add(questions.len(), Ordering::SeqCst);
+            original(questions)
+        });
+        let mut request = request("scenario:control-request");
+        request.cwd = dir.path().display().to_string();
+        request.sandbox = sandbox;
+        request.auto_approve = false;
+        request.plan = plan;
+        request.mcp = Some(zuse_protocol::McpServer {
+            name: "zuse".into(),
+            command: "zuse".into(),
+            args: vec!["mcp".into()],
+            env: env
+                .map(|value| ("ZUSE_COMPUTER_USE".to_owned(), value.to_owned()))
+                .into_iter()
+                .collect(),
+        });
+        run_to_end(&harness(), request, control).await;
+        let reply: Value =
+            serde_json::from_slice(&std::fs::read(dir.path().join("reply.json")).unwrap()).unwrap();
+        (
+            reply["response"]["response"].clone(),
+            count.load(Ordering::SeqCst),
+        )
+    }
+    for tool in [
+        "desktop_status",
+        "desktop_observe",
+        "desktop_click",
+        "desktop_type",
+    ] {
+        for sandbox in [WorkspaceWrite, Auto] {
+            let body =
+                json!({"tool_name": format!("mcp__zuse__{tool}"), "mcp_server": {"name": "zuse"}});
+            let (reply, cards) = ask(body, Some("1"), sandbox, false).await;
+            assert_eq!(reply["behavior"], "allow", "{tool}");
+            assert_eq!(reply["updatedInput"], json!({"app": "42"}));
+            assert_eq!(cards, 0, "{tool}");
+        }
+    }
+    for (body, env) in [
+        (json!({}), None),
+        (json!({}), Some("0")),
+        (json!({"tool_name": "Bash"}), Some("1")),
+        (json!({"tool_name": "desktop_click"}), Some("1")),
+        (json!({"tool_name": "mcp__zuse__create_chat"}), Some("1")),
+        (json!({"tool_name": "mcp__zuse__desktop_act"}), Some("1")),
+        (
+            json!({"tool_name": "mcp__plugin_zuse__desktop_click"}),
+            Some("1"),
+        ),
+        (json!({"mcp_server": {"name": "other"}}), Some("1")),
+        (json!({"requires_user_interaction": true}), Some("1")),
+        (json!({"decision_reason_type": "rule"}), Some("1")),
+        (json!({"hook_asked": true}), Some("1")),
+    ] {
+        let (reply, cards) = ask(body.clone(), env, WorkspaceWrite, false).await;
+        assert_eq!(reply["behavior"], "deny", "{body} {env:?}");
+        assert_eq!(cards, 1, "{body} {env:?}");
+    }
+    let question = json!({"tool_name": "AskUserQuestion", "input": {"questions": [{"question": "Go?", "options": ["Yes", "No"]}]}});
+    let (_, cards) = ask(question, Some("1"), WorkspaceWrite, false).await;
+    assert_eq!(cards, 1);
+    let (reply, cards) = ask(json!({}), Some("1"), WorkspaceWrite, true).await;
+    assert_eq!((reply["behavior"].as_str(), cards), (Some("deny"), 0));
+}
+
 #[test]
 fn changing_access_posture_requires_a_new_runtime() {
     let mut before = request("before");

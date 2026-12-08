@@ -852,6 +852,7 @@ async fn access_guard_uses_current_posture_and_hides_its_readiness_command() {
             serde_json::from_slice(&std::fs::read(dir.path().join("access-args.json")).unwrap())
                 .unwrap();
         assert_eq!(config["mode"], mode);
+        assert_eq!(config["authorized"], serde_json::json!([]));
         assert_eq!(
             args.iter().any(|arg| arg == "--no-extensions"),
             mode != "full"

@@ -1,4 +1,4 @@
-//! Native computer setup. Permission grants never enable a chat or send a draft.
+//! Native computer setup. Its one switch covers every chat on this computer.
 use crate::{settings::widgets, state::AppState, theme::Theme};
 use gpui::{
     AnyElement, Context, Entity, Render, SharedString, Subscription, Task, Window, div, prelude::*,
@@ -85,9 +85,11 @@ impl ComputerUsePage {
         cx.notify();
     }
     fn toggle_enabled(&mut self, cx: &mut Context<Self>) {
-        if self.busy || self.setup.is_some() {
+        if self.busy {
             return;
         }
+        // The permission check only runs while on, so this turns it off.
+        self.setup = None;
         if !self.status.as_ref().is_some_and(|s| s.configured) {
             self.choose_runtime(cx);
         } else {
@@ -427,7 +429,7 @@ impl Render for ComputerUsePage {
                     .child(widgets::section_title(
                         &theme,
                         "Computer use",
-                        "Let agents work in desktop apps on this computer.",
+                        "Let agents see and use desktop apps on this computer.",
                     ))
                     .child(
                         widgets::section_stack()
@@ -439,7 +441,7 @@ impl Render for ComputerUsePage {
                                             &theme,
                                             true,
                                             "Allow computer use",
-                                            "Each chat stays off until you turn it on there.",
+                                            "Applies to all chats on this computer.",
                                             Some(toggle.into_any_element()),
                                         ))
                                         .children(status_row),

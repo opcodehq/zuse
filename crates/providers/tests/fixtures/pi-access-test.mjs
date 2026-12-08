@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 const {default: extension} = await import(process.argv[2]);
-function guard(mode) {
-  process.env.ZUSE_PI_ACCESS = JSON.stringify({mode, ready: "zuse-access-test"});
+function guard(mode, authorized) {
+  process.env.ZUSE_PI_ACCESS = JSON.stringify({mode, authorized, ready: "zuse-access-test"});
   const handlers = {}, commands = {};
   extension({on: (name, handler) => handlers[name] = handler,
     registerCommand: (name, command) => commands[name] = command});
@@ -23,6 +23,17 @@ for (const mode of ["ask", "full", "read-only"]) {
   assert.equal(questions, mode === "ask" ? 6 : 0);
   const shell = await handlers.user_bash({command: "touch denied", cwd: "/"}, ctx);
   assert.equal(shell?.result?.exitCode === 1, mode === "read-only");
+}
+// Desktop tools allowed in settings skip the question, never the plan ceiling.
+for (const mode of ["ask", "read-only"]) {
+  const handlers = guard(mode, ["zuse_desktop_click"]);
+  let questions = 0;
+  const ctx = {ui: {confirm: async () => {questions++; return false;}}};
+  const call = async toolName => (await handlers.tool_call({toolName, input: {}}, ctx))?.block === true;
+  assert.equal(await call("zuse_desktop_click"), mode === "read-only");
+  assert.equal(questions, 0);
+  for (const other of ["zuse_desktop_act", "desktop_click", "zuse_create_chat", "bash"]) assert.equal(await call(other), true);
+  assert.equal(questions, mode === "ask" ? 4 : 0);
 }
 const handlers = guard("ask");
 for (const answer of [false, undefined, "true", "Yes", 1]) {

@@ -2449,7 +2449,8 @@ pub struct Shell {
     computer_drag: Option<computer::PlayerDrag>,
     computer_watch_key: Option<(String, String)>,
     computer_watch: Option<Task<()>>,
-    computer_dismissed: std::collections::HashSet<String>,
+    /// Chats whose player was closed, and in which turn. A later one reopens it.
+    computer_dismissed: std::collections::HashMap<String, u64>,
     /// Pull request tabs in session panes, keyed like the other surfaces.
     chat_pull_requests: std::collections::HashMap<u64, chat_pull_requests::ChatPullRequest>,
     chat_pull_request_seq: u64,
@@ -16634,6 +16635,7 @@ impl Render for Shell {
         self.reconcile_computer_identities(cx);
         self.sync_computer_choices(cx);
         self.persist_computers(cx);
+        self.stop_hidden_computer_players(cx);
         if let Some(index) = self.active_remote_workspace {
             let remote = self.remote_workspaces[index].shell.clone();
             return remote.into_any_element();

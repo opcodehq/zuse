@@ -112,6 +112,25 @@ case "$turnline" in
   emit '{"method":"turn/completed","params":{"turn":{"id":"policy-turn","status":"completed"}}}'
   ;;
 
+*scenario:mcp-elicitation*)
+  # Sends the test's request frame and records everything the client writes
+  # back until it answers, so a test can check the reply and its timing.
+  dir=$(printf '%s' "$thread_line" | sed 's/.*"cwd":"\([^"]*\)".*/\1/')
+  emit "{\"id\":$tid,\"result\":{\"turn\":{\"id\":\"mcp-turn\"}}}"
+  emit '{"method":"turn/started","params":{"turn":{"id":"mcp-turn"}}}'
+  emit "$(cat "$dir/request.json")"
+  while read -r answer; do
+    printf '%s\n' "$answer" >>"$dir/replies.jsonl"
+    if has "$answer" '"method":"turn/interrupt"'; then
+      emit "{\"id\":$(rid "$answer"),\"result\":{}}"
+      emit '{"method":"turn/completed","params":{"turn":{"id":"mcp-turn","status":"interrupted"}}}'
+      exit 0
+    fi
+    has "$answer" '"id":901' && break
+  done
+  emit '{"method":"turn/completed","params":{"turn":{"id":"mcp-turn","status":"completed"}}}'
+  ;;
+
 *scenario:native-skills*)
   for want in '"type":"skill"' '"path":"/repo/a b/SKILL.md"' '[lib.rs](src/lib.rs)'; do
     has "$turnline" "$want" || { fail_turn "$tid" "initial native skill or file path missing"; exit 0; }

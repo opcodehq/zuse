@@ -20,7 +20,7 @@ pub(crate) async fn run(command: ComputerCommand) -> anyhow::Result<()> {
             }
             configure(&path, &cu)?;
             println!(
-                "Computer use configured for this profile. Restart idle Zuse sessions to load it. Run `zuse computer status` to check permissions."
+                "Computer use runtime configured for this profile. Restart Zuse to load it, then turn it on in Settings → Computer use. Run `zuse computer status` to check permissions."
             );
             Ok(())
         }
@@ -77,9 +77,14 @@ fn configure(path: &Path, executable: &Path) -> anyhow::Result<()> {
         .or_insert_with(|| json!({}))
         .as_object_mut()
         .context("servers must be an object")?;
+    // Settings → Computer use is the only switch: choosing a runtime here keeps
+    // its current position and never turns it on.
+    let trusted = servers
+        .get("opcode-cu")
+        .is_some_and(|server| server["trusted"] == true);
     servers.insert(
         "opcode-cu".into(),
-        json!({"trusted":true,"protocol":"2025-06-18","readOnlyTools":[],
+        json!({"trusted":trusted,"protocol":"2025-06-18","readOnlyTools":[],
         "connection":{"type":"stdio","executable":executable,"args":["mcp","--no-preview"]}}),
     );
     let parent = path.parent().context("Missing profile directory")?;
@@ -121,6 +126,7 @@ mod tests {
             value["servers"]["opcode-cu"]["connection"]["args"],
             json!(["mcp", "--no-preview"])
         );
+        assert_eq!(value["servers"]["opcode-cu"]["trusted"], false);
         std::fs::write(&path, "invalid").unwrap();
         assert!(configure(&path, Path::new("/installed/cu")).is_err());
         assert_eq!(std::fs::read_to_string(path).unwrap(), "invalid");
