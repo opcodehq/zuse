@@ -697,7 +697,7 @@ impl Shell {
             })
             .max()
             .unwrap_or(3) as f32;
-        let chip_width: f32 = (40.0 + 7.5 * longest).clamp(60.0, 104.0);
+        let chip_width: f32 = (44.0 + 8.5 * longest).clamp(68.0, 116.0);
         let chip_slot: f32 = chip_width + CONTROL_GAP;
         let hovered_tab = self.pull_request_pane.hovered_tab;
         let theme = Theme::of(cx).clone();

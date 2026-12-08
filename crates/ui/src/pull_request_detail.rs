@@ -948,8 +948,8 @@ impl PullRequestDetailPage {
             }),
             merge_comment: cx.new(|cx| {
                 crate::composer::ComposerInput::new("Leave a comment (optional)", cx)
-                    .with_text_metrics(13.0, 20.0)
-                    .with_viewport_height(96.0)
+                    .with_text_metrics(crate::typography::TEXT_XS, 16.0)
+                    .with_viewport_height(56.0)
                     .with_enter_newline()
                     .with_tab_stop()
             }),

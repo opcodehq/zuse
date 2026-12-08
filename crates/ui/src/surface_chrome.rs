@@ -333,7 +333,7 @@ pub(crate) fn tab_chip(
         })
         .child(
             div()
-                .when(!yielded, |label| label.ml(px(2.0)))
+                .ml(px(2.0))
                 .map(|label| {
                     if leading_yields_on_hover {
                         // A short title (a pull request's number) is never
@@ -347,6 +347,14 @@ pub(crate) fn tab_chip(
                 .text_size(crate::typography::text_xs())
                 .when(active && workspace_style, |label| {
                     label.font_weight(gpui::FontWeight::MEDIUM)
+                })
+                // A number label: one size and weight whether or not the
+                // chip is hovered or selected.
+                .when(leading_yields_on_hover, |label| {
+                    label
+                        .text_size(crate::typography::text_sm())
+                        .line_height(px(16.0))
+                        .font_weight(gpui::FontWeight::MEDIUM)
                 })
                 .child(title),
         )

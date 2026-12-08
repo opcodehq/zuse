@@ -585,6 +585,8 @@ impl PullRequestDetailPage {
                 };
                 row.id(id)
                     .debug_selector(move || id.to_owned())
+                    .py(px(3.0))
+                    .text_size(crate::typography::text_xs())
                     .role(gpui::Role::MenuItem)
                     .aria_label(if enabled {
                         title.to_owned()
@@ -597,11 +599,17 @@ impl PullRequestDetailPage {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().truncate().child(title))
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(crate::typography::text_xs())
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(11.0))
+                                    .line_height(px(14.0))
                                     .text_color(theme.text_muted)
                                     .child(detail),
                             ),
@@ -779,13 +787,13 @@ impl PullRequestDetailPage {
             let comment = div()
                 .id("pr-merge-comment")
                 .debug_selector(|| "pr-merge-comment".into())
-                .mb(px(4.0))
-                .px(px(10.0))
-                .py(px(8.0))
-                .min_h(px(72.0))
-                .rounded(px(8.0))
+                .mb(px(2.0))
+                .px(px(8.0))
+                .py(px(5.0))
+                .min_h(px(36.0))
+                .rounded(px(6.0))
                 .border_1()
-                .border_color(theme.border_strong)
+                .border_color(theme.border)
                 .bg(theme.composer_surface_bg())
                 .cursor_text()
                 .on_mouse_down(
@@ -803,7 +811,7 @@ impl PullRequestDetailPage {
                     .top_full()
                     .right_0()
                     .mt(px(4.0))
-                    .w(px(296.0))
+                    .w(px(220.0))
                     .flex()
                     .flex_col()
                     .bg(crate::popover::surface_bg(theme))
