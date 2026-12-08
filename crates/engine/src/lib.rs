@@ -25,7 +25,11 @@ pub const WORKER_STACK_BYTES: usize = RUNTIME_STACK_SIZE;
 
 /// The multi-threaded runtime the engine runs on, headless or embedded.
 pub fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(2, 6))
+        .unwrap_or(4);
     tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(workers)
         .thread_stack_size(WORKER_STACK_BYTES)
         .enable_all()
         .build()

@@ -2265,6 +2265,9 @@ mod runtime_engine {
     }
     #[async_trait]
     impl zuse_cloud::runtime::allocation::AllocationProvider for AllocatorFixture {
+        fn provider_id(&self) -> &'static str {
+            "boxd"
+        }
         async fn find(
             &self,
             name: &str,
@@ -2349,6 +2352,9 @@ mod runtime_engine {
     }
     #[async_trait]
     impl zuse_cloud::runtime::lifecycle::RetainedProvider for AllocatorFixture {
+        fn provider_id(&self) -> &'static str {
+            "boxd"
+        }
         async fn inspect_retained(
             &self,
             id: &str,
@@ -4413,6 +4419,9 @@ for line in sys.stdin:
     }
     #[async_trait]
     impl zuse_cloud::runtime::lifecycle::RetainedProvider for RetainedFixture {
+        fn provider_id(&self) -> &'static str {
+            "boxd"
+        }
         async fn inspect_retained(
             &self,
             id: &str,
@@ -5561,6 +5570,9 @@ async fn authenticated_creation_is_atomic_idempotent_and_honors_existing_billing
     struct NoProviderEffects;
     #[async_trait]
     impl zuse_cloud::runtime::allocation::AllocationProvider for NoProviderEffects {
+        fn provider_id(&self) -> &'static str {
+            "boxd"
+        }
         async fn find(
             &self,
             _: &str,

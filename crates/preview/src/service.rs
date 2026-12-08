@@ -255,12 +255,20 @@ impl PreviewService {
                             servers.push((root, listener));
                         }
                     }
+                    let active_servers = !servers.is_empty();
                     if let Err(error) = catalog.replace_local(servers) {
                         tracing::warn!(%error, "could not update preview services");
                     }
+                    active_servers
                 };
-                tokio::select! { _ = stop.cancelled() => break, _ = scan => {} }
-                tokio::select! { _ = stop.cancelled() => break, _ = tokio::time::sleep(Duration::from_secs(2)) => {} }
+                let active_servers =
+                    tokio::select! { _ = stop.cancelled() => break, active = scan => active };
+                let cadence = if active_servers {
+                    Duration::from_secs(2)
+                } else {
+                    Duration::from_secs(5)
+                };
+                tokio::select! { _ = stop.cancelled() => break, _ = tokio::time::sleep(cadence) => {} }
             }
         });
         let mut tasks = self.0.tasks.lock().unwrap();

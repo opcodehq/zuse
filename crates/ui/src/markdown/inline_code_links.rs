@@ -28,7 +28,7 @@ use crate::workspace_links::{
 /// viewport can hold many short parts at once, and a streaming reply
 /// re-parses into a new tree on every commit, so stale streamed trees age out
 /// while every part on screen stays cached across frames.
-const CACHED_PARTS: usize = 32;
+const CACHED_PARTS: usize = 256;
 
 /// Text parts already rewritten, keyed by their source tree and reset when
 /// the file-link roots change.

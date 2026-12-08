@@ -23,6 +23,8 @@ pub const MANIFEST: super::manifest::ProviderManifest = super::manifest::Provide
     artifact_binding: super::manifest::ArtifactBinding::Forbidden,
     images: super::manifest::ImageStrategy::Snapshot,
     running_limit: false,
+    legacy_controller: false,
+    archive_recovery: true,
 };
 
 pub struct Boat {

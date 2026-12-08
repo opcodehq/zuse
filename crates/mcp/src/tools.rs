@@ -326,6 +326,8 @@ fn catalog() -> Vec<ToolDef> {
                     "title": { "type": "string", "description": "Sidebar title. Otherwise the engine titles it from the first exchange." },
                     "branch": { "type": "string", "description": "Branch label to record on the chat." },
                     "cwd": { "type": "string", "description": "Working directory override (an existing worktree path). Defaults to the project folder." },
+                    "worktree": { "type": "boolean", "default": false, "description": "Create an isolated git worktree on a fresh branch for this chat's first prompt (requires a git project/cwd)." },
+                    "base_branch": { "type": "string", "description": "Base git ref for worktree creation (defaults to HEAD)." },
                     "prompt": { "type": "string", "description": "First message to send right away." },
                     "wait": { "type": "boolean", "default": false, "description": "With prompt: block until the first turn finishes and return the reply." },
                     "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 600 }
@@ -937,6 +939,10 @@ struct CreateChatArgs {
     title: Option<String>,
     branch: Option<String>,
     cwd: Option<String>,
+    #[serde(default)]
+    worktree: bool,
+    #[serde(alias = "baseBranch")]
+    base_branch: Option<String>,
     prompt: Option<String>,
     #[serde(default)]
     wait: bool,
@@ -1212,6 +1218,10 @@ impl Tools {
         }
     }
 
+    pub(crate) fn cloud_computers(&self) -> bool {
+        self.cloud_computers
+    }
+
     pub fn with_cloud_computers(mut self, cloud_computers: bool) -> Self {
         self.cloud_computers = cloud_computers;
         self
@@ -1291,6 +1301,18 @@ impl Tools {
             .filter(|tool| {
                 if crate::machine_setup::NAMES.contains(&tool.name) {
                     return machine_setup && !self.zuse.is_coordinator();
+                }
+                if !self.cloud_computers
+                    && matches!(
+                        tool.name,
+                        "list_attached_computers"
+                            | "run_on_computer"
+                            | "list_computer_tasks"
+                            | "run_computer_task"
+                            | "computer_task_results"
+                    )
+                {
+                    return false;
                 }
                 (in_chat
                     || (tool.name != "request_secret"
@@ -2024,8 +2046,39 @@ impl Tools {
                 last_seen_at: None,
                 room_gen: None,
             };
+            let worktree = if args.worktree {
+                let repo_path = space
+                    .as_ref()
+                    .map(|s| s.path.clone())
+                    .or_else(|| cwd.clone())
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("worktree: true requires a git project or cwd")
+                    })?;
+                let base = args
+                    .base_branch
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|b| !b.is_empty())
+                    .unwrap_or("HEAD")
+                    .to_owned();
+                Some(zuse_protocol::WorktreeSpec {
+                    repo_path,
+                    base,
+                    space_id: space.as_ref().map(|s| s.id.clone()),
+                })
+            } else {
+                None
+            };
             let sent = self
-                .deliver(&chat, space.as_ref(), &harnesses, None, prompt, "run")
+                .deliver_with_worktree(
+                    &chat,
+                    space.as_ref(),
+                    &harnesses,
+                    None,
+                    prompt,
+                    "run",
+                    worktree,
+                )
                 .await?;
             result["sent"] = sent;
             let pending = Arc::new(PendingTurn {
@@ -2444,6 +2497,21 @@ impl Tools {
         text: String,
         mode: &str,
     ) -> anyhow::Result<Value> {
+        self.deliver_with_worktree(chat, space, harnesses, session, text, mode, None)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn deliver_with_worktree(
+        &self,
+        chat: &Chat,
+        space: Option<&Space>,
+        harnesses: &[HarnessInfo],
+        session: Option<&Session>,
+        text: String,
+        mode: &str,
+        worktree: Option<zuse_protocol::WorktreeSpec>,
+    ) -> anyhow::Result<Value> {
         let harness = chat
             .config
             .as_ref()
@@ -2492,7 +2560,7 @@ impl Tools {
                     auto_approve: false,
                     resume: None,
                     attachments: Vec::new(),
-                    worktree: None,
+                    worktree,
                 };
                 self.zuse
                     .queue_command(
@@ -3163,5 +3231,85 @@ mod tests {
             whoami["result"]["structuredContent"]["localDeviceId"],
             "dev-local"
         );
+    }
+
+    #[tokio::test]
+    async fn local_mode_prunes_cloud_computer_tools_and_trims_instructions() {
+        let world = Arc::new(World::default());
+        let local_tools = tools(world.clone(), Origin::default());
+        let local_names: Vec<&'static str> =
+            local_tools.list().into_iter().map(|t| t.name).collect();
+        for hidden in [
+            "list_attached_computers",
+            "run_on_computer",
+            "list_computer_tasks",
+            "run_computer_task",
+            "computer_task_results",
+        ] {
+            assert!(
+                !local_names.contains(&hidden),
+                "local mode should omit cloud-only tool {hidden}"
+            );
+        }
+        let local_init = crate::jsonrpc::handle_request(
+            &local_tools,
+            json!(1),
+            "initialize",
+            json!({ "protocolVersion": "2025-03-26" }),
+        )
+        .await;
+        let local_instr = local_init["result"]["instructions"].as_str().unwrap();
+        assert!(!local_instr.contains("run_on_computer"));
+        assert!(
+            local_instr.len() < 900,
+            "local instructions should stay concise, got {} bytes",
+            local_instr.len()
+        );
+
+        let cloud_tools = local_tools.with_cloud_computers(true);
+        let cloud_names: Vec<&'static str> =
+            cloud_tools.list().into_iter().map(|t| t.name).collect();
+        assert!(cloud_names.contains(&"run_on_computer"));
+        let cloud_init = crate::jsonrpc::handle_request(
+            &cloud_tools,
+            json!(2),
+            "initialize",
+            json!({ "protocolVersion": "2025-03-26" }),
+        )
+        .await;
+        assert!(
+            cloud_init["result"]["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("run_on_computer")
+        );
+    }
+
+    #[tokio::test]
+    async fn create_chat_worktree_forwards_worktree_spec() {
+        let world = Arc::new(World::default());
+        let t = tools(world.clone(), Origin::default());
+        let out = t
+            .call(
+                "create_chat",
+                json!({
+                    "project": "space-1",
+                    "prompt": "implement feature in isolation",
+                    "worktree": true,
+                    "baseBranch": "main"
+                }),
+            )
+            .await
+            .unwrap();
+        assert!(out["chatId"].as_str().is_some());
+        let writes = world.writes.lock().unwrap();
+        let (method, params) = writes
+            .iter()
+            .find(|(m, p)| m == methods::QUEUE_COMMAND && p["command"]["kind"] == "run")
+            .expect("Run command written");
+        assert_eq!(method, methods::QUEUE_COMMAND);
+        let wt = &params["command"]["request"]["worktree"];
+        assert_eq!(wt["base"], "main");
+        assert_eq!(wt["repoPath"], "/repo/zuse");
     }
 }

@@ -4,7 +4,7 @@ use tracing::Instrument;
 pub mod workers;
 use crate::{
     jobs,
-    providers::{Machine, MachineState, ProviderError, boxd::Boxd},
+    providers::{Machine, MachineState, ProviderError},
 };
 use async_trait::async_trait;
 use zeroize::Zeroizing;
@@ -49,15 +49,19 @@ pub struct RuntimeLaunch {
     pub api_url: String,
     pub boot_token: Zeroizing<String>,
 }
+/// Internal seam: the only production adapter is
+/// [`crate::runtime::provider::RuntimeProvider`], which translates these calls
+/// onto [`crate::providers::contract::Provider`]. Public only so the crate's
+/// integration tests can fake it.
 #[async_trait]
 pub trait AllocationProvider: Send + Sync {
     /// Latest actual provider-call measurements; legacy adapters may omit them.
     fn startup_observations(&self) -> Value {
         json!({})
     }
-    fn provider_id(&self) -> &'static str {
-        "boxd"
-    }
+    /// The provider this adapter talks to; jobs whose workspace names another
+    /// provider are fenced. No default: no adapter may silently claim one.
+    fn provider_id(&self) -> &'static str;
     async fn find(&self, name: &str) -> Result<Option<Machine>, ProviderError>;
     async fn inspect_id(&self, id: &str) -> Result<Option<Machine>, ProviderError> {
         self.find(id).await
@@ -126,49 +130,6 @@ pub trait AllocationProvider: Send + Sync {
         _stop: bool,
     ) -> Result<Value, ProviderError> {
         Err(ProviderError::Rejected)
-    }
-}
-#[async_trait]
-impl AllocationProvider for Boxd {
-    async fn find(&self, name: &str) -> Result<Option<Machine>, ProviderError> {
-        self.inspect(name).await
-    }
-    async fn create(&self, snapshot: &str, name: &str) -> Result<Machine, ProviderError> {
-        self.create_from_snapshot(snapshot, name, true).await
-    }
-    async fn bootstrap_initial_runtime(
-        &self,
-        machine: &str,
-        artifact: &str,
-        name: &str,
-        request: &crate::managed_bases::bootstrap::Request,
-    ) -> Result<Option<Value>, ProviderError> {
-        if request.source_machine_id != machine
-            || request.provider != zuse_protocol::cloud_computers::ProviderId::Boxd
-            || !request.valid()
-        {
-            return Err(ProviderError::Rejected);
-        }
-        self.verify_initial_snapshot_source(machine, artifact, name)
-            .await?;
-        let result = self.exec(machine, &request.command()?).await?;
-        if result.exit_code != 0 || result.stdout.len() > 65536 {
-            return Err(ProviderError::Rejected);
-        }
-        request.response(
-            &serde_json::from_slice(&result.stdout).map_err(|_| ProviderError::InvalidResponse)?,
-        )
-    }
-    async fn launch(&self, machine: &str, launch: &RuntimeLaunch) -> Result<(), ProviderError> {
-        let (staged, command) = launch_command(launch, super::machine_layout::Layout::Root);
-        self.upload(machine, &staged, launch.boot_token.as_bytes())
-            .await?;
-        let result = self.exec(machine, &command).await?;
-        super::launch_report::record(machine, &result);
-        if result.exit_code != 0 {
-            return Err(ProviderError::Unavailable);
-        }
-        Ok(())
     }
 }
 pub(super) fn launch_command(
@@ -276,13 +237,8 @@ impl RuntimeControl {
             return Err(ApiError::bad_request("invalid_prepared_image"));
         }
         let (row, generation, epoch) = locked_workspace(tx, id).await?;
-        if (row["provider"] != "boxd"
-            && !(row["request_config"]["rustProviderControllerVersion"] == 1
-                && zuse_protocol::cloud_computers::ProviderId::ALL
-                    .iter()
-                    .any(|p| row["provider"] == p.as_str())))
+        if super::resolver::Controller::of(&row).managed().is_none()
             || !super::scope::native_organization_task(&row)
-            || row["request_config"]["providerConnectionId"].is_string()
             || blocked(&row)
             || row["desired_state"] != "ready"
         {

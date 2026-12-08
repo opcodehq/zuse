@@ -22,6 +22,9 @@ struct AllowanceProvider {
 }
 #[async_trait::async_trait]
 impl crate::runtime::allocation::AllocationProvider for AllowanceProvider {
+    fn provider_id(&self) -> &'static str {
+        "boxd"
+    }
     async fn find(
         &self,
         name: &str,

@@ -168,10 +168,8 @@ impl RuntimeControl {
             day_start: start,
             ..CostReport::default()
         };
-        for id in registry.configured_ids() {
-            let Some(provider) = registry.get(id) else {
-                continue;
-            };
+        for swept in self.resolver(registry).sweep() {
+            let (id, provider) = (swept.provider, swept.adapter);
             let usage = |from, to| {
                 let provider = provider.clone();
                 async move { tokio::time::timeout(LIST_TIMEOUT, provider.usage_report(from, to)).await }

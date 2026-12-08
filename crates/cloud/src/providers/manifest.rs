@@ -97,6 +97,15 @@ pub struct ProviderManifest {
     pub images: ImageStrategy,
     /// The provider can end a running computer mid-task unless kept alive.
     pub running_limit: bool,
+    /// Workspaces on this provider run on the provider controller even when
+    /// their row predates `rustProviderControllerVersion` (the first
+    /// provider, whose rows were written before that version existed).
+    pub legacy_controller: bool,
+    /// The worker's archive recovery capture (`runtime/recovery.rs`) may run
+    /// on this provider's computers. Prized is off: the recovery eligibility
+    /// list predates the Prized adapter and was never widened to it, and its
+    /// capture path is unverified there.
+    pub archive_recovery: bool,
 }
 impl ProviderManifest {
     pub fn guest_start(&self) -> bool {
@@ -231,6 +240,16 @@ mod tests {
             .filter(|id| manifest(*id).home_layout())
             .collect();
         assert_eq!(home, [Prized]);
+        let legacy: Vec<_> = ProviderId::ALL
+            .into_iter()
+            .filter(|id| manifest(*id).legacy_controller)
+            .collect();
+        assert_eq!(legacy, [Boxd]);
+        let recovery: Vec<_> = ProviderId::ALL
+            .into_iter()
+            .filter(|id| manifest(*id).archive_recovery)
+            .collect();
+        assert_eq!(recovery, [Boat, Boxd, E2b, Daytona]);
     }
 
     #[test]

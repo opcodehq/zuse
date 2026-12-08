@@ -228,7 +228,17 @@ pub fn run_app(config: UiConfig) {
         let data_dir = config.boot().data_dir.clone();
         let ui_settings = settings::UiSettings::load(&data_dir);
         settings::init(ui_settings.clone(), data_dir.clone(), cx);
-        let font_availability = typography::register_fonts(cx);
+        let needs_installed_fonts = matches!(
+            ui_settings.ui_font_family,
+            typography::UiFontFamily::Installed(_)
+        ) || matches!(
+            ui_settings.terminal_font_family,
+            typography::UiFontFamily::Installed(_)
+        ) || matches!(
+            ui_settings.code_font_family,
+            typography::UiFontFamily::Installed(_)
+        );
+        let font_availability = typography::register_fonts_for_startup(cx, needs_installed_fonts);
         // Typography first: theme installation reads the effective family, so
         // the first frame has the final font and palette without a flash.
         typography::init(

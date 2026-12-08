@@ -4385,6 +4385,7 @@ impl Render for AppearancePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::toast::take_error(&mut self.background_error, cx);
         let theme = Theme::of(cx).for_settings_surface();
+        typography::ensure_installed_fonts_loaded(cx);
         let availability = typography::availability(cx);
         let fixed = theme.font_sans_fixed.clone();
         let current_mode = appearance::mode(cx);
