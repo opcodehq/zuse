@@ -1206,9 +1206,20 @@ async fn main() -> Result<()> {
             }
         }
         Command::AutomationWorker { once } => {
-            writable_runtime(Role::Worker)
-                .await?
-                .0
+            let (runtime, db) = writable_runtime(Role::Worker).await?;
+            if env::var("ZUSE_WORKSPACE_AUTOMATIONS").as_deref() == Ok("1") {
+                let config = Config::from_env()?;
+                if config.organizations_enabled {
+                    runtime
+                        .configure_scope_authority(
+                            WorkosIdentity::new(&config)?,
+                            zuse_cloud::github::native::NativeGithub::from_env(db.pool.clone())?,
+                            config.organization_ids,
+                        )
+                        .map_err(|error| anyhow::anyhow!("{}", error.code))?;
+                }
+            }
+            runtime
                 .automation_worker(once)
                 .await
                 .map_err(|e| anyhow::anyhow!("{}", e.code))?;
