@@ -111,7 +111,7 @@ fn notice(text: impl Into<SharedString>) -> Div {
 }
 
 impl TeamCard {
-    fn selected_id(&self) -> Option<&str> {
+    pub(super) fn selected_id(&self) -> Option<&str> {
         self.owner.as_ref().and_then(|(_, org)| org.as_deref())
     }
 
