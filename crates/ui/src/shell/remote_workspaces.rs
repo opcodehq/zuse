@@ -13,6 +13,23 @@ pub(super) struct ComputerSource {
     pub state: Entity<AppState>,
 }
 
+#[derive(Clone)]
+pub(super) struct ComputerSourceRef {
+    key: String,
+    label: String,
+    state: gpui::WeakEntity<AppState>,
+}
+
+impl ComputerSourceRef {
+    fn upgrade(&self) -> Option<ComputerSource> {
+        Some(ComputerSource {
+            key: self.key.clone(),
+            label: self.label.clone(),
+            state: self.state.upgrade()?,
+        })
+    }
+}
+
 pub(super) fn shared_project_key(space: &zuse_protocol::Space) -> String {
     if let Some(repository) = &space.repository_id {
         format!("repo:{repository}")
@@ -314,12 +331,14 @@ impl Shell {
     }
 
     pub(super) fn computer_sources(&self, cx: &App) -> Vec<ComputerSource> {
-        if let Some(owner) = self
-            .sidebar_owner
-            .as_ref()
-            .and_then(|owner| owner.upgrade())
-        {
-            return owner.read(cx).computer_sources(cx);
+        if self.sidebar_owner.is_some() {
+            // Live states are published weakly by the owner before rendering.
+            // Reading through the owner would read this shell again while leased.
+            return self
+                .sidebar_computer_sources
+                .iter()
+                .filter_map(ComputerSourceRef::upgrade)
+                .collect();
         }
         let mut sources = vec![ComputerSource {
             key: "local".into(),
@@ -336,6 +355,26 @@ impl Shell {
                 }),
         );
         sources
+    }
+
+    pub(super) fn sync_sidebar_computer_sources(&self, cx: &mut Context<Self>) {
+        if self.sidebar_owner.is_some() || self.remote_workspaces.is_empty() {
+            return;
+        }
+        let sources: Vec<_> = self
+            .computer_sources(cx)
+            .into_iter()
+            .map(|source| ComputerSourceRef {
+                key: source.key,
+                label: source.label,
+                state: source.state.downgrade(),
+            })
+            .collect();
+        for workspace in &self.remote_workspaces {
+            workspace.shell.update(cx, |shell, _| {
+                shell.sidebar_computer_sources = sources.clone();
+            });
+        }
     }
 
     /// All checkouts remain available to the shared project filter, including remote-only projects.
@@ -1335,6 +1374,7 @@ impl Shell {
 
     /// Layout is shared.
     pub(super) fn sync_computer_sidebar_layout(&mut self, cx: &mut Context<Self>) {
+        self.sync_sidebar_computer_sources(cx);
         self.pull_settings(cx);
         let layout = self.settings.sidebar_layout;
         let catalog = self.sidebar_project_spaces(cx);
@@ -1906,6 +1946,38 @@ mod tests {
             window.refresh();
             window.draw(cx).clear();
         })
+    }
+
+    #[gpui::test]
+    fn remote_palette_lists_threads_while_both_shells_are_updating(cx: &mut TestAppContext) {
+        let (_dir, root, server, cx) = composer_menu_fixture(cx);
+        cx.update(|window, cx| {
+            server.update(cx, |shell, cx| shell.toggle_command_palette(window, cx));
+            root.update(cx, |root, cx| root.sync_computer_sidebar_layout(cx));
+            server.update(cx, |shell, cx| {
+                let matches = shell.global_thread_matches("", 100, cx).unwrap();
+                assert!(matches.iter().any(|row| row.computer == "local"));
+                assert!(matches.iter().any(|row| row.computer == "server"));
+                assert!(
+                    shell
+                        .render_command_palette(window.viewport_size(), window, cx)
+                        .is_some()
+                );
+            });
+            root.update(cx, |root, cx| {
+                root.sync_computer_sidebar_layout(cx);
+                server.update(cx, |shell, cx| {
+                    let matches = shell.global_thread_matches("", 100, cx).unwrap();
+                    assert!(matches.iter().any(|row| row.computer == "local"));
+                    assert!(matches.iter().any(|row| row.computer == "server"));
+                    assert!(
+                        shell
+                            .render_command_palette(window.viewport_size(), window, cx)
+                            .is_some()
+                    );
+                });
+            });
+        });
     }
 
     fn settings_click(selector: &'static str, cx: &mut gpui::VisualTestContext) {
