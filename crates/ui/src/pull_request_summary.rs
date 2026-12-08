@@ -2182,7 +2182,8 @@ impl PullRequestDetailPage {
                 let asked = login.clone();
                 crate::popover::picker_row(theme, false, false, format!("pr-reviewer-{login}"))
                     .id(("pr-reviewer-option", ix))
-                    .min_h(px(30.0))
+                    .h(px(REVIEWER_ROW_HEIGHT))
+                    .flex_none()
                     .text_size(crate::typography::text_xs())
                     .role(gpui::Role::Button)
                     .tab_index(0)
@@ -2213,10 +2214,26 @@ impl PullRequestDetailPage {
                     }))
             });
         let rows: Vec<_> = rows.collect();
+        // Sized outright: inside the anchored layer the card's height
+        // otherwise resolves against the zero-size anchor and collapses.
+        // Ring, insets, the search row (its -inset top, 2px bottom), the gap,
+        // then the rows or the hint.
+        let body = if rows.is_empty() {
+            REVIEWER_HINT_HEIGHT
+        } else {
+            rows.len() as f32 * REVIEWER_ROW_HEIGHT
+                + (rows.len() - 1) as f32 * crate::popover::MENU_GAP
+        };
+        let card_height = 2.0
+            + 2.0 * crate::popover::CARD_INSET
+            + (34.0 - crate::popover::CARD_INSET + 2.0)
+            + crate::popover::MENU_GAP
+            + body;
         crate::popover::popover_card(theme)
             .id("pr-reviewers-card")
             .debug_selector(|| "pr-reviewers-card".into())
             .w(px(240.0))
+            .h(px(card_height))
             .flex()
             .flex_col()
             .occlude()
@@ -2264,8 +2281,11 @@ impl PullRequestDetailPage {
             .when(rows.is_empty(), |el| {
                 el.child(
                     div()
+                        .flex_none()
+                        .h(px(REVIEWER_HINT_HEIGHT))
+                        .flex()
+                        .items_center()
                         .px(px(8.0))
-                        .py(px(6.0))
                         .text_size(crate::typography::text_xs())
                         .text_color(theme.text_muted)
                         .child(if query.is_empty() {
@@ -2493,7 +2513,7 @@ impl PullRequestDetailPage {
             .id(SharedString::from(format!("pr-check-{index}")))
             .debug_selector(move || format!("pr-check-{index}"))
             .group(group.clone())
-            .min_h(px(24.0))
+            .min_h(px(28.0))
             .px(px(8.0))
             .rounded(px(6.0))
             .flex()
@@ -2502,12 +2522,12 @@ impl PullRequestDetailPage {
             .child(if tone == StatusTone::Warning {
                 crate::loaders::retro_loader(
                     format!("pr-check-running-{index}"),
-                    12.0,
+                    14.0,
                     theme.loader_glyph(),
                 )
             } else {
                 crate::icons::icon(glyph)
-                    .size(px(12.0))
+                    .size(px(14.0))
                     .flex_none()
                     .text_color(color)
                     .into_any_element()
@@ -2519,13 +2539,13 @@ impl PullRequestDetailPage {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(crate::typography::text_xs())
+                    .text_size(crate::typography::text_sm())
                     .child(name.clone()),
             )
             .child(
                 div()
                     .flex_none()
-                    .text_size(crate::typography::text_xs())
+                    .text_size(crate::typography::text_sm())
                     .text_color(label_color)
                     .child(label),
             )
@@ -2581,6 +2601,9 @@ const STATUS_LABEL_INSET: f32 = STATUS_PAD_X + STATUS_MARK + STATUS_MARK_GAP;
 /// A row's height, and the controls (Fix, More) that sit in it.
 const STATUS_ROW_HEIGHT: f32 = 38.0;
 pub(super) const STATUS_CONTROL: f32 = 24.0;
+/// The reviewers popover's rows and its empty-state hint.
+const REVIEWER_ROW_HEIGHT: f32 = 30.0;
+const REVIEWER_HINT_HEIGHT: f32 = 28.0;
 const STATUS_AVATAR: f32 = 18.0;
 
 /// The status card's fill: the page lifted a step toward grey.

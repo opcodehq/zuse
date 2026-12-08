@@ -15601,6 +15601,7 @@ impl Shell {
                     dirty,
                     leading,
                     leading_yields_on_hover: false,
+                    hovered: false,
                 },
                 &theme,
                 cx.listener(move |this, _, window, cx| {

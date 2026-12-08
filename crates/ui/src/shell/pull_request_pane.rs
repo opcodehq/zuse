@@ -68,6 +68,9 @@ pub(super) struct PullRequestPane {
     /// shut.
     closing: Option<Entity<PullRequestDetailPage>>,
     views: u64,
+    /// The tab under the pointer: its state icon steps aside so the number
+    /// takes the leading edge and the close button the trailing one.
+    hovered_tab: Option<usize>,
 }
 
 impl PullRequestPane {
@@ -681,9 +684,22 @@ impl Shell {
     pub(super) fn render_pull_request_tab_strip(&mut self, cx: &mut Context<Self>) -> AnyElement {
         use crate::surface_chrome::{CONTROL_GAP, TAB_CHIP_HEIGHT};
         // A pull request's tab names it by number: a title's first words say
-        // little at this width. The full title is the tooltip.
-        const TAB_CHIP_WIDTH: f32 = 76.0;
-        const TAB_CHIP_SLOT: f32 = TAB_CHIP_WIDTH + CONTROL_GAP;
+        // little at this width. The full title is the tooltip. Chips stay
+        // uniform for drag math but fit the longest number, so a short one
+        // leaves no dead space: padding, icon, gap, then the label.
+        let longest = self
+            .pull_request_pane
+            .tabs
+            .iter()
+            .map(|tab| match tab.page.read(cx).identity().0 {
+                Some(number) => number.to_string().len() + 1,
+                None => 8,
+            })
+            .max()
+            .unwrap_or(3) as f32;
+        let chip_width: f32 = (40.0 + 7.5 * longest).clamp(60.0, 104.0);
+        let chip_slot: f32 = chip_width + CONTROL_GAP;
+        let hovered_tab = self.pull_request_pane.hovered_tab;
         let theme = Theme::of(cx).clone();
         // Heal drag state if the pointer was released outside the strip.
         if self.pull_request_pane.drag.is_some() && !cx.has_active_drag() {
@@ -737,7 +753,7 @@ impl Shell {
                     let x = f32::from(event.event.position.x)
                         - f32::from(event.bounds.left())
                         - f32::from(scroll.offset().x);
-                    let over = crate::terminal::panel::drop_index(x, TAB_CHIP_SLOT, count);
+                    let over = crate::terminal::panel::drop_index(x, chip_slot, count);
                     this.update_pull_request_tab_drag_over(from, over, cx);
                 },
             ))
@@ -783,12 +799,13 @@ impl Shell {
                     dirty: false,
                     leading,
                     leading_yields_on_hover: true,
+                    hovered: hovered_tab == Some(ix),
                 },
                 &theme,
                 cx.listener(move |this, _, _, cx| this.close_pull_request_tab(ix, cx)),
                 cx,
             )
-            .w(px(TAB_CHIP_WIDTH))
+            .w(px(chip_width))
             .px(px(8.0))
             .aria_label(label)
             .anchored_tooltip(crate::tooltip::Placement::Below, move |_, cx| {
@@ -798,6 +815,19 @@ impl Shell {
                 .into()
             })
             .tooltip_show_delay(Duration::from_millis(350))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                let next = if *hovered {
+                    Some(ix)
+                } else if this.pull_request_pane.hovered_tab == Some(ix) {
+                    None
+                } else {
+                    return;
+                };
+                if this.pull_request_pane.hovered_tab != next {
+                    this.pull_request_pane.hovered_tab = next;
+                    cx.notify();
+                }
+            }))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.activate_pull_request_tab(ix, window, cx);
@@ -837,10 +867,9 @@ impl Shell {
             // tab leaves a spacer, the ghost carries it.
             let wrapped: AnyElement = match drag {
                 Some((from, over, epoch, prev_over)) if ix != from => {
-                    let target =
-                        crate::terminal::panel::slide_offset(ix, from, over) * TAB_CHIP_SLOT;
+                    let target = crate::terminal::panel::slide_offset(ix, from, over) * chip_slot;
                     let start =
-                        crate::terminal::panel::slide_offset(ix, from, prev_over) * TAB_CHIP_SLOT;
+                        crate::terminal::panel::slide_offset(ix, from, prev_over) * chip_slot;
                     div()
                         .relative()
                         .child(chip.with_animation(
@@ -854,7 +883,7 @@ impl Shell {
                         .into_any_element()
                 }
                 Some((from, ..)) if ix == from => div()
-                    .w(px(TAB_CHIP_WIDTH))
+                    .w(px(chip_width))
                     .h(px(TAB_CHIP_HEIGHT))
                     .flex_none()
                     .into_any_element(),

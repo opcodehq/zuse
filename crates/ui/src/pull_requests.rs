@@ -1328,11 +1328,14 @@ impl PullRequestsPage {
                 .collect();
             // The project picker's rows: one 32pt line each, artwork and
             // name. Only checkouts that share a name say where they live.
+            let projects_empty = projects.is_empty();
+            let recent_empty = recent.is_empty();
             let mut options: Vec<AnyElement> = Vec::new();
             if !projects.is_empty() {
                 options.push(
                     popover::menu_heading(theme, "Projects")
                         .pt(px(4.0))
+                        .h(px(PICKER_HEADING))
                         .into_any_element(),
                 );
                 for (name, members) in projects {
@@ -1380,7 +1383,8 @@ impl PullRequestsPage {
                         let id = format!("pr-project-{}", space.id);
                         let selector = id.clone();
                         let row = popover::picker_row(theme, selected, false, id.clone())
-                            .min_h(px(PICKER_COMPACT_ROW))
+                            .h(px(PICKER_COMPACT_ROW))
+                            .flex_none()
                             .text_size(crate::typography::text_xs())
                             .id(SharedString::from(id))
                             .debug_selector(move || selector.clone())
@@ -1455,7 +1459,9 @@ impl PullRequestsPage {
             if !recent.is_empty() {
                 options.push(
                     popover::menu_heading(theme, "Recent repositories")
-                        .when(!options.is_empty(), |el| el.pt(px(8.0)))
+                        .pt(px(4.0))
+                        .h(px(PICKER_HEADING))
+                        .when(!options.is_empty(), |el| el.mt(px(4.0)))
                         .into_any_element(),
                 );
                 for repo in recent {
@@ -1465,7 +1471,8 @@ impl PullRequestsPage {
                         .is_some_and(|current| current.eq_ignore_ascii_case(&repo));
                     options.push(
                         popover::picker_row(theme, selected, false, format!("pr-recent-{repo}"))
-                            .min_h(px(PICKER_COMPACT_ROW))
+                            .h(px(PICKER_COMPACT_ROW))
+                            .flex_none()
                             .text_size(crate::typography::text_xs())
                             .id(SharedString::from(format!("pr-recent-{repo}")))
                             .debug_selector(|| "pr-recent-option".into())
@@ -1494,6 +1501,31 @@ impl PullRequestsPage {
                     );
                 }
             }
+            // Sized outright: inside the anchored layer the card's height
+            // otherwise resolves against a zero-size anchor and the list
+            // collapses to a sliver under the search row.
+            let headings = usize::from(!projects_empty) + usize::from(!recent_empty);
+            let rows = options.len().saturating_sub(headings);
+            let content = headings as f32 * PICKER_HEADING
+                + if !projects_empty && !recent_empty {
+                    4.0
+                } else {
+                    0.0
+                }
+                + rows as f32 * PICKER_COMPACT_ROW
+                + options.len().saturating_sub(1) as f32 * popover::MENU_GAP;
+            let list_height =
+                content.min((f32::from(window.viewport_size().height) - 240.0).clamp(96.0, 360.0));
+            // Ring, insets, the search row (its -inset top and 2px bottom
+            // margins), then the gap and the list.
+            let card_height = 2.0
+                + 2.0 * popover::CARD_INSET
+                + (34.0 - popover::CARD_INSET + 2.0)
+                + if options.is_empty() {
+                    0.0
+                } else {
+                    popover::MENU_GAP + list_height
+                };
             let scrollbar = widgets::rail(
                 &mut self.repository_scroll,
                 "pr-repository-scrollbar",
@@ -1509,6 +1541,7 @@ impl PullRequestsPage {
                     .max(200.0)))
                 .flex()
                 .flex_col()
+                .h(px(card_height))
                 .on_mouse_down_out(cx.listener(|page, _, _, cx| page.close_repository_menu(cx)))
                 .child(
                     popover::search_row(theme)
@@ -1572,8 +1605,7 @@ impl PullRequestsPage {
                                 )
                                 .debug_selector(|| "pr-repository-options".into())
                                 .min_w_0()
-                                .max_h(px((f32::from(window.viewport_size().height) - 240.0)
-                                    .clamp(96.0, 360.0)))
+                                .h(px(list_height))
                                 .flex()
                                 .flex_col()
                                 .gap(px(popover::MENU_GAP))
@@ -3834,6 +3866,8 @@ pub(crate) const PR_HEADER_TOP: f32 = 20.0;
 /// The repository picker's rows: one line of small text each, like the
 /// board's other menus.
 const PICKER_COMPACT_ROW: f32 = 28.0;
+/// A heading in the repository picker: 4px above, 16px line, 4px below.
+const PICKER_HEADING: f32 = 24.0;
 
 /// The GitHub avatar of `repository`'s owner (`owner/name`).
 fn owner_avatar_url(repository: Option<&str>) -> Option<String> {
