@@ -232,6 +232,11 @@ impl TeamCard {
     pub fn selected_workspace_role(&self) -> Option<&str> {
         self.data["role"].as_str()
     }
+    pub fn billing_restricted(&self) -> bool {
+        self.selected_workspace_role()
+            .and_then(zuse_protocol::workspace_account::WorkspaceRole::parse)
+            .is_some_and(|role| !role.can_bill())
+    }
     pub fn current_name(&self) -> String {
         let selected = self.owner.as_ref().and_then(|(_, org)| org.as_deref());
         self.workspaces

@@ -313,7 +313,7 @@ impl Shell {
 
     /// Billing names the active workspace; Usage names members who spent.
     fn sync_cloud_page_identity(&self, page: &Entity<CloudBillingPage>, cx: &mut Context<Self>) {
-        let (name, members) = self
+        let (name, members, billing_restricted) = self
             .workspace_card
             .as_ref()
             .map(|card| {
@@ -323,10 +323,11 @@ impl Shell {
                     (!matches!(name.as_str(), "Local workspace" | "Choose workspace"))
                         .then_some(name),
                     card.members(),
+                    card.billing_restricted(),
                 )
             })
             .unwrap_or_default();
-        page.update(cx, |page, cx| page.set_identity(name, members, cx));
+        page.update(cx, |page, cx| page.set_identity(name, members, billing_restricted, cx));
     }
 
     /// Subscribing, or a subscription ending, applies at once: the Settings

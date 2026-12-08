@@ -157,6 +157,7 @@ pub struct CloudBillingPage {
     /// Active workspace name and visible members, supplied by the shell.
     workspace_name: Option<String>,
     members: Vec<(String, String)>,
+    billing_restricted: bool,
 }
 impl EventEmitter<Navigate> for CloudBillingPage {}
 /// What one account feed frame asks the Cloud settings pages to do.
@@ -384,6 +385,7 @@ impl CloudBillingPage {
             split: Default::default(),
             workspace_name: None,
             members: vec![],
+            billing_restricted: false,
         }
     }
     /// Follows the account feed while this page exists. Hints carry only kinds
@@ -460,11 +462,16 @@ impl CloudBillingPage {
         &mut self,
         workspace_name: Option<String>,
         members: Vec<(String, String)>,
+        billing_restricted: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.workspace_name != workspace_name || self.members != members {
+        if self.workspace_name != workspace_name
+            || self.members != members
+            || self.billing_restricted != billing_restricted
+        {
             self.workspace_name = workspace_name;
             self.members = members;
+            self.billing_restricted = billing_restricted;
             cx.notify();
         }
     }
@@ -1062,6 +1069,22 @@ impl Render for CloudBillingPage {
                 );
             }
             return body.into_any_element();
+        }
+        if self.billing_restricted && matches!(self.view, CloudView::Billing | CloudView::Compute) {
+            use zuse_viewport::cloud_settings::kit;
+            return body
+                .child(kit::section(
+                    if billing { "Workspace billing" } else { "Cloud compute" },
+                    "Owners, admins and billing members have access.",
+                    None,
+                    kit::empty_state(
+                        "lock",
+                        "Restricted by your workspace role",
+                        "",
+                        None,
+                    ),
+                ))
+                .into_any_element();
         }
         use zuse_viewport::cloud_billing_view as view;
         let data = view::Data {

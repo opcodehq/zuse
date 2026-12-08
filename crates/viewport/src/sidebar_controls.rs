@@ -117,7 +117,10 @@ impl SidebarControls {
         }
         let label = account_plan_label(true, self.subscribed, self.plan_error.is_some());
         let upgrade = self.subscribed == Some(false) && self.plan_error.is_none();
-        let menu = self.account_menu(label, upgrade, cx);
+        let mut menu = self.account_menu(label, upgrade, cx);
+        if card.read(cx).billing_restricted() {
+            menu.plan = None;
+        }
         Some(crate::workspace_team::TeamCard::switcher(&card, menu, cx))
     }
     pub(super) fn workspace_switcher_card(&self) -> Option<Entity<crate::workspace_team::TeamCard>> {
