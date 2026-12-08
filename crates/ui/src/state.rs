@@ -1096,6 +1096,9 @@ pub struct AppState {
     pub(crate) cloud_computer: CloudAvailability,
     initial_cloud_chat: Option<String>,
     pub(crate) pending_cloud_resume: Option<(String, String, bool)>,
+    /// Where chats of this computer were handed off, once read (`None`:
+    /// they weren't). A chat that moved takes no messages here.
+    pub(crate) chat_moves: HashMap<String, Option<zuse_protocol::handoff::LocalMove>>,
     pub selected_chat: Option<String>,
     /// Boot auto-select happened (or a manual selection superseded it).
     pub auto_selected: bool,
@@ -1326,6 +1329,7 @@ impl AppState {
             initial_cloud_chat: None,
             selected_chat: None,
             pending_cloud_resume: None,
+            chat_moves: HashMap::new(),
             transcript: Vec::new(),
             queue: Vec::new(),
             cloud_queue_revisions: HashMap::new(),
@@ -3845,6 +3849,12 @@ impl AppState {
                 .ok();
             })
         });
+    }
+
+    /// Where `chat` moved, when it was handed off (and moved back or not):
+    /// it continues elsewhere and takes no messages here.
+    pub(crate) fn chat_moved(&self, chat: &str) -> Option<&zuse_protocol::handoff::LocalMove> {
+        self.chat_moves.get(chat).and_then(Option::as_ref)
     }
 
     pub fn selected_chat_row(&self) -> Option<&Chat> {

@@ -256,7 +256,9 @@ While a `to-cloud` handoff is active the cloud conversation is fenced; a
 completed one is not. The card then shows **Moved to Cloud** (opens the cloud
 chat) and **Move back**, which runs the existing cloud → device move
 (`MoveCloudChat`) and records the chat that continues here ("Moved back").
-`LocalChatMove {chatId}` reads the marker. Computers whose runtime lacks
+`LocalChatMove {chatId}` reads the marker; while it is set the chat's
+composer stays in place, disabled, reading "Moved to Cloud — continue there or
+Move back". Computers whose runtime lacks
 `rust-chat-handoff-to-cloud-v1` are refused before anything uploads. A failure
 before the import completes clears the marker and releases the queue, leaving
 the chat here and active.

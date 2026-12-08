@@ -9,7 +9,6 @@ use super::cloud_conversation::handoff::{destinations, stage_label};
 use super::session_info::{action_row, row_glyph, row_meta};
 use super::*;
 use gpui::{Bounds, Pixels};
-use std::collections::HashMap;
 use zuse_engine::rpc::handoff::same_folder;
 use zuse_protocol::handoff::{
     LOCAL_CHAT_MOVE, LocalMove, MOVE_CHAT_TO_CLOUD, MOVE_CLOUD_CHAT, MoveProgress, MoveStage,
@@ -29,8 +28,6 @@ pub(super) struct Handoff {
     /// Moving back rather than to the cloud.
     back: bool,
     error: Option<String>,
-    /// Where chats of this computer moved, once read (`None`: they didn't).
-    moves: HashMap<String, Option<LocalMove>>,
     read: Option<Task<()>>,
     /// Review fixture: Cloud is offered without a signed-in account.
     #[cfg(feature = "browser-fixture")]
@@ -81,7 +78,7 @@ impl Shell {
         let running = self.session_handoff.run.is_some();
         let current = self.session_handoff.chat.as_deref() == Some(chat.id.as_str());
         if !(running && current)
-            && let Some(Some(entry)) = self.session_handoff.moves.get(&chat.id).cloned()
+            && let Some(Some(entry)) = self.state.read(cx).chat_moves.get(&chat.id).cloned()
         {
             return self.render_moved_rows(chat, &entry, theme, cx);
         }
@@ -385,9 +382,11 @@ impl Shell {
         }
     }
 
-    /// Read once per chat where it moved, while its card shows.
-    fn read_chat_move(&mut self, chat_id: &str, cx: &mut Context<Self>) {
-        if self.session_handoff.read.is_some() || self.session_handoff.moves.contains_key(chat_id) {
+    /// Read once per chat where it moved, while it or its card shows.
+    pub(super) fn read_chat_move(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+        if self.session_handoff.read.is_some()
+            || self.state.read(cx).chat_moves.contains_key(chat_id)
+        {
             return;
         }
         let Some(engine) = self.state.read(cx).engine().cloned() else {
@@ -406,7 +405,10 @@ impl Shell {
                     .ok()
                     .and_then(|value| serde_json::from_value::<Option<LocalMove>>(value).ok())
                     .flatten();
-                shell.session_handoff.moves.insert(chat_id, entry);
+                shell.state.update(cx, |state, cx| {
+                    state.chat_moves.insert(chat_id, entry);
+                    cx.notify();
+                });
                 cx.notify();
             });
         }));
@@ -449,7 +451,7 @@ impl Shell {
         if self.session_handoff.run.is_some() {
             return;
         }
-        let Some(Some(entry)) = self.session_handoff.moves.get(chat_id).cloned() else {
+        let Some(Some(entry)) = self.state.read(cx).chat_moves.get(chat_id).cloned() else {
             return;
         };
         let state = self.state.read(cx);
@@ -522,11 +524,13 @@ impl Shell {
                 Err(error) => Some(error.to_string()),
             };
             let _ = this.update(cx, |this, cx| {
+                // Read again where the chat is now.
+                this.state.update(cx, |state, _| {
+                    state.chat_moves.remove(&chat_id);
+                });
                 let handoff = &mut this.session_handoff;
                 handoff.run = None;
                 handoff.progress = None;
-                // Read again where the chat is now.
-                handoff.moves.remove(&chat_id);
                 match (failure, last) {
                     (None, Some(done)) if done.stage == MoveStage::Done => {
                         this.close_session_info_overlay(cx);
@@ -602,20 +606,22 @@ impl Shell {
             "cloud" => handoff.menu_open = true,
             "moved" => {
                 if let Some(chat) = selected {
-                    handoff.moves.insert(
-                        chat,
-                        Some(LocalMove {
-                            handoff_id: "handoff_fixture".into(),
-                            workspace_id: "workspace-fixture".into(),
-                            session_id: "session-fixture".into(),
-                            destination_name: "Cloud".into(),
-                            moved_at: 0,
-                            expected_account_id: "account".into(),
-                            expected_organization_id: None,
-                            returned_chat_id: None,
-                            moving: false,
-                        }),
-                    );
+                    self.state.update(cx, |state, _| {
+                        state.chat_moves.insert(
+                            chat,
+                            Some(LocalMove {
+                                handoff_id: "handoff_fixture".into(),
+                                workspace_id: "workspace-fixture".into(),
+                                session_id: "session-fixture".into(),
+                                destination_name: "Cloud".into(),
+                                moved_at: 0,
+                                expected_account_id: "account".into(),
+                                expected_organization_id: None,
+                                returned_chat_id: None,
+                                moving: false,
+                            }),
+                        );
+                    });
                 }
             }
             _ => {}
