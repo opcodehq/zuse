@@ -4,7 +4,7 @@ use crate::providers::contract::{DesiredState, OperationState, ProviderOperation
 use crate::{
     access::Access,
     jobs,
-    providers::{Machine, MachineState, ProviderError, boxd::Boxd},
+    providers::{Machine, MachineState, ProviderError},
 };
 use async_trait::async_trait;
 use zuse_protocol::cloud_lifecycle::{Action, CAPABILITY, Directive, RuntimeRequest};
@@ -29,6 +29,10 @@ mod worker;
 
 pub const MIGRATION: &str = include_str!("../../migrations/0005_lifecycle.sql");
 pub const JOB_KIND: &str = "workspace-lifecycle";
+/// Internal seam: the only production adapter is
+/// [`crate::runtime::provider::RuntimeProvider`], which translates these calls
+/// onto [`crate::providers::contract::Provider`]. Public only so the crate's
+/// integration tests can fake it.
 #[async_trait]
 pub trait RetainedProvider: Send + Sync {
     async fn retained_launch_ready(&self, _id: &str) -> Result<bool, ProviderError> {
@@ -41,9 +45,9 @@ pub trait RetainedProvider: Send + Sync {
     ) -> Result<bool, ProviderError> {
         Err(ProviderError::Rejected)
     }
-    fn provider_id(&self) -> &'static str {
-        "boxd"
-    }
+    /// The provider this adapter talks to; jobs whose workspace names another
+    /// provider are fenced. No default: no adapter may silently claim one.
+    fn provider_id(&self) -> &'static str;
     async fn inspect_retained(&self, id: &str) -> Result<Option<Machine>, ProviderError>;
     async fn pause_retained(&self, id: &str) -> Result<(), ProviderError>;
     async fn wake_retained(&self, id: &str, state: &MachineState) -> Result<(), ProviderError>;
@@ -147,66 +151,6 @@ pub(super) fn retained_launch_command(
         q(&d.storage_incarnation_id),
         q(&d.operation_id)
     )
-}
-#[async_trait]
-impl super::launch_repair::Exec for Boxd {
-    async fn exec(
-        &self,
-        machine: &str,
-        command: &str,
-    ) -> Result<crate::providers::ExecResult, ProviderError> {
-        Boxd::exec(self, machine, command).await
-    }
-}
-#[async_trait]
-impl RetainedProvider for Boxd {
-    async fn inspect_retained(&self, id: &str) -> Result<Option<Machine>, ProviderError> {
-        self.inspect(id).await
-    }
-    async fn pause_retained(&self, id: &str) -> Result<(), ProviderError> {
-        self.hibernate(id).await
-    }
-    async fn wake_retained(&self, id: &str, state: &MachineState) -> Result<(), ProviderError> {
-        self.activate(id, state).await
-    }
-    async fn memory_sleep_receipt(&self, id: &str) -> Result<ProviderOperation, ProviderError> {
-        crate::providers::contract::Provider::sleep_memory(self, id).await
-    }
-    async fn memory_receipt_state(
-        &self,
-        receipt: &ProviderOperation,
-    ) -> Result<OperationState, ProviderError> {
-        crate::providers::contract::Provider::memory_operation(self, receipt).await
-    }
-    async fn launch_retained(
-        &self,
-        d: &Directive,
-        workspace: &str,
-        api: &str,
-    ) -> Result<(), ProviderError> {
-        let layout = super::machine_layout::Layout::Root;
-        let command =
-            retained_launch_command(layout.run_as_task(), layout.launcher(), d, workspace, api);
-        let result = self.exec(&d.source_machine_id, &command).await?;
-        super::launch_report::record(&d.source_machine_id, &result);
-        if result.exit_code != 0 {
-            return Err(ProviderError::Unavailable);
-        }
-        Ok(())
-    }
-    async fn launch_retained_checked(
-        &self,
-        d: &Directive,
-        workspace: &str,
-        api: &str,
-    ) -> Result<(), ApiError> {
-        let layout = super::machine_layout::Layout::Root;
-        let command =
-            retained_launch_command(layout.run_as_task(), layout.launcher(), d, workspace, api);
-        super::launch_repair::launch(self, &d.source_machine_id, workspace, layout, &command)
-            .await
-            .map_err(launch_failure)
-    }
 }
 fn provider_error(_: ProviderError) -> ApiError {
     ApiError::unavailable("cloud_retained_provider_failed")

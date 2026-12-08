@@ -29,11 +29,15 @@ struct Target {
     #[serde(default)]
     delete_receipt: Option<ProviderOperation>,
 }
+/// Internal seam: the only production adapter is
+/// [`crate::runtime::provider::RuntimeProvider`], which translates these calls
+/// onto [`crate::providers::contract::Provider`]. Public only so the crate's
+/// integration tests can fake it.
 #[async_trait]
 pub trait DeletionProvider: Send + Sync {
-    fn provider_id(&self) -> &'static str {
-        "boxd"
-    }
+    /// The provider this adapter talks to; jobs whose workspace names another
+    /// provider are fenced. No default: no adapter may silently claim one.
+    fn provider_id(&self) -> &'static str;
     async fn find(&self, id_or_name: &str) -> Result<Option<Machine>, ProviderError>;
     async fn find_target(
         &self,
@@ -63,15 +67,6 @@ pub trait DeletionProvider: Send + Sync {
         } else {
             OperationState::Pending
         })
-    }
-}
-#[async_trait]
-impl DeletionProvider for crate::providers::boxd::Boxd {
-    async fn find(&self, id: &str) -> Result<Option<Machine>, ProviderError> {
-        self.inspect(id).await
-    }
-    async fn destroy(&self, id: &str) -> Result<(), ProviderError> {
-        self.destroy(id).await
     }
 }
 /// An archive retirement found the computer had state to capture once it held

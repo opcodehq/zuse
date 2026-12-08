@@ -105,6 +105,9 @@ struct Provider {
 }
 #[async_trait]
 impl AllocationProvider for Provider {
+    fn provider_id(&self) -> &'static str {
+        "boxd"
+    }
     async fn find(&self, name: &str) -> Result<Option<Machine>, ProviderError> {
         Ok(self
             .machines
@@ -148,6 +151,9 @@ impl AllocationProvider for Provider {
 }
 #[async_trait]
 impl crate::runtime::lifecycle::RetainedProvider for Provider {
+    fn provider_id(&self) -> &'static str {
+        "boxd"
+    }
     async fn inspect_retained(&self, machine: &str) -> Result<Option<Machine>, ProviderError> {
         self.find(machine).await
     }
