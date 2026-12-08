@@ -58,6 +58,7 @@ impl RepositoryPanel {
                 .child(
                     column()
                         .flex_1()
+                        .min_w_0()
                         .gap(px(4.))
                         .child(
                             div()
@@ -341,7 +342,7 @@ impl RepositoryPanel {
                 column()
                     .child(title(
                         format!("Delete {name}?"),
-                        "New computers for this repository won't receive it. Running computers keep their current environment.",
+                        "Running computers keep their current environment.",
                         cx,
                     ))
                     .child(footer(None, "Delete".into(), true, true, cx)),
