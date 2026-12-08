@@ -35,7 +35,7 @@ for (const [person, target] of Object.entries(clients)) {
         throw new Error("Expected a loopback canvas origin");
     }
     origin.hash = "token=" + encodeURIComponent(target.browserToken);
-    const page = browser("team-live-canvas-" + person);
+    const page = browser(`${process.env.TEAM_LIVE_BROWSER_SESSION ?? "team-live-canvas"}-${person}`);
     const entry = evidence[person] = { steps: [] };
     try {
         page.open(origin.href);
