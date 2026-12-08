@@ -126,6 +126,10 @@ pub(super) fn moved_to(latest: &Value) -> Option<String> {
 const UPDATE_REQUIRED: &str = "Update computer to hand off.";
 
 impl CloudConversation {
+    fn handoff_restricted(&self) -> bool {
+        self.config["sharing"]["canManage"] == false
+    }
+
     fn handoff_scope(&self, cx: &App) -> Option<Value> {
         let session = self.state.read(cx).selected_chat.clone()?;
         Some(json!({
@@ -196,7 +200,7 @@ impl CloudConversation {
 
     pub(super) fn start_handoff(&mut self, destination: Destination, cx: &mut Context<Self>) {
         let handoff = &self.computer.handoff;
-        if handoff.run.is_some() || !destination.online || !destination.supported {
+        if self.handoff_restricted() || handoff.run.is_some() || !destination.online || !destination.supported {
             return;
         }
         let Some(mut params) = self.handoff_scope(cx) else {
@@ -285,6 +289,23 @@ impl CloudConversation {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        if self.handoff_restricted() {
+            return vec![
+                div()
+                    .id("handoff-restricted")
+                    .px(px(8.))
+                    .h(px(28.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_size(crate::typography::text_xs())
+                    .text_color(theme.text_muted)
+                    .child(icon(icons::LAPTOP).size(px(14.)).text_color(theme.text_muted))
+                    .child("Hand off")
+                    .tip("Only the chat creator can hand it off.")
+                    .into_any_element(),
+            ];
+        }
         self.read_handoff(cx);
         let mut out = Vec::new();
         if let Some(moved) = self.moved_away() {
