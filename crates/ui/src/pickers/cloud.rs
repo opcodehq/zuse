@@ -499,7 +499,7 @@ impl Pickers {
             .task_binding
             .as_ref()
             .map(|binding| binding.target.controller.clone())
-            .or_else(|| state.engine().map(|engine| engine.controller()));
+            .or_else(|| state.engine().map(|engine| engine.cloud_controller()));
         if self.cloud.owner != owner || self.cloud.organization != organization {
             self.cloud.frozen = false;
             self.cloud.sizes_expanded = false;

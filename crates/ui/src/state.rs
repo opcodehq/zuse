@@ -168,6 +168,13 @@ trait EngineBackend: Send + Sync {
     fn controller(&self) -> Option<EngineHandle> {
         None
     }
+    /// The engine that serves cloud account work (cloud chats, their
+    /// history and events) when it differs from [`Self::controller`]: a
+    /// computer reached through this machine's account is served by this
+    /// machine's engine, never through the other computer.
+    fn cloud_account_controller(&self) -> Option<EngineHandle> {
+        None
+    }
     fn cloud_workspace(&self) -> Option<String> {
         None
     }
@@ -718,6 +725,17 @@ impl EngineHandle {
 
     pub(crate) fn controller(&self) -> Self {
         self.inner.controller().unwrap_or_else(|| self.clone())
+    }
+    /// The engine cloud chats talk to. Another computer of this account,
+    /// reached through this machine's engine, hands cloud work back to this
+    /// machine's engine: a cloud chat must keep working when that computer
+    /// closes. A paired computer (no engine of this machine behind it) keeps
+    /// serving its own.
+    pub(crate) fn cloud_controller(&self) -> Self {
+        match self.inner.cloud_account_controller() {
+            Some(engine) => engine.cloud_controller(),
+            None => self.controller(),
+        }
     }
     pub(crate) fn cloud_workspace(&self) -> Option<String> {
         self.inner.cloud_workspace()
@@ -4667,13 +4685,13 @@ impl AppState {
             ),
             spawn_watch(
                 cx,
-                handle.controller(),
+                handle.cloud_controller(),
                 methods::CLOUD_ACCOUNT_STATUS,
                 AppState::apply_cloud_account,
             ),
             spawn_local_device_probe(cx, handle.clone()),
-            cloud_sidebar::spawn(cx, handle.controller()),
-            cloud_plan::spawn(cx, handle.controller()),
+            cloud_sidebar::spawn(cx, handle.cloud_controller()),
+            cloud_plan::spawn(cx, handle.cloud_controller()),
         ]);
         if supports_harness_updates {
             watch_tasks.push(spawn_watch(

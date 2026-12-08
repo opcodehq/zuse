@@ -4,11 +4,12 @@ use zuse_model::{TranscriptBaseline, TranscriptFrame, cloud::Head};
 
 /// Capability failures are stable across RPC transports. Keep the original
 /// fixed 401/403 display errors compatible with controllers predating typed errors.
+/// The server refused this chat (403) or no longer has it. An unverified
+/// session (401) is not a refusal: the token is refreshed, and a real
+/// sign-out shows in the account status.
 pub(super) fn access_revoked(error: &zuse_rpc::RpcError) -> bool {
     matches!(error, zuse_rpc::RpcError::Capability(code) if code == "workspace_access_denied" || code == "workspace_not_found")
-        || matches!(error, zuse_rpc::RpcError::Failed(message) if matches!(message.as_str(),
-            "You do not have access to this workspace."
-                | "Cloud could not verify your session. Reconnect in Settings → General."))
+        || matches!(error, zuse_rpc::RpcError::Failed(message) if message == "You do not have access to this workspace.")
 }
 
 #[derive(Clone, PartialEq, Eq)]
