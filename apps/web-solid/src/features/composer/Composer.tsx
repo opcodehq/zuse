@@ -20,6 +20,7 @@ import { cycleReasoning, ModelPill, openModelPicker, toggleFastMode } from "./Mo
 import { cancelQueueEdit, commitQueueEdit, queueEdit } from "./queueEdit";
 import { draftKey, hasContent, interrupt, runLive, runWorkspaceCommand, sendBlocked, stageFiles, submit } from "./send";
 import { ContextRow } from "./Targets";
+import { installTypeToFocus } from "./typeToFocus";
 import { CloudAccess, CloudModel, cloudProject, cloudProjectName, cloudSendBlocked, cloudTarget, CloudTray, sendCloud } from "./cloud";
 import { activateFirstQueued, TrayPill, TrayRows } from "./Tray";
 
@@ -208,6 +209,7 @@ function Live() {
       registerShortcut({ keys: "alt+o", label: "Toggle fast mode", inInputs: true, run: toggleFastMode }),
     ];
     cleanups.push(() => disposers.forEach((dispose) => dispose()));
+    cleanups.push(installTypeToFocus((files) => stageFiles(files, key())));
 
     return () => cleanups.forEach(cleanup => cleanup());
   });
