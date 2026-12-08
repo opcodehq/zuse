@@ -19,12 +19,12 @@ FILES = ("0000_application.sql", "0001_control_plane.sql", "0002_gateway_leases.
          "0010_managed_bases.sql", "0011_transcript_heads.sql", "0012_provider_receipts.sql",
          "0013_recovery_receipts.sql", "0014_restore_receipts.sql", "0015_github.sql",
          "0016_task_history.sql", "0017_account_events.sql", "0018_github_joining_jobs.sql", "0019_workload_secrets.sql",
-         "0020_staging_managed_base_candidates.sql", "0021_runtime_repairs.sql", "0023_managed_base_admission_lock.sql", "0024_credential_delivery_journal.sql", "0025_admission_read_batch.sql", "0026_task_command_admission.sql", "0027_computer_recreations.sql", "0031_machine_images.sql", "0033_prized_provider.sql", "0034_runtime_releases.sql", "0035_launch_asset_release.sql", "0036_harness_bundles.sql", "0037_user_images.sql", "0038_app_role_grants.sql", "0041_user_image_repositories.sql", "0042_machine_versions_grants.sql", "0043_work_wakeups.sql", "0044_worker_due_index.sql", "0045_auth_wakeups.sql", "0046_plugin_wakeups.sql", "0048_executor_wakeups.sql", "0049_change_hints.sql", "0050_archive_machine_deletion.sql", "0051_archive_machine_due_cap.sql", "0052_one_environment_credential.sql", "0053_provider_machine_reconciliation.sql", "0054_machine_minute_plans.sql","0055_device_command_approvals.sql","0056_bridge_synced_checkout.sql","0057_computer_request_hints.sql","0058_machine_setup_proposals.sql","0059_pull_request_owners.sql","0060_pull_request_owner_grants.sql","0061_agent_usage.sql","0062_automations.sql","0063_direct_attachment_uploads.sql","0064_chat_handoffs.sql","0065_account_deletions.sql","0066_provider_slugs.sql", "0067_provider_connections.sql", "0068_chat_handoffs_to_cloud.sql", "0069_handoff_carried_queue.sql", "0073_member_minute_limits.sql", "0074_bridge_team_workspaces.sql", "0075_retire_optional_compute_wallet.sql", "0076_plugin_revocations.sql", "0077_sender_usage.sql", "0078_scope_pull_request_hints.sql")
+         "0020_staging_managed_base_candidates.sql", "0021_runtime_repairs.sql", "0023_managed_base_admission_lock.sql", "0024_credential_delivery_journal.sql", "0025_admission_read_batch.sql", "0026_task_command_admission.sql", "0027_computer_recreations.sql", "0031_machine_images.sql", "0033_prized_provider.sql", "0034_runtime_releases.sql", "0035_launch_asset_release.sql", "0036_harness_bundles.sql", "0037_user_images.sql", "0038_app_role_grants.sql", "0041_user_image_repositories.sql", "0042_machine_versions_grants.sql", "0043_work_wakeups.sql", "0044_worker_due_index.sql", "0045_auth_wakeups.sql", "0046_plugin_wakeups.sql", "0048_executor_wakeups.sql", "0049_change_hints.sql", "0050_archive_machine_deletion.sql", "0051_archive_machine_due_cap.sql", "0052_one_environment_credential.sql", "0053_provider_machine_reconciliation.sql", "0054_machine_minute_plans.sql","0055_device_command_approvals.sql","0056_bridge_synced_checkout.sql","0057_computer_request_hints.sql","0058_machine_setup_proposals.sql","0059_pull_request_owners.sql","0060_pull_request_owner_grants.sql","0061_agent_usage.sql","0062_automations.sql","0063_direct_attachment_uploads.sql","0064_chat_handoffs.sql","0065_account_deletions.sql","0066_provider_slugs.sql", "0067_provider_connections.sql", "0068_chat_handoffs_to_cloud.sql", "0069_handoff_carried_queue.sql", "0068_chat_handoffs_to_cloud.sql", "0076_member_minute_limits.sql", "0077_bridge_team_workspaces.sql", "0078_retire_optional_compute_wallet.sql", "0079_plugin_revocations.sql", "0080_sender_usage.sql", "0081_scope_pull_request_hints.sql")
 
 
 # Accepted only when separately installed by its explicit operator workflow.
 # Ordinary bootstrap never executes or backfills an optional migration.
-OPTIONAL_FILES = ("0028_project_environment_caches.sql", "0029_runtime_statement_batch.sql", "0030_transcript_write_intents.sql", "0032_brokeboy.sql", "0033_shared_credits.sql", "0047_billing_wakeups.sql", "0066_workspace_agreements.sql", "0067_workspace_memberships.sql", "0068_workspace_financial_identity.sql", "0069_workspace_administration.sql", "0070_workspace_commerce_controls.sql", "0071_workspace_automations.sql", "0072_workspace_environment.sql")
+OPTIONAL_FILES = ("0028_project_environment_caches.sql", "0029_runtime_statement_batch.sql", "0030_transcript_write_intents.sql", "0032_brokeboy.sql", "0033_shared_credits.sql", "0047_billing_wakeups.sql", "0069_workspace_agreements.sql", "0070_workspace_memberships.sql", "0071_workspace_financial_identity.sql", "0072_workspace_administration.sql", "0073_workspace_commerce_controls.sql", "0074_workspace_automations.sql", "0075_workspace_environment.sql")
 
 
 def optional_migrations(root=MIGRATIONS):
@@ -149,9 +149,9 @@ def render_brokeboy(environment, additional=()):
     permitted = base + optional_migrations()
     matches = " OR ".join(f"(name={literal(item['name'])} AND sha256={literal(item['sha256'])})" for item in permitted)
     required = " OR ".join(f"(name={literal(item['name'])} AND sha256={literal(item['sha256'])})" for item in base)
-    selected=[item for item in permitted if item["name"] in (name,"0033_shared_credits.sql", "0047_billing_wakeups.sql", "0066_workspace_agreements.sql", "0067_workspace_memberships.sql", "0068_workspace_financial_identity.sql", "0069_workspace_administration.sql", "0070_workspace_commerce_controls.sql", "0072_workspace_environment.sql") + additional]
+    selected=[item for item in permitted if item["name"] in (name,"0033_shared_credits.sql", "0047_billing_wakeups.sql", "0069_workspace_agreements.sql", "0070_workspace_memberships.sql", "0071_workspace_financial_identity.sql", "0072_workspace_administration.sql", "0073_workspace_commerce_controls.sql", "0075_workspace_environment.sql") + additional]
     install="\n".join(f"SELECT {literal(item['sql'])} WHERE NOT EXISTS(SELECT 1 FROM zuse_cloud_schema_migrations WHERE name={literal(item['name'])})\n\\gexec\nINSERT INTO zuse_cloud_schema_migrations(name,sha256) VALUES({literal(item['name'])},{literal(item['sha256'])}) ON CONFLICT DO NOTHING;" for item in selected)
-    retire_wallet = (MIGRATIONS / "0075_retire_optional_compute_wallet.sql").read_text()
+    retire_wallet = (MIGRATIONS / "0078_retire_optional_compute_wallet.sql").read_text()
     return f'''BEGIN;
 SET LOCAL search_path TO "{schema}", pg_catalog;
 SET LOCAL lock_timeout='15s';
@@ -190,7 +190,7 @@ def main():
     if args.action == "apply":
         result = execute(raw, render(args.environment))
     elif args.action == "apply-workspace-automations":
-        result = execute(raw, render_brokeboy(args.environment, ("0071_workspace_automations.sql",)))
+        result = execute(raw, render_brokeboy(args.environment, ("0074_workspace_automations.sql",)))
     elif args.action == "apply-brokeboy":
         result = execute(raw, render_brokeboy(args.environment))
     else:

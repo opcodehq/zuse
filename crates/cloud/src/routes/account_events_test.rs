@@ -158,7 +158,7 @@ async fn real_account_socket_replays_scoped_events_and_revokes_private_history_w
         .execute(&pool).await.unwrap();
     sqlx::raw_sql(include_str!("../../migrations/0059_pull_request_owners.sql"))
         .execute(&pool).await.unwrap();
-    sqlx::raw_sql(include_str!("../../migrations/0078_scope_pull_request_hints.sql"))
+    sqlx::raw_sql(include_str!("../../migrations/0081_scope_pull_request_hints.sql"))
         .execute(&pool).await.unwrap();
     for (id, creator) in [("visible", "actor"), ("hidden", "someone-else")] {
         let mut sharing = policy(creator);

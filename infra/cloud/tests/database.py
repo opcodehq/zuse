@@ -49,9 +49,9 @@ class DatabaseBootstrapTest(unittest.TestCase):
         self.url = f"postgresql://zuse_test@127.0.0.1:{self.port}/{name}?sslmode=disable"
 
     def test_release_manifest_contains_command_and_recreation_after_admission(self):
-        expected=("0036_harness_bundles.sql","0037_user_images.sql","0038_app_role_grants.sql","0041_user_image_repositories.sql","0042_machine_versions_grants.sql","0043_work_wakeups.sql","0044_worker_due_index.sql","0045_auth_wakeups.sql","0046_plugin_wakeups.sql","0048_executor_wakeups.sql","0049_change_hints.sql","0050_archive_machine_deletion.sql","0051_archive_machine_due_cap.sql","0052_one_environment_credential.sql","0053_provider_machine_reconciliation.sql","0054_machine_minute_plans.sql","0055_device_command_approvals.sql","0056_bridge_synced_checkout.sql","0057_computer_request_hints.sql","0058_machine_setup_proposals.sql","0059_pull_request_owners.sql","0060_pull_request_owner_grants.sql","0061_agent_usage.sql","0062_automations.sql","0063_direct_attachment_uploads.sql","0064_chat_handoffs.sql","0065_account_deletions.sql","0066_provider_slugs.sql","0067_provider_connections.sql", "0068_chat_handoffs_to_cloud.sql", "0069_handoff_carried_queue.sql", "0073_member_minute_limits.sql", "0074_bridge_team_workspaces.sql", "0075_retire_optional_compute_wallet.sql", "0076_plugin_revocations.sql")
+        expected=("0036_harness_bundles.sql","0037_user_images.sql","0038_app_role_grants.sql","0041_user_image_repositories.sql","0042_machine_versions_grants.sql","0043_work_wakeups.sql","0044_worker_due_index.sql","0045_auth_wakeups.sql","0046_plugin_wakeups.sql","0048_executor_wakeups.sql","0049_change_hints.sql","0050_archive_machine_deletion.sql","0051_archive_machine_due_cap.sql","0052_one_environment_credential.sql","0053_provider_machine_reconciliation.sql","0054_machine_minute_plans.sql","0055_device_command_approvals.sql","0056_bridge_synced_checkout.sql","0057_computer_request_hints.sql","0058_machine_setup_proposals.sql","0059_pull_request_owners.sql","0060_pull_request_owner_grants.sql","0061_agent_usage.sql","0062_automations.sql","0063_direct_attachment_uploads.sql","0064_chat_handoffs.sql","0065_account_deletions.sql","0066_provider_slugs.sql","0067_provider_connections.sql", "0068_chat_handoffs_to_cloud.sql", "0069_handoff_carried_queue.sql", "0068_chat_handoffs_to_cloud.sql", "0076_member_minute_limits.sql", "0077_bridge_team_workspaces.sql", "0078_retire_optional_compute_wallet.sql", "0079_plugin_revocations.sql", "0080_sender_usage.sql", "0081_scope_pull_request_hints.sql")
         self.assertEqual(database.FILES[-len(expected):],expected)
-        self.assertEqual(len(database.FILES),68, "0077_sender_usage.sql", "0078_scope_pull_request_hints.sql")
+        self.assertEqual(len(database.FILES),69, "0080_sender_usage.sql", "0081_scope_pull_request_hints.sql")
         self.assertIn("0026_task_command_admission.sql",database.FILES)
         self.assertNotIn("0022_computer_recreations.sql",database.FILES)
         self.assertNotIn("0022_recreation.sql",database.FILES)
@@ -310,7 +310,7 @@ SELECT kind||':'||resource_id||':'||payload::text FROM zuse_rust_account_event_o
         trigger=database.execute(self.url,"SELECT json_build_object('present',EXISTS(SELECT 1 FROM pg_trigger WHERE tgname='zuse_cloud_billing_hold_wake' AND tgrelid='zuse_staging.api_cloud_billing_periods'::regclass));")[-1]
         self.assertFalse(trigger["present"])
         self.assert_wallet_retired("staging")
-        self.assertIn("0066_workspace_agreements.sql", [m["name"] for m in result["migrations"]])
+        self.assertIn("0069_workspace_agreements.sql", [m["name"] for m in result["migrations"]])
         self.assertTrue(database.manifest_matches("staging",result["migrations"]))
         grants=database.execute(self.url,"SELECT json_build_object('billing',has_table_privilege('zuse_cloud_staging','zuse_staging.brokeboy_customers','INSERT,UPDATE,DELETE'),'requests',has_table_privilege('zuse_cloud_staging','zuse_staging.zuse_brokeboy_model_requests','INSERT,UPDATE,DELETE'),'ledger',has_table_privilege('zuse_cloud_staging','zuse_staging.zuse_cloud_schema_migrations','UPDATE'));")[-1]
         self.assertEqual(grants,{"billing":True,"requests":True,"ledger":False})
@@ -335,14 +335,14 @@ SELECT kind||':'||resource_id||':'||payload::text FROM zuse_rust_account_event_o
     def test_wallet_retirement_accepts_historic_optional_migrations(self):
         from unittest.mock import patch
         historical = {"0033_shared_credits.sql", "0047_billing_wakeups.sql"}
-        with patch.object(database, "FILES", database.FILES[:database.FILES.index("0073_member_minute_limits.sql")]):
+        with patch.object(database, "FILES", database.FILES[:database.FILES.index("0076_member_minute_limits.sql")]):
             database.execute(self.url, database.render("staging"))
             # Replay the original optional installer before upgrading the managed schema.
             with patch.object(database, "OPTIONAL_FILES", tuple(
                 name for name in database.OPTIONAL_FILES if name < "0066_"
             )):
                 sql = database.render_brokeboy("staging")
-            retirement = (database.MIGRATIONS / "0075_retire_optional_compute_wallet.sql").read_text()
+            retirement = (database.MIGRATIONS / "0078_retire_optional_compute_wallet.sql").read_text()
             database.execute(self.url, sql.replace(retirement, ""))
         for _ in range(2):
             database.execute(self.url, database.render("staging"))
@@ -357,7 +357,7 @@ SELECT kind||':'||resource_id||':'||payload::text FROM zuse_rust_account_event_o
 
     def test_workspace_automation_install_uses_main_receipts(self):
         database.execute(self.url, database.render("staging"))
-        database.execute(self.url, database.render_brokeboy("staging", ("0071_workspace_automations.sql",)))
+        database.execute(self.url, database.render_brokeboy("staging", ("0074_workspace_automations.sql",)))
         result = database.execute(self.url, """
             SET search_path TO zuse_staging, pg_catalog;
             SELECT json_build_object(

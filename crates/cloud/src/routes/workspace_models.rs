@@ -642,7 +642,7 @@ mod tests {
             .append_pair("options", &format!("-csearch_path={schema}"));
         let pool = sqlx::PgPool::connect(url.as_str()).await.unwrap();
         sqlx::raw_sql(include_str!(
-            "../../migrations/0067_workspace_memberships.sql"
+            "../../migrations/0070_workspace_memberships.sql"
         ))
         .execute(&pool)
         .await

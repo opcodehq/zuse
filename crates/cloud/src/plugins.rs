@@ -460,7 +460,7 @@ impl PluginControl {
             .execute(&mut *lock)
             .await?;
         sqlx::raw_sql(MIGRATION).execute(pool).await?;
-        sqlx::raw_sql(include_str!("../migrations/0076_plugin_revocations.sql")).execute(pool).await?;
+        sqlx::raw_sql(include_str!("../migrations/0079_plugin_revocations.sql")).execute(pool).await?;
         sqlx::raw_sql(WAKEUPS_MIGRATION).execute(pool).await?;
         executor::Executor::migrate(pool, key).await?;
         sqlx::raw_sql(EXECUTOR_WAKEUPS_MIGRATION)

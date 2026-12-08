@@ -1,5 +1,5 @@
 -- Eligible computers are due as soon as a plan or member hold applies.
--- A hold turning on sends NOTIFY idle_sleep (migrations 0054 and 0073).
+-- A hold turning on sends NOTIFY idle_sleep (migrations 0054 and 0076).
 -- `/*HOLD*/` is replaced with the hold columns this schema has (see idle.rs).
 SELECT min($2::bigint)
 FROM api_cloud_workspaces w

@@ -365,7 +365,7 @@ async fn workspace_recipe_editors_versions_rollback_and_personal_delivery() {
     use zuse_protocol::cloud_computers::{MachineScope, MachineSkill};
     let db = Database::new("ws_machine").await;
     sqlx::raw_sql(include_str!(
-        "../../../migrations/0072_workspace_environment.sql"
+        "../../../migrations/0075_workspace_environment.sql"
     ))
     .execute(&db.pool)
     .await

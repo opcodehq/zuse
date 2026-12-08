@@ -64,7 +64,7 @@ async fn default_workspace_recovers_registration_after_lost_local_commit() {
         .append_pair("options", &format!("-csearch_path={schema}"));
     let pool = sqlx::PgPool::connect(scoped.as_str()).await.unwrap();
     sqlx::raw_sql(include_str!(
-        "../../../migrations/0067_workspace_memberships.sql"
+        "../../../migrations/0070_workspace_memberships.sql"
     ))
     .execute(&pool)
     .await
@@ -214,13 +214,13 @@ async fn owner_changes_are_serialized_and_cross_workspace_targets_are_rejected()
         .append_pair("options", &format!("-csearch_path={schema}"));
     let pool = sqlx::PgPool::connect(scoped.as_str()).await.unwrap();
     sqlx::raw_sql(include_str!(
-        "../../../migrations/0066_workspace_agreements.sql"
+        "../../../migrations/0069_workspace_agreements.sql"
     ))
     .execute(&pool)
     .await
     .unwrap();
     sqlx::raw_sql(include_str!(
-        "../../../migrations/0067_workspace_memberships.sql"
+        "../../../migrations/0070_workspace_memberships.sql"
     ))
     .execute(&pool)
     .await

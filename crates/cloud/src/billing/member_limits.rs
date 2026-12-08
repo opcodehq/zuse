@@ -3,7 +3,7 @@
 //! Every member draws on the workspace's one subscription. Owners, admins and
 //! billing members may cap how many machine minutes each member's computers
 //! use per billing period: a workspace-wide default per member and per-member
-//! overrides, off unless set (migration 0073). Usage is counted as settlement
+//! overrides, off unless set (migration 0076). Usage is counted as settlement
 //! records machine time, in the period's credit micros, and attributed to the
 //! member who created the computer. A member at their limit cannot start or
 //! resume computers and the runtime worker pauses only theirs; everyone else
@@ -18,7 +18,7 @@ use zuse_protocol::cloud_billing::{
     plans::{credit_machine_minutes, machine_minutes_micros},
 };
 
-/// Migration 0073 is installed.
+/// Migration 0076 is installed.
 pub(super) async fn installed(db: &mut sqlx::PgConnection) -> Result<bool, ApiError> {
     Ok(
         sqlx::query_scalar("SELECT to_regclass('api_cloud_member_usage') IS NOT NULL")
@@ -419,7 +419,7 @@ mod pg_tests {
             include_str!("../../migrations/0001_control_plane.sql"),
             notify,
             include_str!("../../migrations/0054_machine_minute_plans.sql"),
-            include_str!("../../migrations/0073_member_minute_limits.sql"),
+            include_str!("../../migrations/0076_member_minute_limits.sql"),
         ] {
             sqlx::raw_sql(sql).execute(&pool).await.unwrap();
         }
@@ -655,7 +655,7 @@ mod pg_tests {
         sqlx::raw_sql(function).execute(&pool).await.unwrap();
         sqlx::raw_sql(WAKE_STUB).execute(&pool).await.unwrap();
         sqlx::raw_sql(include_str!(
-            "../../migrations/0073_member_minute_limits.sql"
+            "../../migrations/0076_member_minute_limits.sql"
         ))
         .execute(&pool)
         .await

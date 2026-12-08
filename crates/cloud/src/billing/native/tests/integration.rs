@@ -627,7 +627,7 @@ async fn workspace_agreement_preview_assignment_expiry_and_private_checkout() {
         include_str!("../../../../migrations/0000_application.sql"),
         include_str!("../../../../migrations/0001_control_plane.sql"),
         MIGRATION,
-        include_str!("../../../../migrations/0066_workspace_agreements.sql"),
+        include_str!("../../../../migrations/0069_workspace_agreements.sql"),
     ] {
         sqlx::raw_sql(sql).execute(&pool).await.unwrap();
     }

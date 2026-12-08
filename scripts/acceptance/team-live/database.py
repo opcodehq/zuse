@@ -31,7 +31,7 @@ def migrate(root, name, workspace):
     runner.SCHEMAS["local"] = SCHEMA
     url = database_url(name)
     print(runner.execute(url, runner.render("local")))
-    additional = ("0071_workspace_automations.sql",) if workspace else ()
+    additional = ("0074_workspace_automations.sql",) if workspace else ()
     if workspace:
         print(runner.execute(url, runner.render_brokeboy("local", additional)))
     else:

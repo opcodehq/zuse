@@ -144,7 +144,7 @@ impl RuntimeControl {
     /// The billing hold condition over period `p` and computer `w` for this
     /// schema: the plan usage hold (migration 0054), which pauses every
     /// computer of the account, and a member's own monthly limit (migration
-    /// 0073), which pauses only that member's computers. `None` when neither
+    /// 0076), which pauses only that member's computers. `None` when neither
     /// exists.
     async fn hold_condition(&self) -> Result<Option<&'static str>, ApiError> {
         let usage = crate::db::schema::present(

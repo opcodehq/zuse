@@ -80,7 +80,7 @@ cached runtime membership and admits retained pause. The server recovery loop
 rechecks canonical membership and retries provisioning, resuming and running
 resources until paused/deleted; absence of a runtime worker does not erase a
 pending cleanup. `cleanupPending` identifies resources requiring inspection.
-`0067_workspace_memberships.sql` provides provisioning, revocation and owner
+`0070_workspace_memberships.sql` provides provisioning, revocation and owner
 bootstrap journals. The runtime must retain access to its writable authority for
 physical cleanup. Live WorkOS invitation/provisioning delivery remains unqualified
 until exercised with the deployment's actual role configuration.
@@ -167,7 +167,7 @@ no upload recovery replays an execution or wallet operation.
 
 ## Workspace administration
 
-`0069_workspace_administration.sql` adds application journals for administration
+`0072_workspace_administration.sql` adds application journals for administration
 requests, internal audit events and staged closure. Membership
 and roles continue to come from WorkOS. The optional database installer includes
 this migration without changing deployment configuration.
@@ -201,7 +201,7 @@ available.
 
 ## Workspace environment, secrets and defaults
 
-`0072_workspace_environment.sql` (optional, installed with the workspace tables)
+`0075_workspace_environment.sql` (optional, installed with the workspace tables)
 adds personal secrets, personal skills/instructions and workspace defaults. Code
 checks each table and behaves as before when it is absent.
 
@@ -250,7 +250,7 @@ Apply the reviewed optional schema through the existing installer:
 python3 infra/cloud/database.py --environment staging apply-brokeboy
 ```
 
-This includes `0066_workspace_agreements.sql`. It does not move financial balances,
+This includes `0069_workspace_agreements.sql`. It does not move financial balances,
 enroll accounts, change subscriptions, or activate a deployment. All existing
 billing writer fences and explicit native enrollment requirements still apply.
 
