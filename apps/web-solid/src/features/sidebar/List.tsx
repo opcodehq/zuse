@@ -17,7 +17,6 @@ import { dragging, query } from "./overlay";
 import { changeSection } from "./pins";
 import { option, setOption, toggleCollapsed, toggleShelf } from "./prefs";
 import { CloudRow, ProjectAvatar, Row } from "./Row";
-import { RowHover } from "./RowHover";
 import { now, refreshClock } from "./util";
 
 type ItemOf<K extends Item["kind"]> = Extract<Item, { kind: K }>;
@@ -350,10 +349,8 @@ export function List(props: { scroller: () => HTMLElement | undefined; margin: n
     requestAnimationFrame(() => props.scroller()?.querySelector<HTMLElement>(`[data-index="${index}"] .sb-focus`)?.focus());
   };
 
-  let listEl: HTMLDivElement | undefined;
   return (
     <div
-      ref={listEl}
       class="sb-list"
       role="navigation"
       aria-label={model().mode === "search" ? "Search results" : model().mode === "activity" ? "Activity" : "Threads"}
@@ -371,7 +368,6 @@ export function List(props: { scroller: () => HTMLElement | undefined; margin: n
           }}
         </For>
       </div>
-      <RowHover list={() => listEl} />
     </div>
   );
 }
