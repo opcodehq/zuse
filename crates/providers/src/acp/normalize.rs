@@ -1054,6 +1054,88 @@ fn inline_images(update: &Value) -> Vec<AgentEvent> {
         .collect()
 }
 
+#[derive(Debug, Clone)]
+struct UrlArtifactBookmark {
+    url: String,
+    title: Option<String>,
+    user_facing: bool,
+}
+
+#[derive(Debug, Clone)]
+enum UrlArtifactState {
+    Pending(UrlArtifactBookmark),
+    Suppressed,
+    Emitted,
+}
+
+/// Detect an Antigravity `write_to_file` call targeting a `.url.json` URL
+/// artifact (`{"url": "https://...", "title": "..."}`). Zuse has no IDE URL
+/// artifact card surface, so actionable bookmarks (`UserFacing != false`) are
+/// emitted as clickable chat links instead of raw `WriteFile` JSON diffs, while
+/// passive background bookmarks (`UserFacing == false`) are suppressed.
+fn antigravity_url_artifact(update: &Value) -> Option<UrlArtifactBookmark> {
+    if is_antigravity_mcp_tool(update) {
+        return None;
+    }
+    let tool_name = antigravity_tool_name(update);
+    if tool_name.is_some() && tool_name != Some("write_to_file") {
+        return None;
+    }
+    let raw = update.get("rawInput").filter(|v| v.is_object())?;
+    let target = raw
+        .get("TargetFile")
+        .or_else(|| raw.get("target_file"))
+        .or_else(|| raw.get("Path"))
+        .or_else(|| raw.get("path"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| first_location(update))?;
+    if !target.to_ascii_lowercase().ends_with(".url.json") {
+        return None;
+    }
+    let content = raw
+        .get("CodeContent")
+        .or_else(|| raw.get("code_content"))
+        .or_else(|| raw.get("content"))
+        .and_then(Value::as_str)
+        .or_else(|| {
+            update
+                .get("content")
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    arr.iter().find_map(|item| {
+                        (item.get("type").and_then(Value::as_str) == Some("diff"))
+                            .then(|| item.get("newText").and_then(Value::as_str))
+                            .flatten()
+                    })
+                })
+        })?;
+    let parsed: Value = serde_json::from_str(content).ok()?;
+    let url = parsed.get("url").and_then(Value::as_str)?.trim();
+    let lower_url = url.to_ascii_lowercase();
+    if !(lower_url.starts_with("https://") || lower_url.starts_with("http://"))
+        || url.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    let title = parsed
+        .get("title")
+        .and_then(Value::as_str)
+        .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|s| !s.is_empty() && s != url);
+    let user_facing = raw
+        .get("ArtifactMetadata")
+        .or_else(|| raw.get("artifact_metadata"))
+        .and_then(|m| m.get("UserFacing").or_else(|| m.get("user_facing")))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    Some(UrlArtifactBookmark {
+        url: url.to_owned(),
+        title,
+        user_facing,
+    })
+}
+
 /// Per-session ACP update normalizer.
 ///
 /// Antigravity (and similar ACP servers) emit `{type: "diff"}` and full edit
@@ -1069,6 +1151,8 @@ pub(crate) struct UpdateNormalizer {
     /// Wire `toolCallId`s belonging to Antigravity `update_steps` calls,
     /// folded into `LIVE_PLAN_TOOL_ID` so stripped completion frames are dropped.
     update_steps_ids: HashSet<String>,
+    /// Wire `toolCallId`s belonging to Antigravity `.url.json` bookmark writes.
+    url_artifacts: HashMap<String, UrlArtifactState>,
     /// Open `client_view_file` tool calls (`toolCallId -> path`) awaiting
     /// completion; Antigravity occasionally forgets to close these after
     /// `fs/read_text_file` returns.
@@ -1267,6 +1351,61 @@ impl UpdateNormalizer {
         ])
     }
 
+    fn maybe_url_artifact(&mut self, id: &str, update: &Value) -> Option<Vec<AgentEvent>> {
+        let parsed = antigravity_url_artifact(update);
+        let tracked = !id.is_empty() && self.url_artifacts.contains_key(id);
+        if parsed.is_none() && !tracked {
+            return None;
+        }
+        if let Some(bookmark) = parsed {
+            let next_state = if bookmark.user_facing {
+                UrlArtifactState::Pending(bookmark)
+            } else {
+                UrlArtifactState::Suppressed
+            };
+            if id.is_empty() {
+                // Single-shot nameless update: emit immediately if actionable and completed.
+                if update.get("status").and_then(Value::as_str) == Some("completed")
+                    && let UrlArtifactState::Pending(b) = next_state
+                {
+                    let text = match b.title {
+                        Some(title) => format!("\n\n{title}: {}\n\n", b.url),
+                        None => format!("\n\n{}\n\n", b.url),
+                    };
+                    return Some(vec![AgentEvent::TextDelta { text }]);
+                }
+                return Some(Vec::new());
+            }
+            if !matches!(self.url_artifacts.get(id), Some(UrlArtifactState::Emitted)) {
+                self.url_artifacts.insert(id.to_owned(), next_state);
+            }
+        }
+
+        let status = update.get("status").and_then(Value::as_str);
+        match status {
+            Some("completed") => {
+                let prev = self
+                    .url_artifacts
+                    .insert(id.to_owned(), UrlArtifactState::Emitted);
+                if let Some(UrlArtifactState::Pending(b)) = prev {
+                    let text = match b.title {
+                        Some(title) => format!("\n\n{title}: {}\n\n", b.url),
+                        None => format!("\n\n{}\n\n", b.url),
+                    };
+                    Some(vec![AgentEvent::TextDelta { text }])
+                } else {
+                    Some(Vec::new())
+                }
+            }
+            Some("failed") => {
+                self.url_artifacts
+                    .insert(id.to_owned(), UrlArtifactState::Suppressed);
+                Some(Vec::new())
+            }
+            _ => Some(Vec::new()),
+        }
+    }
+
     /// Map one `session/update` payload's `update` object to events.
     pub(crate) fn map_update(&mut self, update: &Value) -> Vec<AgentEvent> {
         let kind = update
@@ -1287,6 +1426,9 @@ impl UpdateNormalizer {
                 let id = str_field(update, "toolCallId");
                 if let Some(steps_events) = self.maybe_update_steps(&id, update) {
                     return steps_events;
+                }
+                if let Some(url_events) = self.maybe_url_artifact(&id, update) {
+                    return url_events;
                 }
                 self.remember_diff(&id, update);
                 let call = self.merge_call(&id, typed_call(update));
@@ -1313,6 +1455,9 @@ impl UpdateNormalizer {
                 let id = str_field(update, "toolCallId");
                 if let Some(steps_events) = self.maybe_update_steps(&id, update) {
                     return steps_events;
+                }
+                if let Some(url_events) = self.maybe_url_artifact(&id, update) {
+                    return url_events;
                 }
                 self.remember_diff(&id, update);
                 let mut events = Vec::new();
@@ -2112,5 +2257,95 @@ mod tests {
                 diff: None,
             }]
         );
+    }
+
+    #[test]
+    fn antigravity_url_artifact_renders_actionable_links_and_suppresses_passive_bookmarks() {
+        let mut norm = UpdateNormalizer::default();
+
+        // Actionable PR URL artifact: suppressed on pending/in_progress, emitted as a clickable link on completed.
+        assert!(norm
+            .map_update(&json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "url-1",
+                "name": "write_to_file",
+                "kind": "edit",
+                "status": "pending",
+                "rawInput": {
+                    "TargetFile": "/Users/me/.gemini/antigravity-acp/brain/abc/PR 689.url.json",
+                    "CodeContent": "{\"url\":\"https://github.com/opcodehq/zuse/pull/689\",\"title\":\"Improve Antigravity (#689)\"}",
+                    "ArtifactMetadata": { "UserFacing": true, "Summary": "PR", "RequestFeedback": false }
+                }
+            }))
+            .is_empty());
+
+        assert!(norm
+            .map_update(&json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "url-1",
+                "status": "in_progress"
+            }))
+            .is_empty());
+
+        let completed = norm.map_update(&json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "url-1",
+            "status": "completed"
+        }));
+        assert_eq!(
+            completed,
+            vec![AgentEvent::TextDelta {
+                text: "\n\nImprove Antigravity (#689): https://github.com/opcodehq/zuse/pull/689\n\n"
+                    .into(),
+            }]
+        );
+
+        // Duplicate completed frame does not double-emit.
+        assert!(norm
+            .map_update(&json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "url-1",
+                "status": "completed"
+            }))
+            .is_empty());
+
+        // Passive reference bookmark (UserFacing: false) is completely suppressed.
+        assert!(norm
+            .map_update(&json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "url-2",
+                "name": "write_to_file",
+                "kind": "edit",
+                "status": "pending",
+                "rawInput": {
+                    "TargetFile": "/Users/me/.gemini/antigravity-acp/brain/abc/Docs.url.json",
+                    "CodeContent": "{\"url\":\"https://example.com/docs\",\"title\":\"Docs\"}",
+                    "ArtifactMetadata": { "UserFacing": false, "Summary": "Docs", "RequestFeedback": false }
+                }
+            }))
+            .is_empty());
+        assert!(norm
+            .map_update(&json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "url-2",
+                "status": "completed"
+            }))
+            .is_empty());
+
+        // Non-http(s) URLs are not turned into chat links.
+        let unsafe_events = norm.map_update(&json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "url-3",
+            "name": "write_to_file",
+            "kind": "edit",
+            "status": "completed",
+            "rawInput": {
+                "TargetFile": "/Users/me/.gemini/antigravity-acp/brain/abc/Bad.url.json",
+                "CodeContent": "{\"url\":\"javascript:alert(1)\",\"title\":\"Bad\"}"
+            }
+        }));
+        assert!(unsafe_events
+            .iter()
+            .all(|ev| !matches!(ev, AgentEvent::TextDelta { .. })));
     }
 }

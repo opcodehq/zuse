@@ -3031,6 +3031,42 @@ fn mid_turn_prompts(init: &Value, harness: HarnessId) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether `agy` advertises `agentCapabilities._meta.antigravity.systemPrompt.append`.
+fn supports_antigravity_system_prompt_append(init: &Value) -> bool {
+    init.pointer("/agentCapabilities/_meta/antigravity/systemPrompt/append")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// Host instructions appended for Antigravity sessions running inside Zuse.
+/// Antigravity's default prompt tells the model to hide PR/URL links inside
+/// `.url.json` artifact files ("Never substitute a plain markdown link in chat");
+/// Zuse renders bare and markdown URLs natively as clickable site pills and PR
+/// detail links instead.
+const ANTIGRAVITY_ZUSE_SYSTEM_PROMPT_APPEND: &str = "\
+You are running inside Zuse (an ACP host), not the Antigravity IDE. \
+Zuse does not render `.url.json` URL artifacts or sidebar bookmark cards. \
+Whenever you share a pull request, issue, localhost server, document, or other web link with the user, \
+include the full clickable URL (e.g. https://github.com/owner/repo/pull/123 or a markdown link) directly in your chat response instead of creating a `.url.json` file.";
+
+fn attach_antigravity_session_meta(session_params: &mut Value, harness: HarnessId, init: &Value) {
+    if harness != HarnessId::Antigravity || !supports_antigravity_system_prompt_append(init) {
+        return;
+    }
+    if let Some(obj) = session_params.as_object_mut() {
+        obj.insert(
+            "_meta".to_owned(),
+            json!({
+                "antigravity": {
+                    "systemPrompt": {
+                        "append": ANTIGRAVITY_ZUSE_SYSTEM_PROMPT_APPEND,
+                    }
+                }
+            }),
+        );
+    }
+}
+
 /// Depth-limited scan for an `availableCommands` array anywhere in a response
 /// (agents differ on where the handshake advertises them: top level, inside
 /// `agentCapabilities`, or `_meta`).
@@ -5176,10 +5212,11 @@ async fn run_session(session: Session) {
 
         let readonly = read_only_request(&request);
         let auto_approve = request.auto_approves_tools();
-        let session_params = json!({
+        let mut session_params = json!({
             "cwd": request.cwd,
             "mcpServers": acp_mcp_servers(request.mcp.as_ref()),
         });
+        attach_antigravity_session_meta(&mut session_params, harness, &init);
         let (session_id, session_response) = if let Some(resume) = &request.resume {
             let mut load = session_params.clone();
             load["sessionId"] = Value::String(resume.clone());
@@ -7380,5 +7417,38 @@ for line in sys.stdin:
             .unwrap(),
             Some("default".to_owned())
         );
+    }
+
+    #[test]
+    fn antigravity_session_meta_appends_system_prompt_when_advertised() {
+        let supported = json!({
+            "agentCapabilities": {
+                "_meta": {
+                    "antigravity": {
+                        "systemPrompt": { "append": true }
+                    }
+                }
+            }
+        });
+        let unsupported = json!({
+            "agentCapabilities": {}
+        });
+
+        let mut params = json!({ "cwd": "/tmp", "mcpServers": [] });
+        attach_antigravity_session_meta(&mut params, HarnessId::Antigravity, &supported);
+        assert_eq!(
+            params
+                .pointer("/_meta/antigravity/systemPrompt/append")
+                .and_then(Value::as_str),
+            Some(ANTIGRAVITY_ZUSE_SYSTEM_PROMPT_APPEND)
+        );
+
+        let mut legacy = json!({ "cwd": "/tmp", "mcpServers": [] });
+        attach_antigravity_session_meta(&mut legacy, HarnessId::Antigravity, &unsupported);
+        assert!(legacy.get("_meta").is_none());
+
+        let mut other_harness = json!({ "cwd": "/tmp", "mcpServers": [] });
+        attach_antigravity_session_meta(&mut other_harness, HarnessId::Devin, &supported);
+        assert!(other_harness.get("_meta").is_none());
     }
 }
