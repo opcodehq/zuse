@@ -40,6 +40,20 @@ describe("parsePatch pairing", () => {
     assert.equal(join(lineSegments(lines[3]!)!), "let a = [3];");
   });
 
+  test("pairs across a no-newline marker between the runs", () => {
+    const [file] = parsePatch(patch("-compute(a)\n\\ No newline at end of file\n+compute(b)\n\\ No newline at end of file"));
+    const lines = file!.hunks[0]!.lines;
+    assert.deepEqual(lines.map((l) => l.kind), ["del", "meta", "add", "meta"]);
+    assert.equal(lines[0]!.pair, lines[2]);
+    assert.equal(join(lineSegments(lines[2]!)!), "compute([b])");
+    assert.equal(lines[1]!.pair, undefined);
+  });
+
+  test("does not pair across a context line", () => {
+    const [file] = parsePatch(patch("-let a = 1;\n keep\n+let a = 2;"));
+    assert.ok(file!.hunks[0]!.lines.every((l) => !l.pair));
+  });
+
   test("leaves uneven runs and untracked-style hunks unpaired", () => {
     const [uneven] = parsePatch(patch("-one\n-two\n+three"));
     assert.equal(uneven!.hunks[0]!.lines.every((l) => !l.pair), true);

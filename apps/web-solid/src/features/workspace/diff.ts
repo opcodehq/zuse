@@ -143,15 +143,18 @@ function pairChanges(lines: DiffLine[]) {
     }
     let mid = i;
     while (mid < lines.length && lines[mid]!.kind === "del") mid++;
-    let end = mid;
+    // A "\ No newline at end of file" marker can sit between the two runs.
+    let addStart = mid;
+    while (addStart < lines.length && lines[addStart]!.kind === "meta") addStart++;
+    let end = addStart;
     while (end < lines.length && lines[end]!.kind === "add") end++;
-    if (mid - i === end - mid) {
+    if (mid - i === end - addStart) {
       for (let k = 0; k < mid - i; k++) {
-        lines[i + k]!.pair = lines[mid + k];
-        lines[mid + k]!.pair = lines[i + k];
+        lines[i + k]!.pair = lines[addStart + k];
+        lines[addStart + k]!.pair = lines[i + k];
       }
     }
-    i = end > mid ? end : mid;
+    i = end > addStart ? end : mid;
   }
 }
 
