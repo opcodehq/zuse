@@ -1817,6 +1817,11 @@ impl CloudApi {
             | zuse_protocol::methods::CLOUD_BILLING_CAP
             | zuse_protocol::methods::CLOUD_BILLING_MEMBER_LIMITS
             | zuse_protocol::methods::CLOUD_BILLING_MEMBER_LIMITS_UPDATE => {
+                let mut params = params;
+                if let Some(fields) = params.as_object_mut() {
+                    fields.remove("expectedAccountId");
+                    fields.remove("expectedOrganizationId");
+                }
                 let mut query = Vec::new();
                 let mut body = None;
                 let operation = match method {
