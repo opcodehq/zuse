@@ -110,6 +110,12 @@ pub struct Config {
     pub spike_factor: i64,
     /// ... once it is at least this much (micro-dollars).
     pub spike_floor_micros: i64,
+    /// Hibernate machines left in provider standby (memory kept resident and
+    /// billed) whose computer the database records asleep, or that nothing
+    /// needs any more, once that has held for `confirm_ms`. Off unless
+    /// `ZUSE_CLOUD_PROVIDER_RECONCILIATION_HIBERNATE_STANDBY=true`; acts only
+    /// in a mode that acts.
+    pub hibernate_standby: bool,
 }
 impl Config {
     pub fn from_env() -> anyhow::Result<Self> {
@@ -165,6 +171,16 @@ impl Config {
                 0,
                 1_000_000_000_000,
             )?,
+            hibernate_standby: match env("ZUSE_CLOUD_PROVIDER_RECONCILIATION_HIBERNATE_STANDBY")
+                .as_deref()
+                .map(str::trim)
+            {
+                None | Some("") | Some("false") => false,
+                Some("true") => true,
+                Some(_) => {
+                    anyhow::bail!("invalid ZUSE_CLOUD_PROVIDER_RECONCILIATION_HIBERNATE_STANDBY")
+                }
+            },
         })
     }
 }
@@ -335,7 +351,29 @@ pub fn classify(machine: &ListedMachine, facts: &Facts, now: i64, config: &Confi
     }
     let is_awake = awake(&machine.state);
     let is_asleep = asleep(&machine.state);
+    // Standby keeps memory resident and bills for it; hibernation keeps it on
+    // disk. Only Boxd reports standby.
+    let standby = config.hibernate_standby && machine.state == MachineState::Standby;
     if let Some(ws) = &facts.workspace {
+        if standby
+            && matches!(
+                (ws.state.as_str(), ws.desired.as_str()),
+                ("paused" | "archived", "paused" | "archived")
+            )
+            && ws
+                .lifecycle_phase
+                .as_deref()
+                .is_none_or(|phase| matches!(phase, "paused" | "ready"))
+        {
+            // Asleep in the database with no lifecycle step under way: the
+            // provider's sleep hibernates it, and its wake restores memory.
+            return Verdict::of(
+                Class::ShouldSleep,
+                STANDBY_ASLEEP,
+                workspace,
+                Planned::Sleep,
+            );
+        }
         if !is_awake {
             return Verdict::of(Class::Expected, "not-awake", workspace, Planned::Nothing);
         }
@@ -404,7 +442,7 @@ pub fn classify(machine: &ListedMachine, facts: &Facts, now: i64, config: &Confi
         };
     }
     let leftover = |reason, deletable: bool| {
-        let planned = if is_awake {
+        let planned = if is_awake || standby {
             Planned::Sleep
         } else if deletable && is_asleep {
             Planned::Delete
@@ -438,6 +476,10 @@ pub fn classify(machine: &ListedMachine, facts: &Facts, now: i64, config: &Confi
         Planned::Nothing,
     )
 }
+
+/// Reason of a machine in provider standby whose computer is asleep in the
+/// database (see [`Config::hibernate_standby`]).
+const STANDBY_ASLEEP: &str = "standby-asleep-in-database";
 
 /// Reason of an awake machine this environment does not own.
 const FOREIGN_AWAKE: &str = "awake-not-recorded-here";

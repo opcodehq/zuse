@@ -230,6 +230,122 @@ fn leftovers_are_slept_and_only_a_deleted_workspaces_machine_is_deletable() {
     );
 }
 
+#[test]
+fn standby_is_hibernated_only_when_enabled_and_asleep_in_the_database() {
+    let paused = CurrentWorkspace {
+        state: "paused".into(),
+        desired: "paused".into(),
+        lifecycle_phase: Some("paused".into()),
+        ..ready(NOW - 30 * HOUR)
+    };
+    let standby = machine("m", MachineState::Standby);
+    // Off by default: standby stays "not awake", as before.
+    let off = config(Mode::Sleep);
+    assert!(!off.hibernate_standby);
+    let verdict = classify(&standby, &current(paused.clone()), NOW, &off);
+    assert_eq!(
+        (
+            verdict.class,
+            verdict.reason,
+            verdict.planned,
+            verdict.alert
+        ),
+        (Class::Expected, "not-awake", Planned::Nothing, false)
+    );
+    // A deleted workspace's standby machine waits for `sleep-and-delete`.
+    assert_eq!(
+        classify(&standby, &owner("deleted"), NOW, &off).planned,
+        Planned::Delete
+    );
+    assert_eq!(
+        classify(&standby, &owner("alive"), NOW, &off).planned,
+        Planned::Nothing
+    );
+
+    let mut on = config(Mode::Sleep);
+    on.hibernate_standby = true;
+    for (state, desired) in [("paused", "paused"), ("archived", "archived")] {
+        let ws = CurrentWorkspace {
+            state: state.into(),
+            desired: desired.into(),
+            ..paused.clone()
+        };
+        let verdict = classify(&standby, &current(ws), NOW, &on);
+        assert_eq!(
+            (verdict.class, verdict.reason, verdict.planned),
+            (Class::ShouldSleep, STANDBY_ASLEEP, Planned::Sleep)
+        );
+    }
+    // Already hibernated: nothing to do.
+    let hibernated = machine("m", MachineState::Paused);
+    assert_eq!(
+        classify(&hibernated, &current(paused.clone()), NOW, &on).reason,
+        "not-awake"
+    );
+    // Wanted awake, waking, or a lifecycle step under way: never touched.
+    for ws in [
+        ready(NOW - HOUR),
+        CurrentWorkspace {
+            state: "resuming".into(),
+            desired: "ready".into(),
+            lifecycle_phase: Some("waking".into()),
+            ..paused.clone()
+        },
+        CurrentWorkspace {
+            lifecycle_phase: Some("quiescing".into()),
+            ..paused.clone()
+        },
+    ] {
+        let verdict = classify(&standby, &current(ws.clone()), NOW, &on);
+        assert_eq!(verdict.planned, Planned::Nothing, "{ws:?}");
+    }
+    let in_flight = Facts {
+        in_flight: Some("resume".into()),
+        ..current(paused)
+    };
+    assert_eq!(
+        classify(&standby, &in_flight, NOW, &on).planned,
+        Planned::Nothing
+    );
+    // Leftovers in standby hibernate first; a deleted workspace's machine is
+    // then deletable under the same verdict, so its window keeps running.
+    let leftover = classify(&standby, &owner("deleted"), NOW, &on);
+    assert_eq!(
+        (leftover.reason, leftover.planned),
+        ("workspace-deleted", Planned::Sleep)
+    );
+    assert_eq!(
+        classify(&hibernated, &owner("deleted"), NOW, &on).key(),
+        leftover.key()
+    );
+    assert_eq!(
+        classify(&standby, &owner("alive"), NOW, &on).planned,
+        Planned::Sleep
+    );
+    // Someone else's standby machine is never touched.
+    assert_eq!(
+        classify(&standby, &Facts::default(), NOW, &on).planned,
+        Planned::Nothing
+    );
+}
+
+#[test]
+fn the_standby_backstop_flag_is_strict_and_off_by_default() {
+    let parse = |value: Option<&str>| {
+        Config::from_lookup(|name| {
+            (name == "ZUSE_CLOUD_PROVIDER_RECONCILIATION_HIBERNATE_STANDBY")
+                .then(|| value.map(str::to_owned))
+                .flatten()
+        })
+        .map(|config| config.hibernate_standby)
+    };
+    assert!(!parse(None).unwrap());
+    assert!(!parse(Some("")).unwrap());
+    assert!(!parse(Some("false")).unwrap());
+    assert!(parse(Some("true")).unwrap());
+    assert!(parse(Some("yes")).is_err());
+}
+
 // ---- PostgreSQL ------------------------------------------------------------
 
 #[derive(Default)]
@@ -768,6 +884,81 @@ async fn a_resuming_computer_is_never_slept_and_off_does_nothing() {
     let due = control.worker_due().await.unwrap().provider_reconciliation;
     // The cost check has never run, so it is due at once.
     assert_eq!(due, Some(0));
+
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&admin)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_standby_machine_of_an_asleep_computer_is_hibernated_when_enabled() {
+    let (admin, pool, schema) = fixture().await;
+    let control = control(&pool);
+    let provider = Arc::new(Listing::default());
+    let mut registry = Registry::default();
+    registry.insert(provider.clone()).unwrap();
+    workspace(
+        &pool,
+        "ws-standby",
+        Some("vm-standby"),
+        "paused",
+        "paused",
+        NOW - 10 * HOUR,
+        "offline",
+        json!({"rustLifecycleOperation":{"id":"op","action":"pause","phase":"paused"}}),
+    )
+    .await;
+    provider.set(vec![machine("vm-standby", MachineState::Standby)]);
+
+    // Production today: the flag is off and standby counts as asleep.
+    let mut off = config(Mode::Sleep);
+    off.confirm_ms = 0;
+    schedule_due(&pool, 0).await;
+    let summary = control
+        .provider_reconciliation_once(&registry, &off, NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((summary.expected, summary.slept), (1, 0));
+    assert!(provider.slept().is_empty());
+    assert!(alerts(&pool).await.is_empty());
+
+    // Enabled: the verdict must hold for the confirmation window first ...
+    let mut on = config(Mode::Sleep);
+    on.hibernate_standby = true;
+    on.confirm_ms = 10 * 60_000;
+    schedule_due(&pool, 0).await;
+    let summary = control
+        .provider_reconciliation_once(&registry, &on, NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((summary.should_sleep, summary.deferred), (1, 1));
+    assert!(provider.slept().is_empty());
+    // ... then the provider sleep hibernates it, and the alert resolves.
+    schedule_due(&pool, 0).await;
+    let summary = control
+        .provider_reconciliation_once(&registry, &on, NOW + on.confirm_ms)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(summary.slept, 1, "{summary:?}");
+    assert_eq!(provider.slept(), vec!["vm-standby".to_owned()]);
+    schedule_due(&pool, 0).await;
+    let summary = control
+        .provider_reconciliation_once(&registry, &on, NOW + 2 * on.confirm_ms)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((summary.expected, summary.slept), (1, 0));
+    let open: Vec<_> = alerts(&pool)
+        .await
+        .into_iter()
+        .filter(|(_, _, resolved)| !resolved)
+        .collect();
+    assert!(open.is_empty(), "{open:?}");
 
     sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
         .execute(&admin)
