@@ -466,7 +466,7 @@ async fn update(
     )? {
         Some(next) => {
             let now = chrono::Utc::now().timestamp_millis();
-            if next.shared() && crate::runtime::handoff::incoming_pending(&mut tx, &id, now).await? {
+            if next.shared() && crate::runtime::handoff::incoming_pending(&mut tx, &id).await? {
                 return Err(ApiError::conflict("workspace_handoff_requires_private_chat"));
             }
             let value = serde_json::to_value(&next)

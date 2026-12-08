@@ -148,16 +148,14 @@ pub(crate) async fn fence_tx(
 pub(crate) async fn incoming_pending(
     tx: &mut Transaction<'_, Postgres>,
     workspace: &str,
-    now: i64,
 ) -> Result<bool, ApiError> {
     if !crate::db::schema::present_in(tx, TO_CLOUD_SCHEMA).await? {
         return Ok(false);
     }
     Ok(sqlx::query_scalar(&format!(
-        "SELECT EXISTS(SELECT 1 FROM zuse_rust_chat_handoffs WHERE workspace_id=$1 AND direction='to-cloud' AND state IN {ACTIVE} AND deadline_at>$2)"
+        "SELECT EXISTS(SELECT 1 FROM zuse_rust_chat_handoffs WHERE workspace_id=$1 AND direction='to-cloud' AND state IN {ACTIVE})"
     ))
     .bind(workspace)
-    .bind(now)
     .fetch_one(&mut **tx)
     .await?)
 }
@@ -770,11 +768,6 @@ impl RuntimeControl {
             .await?;
         let chat = crate::access::WorkspaceChat::from_row(&row)?;
         chat.authorize(access, crate::access::ChatOperation::Handoff)?;
-        if access.membership.is_some()
-            && crate::access::SharingPolicy::parse(&row["request_config"])?.shared()
-        {
-            return Err(ApiError::conflict("workspace_handoff_requires_private_chat"));
-        }
         let existing: Option<Value> = sqlx::query_scalar("SELECT to_jsonb(h) FROM zuse_rust_chat_handoffs h WHERE owner_id=$1 AND idempotency_digest=$2").bind(&access.owner_id).bind(&digest).fetch_optional(&mut *tx).await?;
         if let Some(existing) = existing {
             if existing["actor_id"] != access.actor.account_id
@@ -789,6 +782,11 @@ impl RuntimeControl {
             }
             tx.commit().await?;
             return self.handoff_started(&existing, now);
+        }
+        if access.membership.is_some()
+            && crate::access::SharingPolicy::parse(&row["request_config"])?.shared()
+        {
+            return Err(ApiError::conflict("workspace_handoff_requires_private_chat"));
         }
         // A computer that is up says what it can do; one still starting
         // runs the newest runtime, and an older one never claims the move.
