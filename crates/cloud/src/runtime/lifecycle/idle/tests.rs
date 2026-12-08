@@ -316,7 +316,7 @@ async fn idle_deadline_respects_recent_work_busy_states_scope_and_durable_pause(
     let mut owned = config();
     owned["sharingPolicy"] =
         serde_json::json!({"creatorSubject":"bob","creatorMembershipId":"om_bob"});
-    sqlx::query("UPDATE api_cloud_workspaces SET state='ready',desired_state='ready',request_config=$1,last_activity_at=$2,next_action_at=$2 WHERE workspace_id='ws-bob'").bind(owned).bind(resumed+grace).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE api_cloud_workspaces SET state='ready',desired_state='ready',request_config=$1,last_activity_at=$2,next_action_at=$3 WHERE workspace_id='ws-bob'").bind(owned).bind(resumed+grace).bind(resumed+grace+600_000).execute(&pool).await.unwrap();
     sqlx::query("UPDATE zuse_rust_task_command_execution SET state='running'")
         .execute(&pool)
         .await
@@ -334,7 +334,7 @@ async fn idle_deadline_respects_recent_work_busy_states_scope_and_durable_pause(
     assert_eq!(
         control.idle_sleep_due(resumed + grace).await.unwrap(),
         Some(resumed + grace),
-        "a held member's computers are due at their next action"
+        "a held member's computers are due even before their idle deadline"
     );
     assert!(control.idle_sleep_once(resumed + grace).await.unwrap());
     let reason:String=sqlx::query_scalar("SELECT request_config->'rustLifecycleOperation'->>'reason' FROM api_cloud_workspaces WHERE workspace_id='ws-bob'").fetch_one(&pool).await.unwrap();

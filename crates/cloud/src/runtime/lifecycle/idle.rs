@@ -176,7 +176,6 @@ impl RuntimeControl {
             sqlx::query_scalar(&include_str!("credit_candidates.sql").replace("/*HOLD*/", hold))
                 .bind(self.creation_accounts.filter())
                 .bind(now)
-                .bind(now)
                 .bind(zuse_protocol::cloud_task_commands::MODE)
                 .fetch_optional(&self.pool)
                 .await?;
