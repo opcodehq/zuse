@@ -2325,15 +2325,14 @@ fn dismiss_update_prompt(cx: &mut App) {
 pub struct Shell {
     sidebar_undo: Option<sidebar_undo::Undo>,
     sidebar_undoing: bool,
-    computer_registry: remote_workspaces::Registry,
     /// Jump slots the multi-computer sidebar hands this computer's rows
     /// for the frame it draws.
     computer_jump_slots: Option<std::collections::HashMap<RowId, usize>>,
     computer_jump_hints: bool,
-    remote_workspaces: Vec<remote_workspaces::Workspace>,
-    active_remote_workspace: Option<usize>,
+    /// Every computer this window holds a connection to. On a remote
+    /// computer's shell, a follower of the root shell's.
+    computers: crate::computers::Computers,
     sidebar_project_catalog: Vec<zuse_protocol::Space>,
-    sidebar_computer_sources: Vec<remote_workspaces::ComputerSourceRef>,
     sidebar_owner: Option<gpui::WeakEntity<Shell>>,
     sidebar_is_active: bool,
     local_computer_collapsed: bool,
@@ -3423,15 +3422,12 @@ impl Shell {
             runtime_change_error: None,
             import_task: None,
             import_current: None,
-            computer_registry: Default::default(),
             computer_jump_slots: None,
             computer_jump_hints: false,
             sidebar_undo: None,
             sidebar_undoing: false,
-            remote_workspaces: Vec::new(),
-            active_remote_workspace: None,
+            computers: crate::computers::Computers::new(state.clone()),
             sidebar_project_catalog: Vec::new(),
-            sidebar_computer_sources: Vec::new(),
             sidebar_owner: None,
             sidebar_is_active: true,
             local_computer_collapsed: false,
@@ -5938,12 +5934,12 @@ impl Shell {
     }
 
     pub fn prepare_window_close(&mut self, cx: &mut Context<Self>) -> bool {
-        for (index, workspace) in self.remote_workspaces.iter().enumerate() {
+        for (index, workspace) in self.computers.remote().iter().enumerate() {
             if !workspace
                 .shell
                 .update(cx, |shell, cx| shell.prepare_window_close(cx))
             {
-                self.active_remote_workspace = Some(index);
+                self.computers.set_focus(Some(index));
                 cx.notify();
                 return false;
             }
@@ -5953,7 +5949,7 @@ impl Shell {
             return false;
         }
         if !ready {
-            self.active_remote_workspace = None;
+            self.computers.set_focus(None);
             cx.notify();
         }
         ready
@@ -5969,8 +5965,8 @@ impl Shell {
     /// closes — the same cascade browsers use. The native traffic-light close
     /// deliberately skips this rung: it always closes the window.
     pub fn close_active_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if let Some(index) = self.active_remote_workspace {
-            return self.remote_workspaces[index]
+        if let Some(index) = self.computers.focus() {
+            return self.computers.remote()[index]
                 .shell
                 .update(cx, |shell, cx| shell.close_active_surface(window, cx));
         }
@@ -6012,12 +6008,12 @@ impl Shell {
     }
 
     pub fn prepare_quit(&mut self, cx: &mut Context<Self>) -> bool {
-        for (index, workspace) in self.remote_workspaces.iter().enumerate() {
+        for (index, workspace) in self.computers.remote().iter().enumerate() {
             if !workspace
                 .shell
                 .update(cx, |shell, cx| shell.prepare_quit(cx))
             {
-                self.active_remote_workspace = Some(index);
+                self.computers.set_focus(Some(index));
                 cx.notify();
                 return false;
             }
@@ -6027,7 +6023,7 @@ impl Shell {
             return false;
         }
         if !ready {
-            self.active_remote_workspace = None;
+            self.computers.set_focus(None);
             cx.notify();
         }
         ready
@@ -7949,9 +7945,9 @@ impl Shell {
             });
             return;
         }
-        if !self.remote_workspaces.is_empty() && self.computer_jump_hints != visible {
+        if !self.computers.remote().is_empty() && self.computer_jump_hints != visible {
             self.computer_jump_hints = visible;
-            for workspace in &self.remote_workspaces {
+            for workspace in self.computers.remote() {
                 workspace.shell.update(cx, |shell, cx| {
                     shell.jump_hints = visible;
                     cx.notify();
@@ -11738,7 +11734,7 @@ impl Shell {
     }
 
     fn render_chat_sidebar(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        if !self.remote_workspaces.is_empty() {
+        if !self.computers.remote().is_empty() {
             return self.render_multi_computer_sidebar(theme, cx);
         }
         let SidebarSessionItems {
@@ -16543,8 +16539,8 @@ impl Render for Shell {
         self.sync_computer_choices(cx);
         self.sync_sidebar_computer_sources(cx);
         self.persist_computers(cx);
-        if let Some(index) = self.active_remote_workspace {
-            let remote = self.remote_workspaces[index].shell.clone();
+        if let Some(index) = self.computers.focus() {
+            let remote = self.computers.remote()[index].shell.clone();
             return remote.into_any_element();
         }
         self.sync_cloud_tab_scope(cx);
@@ -17737,7 +17733,7 @@ impl Render for Shell {
         self.render_time = None;
         // A connection gate belongs to one computer, while the shared sidebar
         // must remain usable to reach every other computer.
-        if (self.sidebar_owner.is_some() || !self.remote_workspaces.is_empty())
+        if (self.sidebar_owner.is_some() || !self.computers.remote().is_empty())
             && (!matches!(gate, GatePhase::Ready) || onboarding || restart_required)
         {
             div()

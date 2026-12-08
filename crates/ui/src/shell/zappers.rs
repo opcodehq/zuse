@@ -448,8 +448,9 @@ impl Shell {
     pub(super) fn new_zapper_selected(&self, cx: &App) -> bool {
         self.zapper_ui.choosing_computer
             || self
-                .active_remote_workspace
-                .and_then(|index| self.remote_workspaces.get(index))
+                .computers
+                .focus()
+                .and_then(|index| self.computers.remote().get(index))
                 .map_or_else(
                     || self.creating_zapper(),
                     |workspace| workspace.shell.read(cx).creating_zapper(),

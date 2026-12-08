@@ -399,7 +399,8 @@ impl Shell {
             || self.active_sidebar_pin_profile_key(cx).as_deref() != Some(&payload.profile_key)
         {
             let owner = self
-                .remote_workspaces
+                .computers
+                .remote()
                 .iter()
                 .find(|workspace| {
                     remote_chat.as_ref().is_none_or(|key| workspace.key == *key)
