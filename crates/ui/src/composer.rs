@@ -11235,6 +11235,14 @@ impl Composer {
                     .ok();
                 }
 
+                if !queue {
+                    // Opening a receipt watch can materialize a document. Keep
+                    // it behind createChat so unsaved chats retain their parent
+                    // and configuration before any transcript subscription opens.
+                    this.update(cx, |composer, cx| {
+                        composer.state.update(cx, |state, cx| state.watch_pending_send(&chat_id, cx));
+                    }).ok();
+                }
                 if queue {
                     // A queue row is editable UI state, so its text must stay
                     // free of the internal attachment-path trailer. The host

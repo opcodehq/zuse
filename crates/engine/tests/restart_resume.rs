@@ -855,6 +855,34 @@ async fn usage_limit_stop_cancels_its_schedule() {
     core.shutdown().await;
 }
 
+#[tokio::test]
+async fn usage_limit_auto_resume_waits_for_reset_and_dispatches_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let requests: RequestLog = Default::default();
+    let reset = chrono::Utc::now().timestamp_millis() + 2000;
+    let core = assemble_usage_limited(tmp.path(), requests.clone(), Some(reset));
+    pre_title(&core);
+    queue_run(&core, "finish the task", "/tmp", "limited-user");
+    wait_usage_limit(&core).await;
+    core.sessions.set_usage_resume(Some(CHAT), true).unwrap();
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    assert!(chrono::Utc::now().timestamp_millis() < reset);
+    wait_for(
+        || requests.lock().unwrap().len() == 2,
+        "scheduled usage continuation",
+    )
+    .await;
+    assert!(chrono::Utc::now().timestamp_millis() >= reset);
+    assert_eq!(
+        requests.lock().unwrap()[1].resume.as_deref(),
+        Some("limited-session")
+    );
+    assert!(core.sessions.usage_resume_status(Some(CHAT))["pending"].is_null());
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert_eq!(requests.lock().unwrap().len(), 2);
+    core.shutdown().await;
+}
+
 /// Mock harness that establishes a session and crashes mid-turn on the first
 /// `crash_runs` dispatches, then succeeds (or emits a non-crash error).
 struct MidTurnCrashHarness {

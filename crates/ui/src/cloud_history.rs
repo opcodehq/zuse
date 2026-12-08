@@ -31,6 +31,7 @@ pub struct CloudHistory {
     view: Entity<Transcript>,
     composer: Entity<crate::composer::Composer>,
     _composer_events: gpui::Subscription,
+    _history_events: gpui::Subscription,
     _state: Entity<AppState>,
     busy: bool,
     error: Option<String>,
@@ -67,6 +68,14 @@ impl CloudHistory {
                 });
             }
         });
+        let history_events = cx.subscribe(&view, |this: &mut Self, _, event, cx| {
+            if matches!(
+                event,
+                crate::transcript::TranscriptEvent::LoadEarlierHistory
+            ) {
+                this.load_older(cx);
+            }
+        });
         Self {
             root,
             owner,
@@ -75,6 +84,7 @@ impl CloudHistory {
             view,
             composer,
             _composer_events: events,
+            _history_events: history_events,
             _state: state,
             busy: false,
             error: None,
@@ -400,6 +410,13 @@ impl Render for CloudHistory {
     fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx).clone();
         zuse_viewport::palette::set_light(theme.appearance.is_light());
+        let paging = self
+            .page_head
+            .older_message_sequence
+            .is_some()
+            .then_some(self.older_loading);
+        self.view
+            .update(cx, |view, cx| view.set_saved_history(paging, cx));
         let title = self
             ._state
             .read(cx)
@@ -458,23 +475,6 @@ impl Render for CloudHistory {
                 |this, id, _, cx| this.select_session(id, cx),
                 cx,
             ))
-            .when(self.page_head.older_message_sequence.is_some(), |v| {
-                v.child(
-                    div()
-                        .id("cloud-history-load-earlier")
-                        .flex_none()
-                        .px(px(16.))
-                        .py(px(6.))
-                        .text_size(px(12.))
-                        .cursor_pointer()
-                        .child(if self.older_loading {
-                            "Loading earlier messages…"
-                        } else {
-                            "Load earlier messages"
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| this.load_older(cx))),
-                )
-            })
             .when_some(self.error.clone(), |v, error| {
                 v.child(
                     div()

@@ -5461,7 +5461,8 @@ impl Shell {
                 self.run_ui_block_plugin_action(action.clone(), cx)
             }
             // A cloud chat's own conversation answers its not-sent line.
-            TranscriptEvent::RetryNotSent
+            TranscriptEvent::LoadEarlierHistory
+            | TranscriptEvent::RetryNotSent
             | TranscriptEvent::RemoveNotSent
             | TranscriptEvent::FocusRefusedDraft => {}
         }
@@ -15057,6 +15058,15 @@ impl Shell {
             // No label: the QuestionPanel right below IS the awaiting-input
             // surface — a strip caption above it was redundant (user request).
             Indicator::AwaitingInput => strip.into_any_element(),
+            Indicator::Errored
+                if crate::composer::tray::latest_transcript_error(&state.transcript)
+                    .is_some_and(|(_, message)| {
+                        crate::composer::tray::classify_provider_error(&message)
+                            == crate::composer::tray::ProviderErrorKind::UsageLimit
+                    }) =>
+            {
+                strip.into_any_element()
+            }
             Indicator::Errored => strip
                 .text_color(theme.danger)
                 .child(SharedString::from("Run failed"))

@@ -1167,6 +1167,7 @@ pub struct AppState {
     /// Send-in-flight overlay per chat id: a queued doc command the host
     /// hasn't executed yet (see [`Self::begin_pending_send`]).
     pending_sends: HashMap<String, PendingSend>,
+    pending_send_tasks: HashMap<String, Task<()>>,
     /// The in-flight send's attachment upload, when it has one.
     upload_progress: Option<UploadProgress>,
     /// Engine-side queued-attachment transfers by uploadId (`WatchTransfers`
@@ -1347,6 +1348,7 @@ impl AppState {
             echoes: HashMap::new(),
             confirmed_echoes: HashMap::new(),
             pending_sends: HashMap::new(),
+            pending_send_tasks: HashMap::new(),
             upload_progress: None,
             transfers: HashMap::new(),
             review_comments: HashMap::new(),
@@ -1951,6 +1953,10 @@ impl AppState {
                 .extend(self.chats.iter().map(|chat| chat.id.clone()));
             self.vanished_chats
                 .retain(|id| !chats.iter().any(|chat| &chat.id == id));
+            self.pending_sends
+                .retain(|id, _| !self.vanished_chats.contains(id));
+            self.pending_send_tasks
+                .retain(|id, _| !self.vanished_chats.contains(id));
             self.chats = chats;
             self.link_roots_revision = self.link_roots_revision.wrapping_add(1);
             self.chats_synced = true;
@@ -2894,6 +2900,84 @@ impl AppState {
         );
     }
 
+    /// Delivery receipts outlive navigation, but may only watch a saved chat.
+    pub(crate) fn watch_pending_send(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending_sends.get(chat_id).cloned() else {
+            return;
+        };
+        let Some(engine) = self.engine.clone() else {
+            return;
+        };
+        let chat = chat_id.to_owned();
+        let message = pending.message_id;
+        let params = serde_json::json!({
+            "chatId": chat, "tailLimit": 1, "tailAnchor": message,
+        });
+        let task = cx.spawn(async move |this, cx| {
+            const RETRY: std::time::Duration = std::time::Duration::from_secs(2);
+            while this
+                .update(cx, |state, _| {
+                    state
+                        .pending_sends
+                        .get(&chat)
+                        .is_some_and(|p| p.message_id == message)
+                })
+                .unwrap_or(false)
+            {
+                let stream = engine
+                    .client()
+                    .subscribe_scoped(methods::WATCH_DOC_MESSAGES, params.clone())
+                    .await;
+                if let Ok(mut stream) = stream {
+                    while let Some(value) = stream.recv().await {
+                        let Ok(frame) = serde_json::from_value::<TranscriptFrame>(value) else {
+                            break;
+                        };
+                        let delivered = this.update(cx, |state, cx| {
+                            let waiting = state
+                                .pending_sends
+                                .get(&chat)
+                                .is_some_and(|p| p.message_id == message);
+                            if !waiting {
+                                return true;
+                            }
+                            if state.ack_pending_send_frame(&chat, &frame) {
+                                cx.notify();
+                                return true;
+                            }
+                            false
+                        });
+                        if delivered.ok() != Some(false) {
+                            return;
+                        }
+                    }
+                }
+                cx.background_executor().timer(RETRY).await;
+            }
+        });
+        self.pending_send_tasks.insert(chat_id.to_owned(), task);
+    }
+
+    /// Only a persisted user entry with the exact id proves adoption. A
+    /// newer session heartbeat or another turn completing is not a receipt.
+    fn ack_pending_send_frame(&mut self, chat: &str, frame: &TranscriptFrame) -> bool {
+        let Some(pending) = self.pending_sends.get(chat) else {
+            return false;
+        };
+        let matches = |entry: &SessionMessageEntry| {
+            entry.id == pending.message_id && entry.role == zuse_doc::MessageRole::User
+        };
+        let delivered = match frame {
+            TranscriptFrame::Reset { reset } => reset.iter().any(matches),
+            TranscriptFrame::Delta { upsert, .. } => upsert.iter().any(|row| matches(&row.entry)),
+        };
+        if delivered {
+            self.pending_sends.remove(chat);
+            self.pending_send_tasks.remove(chat);
+        }
+        delivered
+    }
+
     /// Send failed — drop the overlay so the dot tells the truth again. Only
     /// removes the overlay this message started: a quick resend must not lose
     /// its own overlay to the first send's failure cleanup.
@@ -2904,6 +2988,7 @@ impl AppState {
             .is_some_and(|p| p.message_id == message_id)
         {
             self.pending_sends.remove(chat_id);
+            self.pending_send_tasks.remove(chat_id);
         }
     }
 
@@ -3018,6 +3103,7 @@ impl AppState {
             && self.transcript.iter().any(|e| e.id == pending.message_id)
         {
             self.pending_sends.remove(chat_id);
+            self.pending_send_tasks.remove(chat_id);
         }
     }
 
@@ -3064,6 +3150,7 @@ impl AppState {
                 .is_some_and(|p| items.iter().any(|q| q.id == p.message_id))
             {
                 self.pending_sends.remove(chat_id);
+                self.pending_send_tasks.remove(chat_id);
             }
         }
         self.host_queue = items;
@@ -4141,6 +4228,7 @@ impl AppState {
         self.dispatched_queued.clear();
         self.queue_paused = None;
         self.pending_sends.clear();
+        self.pending_send_tasks.clear();
         self.upload_progress = None;
         self.transfers.clear();
         self.local_device_id = None;
@@ -6058,6 +6146,79 @@ mod tests {
             continuation_of: None,
             duration_ms: None,
         }
+    }
+
+    #[gpui::test]
+    fn pending_send_watch_receives_delivery_after_navigation(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        let (out, mut requests) = tokio::sync::mpsc::channel::<String>(16);
+        let (replies, inbound) = tokio::sync::mpsc::channel::<String>(16);
+        let state = cx.new(|_| AppState::new());
+        let started = Utc::now();
+        state.update(cx, |state, cx| {
+            state.engine = Some(EngineHandle::from_test_client(RpcClient::new(out, inbound)));
+            state.selected_chat = Some("sent-chat".into());
+            state.begin_pending_send("sent-chat", "sent-message", started);
+            state.watch_pending_send("sent-chat", cx);
+            // Navigate before the host adopts the command.
+            state.select_chat(None, cx);
+        });
+        cx.run_until_parked();
+        let mut receipt = None;
+        while let Ok(request) = requests.try_recv() {
+            let request: zuse_rpc::ClientFrame = serde_json::from_str(&request).unwrap();
+            if request.method.as_deref() == Some(methods::WATCH_DOC_MESSAGES) {
+                assert_eq!(request.params["chatId"], "sent-chat");
+                receipt = Some(request.id);
+            }
+        }
+        let id = receipt.expect("navigation must preserve the delivery watch");
+        let frame = TranscriptFrame::reset(&[user_entry("sent-message")]);
+        replies
+            .try_send(serde_json::json!({"id": id, "item": frame}).to_string())
+            .unwrap();
+        runtime.block_on(async {
+            tokio::task::yield_now().await;
+        });
+        cx.run_until_parked();
+        state.read_with(cx, |state, _| {
+            let later = started + TimeDelta::milliseconds(UNDELIVERED_GRACE_MS + 1);
+            assert!(!state.send_undelivered("sent-chat", later));
+            assert!(!state.pending_sends.contains_key("sent-chat"));
+            assert!(state.pending_send_tasks.is_empty());
+            assert!(state.transcript.is_empty());
+        });
+    }
+
+    #[test]
+    fn pending_send_receipt_requires_exact_user_message_and_preserves_newer_send() {
+        let mut state = AppState::new();
+        state.begin_pending_send("chat", "old", Utc::now());
+        state.begin_pending_send("chat", "new", Utc::now());
+        assert!(
+            !state.ack_pending_send_frame("chat", &TranscriptFrame::reset(&[user_entry("old")]),)
+        );
+        let mut assistant = user_entry("new");
+        assistant.role = zuse_doc::MessageRole::Assistant;
+        assert!(!state.ack_pending_send_frame("chat", &TranscriptFrame::reset(&[assistant]),));
+        assert!(state.pending_sends.contains_key("chat"));
+        assert!(state.ack_pending_send_frame(
+            "chat",
+            &TranscriptFrame::Delta {
+                upsert: vec![zuse_doc::TranscriptUpsert {
+                    after: None,
+                    entry: user_entry("new")
+                }],
+                append: vec![],
+                remove: vec![],
+                count: 1,
+            }
+        ));
+        assert!(!state.pending_sends.contains_key("chat"));
     }
 
     #[gpui::test]
