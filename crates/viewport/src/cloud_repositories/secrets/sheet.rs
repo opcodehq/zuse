@@ -497,7 +497,7 @@ impl RepositoryPanel {
             body = body.child(form::empty(if personal {
                 "No personal secrets yet."
             } else {
-                "None yet. Paste a .env to add tokens and settings."
+                "No shared variables yet."
             }));
         }
         if let Some(notice) = &self.secrets.notice {
