@@ -10,10 +10,47 @@ const fr: LandingCopy = {
 	badge: "Zuse Cloud est en bêta",
 	title: "L'espace de travail de vos agents de code.",
 	subtitle:
-		"Exécutez Claude Code, Codex et Gemini côte à côte, chacun sur sa propre branche. Relisez chaque modification, puis livrez-la depuis votre bureau ou votre téléphone.",
+		"Exécutez {agents} en parallèle. Développez en local ou dans le cloud, relisez chaque modification et livrez depuis n'importe où.",
 	docs: "Lire la documentation",
-	agentsLabel: "Compatible avec les agents que vous utilisez déjà",
-	anyAcp: "+ tout agent ACP",
+	delegateEyebrow: "Zuse Cloud",
+	delegateTitle: "Déléguez depuis n'importe où. Livrez de partout.",
+	delegateBody:
+		"Taguez @zuse dans Slack, Linear ou GitHub. Vos agents de code prennent le relais : ils travaillent dans le cloud et livrent des modifications prêtes à relire, même ordinateur fermé.",
+	delegateCards: [
+		{
+			title: "Assignez depuis n'importe où",
+			body: "Slack, Linear, GitHub, GitLab ou votre téléphone. Demandez là où se trouve déjà le travail.",
+		},
+		{
+			title: "N'importe quel agent, dans le cloud",
+			body: "Claude Code, Codex, Gemini ou OpenCode, chacun sur un ordinateur Linux neuf.",
+		},
+		{
+			title: "Relisez ce qui revient",
+			body: "Une pull request avec un résumé et des vérifications au vert. Fusionnez, commentez ou renvoyez-la.",
+		},
+	],
+	platformEyebrow: "Plateforme",
+	platformTitle: "Tout ce qui entoure vos agents, intégré.",
+	platformBody: "Planifiez le travail, connectez les outils de votre équipe et continuez depuis le cloud ou votre téléphone.",
+	platformTiles: [
+		{
+			title: "Automatisations",
+			body: "Lancez des agents selon un planning, un webhook ou un nouveau ticket. Zuse prépare l'espace de travail, fait le travail et vous rend compte.",
+		},
+		{
+			title: "Plugins",
+			body: "Slack, Linear, GitHub, Notion, Sentry et plus encore. Les agents lisent le ticket, le fil et l'erreur avant de commencer.",
+		},
+		{
+			title: "Zappers",
+			body: "Des orchestrateurs qui découpent un objectif en fils pour vos agents et ne vous sollicitent qu'au besoin.",
+		},
+		{
+			title: "iOS et Android",
+			body: "Suivez chaque exécution depuis votre téléphone. Soyez notifié quand c'est prêt, approuvez ce qui vous attend et fusionnez de n'importe où.",
+		},
+	],
 	workflowTitle: "Des jours de travail bouclés en un après-midi.",
 	workflowBody:
 		"Un prompt en entrée, une pull request relue en sortie. Zuse répartit le travail entre vos agents, isole chacun dans son propre worktree et vérifie le résultat avant qu'il ne vous parvienne.",
@@ -60,7 +97,7 @@ const fr: LandingCopy = {
 	],
 	faqTitle: "Questions.",
 	faqMore: ["Plus de réponses dans la ", "documentation", " ou sur ", "."],
-	finalTitle: "Lancez vos agents dès aujourd'hui.",
+	finalTitle: "Votre prochaine pull request commence ici.",
 	finalBody: "Gratuit sur votre machine. Zuse Cloud coûte 1 $ la première semaine.",
 	pricing: "Voir les tarifs",
 };
@@ -69,10 +106,47 @@ const de: LandingCopy = {
 	badge: "Zuse Cloud ist in der Beta",
 	title: "Der Workspace für Ihre Coding-Agenten.",
 	subtitle:
-		"Führen Sie Claude Code, Codex und Gemini nebeneinander aus, jeden auf seinem eigenen Branch. Prüfen Sie jede Änderung und liefern Sie sie aus – vom Schreibtisch oder vom Smartphone.",
+		"Führen Sie {agents} parallel aus. Arbeiten Sie lokal oder in der Cloud, prüfen Sie jede Änderung und liefern Sie von überall aus.",
 	docs: "Zur Dokumentation",
-	agentsLabel: "Funktioniert mit den Agenten, die Sie schon nutzen",
-	anyAcp: "+ jeder ACP-Agent",
+	delegateEyebrow: "Zuse Cloud",
+	delegateTitle: "Von überall delegieren. Überall ausliefern.",
+	delegateBody:
+		"Markieren Sie @zuse in Slack, Linear oder GitHub. Ihre Coding-Agenten übernehmen ab da: Sie arbeiten in der Cloud und liefern prüfbereite Änderungen, auch bei zugeklapptem Laptop.",
+	delegateCards: [
+		{
+			title: "Von überall zuweisen",
+			body: "Slack, Linear, GitHub, GitLab oder Ihr Telefon. Fragen Sie dort, wo die Arbeit schon liegt.",
+		},
+		{
+			title: "Jeder Agent, in der Cloud",
+			body: "Claude Code, Codex, Gemini oder OpenCode, jeweils auf einem frischen Linux-Computer.",
+		},
+		{
+			title: "Prüfen, was zurückkommt",
+			body: "Ein Pull Request mit Zusammenfassung und grünen Checks. Mergen, kommentieren oder zurückschicken.",
+		},
+	],
+	platformEyebrow: "Plattform",
+	platformTitle: "Alles rund um Ihre Agenten, schon eingebaut.",
+	platformBody: "Planen Sie Arbeit ein, verbinden Sie die Tools Ihres Teams und machen Sie in der Cloud oder auf dem Telefon weiter.",
+	platformTiles: [
+		{
+			title: "Automatisierungen",
+			body: "Starten Sie Agenten nach Zeitplan, per Webhook oder bei einem neuen Issue. Zuse richtet den Workspace ein, erledigt die Arbeit und meldet sich zurück.",
+		},
+		{
+			title: "Plugins",
+			body: "Slack, Linear, GitHub, Notion, Sentry und mehr. Agenten lesen Ticket, Thread und Fehler, bevor sie loslegen.",
+		},
+		{
+			title: "Zappers",
+			body: "Orchestratoren, die ein Ziel in Threads für Ihre Agenten aufteilen und sich nur melden, wenn nötig.",
+		},
+		{
+			title: "iOS und Android",
+			body: "Verfolgen Sie jeden Lauf auf dem Telefon. Lassen Sie sich benachrichtigen, geben Sie frei, was Sie braucht, und mergen Sie von überall.",
+		},
+	],
 	workflowTitle: "Tage an Arbeit, erledigt an einem Nachmittag.",
 	workflowBody:
 		"Ein Prompt rein, ein geprüfter Pull Request raus. Zuse verteilt die Arbeit auf Ihre Agenten, hält jeden in seinem eigenen Worktree und prüft das Ergebnis, bevor es bei Ihnen ankommt.",
@@ -119,7 +193,7 @@ const de: LandingCopy = {
 	],
 	faqTitle: "Fragen.",
 	faqMore: ["Mehr in der ", "Dokumentation", " oder auf ", "."],
-	finalTitle: "Starten Sie Ihre Agenten noch heute.",
+	finalTitle: "Ihr nächster Pull Request beginnt hier.",
 	finalBody: "Kostenlos auf Ihrem Rechner. Zuse Cloud kostet in der ersten Woche 1 $.",
 	pricing: "Preise ansehen",
 };
@@ -128,10 +202,47 @@ const zhHans: LandingCopy = {
 	badge: "Zuse Cloud 正处于 Beta 阶段",
 	title: "给编程智能体用的工作区。",
 	subtitle:
-		"让 Claude Code、Codex 和 Gemini 并排运行，各自在独立的分支上工作。审查每一处改动，然后在电脑或手机上直接发布。",
+		"并行运行 {agents}。在本地或云端构建，审查每一处改动，随时随地发布。",
 	docs: "阅读文档",
-	agentsLabel: "支持你正在使用的智能体",
-	anyAcp: "+ 任意 ACP 智能体",
+	delegateEyebrow: "Zuse Cloud",
+	delegateTitle: "随处委派，处处交付。",
+	delegateBody:
+		"在 Slack、Linear 或 GitHub 中 @zuse。你的编程智能体会接手后续工作：在云端运行，并交付可供审查的改动，即使笔记本已经合上。",
+	delegateCards: [
+		{
+			title: "随处分派",
+			body: "Slack、Linear、GitHub、GitLab 或手机。在工作所在的地方直接提出。",
+		},
+		{
+			title: "任意智能体，运行在云端",
+			body: "Claude Code、Codex、Gemini 或 OpenCode，各自运行在全新的 Linux 电脑上。",
+		},
+		{
+			title: "审查交回的成果",
+			body: "一个附带摘要且检查全部通过的拉取请求。合并、评论，或打回重做。",
+		},
+	],
+	platformEyebrow: "平台",
+	platformTitle: "围绕智能体的一切，都已内置。",
+	platformBody: "把工作排进计划，连接团队已在用的工具，在云端或手机上继续推进。",
+	platformTiles: [
+		{
+			title: "自动化",
+			body: "按计划、Webhook 或新问题触发智能体。Zuse 准备好工作区，完成工作并回报结果。",
+		},
+		{
+			title: "插件",
+			body: "Slack、Linear、GitHub、Notion、Sentry 等。智能体开工前会先读工单、对话和报错。",
+		},
+		{
+			title: "Zappers",
+			body: "把一个目标拆成多个线程交给你的智能体，只在需要你时才提醒你的编排者。",
+		},
+		{
+			title: "iOS 与 Android",
+			body: "在手机上跟进每次运行。完成时收到通知，批准需要你确认的操作，随时随地合并。",
+		},
+	],
 	workflowTitle: "一个下午，完成几天的工作。",
 	workflowBody:
 		"输入一个提示，得到一个审查过的拉取请求。Zuse 把工作分配给你的智能体，让每个智能体在各自的 worktree 中工作，并在结果交到你手上之前完成检查。",
@@ -178,7 +289,7 @@ const zhHans: LandingCopy = {
 	],
 	faqTitle: "常见问题",
 	faqMore: ["更多内容请查看", "文档", "或 ", "。"],
-	finalTitle: "今天就让你的智能体跑起来。",
+	finalTitle: "你的下一个拉取请求，从这里开始。",
 	finalBody: "在你自己的电脑上免费使用。Zuse Cloud 首周仅需 $1。",
 	pricing: "查看定价",
 };
@@ -187,10 +298,47 @@ const zhHant: LandingCopy = {
 	badge: "Zuse Cloud 正處於 Beta 階段",
 	title: "給程式開發代理的工作區。",
 	subtitle:
-		"讓 Claude Code、Codex 和 Gemini 並排執行，各自在獨立的分支上工作。審查每一處變更，再從電腦或手機直接發布。",
+		"平行執行 {agents}。在本機或雲端建置，審查每一處變更，隨時隨地發布。",
 	docs: "閱讀文件",
-	agentsLabel: "支援你正在使用的代理",
-	anyAcp: "+ 任何 ACP 代理",
+	delegateEyebrow: "Zuse Cloud",
+	delegateTitle: "隨處委派，處處交付。",
+	delegateBody:
+		"在 Slack、Linear 或 GitHub 中 @zuse。你的程式代理會接手後續工作：在雲端執行，並交付可供審查的變更，即使筆電已經闔上。",
+	delegateCards: [
+		{
+			title: "隨處指派",
+			body: "Slack、Linear、GitHub、GitLab 或手機。在工作所在之處直接提出。",
+		},
+		{
+			title: "任何代理，在雲端執行",
+			body: "Claude Code、Codex、Gemini 或 OpenCode，各自在全新的 Linux 電腦上執行。",
+		},
+		{
+			title: "審查交回的成果",
+			body: "附有摘要且檢查全數通過的拉取請求。合併、留言，或退回重做。",
+		},
+	],
+	platformEyebrow: "平台",
+	platformTitle: "圍繞代理的一切，皆已內建。",
+	platformBody: "把工作排入排程，連接團隊已在使用的工具，在雲端或手機上繼續進行。",
+	platformTiles: [
+		{
+			title: "自動化",
+			body: "依排程、Webhook 或新議題觸發代理。Zuse 備妥工作區、完成工作並回報結果。",
+		},
+		{
+			title: "外掛",
+			body: "Slack、Linear、GitHub、Notion、Sentry 等。代理開工前會先讀工單、對話與錯誤。",
+		},
+		{
+			title: "Zappers",
+			body: "把一個目標拆成多個執行緒交給你的代理，只在需要你時才通知你的協調者。",
+		},
+		{
+			title: "iOS 與 Android",
+			body: "在手機上追蹤每次執行。完成時收到通知，核准需要你確認的操作，隨時隨地合併。",
+		},
+	],
 	workflowTitle: "一個下午，完成好幾天的工作。",
 	workflowBody:
 		"輸入一個提示，產出一個審查過的拉取要求。Zuse 把工作分配給你的代理，讓每個代理在各自的 worktree 中工作，並在結果交到你手上之前完成檢查。",
@@ -237,7 +385,7 @@ const zhHant: LandingCopy = {
 	],
 	faqTitle: "常見問題",
 	faqMore: ["更多內容請參閱", "文件", "或 ", "。"],
-	finalTitle: "今天就讓你的代理動起來。",
+	finalTitle: "你的下一個拉取請求，從這裡開始。",
 	finalBody: "在你自己的電腦上免費使用。Zuse Cloud 首週只要 $1。",
 	pricing: "查看定價",
 };
@@ -248,10 +396,47 @@ const ja: LandingCopy = {
 	// words never split mid-word at the hero's size.
 	title: "コーディング\u200bエージェントの\u200bワークスペース",
 	subtitle:
-		"Claude Code、Codex、Gemini を並べて動かし、それぞれ専用のブランチで作業させましょう。すべての変更をレビューしたら、デスクからでもスマートフォンからでもリリースできます。",
+		"{agents} を並列で実行。ローカルでもクラウドでも開発し、すべての変更をレビューして、どこからでもリリースできます。",
 	docs: "ドキュメントを読む",
-	agentsLabel: "いつものエージェントがそのまま使えます",
-	anyAcp: "+ あらゆる ACP エージェント",
+	delegateEyebrow: "Zuse Cloud",
+	delegateTitle: "どこからでも任せて、どこへでもリリース。",
+	delegateBody:
+		"Slack、Linear、GitHub で @zuse をタグ付け。あとはコーディングエージェントが引き受け、クラウドで動いてレビューできる変更を届けます。ノートPCを閉じていても大丈夫です。",
+	delegateCards: [
+		{
+			title: "どこからでも依頼",
+			body: "Slack、Linear、GitHub、GitLab、スマートフォン。作業がある場所でそのまま頼めます。",
+		},
+		{
+			title: "どのエージェントも、クラウドで",
+			body: "Claude Code、Codex、Gemini、OpenCode が、それぞれ新しい Linux コンピューターで動きます。",
+		},
+		{
+			title: "返ってきた成果をレビュー",
+			body: "要約付きでチェックも通ったプルリクエスト。マージ、コメント、差し戻しも自由です。",
+		},
+	],
+	platformEyebrow: "プラットフォーム",
+	platformTitle: "エージェントまわりのすべてを、最初から。",
+	platformBody: "作業をスケジュールし、チームのツールとつなぎ、クラウドやスマートフォンから続けられます。",
+	platformTiles: [
+		{
+			title: "オートメーション",
+			body: "スケジュール、Webhook、新しい Issue でエージェントを起動。Zuse がワークスペースを用意し、作業して結果を報告します。",
+		},
+		{
+			title: "プラグイン",
+			body: "Slack、Linear、GitHub、Notion、Sentry など。エージェントは着手前にチケット、スレッド、エラーを読み込みます。",
+		},
+		{
+			title: "Zappers",
+			body: "目標をスレッドに分けてエージェントに任せ、必要なときだけ声をかけるオーケストレーター。",
+		},
+		{
+			title: "iOS と Android",
+			body: "すべての実行をスマートフォンで追えます。完了時に通知を受け、必要な承認をして、どこからでもマージできます。",
+		},
+	],
 	workflowTitle: "数日分の仕事を、午後のうちに。",
 	workflowBody:
 		"プロンプトを 1 つ入れれば、レビュー済みのプルリクエストが返ってきます。Zuse は作業をエージェントに分担させ、それぞれを専用の worktree で動かし、結果を確認してからあなたに届けます。",
@@ -299,7 +484,7 @@ const ja: LandingCopy = {
 	],
 	faqTitle: "よくある質問",
 	faqMore: ["詳しくは", "ドキュメント", "または ", " をご覧ください。"],
-	finalTitle: "今日から、エージェントを動かそう。",
+	finalTitle: "次のプルリクエストは、ここから。",
 	finalBody: "手元のマシンでは無料。Zuse Cloud は最初の 1 週間 $1 です。",
 	pricing: "料金を見る",
 };
@@ -308,10 +493,47 @@ const ko: LandingCopy = {
 	badge: "Zuse Cloud 베타 진행 중",
 	title: "코딩 에이전트를 위한 워크스페이스.",
 	subtitle:
-		"Claude Code, Codex, Gemini를 나란히 실행하고 각각 자체 브랜치에서 작업하게 하세요. 모든 변경 사항을 검토한 뒤 책상에서든 휴대폰에서든 바로 배포하세요.",
+		"{agents}를 병렬로 실행하세요. 로컬이나 클라우드에서 개발하고, 모든 변경을 검토하고, 어디서든 배포하세요.",
 	docs: "문서 읽기",
-	agentsLabel: "이미 쓰고 있는 에이전트와 함께 작동합니다",
-	anyAcp: "+ 모든 ACP 에이전트",
+	delegateEyebrow: "Zuse Cloud",
+	delegateTitle: "어디서든 맡기고, 어디로든 배포하세요.",
+	delegateBody:
+		"Slack, Linear, GitHub에서 @zuse를 태그하세요. 그다음은 코딩 에이전트가 맡아 클라우드에서 실행하고, 검토할 수 있는 변경 사항을 전달합니다. 노트북을 덮어 두어도 됩니다.",
+	delegateCards: [
+		{
+			title: "어디서든 맡기기",
+			body: "Slack, Linear, GitHub, GitLab 또는 휴대폰. 작업이 있는 곳에서 바로 요청하세요.",
+		},
+		{
+			title: "어떤 에이전트든, 클라우드에서",
+			body: "Claude Code, Codex, Gemini, OpenCode가 각자 새 Linux 컴퓨터에서 실행됩니다.",
+		},
+		{
+			title: "돌아온 결과 검토",
+			body: "요약과 통과한 검사가 담긴 풀 리퀘스트. 병합하거나, 댓글을 달거나, 다시 보내세요.",
+		},
+	],
+	platformEyebrow: "플랫폼",
+	platformTitle: "에이전트에 필요한 모든 것, 기본 내장.",
+	platformBody: "작업을 일정에 맡기고, 팀이 쓰는 도구를 연결하고, 클라우드나 휴대폰에서 이어 가세요.",
+	platformTiles: [
+		{
+			title: "자동화",
+			body: "일정, 웹훅, 새 이슈로 에이전트를 실행하세요. Zuse가 작업 공간을 준비하고 작업한 뒤 결과를 알려 줍니다.",
+		},
+		{
+			title: "플러그인",
+			body: "Slack, Linear, GitHub, Notion, Sentry 등. 에이전트는 시작 전에 티켓, 스레드, 오류를 읽습니다.",
+		},
+		{
+			title: "Zappers",
+			body: "목표를 스레드로 나눠 에이전트에게 맡기고, 필요할 때만 알려 주는 오케스트레이터.",
+		},
+		{
+			title: "iOS와 Android",
+			body: "휴대폰에서 모든 실행을 따라가세요. 완료되면 알림을 받고, 필요한 승인을 하고, 어디서든 병합하세요.",
+		},
+	],
 	workflowTitle: "며칠 걸릴 일을 오후 한나절에.",
 	workflowBody:
 		"프롬프트 하나를 넣으면 검토를 마친 풀 리퀘스트가 나옵니다. Zuse는 작업을 여러 에이전트에 나누고, 각 에이전트를 자체 worktree에서 실행하며, 결과가 전달되기 전에 확인합니다.",
@@ -358,7 +580,7 @@ const ko: LandingCopy = {
 	],
 	faqTitle: "자주 묻는 질문",
 	faqMore: ["더 자세한 내용은 ", "문서", " 또는 ", "에서 확인하세요."],
-	finalTitle: "지금 바로 에이전트를 실행하세요.",
+	finalTitle: "다음 풀 리퀘스트는 여기서 시작됩니다.",
 	finalBody: "내 컴퓨터에서는 무료. Zuse Cloud는 첫 주 $1입니다.",
 	pricing: "요금 보기",
 };
