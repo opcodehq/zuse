@@ -1540,12 +1540,18 @@ impl EngineRpc {
     /// scope is checked again after the await so a sign-in switch in between
     /// can never write a policy for the previous account.
     async fn confirm_cloud_workspace(&self, workspace_id: &str) -> Result<(), RpcError> {
-        let scope = |auth: &Auth| (auth.user_id(), auth.state().org_id().map(str::to_owned));
-        let before = scope(self.auth()?);
+        let rpc = AuthRpc::new(self.auth()?.clone()).with_account(self.account.clone());
+        let scope = || {
+            let state = rpc.cloud.state();
+            (
+                state.user().map(|user| user.id.clone()),
+                state.org_id().map(str::to_owned),
+            )
+        };
+        let before = scope();
         let read = |cache_only: bool| {
-            let auth = self.auth().cloned();
+            let rpc = &rpc;
             async move {
-                let rpc = AuthRpc::new(auth?).with_account(self.account.clone());
                 let reply = rpc
                     .handle(
                         methods::CLOUD_WORKSPACES,
@@ -1559,7 +1565,7 @@ impl EngineRpc {
             }
         };
         confirm_cloud_catalog(workspace_id, before.0.as_deref(), before.1.as_deref(), read).await?;
-        if scope(self.auth()?) != before {
+        if scope() != before {
             return Err(RpcError::Failed(
                 "Your account changed. Nothing was changed; reopen this view.".into(),
             ));
