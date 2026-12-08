@@ -31,17 +31,39 @@ impl super::RuntimeControl {
         registry: &crate::providers::registry::Registry,
         job: &crate::jobs::Job,
     ) -> Result<RuntimeProvider, crate::error::ApiError> {
-        let row: Option<(String, serde_json::Value)> = sqlx::query_as(
-            "SELECT provider,request_config FROM api_cloud_workspaces WHERE workspace_id=$1",
+        let row: Option<(String, String, serde_json::Value)> = sqlx::query_as(
+            "SELECT account_id,provider,request_config FROM api_cloud_workspaces WHERE workspace_id=$1",
         )
         .bind(&job.resource_id)
         .fetch_optional(&self.pool)
         .await?;
-        if let Some((id, config)) = row {
+        let mut code = "cloud_provider_not_configured";
+        if let Some((account, id, config)) = row {
             if let Ok(id) = serde_json::from_value::<zuse_protocol::cloud_computers::ProviderId>(
                 serde_json::json!(id),
             ) {
-                if let Some(provider) = registry.get(id) {
+                let provider = match (
+                    config["providerConnectionId"].as_str(),
+                    &self.provider_connections,
+                ) {
+                    // The account's own connection; without the flag a
+                    // workspace naming one keeps the managed path (and the
+                    // refusals that guard it).
+                    (Some(connection), Some(connections)) => {
+                        match connections.resolve(&account, connection, id).await {
+                            Ok(provider) => Some(provider),
+                            Err(error) if error.code == "cloud_database_unavailable" => {
+                                return Err(error);
+                            }
+                            Err(error) => {
+                                code = error.code;
+                                None
+                            }
+                        }
+                    }
+                    _ => registry.get(id),
+                };
+                if let Some(provider) = provider {
                     let binding = config
                         .get("providerArtifactBinding")
                         .filter(|v| !v.is_null())
@@ -65,20 +87,11 @@ impl super::RuntimeControl {
                 }
             }
         }
-        if crate::jobs::retry(
-            &self.pool,
-            job,
-            chrono::Utc::now().timestamp_millis(),
-            "cloud_provider_not_configured",
-        )
-        .await?
-        {
-            sqlx::query("UPDATE api_cloud_workspaces w SET status_code='cloud_provider_not_configured',revision=revision+1 WHERE workspace_id=$1 AND state NOT IN ('deleted','archived','paused') AND EXISTS(SELECT 1 FROM zuse_rust_control_owners o WHERE o.resource_kind='workspace' AND o.resource_id=w.workspace_id AND o.backend='rust' AND o.generation=$2)")
-                .bind(&job.resource_id).bind(job.generation).execute(&self.pool).await?;
+        if crate::jobs::retry(&self.pool, job, chrono::Utc::now().timestamp_millis(), code).await? {
+            sqlx::query("UPDATE api_cloud_workspaces w SET status_code=$3,revision=revision+1 WHERE workspace_id=$1 AND state NOT IN ('deleted','archived','paused') AND EXISTS(SELECT 1 FROM zuse_rust_control_owners o WHERE o.resource_kind='workspace' AND o.resource_id=w.workspace_id AND o.backend='rust' AND o.generation=$2)")
+                .bind(&job.resource_id).bind(job.generation).bind(code).execute(&self.pool).await?;
         }
-        Err(crate::error::ApiError::unavailable(
-            "cloud_provider_not_configured",
-        ))
+        Err(crate::error::ApiError::unavailable(code))
     }
 }
 impl RuntimeProvider {

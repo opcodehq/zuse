@@ -42,6 +42,7 @@ pub mod objects;
 pub mod transcript;
 
 pub mod projects;
+pub mod provider_connections;
 
 pub mod github;
 

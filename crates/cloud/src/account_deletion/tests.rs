@@ -234,8 +234,18 @@ async fn every_account_table_is_deleted_or_kept_on_purpose() {
             .bind(&f.schema).bind(table).bind(column).fetch_one(&f.pool).await.unwrap();
         assert!(known, "{table}.{column}");
         assert!(!KEPT.contains(table), "{table} is both deleted and kept");
+        // Tables added after 0065 grant the app role DELETE in their own
+        // migration.
+        let later = [(
+            "zuse_rust_provider_connections",
+            include_str!("../../migrations/0067_provider_connections.sql"),
+        )];
         assert!(
-            MIGRATION.contains(&format!("'{table}'")),
+            MIGRATION.contains(&format!("'{table}'"))
+                || later.iter().any(|(name, sql)| *name == *table
+                    && sql.contains(&format!(
+                        "GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE %I.{table} TO"
+                    ))),
             "0065 must let the app role delete from {table}"
         );
     }

@@ -179,6 +179,9 @@ pub struct RuntimeControl {
     /// Whether this worker runs the provider reconciliation pass (its due time
     /// joins the worker schedule only then).
     provider_reconciliation: std::sync::atomic::AtomicBool,
+    /// Accounts' own provider connections; set only when
+    /// [`crate::provider_connections::FLAG`] is on.
+    provider_connections: Option<Arc<crate::provider_connections::ProviderConnections>>,
 }
 
 pub use zuse_protocol::cloud::{
@@ -297,6 +300,11 @@ impl RuntimeControl {
         if let Some(settings) = automations::Settings::from_env()? {
             control = control.with_automations(settings);
         }
+        if let Some(connections) =
+            crate::provider_connections::ProviderConnections::from_env(control.pool.clone())?
+        {
+            control = control.with_provider_connections(Arc::new(connections));
+        }
         control
             .ready()
             .await
@@ -347,6 +355,7 @@ impl RuntimeControl {
             runtime_releases: runtime_updates::RuntimeReleaseConfig::default(),
             harness_bundles: harness_updates::HarnessBundleConfig::default(),
             provider_reconciliation: std::sync::atomic::AtomicBool::new(false),
+            provider_connections: None,
         }
     }
     pub async fn ready(&self) -> Result<(), ApiError> {
@@ -354,6 +363,9 @@ impl RuntimeControl {
             self.automation_ready().await?;
         }
         self.statement_batch_available().await?;
+        if let Some(connections) = &self.provider_connections {
+            connections.ready().await?;
+        }
         if let Some(authority) = &self.authority {
             authority.ready().await?;
             let script = std::env::var_os("ZUSE_CLOUD_AUTH_DRIVER")
@@ -406,6 +418,18 @@ impl RuntimeControl {
         Ok(())
     }
 
+    pub fn with_provider_connections(
+        mut self,
+        connections: Arc<crate::provider_connections::ProviderConnections>,
+    ) -> Self {
+        self.provider_connections = Some(connections);
+        self
+    }
+    pub fn provider_connections(
+        &self,
+    ) -> Option<Arc<crate::provider_connections::ProviderConnections>> {
+        self.provider_connections.clone()
+    }
     pub fn credential_authority(&self) -> Option<Arc<crate::connections::ConnectionControl>> {
         self.authority.clone()
     }

@@ -14,6 +14,7 @@ mod github_organizations;
 mod github_pull_request_links;
 mod handoffs;
 mod machine_setup;
+mod provider_connections;
 mod recreations;
 mod refusal_log;
 mod task_commands;
@@ -210,6 +211,7 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
                 || state.store.connections.is_some()
                 || state.store.computers.is_some()
                 || state.store.plugins.is_some()
+                || state.store.provider_connections.is_some()
             {
                 vec![Method::GET, Method::POST, Method::PUT, Method::DELETE]
             } else {
@@ -591,6 +593,9 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             "/v1/cloud/workspaces/{id}/archive-status",
             get(archive_status),
         );
+    if state.store.provider_connections.is_some() {
+        app = provider_connections::routes(app);
+    }
     if state.store.transcripts_enabled() {
         app = app
             .route(
