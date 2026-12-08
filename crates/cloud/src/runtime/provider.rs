@@ -565,6 +565,9 @@ impl RetainedProvider for RuntimeProvider {
     async fn pause_retained(&self, id: &str) -> Result<(), ProviderError> {
         self.provider.sleep(id).await.map(|_| ())
     }
+    fn completes_sleep(&self, state: &MachineState, memory: bool) -> bool {
+        self.provider.completes_sleep(state, memory)
+    }
     async fn wake_retained(&self, id: &str, _: &MachineState) -> Result<(), ProviderError> {
         self.provider.resume(id, 86400).await.map(|_| ())
     }

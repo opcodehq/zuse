@@ -65,6 +65,16 @@ impl Provider for Boxd {
             desired: DesiredState::Sleeping,
         })
     }
+    /// In hibernate mode every sleep sends `HibernateVm`, so standby
+    /// (`suspended`: memory resident and billed) is never its finished state:
+    /// a hibernate that stopped there stays pending and is submitted again.
+    /// In standby mode a memory sleep ends in standby by design.
+    fn completes_sleep(&self, state: &MachineState, _memory: bool) -> bool {
+        match state {
+            MachineState::Standby => self.sleep_mode() == SleepMode::Standby,
+            state => super::contract::asleep_state(state),
+        }
+    }
     /// A parked runtime keeps its memory either way: hibernate saves it to
     /// disk and wake restores it (same boot, same processes); standby keeps it
     /// resident and bills RAM while asleep. See [`SleepMode`].
@@ -88,9 +98,16 @@ impl Provider for Boxd {
         }
         let machine = Boxd::inspect(self, &receipt.resource_id).await?;
         Ok(match machine.as_ref().map(|m| &m.state) {
-            // Both keep memory, whichever mode submitted the sleep, so changing
-            // the mode never strands a computer that went to sleep before it.
-            Some(MachineState::Standby | MachineState::Paused) => OperationState::Completed,
+            // Hibernation keeps memory whichever mode submitted the sleep.
+            // Standby completes only in standby mode: in hibernate mode it
+            // still bills memory, so the sleep stays pending and the pause
+            // worker hibernates a standby machine (memory kept) rather than
+            // counting it asleep.
+            Some(state @ (MachineState::Standby | MachineState::Paused))
+                if self.completes_sleep(state, true) =>
+            {
+                OperationState::Completed
+            }
             // A stopped or missing machine lost its memory.
             Some(MachineState::Stopped) | None => OperationState::Superseded,
             _ => OperationState::Pending,
@@ -135,9 +152,10 @@ impl Provider for Boxd {
         if receipt.operation_id.is_some() {
             return Err(ProviderError::InvalidResponse);
         }
-        Ok(super::contract::observed(
+        Ok(super::contract::observed_by(
             receipt,
             Boxd::inspect(self, &receipt.resource_id).await?.as_ref(),
+            |state| self.completes_sleep(state, false),
         ))
     }
     async fn execute(&self, id: &str, command: &str) -> Result<ExecResult, ProviderError> {
@@ -161,6 +179,7 @@ impl Provider for Boxd {
                 .map(|usage| MachineUsage {
                     machine_id: usage.machine_id,
                     running_seconds: usage.running_seconds,
+                    standby_seconds: usage.standby_seconds,
                     cost_micros: usage.cost_micros,
                 })
                 .collect(),

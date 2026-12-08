@@ -37,7 +37,7 @@ None of these paths can create a standby machine today. Standby only happens if 
    - `contract::observed` (providers/contract.rs:219).
    - `sleep_confirmed` (lifecycle.rs) and restore admission.
 
-   So a second pause of a standby machine is a no-op and never hibernates it.
+   So a second pause of a standby machine is a no-op and never hibernates it. In hibernate mode this is now fixed; see Fixes 3.
 3. **Reconciliation ignores standby:**
    - `awake()` is `Running` only (provider_reconciliation.rs:302), and `asleep()` includes `Standby` (:305).
    - A standby machine with a live workspace returns `Expected/"not-awake"/Nothing` at :340, so it gets no alert and no observation row.
@@ -48,10 +48,10 @@ None of these paths can create a standby machine today. Standby only happens if 
 ## Meter vs provider drift
 
 - **The meter bills running time only.** Settlement bills `cost.running_seconds` (billing/settlement.rs:239). A standby machine costs us money but bills the user nothing.
-- **Standby seconds are dropped.** Boxd reports them (`UsageSeconds.standby` and `.hibernated`, providers/boxd_wire.rs:189-191), but `usage()` keeps only `running` (boxd.rs:1019). `MachineUsage` (providers/mod.rs:66) has no field for standby.
+- **Standby seconds are dropped.** Boxd reports them (`UsageSeconds.standby` and `.hibernated`, providers/boxd_wire.rs:189-191), but `usage()` keeps only `running` (boxd.rs:1019). `MachineUsage` (providers/mod.rs:66) has no field for standby. Now carried; see Fixes 2.
 - **The full cost, standby RAM included, is never checked.** It goes to the ledger as `provider-cost`, and nothing compares it with `machine-time`.
 - **The daily check misses standby.** The cost check (runtime/provider_reconciliation/cost.rs `evaluate`) has `AwakeAllDay` and `AwakeWithoutActivity`, which use running seconds only, and a per-account cost `Spike` (3x the trailing average and at least $5). A steady standby bill never spikes.
-- **No daily provider-vs-meter drift alert exists.**
+- **No daily provider-vs-meter drift alert exists.** Now built; see Fixes 2.
 - **Running while our meter thinks the machine is asleep:**
   - A `Running` machine whose computer the database records asleep is caught by reconciliation (`asleep-in-database`, confirmed after 10 min). Each daily report bills its running seconds.
   - Standby is the case nobody catches.
@@ -64,10 +64,26 @@ None of these paths can create a standby machine today. Standby only happens if 
    - **How it acts:** it uses the existing confirmation window (`..._CONFIRM_MS`, 10 min by default), the fresh re-classify plus inspect before acting, operator alerts, and `provider.sleep`, which sends `HibernateVm`. It acts only in `sleep`/`sleep-and-delete` mode; in dry-run it only records alerts.
    - **Memory:** hibernation keeps memory, so memory-parked runtimes wake intact (`activate` sends `WakeVm` for `Paused`).
    - **Unverified:** Boxd accepting `HibernateVm` on a `suspended` VM. Enable on staging first. A failure is logged, alerted and retried each pass. If Boxd refuses, the adapter's `sleep` should `ResumeVm` and then `HibernateVm` for a `Standby` machine.
-2. **Proposed: a daily standby alert.**
-   - Carry `standby_seconds` through `Usage` → `MachineUsage` → `cost::MachineDay`.
-   - Add a `StandbyWithoutActivity` finding (standby above `awake_alert_ms` for an owned machine), and a per-day drift finding when provider `cost_micros` exceeds what metered running seconds explain by more than a floor.
-3. **Proposed: make standby not count as done for a pause in hibernate mode.**
-   - In `memory_operation`, `Standby` should report `Pending` when the mode is `Hibernate`, so a hibernate that stopped at `suspended` is retried.
-   - The pause worker's `already` check should not count `Standby` for Boxd in hibernate mode. Pair this with an invariant test that no sleep path in hibernate mode can finish with a `Standby` machine.
+2. **Built: daily standby and meter-drift alerts** (alerts only, never an action). The daily cost check (`runtime/provider_reconciliation/cost.rs`) now:
+   - **Carries standby time.** Boxd's `UsageSeconds.standby` goes through `Usage.standby_seconds` → `MachineUsage.standby_seconds` (0 for adapters without standby) → `cost::MachineDay`.
+   - **Flags standby.** An owned machine with at least `ZUSE_CLOUD_COST_ALERT_STANDBY_MS` (default 1 h, range 1 min to 24 h) of standby in the report day raises `cost:standby` (subject `boxd:<machine>:<day>`).
+   - **Flags provider-vs-meter drift.** Our meter is Boxd billing settlement: each settled `api_cloud_billing_usage` segment, its machine from the settlement window event (`api_provider_usage_events.provider_resource_id`), and the awake time on its `machine-time` ledger row. The meter counts awake time before any operator credit (`metadata.correction.originalAwakeMs`), because a credit is our own decision and not a gap in the meter. For each owned machine it compares Boxd's running seconds with that metered time:
+     - A gap above `ZUSE_CLOUD_COST_ALERT_DRIFT_MS` (default 30 min) raises `cost:meter-drift`. A machine that ran but was never metered counts as 0 metered seconds, and so does a machine we metered that Boxd says never ran.
+     - A gap in the day's total over all compared machines above `ZUSE_CLOUD_COST_ALERT_DRIFT_TOTAL_MS` (default 2 h) raises `cost:meter-drift-total`.
+     - A machine settled on original terms (provider cost only, no `machine-time` row) can't be compared, so it is skipped.
+   - **Which day drift checks.** It compares the day *before* the report day, because settlement keeps retrying a closed day for a while. It runs only when settlement is configured (`BOXD_BILLING_ENABLED`, `BOXD_BILLING_CUTOVER_AT`, `BOXD_ADAPTER_ENABLED`, the same parsing as settlement) and for days on or after the cutover.
+3. **Built: in hibernate mode, standby no longer counts as a finished sleep.**
+   - **The seam.** `Provider::completes_sleep(state, memory)` lets the adapter answer "does this state finish the sleep I submit?". The default is any asleep state (Standby, Paused, Stopped), so other providers behave exactly as before. `RetainedProvider::completes_sleep` (delegated by `RuntimeProvider`) exposes the same answer to the lifecycle.
+   - **Boxd.** Standby finishes a sleep only in `SleepMode::Standby`. In hibernate mode every sleep sends `HibernateVm`, so standby is a sleep that stopped short.
+   - **Who asks:**
+     - The pause worker's `already` check: a standby machine gets a fresh hibernate instead of a no-op.
+     - Boxd `operation`, through `contract::observed_by`: a sleep receipt stays `Pending`.
+     - Boxd `memory_operation`: Standby is `Pending` in hibernate mode and `Completed` in standby mode. Hibernated stays `Completed` and stopped stays `Superseded` in both modes.
+     - The default `RetainedProvider::receipt_state`, through `contract::inspected_by`.
+     - `sleep_confirmed` in the lifecycle.
+   - **Not changed:**
+     - Wake and restore admission, and the recovery stages' own `sleeping` gate. Standby still counts as asleep for a wake, and a recovery pause receipt goes through Boxd `operation`, so it inherits the new rule.
+     - Provider reconciliation, which has its own standby rule in fix 1.
+   - **Known edge.** An accepted sleep effect whose machine stays in standby is not submitted again by the same operation ("observed by original identity, never replayed"). It stays pending until its job gives up, and then the settle-to-sleep paths pause again, which now hibernates. This matters only when the mode is flipped from standby to hibernate while a memory sleep is still in flight.
+   - **Invariant tests.** `providers::boxd_tests::in_hibernate_mode_no_sleep_completes_in_standby` checks every completion check, both modes and every state, through the adapter and the runtime wrapper. `runtime::lifecycle::worker::tests::a_pause_never_settles_on_standby_when_standby_does_not_finish_the_sleep` checks that the pause worker settles only after a fresh hibernate.
 4. **One-off:** after enabling (1) on production, check that the standby hours in the next daily export drop to near zero.
