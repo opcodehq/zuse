@@ -51,11 +51,26 @@ impl WorkspaceView {
             zuse_icons::load_plugin_icon(&path).map(|_| SharedString::from(path))
         });
         let plugin_label = plugin_call.as_ref().map(|call| call.label());
+        let legacy_computer_label = if part["computerLabel"].is_null() {
+            part["output"]
+                .as_str()
+                .or_else(|| self.complete_tool_output(part["outputRef"].as_str()?))
+                .and_then(|output| {
+                    let call = serde_json::from_value(call.clone()).ok()?;
+                    zuse_model::parts::computer_result_label(&call, output)
+                })
+        } else {
+            None
+        };
+        let computer_label = part["computerLabel"]
+            .as_str()
+            .or(legacy_computer_label.as_deref());
         let name = if reasoning {
             "Thought process"
         } else {
-            plugin_label.as_deref().unwrap_or(name)
+            computer_label.or(plugin_label.as_deref()).unwrap_or(name)
         };
+        let glyph = if computer_label.is_some() { "monitor" } else { glyph };
         let detail = ["command", "path", "pattern", "query", "url"]
             .into_iter()
             .find_map(|field| call[field].as_str());
