@@ -204,8 +204,8 @@ pub(crate) fn provider_name(harness: HarnessId) -> &'static str {
 
 /// Whether the provider reports plan usage. One that doesn't shows no meters
 /// and no "usage unavailable" note — there is nothing missing. Pure.
-pub fn reports_usage(harness: HarnessId) -> bool {
-    harness != HarnessId::Antigravity
+pub fn reports_usage(_harness: HarnessId) -> bool {
+    true
 }
 
 /// Providers whose agent holds exactly ONE login (Antigravity): once it is

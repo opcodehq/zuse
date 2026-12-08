@@ -248,7 +248,7 @@ export function offeredOptions(model: Model | undefined, picks: Record<string, u
 
 /** "Approve for me" needs the agent's own automatic approver. */
 export function automaticReviewSupported(harness: string | undefined) {
-  return !harness || ["claude-code", "codex", "mock"].includes(wireHarness(harness));
+  return !harness || ["claude-code", "codex", "antigravity", "mock"].includes(wireHarness(harness));
 }
 export function effectiveSandbox(level: Sandbox, harness: string | undefined): Sandbox {
   return level === "auto" && !automaticReviewSupported(harness) ? "workspace-write" : level;

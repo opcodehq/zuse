@@ -124,6 +124,18 @@ impl Usage {
                 Format::Grok,
                 roots("GROK_DATA_DIR", vec![home.join(".grok/sessions")]),
             ),
+            Source::new("antigravity", "Antigravity", Format::Antigravity, {
+                let base = zuse_providers::acp::antigravity_home()
+                    .unwrap_or_else(|_| home.join(".gemini"));
+                [
+                    "antigravity-acp/conversations",
+                    "antigravity-cli/conversations",
+                    "antigravity/conversations",
+                ]
+                .into_iter()
+                .map(|sub| base.join(sub))
+                .collect()
+            }),
         ];
         let legacy = std::env::var_os("ZUSE_USER_DATA_DIR")
             .map(PathBuf::from)
@@ -290,6 +302,7 @@ impl Usage {
         &self,
         method: &str,
         request: Request,
+        workspace: &crate::workspace_host::WorkspaceHost,
         spaces: &[Space],
         device_id: &str,
     ) -> Result<RpcReply, RpcError> {
@@ -325,6 +338,8 @@ impl Usage {
         let data = self
             .data(request.force_refresh, Duration::from_secs(60))
             .await?;
+        let enriched = Self::enrich_missing_paths(&data, workspace, spaces, device_id)?;
+        let data = enriched.as_ref().unwrap_or(&data);
         if method == OVERVIEW {
             RpcReply::value(
                 &data
@@ -338,5 +353,106 @@ impl Usage {
                     .map_err(RpcError::BadParams)?,
             )
         }
+    }
+
+    fn enrich_missing_paths(
+        data: &Data,
+        workspace: &crate::workspace_host::WorkspaceHost,
+        spaces: &[Space],
+        device_id: &str,
+    ) -> Result<Option<Data>, RpcError> {
+        use std::collections::HashMap;
+        use zuse_usage::import::source_for_harness;
+
+        if !data
+            .records
+            .iter()
+            .any(|record| record.project_path.is_none() && record.workspace_path.is_none())
+        {
+            return Ok(None);
+        }
+        let chats = workspace
+            .read_chats()
+            .map_err(|err| RpcError::Failed(err.to_string()))?;
+        let local_chats: Vec<_> = chats
+            .iter()
+            .filter(|chat| chat.device_id == device_id)
+            .collect();
+        let by_chat: HashMap<_, _> = local_chats
+            .iter()
+            .map(|chat| (chat.id.as_str(), *chat))
+            .collect();
+        let mut by_session = HashMap::new();
+        let mut associate = |source, session, chat: &zuse_protocol::Chat| {
+            let existing = by_session
+                .entry((source, session))
+                .or_insert_with(|| Some(chat.id.clone()));
+            if existing.as_deref() != Some(chat.id.as_str()) {
+                *existing = None;
+            }
+        };
+        for chat in local_chats {
+            let Some(session) = chat
+                .harness_session_id
+                .as_deref()
+                .filter(|id| !id.is_empty())
+            else {
+                continue;
+            };
+            let harness = workspace
+                .chat_harness_session_owner(&chat.id, session)
+                .or_else(|| chat.config.as_ref().map(|config| config.harness));
+            if let Some(source) = harness.and_then(source_for_harness) {
+                associate(source, session, chat);
+            }
+        }
+        for link in &data.session_links {
+            if let Some(chat) = by_chat.get(link.chat_id.as_str()) {
+                associate(link.source_id.as_str(), link.session_id.as_str(), chat);
+            }
+        }
+        let space_paths: HashMap<_, _> = spaces
+            .iter()
+            .filter(|space| space.device_id == device_id && !space.path.is_empty())
+            .map(|space| (space.id.as_str(), space.path.as_str()))
+            .collect();
+        let mut cloned: Option<Data> = None;
+        for (idx, record) in data.records.iter().enumerate() {
+            if record.project_path.is_some() || record.workspace_path.is_some() {
+                continue;
+            }
+            let Some(session) = record
+                .harness_session_id
+                .as_deref()
+                .or(record.session_id.as_deref())
+            else {
+                continue;
+            };
+            let chat = if record.source_id == "zuse" && record.confidence == "partial" {
+                by_chat.get(session).copied()
+            } else {
+                by_session
+                    .get(&(record.source_id.as_str(), session))
+                    .and_then(Option::as_deref)
+                    .and_then(|id| by_chat.get(id).copied())
+            };
+            let Some(path) = chat.and_then(|chat| {
+                chat.harness_session_cwd
+                    .as_deref()
+                    .filter(|p| !p.is_empty())
+                    .or_else(|| chat.cwd.as_deref().filter(|p| !p.is_empty()))
+                    .or_else(|| {
+                        chat.space_id
+                            .as_deref()
+                            .and_then(|id| space_paths.get(id).copied())
+                    })
+            }) else {
+                continue;
+            };
+            let target = cloned.get_or_insert_with(|| data.clone());
+            target.records[idx].project_path = Some(path.to_string());
+            target.records[idx].workspace_path = Some(path.to_string());
+        }
+        Ok(cloned)
     }
 }

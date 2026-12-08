@@ -142,6 +142,9 @@ const CLAUDE_SHARED_CREDENTIAL_KEYS: &[&str] = &[
 /// than this — the page's paint-then-refresh pair and Refresh mashing must
 /// not multiply provider calls (Anthropic's usage endpoint 429s eagerly).
 const FORCED_MIN_INTERVAL: Duration = Duration::from_secs(30);
+/// `agy usage --json` unpacks a large self-extracting bundle on every run, so
+/// forced refreshes re-probe Antigravity at most once every 5 minutes.
+const ANTIGRAVITY_FORCED_MIN_INTERVAL: Duration = Duration::from_secs(5 * 60);
 /// How long a live Claude credential read is reused (see
 /// [`AgentAccounts::read_claude_credentials_cached`]).
 const CLAUDE_CREDENTIALS_TTL: Duration = Duration::from_secs(10);
@@ -516,6 +519,9 @@ enum ProbeError {
     /// The credentials name a server (issuer, API or portal url) outside the
     /// provider's known hosts: nothing was sent.
     UntrustedEndpoint,
+    /// Local probe prerequisite missing or failed (e.g. `agy` CLI missing or too old).
+    #[serde(rename_all = "camelCase")]
+    Unavailable { message: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -545,6 +551,7 @@ impl ProbeError {
             ProbeError::Schema => "schema",
             ProbeError::NoCredentials { .. } => "no-credentials",
             ProbeError::UntrustedEndpoint => "untrusted-endpoint",
+            ProbeError::Unavailable { .. } => "unavailable",
         }
     }
 
@@ -574,6 +581,7 @@ impl ProbeError {
             // 404/400…: the request itself is wrong — retrying soon won't help.
             ProbeError::Http { .. } | ProbeError::Schema => Duration::from_secs(15 * 60),
             ProbeError::Network { .. } => Duration::from_secs(MIN),
+            ProbeError::Unavailable { .. } => Duration::from_secs(5 * 60),
             // Lifted early when the slot's credentials change (re-login, the
             // CLI refreshing its token) — see `UsageEntry::probe_due`.
             ProbeError::Unauthorized { .. }
@@ -612,7 +620,11 @@ struct UsageEntry {
 impl UsageEntry {
     /// Whether a forced list should probe this account now.
     fn probe_due(&self, credentials: &str, now: i64) -> bool {
-        if now - self.checked_at < FORCED_MIN_INTERVAL.as_millis() as i64 {
+        self.probe_due_with_interval(credentials, now, FORCED_MIN_INTERVAL)
+    }
+
+    fn probe_due_with_interval(&self, credentials: &str, now: i64, min_interval: Duration) -> bool {
+        if now - self.checked_at < min_interval.as_millis() as i64 {
             return false;
         }
         match (self.retry_at, &self.error) {
@@ -994,7 +1006,7 @@ impl AgentAccounts {
                     })
                 })
                 .collect();
-            self.refresh_usage(&targets).await;
+            self.refresh_usage(&targets, antigravity.as_ref()).await;
             // A probe can teach a slot who it is (Devin's key file names no
             // one): show that in this very list.
             for (harness, slots) in providers.iter_mut() {
@@ -1071,10 +1083,12 @@ impl AgentAccounts {
                 });
             }
         }
-        // Antigravity keeps exactly one login whose token zuse never reads:
-        // one active, unswitchable row, and no usage (it has no quota view).
+        // Antigravity keeps one active, unswitchable login whose quota is
+        // probed locally via `agy usage --json`.
         if let Some(login) = antigravity {
-            accounts.push(login.account());
+            let key = self.antigravity_usage_key(&login.method);
+            let entry = usage.get(&key);
+            accounts.push(login.account(entry, now));
         }
         self.note_logins(&accounts);
         Ok(AgentAccountsSnapshot { accounts, warnings })
@@ -1345,6 +1359,19 @@ impl AgentAccounts {
                         "Antigravity reported sign-out, but a login is still saved. Try again."
                             .into(),
                     ));
+                }
+                let prefix = usage_key(HarnessId::Antigravity, "");
+                let file = {
+                    let mut usage = lock(&self.inner.usage);
+                    usage.retain(|key, _| !key.starts_with(&prefix));
+                    UsageCacheFile {
+                        entries: usage.clone(),
+                    }
+                };
+                if let Ok(json) = serde_json::to_vec_pretty(&file)
+                    && self.inner.config.private_root().is_ok()
+                {
+                    let _ = write_file_atomic(&self.inner.config.usage_cache_file(), &json, true);
                 }
             }
             HarnessId::Opencode | HarnessId::Pi => {
@@ -2647,10 +2674,15 @@ impl AgentAccounts {
     /// usage cache (then disk). Accounts inside a backoff window, probed a
     /// moment ago, or already being probed by an overlapping list are left
     /// alone — they keep serving their last known usage.
-    async fn refresh_usage(&self, targets: &[(HarnessId, &Slot, bool)]) {
+    async fn refresh_usage(
+        &self,
+        targets: &[(HarnessId, &Slot, bool)],
+        antigravity: Option<&AntigravityLogin>,
+    ) {
         let now = now_ms();
         let mut probes = Vec::new();
         let mut claimed = Vec::new();
+        let mut antigravity_task: Option<(String, String, String)> = None;
         {
             let usage = lock(&self.inner.usage);
             let mut inflight = lock(&self.inner.inflight_probes);
@@ -2677,15 +2709,61 @@ impl AgentAccounts {
                     (key, credentials, result)
                 });
             }
+            if let Some(login) = antigravity {
+                let credentials = self.antigravity_usage_fingerprint(&login.method);
+                let key = antigravity_usage_key(&login.method, &credentials);
+                let due = usage.get(&key).is_none_or(|entry| {
+                    entry.probe_due_with_interval(
+                        &credentials,
+                        now,
+                        ANTIGRAVITY_FORCED_MIN_INTERVAL,
+                    )
+                });
+                if !due {
+                    tracing::debug!(
+                        provider = "antigravity",
+                        retry_at = ?usage.get(&key).and_then(|e| e.retry_at),
+                        "usage probe skipped (backoff or fresh)"
+                    );
+                } else if inflight.insert(key.clone()) {
+                    claimed.push(key.clone());
+                    antigravity_task = Some((key, credentials, login.method.clone()));
+                }
+            }
         }
         let _release = InflightGuard {
             set: &self.inner.inflight_probes,
             keys: claimed,
         };
-        if probes.is_empty() {
+        if probes.is_empty() && antigravity_task.is_none() {
             return;
         }
-        let results = futures::future::join_all(probes).await;
+        let (mut results, agy_result) =
+            futures::future::join(futures::future::join_all(probes), async {
+                if let Some((_pre_key, _pre_credentials, method)) = antigravity_task {
+                    let result = self.antigravity_usage(&method).await;
+                    if let Err(error) = &result
+                        && !matches!(error, ProbeError::NoCredentials { .. })
+                    {
+                        tracing::warn!(
+                            provider = "antigravity",
+                            class = error.class(),
+                            status = ?error.status(),
+                            backoff_s = error.backoff().as_secs(),
+                            "agent usage unavailable"
+                        );
+                    }
+                    let credentials = self.antigravity_usage_fingerprint(&method);
+                    let key = antigravity_usage_key(&method, &credentials);
+                    Some((key, credentials, result))
+                } else {
+                    None
+                }
+            })
+            .await;
+        if let Some(agy) = agy_result {
+            results.push(agy);
+        }
         let now = now_ms();
         let mut usage = lock(&self.inner.usage);
         for (key, credentials, result) in results {
@@ -2695,10 +2773,13 @@ impl AgentAccounts {
                 .record(result, credentials, now);
         }
         // Drop entries for accounts that no longer have a slot (forgotten).
-        let live: std::collections::HashSet<String> = targets
+        let mut live: std::collections::HashSet<String> = targets
             .iter()
             .map(|(harness, slot, _)| usage_key(*harness, &slot.account_key))
             .collect();
+        if let Some(login) = antigravity {
+            live.insert(self.antigravity_usage_key(&login.method));
+        }
         usage.retain(|key, _| live.contains(key));
         // Persist under the lock: overlapping lists must not interleave
         // writes of the same file.
@@ -2714,6 +2795,36 @@ impl AgentAccounts {
         if let Err(err) = persisted {
             tracing::warn!(error = %err, "agent usage cache write failed");
         }
+    }
+
+    fn antigravity_usage_key(&self, method: &str) -> String {
+        let fingerprint = self.antigravity_usage_fingerprint(method);
+        antigravity_usage_key(method, &fingerprint)
+    }
+
+    fn antigravity_usage_fingerprint(&self, method: &str) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(method.as_bytes());
+        if let Some(home) = self.inner.config.antigravity_home.as_deref() {
+            for rel in [
+                "antigravity-acp/settings.json",
+                "antigravity-acp/acp_token.json",
+                "antigravity-acp/acp_business_token.json",
+                "antigravity-acp/antigravity-oauth-token",
+                "antigravity-cli/antigravity-oauth-token",
+            ] {
+                if let Ok(meta) = std::fs::metadata(home.join(rel)) {
+                    hasher.update(rel.as_bytes());
+                    hasher.update(meta.len().to_le_bytes());
+                    if let Ok(mtime) = meta.modified()
+                        && let Ok(dur) = mtime.duration_since(std::time::UNIX_EPOCH)
+                    {
+                        hasher.update(dur.as_nanos().to_le_bytes());
+                    }
+                }
+            }
+        }
+        crate::repos::hex(&hasher.finalize())
     }
 
     /// One account's probe. Never touches the cache (see [`Self::refresh_usage`]).
@@ -3162,7 +3273,7 @@ impl AntigravityLogin {
     /// The account row. The token blob holds no identity (the server looks
     /// the email up per session and keeps it in memory), so the row names
     /// the kind of login instead of an address.
-    fn account(&self) -> AgentAccount {
+    fn account(&self, entry: Option<&UsageEntry>, now: i64) -> AgentAccount {
         let (label, plan, kind) = match self.method.as_str() {
             "oauth-personal" => ("Google account", None, AgentAuthKind::Oauth),
             "oauth-business" => (
@@ -3178,15 +3289,27 @@ impl AntigravityLogin {
             ),
             other => (other, None, AgentAuthKind::Oauth),
         };
+        let snapshot = entry.and_then(|e| e.usage.as_ref());
         AgentAccount {
             id: slot_id_for(HarnessId::Antigravity, &self.method),
             harness: HarnessId::Antigravity,
             email: None,
-            plan_label: plan.map(str::to_string),
+            plan_label: snapshot
+                .and_then(|u| u.plan_label.clone())
+                .or_else(|| plan.map(str::to_string)),
             active: true,
-            usage_windows: Vec::new(),
-            usage_fetched_at: None,
-            usage_error: None,
+            usage_windows: snapshot.map(|u| u.windows.clone()).unwrap_or_default(),
+            usage_fetched_at: entry.and_then(|e| e.fetched_at),
+            usage_error: entry.and_then(|entry| {
+                usage_error_message(
+                    HarnessId::Antigravity,
+                    None,
+                    true,
+                    entry.error.as_ref()?,
+                    entry,
+                    now,
+                )
+            }),
             display_name: Some(label.to_string()),
             organization: None,
             auth_kind: Some(kind),
@@ -3200,23 +3323,45 @@ impl AntigravityLogin {
 /// Detect Antigravity's login under `home` without reading any secret: the
 /// method its server saves on every successful sign-in (`settings.json`
 /// `auth.type`), and for Google sign-ins the PRESENCE of the token it stores —
-/// a Keychain item (`gemini` / `antigravity-acp[-business]`, metadata only)
-/// or its file fallback. Key-based methods keep the key in the environment,
-/// so the saved method is all there is. A first run saves no method; its
-/// default is the personal Google sign-in.
+/// a Keychain item (`gemini` / `antigravity-acp[-business]` or `antigravity-cli`,
+/// metadata only) or its file fallback. Key-based methods keep the key in the
+/// environment, so the saved method is all there is. A first run saves no
+/// method; its default is the personal Google sign-in.
 async fn detect_antigravity_login(home: &Path, keychain: bool) -> Option<AntigravityLogin> {
     let method = zuse_providers::acp::antigravity_saved_auth_method(home)
         .unwrap_or_else(|| "oauth-personal".into());
-    let token = match method.as_str() {
-        "oauth-personal" => Some(("acp_token.json", "antigravity-acp")),
-        "oauth-business" => Some(("acp_business_token.json", "antigravity-acp-business")),
-        _ => None,
+    let (files, keychain_accounts): (&[&str], &[&str]) = match method.as_str() {
+        "oauth-personal" => (
+            &[
+                "antigravity-acp/acp_token.json",
+                "antigravity-acp/antigravity-oauth-token",
+                "antigravity-cli/antigravity-oauth-token",
+            ],
+            &["antigravity-acp", "antigravity-cli"],
+        ),
+        "oauth-business" => (
+            &[
+                "antigravity-acp/acp_business_token.json",
+                "antigravity-acp/antigravity-oauth-token",
+            ],
+            &["antigravity-acp-business"],
+        ),
+        _ => (&[], &[]),
     };
-    if let Some((file, account)) = token
-        && !home.join("antigravity-acp").join(file).is_file()
-        && !(keychain && antigravity_keychain_item(account).await)
-    {
-        return None;
+    if !files.is_empty() {
+        let has_file = files.iter().any(|rel| home.join(rel).is_file());
+        let mut has_keychain = false;
+        if !has_file && keychain {
+            for account in keychain_accounts {
+                if antigravity_keychain_item(account).await {
+                    has_keychain = true;
+                    break;
+                }
+            }
+        }
+        if !has_file && !has_keychain {
+            return None;
+        }
     }
     Some(AntigravityLogin { method })
 }
@@ -3531,6 +3676,11 @@ fn usage_key(harness: HarnessId, account_key: &str) -> String {
     format!("{}:{account_key}", harness_slug(harness))
 }
 
+fn antigravity_usage_key(method: &str, fingerprint: &str) -> String {
+    let short = &fingerprint[..fingerprint.len().min(16)];
+    usage_key(HarnessId::Antigravity, &format!("{method}:{short}"))
+}
+
 /// A short digest of a slot's credential blob — tells "same token that was
 /// rejected" from "the CLI refreshed / the user re-logged in". Never the
 /// secret itself: this lands in the usage cache file.
@@ -3647,6 +3797,7 @@ fn usage_error_message(
         (HarnessId::ClaudeCode, _) => "Anthropic",
         (HarnessId::Codex, _) => "OpenAI",
         (HarnessId::Cursor, _) => "Cursor",
+        (HarnessId::Antigravity, _) => "Antigravity",
         (HarnessId::Grok, _) => "xAI",
         (HarnessId::Devin, _) => "Devin",
         (_, Some(key)) => stores::upstream_vendor(key),
@@ -3705,6 +3856,7 @@ fn usage_error_message(
         ProbeError::NoCredentials {
             why: NoCredentials::Unsupported,
         } => "No usage view for this login".to_string(),
+        ProbeError::Unavailable { message } => message.clone(),
         ProbeError::UntrustedEndpoint => {
             "Usage skipped — this login names a server zuse doesn't recognize".to_string()
         }

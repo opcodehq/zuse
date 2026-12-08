@@ -110,7 +110,7 @@ impl<'a> FileIconIdentity<'a> {
     pub fn file(path: &'a str) -> Self {
         Self {
             kind: FileIconKind::File,
-            name: path,
+            name: strip_line_suffix(path),
             expanded: false,
             language: None,
             mime_type: None,
@@ -256,7 +256,36 @@ pub(crate) fn has_specific_file_icon(path: &str) -> bool {
 }
 
 fn basename(path: &str) -> &str {
-    path.rsplit(['/', '\\']).next().unwrap_or(path)
+    strip_line_suffix(path)
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path)
+}
+
+/// Strip a trailing `:12`, `:12:5`, or `:12-50` line anchor so file-icon
+/// lookups see the real extension (`mod.rs:1-200` → `mod.rs`).
+fn strip_line_suffix(path: &str) -> &str {
+    let Some((head, tail)) = path.rsplit_once(':') else {
+        return path;
+    };
+    if head.is_empty() || tail.is_empty() {
+        return path;
+    }
+    let is_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if let Some((start, end)) = tail.split_once('-') {
+        if is_digits(start) && is_digits(end) {
+            return head;
+        }
+    } else if is_digits(tail) {
+        if let Some((head2, mid)) = head.rsplit_once(':')
+            && !head2.is_empty()
+            && is_digits(mid)
+        {
+            return head2;
+        }
+        return head;
+    }
+    path
 }
 
 fn definition_asset(definition: &str) -> Option<&'static str> {
