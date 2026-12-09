@@ -29,6 +29,7 @@ use anyhow::{Result, ensure};
 use identity::CloudIdentity as Auth;
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     sync::{Arc, OnceLock},
     time::Duration,
 };
@@ -408,9 +409,13 @@ pub(crate) fn native_history_cache_root() -> Option<std::path::PathBuf> {
             var("HOME").map(|home| std::path::PathBuf::from(home).join(".zuse/cache/cloud-history"))
         })
 }
+static CLEAR_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+const MAX_ETAG_CACHE_ENTRIES: usize = 64;
+
 /// Sign-out, and confirmed loss of access to the whole account feed.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn clear_native_history_cache() -> Result<()> {
+    CLEAR_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     sidebar_cache::clear_all();
     if let Some(root) = native_history_cache_root() {
         zuse_cloud_projection::reader::Reader::clear_native_cache(&root)?;
@@ -435,6 +440,8 @@ pub struct CloudApi {
     origin: reqwest::Url,
     http: reqwest::Client,
     history: zuse_cloud_projection::reader::Reader,
+    etag_cache:
+        std::sync::Mutex<HashMap<(String, Option<String>, &'static str), (u64, String, Value)>>,
     loopback: bool,
     hosted: bool,
     environments: environment::Manager,
@@ -465,6 +472,7 @@ impl CloudApi {
                 .timeout(Duration::from_secs(20))
                 .build()?,
             history,
+            etag_cache: std::sync::Mutex::new(HashMap::new()),
             loopback,
             hosted: false,
             environments: environment::Manager::default(),
@@ -556,6 +564,21 @@ impl CloudApi {
         query: &[(String, String)],
         verb: reqwest::Method,
     ) -> Result<(reqwest::StatusCode, Vec<u8>)> {
+        let (status, _, bytes) = self
+            .exchange_conditional(token, path, body, organization, query, verb, None)
+            .await?;
+        Ok((status, bytes))
+    }
+    async fn exchange_conditional(
+        &self,
+        token: &str,
+        path: &[&str],
+        body: Option<Value>,
+        organization: Option<&str>,
+        query: &[(String, String)],
+        verb: reqwest::Method,
+        if_none_match: Option<&str>,
+    ) -> Result<(reqwest::StatusCode, Option<String>, Vec<u8>)> {
         let mut url = self.origin.clone();
         url.path_segments_mut()
             .map_err(|_| anyhow::anyhow!("Cloud service configuration is invalid."))?
@@ -573,12 +596,25 @@ impl CloudApi {
         } else {
             request
         };
+        let request = if let Some(etag) = if_none_match {
+            request.header(reqwest::header::IF_NONE_MATCH, etag)
+        } else {
+            request
+        };
         let mut response = request
             .bearer_auth(token)
             .send()
             .await
             .map_err(|_| CloudUnreachable("Cloud service is unavailable. Try again."))?;
         let status = response.status();
+        let etag = response
+            .headers()
+            .get(reqwest::header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        if status == reqwest::StatusCode::NOT_MODIFIED {
+            return Ok((status, etag, Vec::new()));
+        }
         let mut bytes = Vec::new();
         while let Some(chunk) = response
             .chunk()
@@ -591,7 +627,105 @@ impl CloudApi {
             );
             bytes.extend_from_slice(&chunk);
         }
-        Ok((status, bytes))
+        Ok((status, etag, bytes))
+    }
+    fn clear_etag_cache(&self) {
+        self.etag_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+    fn etag_cached(
+        &self,
+        account: &str,
+        organization: Option<&str>,
+        route_key: &'static str,
+    ) -> Option<(String, Value)> {
+        let epoch = CLEAR_EPOCH.load(std::sync::atomic::Ordering::SeqCst);
+        let mut cache = self
+            .etag_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache.retain(|_, (entry_epoch, _, _)| *entry_epoch == epoch);
+        cache
+            .get(&(
+                account.to_owned(),
+                organization.map(str::to_owned),
+                route_key,
+            ))
+            .map(|(_, etag, value)| (etag.clone(), value.clone()))
+    }
+    fn etag_store(
+        &self,
+        account: &str,
+        organization: Option<&str>,
+        route_key: &'static str,
+        etag: String,
+        value: Value,
+    ) {
+        let epoch = CLEAR_EPOCH.load(std::sync::atomic::Ordering::SeqCst);
+        let mut cache = self
+            .etag_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache.retain(|_, (entry_epoch, _, _)| *entry_epoch == epoch);
+        let key = (
+            account.to_owned(),
+            organization.map(str::to_owned),
+            route_key,
+        );
+        if !cache.contains_key(&key) && cache.len() >= MAX_ETAG_CACHE_ENTRIES {
+            if let Some(evict) = cache.keys().next().cloned() {
+                cache.remove(&evict);
+            }
+        }
+        cache.insert(key, (epoch, etag, value));
+    }
+    async fn request_conditional_json(
+        &self,
+        token: &str,
+        account: &str,
+        organization: Option<&str>,
+        route_key: &'static str,
+        path: &[&str],
+    ) -> Result<Value> {
+        let cached = self.etag_cached(account, organization, route_key);
+        let (status, etag, bytes) = self
+            .exchange_conditional(
+                token,
+                path,
+                None,
+                organization,
+                &[],
+                reqwest::Method::GET,
+                cached.as_ref().map(|(tag, _)| tag.as_str()),
+            )
+            .await?;
+        if status == reqwest::StatusCode::NOT_MODIFIED {
+            if let Some((_, cached_value)) = cached {
+                return Ok(cached_value);
+            }
+            // Fallback if evicted concurrently: re-fetch unconditionally.
+            return self
+                .request_scoped_verb(token, path, None, organization, &[], reqwest::Method::GET)
+                .await;
+        }
+        if !status.is_success() {
+            let failure = CloudHttpFailure::from_body(status, &bytes);
+            if status.as_u16() == 401 || (status.as_u16() == 403 && withdraws_access(&failure)) {
+                self.clear_etag_cache();
+                #[cfg(not(target_arch = "wasm32"))]
+                if !self.hosted {
+                    sidebar_cache::clear_all();
+                }
+            }
+            return Err(failure.into());
+        }
+        let value: Value = serde_json::from_slice(&bytes)?;
+        if let Some(etag) = etag {
+            self.etag_store(account, organization, route_key, etag, value.clone());
+        }
+        Ok(value)
     }
     /// A request whose refusal the caller explains itself: any non-success answer is a
     /// [`CloudHttpFailure`] carrying the status and the body's error code, never one of the
@@ -1922,12 +2056,12 @@ impl CloudApi {
             }
             zuse_protocol::methods::CLOUD_CONTEXT => {
                 let value = self
-                    .request_scoped(
+                    .request_conditional_json(
                         &token,
-                        &["v1", "cloud", "context"],
-                        None,
+                        &account,
                         organization.as_deref(),
-                        &[],
+                        "context",
+                        &["v1", "cloud", "context"],
                     )
                     .await?;
                 json!({"accountId":account,"organizationId":organization,"ownerId":value["ownerId"],"apiOrigin":self.origin.as_str(),"projects":value["projects"],"agentCatalog":value["agentCatalog"],"providerAgentCatalogs":value["providerAgentCatalogs"],"computerCapabilities":value["computerCapabilities"],"commandAdmissionVersion":value["commandAdmissionVersion"],"launchAttachmentHoldVersion":value["launchAttachmentHoldVersion"],"launchAttachmentLimit":value["launchAttachmentLimit"],"agentConnections":value["agentConnections"]})
@@ -1961,12 +2095,12 @@ impl CloudApi {
             }
             LIST => {
                 let value = self
-                    .request_scoped(
+                    .request_conditional_json(
                         &token,
-                        &["v1", "cloud", "workspaces"],
-                        None,
+                        &account,
                         organization.as_deref(),
-                        &[],
+                        "workspaces",
+                        &["v1", "cloud", "workspaces"],
                     )
                     .await?;
                 // One row this build can't read never hides the others.
@@ -2753,6 +2887,190 @@ mod context_failure_tests {
             Some("cloud_lifecycle_runtime_update_required".into()),
         );
         assert!(update.to_string().contains("needs an update"));
+    }
+}
+
+#[cfg(test)]
+mod etag_cache_tests {
+    use super::*;
+    use axum::{
+        Router,
+        http::{HeaderMap, HeaderValue, StatusCode, header},
+        response::IntoResponse,
+        routing::get,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn cloud_api_reuses_304_etag_cache_isolates_scopes_and_clears_on_403() {
+        let version = Arc::new(AtomicUsize::new(1));
+        let force_denied = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let server_hits_200 = Arc::new(AtomicUsize::new(0));
+        let server_hits_304 = Arc::new(AtomicUsize::new(0));
+
+        let v = version.clone();
+        let denied = force_denied.clone();
+        let hits_200 = server_hits_200.clone();
+        let hits_304 = server_hits_304.clone();
+
+        let app = Router::new().route(
+            "/v1/cloud/workspaces",
+            get(move |headers: HeaderMap| {
+                let v = v.clone();
+                let denied = denied.clone();
+                let hits_200 = hits_200.clone();
+                let hits_304 = hits_304.clone();
+                async move {
+                    if denied.load(Ordering::SeqCst) {
+                        return (
+                            StatusCode::FORBIDDEN,
+                            axum::Json(json!({"error": "workspace_access_denied"})),
+                        )
+                            .into_response();
+                    }
+                    let org = headers
+                        .get("x-zuse-workspace")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("personal");
+                    let auth = headers
+                        .get(header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    let ver = v.load(Ordering::SeqCst);
+                    let etag = format!("W/\"{auth}-{org}-{ver}\"");
+                    if headers
+                        .get(header::IF_NONE_MATCH)
+                        .and_then(|v| v.to_str().ok())
+                        == Some(etag.as_str())
+                    {
+                        hits_304.fetch_add(1, Ordering::SeqCst);
+                        return (
+                            StatusCode::NOT_MODIFIED,
+                            [(header::ETAG, HeaderValue::from_str(&etag).unwrap())],
+                        )
+                            .into_response();
+                    }
+                    hits_200.fetch_add(1, Ordering::SeqCst);
+                    let body = serde_json::to_vec(&json!({
+                        "workspaces": [{
+                            "workspaceId": format!("ws-{org}-{ver}"),
+                            "rpcProtocol": "zuse-rpc-v1",
+                            "state": "paused",
+                        }]
+                    }))
+                    .unwrap();
+                    (
+                        StatusCode::OK,
+                        [
+                            (
+                                header::CONTENT_TYPE,
+                                HeaderValue::from_static("application/json"),
+                            ),
+                            (header::ETAG, HeaderValue::from_str(&etag).unwrap()),
+                        ],
+                        body,
+                    )
+                        .into_response()
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let api = CloudApi::hosted(&format!("http://{addr}")).unwrap();
+        let p1 = api
+            .request_conditional_json(
+                "tok-a",
+                "acc-a",
+                None,
+                "workspaces",
+                &["v1", "cloud", "workspaces"],
+            )
+            .await
+            .unwrap();
+        assert_eq!(p1["workspaces"][0]["workspaceId"], "ws-personal-1");
+        assert_eq!(server_hits_200.load(Ordering::SeqCst), 1);
+
+        // Repeat in same account+scope gets 304 Not Modified and cached payload.
+        let p2 = api
+            .request_conditional_json(
+                "tok-a",
+                "acc-a",
+                None,
+                "workspaces",
+                &["v1", "cloud", "workspaces"],
+            )
+            .await
+            .unwrap();
+        assert_eq!(p2, p1);
+        assert_eq!(server_hits_304.load(Ordering::SeqCst), 1);
+
+        // Org scope must NOT reuse personal scope cache.
+        let org1 = api
+            .request_conditional_json(
+                "tok-a",
+                "acc-a",
+                Some("org-1"),
+                "workspaces",
+                &["v1", "cloud", "workspaces"],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            org1["workspaces"][0]["workspaceId"],
+            "ws-organization:org-1-1"
+        );
+        assert_eq!(server_hits_200.load(Ordering::SeqCst), 2);
+
+        // Another account must NOT reuse acc-a cache.
+        let b1 = api
+            .request_conditional_json(
+                "tok-b",
+                "acc-b",
+                None,
+                "workspaces",
+                &["v1", "cloud", "workspaces"],
+            )
+            .await
+            .unwrap();
+        assert_eq!(b1["workspaces"][0]["workspaceId"], "ws-personal-1");
+        assert_eq!(server_hits_200.load(Ordering::SeqCst), 3);
+
+        // Server state update invalidates ETag and fetches 200 OK cleanly.
+        version.store(2, Ordering::SeqCst);
+        let p3 = api
+            .request_conditional_json(
+                "tok-a",
+                "acc-a",
+                None,
+                "workspaces",
+                &["v1", "cloud", "workspaces"],
+            )
+            .await
+            .unwrap();
+        assert_eq!(p3["workspaces"][0]["workspaceId"], "ws-personal-2");
+        assert_eq!(server_hits_200.load(Ordering::SeqCst), 4);
+
+        // Access withdrawal clears the ETag cache so a later call sends no If-None-Match.
+        force_denied.store(true, Ordering::SeqCst);
+        assert!(
+            api.request_conditional_json(
+                "tok-a",
+                "acc-a",
+                None,
+                "workspaces",
+                &["v1", "cloud", "workspaces"]
+            )
+            .await
+            .is_err()
+        );
+        assert!(api.etag_cached("acc-a", None, "workspaces").is_none());
+
+        task.abort();
     }
 }
 
