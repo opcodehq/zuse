@@ -2123,6 +2123,121 @@ mod tests {
         });
     }
 
+    /// Another computer's chat shows under this window's own sidebar and
+    /// controls; history records it with its computer, Back returns to this
+    /// computer, and settings opened from it open in this window.
+    #[gpui::test]
+    fn another_computers_chat_keeps_this_windows_chrome(cx: &mut TestAppContext) {
+        let (_dir, root, server, cx) = composer_menu_fixture(cx);
+        cx.update(|_, cx| {
+            root.update(cx, |root, cx| root.open_chat("local-chat".into(), cx));
+            root.update(cx, |root, cx| {
+                root.open_computer_chat(
+                    ComputerRow {
+                        computer: "server".into(),
+                        row: RowId::Chat("server-chat".into()),
+                    },
+                    cx,
+                )
+            });
+        });
+        settings_redraw(cx);
+        assert!(cx.debug_bounds("computer-surface").is_some());
+        assert!(
+            cx.debug_bounds("sidebar-column").is_some(),
+            "this window's sidebar"
+        );
+        assert!(cx.debug_bounds("conversation-column").is_some(), "its chat");
+        root.read_with(cx, |root, cx| {
+            assert_eq!(root.computers.focus(), Some(1));
+            assert_eq!(
+                *root.nav.current(),
+                NavEntry::ComputerChat(crate::computers::ChatRef::new("server", "server-chat"))
+            );
+            // The chat in front runs on its own computer's state.
+            assert_eq!(
+                root.computers.front(cx),
+                Some(crate::computers::ChatRef::new("server", "server-chat"))
+            );
+            assert_eq!(server.read(cx).route, Route::Chat);
+        });
+
+        // Settings asked for from its chat open in this window.
+        cx.update(|_, cx| {
+            server.update(cx, |server, cx| {
+                server.set_route(Route::Settings(SettingsSection::Harnesses), cx)
+            })
+        });
+        settings_redraw(cx);
+        root.read_with(cx, |root, cx| {
+            assert_eq!(root.route, Route::Settings(SettingsSection::Harnesses));
+            assert_eq!(server.read(cx).route, Route::Chat);
+            assert_eq!(root.settings_return_route, Route::Chat);
+        });
+        assert!(
+            cx.debug_bounds("settings-computer-picker").is_some(),
+            "a computer's settings say which computer they edit"
+        );
+        cx.update(|_, cx| root.update(cx, |root, cx| root.close_settings(cx)));
+        settings_redraw(cx);
+        assert!(cx.debug_bounds("computer-surface").is_some());
+
+        // Back crosses computers.
+        cx.update(|_, cx| root.update(cx, |root, cx| root.navigate_back(cx)));
+        settings_redraw(cx);
+        root.read_with(cx, |root, cx| {
+            assert_eq!(root.computers.focus(), None);
+            assert_eq!(*root.nav.current(), NavEntry::Chat("local-chat".into()));
+            assert_eq!(
+                root.computers.front(cx),
+                Some(crate::computers::ChatRef::local("local-chat"))
+            );
+        });
+        assert!(cx.debug_bounds("computer-surface").is_none());
+        cx.update(|_, cx| root.update(cx, |root, cx| root.navigate_forward(cx)));
+        settings_redraw(cx);
+        root.read_with(cx, |root, _| assert_eq!(root.computers.focus(), Some(1)));
+    }
+
+    /// One list across computers names each row's computer only once chats
+    /// from more than one are listed; a project on several computers is one
+    /// project, matched by repository identity.
+    #[test]
+    fn one_list_names_computers_and_merges_projects_by_repository() {
+        assert_eq!(
+            computer_layout(false, SidebarOrganization::InOneList),
+            ComputerLayout::OneList
+        );
+        assert_eq!(
+            computer_layout(true, SidebarOrganization::ByDevice),
+            ComputerLayout::OneList
+        );
+        assert_eq!(
+            computer_layout(false, SidebarOrganization::ByProject),
+            ComputerLayout::Projects
+        );
+        assert_eq!(
+            computer_layout(false, SidebarOrganization::ByDevice),
+            ComputerLayout::Groups
+        );
+        assert!(!rows_name_computers([3, 0, 0]));
+        assert!(rows_name_computers([3, 0, 1]));
+        assert!(!rows_name_computers([]));
+
+        let space = |device: &str, id: &str, repository: Option<&str>| -> zuse_protocol::Space {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "deviceId": device, "path": format!("/{device}/{id}"),
+                "createdAt": Utc::now(), "repositoryId": repository,
+            }))
+            .unwrap()
+        };
+        let here = space("laptop", "a", Some("github.com/acme/app"));
+        let there = space("desk", "b", Some("github.com/acme/app"));
+        let other = space("desk", "c", None);
+        assert_eq!(shared_project_key(&here), shared_project_key(&there));
+        assert_ne!(shared_project_key(&here), shared_project_key(&other));
+    }
+
     fn settings_click(selector: &'static str, cx: &mut gpui::VisualTestContext) {
         settings_redraw(cx);
         let point = cx

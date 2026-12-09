@@ -101,6 +101,7 @@ mod search_warm;
 mod session_handoff;
 mod session_info;
 mod settings_cloud;
+mod settings_computers;
 pub(crate) use remote_workspaces::shared_project_key;
 pub(crate) use settings_cloud::SETUP_PROJECT_FLAG;
 mod agent_usage;
@@ -2537,6 +2538,12 @@ pub struct Shell {
     shortcuts_page: Option<Entity<ShortcutsPage>>,
     accounts_page: Option<Entity<AccountsPage>>,
     harnesses_page: Option<Entity<HarnessesPage>>,
+    /// Which computer the computer settings pages edit.
+    settings_target: settings_computers::SettingsTarget,
+    settings_computer_select: settings::widgets::SelectState,
+    /// Other computers' Providers pages and plugins cards, by computer key.
+    computer_harnesses: std::collections::HashMap<String, Entity<HarnessesPage>>,
+    computer_plugins: std::collections::HashMap<String, Entity<settings::plugins::PluginsCard>>,
     defaults_page: Option<Entity<settings::defaults::DefaultsPage>>,
     shortcuts_sub: Option<Subscription>,
     notifications_sub: Option<Subscription>,
@@ -3338,6 +3345,10 @@ impl Shell {
             shortcuts_page: None,
             accounts_page: None,
             harnesses_page: None,
+            settings_target: Default::default(),
+            settings_computer_select: Default::default(),
+            computer_harnesses: Default::default(),
+            computer_plugins: Default::default(),
             defaults_page: None,
             shortcuts_sub: None,
             notifications_sub: None,
@@ -6446,7 +6457,11 @@ impl Shell {
             });
             return;
         }
-        self.activate_sidebar_computer(cx);
+        // A computer's surface coming to its chat brings it in front. This
+        // window's own pages leave whatever chat is in front alone.
+        if self.sidebar_owner.is_some() {
+            self.activate_sidebar_computer(cx);
+        }
         self.record_route(route, cx);
         // Your computers refreshes only while it is the page on screen.
         if let Some(page) = self.cloud_computers_page.clone() {
@@ -7071,7 +7086,7 @@ impl Shell {
             }
 
             SettingsSection::Plugins => {
-                let card = settings::plugins::PluginsCard::shared(self.state.clone(), cx);
+                let card = self.computer_plugins_card(cx);
                 let theme = Theme::of(cx).for_settings_surface();
                 div()
                     .id("plugins-settings")
@@ -7141,16 +7156,7 @@ impl Shell {
                     None => Empty.into_any_element(),
                 }
             }
-            SettingsSection::Harnesses => {
-                if self.harnesses_page.is_none() {
-                    let state = self.state.clone();
-                    self.harnesses_page = Some(cx.new(|cx| HarnessesPage::new(state, cx)));
-                }
-                match &self.harnesses_page {
-                    Some(page) => page.clone().into_any_element(),
-                    None => Empty.into_any_element(),
-                }
-            }
+            SettingsSection::Harnesses => self.computer_harnesses_page(cx),
             SettingsSection::Agents => {
                 if self.accounts_page.is_none() {
                     let state = self.state.clone();
@@ -9656,6 +9662,17 @@ impl Shell {
         settings::widgets::set_sidebar_width(sidebar_width, cx);
         let nav = self.render_settings_nav(section, &theme, window, cx);
         let outlet = self.settings_outlet(section, window, cx);
+        // Settings that live on a computer say which one they edit.
+        let outlet = match self.render_settings_computer_picker(section, cx) {
+            Some(picker) => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(picker)
+                .child(div().flex_1().min_h_0().child(outlet))
+                .into_any_element(),
+            None => outlet,
+        };
         let back = div()
             .id("settings-back")
             .debug_selector(|| "settings-back".into())
