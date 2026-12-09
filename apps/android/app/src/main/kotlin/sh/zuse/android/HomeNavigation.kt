@@ -31,6 +31,7 @@ internal enum class HomeTab(val title: String, val icon: ImageVector) {
 }
 
 /** The same five destinations as iPhone. Detail pages own their composer and hide this bar. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun HomePane(
     workspace: WorkspaceViewModel,
@@ -42,15 +43,44 @@ internal fun HomePane(
     onSignIn: () -> Unit,
     onNewChat: () -> Unit,
     onOpen: (ChatRow) -> Unit,
+    layout: ShellLayout = ShellLayout.Phone,
 ) {
     var tab by rememberSaveable { mutableStateOf(HomeTab.Chats) }
+    /** The tab search was opened from, which closing it returns to. */
+    var beforeSearch by rememberSaveable { mutableStateOf(HomeTab.Chats) }
+    val tablet = layout != ShellLayout.Phone
     var search by rememberSaveable { mutableStateOf("") }
     /** How deep the tab's own stack is; a pushed page owns the screen and hides the tab bar. */
     var depth by remember { mutableIntStateOf(0) }
     LaunchedEffect(tab) { depth = 0 }
-    Column(Modifier.fillMaxSize()) {
+    val typing = WindowInsets.isImeVisible
+    val select = { next: HomeTab ->
+        if (next == HomeTab.Search && tab != HomeTab.Search) beforeSearch = tab
+        tab = next
+    }
+    Box(Modifier.fillMaxSize()) {
+    Column(
+        Modifier.fillMaxSize()
+            // Lists end clear of the floating tab pill.
+            .padding(bottom = if (tablet && depth == 0 && !typing) TabletBarClearance else 0.dp)
+    ) {
         Box(Modifier.weight(1f)) {
-            when (tab) {
+            if (tab == HomeTab.Search && tablet)
+                    ZapperStack(workspace, { depth = it }) { push ->
+                        TabletSearch(
+                            workspace,
+                            search,
+                            { search = it },
+                            close = {
+                                search = ""
+                                tab = beforeSearch
+                            },
+                            openChat = onOpen,
+                            openIssue = { push(ZapperRoute.Issue(it.zapperID, it.issue.id)) },
+                            bottomPadding = 16.dp,
+                        )
+                    }
+            else when (tab) {
                 HomeTab.Chats,
                 HomeTab.Search ->
                     Column {
@@ -111,7 +141,7 @@ internal fun HomePane(
                             tab = HomeTab.Chats
                         }
                     }
-                HomeTab.Zappers -> ZappersTab(workspace, onPair) { depth = it }
+                HomeTab.Zappers -> ZappersTab(workspace, onPair, { depth = it }, outline = tablet)
                 HomeTab.PRs -> PullRequestsTab(workspace, onPair) { depth = it }
             }
         }
@@ -141,7 +171,9 @@ internal fun HomePane(
                 }
             }
         }
-        if (depth == 0) NativeTabBar(tab) { tab = it }
+        if (depth == 0 && !tablet) NativeTabBar(tab, select)
+    }
+    if (tablet) TabletTabBarOverlay(workspace, tab, depth == 0, select)
     }
 }
 

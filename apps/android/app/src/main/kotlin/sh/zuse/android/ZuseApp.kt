@@ -45,7 +45,17 @@ import sh.zuse.core.*
 
 @Composable
 fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
-    val navigator = rememberListDetailPaneScaffoldNavigator<String>()
+    val layout = rememberShellLayout()
+    val adaptive = calculatePaneScaffoldDirective(androidx.compose.material3.adaptive.currentWindowAdaptiveInfo())
+    val directive =
+        when (layout) {
+            ShellLayout.Phone -> adaptive.copy(defaultPanePreferredWidth = 360.dp)
+            // Every tablet tab is one full-width list; what it opens covers the window.
+            ShellLayout.Tablet -> adaptive.copy(maxHorizontalPartitions = 1, defaultPanePreferredWidth = 360.dp)
+            // The sidebar and its list sit beside the conversation.
+            ShellLayout.Regular -> adaptive.copy(maxHorizontalPartitions = 2, defaultPanePreferredWidth = 633.dp)
+        }
+    val navigator = rememberListDetailPaneScaffoldNavigator<String>(scaffoldDirective = directive)
     val scope = rememberCoroutineScope()
     var settings by rememberSaveable { mutableStateOf(false) }
     var settingsPage by rememberSaveable { mutableStateOf("home") }
@@ -90,6 +100,7 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
         }
     }
     BackHandler(navigator.canNavigateBack()) { back() }
+
     // Pull request links tapped outside a chat's panes open over the app.
     CompositionLocalProvider(LocalPullRequestOpener provides { workspace.pullRequests.linked = it }) {
     Scaffold(
@@ -98,28 +109,44 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
     ) { insets ->
         ListDetailPaneScaffold(
             modifier = Modifier.padding(insets).consumeWindowInsets(insets).fillMaxSize(),
-            directive = navigator.scaffoldDirective.copy(defaultPanePreferredWidth = 360.dp),
+            directive = directive,
             value = navigator.scaffoldValue,
             listPane = {
                 AnimatedPane {
-                    HomePane(
-                        workspace,
-                        showSelection =
-                            navigator.scaffoldValue[ListDetailPaneScaffoldRole.Detail] !=
-                                PaneAdaptedValue.Hidden,
-                        onSettings = openSettings,
-                        openUri = openUri,
-                        onComputers = { computers = "list" },
-                        onPair = { computers = "add" },
-                        onSignIn = { workspace.signIn(openUri) },
-                        onNewChat = startNewChat,
-                        onOpen = { row ->
-                            workspace.openChat(row)
-                            scope.launch {
-                                navigator.navigateTo(ListDetailPaneScaffoldRole.Detail, row.chatId)
-                            }
-                        },
-                    )
+                    val showSelection =
+                        navigator.scaffoldValue[ListDetailPaneScaffoldRole.Detail] !=
+                            PaneAdaptedValue.Hidden
+                    val open = { row: ChatRow ->
+                        workspace.openChat(row)
+                        scope.launch {
+                            navigator.navigateTo(ListDetailPaneScaffoldRole.Detail, row.chatId)
+                        }
+                        Unit
+                    }
+                    if (layout == ShellLayout.Regular)
+                        RegularHome(
+                            workspace,
+                            showSelection = showSelection,
+                            onSettings = openSettings,
+                            onComputers = { computers = "list" },
+                            onPair = { computers = "add" },
+                            onSignIn = { workspace.signIn(openUri) },
+                            onNewChat = startNewChat,
+                            onOpen = open,
+                        )
+                    else
+                        HomePane(
+                            workspace,
+                            showSelection = showSelection,
+                            onSettings = openSettings,
+                            openUri = openUri,
+                            onComputers = { computers = "list" },
+                            onPair = { computers = "add" },
+                            onSignIn = { workspace.signIn(openUri) },
+                            onNewChat = startNewChat,
+                            onOpen = open,
+                            layout = layout,
+                        )
                 }
             },
             detailPane = {
@@ -609,7 +636,7 @@ private fun ProjectHeader(title: String, place: String?, folded: Boolean, toggle
 private val warning = Color(0xFFC98A1B)
 
 @Composable
-private fun ChatListRow(row: ChatRow, selected: Boolean, onClick: () -> Unit) {
+internal fun ChatListRow(row: ChatRow, selected: Boolean, onClick: () -> Unit) {
     val label =
         when (row.status) {
             ChatStatus.Working -> "Working…"

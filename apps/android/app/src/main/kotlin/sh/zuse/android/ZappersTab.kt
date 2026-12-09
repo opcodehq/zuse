@@ -109,8 +109,14 @@ internal fun ZapperPage(
 
 /** The Zappers tab: one row per Zapper, like a message list. Opening one opens its conversation. */
 @Composable
-internal fun ZappersTab(workspace: WorkspaceViewModel, onPair: () -> Unit, onDepth: (Int) -> Unit = {}) {
-    ZapperStack(workspace, onDepth) { push -> ZappersListScreen(workspace, onPair, push) }
+internal fun ZappersTab(
+    workspace: WorkspaceViewModel,
+    onPair: () -> Unit,
+    onDepth: (Int) -> Unit = {},
+    /** Full-width tablet list: each Zapper's threads fold under it. */
+    outline: Boolean = false,
+) {
+    ZapperStack(workspace, onDepth) { push -> ZappersListScreen(workspace, onPair, push, outline) }
 }
 
 private enum class ZapperFilter(val label: String) {
@@ -120,7 +126,13 @@ private enum class ZapperFilter(val label: String) {
 }
 
 @Composable
-private fun ZappersListScreen(workspace: WorkspaceViewModel, onPair: () -> Unit, push: (ZapperRoute) -> Unit) {
+private fun ZappersListScreen(
+    workspace: WorkspaceViewModel,
+    onPair: () -> Unit,
+    push: (ZapperRoute) -> Unit,
+    outline: Boolean = false,
+) {
+    var expanded by rememberSaveable { mutableStateOf(listOf<String>()) }
     val store = workspace.zappers
     var filter by rememberSaveable { mutableStateOf(ZapperFilter.Active) }
     var menu by remember { mutableStateOf(false) }
@@ -185,9 +197,29 @@ private fun ZappersListScreen(workspace: WorkspaceViewModel, onPair: () -> Unit,
                             NativeFilterChip(filter.label, "Show active Zappers again") { filter = ZapperFilter.Active }
                         }
                     }
-                items(visible, key = { it.id }) { zapper ->
-                    ZapperListRow(workspace, zapper, push)
-                }
+                if (outline)
+                    items(ZapperOutline.rows(visible, expanded.toSet(), store::rank), key = { it.key }) { row ->
+                        Box(Modifier.padding(horizontal = 20.dp)) {
+                            when (row) {
+                                is ZapperOutlineRow.Head ->
+                                    ZapperOutlineHead(
+                                        workspace,
+                                        row,
+                                        toggle = {
+                                            val id = row.zapper.id
+                                            expanded = if (id in expanded) expanded - id else expanded + id
+                                        },
+                                        onLongClick = { push(ZapperRoute.Overview(row.zapper.id)) },
+                                    )
+                                is ZapperOutlineRow.Thread ->
+                                    ZapperOutlineThread(workspace, row) { push(ZapperRoute.Overview(row.zapper.id)) }
+                            }
+                        }
+                    }
+                else
+                    items(visible, key = { it.id }) { zapper ->
+                        ZapperListRow(workspace, zapper, push)
+                    }
                 if (visible.isEmpty())
                     item("empty") {
                         ZappersEmptyState(workspace, filter, onPair) { idea ->
