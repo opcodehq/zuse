@@ -534,7 +534,7 @@ impl Shell {
     /// computer (only then can a local app open it).
     pub(super) fn open_in_path(&self, cx: &App) -> Option<(String, bool)> {
         // A cloud chat opens where its repository syncs on this computer.
-        if let Some(conversation) = self.front.cloud() {
+        if let Some(conversation) = self.chat.front.cloud() {
             return conversation
                 .read(cx)
                 .synced_folder()
@@ -553,22 +553,22 @@ impl Shell {
 
     /// Detect the apps again (the menu refreshes on every open).
     pub(super) fn refresh_open_targets(&mut self, cx: &mut Context<Self>) {
-        if self.open_in.loading {
+        if self.chat.open_in.loading {
             return;
         }
-        self.open_in.loading = !self.open_in.detected;
+        self.chat.open_in.loading = !self.chat.open_in.detected;
         let cache = self.open_in_icon_cache();
         let detect = cx
             .background_executor()
             .spawn(async move { (detect_targets(&cache), super::ssh_open::detect(&cache)) });
-        self.open_in.task = Some(cx.spawn(async move |this, cx| {
+        self.chat.open_in.task = Some(cx.spawn(async move |this, cx| {
             let (targets, ssh_targets) = detect.await;
             this.update(cx, |this, cx| {
-                this.open_in.targets = targets;
-                this.open_in.ssh_targets = ssh_targets;
-                this.open_in.loading = false;
-                this.open_in.detected = true;
-                this.open_in.task = None;
+                this.chat.open_in.targets = targets;
+                this.chat.open_in.ssh_targets = ssh_targets;
+                this.chat.open_in.loading = false;
+                this.chat.open_in.detected = true;
+                this.chat.open_in.task = None;
                 cx.notify();
             })
             .ok();
@@ -577,14 +577,14 @@ impl Shell {
     }
 
     pub(super) fn ensure_open_targets(&mut self, cx: &mut Context<Self>) {
-        if !self.open_in.detected && self.open_in.task.is_none() {
+        if !self.chat.open_in.detected && self.chat.open_in.task.is_none() {
             self.refresh_open_targets(cx);
         }
     }
 
     pub(super) fn close_open_in(&mut self, cx: &mut Context<Self>) {
-        if self.open_in.menu.begin_close() {
-            popover::reap_popup(cx, |shell: &mut Self| &mut shell.open_in.menu);
+        if self.chat.open_in.menu.begin_close() {
+            popover::reap_popup(cx, |shell: &mut Self| &mut shell.chat.open_in.menu);
         }
         cx.notify();
     }
@@ -592,7 +592,7 @@ impl Shell {
     /// The targets the menu lists: none for a workspace on another device.
     fn open_in_menu_targets(&self, cx: &App) -> Vec<OpenTarget> {
         match self.open_in_path(cx) {
-            Some((_, true)) => self.open_in.targets.clone(),
+            Some((_, true)) => self.chat.open_in.targets.clone(),
             _ => Vec::new(),
         }
     }
@@ -668,7 +668,7 @@ impl Shell {
         event: &gpui::KeyDownEvent,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.open_in.menu.is_open() {
+        if !self.chat.open_in.menu.is_open() {
             return false;
         }
         let keystroke = &event.keystroke;
@@ -711,14 +711,15 @@ impl Shell {
     ) -> Option<AnyElement> {
         let (_, local) = self.open_in_path(cx)?;
         self.ensure_open_targets(cx);
-        let open = self.open_in.menu.get().is_some();
+        let open = self.chat.open_in.menu.get().is_some();
         let primary = self
+            .chat
             .open_in
             .targets
             .iter()
             .find(|t| t.id == "finder")
             .cloned();
-        let primary_glyph = match (&primary, self.open_in.loading) {
+        let primary_glyph = match (&primary, self.chat.open_in.loading) {
             (_, true) => loaders::mini_glyph_spinner(
                 "open-in-loading",
                 2.0,
@@ -762,16 +763,16 @@ impl Shell {
                 MouseButton::Left,
                 cx.listener(|this, _, window, _| {
                     window.prevent_default();
-                    this.open_in.menu.note_trigger_press();
+                    this.chat.open_in.menu.note_trigger_press();
                 }),
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
-                if this.open_in.menu.take_press_was_open() {
+                if this.chat.open_in.menu.take_press_was_open() {
                     this.close_open_in(cx);
                 } else {
                     this.refresh_open_targets(cx);
-                    this.open_in.menu.open(());
+                    this.chat.open_in.menu.open(());
                     cx.notify();
                 }
             }))
@@ -799,7 +800,7 @@ impl Shell {
                     ),
             );
         if open {
-            let closing = self.open_in.menu.closing_since();
+            let closing = self.chat.open_in.menu.closing_since();
             let menu = self.render_open_in_menu(theme, local, cx);
             trigger = trigger.relative().child(popover::anchored_menu_below_end(
                 "open-in-menu",
@@ -898,10 +899,10 @@ pub(crate) fn fixture_targets() -> Vec<OpenTarget> {
 impl Shell {
     /// A fixed target list for review captures (no detection, no icons).
     pub(super) fn fixture_open_in_menu(&mut self, cx: &mut Context<Self>) {
-        self.open_in.targets = fixture_targets();
-        self.open_in.detected = true;
-        self.open_in.loading = false;
-        self.open_in.menu.open(());
+        self.chat.open_in.targets = fixture_targets();
+        self.chat.open_in.detected = true;
+        self.chat.open_in.loading = false;
+        self.chat.open_in.menu.open(());
         cx.notify();
     }
 }

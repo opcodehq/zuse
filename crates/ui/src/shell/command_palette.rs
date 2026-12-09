@@ -140,11 +140,11 @@ impl<T: Default> WorkspaceQuery<T> {
 
 /// The focused chat's workspace connection, when it has one.
 fn palette_workspace(shell: &Shell, cx: &App) -> Option<WorkspaceFilesClient> {
-    if shell.active_chat.is_empty() {
+    if shell.chat.active_chat.is_empty() {
         return None;
     }
     let state = shell.state.read(cx);
-    let context = FilesRequestContext::for_chat(state, &shell.active_chat)?;
+    let context = FilesRequestContext::for_chat(state, &shell.chat.active_chat)?;
     Some(WorkspaceFilesClient::new(state.engine()?.clone(), context))
 }
 
@@ -706,7 +706,7 @@ impl Shell {
         let recent_files = |limit| {
             let mut seen = std::collections::HashSet::new();
             let opened = self
-                .recent_files(&self.active_chat)
+                .recent_files(&self.chat.active_chat)
                 .map(|path| (path.clone(), false));
             let changed = palette
                 .files
@@ -786,7 +786,9 @@ impl Shell {
         let mut chats: Vec<_> = state
             .chats
             .iter()
-            .filter(|chat| chat.is_top_level() && !chat.archived && chat.id != self.active_chat)
+            .filter(|chat| {
+                chat.is_top_level() && !chat.archived && chat.id != self.chat.active_chat
+            })
             .filter(|chat| !state.attention_quiet(&chat.id, now))
             .collect();
         chats
@@ -970,24 +972,26 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.active_chat.is_empty() {
+        if self.chat.active_chat.is_empty() {
             return;
         }
         if is_dir {
             self.add_files_surface(window, cx);
-            if let Some(files) = self.files.get(&self.panel_key(cx)).cloned() {
+            if let Some(files) = self.chat.files.get(&self.panel_key(cx)).cloned() {
                 files.update(cx, |files, cx| files.reveal_file_explicit(path, cx));
             }
             return;
         }
         let key = self.panel_key(cx);
-        let was_open = self.panels.get(&key).changes_open;
+        let was_open = self.chat.panels.get(&key).changes_open;
         let from = self.right_target(cx);
-        self.panels.update(&key, |panel| panel.changes_open = true);
+        self.chat
+            .panels
+            .update(&key, |panel| panel.changes_open = true);
         if !was_open {
-            self.right_tween = Some(WidthTween::new(from, self.right_target(cx)));
+            self.chat.right_tween = Some(WidthTween::new(from, self.right_target(cx)));
         }
-        let owner = (self.active_chat.clone(), self.state.clone());
+        let owner = (self.chat.active_chat.clone(), self.state.clone());
         self.add_file_surface_at(owner, path, location, window, cx);
     }
 

@@ -17,7 +17,7 @@ impl Shell {
     /// Whether a pull request opens in the focused session's pane: on the
     /// chat route, with a session (not the new-session canvas) in focus.
     pub(super) fn chat_pull_requests_available(&self) -> bool {
-        matches!(self.route, Route::Chat) && !self.active_chat.is_empty()
+        matches!(self.route, Route::Chat) && !self.chat.active_chat.is_empty()
     }
 
     /// Open `url` as a tab in the focused session's pane, or activate the
@@ -41,9 +41,10 @@ impl Shell {
             return;
         }
         let key = self.panel_key(cx);
-        let existing = self.right_tabs.get(&key).and_then(|tabs| {
+        let existing = self.chat.right_tabs.get(&key).and_then(|tabs| {
             tabs.iter().copied().find(|surface| match surface {
                 RightSurface::PullRequest(id) => self
+                    .chat
                     .chat_pull_requests
                     .get(id)
                     .is_some_and(|tab| tab.url == url),
@@ -53,8 +54,8 @@ impl Shell {
         let surface = match existing {
             Some(surface) => surface,
             None => {
-                self.chat_pull_request_seq += 1;
-                let id = self.chat_pull_request_seq;
+                self.chat.chat_pull_request_seq += 1;
+                let id = self.chat.chat_pull_request_seq;
                 let page = cx.new(|cx| {
                     let mut page = PullRequestDetailPage::new(
                         self.conversation_state(cx),
@@ -65,21 +66,21 @@ impl Shell {
                         window,
                         cx,
                     );
-                    page.watch_in_chat(self.active_chat.clone(), cx);
+                    page.watch_in_chat(self.chat.active_chat.clone(), cx);
                     page
                 });
                 let subscription = cx.observe(&page, |_, _, cx| cx.notify());
-                self.chat_pull_requests.insert(
+                self.chat.chat_pull_requests.insert(
                     id,
                     ChatPullRequest {
                         url,
-                        chat_id: self.active_chat.clone(),
+                        chat_id: self.chat.active_chat.clone(),
                         page,
                         _subscription: subscription,
                     },
                 );
                 let surface = RightSurface::PullRequest(id);
-                self.right_tabs.entry(key).or_default().push(surface);
+                self.chat.right_tabs.entry(key).or_default().push(surface);
                 surface
             }
         };
@@ -93,6 +94,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         for tab in self
+            .chat
             .chat_pull_requests
             .values()
             .filter(|tab| tab.chat_id == chat)
@@ -122,7 +124,7 @@ impl Shell {
         id: u64,
         cx: &App,
     ) -> Option<(SharedString, SharedString)> {
-        let page = self.chat_pull_requests.get(&id)?.page.read(cx);
+        let page = self.chat.chat_pull_requests.get(&id)?.page.read(cx);
         let (number, title) = page.identity();
         let detail = match number {
             Some(number) => format!("#{number} {title}"),
@@ -132,7 +134,8 @@ impl Shell {
     }
 
     pub(super) fn chat_pull_request_loading(&self, id: u64, cx: &App) -> bool {
-        self.chat_pull_requests
+        self.chat
+            .chat_pull_requests
             .get(&id)
             .is_some_and(|tab| tab.page.read(cx).is_loading())
     }
@@ -144,7 +147,7 @@ impl Shell {
         id: u64,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let page = self.chat_pull_requests.get(&id)?.page.clone();
+        let page = self.chat.chat_pull_requests.get(&id)?.page.clone();
         let toolbar = page.update(cx, |page, cx| page.toolbar(cx));
         Some(
             div()

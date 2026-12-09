@@ -2337,31 +2337,9 @@ fn dismiss_update_prompt(cx: &mut App) {
     }
 }
 
-pub struct Shell {
-    sidebar_undo: Option<sidebar_undo::Undo>,
-    /// What the sidebar keeps between frames for each computer's rows, by key.
-    computer_rows: std::collections::HashMap<String, computer_rows::ComputerRows>,
-    /// What rows call each computer while the list holds chats from several.
-    row_computer_names: std::collections::HashMap<String, String>,
-    sidebar_undoing: bool,
-    computer_jump_hints: bool,
-    /// Every computer this window holds a connection to. On a remote
-    /// computer's shell, a follower of the root shell's.
-    computers: crate::computers::Computers,
-    /// The key of the computer this shell's state belongs to
-    /// ([`crate::computers::LOCAL`] for this computer).
-    computer_key: String,
-    /// On another computer's surface: the width of its window's sidebar this
-    /// frame, which the surface lays out beside.
-    surface_sidebar: std::rc::Rc<std::cell::Cell<Option<f32>>>,
-    sidebar_project_catalog: Vec<zuse_protocol::Space>,
-    sidebar_owner: Option<gpui::WeakEntity<Shell>>,
-    sidebar_is_active: bool,
-    local_computer_collapsed: bool,
-    update_restart: Option<update_restart::RestartPlan>,
-    update_restart_task: Option<Task<()>>,
-    zapper_ui: zappers::ZapperUi,
-    state: Entity<AppState>,
+/// One computer's chat area: its conversation, tabs, composer and side
+/// panels, with the subscriptions that feed them (see internal-docs/computers.md).
+pub(super) struct ChatArea {
     /// The cloud conversation in front, if any (see `show_front`).
     front: front_conversation::FrontConversation,
     /// Rerenders a chat's machine image draft bar as its proposals load.
@@ -2370,33 +2348,8 @@ pub struct Shell {
     cloud_tabs: cloud_tabs::CloudTabs,
     /// Live status reports from every open cloud conversation.
     cloud_activity: cloud_activity::CloudActivity,
-    desktop_import: Entity<crate::desktop_import::Onboarding>,
-    onboarding: Entity<crate::onboarding::Wizard>,
-    /// A chat onboarding asked to open before its row synced in.
-    pending_open_chat: Option<String>,
-    sidebar_pane: Entity<SidebarPane>,
-    sidebar_controls: Entity<zuse_viewport::sidebar_controls::SidebarControls>,
-    workspace_sidebar_focus: FocusHandle,
-    sidebar_control_tasks: std::collections::HashMap<u64, Task<()>>,
     transcript: Entity<Transcript>,
     composer: Entity<Composer>,
-    /// The window's voice orchestrator: independent of the selected chat.
-    voice: Entity<crate::voice::VoiceController>,
-    /// Sidebar footer orb (session live) and the full-window stage's orb.
-    voice_stage_orb: Entity<crate::orb::Orb>,
-    /// Above the composer, only while the orchestrator's own chat is open.
-    voice_composer_orb: Entity<crate::orb::Orb>,
-    /// The stage caption's streaming veil (shared with mobile).
-    voice_caption: zuse_veil::CaptionVeil,
-    voice_stage_focus: FocusHandle,
-    voice_stage_was_open: bool,
-    /// Last rendered route, used to distinguish navigation from staying in Settings.
-    voice_stage_route: Route,
-    voice_stage_changed_at: Option<std::time::Instant>,
-    /// The chat selected when the stage opened; picking another closes it.
-    voice_stage_selection: Option<String>,
-    _voice_observation: gpui::Subscription,
-    _voice_catalog: gpui::Subscription,
     /// Measured height of the bottom chrome stack (status strip + composer +
     /// terminal dock) the full-height transcript scrolls under. Paint-time
     /// measurement schedules another frame whenever this value changes.
@@ -2407,29 +2360,6 @@ pub struct Shell {
     bottom_stack_has_composer: std::rc::Rc<std::cell::Cell<bool>>,
     /// Shared route clock and measured prepaint geometry for the persistent composer.
     composer_dock: crate::composer_dock::SharedDock,
-    new_thread_artwork_ready: crate::new_thread_background_effects::Readiness,
-    /// The Pinned disclosure: open by default, session-transient.
-    pub(super) pinned_open: bool,
-    /// Ephemeral collapsed project/device sections, keyed by organization + id.
-    pub(super) sidebar_collapsed_groups: std::collections::HashSet<String>,
-    /// Thread lists the user opened with "Show more", until "Show less".
-    sidebar_threads_expanded: std::collections::HashSet<String>,
-    /// How many threads the single list shows before "Show more".
-    sidebar_fit: std::rc::Rc<sidebar_fit::SidebarFit>,
-    /// The hovered row's "…" button, where its actions menu opens.
-    sidebar_more_anchor: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>,
-    /// In-flight disclosure tweens, shared by project/device groups and Pinned.
-    pub(super) sidebar_disclosure_motion:
-        std::collections::HashMap<String, SidebarDisclosureMotion>,
-    /// Disclosures a reveal (an inline rename of a hidden row) just opened;
-    /// each starts its motion on the render that knows its height.
-    pub(super) sidebar_reveal_motions: std::collections::HashSet<String>,
-    /// The jump-hint overlay: true while the held modifiers exactly match a
-    /// jump shortcut, which swaps the first nine rows' time-ago for their
-    /// key-cap chip. Frame-transient — window
-    /// deactivation clears it, so a chip cannot stick after an app switch
-    /// swallows the key-up.
-    pub(super) jump_hints: bool,
     /// Lazy panes: no entity (and no RPC) until first opened.
     terminal: Option<Entity<TerminalPanel>>,
     /// Last resolved layout, for drag anchors and matching transcript clearance.
@@ -2447,7 +2377,6 @@ pub struct Shell {
     cloud_info: cloud_info::CloudInfo,
     /// Host-owned project Actions cached per (device, space).
     project_actions: crate::project_actions::ProjectActionsController,
-    automations: automations::AutomationsUi,
     /// Diff surfaces by id — each tab its own [`Changes`] viewer with its own
     /// scope/base pick and diff watch (multiple diff panels, user request).
     diffs: std::collections::HashMap<u64, Entity<Changes>>,
@@ -2465,7 +2394,6 @@ pub struct Shell {
     file_surface_subs: std::collections::HashMap<u64, Subscription>,
     file_surface_seq: u64,
     pending_file_closes: std::collections::HashSet<RightSurface>,
-    pending_exit: Option<PendingExit>,
     /// Event hookups for [`Self::diffs`] (History rows opening commit tabs).
     diff_subs: std::collections::HashMap<u64, Subscription>,
     diff_seq: u64,
@@ -2499,6 +2427,151 @@ pub struct Shell {
     /// Surface-tab strip scroll (the strip overflows horizontally, scroll-area
     /// style; drag drop-math reads the offset back out).
     right_tab_scroll: gpui::ScrollHandle,
+    /// Global confirmation/error dialog for the Changes-pane trash action. The
+    /// RPC task is retained separately so rerenders do not cancel it.
+    discard_working_tree: Option<DiscardWorkingTreeFlow>,
+    discard_working_tree_task: Option<Task<()>>,
+    /// Per chat, the files opened in editor tabs, most recent first.
+    recent_files: std::collections::HashMap<String, std::collections::VecDeque<String>>,
+    pending_workspace_command: Option<crate::composer::WorkspaceCommand>,
+    /// A panel selection waiting for its cloud computer's tools.
+    pending_panel_choice: Option<panel_menu::PendingPanelChoice>,
+    /// A composer file chip's path, opened by the next render.
+    pending_chip_file: Option<String>,
+    /// Session-scoped panel open flags (terminal / changes per chat; §1.10-1.11
+    /// parity — heights stay in [`UiSettings`]).
+    panels: SessionPanels,
+    panel_open_sequence: u64,
+    /// The conversation currently shown ("" = new-chat canvas).
+    active_chat: String,
+    active_panel_key: String,
+    files_tween: Option<WidthTween>,
+    /// The session card's reveal (0 closed → 1 open).
+    session_info_tween: Option<WidthTween>,
+    /// Whether the card showed last frame; a change starts the reveal tween.
+    session_info_shown: bool,
+    /// The session card is open over the transcript.
+    session_info_overlay: bool,
+    /// The card's sections the user toggled away from their default (by key).
+    session_info_folded: std::collections::HashSet<&'static str>,
+    /// The cloud card's Performance submenu, keyboard highlight and hover
+    /// intent.
+    cloud_menu: popover::Submenus,
+    /// The session card's pull request: details, menu and updates.
+    summary_pr: summary_pull_request::SummaryPullRequest,
+    session_handoff: session_handoff::Handoff,
+    /// Background tasks with a stop request on its way (by task id); their
+    /// row shows a spinner until the task leaves the live set.
+    background_stops: std::collections::HashSet<String>,
+    /// Whether the card showed at the toggle's press (see
+    /// `note_session_info_press`).
+    session_info_pressed_open: Option<bool>,
+    files_content_tween: Option<WidthTween>,
+    /// The closed surface host already released its image previews.
+    right_images_suspended: bool,
+    right_tween: Option<WidthTween>,
+    right_edge_bounce: Option<motion::ResizeEdgeBounce>,
+    right_resize_edge: Option<motion::ResizeEdge>,
+    /// Holds content geometry during masked open/close (including reversals),
+    /// or resizes it during takeover. The outer mask has its own tween.
+    right_content_tween: Option<WidthTween>,
+    /// Takeover mask transition. `from` also retains the conversation's content
+    /// width while covered, even after expansion settles. Ordinary panel
+    /// open/close keeps the upstream flex behavior.
+    main_takeover_tween: Option<WidthTween>,
+    /// Changes-panel takeover (the header's expand button): the panel fills
+    /// everything right of the sidebar and the conversation column collapses
+    /// to zero. Session-local view state — never persisted, reset on close.
+    right_pane_expanded: bool,
+    terminal_tween: Option<WidthTween>,
+    /// Clears the height tween once it completes (so a closed panel unmounts).
+    terminal_tween_task: Option<Task<()>>,
+    /// Height-drag anchor: (pointer y, height) at mouse-down on the handle.
+    terminal_drag_anchor: Option<(f32, f32)>,
+    _composer_events: Subscription,
+    _computer_picker_events: Subscription,
+    /// The primary transcript's spawn-chip events (subagent tabs).
+    _transcript_events: Subscription,
+    _transcript_invalidation: Subscription,
+}
+
+pub struct Shell {
+    /// This computer's chat area.
+    chat: ChatArea,
+    sidebar_undo: Option<sidebar_undo::Undo>,
+    /// What the sidebar keeps between frames for each computer's rows, by key.
+    computer_rows: std::collections::HashMap<String, computer_rows::ComputerRows>,
+    /// What rows call each computer while the list holds chats from several.
+    row_computer_names: std::collections::HashMap<String, String>,
+    sidebar_undoing: bool,
+    computer_jump_hints: bool,
+    /// Every computer this window holds a connection to. On a remote
+    /// computer's shell, a follower of the root shell's.
+    computers: crate::computers::Computers,
+    /// The key of the computer this shell's state belongs to
+    /// ([`crate::computers::LOCAL`] for this computer).
+    computer_key: String,
+    /// On another computer's surface: the width of its window's sidebar this
+    /// frame, which the surface lays out beside.
+    surface_sidebar: std::rc::Rc<std::cell::Cell<Option<f32>>>,
+    sidebar_project_catalog: Vec<zuse_protocol::Space>,
+    sidebar_owner: Option<gpui::WeakEntity<Shell>>,
+    sidebar_is_active: bool,
+    local_computer_collapsed: bool,
+    update_restart: Option<update_restart::RestartPlan>,
+    update_restart_task: Option<Task<()>>,
+    zapper_ui: zappers::ZapperUi,
+    state: Entity<AppState>,
+    desktop_import: Entity<crate::desktop_import::Onboarding>,
+    onboarding: Entity<crate::onboarding::Wizard>,
+    /// A chat onboarding asked to open before its row synced in.
+    pending_open_chat: Option<String>,
+    sidebar_pane: Entity<SidebarPane>,
+    sidebar_controls: Entity<zuse_viewport::sidebar_controls::SidebarControls>,
+    workspace_sidebar_focus: FocusHandle,
+    sidebar_control_tasks: std::collections::HashMap<u64, Task<()>>,
+    /// The window's voice orchestrator: independent of the selected chat.
+    voice: Entity<crate::voice::VoiceController>,
+    /// Sidebar footer orb (session live) and the full-window stage's orb.
+    voice_stage_orb: Entity<crate::orb::Orb>,
+    /// Above the composer, only while the orchestrator's own chat is open.
+    voice_composer_orb: Entity<crate::orb::Orb>,
+    /// The stage caption's streaming veil (shared with mobile).
+    voice_caption: zuse_veil::CaptionVeil,
+    voice_stage_focus: FocusHandle,
+    voice_stage_was_open: bool,
+    /// Last rendered route, used to distinguish navigation from staying in Settings.
+    voice_stage_route: Route,
+    voice_stage_changed_at: Option<std::time::Instant>,
+    /// The chat selected when the stage opened; picking another closes it.
+    voice_stage_selection: Option<String>,
+    _voice_observation: gpui::Subscription,
+    _voice_catalog: gpui::Subscription,
+    new_thread_artwork_ready: crate::new_thread_background_effects::Readiness,
+    /// The Pinned disclosure: open by default, session-transient.
+    pub(super) pinned_open: bool,
+    /// Ephemeral collapsed project/device sections, keyed by organization + id.
+    pub(super) sidebar_collapsed_groups: std::collections::HashSet<String>,
+    /// Thread lists the user opened with "Show more", until "Show less".
+    sidebar_threads_expanded: std::collections::HashSet<String>,
+    /// How many threads the single list shows before "Show more".
+    sidebar_fit: std::rc::Rc<sidebar_fit::SidebarFit>,
+    /// The hovered row's "…" button, where its actions menu opens.
+    sidebar_more_anchor: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>,
+    /// In-flight disclosure tweens, shared by project/device groups and Pinned.
+    pub(super) sidebar_disclosure_motion:
+        std::collections::HashMap<String, SidebarDisclosureMotion>,
+    /// Disclosures a reveal (an inline rename of a hidden row) just opened;
+    /// each starts its motion on the render that knows its height.
+    pub(super) sidebar_reveal_motions: std::collections::HashSet<String>,
+    /// The jump-hint overlay: true while the held modifiers exactly match a
+    /// jump shortcut, which swaps the first nine rows' time-ago for their
+    /// key-cap chip. Frame-transient — window
+    /// deactivation clears it, so a chip cannot stick after an app switch
+    /// swallows the key-up.
+    pub(super) jump_hints: bool,
+    automations: automations::AutomationsUi,
+    pending_exit: Option<PendingExit>,
     /// Chat outlet, pull request dashboard, or settings pages.
     route: Route,
     settings_focus: FocusHandle,
@@ -2580,10 +2653,6 @@ pub struct Shell {
     whats_new: Option<usize>,
     deleting_chat: bool,
     cloud_delete_commands: std::collections::HashMap<String, String>,
-    /// Global confirmation/error dialog for the Changes-pane trash action. The
-    /// RPC task is retained separately so rerenders do not cancel it.
-    discard_working_tree: Option<DiscardWorkingTreeFlow>,
-    discard_working_tree_task: Option<Task<()>>,
     /// Space-row context menu (dropdown rows): (space id, window position).
     /// Project context menu: (computer key, space id, window position).
     space_menu: popover::Popup<(String, String, Point<Pixels>)>,
@@ -2610,13 +2679,6 @@ pub struct Shell {
     command_palette: Option<command_palette::CommandPalette>,
     /// The focus whose workspace search index was last warmed (see `search_warm`).
     search_warm: Option<search_warm::SearchWarm>,
-    /// Per chat, the files opened in editor tabs, most recent first.
-    recent_files: std::collections::HashMap<String, std::collections::VecDeque<String>>,
-    pending_workspace_command: Option<crate::composer::WorkspaceCommand>,
-    /// A panel selection waiting for its cloud computer's tools.
-    pending_panel_choice: Option<panel_menu::PendingPanelChoice>,
-    /// A composer file chip's path, opened by the next render.
-    pending_chip_file: Option<String>,
     /// The sidebar's space-filter dropdown.
     spaces_menu: popover::Popup<spaces::SpacesMenu>,
     /// Hover/drag + scroll-linger state of the dropdown's floating rail.
@@ -2692,14 +2754,7 @@ pub struct Shell {
     /// The store's settings when `settings` last synced with it. Fields that
     /// differ from this are the Shell's edits; all others follow the store.
     settings_base: UiSettings,
-    /// Session-scoped panel open flags (terminal / changes per chat; §1.10-1.11
-    /// parity — heights stay in [`UiSettings`]).
-    panels: SessionPanels,
-    panel_open_sequence: u64,
     sidebar_opened_at: u64,
-    /// The conversation currently shown ("" = new-chat canvas).
-    active_chat: String,
-    active_panel_key: String,
     /// Last selected session survives opening the blank Appshot destination.
     last_appshot_chat: Option<String>,
     /// Last observed `window.is_window_active()` — rising edge fires a
@@ -2711,29 +2766,7 @@ pub struct Shell {
     debug_gate: Option<GatePhase>,
     debug_upload: Option<String>,
     sidebar_tween: Option<WidthTween>,
-    files_tween: Option<WidthTween>,
     recovery: Entity<crate::recovery::RecoveryCard>,
-    /// The session card's reveal (0 closed → 1 open).
-    session_info_tween: Option<WidthTween>,
-    /// Whether the card showed last frame; a change starts the reveal tween.
-    session_info_shown: bool,
-    /// The session card is open over the transcript.
-    session_info_overlay: bool,
-    /// The card's sections the user toggled away from their default (by key).
-    session_info_folded: std::collections::HashSet<&'static str>,
-    /// The cloud card's Performance submenu, keyboard highlight and hover
-    /// intent.
-    cloud_menu: popover::Submenus,
-    /// The session card's pull request: details, menu and updates.
-    summary_pr: summary_pull_request::SummaryPullRequest,
-    session_handoff: session_handoff::Handoff,
-    /// Background tasks with a stop request on its way (by task id); their
-    /// row shows a spinner until the task leaves the live set.
-    background_stops: std::collections::HashSet<String>,
-    /// Whether the card showed at the toggle's press (see
-    /// `note_session_info_press`).
-    session_info_pressed_open: Option<bool>,
-    files_content_tween: Option<WidthTween>,
     /// The last tracked frame: its chat, the window fit, and for each of
     /// `[sidebar, surface host, Files]` the width painted and the width its
     /// content laid out at.
@@ -2747,8 +2780,6 @@ pub struct Shell {
     /// per frame while a close runs. Not a per-frame value, since handlers
     /// re-read the fit right after changing what it depends on.
     fit_memo: [std::cell::Cell<Option<(FitInputs, HorizontalPanelFit)>>; 2],
-    /// The closed surface host already released its image previews.
-    right_images_suspended: bool,
     sidebar_edge_bounce: Option<motion::ResizeEdgeBounce>,
     /// Boundary currently held during a sidebar drag. Cleared on re-entry or
     /// release so the next genuine edge crossing can acknowledge the limit.
@@ -2761,26 +2792,11 @@ pub struct Shell {
     /// The window changed width since the previous frame. Live window
     /// resizing moves layout directly instead of through motion springs.
     viewport_resized: bool,
-    right_tween: Option<WidthTween>,
-    right_edge_bounce: Option<motion::ResizeEdgeBounce>,
-    right_resize_edge: Option<motion::ResizeEdge>,
-    /// Holds content geometry during masked open/close (including reversals),
-    /// or resizes it during takeover. The outer mask has its own tween.
-    right_content_tween: Option<WidthTween>,
-    /// Takeover mask transition. `from` also retains the conversation's content
-    /// width while covered, even after expansion settles. Ordinary panel
-    /// open/close keeps the upstream flex behavior.
-    main_takeover_tween: Option<WidthTween>,
-    /// Changes-panel takeover (the header's expand button): the panel fills
-    /// everything right of the sidebar and the conversation column collapses
-    /// to zero. Session-local view state — never persisted, reset on close.
-    right_pane_expanded: bool,
     /// Viewport width stamped each frame at render — the expanded panel's
     /// width target and the physical ceiling for free-form resizing
     /// ([`Self::right_target`] has no `Window`).
     viewport_width: f32,
     viewport_height: f32,
-    terminal_tween: Option<WidthTween>,
     /// Last observed `window.is_fullscreen()` (`None` before first paint) —
     /// flips key the traffic-light inset tween.
     fullscreen: Option<bool>,
@@ -2799,10 +2815,6 @@ pub struct Shell {
     /// `button-layout` gsetting). Registered on first paint — [`Shell::new`]
     /// has no window.
     button_layout_sub: Option<Subscription>,
-    /// Clears the height tween once it completes (so a closed panel unmounts).
-    terminal_tween_task: Option<Task<()>>,
-    /// Height-drag anchor: (pointer y, height) at mouse-down on the handle.
-    terminal_drag_anchor: Option<(f32, f32)>,
     /// `motion::reduced_motion` snapshot, refreshed at the top of each render
     /// pass so [`Shell::eval_tween`] (called from `&self` render helpers) can
     /// snap without a `cx`.
@@ -2833,11 +2845,6 @@ pub struct Shell {
     /// Redraw scheduled for the next clock-driven change (see [`shell_clock_wake`]).
     clock: ClockRedraw,
     _state_observation: Subscription,
-    _composer_events: Subscription,
-    _computer_picker_events: Subscription,
-    /// The primary transcript's spawn-chip events (subagent tabs).
-    _transcript_events: Subscription,
-    _transcript_invalidation: Subscription,
 }
 
 /// The tooltip of a setup chat's sidebar mark.
@@ -2871,7 +2878,7 @@ impl Shell {
                         this.open_settings(SettingsSection::Archived, cx);
                     }
                 }
-                let pickers = this.composer.read(cx).pickers().clone();
+                let pickers = this.chat.composer.read(cx).pickers().clone();
                 pickers.update(cx, |pickers, cx| {
                     pickers.reload_defaults();
                     cx.notify();
@@ -2892,7 +2899,7 @@ impl Shell {
                     this.open_add_space(cx);
                 }
                 this.pull_settings(cx);
-                let pickers = this.composer.read(cx).pickers().clone();
+                let pickers = this.chat.composer.read(cx).pickers().clone();
                 pickers.update(cx, |pickers, cx| {
                     pickers.reload_defaults();
                     cx.notify();
@@ -2986,7 +2993,7 @@ impl Shell {
                         .selected_space_row()
                         .map(remote_workspaces::shared_project_key)
                 });
-                let from = this.composer.clone();
+                let from = this.chat.composer.clone();
                 this.open_computer_canvas(event.0.clone(), project, from, cx);
             },
         );
@@ -3071,7 +3078,7 @@ impl Shell {
                 | ComposerEvent::CloudStatusRetry
                 | ComposerEvent::CloudStatusDelete => {}
                 ComposerEvent::WorkspaceCommand(command) => {
-                    this.pending_workspace_command = Some(*command);
+                    this.chat.pending_workspace_command = Some(*command);
                     cx.notify();
                 }
                 ComposerEvent::NewThreadTransitionStarted => {
@@ -3120,7 +3127,7 @@ impl Shell {
                 // A file chip in the draft opens on the next frame, which has
                 // the window the file surface needs.
                 ComposerEvent::OpenFile(path) => {
-                    this.pending_chip_file = Some(path.to_string());
+                    this.chat.pending_chip_file = Some(path.to_string());
                     cx.notify();
                 }
             }
@@ -3205,7 +3212,7 @@ impl Shell {
         // Parent notifications carry presentation changes (session status,
         // elapsed labels, menus); sibling animation/caret ticks do not.
         let transcript_invalidation = cx.observe_self(|shell, cx| {
-            shell.transcript.update(cx, |_, cx| cx.notify());
+            shell.chat.transcript.update(cx, |_, cx| cx.notify());
         });
         let shell = cx.entity();
         let sidebar_pane = cx.new(|cx| SidebarPane {
@@ -3215,11 +3222,6 @@ impl Shell {
         let sidebar_controls = Self::create_sidebar_controls(state.clone(), cx);
         Self {
             state: state.clone(),
-            front: Default::default(),
-            machine_setup_watch: None,
-            desktop_panel: Default::default(),
-            cloud_tabs: Default::default(),
-            cloud_activity: Default::default(),
             desktop_import,
             onboarding,
             pending_open_chat: None,
@@ -3228,8 +3230,6 @@ impl Shell {
             sidebar_controls,
             workspace_sidebar_focus: cx.focus_handle().tab_stop(true),
             sidebar_control_tasks: Default::default(),
-            transcript,
-            composer,
             voice,
             voice_stage_orb,
             voice_composer_orb,
@@ -3241,11 +3241,6 @@ impl Shell {
             voice_stage_selection: None,
             _voice_observation: voice_observation,
             _voice_catalog: voice_catalog,
-            // Seed with the compact composer stack's rough height so the
-            // first frame's clearance isn't zero (the measure corrects it).
-            bottom_stack: std::rc::Rc::new(std::cell::Cell::new(120.0)),
-            bottom_stack_has_composer: std::rc::Rc::new(std::cell::Cell::new(false)),
-            composer_dock: Default::default(),
             new_thread_artwork_ready: Default::default(),
             pinned_open: true,
             sidebar_collapsed_groups: std::collections::HashSet::new(),
@@ -3255,47 +3250,8 @@ impl Shell {
             sidebar_reveal_motions: std::collections::HashSet::new(),
             sidebar_disclosure_motion: std::collections::HashMap::new(),
             jump_hints: false,
-            terminal: None,
-            right_terminal: None,
-            right_plus: popover::Popup::default(),
-            right_plus_pr_picker: None,
-            open_in: open_in::OpenIn::default(),
-            branch_menu: top_bar::BranchMenu::default(),
-            cloud_info: cloud_info::CloudInfo::default(),
-            project_actions: crate::project_actions::ProjectActionsController::default(),
             automations: automations::AutomationsUi::default(),
-            diffs: std::collections::HashMap::new(),
-            files: std::collections::HashMap::new(),
-            files_subs: std::collections::HashMap::new(),
-            file_surfaces: std::collections::HashMap::new(),
-            file_surface_paths: std::collections::HashMap::new(),
-            file_surface_keys: std::collections::HashMap::new(),
-            file_surface_subs: std::collections::HashMap::new(),
-            file_surface_seq: 0,
-            pending_file_closes: std::collections::HashSet::new(),
             pending_exit: None,
-            diff_subs: std::collections::HashMap::new(),
-            diff_seq: 0,
-            main_tabs: std::collections::HashMap::new(),
-            subagent_tabs: std::collections::HashMap::new(),
-            subagent_seq: 0,
-            side_chats: std::collections::HashMap::new(),
-            side_chat_seq: 0,
-            side_chat_creating: false,
-            thread_conversation_creating: false,
-            conversation_history: popover::Popup::default(),
-            browsers: std::collections::HashMap::new(),
-            browser_subs: std::collections::HashMap::new(),
-            browser_seq: 0,
-            simulators: std::collections::HashMap::new(),
-            simulator_seq: 0,
-            chat_pull_requests: std::collections::HashMap::new(),
-            chat_pull_request_seq: 0,
-            browser_context: crate::browser::BrowserContext::default(),
-            browser_profile: None,
-            right_tabs: std::collections::HashMap::new(),
-            right_tab_drag: None,
-            right_tab_scroll: gpui::ScrollHandle::new(),
             route,
             settings_focus: cx.focus_handle(),
             settings_end_focus: cx.focus_handle(),
@@ -3359,8 +3315,6 @@ impl Shell {
             whats_new: None,
             deleting_chat: false,
             cloud_delete_commands: std::collections::HashMap::new(),
-            discard_working_tree: None,
-            discard_working_tree_task: None,
             space_menu: popover::Popup::default(),
             space_menu_active: 0,
             rename_space_dialog: None,
@@ -3378,10 +3332,6 @@ impl Shell {
             project_crumb_menu: popover::Popup::default(),
             command_palette: None,
             search_warm: None,
-            recent_files: std::collections::HashMap::new(),
-            pending_workspace_command: None,
-            pending_panel_choice: None,
-            pending_chip_file: None,
             spaces_menu: popover::Popup::default(),
             spaces_menu_bar: popover::MenuScrollbarState::default(),
             sidebar_view_menu: popover::Popup::default(),
@@ -3446,56 +3396,30 @@ impl Shell {
             data_dir,
             settings_base: settings::current(cx),
             settings,
-            panels: SessionPanels::default(),
-            panel_open_sequence: 0,
             sidebar_opened_at: 0,
-            active_chat: String::new(),
-            active_panel_key: String::new(),
             last_appshot_chat: None,
             was_window_active: false,
             debug_dialog,
             debug_gate,
             debug_upload,
             sidebar_tween: None,
-            files_tween: None,
             recovery: cx.new(|cx| crate::recovery::RecoveryCard::new(state.clone(), cx)),
-            session_info_tween: None,
-            session_info_shown: false,
-            session_info_overlay: false,
-            session_info_folded: Default::default(),
-            cloud_menu: Default::default(),
-            background_stops: Default::default(),
-            summary_pr: Default::default(),
-            session_handoff: Default::default(),
-            session_info_pressed_open: None,
-            files_content_tween: None,
             painted_columns: None,
             fit_exits: [None; 3],
             fit_memo: Default::default(),
-            right_images_suspended: false,
             sidebar_edge_bounce: None,
             sidebar_resize_edge: None,
             pane_resize_active: None,
             pane_resize_dragging: None,
             viewport_resized: false,
-            right_tween: None,
-            right_edge_bounce: None,
-            right_resize_edge: None,
-            right_content_tween: None,
-            main_takeover_tween: None,
-            right_pane_expanded: false,
             viewport_width: 1280.0,
             viewport_height: 880.0,
-            terminal_tween: None,
-            terminal_geometry: Default::default(),
             fullscreen: None,
             titlebar_tween: None,
             titlebar_island: None,
             titlebar_should_move: false,
             linux_captions: None,
             button_layout_sub: None,
-            terminal_tween_task: None,
-            terminal_drag_anchor: None,
             reduced_motion: false,
             motion_active: std::cell::Cell::new(false),
             render_time: None,
@@ -3510,10 +3434,95 @@ impl Shell {
             activation_sub: None,
             clock: ClockRedraw::default(),
             _state_observation: observation,
-            _composer_events: composer_events,
-            _computer_picker_events: computer_picker_events,
-            _transcript_events: transcript_events,
-            _transcript_invalidation: transcript_invalidation,
+            chat: ChatArea {
+                front: Default::default(),
+                machine_setup_watch: None,
+                desktop_panel: Default::default(),
+                cloud_tabs: Default::default(),
+                cloud_activity: Default::default(),
+                transcript,
+                composer,
+                // Seed with the compact composer stack's rough height so the
+                // first frame's clearance isn't zero (the measure corrects it).
+                bottom_stack: std::rc::Rc::new(std::cell::Cell::new(120.0)),
+                bottom_stack_has_composer: std::rc::Rc::new(std::cell::Cell::new(false)),
+                composer_dock: Default::default(),
+                terminal: None,
+                right_terminal: None,
+                right_plus: popover::Popup::default(),
+                right_plus_pr_picker: None,
+                open_in: open_in::OpenIn::default(),
+                branch_menu: top_bar::BranchMenu::default(),
+                cloud_info: cloud_info::CloudInfo::default(),
+                project_actions: crate::project_actions::ProjectActionsController::default(),
+                diffs: std::collections::HashMap::new(),
+                files: std::collections::HashMap::new(),
+                files_subs: std::collections::HashMap::new(),
+                file_surfaces: std::collections::HashMap::new(),
+                file_surface_paths: std::collections::HashMap::new(),
+                file_surface_keys: std::collections::HashMap::new(),
+                file_surface_subs: std::collections::HashMap::new(),
+                file_surface_seq: 0,
+                pending_file_closes: std::collections::HashSet::new(),
+                diff_subs: std::collections::HashMap::new(),
+                diff_seq: 0,
+                main_tabs: std::collections::HashMap::new(),
+                subagent_tabs: std::collections::HashMap::new(),
+                subagent_seq: 0,
+                side_chats: std::collections::HashMap::new(),
+                side_chat_seq: 0,
+                side_chat_creating: false,
+                thread_conversation_creating: false,
+                conversation_history: popover::Popup::default(),
+                browsers: std::collections::HashMap::new(),
+                browser_subs: std::collections::HashMap::new(),
+                browser_seq: 0,
+                simulators: std::collections::HashMap::new(),
+                simulator_seq: 0,
+                chat_pull_requests: std::collections::HashMap::new(),
+                chat_pull_request_seq: 0,
+                browser_context: crate::browser::BrowserContext::default(),
+                browser_profile: None,
+                right_tabs: std::collections::HashMap::new(),
+                right_tab_drag: None,
+                right_tab_scroll: gpui::ScrollHandle::new(),
+                discard_working_tree: None,
+                discard_working_tree_task: None,
+                recent_files: std::collections::HashMap::new(),
+                pending_workspace_command: None,
+                pending_panel_choice: None,
+                pending_chip_file: None,
+                panels: SessionPanels::default(),
+                panel_open_sequence: 0,
+                active_chat: String::new(),
+                active_panel_key: String::new(),
+                files_tween: None,
+                session_info_tween: None,
+                session_info_shown: false,
+                session_info_overlay: false,
+                session_info_folded: Default::default(),
+                cloud_menu: Default::default(),
+                background_stops: Default::default(),
+                summary_pr: Default::default(),
+                session_handoff: Default::default(),
+                session_info_pressed_open: None,
+                files_content_tween: None,
+                right_images_suspended: false,
+                right_tween: None,
+                right_edge_bounce: None,
+                right_resize_edge: None,
+                right_content_tween: None,
+                main_takeover_tween: None,
+                right_pane_expanded: false,
+                terminal_tween: None,
+                terminal_geometry: Default::default(),
+                terminal_tween_task: None,
+                terminal_drag_anchor: None,
+                _composer_events: composer_events,
+                _computer_picker_events: computer_picker_events,
+                _transcript_events: transcript_events,
+                _transcript_invalidation: transcript_invalidation,
+            },
         }
     }
 
@@ -3532,13 +3541,13 @@ impl Shell {
         let canvas = if self.settings.appshot_destination
             == crate::appshots::AppshotDestination::Automatic
         {
-            if let Some(view) = self.front.cloud() {
+            if let Some(view) = self.chat.front.cloud() {
                 Some(view.read(cx).target.initial_session.clone())
             } else if self.state.read(cx).selected_chat.is_none()
                 && self.state.read(cx).cloud_project.is_some()
             {
                 self.track_current_cloud_canvas(cx);
-                Some(self.composer.read(cx).current_key.clone())
+                Some(self.chat.composer.read(cx).current_key.clone())
             } else {
                 None
             }
@@ -3561,7 +3570,7 @@ impl Shell {
             && state.cloud_organization_id() == identity.organization.as_deref()
             && identity.canvas.as_deref().is_none_or(|key| {
                 self.retains_cloud_canvas(key)
-                    || self.cloud_tabs.composer_for_session(key, cx).is_some()
+                    || self.chat.cloud_tabs.composer_for_session(key, cx).is_some()
             })
     }
     pub(crate) fn receive_scoped_appshot(
@@ -3577,9 +3586,10 @@ impl Shell {
         }
         if let Some(key) = identity.canvas {
             let composer = self
+                .chat
                 .cloud_tabs
                 .composer_for_session(&key, cx)
-                .unwrap_or_else(|| self.composer.clone());
+                .unwrap_or_else(|| self.chat.composer.clone());
             let accepted = composer.update(cx, |composer, cx| {
                 composer.stage_appshot_for(key.clone(), appshot, cx)
             });
@@ -3627,11 +3637,11 @@ impl Shell {
         if target.is_none() && self.state.read(cx).cloud_project.is_some() {
             self.track_current_cloud_canvas(cx);
         }
-        let key = target.unwrap_or_else(|| self.composer.read(cx).current_key.clone());
-        self.composer.update(cx, |composer, cx| {
+        let key = target.unwrap_or_else(|| self.chat.composer.read(cx).current_key.clone());
+        self.chat.composer.update(cx, |composer, cx| {
             composer.stage_appshot_for(key, appshot, cx)
         });
-        window.focus(&self.composer.focus_handle(cx), cx);
+        window.focus(&self.chat.composer.focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -3642,9 +3652,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.set_route(Route::Chat, cx);
-        self.composer
+        self.chat
+            .composer
             .update(cx, |composer, cx| composer.show_appshot_error(message, cx));
-        window.focus(&self.composer.focus_handle(cx), cx);
+        window.focus(&self.chat.composer.focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -3695,9 +3706,9 @@ impl Shell {
         self.sync_search_warm(cx);
         self.follow_cloud_access(cx);
         if state.read(cx).engine().is_none() {
-            self.side_chats.clear();
-            self.side_chat_creating = false;
-            self.thread_conversation_creating = false;
+            self.chat.side_chats.clear();
+            self.chat.side_chat_creating = false;
+            self.chat.thread_conversation_creating = false;
         }
         if let Some(workspace) = state.update(cx, |state, cx| state.take_cloud_deep_link(cx)) {
             self.open_cloud_workspace(&workspace, cx);
@@ -4083,7 +4094,7 @@ impl Shell {
     /// new-session canvas, where the titlebar carries no toggle to close it
     /// again (an earlier user request).
     fn right_pane_open(&self, cx: &App) -> bool {
-        !self.active_chat.is_empty() && self.panels.get(&self.panel_key(cx)).changes_open
+        !self.chat.active_chat.is_empty() && self.chat.panels.get(&self.panel_key(cx)).changes_open
     }
 
     /// Open and on screen: the window fit is not hiding it.
@@ -4103,7 +4114,7 @@ impl Shell {
 
     /// The current chat's terminal flag (per-session, in-memory).
     fn terminal_open(&self, cx: &App) -> bool {
-        self.front.cloud().is_none() && self.panels.get(&self.panel_key(cx)).terminal_open
+        self.chat.front.cloud().is_none() && self.chat.panels.get(&self.panel_key(cx)).terminal_open
     }
 
     fn right_target(&self, cx: &App) -> f32 {
@@ -4124,7 +4135,7 @@ impl Shell {
             // Manual sizing preserves a usable conversation column. Takeover
             // intentionally consumes it completely. Both ride the sidebar
             // tween so toggling it remains seamless.
-            if self.right_pane_expanded {
+            if self.chat.right_pane_expanded {
                 right_pane_takeover_width(self.viewport_width - files, sidebar)
             } else {
                 self.settings.right_pane_width.min(right_pane_max_width(
@@ -4193,7 +4204,11 @@ impl Shell {
     /// explorer keeps the pane open on its own.
     fn collapse_surfaces_if_empty(&mut self, panel_key: &str, cx: &mut Context<Self>) {
         if panel_key == self.panel_key(cx)
-            && self.right_tabs.get(panel_key).is_none_or(Vec::is_empty)
+            && self
+                .chat
+                .right_tabs
+                .get(panel_key)
+                .is_none_or(Vec::is_empty)
         {
             self.set_surfaces_open(false, cx);
         }
@@ -4205,8 +4220,8 @@ impl Shell {
     /// An open pane the window fit hides is brought forward instead, so the
     /// requested content is reachable.
     fn set_surfaces_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        self.active_panel_key = self.panel_key(cx);
-        if self.active_chat.is_empty() {
+        self.chat.active_panel_key = self.panel_key(cx);
+        if self.chat.active_chat.is_empty() {
             return;
         }
         if self.right_pane_open(cx) == open {
@@ -4219,25 +4234,26 @@ impl Shell {
         let before = self.painted_panels(cx);
         let from = before.right;
         let content_from = before.right_content;
-        self.right_edge_bounce = None;
-        self.right_resize_edge = None;
+        self.chat.right_edge_bounce = None;
+        self.chat.right_resize_edge = None;
         self.finish_pane_resize(PaneResizeKind::Right);
         let sidebar_now = self.sidebar_now();
         let from_main = self.main_content_width(self.main_target_width(from, cx), cx);
-        let was_expanded = self.right_pane_expanded || self.tween_active(self.main_takeover_tween);
+        let was_expanded =
+            self.chat.right_pane_expanded || self.tween_active(self.chat.main_takeover_tween);
         let key = self.panel_key(cx);
         if open {
             self.record_panel_open(AuxiliaryPanel::Right, &key);
             // Its previews load again; the next hide releases them anew.
-            self.right_images_suspended = false;
+            self.chat.right_images_suspended = false;
         } else {
             // Closing always leaves takeover mode — reopening at full bleed
             // with the conversation gone read as a broken chat.
-            self.right_pane_expanded = false;
+            self.chat.right_pane_expanded = false;
         }
-        self.panels.update(&key, |p| {
+        self.chat.panels.update(&key, |p| {
             p.changes_open = open;
-            p.right_expanded = self.right_pane_expanded;
+            p.right_expanded = self.chat.right_pane_expanded;
         });
         self.desktop_event(
             zuse_analytics::desktop::Event::PanelChanged {
@@ -4249,15 +4265,15 @@ impl Shell {
         self.resplit_panels(before, Some(AuxiliaryPanel::Right), cx);
         let to = self.right_settled_target(cx);
         let pane = self.panel_tween(from, to);
-        self.right_tween = Some(pane);
+        self.chat.right_tween = Some(pane);
         let (content_start, content_end) = panel_content_tween(content_from, from, to);
-        self.right_content_tween = Some(WidthTween {
+        self.chat.right_content_tween = Some(WidthTween {
             from: content_start,
             to: content_end,
             ..pane
         });
         // The conversation's return rides the pane's own tween.
-        self.main_takeover_tween = was_expanded.then(|| WidthTween {
+        self.chat.main_takeover_tween = was_expanded.then(|| WidthTween {
             from: from_main,
             to: conversation_width(
                 self.viewport_width - self.files_reserved_width(cx),
@@ -4268,7 +4284,7 @@ impl Shell {
         });
         if open
             && let RightSurface::Diff(id) = self.resolved_right_active(cx)
-            && let Some(changes) = self.diffs.get(&id).cloned()
+            && let Some(changes) = self.chat.diffs.get(&id).cloned()
         {
             // Reopening onto a diff tab revalidates its watch.
             changes.update(cx, |changes, cx| changes.ensure_content(cx));
@@ -4277,7 +4293,7 @@ impl Shell {
     }
 
     fn right_terminal_panel(&mut self, cx: &mut Context<Self>) -> Entity<TerminalPanel> {
-        if let Some(view) = self.front.cloud().cloned() {
+        if let Some(view) = self.chat.front.cloud().cloned() {
             return view.update(cx, |view, cx| {
                 if let Some(terminal) = &view.terminal {
                     return terminal.clone();
@@ -4287,11 +4303,11 @@ impl Shell {
                 terminal
             });
         }
-        if let Some(terminal) = &self.right_terminal {
+        if let Some(terminal) = &self.chat.right_terminal {
             return terminal.clone();
         }
         let terminal = cx.new(|cx| TerminalPanel::new_embedded(self.state.clone(), cx));
-        self.right_terminal = Some(terminal.clone());
+        self.chat.right_terminal = Some(terminal.clone());
         terminal
     }
 
@@ -4304,19 +4320,22 @@ impl Shell {
     ) -> Vec<(RightSurface, SharedString, bool, Option<SharedString>)> {
         let key = self.panel_key(cx);
         let stored: &[RightSurface] = self
+            .chat
             .right_tabs
             .get(&key)
             .map(|v| v.as_slice())
             .unwrap_or(&[]);
         let terminal = self
+            .chat
             .front
             .cloud()
             .and_then(|view| view.read(cx).terminal.clone())
             .or_else(|| {
-                self.front
+                self.chat
+                    .front
                     .cloud()
                     .is_none()
-                    .then(|| self.right_terminal.clone())
+                    .then(|| self.chat.right_terminal.clone())
                     .flatten()
             });
         let terminals: Vec<(u64, SharedString, bool)> = terminal
@@ -4326,8 +4345,8 @@ impl Shell {
         stored
             .iter()
             .filter_map(|surface| match surface {
-                RightSurface::File(id) => self.file_surfaces.get(id).map(|file| {
-                    let path = self.file_surface_paths.get(id);
+                RightSurface::File(id) => self.chat.file_surfaces.get(id).map(|file| {
+                    let path = self.chat.file_surface_paths.get(id);
                     let title = path
                         .map(|path| workspace_file_title(path))
                         .unwrap_or_else(|| SharedString::from("File"));
@@ -4339,6 +4358,7 @@ impl Shell {
                     )
                 }),
                 RightSurface::Diff(id) => self
+                    .chat
                     .diffs
                     .get(id)
                     // Contextual title (user request): the pane's scope
@@ -4356,7 +4376,7 @@ impl Shell {
                     .iter()
                     .find(|(k, _, _)| k == tab)
                     .map(|(_, title, _)| (*surface, title.clone(), false, None)),
-                RightSurface::SideChat(id) => self.side_chats.get(id).map(|tab| {
+                RightSurface::SideChat(id) => self.chat.side_chats.get(id).map(|tab| {
                     let title = tab
                         .state
                         .read(cx)
@@ -4366,14 +4386,16 @@ impl Shell {
                     (*surface, title.into(), false, None)
                 }),
                 RightSurface::Subagent(id) => self
+                    .chat
                     .subagent_tabs
                     .get(id)
                     .map(|tab| (*surface, tab.title.clone(), false, None)),
                 RightSurface::Simulator(id) => self
+                    .chat
                     .simulators
                     .get(id)
                     .map(|_| (*surface, SharedString::from("Simulator"), false, None)),
-                RightSurface::Browser(id) => self.browsers.get(id).map(|browser| {
+                RightSurface::Browser(id) => self.chat.browsers.get(id).map(|browser| {
                     let browser = browser.read(cx);
                     (
                         *surface,
@@ -4415,9 +4437,10 @@ impl Shell {
             return;
         }
         let valid = self
+            .chat
             .files
             .values()
-            .chain(self.file_surfaces.values())
+            .chain(self.chat.file_surfaces.values())
             .any(|files| {
                 files.entity_id() == origin.surface_id && files.read(cx).accepts_origin(origin, cx)
             });
@@ -4436,7 +4459,7 @@ impl Shell {
         cx: &App,
     ) -> Option<WorkspacePathDrag> {
         let path = match surface {
-            RightSurface::File(id) => self.file_surface_paths.get(&id)?.clone(),
+            RightSurface::File(id) => self.chat.file_surface_paths.get(&id)?.clone(),
             RightSurface::Picker
             | RightSurface::Desktop
             | RightSurface::Files
@@ -4454,7 +4477,12 @@ impl Shell {
         let RightSurface::File(id) = surface else {
             return None;
         };
-        let origin = self.file_surfaces.get(&id)?.read(cx).interaction_origin(cx);
+        let origin = self
+            .chat
+            .file_surfaces
+            .get(&id)?
+            .read(cx)
+            .interaction_origin(cx);
         Some(WorkspacePathDrag::new(path, false).with_origin(
             origin,
             crate::files::WorkspacePathSource::FileTab,
@@ -4465,7 +4493,7 @@ impl Shell {
     /// Drag-reorder a surface tab within this chat's strip.
     fn reorder_right_tabs(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
         let key = self.panel_key(cx);
-        if let Some(tabs) = self.right_tabs.get_mut(&key)
+        if let Some(tabs) = self.chat.right_tabs.get_mut(&key)
             && from < tabs.len()
             && to < tabs.len()
             && from != to
@@ -4479,7 +4507,7 @@ impl Shell {
     /// Track the hovered drop slot mid-drag (the terminal drawer's
     /// `update_drag_over`, ported: epoch bumps restart the slide tween).
     fn update_right_tab_drag_over(&mut self, from: usize, over: usize, cx: &mut Context<Self>) {
-        match &mut self.right_tab_drag {
+        match &mut self.chat.right_tab_drag {
             Some(drag) if drag.over != over => {
                 drag.prev_over = drag.over;
                 drag.over = over;
@@ -4488,7 +4516,7 @@ impl Shell {
             }
             Some(_) => {}
             None => {
-                self.right_tab_drag = Some(RightTabDragState {
+                self.chat.right_tab_drag = Some(RightTabDragState {
                     from,
                     over,
                     epoch: 0,
@@ -4503,7 +4531,7 @@ impl Shell {
     /// exists, else the most recently visited live tab, else the picker.
     /// Terminal keys go stale when their tab closes/exits — never render a dead surface.
     fn resolved_right_active(&self, cx: &App) -> RightSurface {
-        let picked = self.panels.get(&self.panel_key(cx)).right_active;
+        let picked = self.chat.panels.get(&self.panel_key(cx)).right_active;
         let rows = self.right_surface_rows(cx);
         let exists = match picked {
             RightSurface::Picker => true,
@@ -4512,7 +4540,7 @@ impl Shell {
         if exists {
             picked
         } else {
-            self.panels.right_surface_fallback(
+            self.chat.panels.right_surface_fallback(
                 &self.panel_key(cx),
                 rows.iter().map(|(surface, _, _, _)| *surface),
             )
@@ -4524,9 +4552,14 @@ impl Shell {
     fn suspend_file_images(&mut self, cx: &mut Context<Self>) {
         let on_screen = self
             .active_main_file(cx)
-            .and_then(|id| self.file_surfaces.get(&id))
+            .and_then(|id| self.chat.file_surfaces.get(&id))
             .map(|file| file.entity_id());
-        for files in self.files.values().chain(self.file_surfaces.values()) {
+        for files in self
+            .chat
+            .files
+            .values()
+            .chain(self.chat.file_surfaces.values())
+        {
             if Some(files.entity_id()) != on_screen {
                 files.update(cx, |files, cx| files.suspend_images(cx));
             }
@@ -4539,13 +4572,13 @@ impl Shell {
     fn suspend_hidden_right_images(&mut self, cx: &mut Context<Self>) {
         let painting = matches!(self.route, Route::Chat)
             && ((self.horizontal_fit().right
-                && (self.right_pane_open(cx) || self.tween_active(self.right_tween)))
+                && (self.right_pane_open(cx) || self.tween_active(self.chat.right_tween)))
                 || self.fit_exit_width(1).is_some());
         if painting {
-            self.right_images_suspended = false;
-        } else if !self.right_images_suspended {
+            self.chat.right_images_suspended = false;
+        } else if !self.chat.right_images_suspended {
             self.suspend_file_images(cx);
-            self.right_images_suspended = true;
+            self.chat.right_images_suspended = true;
         }
     }
 
@@ -4574,7 +4607,7 @@ impl Shell {
     fn add_right_tab(&mut self, surface: RightSurface, cx: &mut Context<Self>) {
         if self.zapper_page_for(surface, cx).is_none() {
             let key = self.panel_key(cx);
-            self.right_tabs.entry(key).or_default().push(surface);
+            self.chat.right_tabs.entry(key).or_default().push(surface);
         }
         self.show_right_surface(surface, cx);
     }
@@ -4584,7 +4617,7 @@ impl Shell {
     fn show_right_surface(&mut self, surface: RightSurface, cx: &mut Context<Self>) {
         if let Some(page) = self.zapper_page_for(surface, cx) {
             if let RightSurface::Subagent(id) = surface
-                && let Some(tab) = self.subagent_tabs.get(&id)
+                && let Some(tab) = self.chat.subagent_tabs.get(&id)
             {
                 let (doc_id, state) = (tab.doc_id.clone(), tab.state.clone());
                 state.update(cx, |state, cx| state.focus_subagent_sync(&doc_id, cx));
@@ -4603,25 +4636,29 @@ impl Shell {
         match *page {
             zapper_panel::ZapperPage::Subagent(id) => {
                 let surface = RightSurface::Subagent(id);
-                if !self.right_tabs.values().any(|tabs| tabs.contains(&surface))
-                    && let Some(tab) = self.subagent_tabs.remove(&id)
+                if !self
+                    .chat
+                    .right_tabs
+                    .values()
+                    .any(|tabs| tabs.contains(&surface))
+                    && let Some(tab) = self.chat.subagent_tabs.remove(&id)
                 {
                     tab.state
                         .update(cx, |s, _| s.unwatch_subagent_doc(&tab.doc_id));
                 }
             }
             zapper_panel::ZapperPage::Diff(id) => {
-                self.diffs.remove(&id);
-                self.diff_subs.remove(&id);
+                self.chat.diffs.remove(&id);
+                self.chat.diff_subs.remove(&id);
             }
             _ => {}
         }
     }
 
     fn set_right_active(&mut self, surface: RightSurface, cx: &mut Context<Self>) {
-        self.pending_panel_choice = None;
+        self.chat.pending_panel_choice = None;
         if let RightSurface::Subagent(id) = surface
-            && let Some(tab) = self.subagent_tabs.get(&id)
+            && let Some(tab) = self.chat.subagent_tabs.get(&id)
         {
             let (doc_id, state) = (tab.doc_id.clone(), tab.state.clone());
             state.update(cx, |state, cx| state.focus_subagent_sync(&doc_id, cx));
@@ -4652,12 +4689,12 @@ impl Shell {
             self.suspend_file_images(cx);
         }
         let key = self.panel_key(cx);
-        self.panels.update(&key, |p| p.right_active = surface);
+        self.chat.panels.update(&key, |p| p.right_active = surface);
         match surface {
             RightSurface::File(id) => {
-                if let Some(file) = self.file_surfaces.get(&id).cloned() {
+                if let Some(file) = self.chat.file_surfaces.get(&id).cloned() {
                     file.update(cx, |file, cx| file.ensure_loaded(cx));
-                    if let Some(path) = self.file_surface_paths.get(&id).cloned() {
+                    if let Some(path) = self.chat.file_surface_paths.get(&id).cloned() {
                         let chat_id = file.read(cx).chat_id().to_owned();
                         self.note_recent_file(&chat_id, &path);
                     }
@@ -4665,7 +4702,8 @@ impl Shell {
             }
             RightSurface::Terminal(tab) => {
                 let panel = self.right_terminal_panel(cx);
-                self.composer
+                self.chat
+                    .composer
                     .update(cx, |composer, _| composer.focus_pending = false);
                 panel.update(cx, |panel, cx| {
                     panel.select_tab_by_key(tab, cx);
@@ -4673,14 +4711,14 @@ impl Shell {
                 });
             }
             RightSurface::Diff(id) => {
-                if let Some(changes) = self.diffs.get(&id).cloned() {
+                if let Some(changes) = self.chat.diffs.get(&id).cloned() {
                     changes.update(cx, |changes, cx| changes.ensure_content(cx));
                 }
             }
             // The tab's feed (watch or snapshot) runs from open to close —
             // activation needs no revalidation.
             RightSurface::SideChat(id) => {
-                if let Some(tab) = self.side_chats.get(&id) {
+                if let Some(tab) = self.chat.side_chats.get(&id) {
                     tab.composer.update(cx, |composer, cx| {
                         composer.focus_pending = true;
                         cx.notify();
@@ -4688,7 +4726,7 @@ impl Shell {
                 }
             }
             RightSurface::Files => {
-                if let Some(files) = self.files.get(&key).cloned() {
+                if let Some(files) = self.chat.files.get(&key).cloned() {
                     files.update(cx, |files, cx| files.ensure_loaded(cx));
                 }
             }
@@ -4710,13 +4748,13 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if let RightSurface::Browser(id) = surface {
-            if let Some(browser) = self.browsers.get(&id).cloned() {
+            if let Some(browser) = self.chat.browsers.get(&id).cloned() {
                 browser.update(cx, |browser, cx| browser.focus_address(window, cx));
             }
             return;
         }
         let files = match surface {
-            RightSurface::File(id) => self.file_surfaces.get(&id).cloned(),
+            RightSurface::File(id) => self.chat.file_surfaces.get(&id).cloned(),
             _ => None,
         };
         if let Some(files) = files {
@@ -4736,7 +4774,12 @@ impl Shell {
         if let Some(page) = self.files_settings_page.clone() {
             page.update(cx, |page, cx| page.set_word_wrap(word_wrap, cx));
         }
-        let surfaces = self.file_surfaces.values().cloned().collect::<Vec<_>>();
+        let surfaces = self
+            .chat
+            .file_surfaces
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
         for surface in surfaces {
             surface.update(cx, |surface, cx| {
                 surface.set_word_wrap(word_wrap, window, cx)
@@ -4752,9 +4795,10 @@ impl Shell {
     /// propagates the change to already-open surfaces.
     pub(crate) fn set_code_font_size(&mut self, code_font_size: f32, cx: &mut Context<Self>) {
         let surfaces = self
+            .chat
             .files
             .values()
-            .chain(self.file_surfaces.values())
+            .chain(self.chat.file_surfaces.values())
             .cloned()
             .collect::<Vec<_>>();
         for surface in surfaces {
@@ -4771,9 +4815,10 @@ impl Shell {
             page.update(cx, |page, cx| page.set_show_all_files(show_all_files, cx));
         }
         let surfaces = self
+            .chat
             .file_surfaces
             .values()
-            .chain(self.files.values())
+            .chain(self.chat.files.values())
             .cloned()
             .collect::<Vec<_>>();
         for surface in surfaces {
@@ -4807,13 +4852,16 @@ impl Shell {
     /// Whether `chat_id` is a side chat open among the current conversation's
     /// right-pane tabs.
     fn side_chat_open_here(&self, chat_id: &str, cx: &App) -> bool {
-        self.right_tabs
+        self.chat
+            .right_tabs
             .get(&self.panel_key(cx))
             .is_some_and(|tabs| {
                 tabs.iter().any(|tab| match tab {
-                    RightSurface::SideChat(id) => self.side_chats.get(id).is_some_and(|side| {
-                        side.state.read(cx).selected_chat.as_deref() == Some(chat_id)
-                    }),
+                    RightSurface::SideChat(id) => {
+                        self.chat.side_chats.get(id).is_some_and(|side| {
+                            side.state.read(cx).selected_chat.as_deref() == Some(chat_id)
+                        })
+                    }
                     _ => false,
                 })
             })
@@ -4831,14 +4879,14 @@ impl Shell {
         };
         // A cloud chat's selection lives in its own conversation state; the
         // shell's state has no chat selected while one is open.
-        let from_main = !self.active_chat.is_empty()
-            && source == self.active_chat
+        let from_main = !self.chat.active_chat.is_empty()
+            && source == self.chat.active_chat
             && self
                 .conversation_state(cx)
                 .read(cx)
                 .selected_chat
                 .as_deref()
-                == Some(self.active_chat.as_str());
+                == Some(self.chat.active_chat.as_str());
         if !from_main && !self.side_chat_open_here(&source, cx) {
             return LinkOutcome::Rejected;
         }
@@ -4902,13 +4950,13 @@ impl Shell {
                 state.local_device_id.as_deref(),
             )
         };
-        if browser_profile != self.browser_profile {
-            for browser in self.browsers.values() {
+        if browser_profile != self.chat.browser_profile {
+            for browser in self.chat.browsers.values() {
                 browser.update(cx, |browser, cx| browser.close(cx));
             }
-            self.browsers.clear();
-            self.browser_subs.clear();
-            self.browser_context = browser_profile
+            self.chat.browsers.clear();
+            self.chat.browser_subs.clear();
+            self.chat.browser_context = browser_profile
                 .clone()
                 .map(crate::browser::BrowserContext::for_profile)
                 .unwrap_or_default();
@@ -4916,8 +4964,8 @@ impl Shell {
             self.pull_requests_page = None;
             self.reset_pull_request_pane();
             // Their tabs read as closed; rows skip a missing surface.
-            self.chat_pull_requests.clear();
-            self.browser_profile = browser_profile;
+            self.chat.chat_pull_requests.clear();
+            self.chat.browser_profile = browser_profile;
         }
     }
 
@@ -4925,6 +4973,7 @@ impl Shell {
     fn add_simulator_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let key = self.panel_key(cx);
         if let Some(surface) = self
+            .chat
             .right_tabs
             .get(&key)
             .and_then(|tabs| {
@@ -4944,12 +4993,13 @@ impl Shell {
             return;
         };
         let (chat_id, host_id) = (chat.id.clone(), chat.device_id.clone());
-        self.simulator_seq += 1;
-        let id = self.simulator_seq;
+        self.chat.simulator_seq += 1;
+        let id = self.chat.simulator_seq;
         let pane =
             cx.new(|cx| crate::simulator::SimulatorPane::new(engine, chat_id, host_id, window, cx));
-        self.simulators.insert(id, pane);
-        self.right_tabs
+        self.chat.simulators.insert(id, pane);
+        self.chat
+            .right_tabs
             .entry(key)
             .or_default()
             .push(RightSurface::Simulator(id));
@@ -4963,7 +5013,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.active_chat.is_empty() {
+        if self.chat.active_chat.is_empty() {
             return;
         }
         self.sync_browser_profile(cx);
@@ -4974,13 +5024,18 @@ impl Shell {
                 Some(chat.device_id.as_str()) != state.local_device_id.as_deref()
             })
         };
-        self.browser_seq += 1;
-        let id = self.browser_seq;
+        self.chat.browser_seq += 1;
+        let id = self.chat.browser_seq;
         let browser = cx.new(|cx| {
-            crate::browser::BrowserSurface::new(self.browser_context.clone(), remote, window, cx)
+            crate::browser::BrowserSurface::new(
+                self.chat.browser_context.clone(),
+                remote,
+                window,
+                cx,
+            )
         });
         if let Some(handle) = self.state.read(cx).engine().cloned() {
-            let chat_id = self.active_chat.clone();
+            let chat_id = self.chat.active_chat.clone();
             browser.update(cx, |browser, cx| {
                 browser.watch_previews(handle, chat_id, cx)
             });
@@ -5001,7 +5056,7 @@ impl Shell {
                     if this.panel_key(cx) == owner
                         && this.resolved_right_active(cx) == RightSurface::Browser(id)
                     {
-                        let composer = this.composer.clone();
+                        let composer = this.chat.composer.clone();
                         let details = details.clone();
                         let draft_key = composer.read(cx).current_key.clone();
                         cx.defer(move |cx| {
@@ -5013,7 +5068,7 @@ impl Shell {
                 }
                 crate::browser::BrowserEvent::AnnotationRemoved(id) => {
                     if this.panel_key(cx) == owner {
-                        let composer = this.composer.clone();
+                        let composer = this.chat.composer.clone();
                         let draft_key = composer.read(cx).current_key.clone();
                         let id = id.clone();
                         cx.defer(move |cx| {
@@ -5028,9 +5083,10 @@ impl Shell {
                 }
             }
         });
-        self.browsers.insert(id, browser.clone());
-        self.browser_subs.insert(id, sub);
-        self.right_tabs
+        self.chat.browsers.insert(id, browser.clone());
+        self.chat.browser_subs.insert(id, sub);
+        self.chat
+            .right_tabs
             .entry(key)
             .or_default()
             .push(RightSurface::Browser(id));
@@ -5046,7 +5102,7 @@ impl Shell {
 
     /// Open or focus a session-owned editor tab. The explorer is independent.
     fn add_file_surface(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        let owner = (self.active_chat.clone(), self.conversation_state(cx));
+        let owner = (self.chat.active_chat.clone(), self.conversation_state(cx));
         self.add_file_surface_at(owner, path, None, window, cx);
     }
 
@@ -5060,13 +5116,14 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let stale = self
+            .chat
             .file_surface_keys
             .iter()
             // Match the tab's owning chat, not its panel: conversation tabs
             // share their thread's panel key, so a cloud chat's tabs sit
             // under its `cloud-panel:` key rather than the session id.
             .filter(|((_, owner, _), _)| owner == chat)
-            .filter_map(|(_, id)| self.file_surfaces.get(id).cloned())
+            .filter_map(|(_, id)| self.chat.file_surfaces.get(id).cloned())
             .filter(|file| {
                 let current = file.read(cx).state();
                 current != state && current.read(cx).hosted_on_cloud_computer
@@ -5080,10 +5137,11 @@ impl Shell {
     /// The chat and state a transcript link resolves in: the main chat's, or
     /// an open side chat's own (its chat row may not reach the main list yet).
     fn link_owner(&self, chat_id: &str, cx: &App) -> Option<(String, Entity<AppState>)> {
-        if chat_id == self.active_chat {
+        if chat_id == self.chat.active_chat {
             return Some((chat_id.to_owned(), self.conversation_state(cx)));
         }
-        self.side_chats
+        self.chat
+            .side_chats
             .values()
             .find(|side| side.state.read(cx).selected_chat.as_deref() == Some(chat_id))
             .map(|side| (chat_id.to_owned(), side.state.clone()))
@@ -5099,7 +5157,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.active_chat.is_empty() || owner.0.is_empty() {
+        if self.chat.active_chat.is_empty() || owner.0.is_empty() {
             return;
         }
         let (owner_chat, owner_state) = owner;
@@ -5107,16 +5165,16 @@ impl Shell {
         // pane keeps the tree.
         let panel_key = self.panel_key(cx);
         let lookup = (panel_key.clone(), owner_chat.clone(), path.clone());
-        if let Some(id) = self.file_surface_keys.get(&lookup).copied() {
+        if let Some(id) = self.chat.file_surface_keys.get(&lookup).copied() {
             // A cloud chat reopened since this tab opened has a new state.
             if owner_state.read(cx).hosted_on_cloud_computer
-                && let Some(file) = self.file_surfaces.get(&id).cloned()
+                && let Some(file) = self.chat.file_surfaces.get(&id).cloned()
             {
                 file.update(cx, |file, cx| file.rebind_state(owner_state.clone(), cx));
             }
             self.push_main_file_tab(&panel_key, id, cx);
             if let Some((line, column)) = location
-                && let Some(file) = self.file_surfaces.get(&id).cloned()
+                && let Some(file) = self.chat.file_surfaces.get(&id).cloned()
             {
                 file.update(cx, |file, cx| file.navigate_to_line(line, column, cx));
             }
@@ -5124,8 +5182,8 @@ impl Shell {
             return;
         }
 
-        self.file_surface_seq += 1;
-        let id = self.file_surface_seq;
+        self.chat.file_surface_seq += 1;
+        let id = self.chat.file_surface_seq;
         let file = cx.new(|cx| {
             FilesSurface::new_editor(
                 owner_state.clone(),
@@ -5154,9 +5212,10 @@ impl Shell {
                 match event {
                     FilesEvent::HoldMutation { origin, paths } => {
                         let surfaces = this
+                            .chat
                             .files
                             .values()
-                            .chain(this.file_surfaces.values())
+                            .chain(this.chat.file_surfaces.values())
                             .filter(|s| s.read(cx).shares_workspace(origin))
                             .cloned()
                             .collect::<Vec<_>>();
@@ -5175,7 +5234,7 @@ impl Shell {
                                 crate::files::WorkspacePathSource::Tree,
                                 None,
                             );
-                        let composer = this.composer.clone();
+                        let composer = this.chat.composer.clone();
                         this.attach_workspace_drag(&payload, &composer, window, cx);
                     }
                     FilesEvent::Mutate(intent) => {
@@ -5194,7 +5253,7 @@ impl Shell {
                     }
                     FilesEvent::RevealFile(path) => {
                         this.add_files_surface(window, cx);
-                        if let Some(files) = this.files.get(&this.panel_key(cx)).cloned() {
+                        if let Some(files) = this.chat.files.get(&this.panel_key(cx)).cloned() {
                             files.update(cx, |files, cx| {
                                 files.reveal_file_explicit(path.clone(), cx)
                             });
@@ -5229,13 +5288,13 @@ impl Shell {
                 }
             },
         );
-        self.file_surfaces.insert(id, file);
-        self.file_surface_paths.insert(id, path);
-        self.file_surface_keys.insert(lookup, id);
-        self.file_surface_subs.insert(id, sub);
+        self.chat.file_surfaces.insert(id, file);
+        self.chat.file_surface_paths.insert(id, path);
+        self.chat.file_surface_keys.insert(lookup, id);
+        self.chat.file_surface_subs.insert(id, sub);
         self.push_main_file_tab(&panel_key, id, cx);
         if let Some((line, column)) = location
-            && let Some(file) = self.file_surfaces.get(&id).cloned()
+            && let Some(file) = self.chat.file_surfaces.get(&id).cloned()
         {
             file.update(cx, |file, cx| file.navigate_to_line(line, column, cx));
         }
@@ -5312,23 +5371,27 @@ impl Shell {
         new_path: &str,
         cx: &mut Context<Self>,
     ) {
-        if self.file_surface_paths.get(&id).map(String::as_str) != Some(old_path) {
+        if self.chat.file_surface_paths.get(&id).map(String::as_str) != Some(old_path) {
             return;
         }
-        self.file_surface_paths.insert(id, new_path.to_string());
+        self.chat
+            .file_surface_paths
+            .insert(id, new_path.to_string());
         let Some(owner) = self
+            .chat
             .file_surfaces
             .get(&id)
             .map(|file| file.read(cx).chat_id().to_owned())
         else {
             return;
         };
-        self.file_surface_keys.remove(&(
+        self.chat.file_surface_keys.remove(&(
             panel_key.to_string(),
             owner.clone(),
             old_path.to_string(),
         ));
-        self.file_surface_keys
+        self.chat
+            .file_surface_keys
             .entry((panel_key.to_string(), owner, new_path.to_string()))
             .or_insert(id);
         cx.notify();
@@ -5359,8 +5422,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> u64 {
-        self.diff_seq += 1;
-        let id = self.diff_seq;
+        self.chat.diff_seq += 1;
+        let id = self.chat.diff_seq;
         let sub =
             cx.subscribe_in(
                 &changes,
@@ -5375,16 +5438,16 @@ impl Shell {
                         this.add_file_surface(path.clone(), window, cx);
                     }
                     ChangesEvent::DiscardWorkingTree(request) => {
-                        if this.discard_working_tree_task.is_none() {
-                            this.discard_working_tree =
+                        if this.chat.discard_working_tree_task.is_none() {
+                            this.chat.discard_working_tree =
                                 Some(DiscardWorkingTreeFlow::Confirm(request.clone()));
                             cx.notify();
                         }
                     }
                 },
             );
-        self.diffs.insert(id, changes);
-        self.diff_subs.insert(id, sub);
+        self.chat.diffs.insert(id, changes);
+        self.chat.diff_subs.insert(id, sub);
         id
     }
 
@@ -5392,6 +5455,7 @@ impl Shell {
     /// opens a fresh embedded terminal tab.
     fn add_terminal_surface(&mut self, cx: &mut Context<Self>) {
         if self
+            .chat
             .front
             .cloud()
             .is_some_and(|view| !view.read(cx).ready(cx))
@@ -5405,7 +5469,8 @@ impl Shell {
         });
         if let Some(tab) = opened {
             let key = self.panel_key(cx);
-            self.right_tabs
+            self.chat
+                .right_tabs
                 .entry(key)
                 .or_default()
                 .push(RightSurface::Terminal(tab));
@@ -5562,10 +5627,10 @@ impl Shell {
                 cx.notify();
             });
         });
-        self.subagent_seq += 1;
-        let id = self.subagent_seq;
+        self.chat.subagent_seq += 1;
+        let id = self.chat.subagent_seq;
         let view = cx.new(|cx| Transcript::for_doc(tab_state.clone(), doc_id.clone(), live, cx));
-        let links = Self::session_links(Some(self.active_chat.clone()), cx);
+        let links = Self::session_links(Some(self.chat.active_chat.clone()), cx);
         view.update(cx, |view, _| view.set_workspace_link_handler(links));
         let events = cx.subscribe(&view, Self::on_transcript_event);
         // Workflows are a Claude Code feature.
@@ -5577,7 +5642,7 @@ impl Shell {
                 zuse_protocol::HarnessId::ClaudeCode,
                 crate::pickers::chat_provider,
             );
-        self.subagent_tabs.insert(
+        self.chat.subagent_tabs.insert(
             id,
             SubagentTab {
                 doc_id,
@@ -5599,6 +5664,7 @@ impl Shell {
     /// select a surface the visible strip doesn't list.
     fn focus_open_subagent_tab(&mut self, doc_id: &str, cx: &mut Context<Self>) -> bool {
         let Some(id) = self
+            .chat
             .subagent_tabs
             .iter()
             .find_map(|(&id, tab)| (tab.doc_id == doc_id).then_some(id))
@@ -5612,16 +5678,17 @@ impl Shell {
         }
         let key = self.panel_key(cx);
         if !self
+            .chat
             .right_tabs
             .get(&key)
             .is_some_and(|tabs| tabs.contains(&surface))
         {
-            for (other, tabs) in self.right_tabs.iter_mut() {
+            for (other, tabs) in self.chat.right_tabs.iter_mut() {
                 if *other != key {
                     tabs.retain(|s| *s != surface);
                 }
             }
-            self.right_tabs.entry(key).or_default().push(surface);
+            self.chat.right_tabs.entry(key).or_default().push(surface);
         }
         self.show_right_surface(surface, cx);
         true
@@ -5658,8 +5725,8 @@ impl Shell {
         if self.focus_open_subagent_tab(&doc_id, cx) {
             return;
         }
-        self.subagent_seq += 1;
-        let id = self.subagent_seq;
+        self.chat.subagent_seq += 1;
+        let id = self.chat.subagent_seq;
         let harness = state
             .read(cx)
             .chats
@@ -5667,7 +5734,7 @@ impl Shell {
             .find(|chat| chat.id == chat_id)
             .and_then(|chat| chat.config.as_ref().map(crate::pickers::chat_provider))
             .or_else(|| {
-                self.side_chats.values().find_map(|tab| {
+                self.chat.side_chats.values().find_map(|tab| {
                     tab.state
                         .read(cx)
                         .selected_chat_row()
@@ -5677,7 +5744,8 @@ impl Shell {
             })
             .or_else(|| {
                 // Nested spawn chips identify their parent subagent doc.
-                self.subagent_tabs
+                self.chat
+                    .subagent_tabs
                     .values()
                     .find(|tab| tab.doc_id == chat_id)
                     .and_then(|tab| tab.harness)
@@ -5686,7 +5754,7 @@ impl Shell {
         // a frozen one reads top-down.
         let transcript =
             cx.new(|cx| Transcript::for_doc(state.clone(), doc_id.clone(), !frozen, cx));
-        let links = Self::session_links(Some(self.active_chat.clone()), cx);
+        let links = Self::session_links(Some(self.chat.active_chat.clone()), cx);
         transcript.update(cx, |transcript, _| {
             transcript.set_workspace_link_handler(links)
         });
@@ -5697,7 +5765,7 @@ impl Shell {
             state.update(cx, |s, cx| s.watch_subagent_doc(doc_id.clone(), cx));
             None
         };
-        self.subagent_tabs.insert(
+        self.chat.subagent_tabs.insert(
             id,
             SubagentTab {
                 doc_id,
@@ -5829,35 +5897,35 @@ impl Shell {
             self.close_main_tab(main_tabs::MainTab::File(id), cx);
             return;
         }
-        if let Some(tabs) = self.right_tabs.get_mut(&key) {
+        if let Some(tabs) = self.chat.right_tabs.get_mut(&key) {
             tabs.retain(|s| *s != surface);
         }
         match surface {
             RightSurface::Desktop => {
-                self.desktop_panel.choices.remove(&key);
+                self.chat.desktop_panel.choices.remove(&key);
                 self.disconnect_desktop(cx);
             }
             RightSurface::File(_) => {}
             RightSurface::Simulator(id) => {
-                if let Some(pane) = self.simulators.remove(&id) {
+                if let Some(pane) = self.chat.simulators.remove(&id) {
                     pane.update(cx, |pane, cx| pane.close(cx));
                 }
             }
             RightSurface::Browser(id) => {
-                if let Some(browser) = self.browsers.remove(&id) {
+                if let Some(browser) = self.chat.browsers.remove(&id) {
                     browser.update(cx, |browser, cx| browser.close(cx));
                 }
-                self.browser_subs.remove(&id);
+                self.chat.browser_subs.remove(&id);
             }
             RightSurface::Diff(id) => {
                 // Dropping the entity tears down its diff watch.
-                self.diffs.remove(&id);
-                self.diff_subs.remove(&id);
+                self.chat.diffs.remove(&id);
+                self.chat.diff_subs.remove(&id);
             }
             RightSurface::PullRequest(id) => {
                 // A comment being posted outlives its view; see
                 // `PullRequestCache::submissions`.
-                self.chat_pull_requests.remove(&id);
+                self.chat.chat_pull_requests.remove(&id);
             }
             RightSurface::Terminal(tab) => {
                 let panel = self.right_terminal_panel(cx);
@@ -5867,35 +5935,40 @@ impl Shell {
                 // An unsent draft outlives the tab: the side chat stays
                 // loaded, detached, and reopening it restores the draft. An
                 // unsaved side chat has no row to reopen it from.
-                if self.side_chats.get(&id).is_none_or(|side| {
+                if self.chat.side_chats.get(&id).is_none_or(|side| {
                     side.state.read(cx).side_chat_unsaved() || !side.composer.read(cx).has_draft(cx)
                 }) {
-                    self.side_chats.remove(&id);
+                    self.chat.side_chats.remove(&id);
                 }
             }
             RightSurface::Subagent(id) => {
                 // Unwatch drops the watch task — that cancels the engine-side
                 // watch and unpins the subagent doc from the engine LRU.
-                if let Some(tab) = self.subagent_tabs.remove(&id) {
+                if let Some(tab) = self.chat.subagent_tabs.remove(&id) {
                     tab.state
                         .update(cx, |s, _| s.unwatch_subagent_doc(&tab.doc_id));
                 }
             }
             // The tree keeps its expansion and scroll for the next open.
             RightSurface::Files => {
-                if let Some(files) = self.files.get(&key).cloned() {
+                if let Some(files) = self.chat.files.get(&key).cloned() {
                     files.update(cx, |files, cx| files.suspend_tree_interactions(cx));
                 }
             }
             RightSurface::Picker | RightSurface::PullRequestList => {}
         }
         self.close_empty_right_pane(&key, cx);
-        self.panels.forget_right_surface(&key, surface);
-        let fallback = self.panels.right_surface_fallback(
+        self.chat.panels.forget_right_surface(&key, surface);
+        let fallback = self.chat.panels.right_surface_fallback(
             &key,
-            self.right_tabs.get(&key).into_iter().flatten().copied(),
+            self.chat
+                .right_tabs
+                .get(&key)
+                .into_iter()
+                .flatten()
+                .copied(),
         );
-        self.panels.update(&key, |p| {
+        self.chat.panels.update(&key, |p| {
             if p.right_active == surface {
                 p.right_active = fallback;
             }
@@ -5913,7 +5986,7 @@ impl Shell {
         panel_key: &str,
         cx: &mut Context<Self>,
     ) {
-        if self.pending_file_closes.contains(&surface) {
+        if self.chat.pending_file_closes.contains(&surface) {
             self.complete_file_close(surface, panel_key, cx);
         } else {
             if self.pending_exit.is_some() {
@@ -5924,18 +5997,19 @@ impl Shell {
     }
 
     fn cancel_file_close(&mut self, surface: RightSurface, cx: &mut Context<Self>) {
-        self.pending_file_closes.remove(&surface);
+        self.chat.pending_file_closes.remove(&surface);
         self.pending_exit = None;
         cx.notify();
     }
 
     pub(crate) fn cloud_pause_can_close(&self, cx: &App) -> bool {
-        !self.cloud_pause_has_unsaved_work(cx) && !self.composer.read(cx).cloud_has_draft(cx)
+        !self.cloud_pause_has_unsaved_work(cx) && !self.chat.composer.read(cx).cloud_has_draft(cx)
     }
 
     pub(crate) fn cloud_pause_has_unsaved_work(&self, cx: &App) -> bool {
         !self.all_file_edits_flushed(cx)
             || self
+                .chat
                 .side_chats
                 .values()
                 .any(|side| side.composer.read(cx).unsent_input_key(cx).is_some())
@@ -6038,7 +6112,12 @@ impl Shell {
     }
 
     fn prepare_exit(&mut self, action: PendingExit, cx: &mut Context<Self>) -> bool {
-        let surfaces = self.file_surfaces.values().cloned().collect::<Vec<_>>();
+        let surfaces = self
+            .chat
+            .file_surfaces
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
         if surfaces
             .iter()
             .all(|surface| !surface.read(cx).has_unsaved_changes())
@@ -6063,10 +6142,12 @@ impl Shell {
 
     fn reveal_unsaved_file(&mut self, cx: &mut Context<Self>) {
         let editors = self
+            .chat
             .file_surface_keys
             .iter()
             .filter_map(|((key, _, _), id)| {
-                self.file_surfaces
+                self.chat
+                    .file_surfaces
                     .get(id)
                     .filter(|files| files.read(cx).has_unsaved_changes())
                     .map(|_| (key.clone(), RightSurface::File(*id)))
@@ -6078,6 +6159,7 @@ impl Shell {
             // Its tab stands in for the conversation of the chat it belongs to.
             self.select_main_file_tab(&key, id, cx);
             if let Some(view) = self
+                .chat
                 .cloud_tabs
                 .conversations()
                 .iter()
@@ -6091,7 +6173,8 @@ impl Shell {
     }
 
     fn all_file_edits_flushed(&self, cx: &App) -> bool {
-        self.file_surfaces
+        self.chat
+            .file_surfaces
             .values()
             .all(|surface| !surface.read(cx).has_unsaved_changes())
     }
@@ -6107,21 +6190,21 @@ impl Shell {
         let RightSurface::File(id) = surface else {
             return;
         };
-        self.file_surfaces.remove(&id);
-        self.file_surface_paths.remove(&id);
-        self.file_surface_subs.remove(&id);
-        self.file_surface_keys.retain(|_, value| *value != id);
-        self.pending_file_closes.remove(&surface);
+        self.chat.file_surfaces.remove(&id);
+        self.chat.file_surface_paths.remove(&id);
+        self.chat.file_surface_subs.remove(&id);
+        self.chat.file_surface_keys.retain(|_, value| *value != id);
+        self.chat.pending_file_closes.remove(&surface);
         self.forget_main_file_tab(id, cx);
         cx.notify();
     }
 
     fn terminal_panel(&mut self, cx: &mut Context<Self>) -> Entity<TerminalPanel> {
-        if let Some(terminal) = &self.terminal {
+        if let Some(terminal) = &self.chat.terminal {
             return terminal.clone();
         }
         let terminal = cx.new(|cx| TerminalPanel::new(self.state.clone(), cx));
-        self.terminal = Some(terminal.clone());
+        self.chat.terminal = Some(terminal.clone());
         terminal
     }
 
@@ -6139,7 +6222,7 @@ impl Shell {
     fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Cloud tools belong to the task's right sidebar, never the local
         // controller's bottom terminal. Reuse its existing terminal tab.
-        if let Some(conversation) = self.front.cloud() {
+        if let Some(conversation) = self.chat.front.cloud() {
             if !conversation.read(cx).ready(cx) {
                 self.add_panel_choice(panel_menu::PanelChoice::Terminal, window, cx);
                 return;
@@ -6161,14 +6244,15 @@ impl Shell {
             }
             return;
         }
-        let from = self.terminal_geometry.get().height;
+        let from = self.chat.terminal_geometry.get().height;
         let key = self.panel_key(cx);
-        let open = self.panels.toggle_terminal(&key);
-        self.terminal_tween = Some(WidthTween::new(from, self.terminal_target(cx)));
+        let open = self.chat.panels.toggle_terminal(&key);
+        self.chat.terminal_tween = Some(WidthTween::new(from, self.terminal_target(cx)));
         let panel = self.terminal_panel(cx);
         panel.update(cx, |panel, cx| panel.set_open(open, cx));
         if open {
-            self.composer
+            self.chat
+                .composer
                 .update(cx, |composer, _| composer.focus_pending = false);
             panel.update(cx, |panel, cx| panel.request_focus(cx));
             // Opening lands keyboard focus IN the shell — typing goes straight
@@ -6183,14 +6267,14 @@ impl Shell {
             // hand focus to the composer. (Cmd+J is a pure toggle — a second
             // press closes even while the terminal is focused, as in zuse's
             // `useHotkey(toggleShortcut, ... setOpenScoped(!open))`.)
-            window.focus(&self.composer.focus_handle(cx), cx);
+            window.focus(&self.chat.composer.focus_handle(cx), cx);
         }
-        self.terminal_tween_task = Some(cx.spawn(async move |this, cx| {
+        self.chat.terminal_tween_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(RESIZE.total().mul_f32(motion::speed_scale()) + Duration::from_millis(30))
                 .await;
             this.update(cx, |shell, cx| {
-                shell.terminal_tween = None;
+                shell.chat.terminal_tween = None;
                 cx.notify();
             })
             .ok();
@@ -6204,13 +6288,14 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((anchor_y, anchor_h)) = self.terminal_drag_anchor else {
+        let Some((anchor_y, anchor_h)) = self.chat.terminal_drag_anchor else {
             return;
         };
         let dy = anchor_y - f32::from(event.event.position.y);
         let viewport_h = f32::from(window.viewport_size().height);
         let requested = anchor_h + dy;
         let max = self
+            .chat
             .terminal_geometry
             .get()
             .limit
@@ -6220,7 +6305,7 @@ impl Shell {
         self.pane_resize_dragging = Some(PaneResizeKind::Terminal);
         self.pane_resize_active =
             (requested > min && requested < max).then_some(PaneResizeKind::Terminal);
-        self.terminal_tween = None; // live drag tracks the pointer
+        self.chat.terminal_tween = None; // live drag tracks the pointer
         self.schedule_save(cx);
         cx.notify();
     }
@@ -6284,8 +6369,8 @@ impl Shell {
         }
         match kind {
             PaneResizeKind::Sidebar => self.sidebar_resize_edge = None,
-            PaneResizeKind::Terminal => self.terminal_drag_anchor = None,
-            PaneResizeKind::Right => self.right_resize_edge = None,
+            PaneResizeKind::Terminal => self.chat.terminal_drag_anchor = None,
+            PaneResizeKind::Right => self.chat.right_resize_edge = None,
             PaneResizeKind::PullRequests => self.pull_request_pane.resize_edge = None,
         }
     }
@@ -6305,7 +6390,7 @@ impl Shell {
                 width,
                 RIGHT_PANE_MIN,
                 max,
-                self.right_resize_edge,
+                self.chat.right_resize_edge,
                 self.reduced_motion,
             )
         } else {
@@ -6318,15 +6403,15 @@ impl Shell {
         self.settings.right_pane_width = sample.width;
         self.pane_resize_dragging = Some(PaneResizeKind::Right);
         if sample.starts_bounce {
-            self.right_edge_bounce = sample.edge.map(|edge| self.resize_edge_bounce(edge));
+            self.chat.right_edge_bounce = sample.edge.map(|edge| self.resize_edge_bounce(edge));
         } else if sample.edge.is_none() {
-            self.right_edge_bounce = None;
+            self.chat.right_edge_bounce = None;
         }
         self.pane_resize_active = sample.edge.is_none().then_some(PaneResizeKind::Right);
-        self.right_resize_edge = sample.edge;
-        self.right_tween = None;
-        self.right_content_tween = None;
-        self.main_takeover_tween = None;
+        self.chat.right_resize_edge = sample.edge;
+        self.chat.right_tween = None;
+        self.chat.right_content_tween = None;
+        self.chat.main_takeover_tween = None;
         self.schedule_save(cx);
         cx.notify();
     }
@@ -6497,7 +6582,7 @@ impl Shell {
         }
         // Back on the chat: a cloud turn that finished meanwhile is seen.
         if matches!(self.route, Route::Chat)
-            && let Some(view) = self.front.cloud().cloned()
+            && let Some(view) = self.chat.front.cloud().cloned()
         {
             self.mark_cloud_conversation_seen(&view, cx);
         }
@@ -7209,8 +7294,11 @@ impl Shell {
                         |this: &mut Shell, _, event: &FilesSettingsEvent, window, cx| match *event {
                             FilesSettingsEvent::AutosaveChanged(autosave_enabled) => {
                                 this.settings.files_autosave_enabled = autosave_enabled;
-                                for surface in
-                                    this.files.values().chain(this.file_surfaces.values())
+                                for surface in this
+                                    .chat
+                                    .files
+                                    .values()
+                                    .chain(this.chat.file_surfaces.values())
                                 {
                                     surface.update(cx, |surface, cx| {
                                         surface.set_autosave_enabled(autosave_enabled, cx)
@@ -7221,8 +7309,11 @@ impl Shell {
                             }
                             FilesSettingsEvent::AutosaveDelayChanged(autosave_delay_ms) => {
                                 this.settings.files_autosave_delay_ms = autosave_delay_ms;
-                                for surface in
-                                    this.files.values().chain(this.file_surfaces.values())
+                                for surface in this
+                                    .chat
+                                    .files
+                                    .values()
+                                    .chain(this.chat.file_surfaces.values())
                                 {
                                     surface.update(cx, |surface, cx| {
                                         surface.set_autosave_delay_ms(autosave_delay_ms, cx)
@@ -7435,7 +7526,7 @@ impl Shell {
             ChatRenameSurface::Tab => {
                 !archived
                     && matches!(self.route, Route::Chat)
-                    && parent.as_deref() == Some(self.active_chat.as_str())
+                    && parent.as_deref() == Some(self.chat.active_chat.as_str())
             }
         };
         if !revealed {
@@ -7468,8 +7559,8 @@ impl Shell {
         // A pending composer refocus (the first click of the double-click
         // opened the chat, or a side chat's tab) must not steal the field
         // before it is typed in.
-        for composer in
-            std::iter::once(&self.composer).chain(self.side_chats.values().map(|tab| &tab.composer))
+        for composer in std::iter::once(&self.chat.composer)
+            .chain(self.chat.side_chats.values().map(|tab| &tab.composer))
         {
             composer.update(cx, |composer, _| composer.focus_pending = false);
         }
@@ -7987,13 +8078,14 @@ impl Shell {
             || self.section_menu.is_some()
             || self.add_space.is_some()
             || self.snooze_dialog.is_some()
-            || self.composer.read(cx).pickers().read(cx).is_open()
+            || self.chat.composer.read(cx).pickers().read(cx).is_open()
             || self.open_side_chat_pickers(cx).is_some()
     }
 
     /// The pickers of a side chat whose picker popover is open.
     fn open_side_chat_pickers(&self, cx: &App) -> Option<Entity<crate::pickers::Pickers>> {
-        self.side_chats
+        self.chat
+            .side_chats
             .values()
             .map(|side| side.composer.read(cx).pickers().clone())
             .find(|pickers| pickers.read(cx).is_open())
@@ -8020,7 +8112,7 @@ impl Shell {
         let queue_shortcut_revealed = matches!(self.route, Route::Chat)
             && !self.overlay_owns_keyboard(cx)
             && modifier_send_hint_visible(primary, mods.alt, mods.shift);
-        self.composer.update(cx, |composer, cx| {
+        self.chat.composer.update(cx, |composer, cx| {
             composer.set_queue_shortcut_revealed(queue_shortcut_revealed, cx)
         });
     }
@@ -8129,42 +8221,43 @@ impl Shell {
         if self.delete_confirm.as_ref().map(|(_, chat)| chat) == Some(&chat_id) {
             self.delete_confirm = None;
         }
-        if let Some(tabs) = self.right_tabs.get(&chat_id) {
+        if let Some(tabs) = self.chat.right_tabs.get(&chat_id) {
             for surface in tabs {
                 if let RightSurface::Browser(id) = surface {
-                    if let Some(browser) = self.browsers.remove(id) {
+                    if let Some(browser) = self.chat.browsers.remove(id) {
                         browser.update(cx, |browser, cx| browser.close(cx));
                     }
-                    self.browser_subs.remove(id);
+                    self.chat.browser_subs.remove(id);
                 }
                 if let RightSurface::Simulator(id) = surface {
-                    if let Some(pane) = self.simulators.remove(id) {
+                    if let Some(pane) = self.chat.simulators.remove(id) {
                         pane.update(cx, |pane, cx| pane.close(cx));
                     }
                 }
                 if let RightSurface::PullRequest(id) = surface {
-                    self.chat_pull_requests.remove(id);
+                    self.chat.chat_pull_requests.remove(id);
                 }
             }
         }
         if self.state.read(cx).selected_chat.as_deref() == Some(chat_id.as_str()) {
             self.state.update(cx, |s, cx| s.select_chat(None, cx));
         }
-        self.composer
+        self.chat
+            .composer
             .update(cx, |composer, cx| composer.purge_chat(&chat_id, cx));
         cx.notify();
     }
 
     fn confirm_discard_working_tree(&mut self, cx: &mut Context<Self>) {
-        if self.discard_working_tree_task.is_some() {
+        if self.chat.discard_working_tree_task.is_some() {
             return;
         }
-        let Some(DiscardWorkingTreeFlow::Confirm(request)) = self.discard_working_tree.clone()
+        let Some(DiscardWorkingTreeFlow::Confirm(request)) = self.chat.discard_working_tree.clone()
         else {
             return;
         };
         let Some(engine) = self.state.read(cx).engine().cloned() else {
-            self.discard_working_tree = Some(DiscardWorkingTreeFlow::Failed(
+            self.chat.discard_working_tree = Some(DiscardWorkingTreeFlow::Failed(
                 "Engine is not connected.".into(),
             ));
             cx.notify();
@@ -8187,8 +8280,8 @@ impl Shell {
 
         // Dismiss the confirmation immediately. The task remains retained so
         // repeat clicks cannot issue a second destructive request.
-        self.discard_working_tree = None;
-        self.discard_working_tree_task = Some(cx.spawn(async move |this, cx| {
+        self.chat.discard_working_tree = None;
+        self.chat.discard_working_tree_task = Some(cx.spawn(async move |this, cx| {
             let result = engine
                 .client()
                 .call(
@@ -8197,8 +8290,8 @@ impl Shell {
                 )
                 .await;
             this.update(cx, |shell, cx| {
-                shell.discard_working_tree_task = None;
-                shell.discard_working_tree = match result {
+                shell.chat.discard_working_tree_task = None;
+                shell.chat.discard_working_tree = match result {
                     Ok(_) => None,
                     Err(error) => Some(DiscardWorkingTreeFlow::Failed(format!("{error}").into())),
                 };
@@ -8898,11 +8991,11 @@ impl Shell {
     /// The surface host's eased width within `max`, plus its edge bounce,
     /// which may cross `max` like the sidebar's.
     fn right_now(&self, max: f32, cx: &App) -> f32 {
-        self.ease_toward(self.right_tween, self.right_target(cx))
+        self.ease_toward(self.chat.right_tween, self.right_target(cx))
             .min(max)
             + self.eval_resize_edge_bounce(
-                self.right_edge_bounce,
-                self.right_pane_open(cx) && !self.right_pane_expanded,
+                self.chat.right_edge_bounce,
+                self.right_pane_open(cx) && !self.chat.right_pane_expanded,
             )
     }
 
@@ -13459,7 +13552,7 @@ impl Shell {
         let RightSurface::Diff(id) = self.resolved_right_active(cx) else {
             return None;
         };
-        self.diffs.get(&id).cloned()
+        self.chat.diffs.get(&id).cloned()
     }
 
     /// Resolve shell-owned Escape surfaces in capture phase, before focused
@@ -13516,8 +13609,8 @@ impl Shell {
             cx.notify();
             return true;
         }
-        if self.discard_working_tree.is_some() {
-            self.discard_working_tree = None;
+        if self.chat.discard_working_tree.is_some() {
+            self.chat.discard_working_tree = None;
             cx.notify();
             return true;
         }
@@ -13544,22 +13637,22 @@ impl Shell {
             return true;
         }
 
-        if self.right_plus.is_open() {
+        if self.chat.right_plus.is_open() {
             self.close_right_plus(cx);
             return true;
         }
-        if self.open_in.menu.is_open() {
+        if self.chat.open_in.menu.is_open() {
             self.close_open_in(cx);
             return true;
         }
-        if self.branch_menu.menu.is_open() {
+        if self.chat.branch_menu.menu.is_open() {
             self.close_branch_menu(cx);
             return true;
         }
-        if self.right_plus.get().is_some() {
+        if self.chat.right_plus.get().is_some() {
             return true;
         }
-        if self.conversation_history.is_open() {
+        if self.chat.conversation_history.is_open() {
             self.close_conversation_history(cx);
             return true;
         }
@@ -13590,7 +13683,7 @@ impl Shell {
         }
         // The cloud computer menu and the app menu over it take their keys
         // before the composer sees them.
-        if let Some(conversation) = self.front.cloud().cloned()
+        if let Some(conversation) = self.chat.front.cloud().cloned()
             && conversation.update(cx, |view, cx| view.computer_menu_key(event, cx))
         {
             cx.stop_propagation();
@@ -13608,8 +13701,9 @@ impl Shell {
             cx.stop_propagation();
             return;
         }
-        if event.keystroke.key == "escape" && self.transcript.read(cx).find_open() {
-            self.transcript
+        if event.keystroke.key == "escape" && self.chat.transcript.read(cx).find_open() {
+            self.chat
+                .transcript
                 .update(cx, |transcript, cx| transcript.close_find(cx));
             cx.stop_propagation();
             return;
@@ -13738,6 +13832,7 @@ impl Shell {
         // Escape targets the conversation that owns the focused composer: a
         // side chat's when its composer has focus, the main one otherwise.
         let (state, composer) = self
+            .chat
             .side_chats
             .values()
             .find(|tab| {
@@ -13747,7 +13842,7 @@ impl Shell {
                     .contains_focused(window, cx)
             })
             .map(|tab| (tab.state.clone(), tab.composer.clone()))
-            .unwrap_or_else(|| (self.state.clone(), self.composer.clone()));
+            .unwrap_or_else(|| (self.state.clone(), self.chat.composer.clone()));
         let selected_chat = state.read(cx).selected_chat.clone();
         let indicator = selected_chat
             .as_deref()
@@ -14013,7 +14108,7 @@ impl Shell {
         overlays.extend(self.render_cloud_thread_rename(viewport, cx));
         overlays.extend(self.render_snooze_dialog(viewport, cx));
         // The cloud computer's confirmations (restart, recreate, delete).
-        if let Some(conversation) = self.front.cloud().cloned() {
+        if let Some(conversation) = self.chat.front.cloud().cloned() {
             overlays.extend(
                 conversation.update(cx, |view, cx| view.render_computer_dialog(viewport, cx)),
             );
@@ -14101,7 +14196,7 @@ impl Shell {
             overlays.push(popover::modal("delete-chat-dialog", viewport, card));
         }
 
-        if let Some(flow) = self.discard_working_tree.clone() {
+        if let Some(flow) = self.chat.discard_working_tree.clone() {
             let card = match flow {
                 DiscardWorkingTreeFlow::Confirm(_) => {
                     popover::dialog_card(&theme)
@@ -14123,7 +14218,7 @@ impl Shell {
                                     )
                                     .id("discard-working-tree-cancel")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.discard_working_tree = None;
+                                        this.chat.discard_working_tree = None;
                                         cx.notify();
                                     })),
                                 )
@@ -14145,7 +14240,7 @@ impl Shell {
                             popover::btn_primary(&theme, "Close")
                                 .id("discard-working-tree-error-close")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.discard_working_tree = None;
+                                    this.chat.discard_working_tree = None;
                                     cx.notify();
                                 })),
                         ),
@@ -14361,7 +14456,7 @@ impl Shell {
                 .into_any_element();
         }
 
-        if let Some(conversation) = self.front.cloud().cloned() {
+        if let Some(conversation) = self.chat.front.cloud().cloned() {
             // The environment summary toggle works for cloud chats too.
             let reveal = self.session_info_reveal(true);
             let card = self.render_cloud_session_info(
@@ -14392,11 +14487,11 @@ impl Shell {
         let has_selection = self.state.read(cx).selected_chat.is_some();
         let has_spaces = !self.state.read(cx).spaces.is_empty()
             || !self.state.read(cx).cloud_sidebar_projects(cx).is_empty();
-        let cloud_starting = !has_selection && self.composer.read(cx).cloud_launch_pending(cx);
-        let has_appshots = !self.composer.read(cx).staged_appshots().is_empty();
+        let cloud_starting = !has_selection && self.chat.composer.read(cx).cloud_launch_pending(cx);
+        let has_appshots = !self.chat.composer.read(cx).staged_appshots().is_empty();
         let no_project = self.state.read(cx).no_project;
         let transcript_geometry_ready = bottom_stack_measurement_matches(
-            self.bottom_stack_has_composer.get(),
+            self.chat.bottom_stack_has_composer.get(),
             (has_spaces || no_project || has_appshots) && has_selection,
         );
         let ui_settings = settings::current(cx);
@@ -14432,7 +14527,7 @@ impl Shell {
             self.reduced_motion,
             frame_time,
         );
-        let dock_frame = self.composer_dock.borrow_mut().tick(
+        let dock_frame = self.chat.composer_dock.borrow_mut().tick(
             has_selection || cloud_starting,
             self.reduced_motion,
             frame_time,
@@ -14462,7 +14557,7 @@ impl Shell {
         let hero_ink = artwork_frame
             .backdrop_is_dark(
                 hero.bounds(self.sidebar_now()),
-                self.composer.read(cx).surface_bounds().get(),
+                self.chat.composer.read(cx).surface_bounds().get(),
                 wallpaper_look,
                 theme.bg,
                 new_thread_background_opacity(theme.is_frost())
@@ -14483,7 +14578,8 @@ impl Shell {
         if dock_frame.active {
             self.motion_active.set(true);
         }
-        self.composer
+        self.chat
+            .composer
             .update(cx, |composer, cx| composer.set_dock_frame(dock_frame, cx));
         // The session card floats over the transcript once opened.
         let session_reveal = self.session_info_reveal(has_selection);
@@ -14493,7 +14589,7 @@ impl Shell {
         let zapper_coordinator = self.state.read(cx).selected_chat_is_zapper_coordinator();
         let direct_width =
             self.reduced_motion || self.viewport_resized || self.pane_resize_dragging.is_some();
-        let composer_width = self.composer_dock.borrow_mut().layout_width(
+        let composer_width = self.chat.composer_dock.borrow_mut().layout_width(
             composer_target_width(
                 main_content_width
                     - if (has_selection && !zapper_coordinator) || cloud_starting {
@@ -14515,26 +14611,26 @@ impl Shell {
             direct_width,
             frame_time,
         );
-        self.composer.update(cx, |composer, cx| {
+        self.chat.composer.update(cx, |composer, cx| {
             composer.set_available_width(composer_width, cx)
         });
         let terminal_geometry =
             std::rc::Rc::new(std::cell::Cell::new(crate::terminal::dock::Geometry::new(
-                self.eval_tween(self.terminal_tween, self.terminal_target(cx)),
+                self.eval_tween(self.chat.terminal_tween, self.terminal_target(cx)),
                 self.settings.terminal_height,
                 (self.viewport_height * TERMINAL_MAX_VH).min(
                     (self.viewport_height - Theme::TITLEBAR_HEIGHT - Theme::STATUS_STRIP_HEIGHT)
                         .max(0.0),
                 ),
             )));
-        let term_h = self.terminal_geometry.get().height;
+        let term_h = self.chat.terminal_geometry.get().height;
         let new_thread_background_layer =
             (!cloud_starting && (!has_selection || dock_frame.active)).then(|| {
                 if artwork_frame.active && wallpaper_look.opacity > 0 && dock_frame.dissolve() < 1.0
                 {
                     window.request_animation_frame();
                 }
-                let bounds = self.composer.read(cx).surface_bounds();
+                let bounds = self.chat.composer.read(cx).surface_bounds();
                 let opacity = new_thread_background_opacity(theme.is_frost());
                 let has_artwork = artwork_frame.current.is_some();
                 div()
@@ -14592,7 +14688,8 @@ impl Shell {
         let departing_transcript =
             departing_transcript(has_selection, cloud_starting, dock_frame.transcript());
         if !has_selection && !departing_transcript {
-            self.transcript
+            self.chat
+                .transcript
                 .update(cx, |transcript, cx| transcript.finish_route_exit(cx));
         }
         let outlet: AnyElement = if has_selection || departing_transcript {
@@ -14611,7 +14708,7 @@ impl Shell {
                         } else {
                             0.0
                         })
-                        .child(self.transcript.clone()),
+                        .child(self.chat.transcript.clone()),
                 )
                 // A departing transcript is visual history, not an active
                 // interaction surface bound to the newly blank route.
@@ -14718,6 +14815,7 @@ impl Shell {
                 .justify_center()
                 .gap(px(12.))
                 .pb(px(self
+                    .chat
                     .composer
                     .read(cx)
                     .surface_bounds()
@@ -14764,7 +14862,7 @@ impl Shell {
                             .hover(move |d| d.text_color(hero_ink.map_or(theme.text, |ink| ink.0)))
                             .child(tr(cx, msg::chat::start_without_project))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                let pickers = this.composer.read(cx).pickers().clone();
+                                let pickers = this.chat.composer.read(cx).pickers().clone();
                                 pickers.update(cx, |pickers, cx| pickers.start_without_project(cx));
                                 this.focus_composer(cx);
                             })),
@@ -14776,10 +14874,10 @@ impl Shell {
         let status = self.render_status_strip(composer_width, cx);
         let session_card = self.render_session_info(
             session_reveal,
-            self.viewport_height - Theme::TITLEBAR_HEIGHT - self.bottom_stack.get() - 24.0,
+            self.viewport_height - Theme::TITLEBAR_HEIGHT - self.chat.bottom_stack.get() - 24.0,
             cx,
         );
-        self.chat_dropzone("chat-dropzone", self.composer.clone(), cx)
+        self.chat_dropzone("chat-dropzone", self.chat.composer.clone(), cx)
             .debug_selector(|| "chat-dropzone".into())
             .track_focus(&self.navigation_focus.main)
             .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
@@ -14820,7 +14918,7 @@ impl Shell {
                     // tween the dock animates with; `stack_h` below is only
                     // the chrome that still overlaps the transcript (status
                     // strip + composer).
-                    let stack_h = (self.bottom_stack.get() - term_h).max(0.0);
+                    let stack_h = (self.chat.bottom_stack.get() - term_h).max(0.0);
                     // Opaque from the composer PILL's top (the reserved
                     // status strip above it is empty air), zero at the
                     // underlay's bottom edge.
@@ -14832,7 +14930,7 @@ impl Shell {
                             if has_selection || departing_transcript {
                                 // The transcript fades its scrolling content;
                                 // its find bar retains normal clipping and stacking.
-                                self.transcript.update(cx, |transcript, cx| {
+                                self.chat.transcript.update(cx, |transcript, cx| {
                                     transcript.set_chrome_fade_bottom(bottom_band, cx);
                                 });
                                 div().size_full().child(outlet).into_any_element()
@@ -14860,10 +14958,10 @@ impl Shell {
             // pointer + wheel events over it fall through to the list below.
             .child(div().flex_1().min_h_0())
             .child({
-                let measured = self.bottom_stack.clone();
-                let measured_has_composer = self.bottom_stack_has_composer.clone();
+                let measured = self.chat.bottom_stack.clone();
+                let measured_has_composer = self.chat.bottom_stack_has_composer.clone();
                 let contains_composer = (has_spaces || no_project || has_appshots) && has_selection;
-                let composer = self.composer.clone();
+                let composer = self.chat.composer.clone();
                 div()
                     .flex_none()
                     .relative()
@@ -14892,7 +14990,7 @@ impl Shell {
                     .child(status)
                     .children(self.render_machine_setup_bar(composer_width, cx))
                     .when(has_spaces || no_project || has_appshots, |el| {
-                        let composer_opacity = self.composer_dock.borrow().opacity();
+                        let composer_opacity = self.chat.composer_dock.borrow().opacity();
                         el.child(
                             crate::composer_dock::docked_composer(
                                 div()
@@ -14908,13 +15006,13 @@ impl Shell {
                                     }))
                                     .opacity(composer_opacity)
                                     .mx_auto()
-                                    .child(self.composer.clone())
+                                    .child(self.chat.composer.clone())
                                     .children(if has_selection {
                                         self.render_jump_to_bottom(cx)
                                     } else {
                                         None
                                     }),
-                                self.composer_dock.clone(),
+                                self.chat.composer_dock.clone(),
                                 self.viewport_height - self.workspace_gutter(),
                                 self.reduced_motion,
                                 frame_time,
@@ -14935,16 +15033,16 @@ impl Shell {
         composer_width: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let proposals = self.transcript.read(cx).machine_setup_proposals();
+        let proposals = self.chat.transcript.read(cx).machine_setup_proposals();
         if proposals.is_empty() {
             return None;
         }
-        if self.machine_setup_watch.is_none() {
+        if self.chat.machine_setup_watch.is_none() {
             let cards =
                 crate::machine_setup_cards::MachineSetupCards::shared(self.state.clone(), cx);
-            self.machine_setup_watch = Some(cx.observe(&cards, |_, _, cx| cx.notify()));
+            self.chat.machine_setup_watch = Some(cx.observe(&cards, |_, _, cx| cx.notify()));
         }
-        let composer = self.composer.downgrade();
+        let composer = self.chat.composer.downgrade();
         let fix: crate::machine_setup_cards::FixSender =
             std::rc::Rc::new(move |text, _window, cx| {
                 if let Some(composer) = composer.upgrade() {
@@ -14968,7 +15066,7 @@ impl Shell {
     /// composer's measured dock transform and paints after it, outside the
     /// transcript fade.
     fn render_jump_to_bottom(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.transcript.read(cx).jump_button_shown() {
+        if !self.chat.transcript.read(cx).jump_button_shown() {
             return None;
         }
         Some(
@@ -14982,7 +15080,12 @@ impl Shell {
                 .right(px(10.0))
                 .flex()
                 .justify_center()
-                .child(self.jump_pill("jump-to-bottom", "jump-pill", self.transcript.clone(), cx))
+                .child(self.jump_pill(
+                    "jump-to-bottom",
+                    "jump-pill",
+                    self.chat.transcript.clone(),
+                    cx,
+                ))
                 .into_any_element(),
         )
     }
@@ -15077,19 +15180,20 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let target = self.terminal_target(cx);
-        let tween = self.terminal_tween;
+        let tween = self.chat.terminal_tween;
         if target <= 0.0 && tween.is_none() {
-            self.terminal_geometry
+            self.chat
+                .terminal_geometry
                 .set(crate::terminal::dock::Geometry::default());
             return gpui::Empty.into_any_element();
         }
         // Defensive: an open flag needs its entity (and set_open) even if
         // toggle_terminal never created one.
-        if self.terminal_open(cx) && self.terminal.is_none() {
+        if self.terminal_open(cx) && self.chat.terminal.is_none() {
             let panel = self.terminal_panel(cx);
             panel.update(cx, |panel, cx| panel.set_open(true, cx));
         }
-        let Some(panel) = self.terminal.clone() else {
+        let Some(panel) = self.chat.terminal.clone() else {
             return gpui::Empty.into_any_element();
         };
         // The dock spans the main column's bottom: when the sidebar is fully
@@ -15138,9 +15242,9 @@ impl Shell {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                    this.terminal_drag_anchor = Some((
+                    this.chat.terminal_drag_anchor = Some((
                         f32::from(event.position.y),
-                        this.terminal_geometry.get().height,
+                        this.chat.terminal_geometry.get().height,
                     ));
                     this.pane_resize_dragging = Some(PaneResizeKind::Terminal);
                     this.pane_resize_active = Some(PaneResizeKind::Terminal);
@@ -15178,26 +15282,30 @@ impl Shell {
         // FLOATS over the panel's top edge (painted after, so it wins hit
         // testing) instead of stacking above it — stacked, its hitbox would read as
         // dead air between the seam and the tab bar (user report).
-        crate::terminal::dock::terminal(geometry, self.terminal_geometry.clone(), move |geometry| {
-            let inner = div()
-                .h(px(geometry.content_height))
-                .w_full()
-                .relative()
-                .flex()
-                .flex_col()
-                .child(div().flex_1().min_h_0().child(panel))
-                .child(handle.absolute().top_0().left_0().right_0());
+        crate::terminal::dock::terminal(
+            geometry,
+            self.chat.terminal_geometry.clone(),
+            move |geometry| {
+                let inner = div()
+                    .h(px(geometry.content_height))
+                    .w_full()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .child(div().flex_1().min_h_0().child(panel))
+                    .child(handle.absolute().top_0().left_0().right_0());
 
-            div()
-                .w_full()
-                .flex_none()
-                .overflow_hidden()
-                .when(geometry.height > 0.0, |el| el.border_t_1())
-                .border_color(border)
-                .h(px(geometry.height))
-                .child(inner)
-                .into_any_element()
-        })
+                div()
+                    .w_full()
+                    .flex_none()
+                    .overflow_hidden()
+                    .when(geometry.height > 0.0, |el| el.border_t_1())
+                    .border_color(border)
+                    .h(px(geometry.height))
+                    .child(inner)
+                    .into_any_element()
+            },
+        )
         .into_any_element()
     }
 
@@ -15240,7 +15348,7 @@ impl Shell {
         let elapsed_secs = started
             .map(|t| now.signed_duration_since(t).num_seconds().max(0))
             .unwrap_or(0);
-        let sending = self.composer.read(cx).is_sending();
+        let sending = self.chat.composer.read(cx).is_sending();
 
         // Unused here since the Working loader moved into the transcript
         // (its trailer computes its own elapsed).
@@ -15299,7 +15407,7 @@ impl Shell {
         let theme = Theme::of(cx).clone();
         Some(match surface {
             RightSurface::Diff(id) => {
-                let changes = self.diffs.get(&id).cloned()?;
+                let changes = self.chat.diffs.get(&id).cloned()?;
                 // Idempotent — also covers a persisted-open pane on boot.
                 changes.update(cx, |changes, cx| changes.ensure_content(cx));
                 // The diff options (scope dropdown, ref selector,
@@ -15316,7 +15424,7 @@ impl Shell {
                     .into_any_element()
             }
             RightSurface::Subagent(id) => {
-                let transcript = self.subagent_tabs.get(&id)?.transcript.clone();
+                let transcript = self.chat.subagent_tabs.get(&id)?.transcript.clone();
                 // The pane hosts its own jump pill: the conversation
                 // overlay's is bound to the PRIMARY transcript, and this
                 // one anchors to the pane (no composer stack to clear).
@@ -15353,14 +15461,14 @@ impl Shell {
     fn render_right_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let exiting = self.fit_exit_width(1).is_some();
         let visible = self.horizontal_fit().right || exiting;
-        let showing =
-            visible && (self.right_pane_open(cx) || self.tween_active(self.right_tween) || exiting);
+        let showing = visible
+            && (self.right_pane_open(cx) || self.tween_active(self.chat.right_tween) || exiting);
         // Only the tree on screen keeps its git status watch.
         let shown_tree = (showing
             && self.right_pane_open(cx)
             && self.resolved_right_active(cx) == RightSurface::Files)
             .then(|| self.panel_key(cx));
-        for (key, files) in &self.files {
+        for (key, files) in &self.chat.files {
             if shown_tree.as_ref() != Some(key) {
                 files.update(cx, |files, _| files.release_git_status());
             }
@@ -15388,7 +15496,7 @@ impl Shell {
                     None => self.render_surface_picker(cx),
                 },
                 RightSurface::File(id) => {
-                    if let Some(file) = self.file_surfaces.get(&id).cloned() {
+                    if let Some(file) = self.chat.file_surfaces.get(&id).cloned() {
                         // Keep the last file frame behind the closing mask. Loading
                         // while closing would reactivate suspended image resources.
                         if self.right_pane_open(cx) {
@@ -15403,12 +15511,14 @@ impl Shell {
                     .render_surface_body(surface, cx)
                     .unwrap_or_else(|| self.render_surface_picker(cx)),
                 RightSurface::Simulator(id) => self
+                    .chat
                     .simulators
                     .get(&id)
                     .cloned()
                     .map(|pane| pane.into_any_element())
                     .unwrap_or_else(|| self.render_surface_picker(cx)),
                 RightSurface::Browser(id) => self
+                    .chat
                     .browsers
                     .get(&id)
                     .cloned()
@@ -15418,8 +15528,8 @@ impl Shell {
                     let panel = self.right_terminal_panel(cx);
                     // Keep the embedded panel's own active tab aligned with
                     // the resolved surface (fallbacks can move it).
-                    let resize_suspended = self.tween_active(self.right_tween)
-                        || self.tween_active(self.files_tween)
+                    let resize_suspended = self.tween_active(self.chat.right_tween)
+                        || self.tween_active(self.chat.files_tween)
                         || self.tween_active(self.sidebar_tween);
                     panel.update(cx, |panel, cx| {
                         panel.set_resize_suspended(resize_suspended);
@@ -15463,7 +15573,7 @@ impl Shell {
             // already carries the sidebar tone's right hairline — a second
             // border there doubled up (user report).
             .when(inset, Self::inset_pane_card)
-            .when(!inset && !self.right_pane_expanded, |el| {
+            .when(!inset && !self.chat.right_pane_expanded, |el| {
                 el.border_l_1().border_color(theme.border)
             })
             // With the explorer undocked the panel's right edge IS the
@@ -15491,8 +15601,8 @@ impl Shell {
             .child(content);
         let target = self.right_target(cx);
         let edge_offset = self.eval_resize_edge_bounce(
-            self.right_edge_bounce,
-            self.right_pane_open(cx) && !self.right_pane_expanded,
+            self.chat.right_edge_bounce,
+            self.right_pane_open(cx) && !self.chat.right_pane_expanded,
         );
         self.right_pane_container(
             target,
@@ -15592,8 +15702,8 @@ impl Shell {
     }
 
     fn close_right_plus(&mut self, cx: &mut Context<Self>) {
-        if self.right_plus.begin_close() {
-            popover::reap_popup(cx, |shell: &mut Self| &mut shell.right_plus);
+        if self.chat.right_plus.begin_close() {
+            popover::reap_popup(cx, |shell: &mut Self| &mut shell.chat.right_plus);
         }
         cx.notify();
     }
@@ -15608,13 +15718,14 @@ impl Shell {
 
         let theme = Theme::of(cx).clone();
         // Heal drag state if the pointer was released outside the strip.
-        if self.right_tab_drag.is_some() && !cx.has_active_drag() {
-            self.right_tab_drag = None;
+        if self.chat.right_tab_drag.is_some() && !cx.has_active_drag() {
+            self.chat.right_tab_drag = None;
         }
         let rows = self.right_surface_rows(cx);
         let count = rows.len();
         let active = self.resolved_right_active(cx);
         let drag = self
+            .chat
             .right_tab_drag
             .as_ref()
             .map(|d| (d.from, d.over, d.epoch, d.prev_over));
@@ -15623,7 +15734,7 @@ impl Shell {
         // the scroller (id + overflow_x_scroll + track_scroll), wrapped in a
         // relative min_w_0 region below; drop math runs in CONTENT
         // coordinates (viewport-relative x plus the scrolled-off width).
-        let scroll_for_drag = self.right_tab_scroll.clone();
+        let scroll_for_drag = self.chat.right_tab_scroll.clone();
         let mut strip = div()
             .id("right-surface-strip")
             .track_focus(&self.navigation_focus.tabs)
@@ -15636,7 +15747,7 @@ impl Shell {
             .gap(px(4.0))
             .min_w_0()
             .overflow_x_scroll()
-            .track_scroll(&self.right_tab_scroll)
+            .track_scroll(&self.chat.right_tab_scroll)
             // Windows caption hit-testing includes the scroll-only hitboxes
             // behind each chip. Stop at the scroller so the titlebar cannot
             // claim tab clicks, while wheel events still reach this scroller.
@@ -15657,30 +15768,31 @@ impl Shell {
             ))
             .on_drop::<RightTabDrag>(cx.listener(move |this, payload: &RightTabDrag, _, cx| {
                 if payload.panel_key != this.panel_key(cx) {
-                    this.right_tab_drag = None;
+                    this.chat.right_tab_drag = None;
                     cx.notify();
                     return;
                 }
                 let to = this
+                    .chat
                     .right_tab_drag
                     .as_ref()
                     .map(|d| d.over)
                     .unwrap_or(payload.from);
-                this.right_tab_drag = None;
+                this.chat.right_tab_drag = None;
                 this.reorder_right_tabs(payload.from, to, cx);
             }));
         for (ix, (surface, title, dirty, detail)) in rows.into_iter().enumerate() {
             let is_active = surface == active;
             let file_identity_path = detail.as_ref().cloned().unwrap_or_else(|| title.clone());
             let harness_icon = match surface {
-                RightSurface::SideChat(id) => self.side_chats.get(&id).and_then(|tab| {
+                RightSurface::SideChat(id) => self.chat.side_chats.get(&id).and_then(|tab| {
                     tab.state
                         .read(cx)
                         .selected_chat_row()
                         .and_then(|chat| chat.config.as_ref().map(crate::pickers::chat_provider))
                 }),
                 RightSurface::Subagent(id) => {
-                    self.subagent_tabs.get(&id).and_then(|tab| tab.harness)
+                    self.chat.subagent_tabs.get(&id).and_then(|tab| tab.harness)
                 }
                 _ => None,
             }
@@ -15688,6 +15800,7 @@ impl Shell {
             let icon_path = match surface {
                 RightSurface::File(_) => icons::DOCUMENT,
                 RightSurface::Diff(id) => self
+                    .chat
                     .diffs
                     .get(&id)
                     .map(|changes| {
@@ -15712,13 +15825,14 @@ impl Shell {
             // mini spinner; subagent liveness follows the doc's streaming tail.
             let browser_favicon = match surface {
                 RightSurface::Browser(id) => self
+                    .chat
                     .browsers
                     .get(&id)
                     .and_then(|b| b.read(cx).favicon.clone()),
                 _ => None,
             };
             let subagent_running = match surface {
-                RightSurface::SideChat(id) => self.side_chats.get(&id).is_some_and(|tab| {
+                RightSurface::SideChat(id) => self.chat.side_chats.get(&id).is_some_and(|tab| {
                     let state = tab.state.read(cx);
                     state
                         .selected_chat
@@ -15726,11 +15840,12 @@ impl Shell {
                         .is_some_and(|id| state.indicator_for(id, Utc::now()) == Indicator::Working)
                 }),
                 RightSurface::Browser(id) => self
+                    .chat
                     .browsers
                     .get(&id)
                     .is_some_and(|b| b.read(cx).page.loading),
                 RightSurface::PullRequest(id) => self.chat_pull_request_loading(id, cx),
-                RightSurface::Subagent(id) => self.subagent_tabs.get(&id).is_some_and(|tab| {
+                RightSurface::Subagent(id) => self.chat.subagent_tabs.get(&id).is_some_and(|tab| {
                     self.state
                         .read(cx)
                         .sub_transcript(&tab.doc_id)
@@ -15760,6 +15875,7 @@ impl Shell {
                 gpui::img(favicon).size(px(12.0)).into_any_element()
             } else if let RightSurface::PullRequest(id) = surface {
                 let (glyph, color) = self
+                    .chat
                     .chat_pull_requests
                     .get(&id)
                     .map(|tab| tab.page.read(cx).lifecycle_icon(&theme))
@@ -15825,6 +15941,7 @@ impl Shell {
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                     let chat_id = match surface {
                         RightSurface::SideChat(id) => this
+                            .chat
                             .side_chats
                             .get(&id)
                             .and_then(|tab| tab.state.read(cx).selected_chat.clone())
@@ -15872,16 +15989,17 @@ impl Shell {
             .on_drop::<RightTabDrag>(cx.listener(
                 move |this, payload: &RightTabDrag, _, cx| {
                     if payload.panel_key != this.panel_key(cx) {
-                        this.right_tab_drag = None;
+                        this.chat.right_tab_drag = None;
                         cx.notify();
                         return;
                     }
                     let to = this
+                        .chat
                         .right_tab_drag
                         .as_ref()
                         .map(|d| d.over)
                         .unwrap_or(payload.from);
-                    this.right_tab_drag = None;
+                    this.chat.right_tab_drag = None;
                     this.reorder_right_tabs(payload.from, to, cx);
                 },
             ));
@@ -15915,7 +16033,7 @@ impl Shell {
         }
         // The `+` — a small menu offering the available surfaces; mirrors
         // the picker cards.
-        let plus_open = self.right_plus.get().is_some();
+        let plus_open = self.chat.right_plus.get().is_some();
         let plus_fade = "right-surface-add-fade";
         let mut plus = div()
             .id("right-surface-add")
@@ -15937,16 +16055,16 @@ impl Shell {
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, window, _| {
                     window.prevent_default();
-                    this.right_plus.note_trigger_press();
+                    this.chat.right_plus.note_trigger_press();
                 }),
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
-                if this.right_plus.take_press_was_open() {
+                if this.chat.right_plus.take_press_was_open() {
                     this.close_right_plus(cx);
                 } else {
-                    this.right_plus_pr_picker = None;
-                    this.right_plus.open(());
+                    this.chat.right_plus_pr_picker = None;
+                    this.chat.right_plus.open(());
                     cx.notify();
                 }
             }))
@@ -15961,7 +16079,7 @@ impl Shell {
                     .text_color(theme.text_muted),
             );
         if plus_open {
-            let closing = self.right_plus.closing_since();
+            let closing = self.chat.right_plus.closing_since();
             let menu = self.render_right_plus_menu(&theme, cx).into_any_element();
             // Align the menu's left edge with the trigger so it opens into
             // the surface pane instead of covering the conversation.
@@ -15972,7 +16090,7 @@ impl Shell {
             ));
         }
         strip = strip.child(plus);
-        crate::surface_chrome::tab_strip_region(strip, &self.right_tab_scroll, &theme)
+        crate::surface_chrome::tab_strip_region(strip, &self.chat.right_tab_scroll, &theme)
     }
 
     /// Toggle the changes-panel takeover (the header's expand button): the
@@ -15989,23 +16107,23 @@ impl Shell {
         // seam, not the previous destination.
         let from = self.right_visible_width(cx);
         let content_from = self.right_content_width(self.right_target(cx));
-        self.right_edge_bounce = None;
-        self.right_resize_edge = None;
+        self.chat.right_edge_bounce = None;
+        self.chat.right_resize_edge = None;
         self.finish_pane_resize(PaneResizeKind::Right);
         let sidebar_now = self.sidebar_now();
         let from_main = self.main_content_width(self.main_target_width(from, cx), cx);
-        self.right_pane_expanded = !self.right_pane_expanded;
-        self.panels.update(&self.panel_key(cx), |p| {
-            p.right_expanded = self.right_pane_expanded
+        self.chat.right_pane_expanded = !self.chat.right_pane_expanded;
+        self.chat.panels.update(&self.panel_key(cx), |p| {
+            p.right_expanded = self.chat.right_pane_expanded
         });
         let to = self.right_target(cx);
         let right_transition = self.panel_tween(from, to);
-        self.right_tween = Some(right_transition);
-        self.right_content_tween = Some(WidthTween {
+        self.chat.right_tween = Some(right_transition);
+        self.chat.right_content_tween = Some(WidthTween {
             from: content_from,
             ..right_transition
         });
-        self.main_takeover_tween = Some(WidthTween {
+        self.chat.main_takeover_tween = Some(WidthTween {
             from: from_main,
             to: conversation_width(
                 self.viewport_width - self.files_reserved_width(cx),
@@ -16748,7 +16866,7 @@ impl Render for Shell {
         // view's notifications.
         let simulator_active = matches!(self.route, Route::Chat) && self.right_pane_shown(cx);
         let selected = self.resolved_right_active(cx);
-        for (id, pane) in &self.simulators {
+        for (id, pane) in &self.chat.simulators {
             pane.update(cx, |pane, cx| {
                 pane.set_active(
                     simulator_active && selected == RightSurface::Simulator(*id),
@@ -16759,7 +16877,7 @@ impl Render for Shell {
         self.sync_desktop_panel(simulator_active && selected == RightSurface::Desktop, cx);
         let source_control_active = window.is_window_active();
         let active_review = self.active_main_diff(cx);
-        for (id, changes) in &self.diffs {
+        for (id, changes) in &self.chat.diffs {
             changes.update(cx, |changes, cx| {
                 changes.set_git_active(
                     source_control_active
@@ -16782,6 +16900,7 @@ impl Render for Shell {
             .arm(wake, now, |shell: &mut Shell| &mut shell.clock, cx);
         let active_files_key = self.panel_key(cx);
         let hidden_explorers = self
+            .chat
             .files
             .iter()
             .filter(|(key, _)| {
@@ -16797,13 +16916,13 @@ impl Render for Shell {
         self.navigation_focus
             .remember(&self.shortcut_focus, window, cx);
         self.finish_pending_panel_choice(window, cx);
-        if let Some(path) = self.pending_chip_file.take()
-            && !self.active_chat.is_empty()
+        if let Some(path) = self.chat.pending_chip_file.take()
+            && !self.chat.active_chat.is_empty()
         {
-            let chat = self.active_chat.clone();
+            let chat = self.chat.active_chat.clone();
             self.open_workspace_file_link(&chat, &path, window, cx);
         }
-        if let Some(command) = self.pending_workspace_command.take() {
+        if let Some(command) = self.chat.pending_workspace_command.take() {
             use crate::composer::WorkspaceCommand;
             match command {
                 WorkspaceCommand::Model => self
@@ -16815,17 +16934,17 @@ impl Render for Shell {
                 WorkspaceCommand::Plugins => self.open_plugins_page(cx),
                 WorkspaceCommand::Skills => self.open_skills_page(cx),
                 WorkspaceCommand::Accounts => self.open_settings(SettingsSection::Harnesses, cx),
-                WorkspaceCommand::Diff if !self.active_chat.is_empty() => {
+                WorkspaceCommand::Diff if !self.chat.active_chat.is_empty() => {
                     self.open_review_tab(window, cx)
                 }
-                WorkspaceCommand::Files if !self.active_chat.is_empty() => {
+                WorkspaceCommand::Files if !self.chat.active_chat.is_empty() => {
                     self.add_files_surface(window, cx)
                 }
-                WorkspaceCommand::Terminal if !self.active_chat.is_empty() => {
+                WorkspaceCommand::Terminal if !self.chat.active_chat.is_empty() => {
                     self.add_terminal_surface(cx)
                 }
-                WorkspaceCommand::Rename if !self.active_chat.is_empty() => {
-                    self.open_rename_chat(&self.own_rows(), self.active_chat.clone(), cx)
+                WorkspaceCommand::Rename if !self.chat.active_chat.is_empty() => {
+                    self.open_rename_chat(&self.own_rows(), self.chat.active_chat.clone(), cx)
                 }
                 WorkspaceCommand::Stop => self
                     .conversation_composer(cx)
@@ -16897,22 +17016,23 @@ impl Render for Shell {
             && matches!(self.route, Route::Chat)
             // A pane the fit evicts keeps painting while it slides out.
             && (self.horizontal_fit().right || self.fit_exit_width(1).is_some())
-            && (self.right_pane_open(cx) || self.tween_active(self.right_tween));
+            && (self.right_pane_open(cx) || self.tween_active(self.chat.right_tween));
         // Native clipping follows the animated GPUI mask. Drags only transfer
         // pointer ownership; the browser continues rendering and reflowing.
         let browser_dragging = cx.has_active_drag();
         if !matches!(gate, GatePhase::Ready)
             || restart_required
             || !matches!(self.route, Route::Chat)
-            || self.front.cloud().is_some()
+            || self.chat.front.cloud().is_some()
         {
-            self.transcript
+            self.chat
+                .transcript
                 .update(cx, |transcript, _| transcript.release_html_visuals());
         }
         #[cfg(target_os = "macos")]
         let browser_resize_inset = if self.right_pane_open(cx)
-            && !self.right_pane_expanded
-            && !self.tween_active(self.right_tween)
+            && !self.chat.right_pane_expanded
+            && !self.tween_active(self.chat.right_tween)
         {
             // The browser starts inside the panel's one-point left border.
             px(PANE_RESIZE_HITBOX_HALF_WIDTH - 1.0)
@@ -16926,7 +17046,7 @@ impl Render for Shell {
             0.0
         });
         let selected_surface = self.resolved_right_active(cx);
-        for (id, browser) in &self.browsers {
+        for (id, browser) in &self.chat.browsers {
             let presentation = crate::browser::model::presentation(
                 browser_active && selected_surface == RightSurface::Browser(*id),
                 browser_dragging,
@@ -16998,7 +17118,7 @@ impl Render for Shell {
                     if !window.is_window_active() {
                         this.reset_command_palette_key_state();
                         this.set_jump_hints(false, cx);
-                        this.composer.update(cx, |composer, cx| {
+                        this.chat.composer.update(cx, |composer, cx| {
                             composer.set_queue_shortcut_revealed(false, cx)
                         });
                     }
@@ -17023,7 +17143,7 @@ impl Render for Shell {
             let target = self
                 .settings_return_focus
                 .take()
-                .unwrap_or_else(|| self.composer.focus_handle(cx));
+                .unwrap_or_else(|| self.chat.composer.focus_handle(cx));
             window.on_next_frame(move |window, cx| window.focus(&target, cx));
         }
         let shortcut_focus = self.shortcut_focus.clone();
@@ -17157,9 +17277,9 @@ impl Render for Shell {
                 if matches!(this.route, Route::Chat) {
                     let file = this
                         .active_main_file(cx)
-                        .and_then(|id| this.file_surfaces.get(&id).cloned())
+                        .and_then(|id| this.chat.file_surfaces.get(&id).cloned())
                         .or_else(|| match this.resolved_right_active(cx) {
-                            RightSurface::File(id) => this.file_surfaces.get(&id).cloned(),
+                            RightSurface::File(id) => this.chat.file_surfaces.get(&id).cloned(),
                             _ => None,
                         });
                     if let Some(file) = file {
@@ -17188,14 +17308,15 @@ impl Render for Shell {
             .on_action(cx.listener(
                 |this, action: &crate::pull_request_card::SendToChat, _, cx| {
                     let text = action.0.clone();
-                    this.composer
+                    this.chat
+                        .composer
                         .update(cx, |composer, cx| composer.send_prompt(text, cx));
                 },
             ))
             .on_action(cx.listener(
                 |this, action: &crate::pull_request_detail::AddPullRequestContext, _, cx| {
                     this.set_route(Route::Chat, cx);
-                    stage_prompt(this.composer.clone(), action.0.clone(), None, cx);
+                    stage_prompt(this.chat.composer.clone(), action.0.clone(), None, cx);
                 },
             ))
             .on_action(cx.listener(
@@ -17215,7 +17336,7 @@ impl Render for Shell {
                     // The chip must be on screen: the conversation rather
                     // than a file or diff tab, and no pane taking it over.
                     this.activate_main_tab(None, cx);
-                    if this.right_pane_expanded {
+                    if this.chat.right_pane_expanded {
                         this.toggle_right_pane_expand(cx);
                     }
                     let context = action.0.clone();
@@ -17226,7 +17347,7 @@ impl Render for Shell {
             .on_action(cx.listener(
                 |this, action: &crate::pull_request_card::SendContextToChat, _, cx| {
                     let (text, context) = (action.text.clone(), action.context.clone());
-                    this.composer.update(cx, |composer, cx| {
+                    this.chat.composer.update(cx, |composer, cx| {
                         composer.send_with_context(text, context, cx)
                     });
                 },
@@ -17302,7 +17423,7 @@ impl Render for Shell {
                     }
                     this.open_new_session(Some(action.project_id.clone()), cx);
                     stage_prompt(
-                        this.composer.clone(),
+                        this.chat.composer.clone(),
                         action.prompt.clone(),
                         action.context.clone(),
                         cx,
@@ -17355,7 +17476,7 @@ impl Render for Shell {
                     if !this.right_pane_open(cx) {
                         // The hidden editor can retain a focus handle after unmounting.
                         // Restore a mounted target so the next shortcut can reopen it.
-                        window.focus(&this.composer.focus_handle(cx), cx);
+                        window.focus(&this.chat.composer.focus_handle(cx), cx);
                     }
                 }
             }))
@@ -17385,7 +17506,7 @@ impl Render for Shell {
                 // chat's — takes the digit as its model shortcut.
                 let pickers = this
                     .open_side_chat_pickers(cx)
-                    .unwrap_or_else(|| this.composer.read(cx).pickers().clone());
+                    .unwrap_or_else(|| this.chat.composer.read(cx).pickers().clone());
                 let handled = pickers.update(cx, |pickers, cx| pickers.jump_model_slot(jump.0, cx));
                 if !handled && !this.overlay_owns_keyboard(cx) {
                     this.jump_to_session(jump.0, cx)
@@ -17454,7 +17575,8 @@ impl Render for Shell {
                 // than in `on_state_changed`).
                 if self.debug_dialog.as_deref() == Some("model") {
                     self.debug_dialog = None;
-                    self.composer
+                    self.chat
+                        .composer
                         .update(cx, |c, cx| c.open_model_menu(window, cx));
                 }
                 // MessageRail width gate: hide below 48rem of main-panel width.
@@ -17530,10 +17652,11 @@ impl Render for Shell {
                 let main_target_width = self.main_target_width(right_target_width, cx);
                 // Navigation can change either edge: Files and responsive
                 // sidebar fitting matter just as much as the right surface.
-                self.composer_dock
+                self.chat
+                    .composer_dock
                     .borrow_mut()
                     .observe_conversation(&self.panel_key(cx));
-                let panel_handoff = self.composer_dock.borrow_mut().observe_column(
+                let panel_handoff = self.chat.composer_dock.borrow_mut().observe_column(
                     self.state.read(cx).selected_chat.is_some(),
                     (self.sidebar_now(), main_target_width),
                     on_chat && !self.reduced_motion,
@@ -17544,7 +17667,7 @@ impl Render for Shell {
                 }
                 let main_takeover = self.main_takeover_active();
                 let main_content_width = self.main_content_width(main_target_width, cx);
-                let transcript_width = self.composer_dock.borrow_mut().transcript_width(
+                let transcript_width = self.chat.composer_dock.borrow_mut().transcript_width(
                     main_content_width,
                     self.state.read(cx).selected_chat.is_some(),
                     panel_handoff,
@@ -17553,17 +17676,17 @@ impl Render for Shell {
                 // Clearance excludes the terminal dock: the transcript
                 // viewport ends at the dock's top (see the underlay in
                 // `render_main`), so only the chrome above it overlaps.
-                let term_h = self.terminal_geometry.get().height;
-                let stack_h = (self.bottom_stack.get() - term_h).max(0.0);
+                let term_h = self.chat.terminal_geometry.get().height;
+                let stack_h = (self.chat.bottom_stack.get() - term_h).max(0.0);
                 let expected_has_composer = {
                     let state = self.state.read(cx);
                     (!state.spaces.is_empty() || state.no_project) && state.selected_chat.is_some()
                 };
                 let bottom_stack_ready = bottom_stack_measurement_matches(
-                    self.bottom_stack_has_composer.get(),
+                    self.chat.bottom_stack_has_composer.get(),
                     expected_has_composer,
                 );
-                self.transcript.update(cx, |t, cx| {
+                self.chat.transcript.update(cx, |t, cx| {
                     t.set_rail_enabled(rail::rail_visible(main_width), cx);
                     if bottom_stack_ready && expected_has_composer {
                         t.set_bottom_clearance(stack_h, cx);
@@ -17610,8 +17733,8 @@ impl Render for Shell {
                 // manual drag handle would fight the expanded target.
                 let right_handle = (right_open
                     && !panel_handoff
-                    && !self.right_pane_expanded
-                    && !self.tween_active(self.right_tween))
+                    && !self.chat.right_pane_expanded
+                    && !self.tween_active(self.chat.right_tween))
                 .then(|| {
                     self.resize_handle(
                         "right-pane-resize",
@@ -18117,7 +18240,7 @@ mod exit_regressions {
                     state.select_space(Some("unrelated".into()), cx);
                 });
                 shell.settings.space_filter = Some("unrelated".into());
-                shell.composer.update(cx, |composer, cx| {
+                shell.chat.composer.update(cx, |composer, cx| {
                     composer
                         .input
                         .update(cx, |input, cx| input.set_text("half-written reply", cx))
@@ -18150,7 +18273,7 @@ mod exit_regressions {
                     shell.state.read(cx).chats.is_empty(),
                     "adding context never creates or sends a chat"
                 );
-                let composer = shell.composer.read(cx);
+                let composer = shell.chat.composer.read(cx);
                 assert_eq!(
                     composer.input.read(cx).text(),
                     "half-written reply\n\nReview feedback snapshot",
@@ -18205,8 +18328,9 @@ mod exit_regressions {
                         files.seed_pending_exit_test_document(failed);
                         files
                     });
-                    shell.file_surfaces.insert(0, files);
+                    shell.chat.file_surfaces.insert(0, files);
                     shell
+                        .chat
                         .file_surface_keys
                         .insert(("test".into(), "test".into(), "test.rs".into()), 0);
                 })
@@ -18255,10 +18379,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.shortcuts_panel_open = false;
-        self.transcript.update(cx, |t, cx| t.close_find(cx));
+        self.chat.transcript.update(cx, |t, cx| t.close_find(cx));
         match kind {
             "find" | "find-empty" => {
-                self.transcript.update(cx, |t, cx| {
+                self.chat.transcript.update(cx, |t, cx| {
                     t.open_find(window, cx);
                     t.set_find_query(
                         if kind == "find" {
@@ -18282,7 +18406,7 @@ impl Shell {
         self.shortcut_focus.contains_focused(window, cx)
     }
     pub fn fixture_browser_annotation_comments(&self, cx: &App) -> Vec<String> {
-        let composer = self.composer.read(cx);
+        let composer = self.chat.composer.read(cx);
         self.state
             .read(cx)
             .context_items(&composer.current_key)
@@ -18301,7 +18425,11 @@ impl Shell {
         let RightSurface::Browser(id) = self.resolved_right_active(cx) else {
             return None;
         };
-        self.browsers.get(&id).cloned().map(|browser| (id, browser))
+        self.chat
+            .browsers
+            .get(&id)
+            .cloned()
+            .map(|browser| (id, browser))
     }
     pub fn fixture_open_browser(
         &mut self,
@@ -18317,7 +18445,10 @@ impl Shell {
             self.settings.sidebar_collapsed = true;
         }
         self.add_browser_surface(url, window, cx);
-        (self.browser_seq, self.browsers[&self.browser_seq].clone())
+        (
+            self.chat.browser_seq,
+            self.chat.browsers[&self.chat.browser_seq].clone(),
+        )
     }
     pub fn fixture_select_browser(&mut self, id: u64, cx: &mut Context<Self>) {
         self.set_right_active(RightSurface::Browser(id), cx);
@@ -18327,14 +18458,14 @@ impl Shell {
     }
     pub fn fixture_browser_menu(&mut self, open: bool, cx: &mut Context<Self>) {
         if open {
-            self.right_plus.open(());
+            self.chat.right_plus.open(());
             cx.notify();
         } else {
             self.close_right_plus(cx);
         }
     }
     pub fn fixture_browser_menu_mounted(&self) -> bool {
-        self.right_plus.get().is_some()
+        self.chat.right_plus.get().is_some()
     }
     pub fn fixture_expand_browser(&mut self, cx: &mut Context<Self>) {
         self.toggle_right_pane_expand(cx);
@@ -18359,7 +18490,7 @@ impl Shell {
     /// `main` closes Settings; `settings/<slug>` opens that page.
     /// Opens the composer's model picker (review route `main/model-picker`).
     pub fn fixture_open_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let pickers = self.composer.read(cx).pickers().clone();
+        let pickers = self.chat.composer.read(cx).pickers().clone();
         pickers.update(cx, |pickers, cx| {
             pickers.fixture_seed_catalog(cx);
             pickers.open_model_menu(window, cx);
@@ -18373,7 +18504,7 @@ impl Shell {
         if route.starts_with("new/") {
             self.open_new_session(None, cx);
         }
-        let composer = self.composer.clone();
+        let composer = self.chat.composer.clone();
         let pickers = composer.read(cx).pickers().clone();
         if route.ends_with("access-auto-menu") {
             // "Approve for me" selected: the chip and the menu's check. Wait
@@ -18415,20 +18546,20 @@ impl Shell {
         } else if route.ends_with("branch-menu") {
             self.fixture_open_branch_menu(cx);
         } else if route.ends_with("tabs-history-menu") {
-            self.conversation_history.open(());
+            self.chat.conversation_history.open(());
             cx.notify();
         } else if route.ends_with("plus-menu") {
             // The right pane's `+` menu with the Files tab open and a pull
             // request on the chat's branch.
             self.fixture_open_panel("panel/files", window, cx);
             self.fixture_seed_pull_request(cx);
-            self.right_plus.open(());
+            self.chat.right_plus.open(());
             cx.notify();
         } else if route.ends_with("open-in-menu") {
             if route.starts_with("file-") {
                 self.fixture_open_panel("main/file", window, cx);
                 if let Some(id) = self.active_main_file(cx)
-                    && let Some(file) = self.file_surfaces.get(&id).cloned()
+                    && let Some(file) = self.chat.file_surfaces.get(&id).cloned()
                 {
                     file.update(cx, |file, cx| file.fixture_open_file_picker(window, cx));
                 }
@@ -18441,7 +18572,8 @@ impl Shell {
             // The outline needs a wide conversation column.
             self.set_surfaces_open(false, cx);
             self.fixture_seed_transcript(true, cx);
-            self.transcript
+            self.chat
+                .transcript
                 .update(cx, |transcript, cx| transcript.fixture_open_outline(cx));
         }
     }
@@ -18449,9 +18581,9 @@ impl Shell {
     /// Close what an earlier capture route left open: the pane's `+` menu,
     /// the Open in menu, and a main-area tab over the conversation.
     fn fixture_reset_panels(&mut self, cx: &mut Context<Self>) {
-        self.right_plus = popover::Popup::default();
-        self.open_in.menu = popover::Popup::default();
-        self.branch_menu.menu = popover::Popup::default();
+        self.chat.right_plus = popover::Popup::default();
+        self.chat.open_in.menu = popover::Popup::default();
+        self.chat.branch_menu.menu = popover::Popup::default();
         self.activate_main_tab(None, cx);
         cx.notify();
     }
@@ -18540,7 +18672,7 @@ impl Shell {
                     ],
                 }});
                 if let Some(id) = self.review_surface(cx)
-                    && let Some(changes) = self.diffs.get(&id).cloned()
+                    && let Some(changes) = self.chat.diffs.get(&id).cloned()
                 {
                     changes.update(cx, |changes, cx| {
                         changes.fixture_seed_diff(FIXTURE_REVIEW_PATCH, cx);
@@ -18550,7 +18682,7 @@ impl Shell {
             }
             "panel/files" => {
                 self.add_files_surface(window, cx);
-                if let Some(files) = self.files.get(&self.panel_key(cx)).cloned() {
+                if let Some(files) = self.chat.files.get(&self.panel_key(cx)).cloned() {
                     files.update(cx, |files, cx| {
                         files.fixture_seed_tree(
                             &[
@@ -18590,7 +18722,7 @@ impl Shell {
             "main/file-diff" => {
                 self.fixture_open_panel("main/file", window, cx);
                 if let Some(id) = self.active_main_file(cx)
-                    && let Some(file) = self.file_surfaces.get(&id).cloned()
+                    && let Some(file) = self.chat.file_surfaces.get(&id).cloned()
                 {
                     let patch =
                         FIXTURE_REVIEW_PATCH.replace("src/cache.rs", "apps/desktop/src/main.rs");
@@ -18603,7 +18735,7 @@ impl Shell {
                 self.fixture_open_panel("panel/files", window, cx);
                 self.add_file_surface("apps/desktop/src/main.rs".into(), window, cx);
                 if let Some(id) = self.active_main_file(cx)
-                    && let Some(file) = self.file_surfaces.get(&id).cloned()
+                    && let Some(file) = self.chat.file_surfaces.get(&id).cloned()
                 {
                     file.update(cx, |file, cx| {
                         file.fixture_seed_document(FIXTURE_FILE_TEXT, cx)
@@ -18628,7 +18760,7 @@ impl Shell {
                 self.set_surfaces_open(false, cx);
                 self.open_review_tab(window, cx);
                 if let Some(id) = self.review_surface(cx)
-                    && let Some(changes) = self.diffs.get(&id).cloned()
+                    && let Some(changes) = self.chat.diffs.get(&id).cloned()
                 {
                     changes.update(cx, |changes, cx| {
                         changes.fixture_seed_diff(FIXTURE_REVIEW_PATCH, cx)
@@ -18715,7 +18847,7 @@ impl Shell {
         // worked conversation; `:usage-open` also pins the usage card open.
         if variant.starts_with("usage") {
             self.fixture_seed_transcript(false, cx);
-            self.composer.update(cx, |composer, cx| {
+            self.chat.composer.update(cx, |composer, cx| {
                 composer.fixture_seed_usage(variant == "usage-open", cx)
             });
         }
@@ -18726,11 +18858,13 @@ impl Shell {
             if route != "new-thread" {
                 self.fixture_seed_transcript(false, cx);
             }
-            self.composer
+            self.chat
+                .composer
                 .update(cx, |composer, cx| composer.fixture_seed_trays(kind, cx));
             // `tray-queue` also shows the jump-to-latest pill above the tray.
             if kind == "queue" {
-                self.transcript
+                self.chat
+                    .transcript
                     .update(cx, |transcript, cx| transcript.fixture_show_jump_button(cx));
             }
         }
@@ -18743,7 +18877,7 @@ impl Shell {
         }
         // `<route>:draft` types a prompt so the send key is live.
         if variant == "draft" {
-            self.composer.update(cx, |composer, cx| {
+            self.chat.composer.update(cx, |composer, cx| {
                 composer.fixture_set_draft("Tidy the onboarding copy and add a test", cx)
             });
         }
@@ -18755,14 +18889,14 @@ impl Shell {
         if let Some(status) = variant.strip_prefix("image-generation-") {
             self.fixture_reset_panels(cx);
             self.set_surfaces_open(false, cx);
-            self.transcript.update(cx, |transcript, cx| {
+            self.chat.transcript.update(cx, |transcript, cx| {
                 transcript.fixture_image_generation(status, cx)
             });
         }
         if variant.starts_with("transcript") {
             self.fixture_seed_transcript(variant == "transcript-outline", cx);
             if variant.starts_with("transcript-card") {
-                self.session_info_overlay = true;
+                self.chat.session_info_overlay = true;
             }
             // `:transcript-card-git` runs the chat in a worktree of a Git
             // project whose branch has a pull request, so the card lists
@@ -18808,7 +18942,7 @@ impl Shell {
             // `:transcript-card-git` also runs background work, with the
             // card's Background work section unfolded.
             if variant == "transcript-card-git" {
-                self.session_info_folded.insert("background");
+                self.chat.session_info_folded.insert("background");
                 let now = Utc::now();
                 let task = |id: &str,
                             description: &str,
@@ -18896,7 +19030,8 @@ impl Shell {
             }
             // `:transcript-fork` opens the Fork menu on the hovered reply.
             if variant == "transcript-fork" {
-                self.transcript
+                self.chat
+                    .transcript
                     .update(cx, |transcript, cx| transcript.fixture_fork_menu("a1", cx));
             }
             cx.notify();
@@ -18911,7 +19046,7 @@ impl Shell {
         // the `@` popover.
         if variant.starts_with("chips") {
             self.fixture_seed_link_transcript(cx);
-            self.composer.update(cx, |composer, cx| {
+            self.chat.composer.update(cx, |composer, cx| {
                 composer.fixture_seed_chips(variant == "chips-mention", cx)
             });
         }
@@ -19209,7 +19344,7 @@ impl Shell {
             state.apply_transcript(entries);
             cx.notify();
         });
-        self.transcript.update(cx, |transcript, cx| {
+        self.chat.transcript.update(cx, |transcript, cx| {
             transcript.fixture_reload_pull_request_cards(cx)
         });
     }
@@ -19379,7 +19514,7 @@ impl Shell {
             state.apply_transcript(entries);
             cx.notify();
         });
-        self.transcript.update(cx, |transcript, cx| {
+        self.chat.transcript.update(cx, |transcript, cx| {
             transcript.fixture_hover_entry("a1", cx);
         });
     }
@@ -19396,18 +19531,19 @@ impl Shell {
         }
     }
     pub fn fixture_appshots_composer(&self) -> Entity<Composer> {
-        self.composer.clone()
+        self.chat.composer.clone()
     }
     pub fn fixture_appshots_sidebar(&mut self, collapsed: bool, cx: &mut Context<Self>) {
         self.settings.sidebar_collapsed = collapsed;
         cx.notify();
     }
     pub fn fixture_appshots_transcript_start(&self, cx: &mut Context<Self>) {
-        self.transcript
+        self.chat
+            .transcript
             .update(cx, |t, cx| t.fixture_appshots_start(cx));
     }
     pub fn fixture_transcript(&self) -> Entity<crate::transcript::Transcript> {
-        self.transcript.clone()
+        self.chat.transcript.clone()
     }
 }
 
@@ -19506,7 +19642,8 @@ impl Shell {
         self.set_surfaces_open(true, cx);
         self.add_simulator_surface(window, cx);
         if let RightSurface::Simulator(id) = self.resolved_right_active(cx) {
-            self.simulators
+            self.chat
+                .simulators
                 .get(&id)
                 .unwrap()
                 .update(cx, |pane, cx| pane.fixture_load(state, frame, cx));

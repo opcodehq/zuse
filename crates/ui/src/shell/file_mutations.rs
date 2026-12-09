@@ -48,9 +48,10 @@ impl Shell {
             return;
         };
         let surfaces = self
+            .chat
             .files
             .values()
-            .chain(self.file_surfaces.values())
+            .chain(self.chat.file_surfaces.values())
             .filter(|surface| surface.read(cx).shares_workspace(&intent.origin))
             .cloned()
             .collect::<Vec<_>>();

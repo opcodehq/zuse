@@ -55,12 +55,13 @@ impl Shell {
             );
         }
 
-        let selected = self.active_chat == chat_id;
-        self.panels
+        let selected = self.chat.active_chat == chat_id;
+        self.chat
+            .panels
             .update(&chat_id, |panels| panels.terminal_open = true);
         if selected {
-            self.terminal_tween = None;
-            self.terminal_tween_task = None;
+            self.chat.terminal_tween = None;
+            self.chat.terminal_tween_task = None;
             panel.update(cx, |panel, cx| panel.set_open(true, cx));
             panel.update(cx, |panel, cx| panel.select_tab_by_key(tab, cx));
         }
@@ -90,11 +91,11 @@ impl Shell {
     pub(super) fn ensure_project_actions(&mut self, cx: &mut Context<Self>) {
         let context = self.project_action_context(cx);
         let key = context.as_ref().map(|context| context.key.clone());
-        let changed = self.project_actions.activate(key.clone());
+        let changed = self.chat.project_actions.activate(key.clone());
         let needs_load = key.as_ref().is_some_and(|key| {
-            !self.project_actions.cache.contains_key(key)
+            !self.chat.project_actions.cache.contains_key(key)
                 || matches!(
-                    self.project_actions.cache.get(key),
+                    self.chat.project_actions.cache.get(key),
                     Some(ProjectActionsStatus::Idle)
                 )
         });
@@ -107,25 +108,30 @@ impl Shell {
 
     fn refresh_project_actions(&mut self, context: ProjectActionContext, cx: &mut Context<Self>) {
         let Some(engine) = self.state.read(cx).engine().cloned() else {
-            self.project_actions
+            self.chat
+                .project_actions
                 .mark_unavailable(&context.key, "Engine not connected".into());
             cx.notify();
             return;
         };
-        let generation = self.project_actions.begin_load(&context.key);
+        let generation = self.chat.project_actions.begin_load(&context.key);
         let params = project_action_params(
             serde_json::json!({ "spaceId": context.key.space_id }),
             &context.target_device_id,
         );
         let key = context.key.clone();
-        self.project_actions.request_task = Some(cx.spawn(async move |this, cx| {
+        self.chat.project_actions.request_task = Some(cx.spawn(async move |this, cx| {
             let result = engine
                 .client()
                 .call_as::<ProjectActionsSnapshot>(methods::LIST_PROJECT_ACTIONS, params)
                 .await
                 .map_err(|err| err.to_string());
             this.update(cx, |shell, cx| {
-                if shell.project_actions.accept_load(&key, generation, result) {
+                if shell
+                    .chat
+                    .project_actions
+                    .accept_load(&key, generation, result)
+                {
                     cx.notify();
                 }
             })
@@ -135,8 +141,8 @@ impl Shell {
     }
 
     fn close_project_actions_menu(&mut self, cx: &mut Context<Self>) {
-        if self.project_actions.menu.begin_close() {
-            popover::reap_popup(cx, |shell: &mut Shell| &mut shell.project_actions.menu);
+        if self.chat.project_actions.menu.begin_close() {
+            popover::reap_popup(cx, |shell: &mut Shell| &mut shell.chat.project_actions.menu);
         }
         cx.notify();
     }
@@ -147,7 +153,7 @@ impl Shell {
         import: Option<ProjectActionDraft>,
         cx: &mut Context<Self>,
     ) {
-        let Some(key) = self.project_actions.active.clone() else {
+        let Some(key) = self.chat.project_actions.active.clone() else {
             return;
         };
         self.close_project_actions_menu(cx);
@@ -175,7 +181,7 @@ impl Shell {
             &command,
             |_: &mut Shell, _, _: &crate::composer::ComposerInputEvent, cx| cx.notify(),
         );
-        self.project_actions.editor = Some(ProjectActionEditor {
+        self.chat.project_actions.editor = Some(ProjectActionEditor {
             key,
             action_id,
             name,
@@ -194,13 +200,13 @@ impl Shell {
 
     fn save_project_action(&mut self, cx: &mut Context<Self>) {
         let Some(context) = self.project_action_context(cx) else {
-            if let Some(editor) = self.project_actions.editor.as_mut() {
+            if let Some(editor) = self.chat.project_actions.editor.as_mut() {
                 editor.error = Some("Project action is no longer available".into());
                 cx.notify();
             }
             return;
         };
-        let Some(editor) = self.project_actions.editor.as_mut() else {
+        let Some(editor) = self.chat.project_actions.editor.as_mut() else {
             return;
         };
         if editor.saving {
@@ -243,8 +249,9 @@ impl Shell {
         let action_id = editor.action_id.clone();
         editor.saving = true;
         editor.error = None;
-        if let Some(snapshot) = self.project_actions.active_snapshot().cloned() {
-            self.project_actions
+        if let Some(snapshot) = self.chat.project_actions.active_snapshot().cloned() {
+            self.chat
+                .project_actions
                 .cache
                 .insert(context.key.clone(), ProjectActionsStatus::Saving(snapshot));
         }
@@ -257,14 +264,15 @@ impl Shell {
             &context.target_device_id,
         );
         let key = context.key.clone();
-        let mutation_generation = self.project_actions.begin_mutation();
-        self.project_actions.mutation_task = Some(cx.spawn(async move |this, cx| {
+        let mutation_generation = self.chat.project_actions.begin_mutation();
+        self.chat.project_actions.mutation_task = Some(cx.spawn(async move |this, cx| {
             let result = engine
                 .client()
                 .call_as::<ProjectActionsSnapshot>(methods::UPSERT_PROJECT_ACTION, params)
                 .await;
             this.update(cx, |shell, cx| {
                 if !shell
+                    .chat
                     .project_actions
                     .is_current_mutation(&key, mutation_generation)
                 {
@@ -273,24 +281,28 @@ impl Shell {
                 match result {
                     Ok(snapshot) => {
                         shell
+                            .chat
                             .project_actions
                             .cache
                             .insert(key.clone(), ProjectActionsStatus::Ready(snapshot));
                         if shell
+                            .chat
                             .project_actions
                             .editor
                             .as_ref()
                             .is_some_and(|editor| editor.key == key && editor.saving)
                         {
-                            shell.project_actions.editor = None;
+                            shell.chat.project_actions.editor = None;
                         }
                     }
                     Err(err) => {
                         let message = err.to_string();
                         shell
+                            .chat
                             .project_actions
                             .mark_unavailable(&key, message.clone());
                         if let Some(editor) = shell
+                            .chat
                             .project_actions
                             .editor
                             .as_mut()
@@ -312,11 +324,11 @@ impl Shell {
         let Some(context) = self.project_action_context(cx) else {
             return;
         };
-        let Some(editor) = self.project_actions.editor.as_mut() else {
+        let Some(editor) = self.chat.project_actions.editor.as_mut() else {
             return;
         };
         let Some(action_id) = editor.action_id.clone() else {
-            self.project_actions.editor = None;
+            self.chat.project_actions.editor = None;
             cx.notify();
             return;
         };
@@ -335,14 +347,15 @@ impl Shell {
             &context.target_device_id,
         );
         let key = context.key.clone();
-        let mutation_generation = self.project_actions.begin_mutation();
-        self.project_actions.mutation_task = Some(cx.spawn(async move |this, cx| {
+        let mutation_generation = self.chat.project_actions.begin_mutation();
+        self.chat.project_actions.mutation_task = Some(cx.spawn(async move |this, cx| {
             let result = engine
                 .client()
                 .call_as::<ProjectActionsSnapshot>(methods::DELETE_PROJECT_ACTION, params)
                 .await;
             this.update(cx, |shell, cx| {
                 if !shell
+                    .chat
                     .project_actions
                     .is_current_mutation(&key, mutation_generation)
                 {
@@ -351,6 +364,7 @@ impl Shell {
                 match result {
                     Ok(snapshot) => {
                         shell
+                            .chat
                             .project_actions
                             .cache
                             .insert(key.clone(), ProjectActionsStatus::Ready(snapshot));
@@ -367,20 +381,23 @@ impl Shell {
                             shell.schedule_save(cx);
                         }
                         if shell
+                            .chat
                             .project_actions
                             .editor
                             .as_ref()
                             .is_some_and(|editor| editor.key == key && editor.saving)
                         {
-                            shell.project_actions.editor = None;
+                            shell.chat.project_actions.editor = None;
                         }
                     }
                     Err(err) => {
                         let message = err.to_string();
                         shell
+                            .chat
                             .project_actions
                             .mark_unavailable(&key, message.clone());
                         if let Some(editor) = shell
+                            .chat
                             .project_actions
                             .editor
                             .as_mut()
@@ -416,8 +433,9 @@ impl Shell {
             return;
         };
         if context.key != *key
-            || self.project_actions.active.as_ref() != Some(key)
+            || self.chat.project_actions.active.as_ref() != Some(key)
             || !self
+                .chat
                 .project_actions
                 .active_status()
                 .is_some_and(ProjectActionsStatus::can_run)
@@ -433,10 +451,11 @@ impl Shell {
         let tab = panel.update(cx, |panel, cx| {
             panel.reserve_tab_for_chat(context.chat_id.clone(), action.name.clone(), cx)
         });
-        self.panels
+        self.chat
+            .panels
             .update(&context.chat_id, |panels| panels.terminal_open = true);
-        self.terminal_tween = None;
-        self.terminal_tween_task = None;
+        self.chat.terminal_tween = None;
+        self.chat.terminal_tween_task = None;
         panel.update(cx, |panel, cx| {
             panel.set_open(true, cx);
             panel.select_tab_by_key(tab, cx);
@@ -501,7 +520,7 @@ impl Shell {
                         panel.fail_reserved_tab(&chat_id, tab, &message, cx)
                     });
                     this.update(cx, |shell, cx| {
-                        shell.project_actions.mark_unavailable(&key, message);
+                        shell.chat.project_actions.mark_unavailable(&key, message);
                         cx.notify();
                     })
                     .ok();
@@ -517,7 +536,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let editor = self.project_actions.editor.as_mut()?;
+        let editor = self.chat.project_actions.editor.as_mut()?;
         if std::mem::take(&mut editor.focus_pending) {
             window.focus(&editor.name.focus_handle(cx), cx);
         }
@@ -540,7 +559,7 @@ impl Shell {
                             )
                             .id("action-delete-cancel")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(editor) = this.project_actions.editor.as_mut() {
+                                if let Some(editor) = this.chat.project_actions.editor.as_mut() {
                                     editor.confirm_delete = false;
                                 }
                                 cx.notify();
@@ -570,7 +589,7 @@ impl Shell {
             .w(px(440.0))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
-                    this.project_actions.editor = None;
+                    this.chat.project_actions.editor = None;
                     cx.notify();
                 }
             }))
@@ -612,7 +631,7 @@ impl Shell {
                     })
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(editor) = this.project_actions.editor.as_mut() {
+                        if let Some(editor) = this.chat.project_actions.editor.as_mut() {
                             editor.icon = kind;
                         }
                         cx.notify();
@@ -635,7 +654,7 @@ impl Shell {
                     .gap(px(9.0))
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(editor) = this.project_actions.editor.as_mut() {
+                        if let Some(editor) = this.chat.project_actions.editor.as_mut() {
                             editor.run_on_worktree_create = !editor.run_on_worktree_create;
                         }
                         cx.notify();
@@ -681,7 +700,7 @@ impl Shell {
                             .id("action-delete")
                             .text_color(theme.danger)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(editor) = this.project_actions.editor.as_mut() {
+                                if let Some(editor) = this.chat.project_actions.editor.as_mut() {
                                     editor.confirm_delete = true;
                                 }
                                 cx.notify();
@@ -701,7 +720,7 @@ impl Shell {
                                 .id("action-cancel")
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
-                                        this.project_actions.editor = None;
+                                        this.chat.project_actions.editor = None;
                                         cx.notify();
                                     },
                                 )),

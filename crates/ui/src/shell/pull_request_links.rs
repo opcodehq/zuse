@@ -401,10 +401,11 @@ impl Shell {
 
     pub(super) fn render_chat_pull_request_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let row = self
+            .chat
             .front
             .cloud()
             .map(|view| RowId::cloud_key(&view.read(cx).target.workspace))
-            .unwrap_or_else(|| self.active_chat.clone());
+            .unwrap_or_else(|| self.chat.active_chat.clone());
         let rows = self.linked_pr_rows(&row, cx);
         let theme = Theme::of(cx).clone();
         let device = self.chat_pull_request_device(None, cx);

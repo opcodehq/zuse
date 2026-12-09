@@ -1156,6 +1156,7 @@ impl Shell {
             .iter()
             .find_map(|page| match page {
                 ZapperPage::Diff(id) => self
+                    .chat
                     .diffs
                     .get(id)
                     .filter(|changes| changes.read(cx).is_review())
@@ -1481,7 +1482,7 @@ impl Shell {
                 glyph(icons::HISTORY),
             ),
             ZapperPage::Subagent(id) => {
-                let tab = self.subagent_tabs.get(id);
+                let tab = self.chat.subagent_tabs.get(id);
                 (
                     format!("subagent-{id}"),
                     tab.map_or_else(|| "Subagent".to_owned(), |t| t.title.to_string()),

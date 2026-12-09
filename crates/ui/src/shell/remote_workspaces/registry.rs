@@ -360,16 +360,18 @@ impl Shell {
 
     pub(in crate::shell) fn unsent_input(&self, cx: &App) -> Option<(Entity<AppState>, String)> {
         let side_chats = self
+            .chat
             .side_chats
             .values()
             .map(|side| (side.state.clone(), side.composer.clone()));
         let cloud_chats = self
+            .chat
             .front
             .cloud()
             .into_iter()
-            .chain(self.cloud_tabs.conversations())
+            .chain(self.chat.cloud_tabs.conversations())
             .map(|view| (self.state.clone(), view.read(cx).composer.clone()));
-        std::iter::once((self.state.clone(), self.composer.clone()))
+        std::iter::once((self.state.clone(), self.chat.composer.clone()))
             .chain(side_chats)
             .chain(cloud_chats)
             .find_map(|(state, composer)| Some((state, composer.read(cx).unsent_input_key(cx)?)))
@@ -380,6 +382,7 @@ impl Shell {
             return Some(format!("Save files and clear the draft before {action}."));
         }
         let mut pull_requests = self
+            .chat
             .chat_pull_requests
             .values()
             .map(|tab| &tab.page)
@@ -392,7 +395,8 @@ impl Shell {
             );
         let open_form = [
             (
-                self.diffs
+                self.chat
+                    .diffs
                     .values()
                     .any(|diff| diff.read(cx).has_comment_draft(cx)),
                 "A diff comment",

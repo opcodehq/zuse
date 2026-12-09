@@ -182,7 +182,7 @@ impl Shell {
         // does, until the account's list has them (in whichever shell lists
         // the catalog).
         let now = Utc::now().timestamp_millis();
-        for launch in self.composer.read(cx).cloud_launch_summaries() {
+        for launch in self.chat.composer.read(cx).cloud_launch_summaries() {
             if launch_takes_a_row(&launch, &listed, quiet) {
                 workspaces.extend(CloudRow::parse(&pending_launch_row(&launch, now)));
             }
@@ -242,7 +242,7 @@ impl Shell {
             .filter_map(CloudRow::parse)
             .collect();
         let now = Utc::now().timestamp_millis();
-        for launch in self.composer.read(cx).cloud_launch_summaries() {
+        for launch in self.chat.composer.read(cx).cloud_launch_summaries() {
             if launch_takes_a_row(&launch, &rows, |_| false) {
                 rows.extend(CloudRow::parse(&pending_launch_row(&launch, now)));
             }
@@ -295,7 +295,7 @@ impl Shell {
     /// Open a cloud chat from its sidebar row, a link or a jump.
     pub(super) fn open_cloud_workspace(&mut self, workspace: &str, cx: &mut Context<Self>) {
         self.sync_cloud_tab_scope(cx);
-        if let Some(view) = self.cloud_tabs.reopen_tab(workspace, cx) {
+        if let Some(view) = self.chat.cloud_tabs.reopen_tab(workspace, cx) {
             self.select_cloud_view(view, cx);
             return;
         }
@@ -392,10 +392,11 @@ impl Shell {
     pub(super) fn cloud_row_selected(&self, row: &CloudRow, cx: &App) -> bool {
         let state = self.state.read(cx);
         match row.launch() {
-            Some(key) => self.canvas_in_front(cx) && self.composer.read(cx).current_key == key,
+            Some(key) => self.canvas_in_front(cx) && self.chat.composer.read(cx).current_key == key,
             None => {
                 let workspace = row.workspace.as_str();
-                self.front
+                self.chat
+                    .front
                     .cloud()
                     .is_some_and(|view| view.read(cx).target.workspace == workspace)
                     || state
@@ -432,7 +433,8 @@ impl Shell {
             .settings
             .sidebar_show_harness
             .then(|| {
-                self.front
+                self.chat
+                    .front
                     .cloud()
                     .map(|view| view.read(cx))
                     .filter(|view| view.target.workspace == workspace)

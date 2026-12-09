@@ -270,7 +270,8 @@ impl Shell {
                     .hover(|v| v.bg(theme.element_hover))
                     .child(*prompt)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.composer
+                        this.chat
+                            .composer
                             .update(cx, |composer, cx| composer.suggest_prompt(prompt, cx));
                     })),
             );
@@ -383,7 +384,8 @@ impl Shell {
                     .hover(|v| v.bg(theme.element_hover))
                     .child(*prompt)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.composer
+                        this.chat
+                            .composer
                             .update(cx, |composer, cx| composer.suggest_prompt(prompt, cx));
                     })),
             );

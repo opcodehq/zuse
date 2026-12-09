@@ -66,29 +66,30 @@ impl Shell {
         }
         let selection = match front {
             Front::Local(id) => {
-                self.front = FrontConversation::default();
+                self.chat.front = FrontConversation::default();
                 self.nav.push(NavEntry::Chat(id.clone()));
                 Some(id)
             }
             Front::Canvas => {
-                self.front = FrontConversation::default();
+                self.chat.front = FrontConversation::default();
                 self.nav.push(NavEntry::Chat(String::new()));
                 None
             }
             Front::Launch => {
-                self.front = FrontConversation::default();
-                self.active_chat.clear();
+                self.chat.front = FrontConversation::default();
+                self.chat.active_chat.clear();
                 None
             }
             Front::Cloud(view) => {
                 let shown = self
+                    .chat
                     .front
                     .cloud()
                     .is_some_and(|front| front.entity_id() == view.entity_id());
                 if !shown {
-                    self.front = FrontConversation::default();
-                    self.active_chat = view.read(cx).target.initial_session.clone();
-                    self.front.cloud = Some(view.clone());
+                    self.chat.front = FrontConversation::default();
+                    self.chat.active_chat = view.read(cx).target.initial_session.clone();
+                    self.chat.front.cloud = Some(view.clone());
                     self.restore_thread_panels(cx);
                     self.listen_to_cloud_conversation(&view, cx);
                 }
@@ -106,35 +107,37 @@ impl Shell {
     /// The account changed under the cloud conversation in front: it goes
     /// at once, leaving the canvas.
     pub(super) fn drop_cloud_front(&mut self) {
-        if self.front.cloud.is_some() {
-            self.active_chat.clear();
+        if self.chat.front.cloud.is_some() {
+            self.chat.active_chat.clear();
         }
-        self.front = FrontConversation::default();
+        self.chat.front = FrontConversation::default();
     }
 
     /// Whether the new-chat canvas is in front (no chat is).
     pub(super) fn canvas_in_front(&self, cx: &App) -> bool {
-        self.front.cloud().is_none() && self.state.read(cx).selected_chat.is_none()
+        self.chat.front.cloud().is_none() && self.state.read(cx).selected_chat.is_none()
     }
 
     /// Cloud conversations keep their selected session in task state, not the
     /// navigation controller. Both kinds need the same chat chrome.
     pub(super) fn has_conversation(&self, cx: &App) -> bool {
-        self.front.cloud().is_some() || self.state.read(cx).selected_chat_row().is_some()
+        self.chat.front.cloud().is_some() || self.state.read(cx).selected_chat_row().is_some()
     }
 
     /// Focus and commands follow the displayed conversation, while navigation
     /// keeps its original controller composer and drafts.
     pub(super) fn conversation_composer(&self, cx: &App) -> Entity<Composer> {
-        self.front
+        self.chat
+            .front
             .cloud()
             .map(|view| view.read(cx).composer.clone())
-            .unwrap_or_else(|| self.composer.clone())
+            .unwrap_or_else(|| self.chat.composer.clone())
     }
 
     /// Task tools never inherit the local controller's execution target.
     pub(super) fn conversation_state(&self, cx: &App) -> Entity<AppState> {
-        self.front
+        self.chat
+            .front
             .cloud()
             .map(|view| view.read(cx).state.clone())
             .unwrap_or_else(|| self.state.clone())
@@ -144,25 +147,25 @@ impl Shell {
     /// local thread's by its root, a cloud computer's by its workspace. The
     /// new-chat canvas keeps its own per-space layout.
     pub(super) fn panel_key(&self, cx: &App) -> String {
-        if self.active_chat.is_empty() {
+        if self.chat.active_chat.is_empty() {
             crate::state::canvas_panel_key(self.state.read(cx).selected_space.as_deref())
-        } else if let Some(view) = self.front.cloud() {
+        } else if let Some(view) = self.chat.front.cloud() {
             cloud_panel_key(&view.read(cx).target)
         } else {
             self.state
                 .read(cx)
                 .chats
                 .iter()
-                .find(|chat| chat.id == self.active_chat)
+                .find(|chat| chat.id == self.chat.active_chat)
                 .map(|chat| chat.thread_id().to_owned())
-                .unwrap_or_else(|| self.active_chat.clone())
+                .unwrap_or_else(|| self.chat.active_chat.clone())
         }
     }
 
     pub(super) fn restore_thread_panels(&mut self, cx: &mut Context<Self>) {
-        self.active_panel_key = self.panel_key(cx);
-        let panels = self.panels.get(&self.active_panel_key);
-        self.right_pane_expanded = panels.changes_open && panels.right_expanded;
+        self.chat.active_panel_key = self.panel_key(cx);
+        let panels = self.chat.panels.get(&self.chat.active_panel_key);
+        self.chat.right_pane_expanded = panels.changes_open && panels.right_expanded;
         self.clear_panel_transitions();
         self.fit_exits = [None; 3];
     }
@@ -171,7 +174,7 @@ impl Shell {
     /// chats frame has synced (manual selection wins; no chats → the
     /// new-session canvas shows). It replaces the boot canvas in history.
     pub(super) fn boot_select_chat(&mut self, cx: &mut Context<Self>) {
-        if self.front.cloud().is_some() {
+        if self.chat.front.cloud().is_some() {
             return;
         }
         let first = {
@@ -204,18 +207,18 @@ impl Shell {
         if !selected.is_empty() {
             self.last_appshot_chat = Some(selected.clone());
         }
-        if selected == self.active_chat {
+        if selected == self.chat.active_chat {
             return;
         }
         self.suspend_file_images(cx);
-        self.active_chat = selected;
+        self.chat.active_chat = selected;
         // Route history: a chat switch is a navigation. The very first
         // selection off the untouched boot canvas REPLACES that entry —
         // zuse's `/` route redirected into the last-used chat, leaving no
         // dead Back target. Walking history lands here too, but the
         // destination already equals `current()`, so the push dedups.
         if matches!(self.route, Route::Chat) {
-            let entry = NavEntry::Chat(self.active_chat.clone());
+            let entry = NavEntry::Chat(self.chat.active_chat.clone());
             if self.nav.len() == 1 && *self.nav.current() == NavEntry::Chat(String::new()) {
                 self.nav.replace(entry);
             } else {
@@ -223,28 +226,28 @@ impl Shell {
             }
         }
         self.clear_panel_transitions();
-        self.terminal_tween = None;
+        self.chat.terminal_tween = None;
         self.fit_exits = [None; 3];
         let key = self.panel_key(cx);
-        self.active_panel_key = key.clone();
+        self.chat.active_panel_key = key.clone();
         // Entering the new-chat canvas always lands with the terminal
         // hidden (user request) — a previously opened canvas drawer must
         // not pop open on a fresh canvas. The source chat's flag stays in
         // the map, so returning restores it.
-        if self.active_chat.is_empty() {
-            self.panels.update(&key, |panels| {
+        if self.chat.active_chat.is_empty() {
+            self.chat.panels.update(&key, |panels| {
                 panels.terminal_open = false;
             });
         }
-        let panels = self.panels.get(&key);
-        self.right_pane_expanded =
-            !self.active_chat.is_empty() && panels.changes_open && panels.right_expanded;
-        if let Some(panel) = self.terminal.clone() {
+        let panels = self.chat.panels.get(&key);
+        self.chat.right_pane_expanded =
+            !self.chat.active_chat.is_empty() && panels.changes_open && panels.right_expanded;
+        if let Some(panel) = self.chat.terminal.clone() {
             panel.update(cx, |panel, cx| panel.set_open(panels.terminal_open, cx));
         }
         if panels.changes_open
             && let RightSurface::Diff(id) = self.resolved_right_active(cx)
-            && let Some(changes) = self.diffs.get(&id).cloned()
+            && let Some(changes) = self.chat.diffs.get(&id).cloned()
         {
             changes.update(cx, |changes, cx| changes.ensure_content(cx));
         }
@@ -269,19 +272,21 @@ impl Shell {
         // Spawn chips and workflow rows open their agents in the right pane,
         // fed by this conversation's state: its engine reaches the computer.
         // Plugin cards' buttons (Connect, Manage…) act on the app's plugins.
-        self.front.transcript = Some(cx.subscribe(&transcript, |this, transcript, event, cx| {
-            if matches!(
-                event,
-                TranscriptEvent::OpenSubagent { .. }
-                    | TranscriptEvent::OpenWorkflowAgent { .. }
-                    | TranscriptEvent::UiBlockPlugin(_)
-            ) {
-                this.on_transcript_event(transcript, event, cx);
-            }
-        }));
+        self.chat.front.transcript =
+            Some(cx.subscribe(&transcript, |this, transcript, event, cx| {
+                if matches!(
+                    event,
+                    TranscriptEvent::OpenSubagent { .. }
+                        | TranscriptEvent::OpenWorkflowAgent { .. }
+                        | TranscriptEvent::UiBlockPlugin(_)
+                ) {
+                    this.on_transcript_event(transcript, event, cx);
+                }
+            }));
         let conversation = view.clone();
-        self.front.events = Some(
-            cx.subscribe(view, move |this, view, event, cx| match event {
+        self.chat.front.events = Some(cx.subscribe(
+            view,
+            move |this, view, event, cx| match event {
                 CloudConversationEvent::DraftCleared {
                     key,
                     text,
@@ -304,11 +309,12 @@ impl Shell {
                 CloudConversationEvent::Terminal => this.add_terminal_surface(cx),
                 CloudConversationEvent::Skills => this.open_skills_page(cx),
                 CloudConversationEvent::Files => {
-                    this.pending_workspace_command = Some(crate::composer::WorkspaceCommand::Files);
+                    this.chat.pending_workspace_command =
+                        Some(crate::composer::WorkspaceCommand::Files);
                     cx.notify();
                 }
                 CloudConversationEvent::OpenFile(path) => {
-                    this.pending_chip_file = Some(path.clone());
+                    this.chat.pending_chip_file = Some(path.clone());
                     cx.notify();
                 }
                 CloudConversationEvent::OpenPathIn(target, path) => {
@@ -330,8 +336,8 @@ impl Shell {
                     false,
                     cx,
                 ),
-            }),
-        );
+            },
+        ));
     }
 }
 
@@ -460,13 +466,14 @@ mod tests {
             .window
             .update(cx, |shell, _, cx| Seen {
                 cloud: shell
+                    .chat
                     .front
                     .cloud()
                     .map(|view| view.read(cx).target.initial_session.clone()),
-                listening: shell.front.listening(),
+                listening: shell.chat.front.listening(),
                 selected: shell.state.read(cx).selected_chat.clone(),
-                active: shell.active_chat.clone(),
-                panel: shell.active_panel_key.clone(),
+                active: shell.chat.active_chat.clone(),
+                panel: shell.chat.active_panel_key.clone(),
                 history: shell.nav.current().clone(),
             })
             .unwrap()
@@ -622,7 +629,7 @@ mod tests {
                 let Some(main_tabs::MainTab::File(id)) = shell.active_main_tab(cx) else {
                     panic!("the file is in front");
                 };
-                shell.file_surfaces[&id].clone()
+                shell.chat.file_surfaces[&id].clone()
             })
             .unwrap();
         let (old, new) = setup

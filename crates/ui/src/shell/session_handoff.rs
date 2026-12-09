@@ -75,8 +75,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         self.read_chat_move(&chat.id, cx);
-        let running = self.session_handoff.run.is_some();
-        let current = self.session_handoff.chat.as_deref() == Some(chat.id.as_str());
+        let running = self.chat.session_handoff.run.is_some();
+        let current = self.chat.session_handoff.chat.as_deref() == Some(chat.id.as_str());
         if !(running && current)
             && let Some(Some(entry)) = self.state.read(cx).chat_moves.get(&chat.id).cloned()
         {
@@ -117,8 +117,8 @@ impl Shell {
         if running && current {
             // The move's progress, in place of the row.
             let label = running_label(
-                self.session_handoff.progress.as_ref(),
-                self.session_handoff.back,
+                self.chat.session_handoff.progress.as_ref(),
+                self.chat.session_handoff.back,
                 turn_running,
             );
             return vec![
@@ -138,10 +138,10 @@ impl Shell {
             ];
         }
         let error = current
-            .then(|| self.session_handoff.error.clone())
+            .then(|| self.chat.session_handoff.error.clone())
             .flatten();
         let disabled = running || !connected || chat.archived;
-        let open = self.session_handoff.menu_open && !disabled;
+        let open = self.chat.session_handoff.menu_open && !disabled;
         let tip: SharedString = match &error {
             Some(error) => error.clone().into(),
             None if running => "Another chat is being handed off.".into(),
@@ -160,8 +160,8 @@ impl Shell {
             .when(!open, |row| row.tip(tip))
             .when(!disabled, |row| {
                 row.on_click(cx.listener(move |this, _, _, cx| {
-                    this.summary_pr.menu_open = false;
-                    this.session_handoff.menu_open = !open;
+                    this.chat.summary_pr.menu_open = false;
+                    this.chat.session_handoff.menu_open = !open;
                     cx.notify();
                 }))
             })
@@ -169,7 +169,7 @@ impl Shell {
                 gpui::canvas(
                     move |bounds, _, cx| {
                         let _ = entity.update(cx, |this, _| {
-                            this.session_handoff.row_bounds = Some(bounds);
+                            this.chat.session_handoff.row_bounds = Some(bounds);
                         });
                     },
                     |_, _, _, _| {},
@@ -239,7 +239,7 @@ impl Shell {
             .child(div().flex_1().min_w_0().truncate().child("Cloud"))
             .when(enabled, |row| {
                 row.on_click(cx.listener(move |this, _, _, cx| {
-                    this.session_handoff.menu_open = false;
+                    this.chat.session_handoff.menu_open = false;
                     this.start_move_to_cloud(&chat_id, cx);
                 }))
             });
@@ -250,11 +250,12 @@ impl Shell {
             .on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
                 // A press on the Hand off row toggles the menu itself.
                 let on_row = this
+                    .chat
                     .session_handoff
                     .row_bounds
                     .is_some_and(|bounds| bounds.contains(&event.position));
-                if !on_row && this.session_handoff.menu_open {
-                    this.session_handoff.menu_open = false;
+                if !on_row && this.chat.session_handoff.menu_open {
+                    this.chat.session_handoff.menu_open = false;
                     cx.notify();
                 }
             }))
@@ -270,7 +271,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Result<serde_json::Value, String> {
         #[cfg(feature = "browser-fixture")]
-        if self.session_handoff.fixture_cloud {
+        if self.chat.session_handoff.fixture_cloud {
             return Ok(serde_json::json!({}));
         }
         let space = chat.space_id.as_ref().and_then(|id| {
@@ -282,7 +283,7 @@ impl Shell {
                 .cloned()
         });
         let config = chat.config.clone();
-        let pickers = self.composer.read(cx).pickers().clone();
+        let pickers = self.chat.composer.read(cx).pickers().clone();
         pickers.update(cx, |pickers, cx| {
             pickers.cloud_handoff_request(space.as_ref(), config.as_ref(), cx)
         })
@@ -325,11 +326,11 @@ impl Shell {
             ],
             Moved::Away { name } => {
                 let workspace = entry.workspace_id.clone();
-                let error = (self.session_handoff.chat.as_deref() == Some(chat.id.as_str()))
-                    .then(|| self.session_handoff.error.clone())
+                let error = (self.chat.session_handoff.chat.as_deref() == Some(chat.id.as_str()))
+                    .then(|| self.chat.session_handoff.error.clone())
                     .flatten();
                 let connected = matches!(self.state.read(cx).connection, ConnectionStatus::Ready);
-                let running = self.session_handoff.run.is_some();
+                let running = self.chat.session_handoff.run.is_some();
                 let chat_id = chat.id.clone();
                 let moved_row = action_row(theme, "session-info-handoff-moved")
                     .debug_selector(|| "session-info-handoff-moved".into())
@@ -384,7 +385,7 @@ impl Shell {
 
     /// Read once per chat where it moved, while it or its card shows.
     pub(super) fn read_chat_move(&mut self, chat_id: &str, cx: &mut Context<Self>) {
-        if self.session_handoff.read.is_some()
+        if self.chat.session_handoff.read.is_some()
             || self.state.read(cx).chat_moves.contains_key(chat_id)
         {
             return;
@@ -393,13 +394,13 @@ impl Shell {
             return;
         };
         let chat_id = chat_id.to_owned();
-        self.session_handoff.read = Some(cx.spawn(async move |this, cx| {
+        self.chat.session_handoff.read = Some(cx.spawn(async move |this, cx| {
             let result = engine
                 .client()
                 .call(LOCAL_CHAT_MOVE, serde_json::json!({ "chatId": chat_id }))
                 .await;
             let _ = this.update(cx, |shell, cx| {
-                shell.session_handoff.read = None;
+                shell.chat.session_handoff.read = None;
                 // Older engines don't know the method: nothing moved.
                 let entry = result
                     .ok()
@@ -415,7 +416,7 @@ impl Shell {
     }
 
     fn start_move_to_cloud(&mut self, chat_id: &str, cx: &mut Context<Self>) {
-        if self.session_handoff.run.is_some() {
+        if self.chat.session_handoff.run.is_some() {
             return;
         }
         let state = self.state.read(cx);
@@ -450,7 +451,7 @@ impl Shell {
     }
 
     fn start_move_back(&mut self, chat_id: &str, cx: &mut Context<Self>) {
-        if self.session_handoff.run.is_some() {
+        if self.chat.session_handoff.run.is_some() {
             return;
         }
         let Some(Some(entry)) = self.state.read(cx).chat_moves.get(chat_id).cloned() else {
@@ -494,7 +495,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let chat_id = chat_id.to_owned();
-        let handoff = &mut self.session_handoff;
+        let handoff = &mut self.chat.session_handoff;
         handoff.chat = Some(chat_id.clone());
         handoff.back = back;
         handoff.error = None;
@@ -510,7 +511,7 @@ impl Shell {
                         last = Some(progress.clone());
                         if this
                             .update(cx, |this, cx| {
-                                this.session_handoff.progress = Some(progress);
+                                this.chat.session_handoff.progress = Some(progress);
                                 cx.notify();
                             })
                             .is_err()
@@ -530,7 +531,7 @@ impl Shell {
                 this.state.update(cx, |state, _| {
                     state.chat_moves.remove(&chat_id);
                 });
-                let handoff = &mut this.session_handoff;
+                let handoff = &mut this.chat.session_handoff;
                 handoff.run = None;
                 handoff.progress = None;
                 match (failure, last) {
@@ -597,7 +598,7 @@ impl Shell {
             cx.notify();
             Some(chat)
         });
-        let handoff = &mut self.session_handoff;
+        let handoff = &mut self.chat.session_handoff;
         handoff.fixture_cloud = true;
         match variant {
             "stopping" => {
@@ -628,7 +629,7 @@ impl Shell {
             }
             _ => {}
         }
-        self.session_info_overlay = true;
+        self.chat.session_info_overlay = true;
         cx.notify();
     }
 }

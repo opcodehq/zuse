@@ -282,7 +282,7 @@ impl Shell {
     /// The strip of the conversation in front: its cloud computer's, else
     /// the selected local thread's. `None` on the new-chat canvas.
     pub(super) fn front_strip(&self, cx: &App) -> Option<FrontStrip> {
-        match self.front.cloud() {
+        match self.chat.front.cloud() {
             Some(view) => self.computer_strip(view, cx),
             None => self.thread_strip(cx),
         }
@@ -386,8 +386,8 @@ impl Shell {
     }
 
     pub(super) fn close_conversation_history(&mut self, cx: &mut Context<Self>) {
-        if self.conversation_history.begin_close() {
-            popover::reap_popup(cx, |shell: &mut Self| &mut shell.conversation_history);
+        if self.chat.conversation_history.begin_close() {
+            popover::reap_popup(cx, |shell: &mut Self| &mut shell.chat.conversation_history);
         }
     }
 
@@ -564,7 +564,7 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let history_open = self.conversation_history.get().is_some();
+        let history_open = self.chat.conversation_history.get().is_some();
         let history = tabs::strip_button(
             theme,
             "thread-conversation-history",
@@ -578,20 +578,20 @@ impl Shell {
             MouseButton::Left,
             cx.listener(|this, _, window, _| {
                 window.prevent_default();
-                this.conversation_history.note_trigger_press();
+                this.chat.conversation_history.note_trigger_press();
             }),
         )
         .on_click(cx.listener(|this, _, _, cx| {
             cx.stop_propagation();
-            if this.conversation_history.take_press_was_open() {
+            if this.chat.conversation_history.take_press_was_open() {
                 this.close_conversation_history(cx);
             } else {
-                this.conversation_history.open(());
+                this.chat.conversation_history.open(());
                 cx.notify();
             }
         }));
         if history_open {
-            let closing = self.conversation_history.closing_since();
+            let closing = self.chat.conversation_history.closing_since();
             let menu = self.render_conversation_history(closed, theme, cx);
             history
                 .relative()

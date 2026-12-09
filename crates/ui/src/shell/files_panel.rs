@@ -16,7 +16,11 @@ impl Shell {
         if chat_id.is_empty() {
             return;
         }
-        let recent = self.recent_files.entry(chat_id.to_owned()).or_default();
+        let recent = self
+            .chat
+            .recent_files
+            .entry(chat_id.to_owned())
+            .or_default();
         recent.retain(|candidate| candidate != path);
         recent.push_front(path.to_owned());
         recent.truncate(RECENT_FILES_PER_CHAT);
@@ -24,7 +28,7 @@ impl Shell {
 
     /// The chat's opened files, most recent first.
     pub(super) fn recent_files(&self, chat_id: &str) -> impl Iterator<Item = &String> {
-        self.recent_files.get(chat_id).into_iter().flatten()
+        self.chat.recent_files.get(chat_id).into_iter().flatten()
     }
 }
 
@@ -74,8 +78,8 @@ fn files_panel_layout(
 impl Shell {
     pub(super) fn files_column_open(&self, cx: &App) -> bool {
         matches!(self.route, Route::Chat)
-            && !self.active_chat.is_empty()
-            && self.panels.get(&self.panel_key(cx)).files_open
+            && !self.chat.active_chat.is_empty()
+            && self.chat.panels.get(&self.panel_key(cx)).files_open
     }
 
     fn files_layout(&self, visible: f32, cx: &App) -> FilesPanelLayout {
@@ -83,7 +87,8 @@ impl Shell {
         files_panel_layout(
             self.viewport_width,
             self.sidebar_now(),
-            if fit.files && (self.files_column_open(cx) || self.tween_active(self.files_tween)) {
+            if fit.files && (self.files_column_open(cx) || self.tween_active(self.chat.files_tween))
+            {
                 self.settings.files_panel_width
             } else {
                 0.0
@@ -96,7 +101,7 @@ impl Shell {
                 self.fit_exit_width(1)
                     .map_or(0.0, |width| (width / RIGHT_PANE_MIN).clamp(0.0, 1.0))
             },
-            self.right_pane_expanded && fit.right,
+            self.chat.right_pane_expanded && fit.right,
         )
     }
 
@@ -106,6 +111,7 @@ impl Shell {
         // What the host actually occupies, up to its minimum: continuous
         // through reversals, which restart the tween from a partial width.
         match self
+            .chat
             .right_tween
             .filter(|tween| self.tween_active(Some(*tween)))
         {
@@ -129,7 +135,7 @@ impl Shell {
     }
 
     pub(super) fn files_visible_width(&self, cx: &App) -> f32 {
-        if !matches!(self.route, Route::Chat) || self.active_chat.is_empty() {
+        if !matches!(self.route, Route::Chat) || self.chat.active_chat.is_empty() {
             return 0.0;
         }
         if !self.horizontal_fit().files
@@ -139,7 +145,7 @@ impl Shell {
             return exiting.min((self.viewport_width - self.sidebar_now()).max(0.0));
         }
         self.files_layout(
-            self.ease_toward(self.files_tween, self.files_target(cx)),
+            self.ease_toward(self.chat.files_tween, self.files_target(cx)),
             cx,
         )
         .width
@@ -171,7 +177,7 @@ impl Shell {
             preferred,
             preferred,
             if right { 1.0 } else { 0.0 },
-            self.right_pane_expanded && right,
+            self.chat.right_pane_expanded && right,
         )
         .width
     }
@@ -194,7 +200,7 @@ impl Shell {
         // Leaving takeover returns the conversation's width over the same
         // tween. Applying its settled minimum here jumps the seam by 300px
         // before that first frame (and breaks mid-flight reversals).
-        let max = if self.tween_active(self.main_takeover_tween) {
+        let max = if self.tween_active(self.chat.main_takeover_tween) {
             available
         } else {
             self.surface_max_width(cx)
@@ -205,8 +211,8 @@ impl Shell {
     pub(super) fn files_content_width(&self, cx: &App) -> f32 {
         self.column_content_width(
             (2, self.horizontal_fit().files),
-            self.files_tween,
-            self.files_content_tween,
+            self.chat.files_tween,
+            self.chat.files_content_tween,
             self.files_target(cx),
         )
     }
@@ -216,8 +222,8 @@ impl Shell {
     pub(super) fn transition_files(&mut self, from: f32, content: f32, to: f32) {
         let (content_from, content_to) = panel_content_tween(content, from, to);
         let mask = self.panel_tween(from, to);
-        self.files_tween = Some(mask);
-        self.files_content_tween = Some(WidthTween {
+        self.chat.files_tween = Some(mask);
+        self.chat.files_content_tween = Some(WidthTween {
             from: content_from,
             to: content_to,
             ..mask
@@ -246,10 +252,11 @@ impl Shell {
             .map(|chat| chat.thread_id().to_owned())
             .collect::<std::collections::HashSet<_>>();
         for view in self
+            .chat
             .cloud_tabs
             .conversations()
             .iter()
-            .chain(self.front.cloud())
+            .chain(self.chat.front.cloud())
         {
             live.insert(super::front_conversation::cloud_panel_key(
                 &view.read(cx).target,
@@ -257,11 +264,20 @@ impl Shell {
         }
         // Only the tree is dropped: file tabs stay in the thread's strip.
         // Retained cloud tabs keep their shared explorer alive too.
-        for key in self.files.keys().filter(|key| !live.contains(key.as_str())) {
-            self.panels.update(key, |panels| panels.files_open = false);
+        for key in self
+            .chat
+            .files
+            .keys()
+            .filter(|key| !live.contains(key.as_str()))
+        {
+            self.chat
+                .panels
+                .update(key, |panels| panels.files_open = false);
         }
-        self.files.retain(|key, _| live.contains(key.as_str()));
-        self.files_subs.retain(|key, _| live.contains(key.as_str()));
+        self.chat.files.retain(|key, _| live.contains(key.as_str()));
+        self.chat
+            .files_subs
+            .retain(|key, _| live.contains(key.as_str()));
     }
 
     /// Keep the tree's selection on the file tab the main area shows.
@@ -269,10 +285,10 @@ impl Shell {
         let Some(id) = self.active_main_file(cx) else {
             return;
         };
-        let Some(path) = self.file_surface_paths.get(&id).cloned() else {
+        let Some(path) = self.chat.file_surface_paths.get(&id).cloned() else {
             return;
         };
-        if let Some(files) = self.files.get(&self.panel_key(cx)).cloned() {
+        if let Some(files) = self.chat.files.get(&self.panel_key(cx)).cloned() {
             files.update(cx, |files, cx| files.reveal_file(path, cx));
         }
     }
@@ -291,21 +307,22 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<Entity<FilesSurface>> {
         if self
+            .chat
             .front
             .cloud()
             .is_some_and(|view| !view.read(cx).ready(cx))
         {
             return None;
         }
-        if self.active_chat.is_empty() {
+        if self.chat.active_chat.is_empty() {
             return None;
         }
         let key = self.panel_key(cx);
-        if !self.files.contains_key(&key) {
+        if !self.chat.files.contains_key(&key) {
             let files = cx.new(|cx| {
                 FilesSurface::new_explorer(
                     self.conversation_state(cx),
-                    self.active_chat.clone(),
+                    self.chat.active_chat.clone(),
                     self.settings.files_show_all,
                     cx,
                 )
@@ -317,9 +334,10 @@ impl Shell {
                 move |this: &mut Self, source, event, window, cx| match event {
                     FilesEvent::HoldMutation { origin, paths } => {
                         let surfaces = this
+                            .chat
                             .files
                             .values()
-                            .chain(this.file_surfaces.values())
+                            .chain(this.chat.file_surfaces.values())
                             .filter(|s| s.read(cx).shares_workspace(origin))
                             .cloned()
                             .collect::<Vec<_>>();
@@ -338,7 +356,7 @@ impl Shell {
                                 crate::files::WorkspacePathSource::Tree,
                                 None,
                             );
-                        let composer = this.composer.clone();
+                        let composer = this.chat.composer.clone();
                         this.attach_workspace_drag(&payload, &composer, window, cx);
                     }
                     FilesEvent::Mutate(intent)
@@ -372,10 +390,10 @@ impl Shell {
                     _ => cx.notify(),
                 },
             );
-            self.files.insert(key.clone(), files);
-            self.files_subs.insert(key.clone(), sub);
+            self.chat.files.insert(key.clone(), files);
+            self.chat.files_subs.insert(key.clone(), sub);
         }
-        self.files.get(&key).cloned()
+        self.chat.files.get(&key).cloned()
     }
 
     pub(super) fn add_files_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -384,7 +402,7 @@ impl Shell {
         };
         let key = self.panel_key(cx);
         push_unique_right_surface(
-            self.right_tabs.entry(key.clone()).or_default(),
+            self.chat.right_tabs.entry(key.clone()).or_default(),
             RightSurface::Files,
         );
         self.set_surfaces_open(true, cx);
@@ -393,7 +411,8 @@ impl Shell {
             files.ensure_loaded(cx);
             files.focus_explorer(window, cx);
         });
-        self.composer
+        self.chat
+            .composer
             .update(cx, |composer, _| composer.focus_pending = false);
         cx.notify();
     }
@@ -415,7 +434,7 @@ impl Shell {
     pub(super) fn toggle_files_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.files_tab_shown(cx) && self.horizontal_fit().right {
             self.set_surfaces_open(false, cx);
-            window.focus(&self.composer.focus_handle(cx), cx);
+            window.focus(&self.chat.composer.focus_handle(cx), cx);
             cx.notify();
             return;
         }

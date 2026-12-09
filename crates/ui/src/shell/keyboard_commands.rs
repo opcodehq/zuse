@@ -315,9 +315,9 @@ impl Shell {
             Command::EditorAnnotate => {
                 let file = self
                     .active_main_file(cx)
-                    .and_then(|id| self.file_surfaces.get(&id).cloned())
+                    .and_then(|id| self.chat.file_surfaces.get(&id).cloned())
                     .or_else(|| match self.resolved_right_active(cx) {
-                        RightSurface::File(id) => self.file_surfaces.get(&id).cloned(),
+                        RightSurface::File(id) => self.chat.file_surfaces.get(&id).cloned(),
                         _ => None,
                     });
                 if let Some(file) = file {

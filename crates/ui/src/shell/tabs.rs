@@ -193,16 +193,16 @@ impl Shell {
             || self.delete_space_confirm.is_some()
             || self.chat_rename.is_some()
             || self.rename_space_dialog.is_some()
-            || self.discard_working_tree.is_some()
+            || self.chat.discard_working_tree.is_some()
             || self.chat_menu.get().is_some()
             || self.pull_request_pane.menu.get().is_some()
             || self.space_menu.get().is_some()
             || self.user_menu.get().is_some()
             || self.spaces_menu.get().is_some()
-            || self.right_plus.get().is_some()
-            || self.open_in.menu.get().is_some()
-            || self.conversation_history.get().is_some()
-            || !self.pending_file_closes.is_empty()
+            || self.chat.right_plus.get().is_some()
+            || self.chat.open_in.menu.get().is_some()
+            || self.chat.conversation_history.get().is_some()
+            || !self.chat.pending_file_closes.is_empty()
             || self.pending_exit.is_some()
     }
 
@@ -356,7 +356,7 @@ impl Shell {
                     }
                 }
                 Some(super::cloud_tabs::CanvasDestination::Local) => {
-                    let pickers = self.composer.read(cx).pickers().clone();
+                    let pickers = self.chat.composer.read(cx).pickers().clone();
                     pickers.update(cx, |pickers, cx| pickers.leave_cloud_canvas(cx));
                     self.reset_new_session_canvas(None, cx);
                     return;
@@ -365,6 +365,7 @@ impl Shell {
             }
         }
         let remembered = self
+            .chat
             .composer
             .read(cx)
             .pickers()
@@ -465,7 +466,7 @@ impl Shell {
         }
         // Headed for a computer: a Cloud destination left on the canvas
         // (another project's repository) must not carry over.
-        let pickers = self.composer.read(cx).pickers().clone();
+        let pickers = self.chat.composer.read(cx).pickers().clone();
         pickers.update(cx, |pickers, cx| pickers.leave_cloud_canvas(cx));
         self.reset_new_session_canvas(project, cx);
     }
@@ -480,7 +481,7 @@ impl Shell {
         space: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let pickers = self.composer.read(cx).pickers().clone();
+        let pickers = self.chat.composer.read(cx).pickers().clone();
         let subscribed = self.state.read(cx).cloud_access().subscribed();
         let choice = crate::cloud_destination::new_chat(
             cloud_project.as_ref(),
@@ -521,12 +522,13 @@ impl Shell {
         // update). The source chat's flag stays set — returning restores it.
         let was_open = self.terminal_open(cx)
             || self
+                .chat
                 .terminal
                 .as_ref()
                 .is_some_and(|panel| panel.read(cx).is_open());
         if was_open {
-            self.terminal_tween = None;
-            if let Some(panel) = self.terminal.clone() {
+            self.chat.terminal_tween = None;
+            if let Some(panel) = self.chat.terminal.clone() {
                 panel.update(cx, |panel, cx| panel.set_open(false, cx));
             }
         }
@@ -563,13 +565,13 @@ impl Shell {
         // The canvas never restores a drawer: a previously opened canvas
         // terminal must not pop open on a fresh new chat.
         let key = self.panel_key(cx);
-        if self.panels.get(&key).terminal_open {
-            self.panels.update(&key, |panels| {
+        if self.chat.panels.get(&key).terminal_open {
+            self.chat.panels.update(&key, |panels| {
                 panels.terminal_open = false;
             });
         }
-        self.terminal_tween = None;
-        if let Some(panel) = self.terminal.clone()
+        self.chat.terminal_tween = None;
+        if let Some(panel) = self.chat.terminal.clone()
             && panel.read(cx).is_open()
         {
             panel.update(cx, |panel, cx| panel.set_open(false, cx));
@@ -600,10 +602,11 @@ impl Shell {
         // the new-session canvas (user request) — nothing to diff yet.
         let fit = self.horizontal_fit();
         let right_pane_visible = !on_canvas
-            && ((fit.right && (self.right_pane_open(cx) || self.tween_active(self.right_tween)))
+            && ((fit.right
+                && (self.right_pane_open(cx) || self.tween_active(self.chat.right_tween)))
                 || self.fit_exit_width(1).is_some());
         let takeover = right_pane_visible
-            && (self.right_pane_expanded || self.tween_active(self.main_takeover_tween));
+            && (self.chat.right_pane_expanded || self.tween_active(self.chat.main_takeover_tween));
         // In takeover the title hides and the strip owns the whole band, so
         // the row's left inset pulls back to the sidebar seam — the title
         // inset would push the scope dropdown off the pane's own left gutter
@@ -669,7 +672,7 @@ impl Shell {
     /// The strip's `+`: a new conversation in the selected thread, sharing
     /// its checkout, opened as the active tab.
     pub(super) fn add_thread_conversation(&mut self, cx: &mut Context<Self>) {
-        if self.thread_conversation_creating {
+        if self.chat.thread_conversation_creating {
             return;
         }
         let state = self.state.read(cx);
@@ -683,13 +686,13 @@ impl Shell {
         let device = selected.device_id.clone();
         let origin = selected.id.clone();
         let runtime_generation = state.runtime_generation;
-        self.thread_conversation_creating = true;
+        self.chat.thread_conversation_creating = true;
         cx.spawn(async move |this, cx| {
             let result = engine.client().call_as::<zuse_protocol::Chat>(methods::CREATE_THREAD_SESSION,
                 serde_json::json!({"chatId": uuid::Uuid::new_v4().to_string(), "threadId": root, "targetDeviceId": device})).await;
             let created = result.as_ref().ok().map(|chat| (chat.id.clone(), chat.device_id.clone()));
             let _ = this.update(cx, |this, cx| {
-                this.thread_conversation_creating = false;
+                this.chat.thread_conversation_creating = false;
                 this.finish_thread_conversation(runtime_generation, &origin, result.map_err(|error| error.to_string()), cx);
                 cx.notify();
             });
@@ -735,7 +738,7 @@ impl Shell {
             return;
         }
         let still_selected = matches!(self.route, Route::Chat)
-            && self.front.cloud().is_none()
+            && self.chat.front.cloud().is_none()
             && self.state.read(cx).selected_chat.as_deref() == Some(origin);
         match result {
             Ok(chat) => {
@@ -751,6 +754,7 @@ impl Shell {
                 }
             }
             Err(error) if still_selected => self
+                .chat
                 .composer
                 .update(cx, |composer, cx| composer.show_error(error, cx)),
             Err(error) => crate::toast::error(cx, error),
@@ -1196,8 +1200,8 @@ impl Shell {
                                         )
                                         .child(header_icon_button(
                                             "expand-changes",
-                                            right_pane_expand_icon(self.right_pane_expanded),
-                                            if self.right_pane_expanded {
+                                            right_pane_expand_icon(self.chat.right_pane_expanded),
+                                            if self.chat.right_pane_expanded {
                                                 "Collapse panel"
                                             } else {
                                                 "Expand panel"
@@ -1295,21 +1299,23 @@ impl Shell {
             None
         };
         let terminal_toggle =
-            (!takeover && !on_canvas && !no_checkout && self.front.cloud().is_none()).then(|| {
-                let open = self.terminal_open(cx);
-                header_icon_button(
-                    "toggle-bottom-terminal",
-                    icons::PANEL_BOTTOM,
-                    "Toggle bottom terminal",
-                    &theme,
-                    cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)),
-                )
-                .role(gpui::Role::Button)
-                .aria_label(tr(cx, msg::common::toggle_bottom_terminal))
-                .aria_selected(open)
-                .flex_none()
-                .when(open, |button| button.bg(theme.text.opacity(0.10)))
-            });
+            (!takeover && !on_canvas && !no_checkout && self.chat.front.cloud().is_none()).then(
+                || {
+                    let open = self.terminal_open(cx);
+                    header_icon_button(
+                        "toggle-bottom-terminal",
+                        icons::PANEL_BOTTOM,
+                        "Toggle bottom terminal",
+                        &theme,
+                        cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)),
+                    )
+                    .role(gpui::Role::Button)
+                    .aria_label(tr(cx, msg::common::toggle_bottom_terminal))
+                    .aria_selected(open)
+                    .flex_none()
+                    .when(open, |button| button.bg(theme.text.opacity(0.10)))
+                },
+            );
         let identity = (!takeover).then(|| {
             div()
                 .debug_selector(|| "titlebar-conversation-tabs".into())
