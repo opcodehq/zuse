@@ -413,19 +413,20 @@ async fn open_link(shared: Arc<Shared>, cancel: CancellationToken) -> Result<Cha
     let request = AttachRequest {
         session: None,
         received: 0,
-        caps: session::Codec::offered_caps(),
+        caps: session::offered_attach_caps(),
     };
     let (attached, attachment) = confirm_and_attach(dialed, &request).await?;
-    let (session_id, codec, engine_info) = match attachment {
+    let (session_id, codec, batch, engine_info) = match attachment {
         Attachment::Session(reply) => {
             shared.learn(reply.routes);
             (
                 Some(reply.session),
                 session::Codec::negotiate(&reply.caps),
+                session::supports_batch(&reply.caps),
                 reply.engine_info,
             )
         }
-        Attachment::Legacy => (None, session::Codec::None, None),
+        Attachment::Legacy => (None, session::Codec::None, false, None),
     };
     shared
         .table()
@@ -447,6 +448,7 @@ async fn open_link(shared: Arc<Shared>, cancel: CancellationToken) -> Result<Cha
         in_tx,
         session: session_id,
         codec,
+        batch,
         supervises,
         resume: Resume::default(),
         probes: JoinSet::new(),
@@ -477,6 +479,7 @@ struct Link {
     in_tx: mpsc::Sender<String>,
     session: Option<String>,
     codec: session::Codec,
+    batch: bool,
     supervises: bool,
     resume: Resume,
     probes: JoinSet<(Route, ProbeResult)>,
@@ -668,9 +671,26 @@ impl Link {
         let Ok(text) = String::from_utf8(decoded) else {
             return Some(Exit::Lost);
         };
-        match tokio::time::timeout(Duration::from_secs(30), self.in_tx.send(text)).await {
-            Ok(Ok(())) => {}
-            _ => return Some(Exit::Stop),
+        if self.batch {
+            for line in text.lines() {
+                if line.is_empty() {
+                    continue;
+                }
+                match tokio::time::timeout(
+                    Duration::from_secs(30),
+                    self.in_tx.send(line.to_owned()),
+                )
+                .await
+                {
+                    Ok(Ok(())) => {}
+                    _ => return Some(Exit::Stop),
+                }
+            }
+        } else {
+            match tokio::time::timeout(Duration::from_secs(30), self.in_tx.send(text)).await {
+                Ok(Ok(())) => {}
+                _ => return Some(Exit::Stop),
+            }
         }
         if self.session.is_some()
             && let Some(ack) = self.resume.record_received(size)
@@ -742,7 +762,7 @@ impl Link {
         let request = AttachRequest {
             session: self.session.clone(),
             received: self.resume.received(),
-            caps: session::Codec::offered_caps(),
+            caps: session::offered_attach_caps(),
         };
         let attach = attach_frame(&request)?;
         paired::send_records(&mut socket, &mut channel, attach.as_bytes()).await?;
@@ -754,6 +774,7 @@ impl Link {
             return Ok(None);
         }
         self.shared.learn(reply.routes);
+        self.batch = session::supports_batch(&reply.caps);
         let replay = self.resume.rewind(reply.received).map_err(|_| ())?;
         for wire in replay {
             paired::send_records(&mut socket, &mut channel, &wire).await?;
