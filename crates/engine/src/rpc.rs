@@ -3020,6 +3020,10 @@ impl EngineRpc {
         if method == zuse_protocol::handoff::LOCAL_CHAT_MOVE {
             return self.local_chat_move(params).await;
         }
+        #[cfg(unix)]
+        if method == zuse_protocol::handoff::LOCAL_CHAT_MOVES {
+            return RpcReply::value(&self.local_chat_moves());
+        }
         if method == zuse_protocol::handoff::MOVE_CLOUD_CHAT {
             #[cfg(unix)]
             return self.move_cloud_chat(params).await;
@@ -5436,6 +5440,25 @@ impl EngineRpc {
                         .map_err(|e| RpcError::Failed(e.to_string()))?,
                 )
             }
+            methods::GET_PR_WATCH_DEFAULTS => {
+                let watches = self
+                    .pr_watches
+                    .as_ref()
+                    .ok_or_else(|| RpcError::Failed("CI watcher unavailable".into()))?;
+                RpcReply::value(&watches.defaults())
+            }
+            methods::SET_PR_WATCH_DEFAULTS => {
+                let defaults: zuse_protocol::pr_watch::PrWatchDefaults = parse_params(params)?;
+                let watches = self
+                    .pr_watches
+                    .as_ref()
+                    .ok_or_else(|| RpcError::Failed("CI watcher unavailable".into()))?;
+                RpcReply::value(
+                    &watches
+                        .set_defaults(defaults)
+                        .map_err(|e| RpcError::Failed(e.to_string()))?,
+                )
+            }
             methods::WATCH_PULL_REQUEST_LINKS => {
                 let links = self.pull_request_links.as_ref().ok_or_else(|| {
                     RpcError::Failed("Pull request links are unavailable here.".into())
@@ -6019,6 +6042,21 @@ impl EngineRpc {
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&history)
+            }
+            methods::RESOLVE_AVATAR => {
+                #[derive(Deserialize)]
+                struct P {
+                    host: String,
+                    login: String,
+                }
+                let p: P = parse_params(params)?;
+                let image = self.repos.avatar_image(&p.host, &p.login).await;
+                RpcReply::value(&image.map(|(mime_type, bytes)| {
+                    serde_json::json!({
+                        "mimeType": mime_type,
+                        "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+                    })
+                }))
             }
             methods::RESOLVE_GIT_AVATARS => {
                 #[derive(Deserialize)]

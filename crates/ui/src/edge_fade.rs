@@ -45,6 +45,35 @@ fn inherit_vertical_fade(mut label: EdgeFade, parent: EdgeFade) -> EdgeFade {
     label
 }
 
+/// A label's fade also honours its scroll container's horizontal edges (a
+/// tab strip scrolled past its ends): GPUI keeps one fade scope, so the
+/// label's bounds stretch to the container edge whose band it overlaps.
+fn inherit_horizontal_fade(mut label: EdgeFade, parent: EdgeFade) -> EdgeFade {
+    let mut left = label.bounds.left();
+    let mut right = label.bounds.right();
+    if parent.left && !label.left {
+        let band = parent.band_left.unwrap_or(parent.band);
+        if left < parent.bounds.left() + band {
+            left = parent.bounds.left();
+            label.left = true;
+            label.band_left = Some(band);
+        }
+    }
+    if parent.right {
+        let band = parent.band_right.unwrap_or(parent.band);
+        if right > parent.bounds.right() - band {
+            right = right.min(parent.bounds.right());
+            label.right = true;
+            label.band_right = Some(band);
+        }
+    }
+    if right > left {
+        label.bounds.origin.x = left;
+        label.bounds.size.width = right - left;
+    }
+    label
+}
+
 /// Fade the child's content at its own edges: `top`/`bottom` select which
 /// edges (pass the "is there hidden overflow" flags), `band` is the ramp
 /// height in px. Horizontal edges via [`EdgeFaded::fade_left`] /
@@ -285,7 +314,7 @@ impl Element for EdgeFaded {
         if self.smooth_overflow_x
             && let Some(parent) = active_fade(window, cx)
         {
-            fade = inherit_vertical_fade(fade, parent);
+            fade = inherit_horizontal_fade(inherit_vertical_fade(fade, parent), parent);
         }
         if !cx.has_global::<PaintFades>() {
             cx.set_global(PaintFades::default());

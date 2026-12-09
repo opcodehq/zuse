@@ -507,6 +507,15 @@ impl FilesSurface {
                     return;
                 }
                 for (index, page) in pages.into_iter().enumerate() {
+                    let overtaken = surface.tree.node(&page.directory).is_some_and(|node| {
+                        matches!(
+                            node.load,
+                            super::model::DirectoryLoadState::Loading { cursor: None }
+                        )
+                    });
+                    if overtaken {
+                        surface.superseded_loads.insert(page.directory.clone());
+                    }
                     surface.tree.apply_page(page, generation);
                     if let Some(next) = ancestors.get(index) {
                         surface.tree.expand(next);

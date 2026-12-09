@@ -936,16 +936,11 @@ struct HistoryRefTooltip {
 impl Render for HistoryRefTooltip {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
-        let longest = self
-            .descriptions
-            .iter()
-            .map(|description| description.chars().count())
-            .max()
-            .unwrap_or_default();
-        let width = (longest as f32 * 6.4 + 16.0).clamp(72.0, 360.0);
+        // Sized by its text, not a per-character estimate that clipped
+        // wide glyphs; only lines past the cap ellipsize.
         crate::tooltip::frost(
             crate::tooltip::surface(theme)
-                .w(px(width))
+                .max_w(px(360.0))
                 .py(px(4.5))
                 .flex()
                 .flex_col()
@@ -1082,6 +1077,8 @@ pub struct GitHistoryCount {
 
 pub struct GitHistoryFetchButton {
     history: Entity<GitHistory>,
+    /// Icon only, while the expanded search needs the toolbar's room.
+    compact: bool,
     _observe: Subscription,
 }
 
@@ -1104,6 +1101,11 @@ pub struct GitHistorySearchControl {
 }
 
 impl GitHistorySearchControl {
+    /// Whether the search field is showing (or still animating closed).
+    pub fn is_open(&self) -> bool {
+        self.mode != GitHistorySearchMode::Collapsed
+    }
+
     pub fn new(history: Entity<GitHistory>, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| {
             ComposerInput::with_context("Search", "PaletteSearch", cx)
@@ -1239,7 +1241,15 @@ impl GitHistoryFetchButton {
         let observe = cx.observe(&history, |_, _, cx| cx.notify());
         Self {
             history,
+            compact: false,
             _observe: observe,
+        }
+    }
+
+    pub fn set_compact(&mut self, compact: bool, cx: &mut Context<Self>) {
+        if self.compact != compact {
+            self.compact = compact;
+            cx.notify();
         }
     }
 }
@@ -1258,11 +1268,13 @@ impl Render for GitHistoryFetchButton {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx).clone();
         let fetching = self.history.read(cx).fetching_all;
+        let compact = self.compact;
         let history = self.history.clone();
         div()
             .id("history-fetch-all")
             .h(px(crate::surface_chrome::CONTROL_SIZE))
-            .px(px(8.0))
+            .when(compact, |el| el.w(px(crate::surface_chrome::CONTROL_SIZE)))
+            .when(!compact, |el| el.px(px(8.0)))
             .flex_none()
             .flex()
             .items_center()
@@ -1306,17 +1318,32 @@ impl Render for GitHistoryFetchButton {
                     .text_color(theme.text_muted.opacity(0.75))
                     .into_any_element()
             })
-            .child(
-                div()
-                    .whitespace_nowrap()
-                    .text_size(px(11.0))
-                    .text_color(if fetching {
-                        theme.text_faint
-                    } else {
-                        theme.text_muted
+            .when(!compact, |el| {
+                el.child(
+                    div()
+                        .whitespace_nowrap()
+                        .text_size(px(11.0))
+                        .text_color(if fetching {
+                            theme.text_faint
+                        } else {
+                            theme.text_muted
+                        })
+                        .child(if fetching { "Fetching…" } else { "Fetch all" }),
+                )
+            })
+            .when(compact, |el| {
+                el.anchored_tooltip(crate::tooltip::Placement::Below, move |_, cx| {
+                    cx.new(|_| {
+                        crate::tooltip::TextTooltip::new(if fetching {
+                            "Fetching…"
+                        } else {
+                            "Fetch all"
+                        })
                     })
-                    .child(if fetching { "Fetching…" } else { "Fetch all" }),
-            )
+                    .into()
+                })
+                .tooltip_show_delay(Duration::from_millis(350))
+            })
     }
 }
 
@@ -1375,10 +1402,7 @@ impl Render for GitHistoryViewButton {
                     }),
             )
             .anchored_tooltip(crate::tooltip::Placement::Below, move |_, cx| {
-                cx.new(|_| HistoryRefTooltip {
-                    descriptions: vec![tooltip.into()],
-                })
-                .into()
+                cx.new(|_| crate::tooltip::TextTooltip::new(tooltip)).into()
             })
             .tooltip_show_delay(Duration::from_millis(350))
     }
@@ -1419,10 +1443,8 @@ impl Render for GitHistorySearchControl {
                         .text_color(theme.text_muted),
                 )
                 .anchored_tooltip(crate::tooltip::Placement::Below, |_, cx| {
-                    cx.new(|_| HistoryRefTooltip {
-                        descriptions: vec!["Search commits".into()],
-                    })
-                    .into()
+                    cx.new(|_| crate::tooltip::TextTooltip::new("Search commits"))
+                        .into()
                 })
                 .tooltip_show_delay(Duration::from_millis(350))
                 .into_any_element();
@@ -1505,10 +1527,8 @@ impl Render for GitHistorySearchControl {
                         control.update(cx, |control, cx| control.clear(cx)).ok();
                     })
                     .anchored_tooltip(crate::tooltip::Placement::Below, |_, cx| {
-                        cx.new(|_| HistoryRefTooltip {
-                            descriptions: vec!["Close search".into()],
-                        })
-                        .into()
+                        cx.new(|_| crate::tooltip::TextTooltip::new("Close search"))
+                            .into()
                     })
                     .tooltip_show_delay(Duration::from_millis(350))
                     .child(
@@ -3971,10 +3991,8 @@ impl Render for GitHistory {
                 }),
             )
             .anchored_tooltip(crate::tooltip::Placement::Below, |_, cx| {
-                cx.new(|_| HistoryRefTooltip {
-                    descriptions: vec!["Columns".into()],
-                })
-                .into()
+                cx.new(|_| crate::tooltip::TextTooltip::new("Columns"))
+                    .into()
             })
             .tooltip_show_delay(Duration::from_millis(350))
             .child(

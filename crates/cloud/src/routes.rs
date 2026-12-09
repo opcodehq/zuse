@@ -227,7 +227,9 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             header::HeaderName::from_static("mcp-protocol-version"),
             header::HeaderName::from_static("mcp-session-id"),
             header::HeaderName::from_static("last-event-id"),
-        ]);
+            header::IF_NONE_MATCH,
+        ])
+        .expose_headers([header::ETAG]);
     let mut app = Router::new()
         .route(
             "/v1/cloud/events/ticket",
@@ -818,9 +820,132 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             },
         ))
         .merge(crate::plugins::routes::router(origins.clone()))
+        .layer(middleware::from_fn(mark_uncompressible))
+        .layer(
+            tower_http::compression::CompressionLayer::new()
+                .compress_when(cloud_compression_predicate()),
+        )
         .layer(middleware::map_response(private_response))
         .layer(cors)
         .with_state(state)
+}
+
+#[derive(Clone, Copy)]
+struct SkipCompression;
+
+fn should_skip_compression_path(path: &str) -> bool {
+    const EXCLUDED_FRAGMENTS: &[&str] = &[
+        "/data-key",
+        "/workload-secrets",
+        "/source-credential",
+        "/grant",
+        "/bootstrap",
+        "/dpop-token",
+        "/ticket",
+        "/credentials",
+        "/archive/",
+        "/assets/",
+        "/auth",
+        "/gateway",
+        "/events",
+        "/watch",
+        "/providers/",
+        "/agents/",
+        "/plugins/",
+        "/webhook",
+        "/oauth",
+    ];
+    EXCLUDED_FRAGMENTS
+        .iter()
+        .any(|fragment| path.contains(fragment))
+}
+
+async fn mark_uncompressible(request: axum::extract::Request, next: middleware::Next) -> Response {
+    let skip = should_skip_compression_path(request.uri().path());
+    let mut response = next.run(request).await;
+    if skip {
+        response.extensions_mut().insert(SkipCompression);
+    }
+    response
+}
+
+fn cloud_compression_predicate() -> impl tower_http::compression::Predicate {
+    use tower_http::compression::predicate::{NotForContentType, Predicate, SizeAbove};
+    SizeAbove::new(256)
+        .and(NotForContentType::GRPC)
+        .and(NotForContentType::IMAGES)
+        .and(NotForContentType::SSE)
+        .and(
+            |status: StatusCode,
+             _version: axum::http::Version,
+             headers: &HeaderMap,
+             extensions: &axum::http::Extensions| {
+                !matches!(
+                    status,
+                    StatusCode::NOT_MODIFIED
+                        | StatusCode::NO_CONTENT
+                        | StatusCode::SWITCHING_PROTOCOLS
+                ) && !status.is_informational()
+                    && !headers.contains_key(header::CONTENT_ENCODING)
+                    && extensions.get::<SkipCompression>().is_none()
+            },
+        )
+}
+
+fn compute_weak_etag(body: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(body);
+    let mut out = String::with_capacity(36);
+    out.push_str("W/\"");
+    for byte in &digest[..16] {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out.push('"');
+    out
+}
+
+fn normalize_etag(tag: &str) -> &str {
+    let trimmed = tag.trim();
+    trimmed
+        .strip_prefix("W/")
+        .or_else(|| trimmed.strip_prefix("w/"))
+        .unwrap_or(trimmed)
+}
+
+fn etag_matches(headers: &HeaderMap, current: &str) -> bool {
+    let current_norm = normalize_etag(current);
+    headers.get_all(header::IF_NONE_MATCH).iter().any(|value| {
+        value.to_str().is_ok_and(|raw| {
+            raw.split(',').any(|candidate| {
+                let candidate = candidate.trim();
+                candidate == "*" || normalize_etag(candidate) == current_norm
+            })
+        })
+    })
+}
+
+fn conditional_json_response(headers: &HeaderMap, value: &Value) -> Result<Response, ApiError> {
+    let body = serde_json::to_vec(value)
+        .map_err(|_| ApiError::unavailable("response_serialization_failed"))?;
+    let etag = compute_weak_etag(&body);
+    let etag_header = HeaderValue::from_str(&etag)
+        .map_err(|_| ApiError::unavailable("response_serialization_failed"))?;
+    if etag_matches(headers, &etag) {
+        return Ok((StatusCode::NOT_MODIFIED, [(header::ETAG, etag_header)]).into_response());
+    }
+    Ok((
+        StatusCode::OK,
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            ),
+            (header::ETAG, etag_header),
+        ],
+        body,
+    )
+        .into_response())
 }
 
 async fn private_response(mut response: Response) -> Response {
@@ -1113,10 +1238,7 @@ pub(crate) fn runtime_bearer(headers: &HeaderMap) -> Result<&str, ApiError> {
         .map(|(_, token)| token)
         .ok_or_else(|| ApiError::unauthorized("workspace_runtime_rejected"))
 }
-async fn context(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+async fn context(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
     let access = state.access(&headers, AccessKind::Content).await?;
     let mut projects = state.store.launch_projects(&access.owner_id).await?;
     if let Some(github) = state
@@ -1209,9 +1331,10 @@ async fn context(
         (Some(runtime), Some(_)) => runtime.launch_attachment_limit().await?,
         _ => zuse_protocol::cloud_assets::LEGACY_MAX_ASSETS,
     };
-    Ok(Json(
-        json!({"actor":access.actor,"scope":access.scope,"ownerId":access.owner_id,"accountEvents":state.store.events.is_some(),"projects":projects,"agentCatalog":catalog,"providerAgentCatalogs":provider_catalogs,"computerCapabilities":capabilities,"commandAdmissionVersion":command_admission_version,"launchAttachmentHoldVersion":launch_attachment_hold_version,"launchAttachmentLimit":launch_attachment_limit,"agentConnections":if connections.is_some(){json!(connection_metadata)}else{Value::Null}}),
-    ))
+    conditional_json_response(
+        &headers,
+        &json!({"actor":access.actor,"scope":access.scope,"ownerId":access.owner_id,"accountEvents":state.store.events.is_some(),"projects":projects,"agentCatalog":catalog,"providerAgentCatalogs":provider_catalogs,"computerCapabilities":capabilities,"commandAdmissionVersion":command_admission_version,"launchAttachmentHoldVersion":launch_attachment_hold_version,"launchAttachmentLimit":launch_attachment_limit,"agentConnections":if connections.is_some(){json!(connection_metadata)}else{Value::Null}}),
+    )
 }
 
 async fn agent_connections(
@@ -1699,11 +1822,11 @@ async fn workspaces(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(query): Query<WorkspaceQuery>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
     let access = state.access(&headers, AccessKind::Content).await?;
-    Ok(Json(
-        json!({"workspaces":state.store.workspaces(&access, query.project_id.as_deref()).await?}),
-    ))
+    let payload =
+        json!({"workspaces":state.store.workspaces(&access, query.project_id.as_deref()).await?});
+    conditional_json_response(&headers, &payload)
 }
 async fn workspace_rename(
     State(state): State<AppState>,
@@ -3774,5 +3897,191 @@ mod task_history_query_tests {
         assert_eq!(query.known_epoch.as_deref(), Some("ep-1"));
         assert_eq!(query.known_version, Some(9));
         assert_eq!(query.before_sequence, Some(42));
+    }
+}
+
+#[cfg(test)]
+mod http_compression_and_etag_tests {
+    use super::*;
+    use crate::auth::{Identity, Membership, Principal};
+    use sqlx::postgres::PgPoolOptions;
+    use tower::ServiceExt;
+
+    struct RejectIdentity;
+    #[async_trait::async_trait]
+    impl Identity for RejectIdentity {
+        async fn verify(&self, _token: &str) -> Result<Principal, ApiError> {
+            Err(ApiError::unauthorized("test_unauthorized"))
+        }
+        async fn membership(&self, _actor: &str, _org: &str) -> Result<Membership, ApiError> {
+            Err(ApiError::forbidden("test_forbidden"))
+        }
+    }
+
+    #[tokio::test]
+    async fn gzip_compresses_workspace_lists_skips_secret_routes_and_304_etag_works() {
+        let rows: Vec<Value> = (0..30)
+            .map(|i| {
+                json!({
+                    "workspaceId": format!("ws-{i:04}"),
+                    "projectId": "proj-main",
+                    "title": format!("Cloud workspace task {i}: implement wire optimization and caching"),
+                    "branch": format!("nbr/task-{i}"),
+                    "state": "paused",
+                    "desiredState": "paused",
+                    "providerId": "boxd",
+                    "rpcProtocol": "zuse-rpc-v1",
+                    "updatedAt": 1733700000000i64 + i * 1000,
+                })
+            })
+            .collect();
+        let payload = json!({ "workspaces": rows });
+        let raw_len = serde_json::to_vec(&payload).unwrap().len();
+
+        let state_payload = payload.clone();
+        let app = Router::new()
+            .route(
+                "/v1/cloud/workspaces",
+                get(move |headers: HeaderMap| {
+                    let value = state_payload.clone();
+                    async move { conditional_json_response(&headers, &value) }
+                }),
+            )
+            .route(
+                "/v1/cloud/workspaces/ws-1/data-key",
+                get(|| async {
+                    Json(json!({
+                        "key": "secret-data-key-material-must-never-be-compressed",
+                        "padding": "a".repeat(512),
+                    }))
+                }),
+            )
+            .layer(middleware::from_fn(mark_uncompressible))
+            .layer(
+                tower_http::compression::CompressionLayer::new()
+                    .compress_when(cloud_compression_predicate()),
+            )
+            .layer(middleware::map_response(private_response));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        // Raw client (no_gzip) inspects exact compressed bytes on the wire.
+        let wire_client = reqwest::Client::builder()
+            .no_proxy()
+            .no_gzip()
+            .build()
+            .unwrap();
+        let first = wire_client
+            .get(format!("http://{addr}/v1/cloud/workspaces"))
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(first.status(), reqwest::StatusCode::OK);
+        assert_eq!(first.headers()[header::CONTENT_ENCODING], "gzip");
+        assert_eq!(first.headers()[header::CACHE_CONTROL], "no-store");
+        let etag = first.headers()[header::ETAG].to_str().unwrap().to_owned();
+        assert!(etag.starts_with("W/\""));
+        let gz_bytes = first.bytes().await.unwrap();
+        assert!(
+            gz_bytes.len() * 100 <= raw_len * 30,
+            "expected >70% gzip reduction: raw={raw_len} gz={}",
+            gz_bytes.len()
+        );
+
+        // Conditional request returns 304 Not Modified with 0 body bytes and no Content-Encoding.
+        let not_modified = wire_client
+            .get(format!("http://{addr}/v1/cloud/workspaces"))
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .header(header::IF_NONE_MATCH, &etag)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(not_modified.status(), reqwest::StatusCode::NOT_MODIFIED);
+        assert!(
+            not_modified
+                .headers()
+                .get(header::CONTENT_ENCODING)
+                .is_none()
+        );
+        assert_eq!(not_modified.bytes().await.unwrap().len(), 0);
+
+        // Strong-quoted tag match and comma-separated header match also work.
+        let strong = etag.strip_prefix("W/").unwrap();
+        let multi = wire_client
+            .get(format!("http://{addr}/v1/cloud/workspaces"))
+            .header(header::IF_NONE_MATCH, format!("\"other\", {strong}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(multi.status(), reqwest::StatusCode::NOT_MODIFIED);
+
+        // Secret/key route must NEVER be compressed even when >256 bytes and Accept-Encoding: gzip.
+        let secret_res = wire_client
+            .get(format!("http://{addr}/v1/cloud/workspaces/ws-1/data-key"))
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(secret_res.status(), reqwest::StatusCode::OK);
+        assert!(secret_res.headers().get(header::CONTENT_ENCODING).is_none());
+
+        eprintln!(
+            "NBR PR2 measurement (server): /v1/cloud/workspaces raw={raw_len} B -> gzip={} B ({:.1}% reduction), 304=0 B",
+            gz_bytes.len(),
+            (1.0 - gz_bytes.len() as f64 / raw_len as f64) * 100.0
+        );
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn etag_check_never_bypasses_authorization() {
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://127.0.0.1:1/unused")
+            .unwrap();
+        let store = Store {
+            account_deletions: None,
+            staging_candidate: None,
+            events: None,
+            connections: None,
+            computers: None,
+            devices: None,
+            plugins: None,
+            provider_connections: None,
+            images: None,
+            github: None,
+            github_joining: None,
+            github_native: None,
+            projects: None,
+            project_templates: Default::default(),
+            billing: None,
+            pool,
+            transcripts: None,
+        };
+        let state = AppState {
+            store,
+            identity: Arc::new(RejectIdentity),
+            organizations_enabled: false,
+            organization_ids: Arc::default(),
+            runtime: None,
+            gateway: Arc::new(Hub::default()),
+        };
+        let app = router(state, vec![]);
+        let res = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/v1/cloud/workspaces")
+                    .header(header::IF_NONE_MATCH, "*")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
     }
 }

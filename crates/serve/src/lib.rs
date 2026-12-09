@@ -522,11 +522,7 @@ async fn socket(
             connections.track_future(browser_socket(
                 server,
                 socket,
-                match options.rpc_compression.as_deref() {
-                    Some("deflate-stream-v1") => browser_io::Compression::DeflateStream,
-                    Some("gzip-v1") => browser_io::Compression::Gzip,
-                    _ => browser_io::Compression::None,
-                },
+                options.compression(),
                 options.rpc_progress,
             ))
         })
@@ -534,10 +530,20 @@ async fn socket(
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct BrowserRpcOptions {
-    rpc_compression: Option<String>,
+pub(crate) struct BrowserRpcOptions {
+    pub(crate) rpc_compression: Option<String>,
     #[serde(default)]
-    rpc_progress: bool,
+    pub(crate) rpc_progress: bool,
+}
+
+impl BrowserRpcOptions {
+    pub(crate) fn compression(&self) -> browser_io::Compression {
+        match self.rpc_compression.as_deref() {
+            Some("deflate-stream-v1") => browser_io::Compression::DeflateStream,
+            Some("gzip-v1") => browser_io::Compression::Gzip,
+            _ => browser_io::Compression::None,
+        }
+    }
 }
 
 async fn browser_socket(

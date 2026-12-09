@@ -1,12 +1,16 @@
 //! One failure transition produces one attention notification, regardless of
 //! which chat is selected. Initial snapshots seed silently; repeated reconnect snapshots stay silent.
+//! Each host also gets the auto-fix default chosen in Settings.
 use super::*;
-use zuse_protocol::pr_watch::PrWatchStatus;
+use zuse_protocol::pr_watch::{PrAutoFixScope, PrWatchDefaults, PrWatchStatus};
 
 #[derive(Default)]
 pub(super) struct DeviceWatch {
     task: Option<Task<()>>,
     notifications: zuse_protocol::pr_watch::PrWatchNotificationState,
+    /// The default this host last confirmed, and the push in progress.
+    defaults: Option<PrAutoFixScope>,
+    defaults_task: Option<(PrAutoFixScope, Task<()>)>,
 }
 
 impl Shell {
@@ -29,9 +33,29 @@ impl Shell {
                     && state.device_online(id, Utc::now())
             })
             .collect();
+        let takes_defaults: std::collections::HashSet<_> = devices
+            .iter()
+            .filter(|id| {
+                state.device_supports(id, zuse_protocol::capabilities::PR_WATCH_DEFAULTS_V1)
+            })
+            .cloned()
+            .collect();
+        let scope = crate::settings::current(cx).pr_auto_fix;
         self.pr_watch_devices.retain(|id, _| devices.contains(id));
         for device in devices {
             let entry = self.pr_watch_devices.entry(device.clone()).or_default();
+            if takes_defaults.contains(&device)
+                && entry.defaults != Some(scope)
+                && entry
+                    .defaults_task
+                    .as_ref()
+                    .is_none_or(|(s, _)| *s != scope)
+            {
+                entry.defaults_task = Some((
+                    scope,
+                    Self::push_pr_watch_defaults(engine.clone(), device.clone(), scope, cx),
+                ));
+            }
             if entry.task.is_some() {
                 continue;
             }
@@ -70,6 +94,41 @@ impl Shell {
                 }
             }));
         }
+    }
+
+    fn push_pr_watch_defaults(
+        engine: crate::state::EngineHandle,
+        device: String,
+        scope: PrAutoFixScope,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            let mut params = serde_json::to_value(PrWatchDefaults { auto_fix: scope }).unwrap();
+            params["targetDeviceId"] = device.clone().into();
+            let result = engine
+                .client()
+                .call(methods::SET_PR_WATCH_DEFAULTS, params)
+                .await;
+            if let Err(error) = &result {
+                tracing::debug!(%error, device, "auto-fix default not applied");
+            }
+            let _ = this.update(cx, |shell, _| {
+                let Some(entry) = shell.pr_watch_devices.get_mut(&device) else {
+                    return;
+                };
+                if entry
+                    .defaults_task
+                    .as_ref()
+                    .is_some_and(|(s, _)| *s == scope)
+                {
+                    // A failed push retries with the next refresh.
+                    entry.defaults_task = None;
+                    if result.is_ok() {
+                        entry.defaults = Some(scope);
+                    }
+                }
+            });
+        })
     }
 
     fn notify_pr_failures(
