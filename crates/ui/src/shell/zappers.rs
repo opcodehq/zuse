@@ -791,6 +791,7 @@ impl Shell {
                             let chat = chat.clone();
                             cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                                 this.chat_menu.open(super::ChatMenuState {
+                                    computer: this.computer_key.clone(),
                                     tab: None,
                                     chat_id: chat.clone(),
                                     position: event.position,

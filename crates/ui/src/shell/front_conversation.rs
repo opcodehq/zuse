@@ -287,6 +287,7 @@ impl Shell {
                     text,
                     revision,
                 } => this.remember_sidebar_change(
+                    &this.own_rows(),
                     super::sidebar_undo::Change::Draft {
                         composer: view.read(cx).composer.downgrade(),
                         key: key.clone(),

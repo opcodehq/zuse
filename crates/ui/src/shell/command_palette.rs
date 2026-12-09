@@ -1231,6 +1231,7 @@ impl Shell {
                     .then(|| chat.config.as_ref().map(crate::pickers::chat_provider))
                     .flatten();
                 self.render_chat_row(
+                    &self.own_rows(),
                     id.clone(),
                     transcript::single_line(chat.title.as_deref().unwrap_or("New session")).into(),
                     format_time_ago(chat.last_message_at.unwrap_or(chat.created_at), Utc::now())

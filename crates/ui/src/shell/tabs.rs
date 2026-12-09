@@ -261,7 +261,7 @@ impl Shell {
         }
         // The same list `render_active_rows` draws and the jump shortcuts
         // count — one model, so neither can drift from the screen.
-        let order = self.sidebar_visible_order(cx);
+        let order = self.sidebar_visible_order(&self.own_rows(), cx);
         let selected = self.current_sidebar_thread(cx).map(|id| RowId::parse(&id));
         if let Some(target) = cycle_target(&order, selected.as_ref(), forward) {
             self.open_sidebar_row(target, cx);
@@ -403,7 +403,7 @@ impl Shell {
                     .settings
                     .space_filter
                     .as_deref()
-                    .and_then(|id| self.computer_project_filter(Some(id), cx))
+                    .and_then(|id| self.computer_project_filter(&self.own_rows(), Some(id), cx))
                     .and_then(|id| state.space_row(&id));
                 let explicit_local =
                     filter
@@ -533,7 +533,13 @@ impl Shell {
         let target = {
             let state = self.state.read(cx);
             project
-                .or_else(|| self.computer_project_filter(self.settings.space_filter.as_deref(), cx))
+                .or_else(|| {
+                    self.computer_project_filter(
+                        &self.own_rows(),
+                        self.settings.space_filter.as_deref(),
+                        cx,
+                    )
+                })
                 .filter(|id| state.space_row(id).is_some())
         };
         let defaults = crate::settings::composer::ComposerDefaults::load(&self.data_dir);
@@ -1079,7 +1085,7 @@ impl Shell {
                 })
                 .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
                     if event.click_count() >= 2 {
-                        this.open_rename_chat(rename_id.clone(), cx);
+                        this.open_rename_chat(&this.own_rows(), rename_id.clone(), cx);
                     } else {
                         this.open_child_chat_tab(&open_id, cx);
                     }
@@ -1089,6 +1095,7 @@ impl Shell {
                     cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                         cx.stop_propagation();
                         this.chat_menu.open(ChatMenuState {
+                            computer: this.computer_key.clone(),
                             chat_id: menu_id.clone(),
                             tab: None,
                             position: event.position,
@@ -1142,7 +1149,7 @@ impl Shell {
                 .on_scroll_wheel(|_, _, cx| cx.stop_propagation());
             // The open conversation stays open when snoozed or settled; a
             // quiet label says why it left the sidebar, with Reopen.
-            controls = controls.children(self.render_attention_pill(&theme, cx));
+            controls = controls.children(self.render_attention_pill(&self.own_rows(), &theme, cx));
             if right_pane_visible {
                 // The right pane's SURFACE TABS — the diff
                 // options that used to live here moved into the pane's own

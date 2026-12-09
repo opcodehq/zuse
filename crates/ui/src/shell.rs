@@ -76,6 +76,7 @@ mod chat_peek;
 mod chat_pull_requests;
 mod chat_shortcuts;
 mod command_palette;
+mod computer_rows;
 mod file_mutations;
 mod files_panel;
 mod harness_updates;
@@ -102,6 +103,7 @@ mod session_handoff;
 mod session_info;
 mod settings_cloud;
 mod settings_computers;
+use computer_rows::RowComputer;
 pub(crate) use remote_workspaces::shared_project_key;
 pub(crate) use settings_cloud::SETUP_PROJECT_FLAG;
 mod agent_usage;
@@ -266,6 +268,8 @@ enum TabCloseAction {
 
 #[derive(Clone)]
 struct ChatMenuState {
+    /// The key of the computer the chat belongs to.
+    computer: String,
     // Empty for surfaces that have no underlying chat.
     chat_id: String,
     tab: Option<(String, RightSurface)>,
@@ -1467,6 +1471,8 @@ struct RightTabDragState {
 /// Sidebar-only drag payload. Regular sessions never acquire a manual order.
 #[derive(Clone)]
 struct SidebarSessionDrag {
+    /// The key of the computer the dragged row belongs to.
+    computer: String,
     chat_id: String,
     visible_ids: std::sync::Arc<Vec<String>>,
     filter: Option<String>,
@@ -1542,6 +1548,7 @@ struct SidebarSessionReturn {
 /// Live destination for a pinned-session drag. The real row remains clipped
 /// to the sidebar and slides between slots with its pinned siblings.
 struct PinnedSessionDragState {
+    computer: String,
     chat_id: String,
     visible_ids: std::sync::Arc<Vec<String>>,
     from: usize,
@@ -1833,6 +1840,8 @@ enum ChatRenameSurface {
 /// A chat title edited in place on its row (double-click, or Rename in the
 /// chat menu). Enter or blur commits, Escape cancels.
 struct ChatRename {
+    /// The key of the computer the chat belongs to.
+    computer: String,
     chat_id: String,
     surface: ChatRenameSurface,
     input: Entity<ComposerInput>,
@@ -2330,10 +2339,11 @@ fn dismiss_update_prompt(cx: &mut App) {
 
 pub struct Shell {
     sidebar_undo: Option<sidebar_undo::Undo>,
+    /// What the sidebar keeps between frames for each computer's rows, by key.
+    computer_rows: std::collections::HashMap<String, computer_rows::ComputerRows>,
+    /// What rows call each computer while the list holds chats from several.
+    row_computer_names: std::collections::HashMap<String, String>,
     sidebar_undoing: bool,
-    /// Jump slots the multi-computer sidebar hands this computer's rows
-    /// for the frame it draws.
-    computer_jump_slots: Option<std::collections::HashMap<RowId, usize>>,
     computer_jump_hints: bool,
     /// Every computer this window holds a connection to. On a remote
     /// computer's shell, a follower of the root shell's.
@@ -2344,9 +2354,6 @@ pub struct Shell {
     /// On another computer's surface: the width of its window's sidebar this
     /// frame, which the surface lays out beside.
     surface_sidebar: std::rc::Rc<std::cell::Cell<Option<f32>>>,
-    /// The name this shell's chat rows give their computer, set while the
-    /// sidebar lists chats from more than one computer.
-    row_computer: Option<String>,
     sidebar_project_catalog: Vec<zuse_protocol::Space>,
     sidebar_owner: Option<gpui::WeakEntity<Shell>>,
     sidebar_is_active: bool,
@@ -2556,17 +2563,8 @@ pub struct Shell {
     cloud_thread_rename: Option<thread_actions::CloudThreadRename>,
     /// Custom "Snooze until…" date entry.
     snooze_dialog: Option<attention::SnoozeDialog>,
-    /// The single wake-up for the nearest snooze deadline.
-    attention_wake: Option<(chrono::DateTime<Utc>, Task<()>)>,
-    /// Activity layout: local Working/return state for this account scope
-    /// ([`zuse_protocol::activity::ActivityTracker`]) and the runtime
-    /// generation it belongs to; reset whenever the scope is replaced.
-    activity_tracker: zuse_protocol::activity::ActivityTracker,
     activity_settled_limit: usize,
     activity_list_inset: f32,
-    activity_generation: u64,
-    /// The single wake-up for the nearest Working exit deadline.
-    activity_wake: Option<(chrono::DateTime<Utc>, Task<()>)>,
     chat_menu: popover::Popup<ChatMenuState>,
     /// The open submenu's (Copy or Slack) hover grace, painted bounds, and
     /// which side of the menu it opens on (the sidebar options menu's recipe).
@@ -2576,7 +2574,8 @@ pub struct Shell {
     /// The chat title being edited in place on its row.
     chat_rename: Option<ChatRename>,
     /// Chat id awaiting delete confirmation.
-    delete_confirm: Option<String>,
+    /// The chat awaiting delete confirmation: (computer key, chat id).
+    delete_confirm: Option<(String, String)>,
     /// Open "What's new" dialog: the bundled changelog release it shows.
     whats_new: Option<usize>,
     deleting_chat: bool,
@@ -2586,17 +2585,17 @@ pub struct Shell {
     discard_working_tree: Option<DiscardWorkingTreeFlow>,
     discard_working_tree_task: Option<Task<()>>,
     /// Space-row context menu (dropdown rows): (space id, window position).
-    space_menu: popover::Popup<(String, Point<Pixels>)>,
+    /// Project context menu: (computer key, space id, window position).
+    space_menu: popover::Popup<(String, String, Point<Pixels>)>,
     space_menu_active: usize,
     rename_space_dialog: Option<RenameSpaceDialog>,
-    sidebar_section_migration: Option<(String, crate::state::EngineHandle)>,
     section_dialog: Option<sidebar_sections::SectionDialog>,
-    section_menu: Option<(String, Point<Pixels>)>,
+    section_menu: Option<(String, String, Point<Pixels>)>,
     section_header_hover: Option<String>,
     section_menu_focus: FocusHandle,
     section_menu_active: Option<usize>,
     /// Space id awaiting delete confirmation (hard delete + session cascade).
-    delete_space_confirm: Option<String>,
+    delete_space_confirm: Option<(String, String)>,
     /// The keyboard shortcuts panel (Mod+/, or `?` in an empty composer).
     shortcuts_panel_open: bool,
     /// The first stop-background-tasks press, waiting for its confirmation.
@@ -2626,8 +2625,6 @@ pub struct Shell {
     sidebar_view_menu: popover::Popup<spaces::SidebarViewMenu>,
     /// Natural-tab-order focus target for the icon-only view-options button.
     sidebar_view_trigger_focus: gpui::FocusHandle,
-    /// Current pinned-row metrics shared by hit testing and displacement animations.
-    sidebar_pinned_heights: Vec<f32>,
     project_icons: project_icon::ProjectIcons,
     /// Hovered row whose status is replaced by the archive control.
     chat_status_hover: Option<String>,
@@ -2643,8 +2640,6 @@ pub struct Shell {
     pinned_session_drag_generation: u64,
     sidebar_session_transfer: Option<SidebarSessionTransfer>,
     sidebar_session_return: Option<SidebarSessionReturn>,
-    /// Pending pin intents are scoped to the active profile and engine attachment.
-    sidebar_pin_write: Option<sidebar_pins::PendingSidebarPins>,
     sidebar_pin_write_generation: u64,
     sidebar_pin_write_notice: Option<SharedString>,
     /// `settings.last_space_id` applied once after the first spaces frame.
@@ -2707,15 +2702,6 @@ pub struct Shell {
     active_panel_key: String,
     /// Last selected session survives opening the blank Appshot destination.
     last_appshot_chat: Option<String>,
-    /// Last rendered sidebar order (key + estimated height) — the FLIP baseline
-    /// for the §1.6 resort glide.
-    sidebar_prev_order: Vec<(String, f32)>,
-    /// Per-key paint offsets of the resort in flight, keyed elements restart on
-    /// `resort_epoch` bumps.
-    sidebar_resort: std::collections::HashMap<String, f32>,
-    /// Keys that just appeared in a live list (fade in, no glide).
-    sidebar_new_keys: std::collections::HashSet<String>,
-    resort_epoch: usize,
     /// Last observed `window.is_window_active()` — rising edge fires a
     /// ProbeSync so a broadcast-deaf room heals as the user looks at the app.
     was_window_active: bool,
@@ -3013,6 +2999,7 @@ impl Shell {
                     text,
                     revision,
                 } => this.remember_sidebar_change(
+                    &this.own_rows(),
                     sidebar_undo::Change::Draft {
                         composer: composer.downgrade(),
                         key: key.clone(),
@@ -3362,12 +3349,8 @@ impl Shell {
             sidebar_thread_tabs: Vec::new(),
             cloud_thread_rename: None,
             snooze_dialog: None,
-            attention_wake: None,
-            activity_tracker: Default::default(),
             activity_settled_limit: 10,
             activity_list_inset: 0.0,
-            activity_generation: 0,
-            activity_wake: None,
             chat_submenu: Default::default(),
             slack_links: Default::default(),
             chat_rename: None,
@@ -3380,7 +3363,6 @@ impl Shell {
             space_menu: popover::Popup::default(),
             space_menu_active: 0,
             rename_space_dialog: None,
-            sidebar_section_migration: None,
             section_dialog: None,
             section_menu: None,
             section_header_hover: None,
@@ -3403,7 +3385,6 @@ impl Shell {
             spaces_menu_bar: popover::MenuScrollbarState::default(),
             sidebar_view_menu: popover::Popup::default(),
             sidebar_view_trigger_focus: cx.focus_handle().tab_stop(true),
-            sidebar_pinned_heights: Vec::new(),
             project_icons: Default::default(),
             chat_status_hover: None,
             chat_hover_resync: false,
@@ -3412,7 +3393,6 @@ impl Shell {
             pinned_session_drag_generation: 0,
             sidebar_session_transfer: None,
             sidebar_session_return: None,
-            sidebar_pin_write: None,
             sidebar_pin_write_generation: 0,
             sidebar_pin_write_notice: None,
             space_boot_applied: false,
@@ -3449,14 +3429,14 @@ impl Shell {
             runtime_change_error: None,
             import_task: None,
             import_current: None,
-            computer_jump_slots: None,
             computer_jump_hints: false,
             sidebar_undo: None,
+            computer_rows: Default::default(),
+            row_computer_names: Default::default(),
             sidebar_undoing: false,
             computers: crate::computers::Computers::new(state.clone()),
             computer_key: crate::computers::LOCAL.to_owned(),
             surface_sidebar: Default::default(),
-            row_computer: None,
             sidebar_project_catalog: Vec::new(),
             sidebar_owner: None,
             sidebar_is_active: true,
@@ -3471,10 +3451,6 @@ impl Shell {
             active_chat: String::new(),
             active_panel_key: String::new(),
             last_appshot_chat: None,
-            sidebar_prev_order: Vec::new(),
-            sidebar_resort: std::collections::HashMap::new(),
-            sidebar_new_keys: std::collections::HashSet::new(),
-            resort_epoch: 0,
             was_window_active: false,
             debug_dialog,
             debug_gate,
@@ -3697,8 +3673,9 @@ impl Shell {
     }
 
     fn on_state_changed(&mut self, state: &Entity<AppState>, cx: &mut Context<Self>) {
-        self.schedule_attention_wake(cx);
-        self.close_stale_snooze_dialog(cx);
+        let local = self.own_rows();
+        self.schedule_attention_wake(&local, cx);
+        self.close_stale_snooze_dialog(&local, cx);
         self.refresh_pr_watches(cx);
         self.refresh_pull_request_links(cx);
         self.open_pending_chat(cx);
@@ -3765,9 +3742,9 @@ impl Shell {
         {
             self.debug_dialog = None;
             match which.as_str() {
-                "rename" => self.open_rename_chat(first, cx),
+                "rename" => self.open_rename_chat(&self.own_rows(), first, cx),
                 "delete" => {
-                    self.delete_confirm = Some(first);
+                    self.delete_confirm = Some((crate::computers::LOCAL.into(), first));
                 }
                 _ => {}
             }
@@ -4016,7 +3993,7 @@ impl Shell {
                 // chats, so it is only the fallback), unless opted out.
                 let exists = |id: &String| state.read(cx).space_row(id).is_some();
                 let filter = self
-                    .computer_project_filter(self.settings.space_filter.as_deref(), cx)
+                    .computer_project_filter(&local, self.settings.space_filter.as_deref(), cx)
                     .filter(&exists);
                 let target = match filter {
                     Some(filter) => Some(filter),
@@ -4055,7 +4032,7 @@ impl Shell {
             self.settings.space_filter = None;
             self.schedule_save(cx);
         }
-        self.reconcile_sidebar_pins(cx);
+        self.reconcile_sidebar_pins(&local, cx);
         if !self.pinned_session_drag_is_valid(cx) {
             self.cancel_pinned_session_drag(cx);
         }
@@ -6565,7 +6542,13 @@ impl Shell {
         crate::toast::show(cx, kind, message);
     }
 
-    fn show_archive_error(&mut self, chat_id: String, message: String, cx: &mut Context<Self>) {
+    fn show_archive_error(
+        &mut self,
+        computer: String,
+        chat_id: String,
+        message: String,
+        cx: &mut Context<Self>,
+    ) {
         self.sidebar_notice = Some(message.clone().into());
         let shell = cx.weak_entity();
         crate::toast::error_with_action(
@@ -6577,14 +6560,15 @@ impl Shell {
             move |_, cx| {
                 let _ = shell.update(cx, |this, cx| {
                     if !this.deleting_chat
-                        && this
-                            .state
-                            .read(cx)
-                            .chats
-                            .iter()
-                            .any(|chat| chat.id == chat_id)
+                        && this.row_computer(&computer).is_some_and(|on| {
+                            on.state
+                                .read(cx)
+                                .chats
+                                .iter()
+                                .any(|chat| chat.id == chat_id)
+                        })
                     {
-                        this.delete_confirm = Some(chat_id.clone());
+                        this.delete_confirm = Some((computer.clone(), chat_id.clone()));
                         cx.notify();
                     }
                 });
@@ -7364,8 +7348,8 @@ impl Shell {
     // ---- sidebar mutations ----
 
     /// Fire a Mutate op; failures surface in the sidebar notice strip.
-    fn mutate(&mut self, params: serde_json::Value, cx: &mut Context<Self>) {
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+    fn mutate(&mut self, on: &RowComputer, params: serde_json::Value, cx: &mut Context<Self>) {
+        let Some(engine) = on.state.read(cx).engine().cloned() else {
             self.show_notice(crate::toast::ToastKind::Error, "Engine not connected", cx);
             cx.notify();
             return;
@@ -7383,13 +7367,13 @@ impl Shell {
 
     /// Start editing `chat_id`'s title in place on its row: the sidebar's
     /// session row, or — for a side chat — its conversation tab.
-    fn open_rename_chat(&mut self, chat_id: String, cx: &mut Context<Self>) {
+    fn open_rename_chat(&mut self, on: &RowComputer, chat_id: String, cx: &mut Context<Self>) {
         self.activate_sidebar_computer(cx);
         self.close_chat_menu(cx);
         if self.chat_rename.is_some() {
             self.finish_rename_chat(true, cx);
         }
-        let Some((current, parent, archived)) = self
+        let Some((current, parent, archived)) = on
             .state
             .read(cx)
             .chats
@@ -7414,7 +7398,7 @@ impl Shell {
             ChatRenameSurface::Sidebar
         };
         let revealed = match surface {
-            ChatRenameSurface::Sidebar => self.reveal_sidebar_chat(&chat_id, cx),
+            ChatRenameSurface::Sidebar => self.reveal_sidebar_chat(on, &chat_id, cx),
             // The titlebar lists the open chat's live side chats as tabs.
             ChatRenameSurface::Tab => {
                 !archived
@@ -7458,6 +7442,7 @@ impl Shell {
             composer.update(cx, |composer, _| composer.focus_pending = false);
         }
         self.chat_rename = Some(ChatRename {
+            computer: on.key.clone(),
             chat_id,
             surface,
             input,
@@ -7493,7 +7478,11 @@ impl Shell {
             return;
         };
         let title = rename.input.read(cx).text().trim().to_string();
-        let unchanged = self
+        let Some(on) = &self.row_computer(&rename.computer) else {
+            cx.notify();
+            return;
+        };
+        let unchanged = on
             .state
             .read(cx)
             .chats
@@ -7502,6 +7491,7 @@ impl Shell {
             .is_none_or(|c| c.title.as_deref() == Some(title.as_str()));
         if commit && !title.is_empty() && !unchanged {
             self.mutate(
+                on,
                 serde_json::json!({ "op": "renameChat", "chatId": rename.chat_id, "title": title }),
                 cx,
             );
@@ -7552,8 +7542,8 @@ impl Shell {
             .map(|rename| rename.input.clone())
     }
 
-    fn archive_chat(&mut self, chat_id: String, cx: &mut Context<Self>) {
-        self.set_chat_archived(chat_id, true, cx);
+    fn archive_chat(&mut self, on: &RowComputer, chat_id: String, cx: &mut Context<Self>) {
+        self.set_chat_archived(on, chat_id, true, cx);
     }
 
     /// Move the row hover (wash + archive pill) onto or off `row_id` to match a
@@ -7582,7 +7572,7 @@ impl Shell {
     /// account catalog, not the local chat list; checking them against local
     /// chats dropped their hover on every render, so they never showed the
     /// Archive control.
-    fn forget_unlisted_chat_hover(&mut self, cx: &App) {
+    fn forget_unlisted_chat_hover(&mut self, on: &RowComputer, cx: &App) {
         let Some(chat_id) = self
             .chat_status_hover
             .as_deref()
@@ -7590,7 +7580,7 @@ impl Shell {
         else {
             return;
         };
-        let state = self.state.read(cx);
+        let state = on.state.read(cx);
         let listed = match RowId::parse(chat_id) {
             RowId::Cloud(workspace) => state.cloud_sidebar_workspace(&workspace, cx).is_some(),
             RowId::Launch(_) => false,
@@ -7604,13 +7594,13 @@ impl Shell {
         }
     }
 
-    fn reconcile_sidebar_pins(&mut self, cx: &mut Context<Self>) {
-        self.discard_stale_sidebar_pin_writes(cx);
-        self.migrate_sidebar_sections(cx);
-        let Some(profile_key) = self.active_sidebar_pin_profile_key(cx) else {
+    fn reconcile_sidebar_pins(&mut self, on: &RowComputer, cx: &mut Context<Self>) {
+        self.discard_stale_sidebar_pin_writes(on, cx);
+        self.migrate_sidebar_sections(on, cx);
+        let Some(profile_key) = self.active_sidebar_pin_profile_key(on, cx) else {
             return;
         };
-        let state = self.state.read(cx);
+        let state = on.state.read(cx);
         if state.workspace_scope == Some(WorkspaceScope::Local) {
             if !state.chats_synced {
                 return;
@@ -7629,8 +7619,8 @@ impl Shell {
         // Remote pins come exclusively from per-pin registry records.
     }
 
-    fn active_sidebar_pin_profile_key(&self, cx: &App) -> Option<String> {
-        let state = self.state.read(cx);
+    fn active_sidebar_pin_profile_key(&self, on: &RowComputer, cx: &App) -> Option<String> {
+        let state = on.state.read(cx);
         let key = sidebar_pin_profile_key(
             state.workspace_scope,
             state.auth.as_ref(),
@@ -7648,9 +7638,9 @@ impl Shell {
         }
     }
 
-    fn active_sidebar_pins(&self, cx: &App) -> Vec<String> {
-        let mut pins = self.raw_sidebar_pins(cx);
-        let sections = self.active_sidebar_sections(cx);
+    fn active_sidebar_pins(&self, on: &RowComputer, cx: &App) -> Vec<String> {
+        let mut pins = self.raw_sidebar_pins(on, cx);
+        let sections = self.active_sidebar_sections(on, cx);
         pins.retain(|id| {
             !sections
                 .iter()
@@ -7659,14 +7649,14 @@ impl Shell {
         pins
     }
 
-    fn raw_sidebar_pins(&self, cx: &App) -> Vec<String> {
-        if let Some(pins) = self.optimistic_sidebar_pins(cx) {
+    fn raw_sidebar_pins(&self, on: &RowComputer, cx: &App) -> Vec<String> {
+        if let Some(pins) = self.optimistic_sidebar_pins(on, cx) {
             return pins;
         }
-        let state = self.state.read(cx);
+        let state = on.state.read(cx);
         match state.workspace_scope {
             Some(WorkspaceScope::Local) => self
-                .active_sidebar_pin_profile_key(cx)
+                .active_sidebar_pin_profile_key(on, cx)
                 .map(|key| self.settings.sidebar_pins(&key).to_vec())
                 .unwrap_or_default(),
             Some(WorkspaceScope::Synced | WorkspaceScope::Development) => {
@@ -7676,23 +7666,29 @@ impl Shell {
         }
     }
 
-    fn sidebar_pins_for_profile(&self, profile_key: &str, cx: &App) -> Vec<String> {
-        if self.active_sidebar_pin_profile_key(cx).as_deref() != Some(profile_key) {
+    fn sidebar_pins_for_profile(
+        &self,
+        on: &RowComputer,
+        profile_key: &str,
+        cx: &App,
+    ) -> Vec<String> {
+        if self.active_sidebar_pin_profile_key(on, cx).as_deref() != Some(profile_key) {
             return Vec::new();
         }
-        self.active_sidebar_pins(cx)
+        self.active_sidebar_pins(on, cx)
     }
 
     fn validate_sidebar_pin_change(
         &mut self,
+        on: &RowComputer,
         profile_key: &str,
         pins: &[String],
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.active_sidebar_pin_profile_key(cx).as_deref() != Some(profile_key) {
+        if self.active_sidebar_pin_profile_key(on, cx).as_deref() != Some(profile_key) {
             return false;
         }
-        let state = self.state.read(cx);
+        let state = on.state.read(cx);
         let remote = matches!(
             state.workspace_scope,
             Some(WorkspaceScope::Synced | WorkspaceScope::Development)
@@ -7700,7 +7696,7 @@ impl Shell {
         let result = if remote && !state.sidebar_preferences.can_edit() {
             Err("Pins are still syncing")
         } else {
-            let current = self.active_sidebar_pins(cx);
+            let current = self.active_sidebar_pins(on, cx);
             zuse_protocol::validate_sidebar_pin_update(&current, pins)
         };
         if let Err(message) = result {
@@ -7713,18 +7709,19 @@ impl Shell {
 
     fn apply_sidebar_pin_change(
         &mut self,
+        on: &RowComputer,
         profile_key: String,
         change: zuse_protocol::SidebarPinChange,
         cx: &mut Context<Self>,
     ) -> bool {
-        let mut pinned_session_ids = self.raw_sidebar_pins(cx);
+        let mut pinned_session_ids = self.raw_sidebar_pins(on, cx);
         change.project(&mut pinned_session_ids);
-        if !self.validate_sidebar_pin_change(&profile_key, &pinned_session_ids, cx)
-            || self.raw_sidebar_pins(cx) == pinned_session_ids
+        if !self.validate_sidebar_pin_change(on, &profile_key, &pinned_session_ids, cx)
+            || self.raw_sidebar_pins(on, cx) == pinned_session_ids
         {
             return false;
         }
-        match self.state.read(cx).workspace_scope {
+        match on.state.read(cx).workspace_scope {
             Some(WorkspaceScope::Local) => {
                 if pinned_session_ids.is_empty() {
                     self.settings
@@ -7738,21 +7735,27 @@ impl Shell {
                 self.schedule_save(cx);
             }
             Some(WorkspaceScope::Synced | WorkspaceScope::Development) => {
-                return self.queue_sidebar_pin_write(profile_key, change, cx);
+                return self.queue_sidebar_pin_write(on, profile_key, change, cx);
             }
             None => return false,
         }
         true
     }
 
-    fn set_chat_pinned(&mut self, chat_id: String, pinned: bool, cx: &mut Context<Self>) {
+    fn set_chat_pinned(
+        &mut self,
+        on: &RowComputer,
+        chat_id: String,
+        pinned: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.close_chat_menu(cx);
         self.cancel_pinned_session_drag(cx);
-        let Some(profile_key) = self.active_sidebar_pin_profile_key(cx) else {
+        let Some(profile_key) = self.active_sidebar_pin_profile_key(on, cx) else {
             return;
         };
         if !RowId::parse(&chat_id).is_cloud()
-            && !self
+            && !on
                 .state
                 .read(cx)
                 .chats
@@ -7761,12 +7764,12 @@ impl Shell {
         {
             return;
         }
-        let pins = self.active_sidebar_pins(cx);
+        let pins = self.active_sidebar_pins(on, cx);
         if pins.contains(&chat_id) == pinned {
             return;
         }
-        if pinned && self.raw_sidebar_pins(cx).contains(&chat_id) {
-            self.assign_sidebar_section(&chat_id, None, cx);
+        if pinned && self.raw_sidebar_pins(on, cx).contains(&chat_id) {
+            self.assign_sidebar_section(on, &chat_id, None, cx);
             cx.notify();
             return;
         }
@@ -7781,8 +7784,9 @@ impl Shell {
                 session_id: chat_id.clone(),
             }
         };
-        if self.apply_sidebar_pin_change(profile_key, change, cx) {
+        if self.apply_sidebar_pin_change(on, profile_key, change, cx) {
             self.remember_sidebar_change(
+                on,
                 sidebar_undo::Change::Pin {
                     chat: chat_id.clone(),
                     before: !pinned,
@@ -7805,8 +7809,8 @@ impl Shell {
                 },
                 cx,
             );
-            if pinned && self.state.read(cx).workspace_scope == Some(WorkspaceScope::Local) {
-                self.assign_sidebar_section(&chat_id, None, cx);
+            if pinned && on.state.read(cx).workspace_scope == Some(WorkspaceScope::Local) {
+                self.assign_sidebar_section(on, &chat_id, None, cx);
             }
         }
         cx.notify();
@@ -7824,11 +7828,12 @@ impl Shell {
         else {
             return;
         };
-        self.archive_chat(chat_id, cx);
+        self.archive_chat(&self.own_rows(), chat_id, cx);
     }
 
     pub(super) fn set_chat_archived(
         &mut self,
+        on: &RowComputer,
         chat_id: String,
         archived: bool,
         cx: &mut Context<Self>,
@@ -7848,14 +7853,15 @@ impl Shell {
         if archived {
             motion::set_hover(&format!("chat-{chat_id}-hover"), false, true);
         }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(engine) = on.state.read(cx).engine().cloned() else {
             self.show_notice(crate::toast::ToastKind::Error, "Engine not connected", cx);
             cx.notify();
             return;
         };
-        let before = self.state.read(cx).chat_is_archived(&chat_id);
+        let before = on.state.read(cx).chat_is_archived(&chat_id);
         if before != archived {
             self.remember_sidebar_change(
+                on,
                 sidebar_undo::Change::Archive {
                     chat: chat_id.clone(),
                     before,
@@ -7869,13 +7875,14 @@ impl Shell {
                 cx,
             );
         }
-        let start = self.state.update(cx, |state, cx| {
+        let start = on.state.update(cx, |state, cx| {
             let start = state.begin_chat_archive(&chat_id, archived);
             cx.notify();
             start
         });
         if let Some(mut write) = start {
-            let state = self.state.clone();
+            let state = on.state.clone();
+            let computer = on.key.clone();
             cx.spawn(async move |this, cx| {
                 loop {
                     let archived = write.archived;
@@ -7892,11 +7899,11 @@ impl Shell {
                     });
                     if let Err(error) = result {
                         let _ = this.update(cx, |shell, cx| {
-                            if !shell.state.read(cx).engine().is_some_and(|current| current.same_connection(&engine)) {
+                            if !state.read(cx).engine().is_some_and(|current| current.same_connection(&engine)) {
                                 return;
                             }
                             if archived {
-                                shell.show_archive_error(chat_id.clone(), format!("{error}"), cx);
+                                shell.show_archive_error(computer.clone(), chat_id.clone(), format!("{error}"), cx);
                             } else {
                                 shell.show_notice(crate::toast::ToastKind::Error, format!("{error}"), cx);
                             }
@@ -7921,7 +7928,11 @@ impl Shell {
         if self.navigate_computer_chat(true, Some(slot), cx) {
             return;
         }
-        let Some(row) = self.sidebar_visible_order(cx).into_iter().nth(slot) else {
+        let Some(row) = self
+            .sidebar_visible_order(&self.own_rows(), cx)
+            .into_iter()
+            .nth(slot)
+        else {
             return;
         };
         // Same path a click on that row takes.
@@ -8083,7 +8094,7 @@ impl Shell {
 
     fn finish_delete_chat(&mut self, chat_id: String, cx: &mut Context<Self>) {
         self.cloud_delete_commands.remove(&chat_id);
-        if self.delete_confirm.as_deref() == Some(chat_id.as_str()) {
+        if self.delete_confirm.as_ref().map(|(_, chat)| chat) == Some(&chat_id) {
             self.delete_confirm = None;
         }
         if let Some(tabs) = self.right_tabs.get(&chat_id) {
@@ -9948,6 +9959,7 @@ impl Shell {
     #[allow(clippy::too_many_arguments)]
     fn render_chat_row(
         &self,
+        on: &RowComputer,
         id: String,
         title: SharedString,
         time_ago: SharedString,
@@ -10018,7 +10030,7 @@ impl Shell {
         } else {
             spaces::SIDEBAR_PROJECT_AVATAR_SIZE
         };
-        let state = self.state.read(cx);
+        let state = on.state.read(cx);
         let chat = state.chats.iter().find(|chat| chat.id == id);
         let pr_error = chat
             .and_then(|chat| state.change_request_error_for_chat(chat))
@@ -10067,7 +10079,7 @@ impl Shell {
         // pending pill tells the truth instead of faking a spinner.
         let (queued, undelivered, awaiting) = {
             let now = Utc::now();
-            let state = self.state.read(cx);
+            let state = on.state.read(cx);
             (
                 state.send_queued(&id, now),
                 state.send_undelivered(&id, now),
@@ -10311,6 +10323,7 @@ impl Shell {
         // stays the selector.
         let corner: AnyElement = {
             let archive_id = id.clone();
+            let archive_computer = on.key.clone();
             div()
                 .id(SharedString::from(format!("{row_id}-corner")))
                 .debug_selector({
@@ -10349,7 +10362,10 @@ impl Shell {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.chat_hover_resync = true;
-                            this.set_chat_archived(archive_id.clone(), !archived, cx);
+                            let id = archive_id.clone();
+                            this.on_row_computer(&archive_computer, cx, |this, on, cx| {
+                                this.set_chat_archived(on, id, !archived, cx)
+                            });
                         }))
                         // Above the pill: below it the chip would cover the next row.
                         .tip_above(if archived {
@@ -10368,7 +10384,9 @@ impl Shell {
         // titles turn strong once selected or unread.
         let subline = theme.text_muted;
         let select_id = id.clone();
+        let select_computer = on.key.clone();
         let menu_id = id.clone();
+        let menu_computer = on.key.clone();
         let search_query_none = search_query.is_none();
         let rename_input = (search_query_none && !preview && !cloud)
             .then(|| self.rename_input_for(&id, ChatRenameSurface::Sidebar))
@@ -10458,17 +10476,16 @@ impl Shell {
                 })
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                    if cloud {
-                        this.open_sidebar_row(RowId::parse(&select_id), cx);
-                        return;
-                    }
-                    // The palette's copy of the row only opens; the sidebar's
-                    // double-click edits the title in place.
-                    if event.click_count() >= 2 && search_query_none {
-                        this.open_rename_chat(select_id.clone(), cx);
-                    } else {
-                        this.open_chat(select_id.clone(), cx);
-                    }
+                    let id = select_id.clone();
+                    this.on_row_computer(&select_computer, cx, |this, on, cx| {
+                        // The palette's copy of the row only opens; the
+                        // sidebar's double-click edits the title in place.
+                        if !cloud && event.click_count() >= 2 && search_query_none {
+                            this.open_rename_chat(on, id, cx);
+                        } else {
+                            this.open_row(on, RowId::parse(&id), cx);
+                        }
+                    });
                 }))
                 .on_mouse_down(
                     MouseButton::Right,
@@ -10476,8 +10493,12 @@ impl Shell {
                         if cloud_locked {
                             return;
                         }
-                        this.activate_sidebar_computer(cx);
+                        let Some(on) = this.row_computer(&menu_computer) else {
+                            return;
+                        };
+                        this.focus_row_computer(&on, cx);
                         this.chat_menu.open(ChatMenuState {
+                            computer: on.key,
                             tab: None,
                             chat_id: menu_id.clone(),
                             position: event.position,
@@ -10553,7 +10574,7 @@ impl Shell {
             });
         // Resting on a sidebar row opens its details card beside it.
         let row = if sidebar && !preview && rename_input.is_none() {
-            self.with_chat_peek(row, id.clone(), status_label, time_ago.clone(), cx)
+            self.with_chat_peek(on, row, id.clone(), status_label, time_ago.clone(), cx)
         } else {
             row
         };
@@ -10568,8 +10589,9 @@ impl Shell {
             let show_legend = compact_jump_label.is_some();
             let hover_actions =
                 !show_legend && (corner_hovered || row_hovered || menu_target) && !pending_cloud;
-            let row_actions = hover_actions
-                .then(|| self.render_sidebar_row_actions(&id, archived, menu_target, theme, cx));
+            let row_actions = hover_actions.then(|| {
+                self.render_sidebar_row_actions(on, &id, archived, menu_target, theme, cx)
+            });
             let text_hint = compact_jump_label
                 .as_ref()
                 .is_some_and(|label| label.chars().count() > 3);
@@ -10727,7 +10749,7 @@ impl Shell {
                 })
                 .when(
                     self.sidebar_activity()
-                        && self.active_sidebar_pins(cx).contains(&id)
+                        && self.active_sidebar_pins(on, cx).contains(&id)
                         && !hover_actions
                         && !show_legend,
                     |el| {
@@ -11158,6 +11180,7 @@ impl Shell {
                                 .as_ref()
                                 .is_some_and(|label| label.chars().count() > 3);
                             let archive_id = id.clone();
+                            let archive_computer = on.key.clone();
                             el.children(change_request.clone().map(|summary| {
                                 if preview {
                                     crate::change_requests::pull_request_badge_preview(
@@ -11216,10 +11239,15 @@ impl Shell {
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 cx.stop_propagation();
                                                 this.chat_hover_resync = true;
-                                                this.set_chat_archived(
-                                                    archive_id.clone(),
-                                                    !archived,
+                                                let id = archive_id.clone();
+                                                this.on_row_computer(
+                                                    &archive_computer,
                                                     cx,
+                                                    |this, on, cx| {
+                                                        this.set_chat_archived(
+                                                            on, id, !archived, cx,
+                                                        )
+                                                    },
                                                 );
                                             }))
                                             .tip_above(if archived {
@@ -11317,6 +11345,7 @@ impl Shell {
     }
 
     fn render_pinned_session_group(
+        computer: String,
         items: Vec<AnyElement>,
         extra_gap: f32,
         cx: &mut Context<Self>,
@@ -11360,8 +11389,14 @@ impl Shell {
                         }
                     }
                     if payload.visible_ids.contains(&payload.chat_id)
-                        && let Some(over) =
-                            spaces::row_drop_index(rel_y, &this.sidebar_pinned_heights, false)
+                        && let Some(over) = spaces::row_drop_index(
+                            rel_y,
+                            &this
+                                .rows_ref(&payload.computer)
+                                .map(|rows| rows.pinned_heights.clone())
+                                .unwrap_or_default(),
+                            false,
+                        )
                     {
                         this.update_pinned_session_drag(&payload, over, cx);
                     }
@@ -11385,11 +11420,15 @@ impl Shell {
                                     .position(|center| window.mouse_position().y < *center)
                                     .unwrap_or(count)
                             });
-                        this.finish_sidebar_session_transfer(
-                            payload,
-                            SidebarSessionDrop::Pinned(index),
-                            cx,
-                        );
+                        match this.row_computer(&computer) {
+                            Some(on) => this.finish_sidebar_session_transfer(
+                                &on,
+                                payload,
+                                SidebarSessionDrop::Pinned(index),
+                                cx,
+                            ),
+                            None => this.cancel_sidebar_session_transfer(cx),
+                        }
                     } else {
                         this.cancel_sidebar_session_transfer(cx);
                     }
@@ -11496,15 +11535,16 @@ impl Shell {
 
     fn render_sidebar_session_items(
         &mut self,
+        on: &RowComputer,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> SidebarSessionItems {
-        self.forget_unlisted_chat_hover(cx);
+        self.forget_unlisted_chat_hover(on, cx);
 
         // Keyed rows: (stable key, estimated height, element) — the key + height
         // list drives the §1.6 resort FLIP diff below (attention-bucket
         // promotions glide; cleared rows just go).
-        let session_rows = self.render_active_rows(theme, cx);
+        let session_rows = self.render_active_rows(on, theme, cx);
         let moving_row = session_rows
             .moving_row
             .map(|(row, height)| self.render_moving_sidebar_session(row, height, theme));
@@ -11557,40 +11597,40 @@ impl Shell {
             }
             order.push((key.clone(), *height));
         }
-        if self.pinned_session_drag.is_none()
-            && self.sidebar_session_transfer.is_none()
-            && self.sidebar_prev_order != order
-        {
-            let key_order_changed = sidebar_key_order_changed(&self.sidebar_prev_order, &order);
-            if !self.sidebar_prev_order.is_empty() {
+        let dragging =
+            self.pinned_session_drag.is_some() || self.sidebar_session_transfer.is_some();
+        let rows = self.rows_of(&on.key);
+        if !dragging && rows.prev_order != order {
+            let key_order_changed = sidebar_key_order_changed(&rows.prev_order, &order);
+            if !rows.prev_order.is_empty() {
                 // A disclosure already animates its own body height. Applying
                 // FLIP offsets when only keyed heights change double-counts
                 // that movement, leaving gaps and momentary overlaps between
                 // the first group and the groups that follow.
                 let offsets = if key_order_changed {
-                    resort_offsets(&self.sidebar_prev_order, &order, SIDEBAR_LIST_GAP)
+                    resort_offsets(&rows.prev_order, &order, SIDEBAR_LIST_GAP)
                 } else {
                     std::collections::HashMap::new()
                 };
-                let prev_keys: std::collections::HashSet<&str> = self
-                    .sidebar_prev_order
-                    .iter()
-                    .map(|(k, _)| k.as_str())
-                    .collect();
+                let prev_keys: std::collections::HashSet<&str> =
+                    rows.prev_order.iter().map(|(k, _)| k.as_str()).collect();
                 let new_keys: std::collections::HashSet<String> = order
                     .iter()
                     .filter(|(k, _)| !prev_keys.contains(k.as_str()))
                     .map(|(k, _)| k.clone())
                     .collect();
                 if key_order_changed && (!offsets.is_empty() || !new_keys.is_empty()) {
-                    self.resort_epoch += 1;
-                    self.sidebar_resort = offsets;
-                    self.sidebar_new_keys = new_keys;
+                    rows.resort_epoch += 1;
+                    rows.resort = offsets;
+                    rows.new_keys = new_keys;
                 }
             }
-            self.sidebar_prev_order = order;
+            rows.prev_order = order;
         }
-        let epoch = self.resort_epoch;
+        let epoch = rows.resort_epoch;
+        let resort = rows.resort.clone();
+        let fresh_keys = rows.new_keys.clone();
+        let pinned_heights = rows.pinned_heights.clone();
         let pinned_drag = self
             .pinned_session_drag
             .as_ref()
@@ -11612,19 +11652,9 @@ impl Shell {
                         return element;
                     }
                     let start = crate::terminal::panel::slide_offset(ix, from, prev_over)
-                        * (self
-                            .sidebar_pinned_heights
-                            .get(from)
-                            .copied()
-                            .unwrap_or(61.0)
-                            + SIDEBAR_LIST_GAP);
+                        * (pinned_heights.get(from).copied().unwrap_or(61.0) + SIDEBAR_LIST_GAP);
                     let target = crate::terminal::panel::slide_offset(ix, from, over)
-                        * (self
-                            .sidebar_pinned_heights
-                            .get(from)
-                            .copied()
-                            .unwrap_or(61.0)
-                            + SIDEBAR_LIST_GAP);
+                        * (pinned_heights.get(from).copied().unwrap_or(61.0) + SIDEBAR_LIST_GAP);
                     if self.reduced_motion {
                         return div()
                             .relative()
@@ -11647,7 +11677,7 @@ impl Shell {
                 if self.sidebar_session_transfer.is_some() {
                     return element;
                 }
-                if let Some(dy) = self.sidebar_resort.get(&key).copied() {
+                if let Some(dy) = resort.get(&key).copied() {
                     let id = SharedString::from(format!("resort-{epoch}-{key}"));
                     div()
                         .child(element)
@@ -11655,7 +11685,7 @@ impl Shell {
                             el.relative().top(px(dy * (1.0 - t)))
                         })
                         .into_any_element()
-                } else if self.sidebar_new_keys.contains(&key) {
+                } else if fresh_keys.contains(&key) {
                     let id = SharedString::from(format!("row-in-{epoch}-{key}"));
                     motion::fade_quick(id, div().child(element)).into_any_element()
                 } else {
@@ -11669,8 +11699,9 @@ impl Shell {
             let mut custom_items = pinned_items.split_off(pinned_count);
             let regular_items = custom_items.split_off(custom_count);
             let regular_empty = regular_items.is_empty();
-            let pinned_group = show_pinned_section
-                .then(|| self.render_pinned_section(pinned_items, pinned_body_height, theme, cx));
+            let pinned_group = show_pinned_section.then(|| {
+                self.render_pinned_section(on, pinned_items, pinned_body_height, theme, cx)
+            });
             div()
                 .id("sidebar-active-sessions")
                 .flex()
@@ -11727,15 +11758,19 @@ impl Shell {
                                         }
                                     },
                                 ))
-                                .on_drop::<SidebarSessionDrag>(cx.listener(
-                                    |this, payload, _, cx| {
-                                        this.finish_sidebar_session_transfer(
-                                            payload,
-                                            SidebarSessionDrop::Regular,
-                                            cx,
-                                        );
-                                    },
-                                ))
+                                .on_drop::<SidebarSessionDrag>({
+                                    let computer = on.key.clone();
+                                    cx.listener(move |this, payload, _, cx| {
+                                        this.on_row_computer(&computer, cx, |this, on, cx| {
+                                            this.finish_sidebar_session_transfer(
+                                                on,
+                                                payload,
+                                                SidebarSessionDrop::Regular,
+                                                cx,
+                                            );
+                                        });
+                                    })
+                                })
                                 .flex()
                                 .flex_col()
                                 .gap(px(SIDEBAR_LIST_GAP))
@@ -11800,7 +11835,7 @@ impl Shell {
         let SidebarSessionItems {
             list: active_list,
             moving_row,
-        } = self.render_sidebar_session_items(theme, cx);
+        } = self.render_sidebar_session_items(&self.own_rows(), theme, cx);
         // Marks where the single list ends, so its preview grows or shrinks
         // until "Show more" sits just above the footer.
         let fit_probe = (self.settings.sidebar_organization == SidebarOrganization::InOneList
@@ -13553,7 +13588,7 @@ impl Shell {
             cx.stop_propagation();
             return;
         }
-        if let Some((project, _)) = self.space_menu.as_open().cloned() {
+        if let Some((computer, project, _)) = self.space_menu.as_open().cloned() {
             match event.keystroke.key.as_str() {
                 "escape" => self.close_space_menu(cx),
                 "up" => self.space_menu_active = (self.space_menu_active + 4) % 5,
@@ -13561,13 +13596,17 @@ impl Shell {
                 "home" => self.space_menu_active = 0,
                 "end" => self.space_menu_active = 4,
                 "enter" | "space" => match self.space_menu_active {
-                    0 => self.open_rename_space(project, cx),
+                    0 => {
+                        if let Some(on) = self.row_computer(&computer) {
+                            self.open_rename_space(&on, project, cx);
+                        }
+                    }
                     1 => self.open_project_archives(project, window, cx),
                     2 => self.open_usage(Some(project), true, cx),
                     3 => self.open_automations(project, cx),
                     _ => {
                         self.close_space_menu(cx);
-                        self.delete_space_confirm = Some(project);
+                        self.delete_space_confirm = Some((computer, project));
                     }
                 },
                 _ => return,
@@ -13701,18 +13740,21 @@ impl Shell {
         overlays.extend(self.render_zapper_dialog(viewport, window, cx));
         overlays.extend(self.render_zapper_overlays(viewport, cx));
 
-        if let Some(menu_state) = self.chat_menu.get().cloned() {
+        if let Some(menu_state) = self.chat_menu.get().cloned()
+            && let Some(on) = self.row_computer(&menu_state.computer)
+        {
+            let on = &on;
             let chat_id = menu_state.chat_id;
             let position = menu_state.position;
             let chat_menu_closing = self.chat_menu.closing_since();
             let is_side_chat = matches!(menu_state.tab, Some((_, RightSurface::SideChat(_))))
-                || self
+                || on
                     .state
                     .read(cx)
                     .chats
                     .iter()
                     .any(|chat| chat.id == chat_id && chat.parent_chat_id.is_some());
-            let is_pinned = self.active_sidebar_pins(cx).contains(&chat_id);
+            let is_pinned = self.active_sidebar_pins(on, cx).contains(&chat_id);
             // A Zapper thread lives under its Zapper, so it has no pin, and
             // archiving goes through the Zapper so it stops sending work.
             let thread_zapper = self.zapper_of_thread(&chat_id, cx);
@@ -13720,6 +13762,10 @@ impl Shell {
             let pin_id = chat_id.clone();
             let archive_id = chat_id.clone();
             let delete_id = chat_id.clone();
+            let rename_computer = on.key.clone();
+            let pin_computer = on.key.clone();
+            let archive_computer = on.key.clone();
+            let delete_computer = on.key.clone();
             let menu = popover::popover_card(&theme)
                 .w(px(if menu_state.sidebar_actions {
                     thread_actions::SIDEBAR_ACTIONS_MENU_WIDTH
@@ -13745,9 +13791,9 @@ impl Shell {
             let menu = if chat_id.is_empty() {
                 menu
             } else if menu_state.page == ChatMenuPage::Snooze {
-                menu.children(self.render_attention_choices(&chat_id, true, &theme, cx))
+                menu.children(self.render_attention_choices(on, &chat_id, true, &theme, cx))
             } else if menu_state.sidebar_actions {
-                menu.children(self.render_sidebar_thread_actions(&chat_id, &theme, cx))
+                menu.children(self.render_sidebar_thread_actions(on, &chat_id, &theme, cx))
             } else if RowId::parse(&chat_id).is_cloud() {
                 // Cloud tasks archive through the account control plane;
                 // deleting one stays in its Computer menu.
@@ -13769,7 +13815,10 @@ impl Shell {
                     popover::menu_row(&theme, false, format!("chat-menu-rename-{chat_id}"))
                         .id("chat-menu-rename")
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_rename_chat(rename_id.clone(), cx)
+                            let id = rename_id.clone();
+                            this.on_row_computer(&rename_computer, cx, |this, on, cx| {
+                                this.open_rename_chat(on, id, cx)
+                            })
                         }))
                         .child(icon(icons::PEN).size(px(16.0)).text_color(theme.text_muted))
                         .child(SharedString::from("Rename"));
@@ -13780,7 +13829,10 @@ impl Shell {
                     let pin = popover::menu_row(&theme, false, format!("chat-menu-pin-{chat_id}"))
                         .id("chat-menu-pin")
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_chat_pinned(pin_id.clone(), !is_pinned, cx)
+                            let id = pin_id.clone();
+                            this.on_row_computer(&pin_computer, cx, |this, on, cx| {
+                                this.set_chat_pinned(on, id, !is_pinned, cx)
+                            })
                         }))
                         .child(icon(icons::PIN).size(px(16.0)).text_color(theme.text_muted))
                         .child(SharedString::from(if is_pinned { "Unpin" } else { "Pin" }));
@@ -13794,7 +13846,14 @@ impl Shell {
                                         this.close_chat_menu(cx);
                                         this.archive_zapper_thread(zapper, archive_id.clone(), cx);
                                     }
-                                    None => this.archive_chat(archive_id.clone(), cx),
+                                    None => {
+                                        let id = archive_id.clone();
+                                        this.on_row_computer(
+                                            &archive_computer,
+                                            cx,
+                                            |this, on, cx| this.archive_chat(on, id, cx),
+                                        )
+                                    }
                                 })
                             })
                             .child(
@@ -13826,7 +13885,8 @@ impl Shell {
                         .text_color(theme.danger)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.close_chat_menu(cx);
-                            this.delete_confirm = Some(delete_id.clone());
+                            this.delete_confirm =
+                                Some((delete_computer.clone(), delete_id.clone()));
                             cx.notify();
                         }))
                         .child(
@@ -13909,12 +13969,13 @@ impl Shell {
             );
         }
 
-        if let Some(chat_id) = self.delete_confirm.clone() {
+        if let Some((computer, chat_id)) = self.delete_confirm.clone()
+            && let Some(on) = self.row_computer(&computer)
+        {
             let row = RowId::parse(&chat_id);
             let workspace = row.workspace();
             let title = transcript::single_line(
-                &self
-                    .state
+                &on.state
                     .read(cx)
                     .chats
                     .iter()
@@ -13930,7 +13991,7 @@ impl Shell {
                     .unwrap_or_else(|| "New session".into()),
             );
             let cloud = workspace.is_some()
-                || self
+                || on
                     .state
                     .read(cx)
                     .engine()
@@ -13971,8 +14032,17 @@ impl Shell {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(workspace) = RowId::parse(&chat_id).workspace() {
                                         this.delete_cloud_sidebar_thread(workspace, cx);
-                                    } else {
+                                    } else if on.is_local() {
                                         this.delete_chat(chat_id.clone(), cx);
+                                    } else {
+                                        // Another computer deletes it; its
+                                        // own failures come back as notices.
+                                        this.delete_confirm = None;
+                                        let chat_id = chat_id.clone();
+                                        this.on_chat_surface(&on, cx, move |surface, cx| {
+                                            surface.delete_chat(chat_id, cx)
+                                        });
+                                        cx.notify();
                                     }
                                 })),
                         ),
@@ -15712,6 +15782,7 @@ impl Shell {
                         _ => String::new(),
                     };
                     this.chat_menu.open(ChatMenuState {
+                        computer: this.computer_key.clone(),
                         chat_id,
                         tab: Some((this.panel_key(cx), surface)),
                         position: event.position,
@@ -16704,7 +16775,7 @@ impl Render for Shell {
                     self.add_terminal_surface(cx)
                 }
                 WorkspaceCommand::Rename if !self.active_chat.is_empty() => {
-                    self.open_rename_chat(self.active_chat.clone(), cx)
+                    self.open_rename_chat(&self.own_rows(), self.active_chat.clone(), cx)
                 }
                 WorkspaceCommand::Stop => self
                     .conversation_composer(cx)

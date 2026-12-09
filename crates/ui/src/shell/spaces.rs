@@ -283,11 +283,23 @@ mod pinned_session_tests {
                     state.sidebar_preferences = pin_snapshot(1, &["original"]);
                     state.set_test_engine(engine);
                 });
-                let key = shell.active_sidebar_pin_profile_key(cx).unwrap();
-                assert!(shell.apply_sidebar_pin_change(key.clone(), pin_change("first"), cx));
-                assert!(shell.apply_sidebar_pin_change(key, pin_change("second"), cx));
+                let key = shell
+                    .active_sidebar_pin_profile_key(&shell.own_rows(), cx)
+                    .unwrap();
+                assert!(shell.apply_sidebar_pin_change(
+                    &shell.own_rows(),
+                    key.clone(),
+                    pin_change("first"),
+                    cx
+                ));
+                assert!(shell.apply_sidebar_pin_change(
+                    &shell.own_rows(),
+                    key,
+                    pin_change("second"),
+                    cx
+                ));
                 assert_eq!(
-                    shell.active_sidebar_pins(cx),
+                    shell.active_sidebar_pins(&shell.own_rows(), cx),
                     ids(&["original", "first", "second"])
                 );
                 assert_eq!(
@@ -298,7 +310,13 @@ mod pinned_session_tests {
                     shell.mutate_task.is_none(),
                     "pin writes cannot be cancelled by generic sidebar mutations"
                 );
-                shell.sidebar_pin_write.as_ref().unwrap().id
+                shell
+                    .rows_ref(crate::computers::LOCAL)
+                    .unwrap()
+                    .pin_write
+                    .as_ref()
+                    .unwrap()
+                    .id
             })
             .unwrap();
         cx.run_until_parked();
@@ -318,20 +336,30 @@ mod pinned_session_tests {
                     state.apply_sidebar_preferences(pin_snapshot(7, &["remote"]));
                 });
                 assert_eq!(
-                    shell.finish_sidebar_pin_write(write_id, Err("rejected".into()), cx),
+                    shell.finish_sidebar_pin_write(
+                        &shell.own_rows(),
+                        write_id,
+                        Err("rejected".into()),
+                        cx
+                    ),
                     Some(pin_change("second"))
                 );
                 assert_eq!(
-                    shell.active_sidebar_pins(cx),
+                    shell.active_sidebar_pins(&shell.own_rows(), cx),
                     ids(&["remote", "second"]),
                     "an older failure must not roll back a newer drop"
                 );
                 assert_eq!(
-                    shell.finish_sidebar_pin_write(write_id, Err("rejected".into()), cx),
+                    shell.finish_sidebar_pin_write(
+                        &shell.own_rows(),
+                        write_id,
+                        Err("rejected".into()),
+                        cx
+                    ),
                     None
                 );
                 assert_eq!(
-                    shell.active_sidebar_pins(cx),
+                    shell.active_sidebar_pins(&shell.own_rows(), cx),
                     ids(&["remote"]),
                     "failure restores latest observed state, not the old backup"
                 );
@@ -368,9 +396,22 @@ mod pinned_session_tests {
                         remote_pin_state(state, true, true);
                         state.set_test_engine(engine);
                     });
-                    let key = shell.active_sidebar_pin_profile_key(cx).unwrap();
-                    shell.apply_sidebar_pin_change(key, pin_change("pending"), cx);
-                    let id = shell.sidebar_pin_write.as_ref().unwrap().id;
+                    let key = shell
+                        .active_sidebar_pin_profile_key(&shell.own_rows(), cx)
+                        .unwrap();
+                    shell.apply_sidebar_pin_change(
+                        &shell.own_rows(),
+                        key,
+                        pin_change("pending"),
+                        cx,
+                    );
+                    let id = shell
+                        .rows_ref(crate::computers::LOCAL)
+                        .unwrap()
+                        .pin_write
+                        .as_ref()
+                        .unwrap()
+                        .id;
                     shell.state.update(cx, |state, _| {
                         if change_profile {
                             state.workspace_scope = Some(zuse_protocol::WorkspaceScope::Local);
@@ -379,12 +420,22 @@ mod pinned_session_tests {
                         }
                         state.sidebar_preferences = pin_snapshot(0, &["new-runtime"]);
                     });
-                    shell.finish_sidebar_pin_write(id, Ok(pin_snapshot(99, &["old-runtime"])), cx);
+                    shell.finish_sidebar_pin_write(
+                        &shell.own_rows(),
+                        id,
+                        Ok(pin_snapshot(99, &["old-runtime"])),
+                        cx,
+                    );
                     assert_eq!(
                         shell.state.read(cx).sidebar_preferences.pinned_session_ids,
                         ids(&["new-runtime"])
                     );
-                    assert!(shell.sidebar_pin_write.is_none());
+                    assert!(
+                        shell
+                            .rows_ref(crate::computers::LOCAL)
+                            .and_then(|r| r.pin_write.as_ref())
+                            .is_none()
+                    );
                 })
                 .unwrap();
         }
@@ -404,7 +455,10 @@ mod pinned_session_tests {
                     state.sidebar_preferences.pinned_session_ids = ids(&["live-remote"]);
                 });
                 shell.on_state_changed(&shell.state.clone(), cx);
-                assert_eq!(shell.active_sidebar_pins(cx), ids(&["live-remote"]));
+                assert_eq!(
+                    shell.active_sidebar_pins(&shell.own_rows(), cx),
+                    ids(&["live-remote"])
+                );
                 assert!(shell.mutate_task.is_none());
             })
             .unwrap();
@@ -1283,6 +1337,8 @@ fn path_under(path: &str, base: &str) -> bool {
 
 /// The space-row Rename dialog (same shape as [`RenameChatDialog`]).
 pub(super) struct RenameSpaceDialog {
+    /// The key of the computer the project is on.
+    pub computer: String,
     pub space_id: String,
     pub input: Entity<ComposerInput>,
     pub focus_pending: bool,
@@ -1490,7 +1546,7 @@ impl Shell {
             return;
         }
         self.state.update(cx, |state, _| state.no_project = false);
-        if let Some(id) = self.computer_project_filter(Some(&filter), cx)
+        if let Some(id) = self.computer_project_filter(&self.own_rows(), Some(&filter), cx)
             && self.state.read(cx).space_row(&id).is_some()
         {
             self.state
@@ -1749,21 +1805,24 @@ impl Shell {
         payload: &SidebarSessionDrag,
         cx: &App,
     ) -> bool {
+        let Some(on) = &self.row_computer(&payload.computer) else {
+            return false;
+        };
         if payload.filter != self.settings.space_filter
-            || self.active_sidebar_pin_profile_key(cx).as_deref() != Some(&payload.profile_key)
+            || self.active_sidebar_pin_profile_key(on, cx).as_deref() != Some(&payload.profile_key)
         {
             return false;
         }
-        let state = self.state.read(cx);
+        let state = on.state.read(cx);
         let visible: HashSet<String> = self
-            .computer_sidebar_chats(state, Utc::now(), payload.filter.as_deref(), cx)
+            .computer_sidebar_chats(on, state, Utc::now(), payload.filter.as_deref(), cx)
             .into_iter()
             .map(|(_, chat)| chat.id.clone())
             .collect();
         if !visible.contains(&payload.chat_id) {
             return false;
         }
-        let pins = self.sidebar_pins_for_profile(&payload.profile_key, cx);
+        let pins = self.sidebar_pins_for_profile(on, &payload.profile_key, cx);
         let current: Vec<_> = pins.into_iter().filter(|id| visible.contains(id)).collect();
         current == *payload.visible_ids
     }
@@ -1932,24 +1991,27 @@ impl Shell {
 
     pub(super) fn finish_sidebar_session_transfer(
         &mut self,
+        on: &RowComputer,
         payload: &SidebarSessionDrag,
         target: SidebarSessionDrop,
         cx: &mut Context<Self>,
     ) {
         self.chat_status_hover = None;
-        let matches_drag = self.sidebar_session_transfer.as_ref().is_some_and(|drag| {
-            drag.payload.chat_id == payload.chat_id
-                && drag.payload.profile_key == payload.profile_key
-                && drag.payload.filter == payload.filter
-                && drag.payload.visible_ids == payload.visible_ids
-        });
+        // A row only moves within its own computer's list.
+        let matches_drag = payload.computer == on.key
+            && self.sidebar_session_transfer.as_ref().is_some_and(|drag| {
+                drag.payload.chat_id == payload.chat_id
+                    && drag.payload.profile_key == payload.profile_key
+                    && drag.payload.filter == payload.filter
+                    && drag.payload.visible_ids == payload.visible_ids
+            });
         if !matches_drag || !self.sidebar_session_transfer_is_valid(payload, cx) {
             self.cancel_sidebar_session_transfer(cx);
             return;
         }
         if let SidebarSessionDrop::Section(id) = &target {
             if !self
-                .active_sidebar_sections(cx)
+                .active_sidebar_sections(on, cx)
                 .iter()
                 .any(|section| &section.id == id)
             {
@@ -1957,14 +2019,14 @@ impl Shell {
                 return;
             }
         }
-        let saved = self.raw_sidebar_pins(cx);
+        let saved = self.raw_sidebar_pins(on, cx);
         let next = sidebar_session_drop_pins(
             &saved,
             &payload.visible_ids,
             &payload.chat_id,
             target.clone(),
         );
-        let sections = self.active_sidebar_sections(cx);
+        let sections = self.active_sidebar_sections(on, cx);
         let source_section = sections
             .iter()
             .find(|section| section.session_ids.contains(&payload.chat_id))
@@ -1976,7 +2038,7 @@ impl Shell {
         // Sections keep a placed order, as Pinned does: where the drop lands
         // among the section's members.
         let (after, before, reordered) = match target_section {
-            Some(id) => self.sidebar_section_drop_anchors(id, &payload.chat_id, cx),
+            Some(id) => self.sidebar_section_drop_anchors(on, id, &payload.chat_id, cx),
             None => (None, None, false),
         };
         if saved == next && source_section == target_section && !reordered {
@@ -2007,10 +2069,11 @@ impl Shell {
                 session_id: payload.chat_id.clone(),
             }
         };
-        if self.state.read(cx).workspace_scope != Some(WorkspaceScope::Local)
+        if on.state.read(cx).workspace_scope != Some(WorkspaceScope::Local)
             && !matches!(target, SidebarSessionDrop::Pinned(_))
         {
             if !self.change_sidebar_section(
+                on,
                 zuse_protocol::SidebarSectionChange::Assign {
                     session_id: payload.chat_id.clone(),
                     section_id: target_section.map(str::to_owned),
@@ -2024,16 +2087,17 @@ impl Shell {
             }
         } else {
             if saved != next
-                && !self.apply_sidebar_pin_change(payload.profile_key.clone(), change, cx)
+                && !self.apply_sidebar_pin_change(on, payload.profile_key.clone(), change, cx)
             {
                 self.cancel_sidebar_session_transfer(cx);
                 return;
             }
             if !matches!(target, SidebarSessionDrop::Pinned(_))
-                || self.state.read(cx).workspace_scope == Some(WorkspaceScope::Local)
+                || on.state.read(cx).workspace_scope == Some(WorkspaceScope::Local)
                 || saved == next
             {
                 self.change_sidebar_section(
+                    on,
                     zuse_protocol::SidebarSectionChange::Assign {
                         session_id: payload.chat_id.clone(),
                         section_id: target_section.map(str::to_owned),
@@ -2052,9 +2116,7 @@ impl Shell {
         // Membership changes preserve each group's live activity sort.
         // Drag previews already animated this move. Establish a fresh layout
         // baseline so the automatic resort glide does not replay it on release.
-        self.sidebar_prev_order.clear();
-        self.sidebar_resort.clear();
-        self.sidebar_new_keys.clear();
+        self.clear_sidebar_resort(&on.key);
         cx.notify();
     }
 
@@ -2064,12 +2126,13 @@ impl Shell {
     /// section, or a drop without a gap, appends.
     fn sidebar_section_drop_anchors(
         &self,
+        on: &RowComputer,
         id: &str,
         chat: &str,
         cx: &Context<Self>,
     ) -> (Option<String>, Option<String>, bool) {
         let Some(section) = self
-            .active_sidebar_sections(cx)
+            .active_sidebar_sections(on, cx)
             .into_iter()
             .find(|section| section.id == id)
         else {
@@ -2089,7 +2152,7 @@ impl Shell {
             .filter(|gap| gap.group == group && !section.collapsed);
         let (after, before) = match gap {
             Some(gap) => {
-                let model = self.sidebar_listing(None, cx).model;
+                let model = self.sidebar_listing(on, None, cx).model;
                 let shown: Vec<String> = model
                     .section(id)
                     .map(|section| {
@@ -2133,8 +2196,12 @@ impl Shell {
         over: usize,
         cx: &mut Context<Self>,
     ) {
+        let Some(on) = self.row_computer(&payload.computer) else {
+            self.cancel_pinned_session_drag(cx);
+            return;
+        };
         if !self.pinned_open
-            || self.active_sidebar_pin_profile_key(cx).as_deref() != Some(&payload.profile_key)
+            || self.active_sidebar_pin_profile_key(&on, cx).as_deref() != Some(&payload.profile_key)
         {
             self.cancel_pinned_session_drag(cx);
             return;
@@ -2154,6 +2221,7 @@ impl Shell {
         match &mut self.pinned_session_drag {
             Some(drag)
                 if drag.chat_id == payload.chat_id
+                    && drag.computer == payload.computer
                     && drag.filter == payload.filter
                     && drag.profile_key == payload.profile_key
                     && drag.visible_ids.as_ref() == payload.visible_ids.as_ref()
@@ -2166,6 +2234,7 @@ impl Shell {
             }
             Some(drag)
                 if drag.chat_id == payload.chat_id
+                    && drag.computer == payload.computer
                     && drag.filter == payload.filter
                     && drag.profile_key == payload.profile_key
                     && drag.visible_ids.as_ref() == payload.visible_ids.as_ref() => {}
@@ -2173,6 +2242,7 @@ impl Shell {
                 self.pinned_session_drag_generation =
                     self.pinned_session_drag_generation.wrapping_add(1);
                 self.pinned_session_drag = Some(PinnedSessionDragState {
+                    computer: payload.computer.clone(),
                     chat_id: payload.chat_id.clone(),
                     visible_ids: payload.visible_ids.clone(),
                     from,
@@ -2205,9 +2275,12 @@ impl Shell {
         }
         let scroll_top = -f32::from(self.sidebar_scroll.offset().y);
         let rel_y = pinned_session_pointer_y(pointer_y, viewport_top, scroll_top);
-        let inside_pinned_section =
-            row_drop_index(rel_y, &self.sidebar_pinned_heights, false).is_some();
-        let Some(over) = row_drop_index(rel_y, &self.sidebar_pinned_heights, true) else {
+        let heights = self
+            .rows_ref(&payload.computer)
+            .map(|rows| rows.pinned_heights.clone())
+            .unwrap_or_default();
+        let inside_pinned_section = row_drop_index(rel_y, &heights, false).is_some();
+        let Some(over) = row_drop_index(rel_y, &heights, true) else {
             if let Some(drag) = self.pinned_session_drag.as_mut() {
                 drag.pointer_y = None;
                 drag.autoscroll_active = false;
@@ -2295,7 +2368,13 @@ impl Shell {
         };
 
         let rel_y = pinned_session_pointer_y(pointer_y, viewport_top, next_scroll);
-        let Some(over) = row_drop_index(rel_y, &self.sidebar_pinned_heights, false) else {
+        let heights = self
+            .pinned_session_drag
+            .as_ref()
+            .and_then(|drag| self.rows_ref(&drag.computer))
+            .map(|rows| rows.pinned_heights.clone())
+            .unwrap_or_default();
+        let Some(over) = row_drop_index(rel_y, &heights, false) else {
             if let Some(drag) = self.pinned_session_drag.as_mut() {
                 drag.autoscroll_active = false;
             }
@@ -2320,16 +2399,19 @@ impl Shell {
         let Some(drag) = self.pinned_session_drag.as_ref() else {
             return true;
         };
+        let Some(on) = &self.row_computer(&drag.computer) else {
+            return false;
+        };
         if !self.pinned_open
             || drag.filter != self.settings.space_filter
-            || self.active_sidebar_pin_profile_key(cx).as_deref() != Some(&drag.profile_key)
+            || self.active_sidebar_pin_profile_key(on, cx).as_deref() != Some(&drag.profile_key)
         {
             return false;
         }
-        let current_pins = self.sidebar_pins_for_profile(&drag.profile_key, cx);
-        let state = self.state.read(cx);
+        let current_pins = self.sidebar_pins_for_profile(on, &drag.profile_key, cx);
+        let state = on.state.read(cx);
         let visible_ids: HashSet<String> = self
-            .computer_sidebar_chats(state, Utc::now(), drag.filter.as_deref(), cx)
+            .computer_sidebar_chats(on, state, Utc::now(), drag.filter.as_deref(), cx)
             .into_iter()
             .map(|(_, chat)| chat.id.clone())
             .collect();
@@ -2747,7 +2829,7 @@ impl Shell {
                         }
                         SidebarViewItem::CreateSection => {
                             if pressed {
-                                self.open_section_dialog(None, cx);
+                                self.open_section_dialog(&self.own_rows(), None, cx);
                             }
                         }
                     }
@@ -2983,7 +3065,7 @@ impl Shell {
                         .py(px(0.0))
                         .id("sidebar-create-section")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_section_dialog(None, cx);
+                            this.open_section_dialog(&this.own_rows(), None, cx);
                             cx.stop_propagation();
                         }))
                         .child(
@@ -3617,7 +3699,7 @@ impl Shell {
         // The pinned footer's keyboard-nav index: one past the last
         // scrollable row, its permanent place at the end of the nav order.
         let add_index = details.len();
-        let profile = self.active_sidebar_pin_profile_key(cx);
+        let profile = self.active_sidebar_pin_profile_key(&self.own_rows(), cx);
         let icons: Vec<AnyElement> = details
             .iter()
             .map(|(_, _, space, _, selected)| match space {
@@ -3649,7 +3731,7 @@ impl Shell {
                         |(ix, ((row, label, _, offline, selected), art))| {
                             let menu_space = match &row {
                                 SpacesMenuRow::Space(id) => self
-                                    .computer_project_filter(Some(id), cx)
+                                    .computer_project_filter(&self.own_rows(), Some(id), cx)
                                     .filter(|id| self.state.read(cx).space_row(id).is_some()),
                                 _ => None,
                             };
@@ -3672,7 +3754,11 @@ impl Shell {
                                     MouseButton::Right,
                                     cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                                         this.space_menu_active = 0;
-                                        this.space_menu.open((space_id.clone(), event.position));
+                                        this.space_menu.open((
+                                            crate::computers::LOCAL.to_owned(),
+                                            space_id.clone(),
+                                            event.position,
+                                        ));
                                         cx.notify();
                                     }),
                                 )
@@ -3788,9 +3874,7 @@ impl Shell {
                     this.sidebar_threads_expanded.insert(key.clone());
                 }
                 // Revealing or hiding the tail doesn't move the rows above it.
-                this.sidebar_prev_order.clear();
-                this.sidebar_resort.clear();
-                this.sidebar_new_keys.clear();
+                this.clear_sidebar_resorts();
                 cx.notify();
             }))
             .into_any_element()
@@ -3798,8 +3882,12 @@ impl Shell {
 
     /// The pin order a pinned row's drag froze, while that drag lasts in
     /// the same filter and profile.
-    fn frozen_sidebar_pins(&self, cx: &App) -> Option<std::sync::Arc<Vec<String>>> {
-        let profile_key = self.active_sidebar_pin_profile_key(cx);
+    fn frozen_sidebar_pins(
+        &self,
+        on: &RowComputer,
+        cx: &App,
+    ) -> Option<std::sync::Arc<Vec<String>>> {
+        let profile_key = self.active_sidebar_pin_profile_key(on, cx);
         self.pinned_session_drag
             .as_ref()
             .filter(|drag| {
@@ -3833,6 +3921,7 @@ impl Shell {
     /// multi-computer project layout's collapsed and expanded projects.
     pub(super) fn sidebar_listing(
         &self,
+        on: &RowComputer,
         shared: Option<SharedProjectView<'_>>,
         cx: &App,
     ) -> SidebarListing {
@@ -3841,14 +3930,14 @@ impl Shell {
         let sort = self.settings.sidebar_sort;
         let organization = self.settings.sidebar_organization;
         let filter = self.settings.space_filter.clone();
-        let pins = self.active_sidebar_pins(cx);
-        let frozen_pins = self.frozen_sidebar_pins(cx);
-        let sections = self.active_sidebar_sections(cx);
+        let pins = self.active_sidebar_pins(on, cx);
+        let frozen_pins = self.frozen_sidebar_pins(on, cx);
+        let sections = self.active_sidebar_sections(on, cx);
         let cloud_groups = self.cloud_sidebar_groups(cx);
-        let state = self.state.read(cx);
+        let state = on.state.read(cx);
         let mut chats = std::collections::HashMap::new();
         let mut entries = Vec::new();
-        for (status, chat) in self.computer_sidebar_chats(state, now, filter.as_deref(), cx) {
+        for (status, chat) in self.computer_sidebar_chats(on, state, now, filter.as_deref(), cx) {
             entries.push(Entry {
                 id: RowId::Chat(chat.id.clone()),
                 time: sidebar_sort_time(sort, chat),
@@ -3884,6 +3973,7 @@ impl Shell {
                     .as_ref()
                     .map(|ret| &ret.transfer)
             })
+            .filter(|drag| drag.payload.computer == on.key)
             .map(|drag| drag.payload.chat_id.clone());
         let mut keep: HashSet<RowId> = state
             .selected_chat_row()
@@ -3893,6 +3983,7 @@ impl Shell {
             .chain(
                 self.chat_rename
                     .as_ref()
+                    .filter(|rename| rename.computer == on.key)
                     .map(|rename| rename.chat_id.clone()),
             )
             .map(RowId::Chat)
@@ -3955,11 +4046,11 @@ impl Shell {
 
     /// Every row a jump or cycle reaches, top to bottom, exactly as the
     /// sidebar draws them.
-    pub(super) fn sidebar_visible_order(&self, cx: &App) -> Vec<RowId> {
+    pub(super) fn sidebar_visible_order(&self, on: &RowComputer, cx: &App) -> Vec<RowId> {
         if self.sidebar_activity() {
-            return self.activity_visible_order(cx);
+            return self.activity_visible_order(on, cx);
         }
-        self.sidebar_listing(None, cx).model.navigation()
+        self.sidebar_listing(on, None, cx).model.navigation()
     }
 
     /// A device/project group's key in `sidebar_collapsed_groups`.
@@ -3974,15 +4065,20 @@ impl Shell {
     /// listed (Settings › Archived sessions keeps them), the project filter
     /// hides it (the filter is the user's to clear), or a synced section
     /// could not be expanded. Either way the sidebar notice says why.
-    pub(super) fn reveal_sidebar_chat(&mut self, chat_id: &str, cx: &mut Context<Self>) -> bool {
+    pub(super) fn reveal_sidebar_chat(
+        &mut self,
+        on: &RowComputer,
+        chat_id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.sidebar_activity() {
-            return self.reveal_activity_chat(chat_id, cx);
+            return self.reveal_activity_chat(on, chat_id, cx);
         }
         let (active, archived, quiet) = {
-            let state = self.state.read(cx);
+            let state = on.state.read(cx);
             let now = Utc::now();
             let active = self
-                .computer_sidebar_chats(state, now, self.settings.space_filter.as_deref(), cx)
+                .computer_sidebar_chats(on, state, now, self.settings.space_filter.as_deref(), cx)
                 .into_iter()
                 .find(|(_, chat)| chat.id == chat_id)
                 .map(|(_, chat)| chat.clone());
@@ -4012,18 +4108,19 @@ impl Shell {
             self.show_notice(crate::toast::ToastKind::Error, notice, cx);
             return false;
         };
-        if self.active_sidebar_pins(cx).contains(&chat.id) {
+        if self.active_sidebar_pins(on, cx).contains(&chat.id) {
             if !self.pinned_open {
                 self.pinned_open = true;
-                self.queue_sidebar_reveal("pinned");
+                self.queue_sidebar_reveal(on, "pinned");
             }
         } else if let Some(section) = self
-            .active_sidebar_sections(cx)
+            .active_sidebar_sections(on, cx)
             .into_iter()
             .find(|section| section.session_ids.contains(&chat.id))
         {
             if section.collapsed {
                 if !self.change_sidebar_section(
+                    on,
                     zuse_protocol::SidebarSectionChange::Collapse {
                         id: section.id.clone(),
                         collapsed: false,
@@ -4032,12 +4129,12 @@ impl Shell {
                 ) {
                     return false;
                 }
-                self.queue_sidebar_reveal(&format!("custom:{}", section.id));
+                self.queue_sidebar_reveal(on, &format!("custom:{}", section.id));
             }
-        } else if let Some((group, _)) = self.sidebar_group(self.state.read(cx), &chat) {
+        } else if let Some((group, _)) = self.sidebar_group(on.state.read(cx), &chat) {
             let collapse_key = self.sidebar_group_collapse_key(&group);
             if self.sidebar_collapsed_groups.remove(&collapse_key) {
-                self.queue_sidebar_reveal(&format!("group:{collapse_key}"));
+                self.queue_sidebar_reveal(on, &format!("group:{collapse_key}"));
             }
         }
         if self.settings.sidebar_collapsed {
@@ -4050,11 +4147,9 @@ impl Shell {
     /// Mark a disclosure opened for a reveal: its motion starts on the next
     /// render, where the body height is known. Like a header click, it
     /// replaces the resort glide for this movement.
-    fn queue_sidebar_reveal(&mut self, key: &str) {
+    fn queue_sidebar_reveal(&mut self, on: &RowComputer, key: &str) {
         self.sidebar_reveal_motions.insert(key.to_owned());
-        self.sidebar_prev_order.clear();
-        self.sidebar_resort.clear();
-        self.sidebar_new_keys.clear();
+        self.clear_sidebar_resort(&on.key);
     }
 
     /// Start a revealed disclosure's opening motion now that its height is
@@ -4068,6 +4163,7 @@ impl Shell {
     /// Shared metadata and visibility settings for active and archived sessions.
     pub(super) fn sidebar_chat_data(
         &self,
+        on: &RowComputer,
         status: ChatIndicator,
         chat: zuse_protocol::Chat,
         state: &AppState,
@@ -4089,12 +4185,10 @@ impl Shell {
         let local = state.local_device_id.as_deref() == Some(chat.device_id.as_str());
         let folder = match (project, state.device_name(&chat.device_id)) {
             // Its computer's own chat, in a list holding several computers.
-            (Some(project), _) if local && self.row_computer.is_some() => {
-                format!("{project} @ {}", self.row_computer.as_deref().unwrap_or(""))
+            (Some(project), _) if local && on.name.is_some() => {
+                format!("{project} @ {}", on.name.as_deref().unwrap_or(""))
             }
-            (None, _) if local && self.row_computer.is_some() => {
-                self.row_computer.clone().unwrap_or_default()
-            }
+            (None, _) if local && on.name.is_some() => on.name.clone().unwrap_or_default(),
             (Some(project), Some(_)) if local => project,
             (Some(project), Some(_)) => format!("{project} @ {device}"),
             (Some(project), None) => project,
@@ -4123,14 +4217,16 @@ impl Shell {
 
     pub(super) fn render_active_rows(
         &mut self,
+        on: &RowComputer,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> SidebarSessionRows {
-        self.render_active_rows_for_computer(theme, None, cx)
+        self.render_active_rows_for_computer(on, theme, None, cx)
     }
 
     pub(super) fn render_active_rows_for_computer(
         &mut self,
+        on: &RowComputer,
         theme: &Theme,
         shared_projects: Option<SharedProjectView<'_>>,
         cx: &mut Context<Self>,
@@ -4150,7 +4246,7 @@ impl Shell {
         }
 
         if shared_projects.is_none() && self.sidebar_activity() {
-            return self.render_activity_rows(theme, cx);
+            return self.render_activity_rows(on, theme, cx);
         }
         let mut projects = std::collections::HashMap::new();
         let SidebarListing {
@@ -4160,17 +4256,17 @@ impl Shell {
             cloud_groups,
             sections: custom_sections,
             ..
-        } = self.sidebar_listing(shared_projects, cx);
+        } = self.sidebar_listing(on, shared_projects, cx);
         let group_labels = {
-            let state = self.state.read(cx);
+            let state = on.state.read(cx);
             state.project_labels(&state.cloud_sidebar_projects(cx))
         };
         let organization = self.settings.sidebar_organization;
         let now = Utc::now();
         let filter = self.settings.space_filter.clone();
-        let profile_key = self.active_sidebar_pin_profile_key(cx);
+        let profile_key = self.active_sidebar_pin_profile_key(on, cx);
         let pinned_count = model.pinned.len();
-        self.sidebar_pinned_heights = model
+        self.rows_of(&on.key).pinned_heights = model
             .pinned
             .iter()
             .map(|_| {
@@ -4241,7 +4337,7 @@ impl Shell {
                 .as_mut()
                 .map(|state| &mut state.transfer)
         });
-        if let Some(drag) = transfer {
+        if let Some(drag) = transfer.filter(|drag| drag.payload.computer == on.key) {
             let dragged = RowId::Chat(drag.payload.chat_id.clone());
             for part in &parts {
                 // Drag indices count a group's local chats only.
@@ -4324,7 +4420,7 @@ impl Shell {
             }
         }
 
-        let selected = self
+        let selected = on
             .state
             .read(cx)
             .selected_chat_row()
@@ -4336,7 +4432,7 @@ impl Shell {
         // A chip names the key that opens its row: the model's navigation
         // order, or the slot the multi-computer sidebar handed down.
         let visible_slots: std::collections::HashMap<RowId, usize> = if jump_hints {
-            self.computer_jump_slots
+            on.slots
                 .clone()
                 .unwrap_or_else(|| sidebar_model::jump_slots(&model.navigation()))
         } else {
@@ -4406,8 +4502,8 @@ impl Shell {
                     branch,
                     change_request,
                 } = {
-                    let state = self.state.read(cx);
-                    self.sidebar_chat_data(status, chat, state)
+                    let state = on.state.read(cx);
+                    self.sidebar_chat_data(on, status, chat, state)
                 };
                 let time_ago: SharedString =
                     format_time_ago(chat.last_message_at.unwrap_or(chat.created_at), now).into();
@@ -4415,7 +4511,7 @@ impl Shell {
                 // Under a project heading, the card names its branch instead
                 // of repeating the project.
                 let folder = if project_group {
-                    let state = self.state.read(cx);
+                    let state = on.state.read(cx);
                     crate::change_requests::conversation_branch(&chat, &state.spaces)
                         .map(str::trim)
                         .filter(|_| self.settings.sidebar_show_branch)
@@ -4440,6 +4536,7 @@ impl Shell {
                 let drag = (self.pinned_open || slot >= pinned_count)
                     .then(|| {
                         profile_key.as_ref().map(|profile_key| SidebarSessionDrag {
+                            computer: on.key.clone(),
                             chat_id: chat.id.clone(),
                             visible_ids: visible_pinned_ids.clone(),
                             filter: filter.clone(),
@@ -4472,6 +4569,7 @@ impl Shell {
                     .map_or(0.0, |drag| drag.collapsed_height);
                 let slot_height = height - removed;
                 let element = self.render_chat_row(
+                    on,
                     chat.id.clone(),
                     transcript::single_line(
                         &chat.title.clone().unwrap_or_else(|| "New session".into()),
@@ -4483,7 +4581,7 @@ impl Shell {
                     change_request,
                     harness,
                     status,
-                    self.state.read(cx).background_work_for(&chat.id, now),
+                    on.state.read(cx).background_work_for(&chat.id, now),
                     is_selected,
                     false,
                     is_moving,
@@ -4597,10 +4695,11 @@ impl Shell {
                 let section = &custom_sections[index];
                 // A section emptied only by snoozed/settled members hides
                 // its heading; membership and order stay for their return.
-                if rendered_rows.is_empty() && self.section_hidden_by_attention(section, cx) {
+                if rendered_rows.is_empty() && self.section_hidden_by_attention(on, section, cx) {
                     continue;
                 }
                 rendered.push(self.render_custom_sidebar_section(
+                    on,
                     section.clone(),
                     rendered_rows,
                     drag_group,
@@ -4671,7 +4770,7 @@ impl Shell {
                             .mb(px((extra_gap - SIDEBAR_LIST_GAP).min(0.0))),
                     )
                 });
-            let shared_key = remote_workspaces::merged_project_key(self.state.read(cx), &key);
+            let shared_key = remote_workspaces::merged_project_key(on.state.read(cx), &key);
             let header_collapsed = shared_projects.map_or(collapsed, |groups| {
                 groups.collapsed.contains(&format!("shared:{shared_key}"))
             });
@@ -4684,7 +4783,7 @@ impl Shell {
             let group_icon =
                 (project_group && self.settings.sidebar_show_project_icon).then(|| {
                     let space = {
-                        let state = self.state.read(cx);
+                        let state = on.state.read(cx);
                         header_icon_chat
                             .as_ref()
                             .and_then(|chat_id| state.chats.iter().find(|chat| &chat.id == chat_id))
@@ -4725,7 +4824,7 @@ impl Shell {
             let group_space = (self.settings.sidebar_organization
                 == SidebarOrganization::ByProject)
                 .then(|| {
-                    let state = self.state.read(cx);
+                    let state = on.state.read(cx);
                     state
                         .spaces
                         .iter()
@@ -4748,12 +4847,19 @@ impl Shell {
                         "Project settings",
                         theme,
                     )
-                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.activate_sidebar_computer(cx);
-                        this.space_menu_active = 0;
-                        this.space_menu.open((project.clone(), event.position()));
-                        cx.notify();
+                    .on_click(cx.listener({
+                        let computer = on.key.clone();
+                        move |this, event: &gpui::ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            let Some(on) = this.row_computer(&computer) else {
+                                return;
+                            };
+                            this.focus_row_computer(&on, cx);
+                            this.space_menu_active = 0;
+                            this.space_menu
+                                .open((on.key, project.clone(), event.position()));
+                            cx.notify();
+                        }
                     }))
                     .into_any_element(),
                 );
@@ -4780,13 +4886,17 @@ impl Shell {
                         "New chat in project",
                         theme,
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.open_new_chat_in_project(
-                            cloud_project.clone(),
-                            group_space.clone(),
-                            cx,
-                        );
+                    .on_click(cx.listener({
+                        let computer = on.key.clone();
+                        move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.open_new_chat_in_project_on(
+                                &computer,
+                                cloud_project.clone(),
+                                group_space.clone(),
+                                cx,
+                            );
+                        }
                     }))
                     .into_any_element(),
                 );
@@ -4806,7 +4916,7 @@ impl Shell {
                 )
             } else if device_group {
                 let glyph = {
-                    let state = self.state.read(cx);
+                    let state = on.state.read(cx);
                     sidebar_device_glyph(&key, state)
                 };
                 sidebar_project_header(
@@ -4913,6 +5023,7 @@ impl Shell {
 
     pub(super) fn render_pinned_section(
         &mut self,
+        on: &RowComputer,
         items: Vec<AnyElement>,
         body_height: f32,
         theme: &Theme,
@@ -4945,8 +5056,18 @@ impl Shell {
                     }
                 },
             ))
-            .on_drop::<SidebarSessionDrag>(cx.listener(|this, payload, _, cx| {
-                this.finish_sidebar_session_transfer(payload, SidebarSessionDrop::Pinned(0), cx);
+            .on_drop::<SidebarSessionDrag>(cx.listener({
+                let computer = on.key.clone();
+                move |this, payload, _, cx| {
+                    this.on_row_computer(&computer, cx, |this, on, cx| {
+                        this.finish_sidebar_session_transfer(
+                            on,
+                            payload,
+                            SidebarSessionDrop::Pinned(0),
+                            cx,
+                        )
+                    });
+                }
             }))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let was_open = this.pinned_open;
@@ -4959,14 +5080,13 @@ impl Shell {
                 this.pinned_open = !was_open;
                 // The disclosure owns this movement; avoid a second FLIP
                 // animation on the regular sessions below it.
-                this.sidebar_prev_order.clear();
-                this.sidebar_resort.clear();
-                this.sidebar_new_keys.clear();
+                this.clear_sidebar_resorts();
                 cx.notify();
             }));
         let content = div()
             .pt(px(SIDEBAR_DISCLOSURE_BODY_INSET))
             .child(Self::render_pinned_session_group(
+                on.key.clone(),
                 items,
                 self.sidebar_transfer_extra_gap("pinned"),
                 cx,
@@ -6492,9 +6612,14 @@ impl Shell {
         }
     }
 
-    pub(super) fn open_rename_space(&mut self, space_id: String, cx: &mut Context<Self>) {
+    pub(super) fn open_rename_space(
+        &mut self,
+        on: &RowComputer,
+        space_id: String,
+        cx: &mut Context<Self>,
+    ) {
         self.close_space_menu(cx);
-        let current = self
+        let current = on
             .state
             .read(cx)
             .space_row(&space_id)
@@ -6508,6 +6633,7 @@ impl Shell {
             }
         });
         self.rename_space_dialog = Some(RenameSpaceDialog {
+            computer: on.key.clone(),
             space_id,
             input,
             focus_pending: true,
@@ -6521,18 +6647,25 @@ impl Shell {
             return;
         };
         let name = dialog.input.read(cx).text().trim().to_string();
-        if !name.is_empty() {
-            self.mutate(
-                serde_json::json!({ "op": "renameSpace", "spaceId": dialog.space_id, "name": name }),
+        if !name.is_empty()
+            && let Some(on) = &self.row_computer(&dialog.computer)
+        {
+            self.mutate(on, serde_json::json!({ "op": "renameSpace", "spaceId": dialog.space_id, "name": name }),
                 cx,
             );
         }
         cx.notify();
     }
 
-    pub(super) fn delete_space(&mut self, space_id: String, cx: &mut Context<Self>) {
+    pub(super) fn delete_space(
+        &mut self,
+        on: &RowComputer,
+        space_id: String,
+        cx: &mut Context<Self>,
+    ) {
         self.delete_space_confirm = None;
         self.mutate(
+            on,
             serde_json::json!({ "op": "deleteSpace", "spaceId": space_id }),
             cx,
         );
@@ -6550,8 +6683,10 @@ impl Shell {
         let theme = Theme::of(cx).for_popup();
         let mut overlays: Vec<AnyElement> = Vec::new();
 
-        if let Some((space_id, position)) = self.space_menu.get().cloned() {
+        if let Some((computer, space_id, position)) = self.space_menu.get().cloned() {
             let closing = self.space_menu.closing_since();
+            let rename_computer = computer.clone();
+            let delete_computer = computer.clone();
             let rename_id = space_id.clone();
             let delete_id = space_id.clone();
             let archive_id = space_id.clone();
@@ -6579,7 +6714,10 @@ impl Shell {
                     ))
                     .id("space-menu-rename")
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_rename_space(rename_id.clone(), cx)
+                        let id = rename_id.clone();
+                        this.on_row_computer(&rename_computer, cx, |this, on, cx| {
+                            this.open_rename_space(on, id, cx)
+                        });
                     }))
                     .child(icon(icons::PEN).size(px(14.0)).text_color(theme.text_muted))
                     .child(SharedString::from("Rename…")),
@@ -6661,7 +6799,8 @@ impl Shell {
                     .text_color(theme.danger)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.close_space_menu(cx);
-                        this.delete_space_confirm = Some(delete_id.clone());
+                        this.delete_space_confirm =
+                            Some((delete_computer.clone(), delete_id.clone()));
                         cx.notify();
                     }))
                     .child(
@@ -6757,9 +6896,11 @@ impl Shell {
             overlays.push(popover::modal("rename-space-dialog", viewport, card));
         }
 
-        if let Some(space_id) = self.delete_space_confirm.clone() {
+        if let Some((computer, space_id)) = self.delete_space_confirm.clone()
+            && let Some(on) = self.row_computer(&computer)
+        {
             let (name, device, count) = {
-                let state = self.state.read(cx);
+                let state = on.state.read(cx);
                 let space = state.space_row(&space_id);
                 (
                     space
@@ -6802,7 +6943,7 @@ impl Shell {
                             popover::btn_danger(&theme, "Remove")
                                 .id("delete-space-confirm")
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.delete_space(space_id.clone(), cx)
+                                    this.delete_space(&on, space_id.clone(), cx)
                                 })),
                         ),
                 )

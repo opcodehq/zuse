@@ -344,6 +344,7 @@ impl Shell {
         let command = uuid::Uuid::new_v4().to_string();
         let (complete, outcome) = futures::channel::oneshot::channel();
         self.remember_sidebar_change(
+            &self.own_rows(),
             super::sidebar_undo::Change::CloudArchive {
                 target: target.clone(),
                 archive: archive.clone(),
@@ -459,6 +460,7 @@ impl Shell {
         });
         let project = description.unwrap_or_else(|| self.cloud_row_project_name(row, cx));
         let element = self.render_chat_row(
+            &self.own_rows(),
             id.clone(),
             title.into(),
             time_ago.into(),
