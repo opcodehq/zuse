@@ -2884,6 +2884,292 @@ fn chat_move_scene(theme: &Theme, k: Scale) -> AnyElement {
         .into_any_element()
 }
 
+/// Team workspace scene in scene units: the workspace's bar over its members
+/// on the left, and a shared chat above the pooled hours on the right.
+const TEAM_WIDTH: f32 = 436.0;
+const TEAM_BAR_HEIGHT: f32 = 36.0;
+const TEAM_ROW_HEIGHT: f32 = 32.0;
+const TEAM_MEMBERS: usize = 3;
+const TEAM_GAP: f32 = 10.0;
+const TEAM_PAD: f32 = 12.0;
+/// The members card: its rows, the dividers between them, its padding and
+/// border. The right column's two cards share this height.
+const TEAM_CARD_HEIGHT: f32 =
+    TEAM_ROW_HEIGHT * TEAM_MEMBERS as f32 + (TEAM_MEMBERS - 1) as f32 + 8.0 + 2.0;
+const TEAM_MEMBERS_WIDTH: f32 = 196.0;
+/// The shared chat card; the pool card takes the rest of the column.
+const TEAM_SHARED_HEIGHT: f32 = 58.0;
+const TEAM_HEIGHT: f32 = TEAM_BAR_HEIGHT + TEAM_PAD + TEAM_CARD_HEIGHT + TEAM_PAD;
+/// Width of the pool meter's track in scene units.
+const TEAM_METER_WIDTH: f32 = 182.0;
+/// Each member's avatar colour and share of the pool.
+const TEAM_POOL: [(u32, f32); 3] = [(0xc8a26c, 0.34), (0x808ec4, 0.2), (0x56aaa0, 0.12)];
+
+/// A team workspace (`workspace_team`): its members and their roles, a chat
+/// shared with the team to edit, and the one pool of hours split by who
+/// sent each turn.
+fn team_workspaces_scene(theme: &Theme, k: Scale) -> AnyElement {
+    let avatar = |color: u32, size: f32| {
+        div()
+            .flex_none()
+            .size(k.px(size))
+            .rounded_full()
+            .border_1()
+            .border_color(theme.card_bg())
+            .bg(gpui::rgb(color))
+    };
+    let card = || {
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .rounded(k.px(12.0))
+            .border_1()
+            .border_color(theme.card_border())
+            .bg(theme.card_bg())
+            .overflow_hidden()
+    };
+    let role = |label: &'static str, owner: bool| {
+        let tag = div()
+            .flex_none()
+            .h(k.px(18.0))
+            .px(k.px(7.0))
+            .flex()
+            .items_center()
+            .rounded_full()
+            .text_size(k.px(10.0));
+        if owner {
+            tag.bg(theme.accent_fill()).text_color(theme.text_strong)
+        } else {
+            tag.bg(theme.pill_bg()).text_color(theme.text_muted)
+        }
+        .child(label)
+    };
+    let member = |color: u32, name: &'static str, role: gpui::Div| {
+        div()
+            .flex_none()
+            .h(k.px(TEAM_ROW_HEIGHT))
+            .px(k.px(11.0))
+            .flex()
+            .items_center()
+            .gap(k.px(8.0))
+            .text_size(k.px(11.5))
+            .child(avatar(color, 18.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.text)
+                    .child(name),
+            )
+            .child(role)
+    };
+    let divider = || {
+        div()
+            .flex_none()
+            .mx(k.px(11.0))
+            .h(px(1.0))
+            .bg(theme.card_divider())
+    };
+    let members = card()
+        .w(k.px(TEAM_MEMBERS_WIDTH))
+        .h(k.px(TEAM_CARD_HEIGHT))
+        .py(k.px(4.0))
+        .child(member(TEAM_POOL[0].0, "Maya", role("Owner", true)))
+        .child(divider())
+        .child(member(TEAM_POOL[1].0, "Sam", role("Developer", false)))
+        .child(divider())
+        .child(member(TEAM_POOL[2].0, "Lee", role("Member", false)));
+    // A chat its creator shared to edit; Sam's message runs as Sam.
+    let shared = card()
+        .h(k.px(TEAM_SHARED_HEIGHT))
+        .px(k.px(11.0))
+        .justify_center()
+        .gap(k.px(6.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(k.px(6.0))
+                .text_size(k.px(11.5))
+                .child(
+                    icon(icons::CHAT_ROUND_LINE)
+                        .flex_none()
+                        .size(k.px(12.0))
+                        .text_color(theme.text_muted),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(theme.text_strong)
+                        .child("Fix the flaky login test"),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(k.px(5.0))
+                .text_size(k.px(10.0))
+                .text_color(theme.text_muted)
+                .child(
+                    div()
+                        .flex_none()
+                        .h(k.px(18.0))
+                        .px(k.px(7.0))
+                        .flex()
+                        .items_center()
+                        .gap(k.px(3.0))
+                        .rounded_full()
+                        .bg(theme.pill_bg())
+                        .text_color(theme.text)
+                        .child(
+                            icon(icons::PEN)
+                                .size(k.px(9.0))
+                                .text_color(theme.text_muted),
+                        )
+                        .child("Can edit"),
+                )
+                .child(div().flex_1())
+                .child(avatar(TEAM_POOL[1].0, 14.0))
+                .child("sent by Sam"),
+        );
+    // One pool for the workspace, each member's use in their own colour.
+    let meter = div()
+        .flex_none()
+        .w(k.px(TEAM_METER_WIDTH))
+        .h(k.px(6.0))
+        .flex()
+        .gap(k.px(2.0))
+        .rounded_full()
+        .overflow_hidden()
+        .children(TEAM_POOL.map(|(color, share)| {
+            div()
+                .flex_none()
+                .h_full()
+                .w(k.px(share * TEAM_METER_WIDTH))
+                .bg(gpui::rgb(color))
+        }))
+        .child(div().flex_1().h_full().bg(theme.muted_fill()));
+    let pool = card()
+        .flex_1()
+        .px(k.px(11.0))
+        .justify_center()
+        .gap(k.px(7.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(k.px(6.0))
+                .text_size(k.px(11.0))
+                .child(
+                    icon(icons::CLOCK_CIRCLE)
+                        .flex_none()
+                        .size(k.px(12.0))
+                        .text_color(theme.text_muted),
+                )
+                .child(div().flex_1().text_color(theme.text).child("Shared hours"))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(k.px(10.0))
+                        .text_color(theme.text_muted)
+                        .child("92 of 140 h"),
+                ),
+        )
+        .child(meter);
+    let badge = div()
+        .flex_none()
+        .size(k.px(20.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(k.px(6.0))
+        .bg(theme.solid)
+        .text_size(k.px(11.0))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(theme.on_solid)
+        .child("A");
+    let bar = div()
+        .flex_none()
+        .h(k.px(TEAM_BAR_HEIGHT))
+        .px(k.px(12.0))
+        .flex()
+        .items_center()
+        .gap(k.px(8.0))
+        .border_b_1()
+        .border_color(theme.border)
+        .child(badge)
+        .child(
+            div()
+                .flex_none()
+                .text_size(k.px(12.5))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.text_strong)
+                .child("Acme"),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(k.px(11.0))
+                .text_color(theme.text_muted)
+                .child("Workspace"),
+        )
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(k.px(3.0))
+                .children(TEAM_POOL.map(|(color, _)| avatar(color, 18.0))),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(k.px(11.0))
+                .text_color(theme.text_muted)
+                .child("3 members"),
+        );
+    let panel = scene_panel(theme, k, TEAM_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(TEAM_HEIGHT))
+        .overflow_hidden()
+        .child(bar)
+        .child(
+            div()
+                .p(k.px(TEAM_PAD))
+                .flex()
+                .gap(k.px(TEAM_GAP))
+                .child(members)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h(k.px(TEAM_CARD_HEIGHT))
+                        .flex()
+                        .flex_col()
+                        .gap(k.px(8.0))
+                        .child(shared)
+                        .child(pool),
+                ),
+        );
+    div()
+        .w(k.px(TEAM_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(panel)
+        .into_any_element()
+}
+
 /// The release's stage, or `None` when its notes name no scene: the scene
 /// rising from the bottom edge of a grain field in the release's tint. `top_radius` and `bottom_radius` are the frame's rounding, which
 /// the field's cells stay inside.
@@ -2936,6 +3222,10 @@ fn stage(
         ),
         "chat-move" => (
             chat_move_scene(theme, fit_scale(k, height, MOVE_HEIGHT)),
+            None,
+        ),
+        "team-workspaces" => (
+            team_workspaces_scene(theme, fit_scale(k, height, TEAM_HEIGHT)),
             None,
         ),
         _ => return None,
@@ -3612,7 +3902,7 @@ mod tests {
     use super::*;
 
     /// Scene names usable in `whats-new.json`; each needs an arm in [`stage`].
-    const SCENES: [&str; 12] = [
+    const SCENES: [&str; 13] = [
         "update-channel",
         "model-picker",
         "computer-approval",
@@ -3625,6 +3915,7 @@ mod tests {
         "cloud-handoff",
         "pr-status",
         "chat-move",
+        "team-workspaces",
     ];
 
     /// Release guard: the version being built and the newest changelog
@@ -3683,5 +3974,18 @@ mod tests {
         );
         assert!(MOVE_WIDTH <= STAGE_DESIGN_WIDTH);
         assert!(MOVE_CARD_WIDTH + HANDOFF_BASE_WIDTH < MOVE_WIDTH);
+    }
+
+    #[test]
+    fn team_workspaces_scene_fits_short_stages_and_its_width() {
+        assert_eq!(fit_scale(Scale(1.0), STAGE_HEIGHT, TEAM_HEIGHT).0, 1.0);
+        let compact = fit_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT, TEAM_HEIGHT).0;
+        assert!(
+            (TEAM_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
+            "team workspaces scene overflows the sidebar thumbnail"
+        );
+        assert!(TEAM_WIDTH <= STAGE_DESIGN_WIDTH);
+        assert!(TEAM_MEMBERS_WIDTH + TEAM_GAP + 2.0 * TEAM_PAD < TEAM_WIDTH);
+        assert!(TEAM_SHARED_HEIGHT + 8.0 + 40.0 <= TEAM_CARD_HEIGHT);
     }
 }
