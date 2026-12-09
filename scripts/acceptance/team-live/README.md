@@ -17,10 +17,10 @@ All service URLs use 127.0.0.1. The API binary built with `local-acceptance` req
 | 55439 | PostgreSQL |
 | 18540 | Cloud API |
 | 18541 | Fixture services |
-| 18550–18554 | Browser engines for Alice, Bruno, Chen, Dana and Eli |
-| 18560–18564 | CLI engine RPC for those profiles |
+| 18550–18555 | Browser engines for Alice, Bruno, Chen, Dana, Eli and Fay |
+| 18560–18565 | CLI engine RPC for those profiles |
 
-The directory starts with Alice as owner, Chen as billing, Dana as developer and Eli as admin. Use the API invite check to invite Bruno as a member. The local directory accepts the invitation on Bruno's behalf. The remaining checks use the real cloud API. Alice and Bruno have separately enrolled connector profiles.
+The directory starts with Alice as owner, Chen as billing, Dana as developer and Eli as admin. Use the API invite check to invite Bruno as a member. The local directory accepts the invitation on Bruno's behalf. Fay starts with no workspace membership for the desktop invitation flow. The remaining checks use the real cloud API. Alice and Bruno have separately enrolled connector profiles.
 
 ```sh
 python3 scripts/acceptance/team-live/checks.py invite

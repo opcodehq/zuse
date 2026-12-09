@@ -416,6 +416,9 @@ pub const GIT_WORKSPACE_ACTION: &str = "GitWorkspaceAction";
 
 /// Account-scoped cloud administration; handled by the host authority.
 pub const CLOUD_WORKSPACE_TEAM: &str = "CloudWorkspaceTeam";
+pub const CLOUD_WORKSPACE_INVITATIONS_RECEIVED: &str = "CloudWorkspaceInvitationsReceived";
+pub const CLOUD_WORKSPACE_INVITATION_ACCEPT: &str = "CloudWorkspaceInvitationAccept";
+pub const CLOUD_WORKSPACE_INVITATION_DECLINE: &str = "CloudWorkspaceInvitationDecline";
 pub const CLOUD_WORKSPACE_MEMBER_UPDATE: &str = "CloudWorkspaceMemberUpdate";
 pub const CLOUD_WORKSPACE_INVITE: &str = "CloudWorkspaceInvite";
 pub const CLOUD_WORKSPACE_INVITE_RESEND: &str = "CloudWorkspaceInviteResend";

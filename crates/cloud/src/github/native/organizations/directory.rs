@@ -89,6 +89,29 @@ impl WorkosDirectory {
         serde_json::from_slice(&bytes)
             .map_err(|_| ApiError::unavailable("organizations_invalid_response"))
     }
+    pub(crate) async fn user(&self, id: &str) -> Result<Value, ApiError> {
+        self.request(Method::GET, self.endpoint(&["user_management", "users", id]), None)
+            .await
+    }
+
+    pub(crate) async fn invitation(&self, id: &str) -> Result<Value, ApiError> {
+        self.request(Method::GET, self.endpoint(&["user_management", "invitations", id]), None)
+            .await
+    }
+
+    pub(crate) async fn invitation_action(
+        &self,
+        id: &str,
+        action: &'static str,
+    ) -> Result<Value, ApiError> {
+        self.request(
+            Method::POST,
+            self.endpoint(&["user_management", "invitations", id, action]),
+            None,
+        )
+        .await
+    }
+
     pub(crate) fn endpoint(&self, segments: &[&str]) -> Url {
         let mut url = self.origin.clone();
         url.path_segments_mut()

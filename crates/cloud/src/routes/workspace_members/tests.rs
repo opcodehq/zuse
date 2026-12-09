@@ -443,3 +443,231 @@ async fn owner_changes_are_serialized_and_cross_workspace_targets_are_rejected()
         .unwrap();
     admin.close().await;
 }
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn invitation_inbox_and_acceptance_follow_verified_recipient_and_seat_authority() {
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use tower::ServiceExt;
+
+    let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").unwrap();
+    let mut scoped = reqwest::Url::parse(&url).unwrap();
+    assert!(matches!(scoped.host_str(), Some("localhost" | "127.0.0.1")));
+    let admin = sqlx::PgPool::connect(&url).await.unwrap();
+    let schema = format!("workspace_invites_{}", uuid::Uuid::new_v4().simple());
+    sqlx::raw_sql(&format!("CREATE SCHEMA {schema}"))
+        .execute(&admin)
+        .await
+        .unwrap();
+    scoped
+        .query_pairs_mut()
+        .append_pair("options", &format!("-csearch_path={schema}"));
+    let pool = sqlx::PgPool::connect(scoped.as_str()).await.unwrap();
+    for migration in [
+        include_str!("../../../migrations/0069_workspace_agreements.sql"),
+        include_str!("../../../migrations/0070_workspace_memberships.sql"),
+    ] {
+        sqlx::raw_sql(migration).execute(&pool).await.unwrap();
+    }
+    let now = chrono::Utc::now();
+    let invitations: Roster = Arc::new(Mutex::new([
+        ("join", "new-team", "fay@example.test", "pending", true),
+        ("paid", "paid-team", "fay@example.test", "pending", true),
+        ("expired", "new-team", "fay@example.test", "pending", false),
+        ("revoked", "new-team", "fay@example.test", "revoked", true),
+        ("decline", "new-team", "fay@example.test", "pending", true),
+        ("other", "new-team", "other@example.test", "pending", true),
+    ].into_iter().map(|(id, org, email, state, current)| {
+        let expires = now + chrono::Duration::days(if current { 1 } else { -1 });
+        json!({"id":id,"organization_id":org,"email":email,"state":state,"expires_at":expires.to_rfc3339(),
+            "token":"directory-only","accept_invitation_url":"https://example.test/directory-only",
+            "inviter_user_id":"inbox-inviter","role_slug":"developer"})
+    }).collect()));
+    let roster: Roster = Default::default();
+    type Fixture = (Roster, Roster);
+    let directory = Router::new()
+        .route("/user_management/users/{id}", get(|Path(id): Path<String>| async move {
+            Json(json!({"id":id,"first_name":"Alice","last_name":"River",
+                "email":if id == "unverified" {"fay@example.test".into()} else {format!("{id}@example.test")},
+                "email_verified":id != "unverified"}))
+        }))
+        .route("/organizations/{id}", get(|Path(id): Path<String>| async move {
+            Json(json!({"id":id,"name":if id == "paid-team" {"Paid Team"} else {"New Team"}}))
+        }))
+        .route("/user_management/invitations", get(
+            |State((invites, _)): State<Fixture>, Query(query): Query<std::collections::HashMap<String, String>>| async move {
+                assert_eq!(query["email"], "fay@example.test");
+                // Even an overbroad directory response must never leak another recipient's invite.
+                Json(json!({"data":*invites.lock().unwrap(),"list_metadata":{"after":null}}))
+            }))
+        .route("/user_management/invitations/{id}", get(
+            |State((invites, _)): State<Fixture>, Path(id): Path<String>| async move {
+                Json(invites.lock().unwrap().iter().find(|row| row["id"] == id).unwrap().clone())
+            }))
+        .route("/user_management/invitations/{id}/{action}", post(
+            |State((invites, members)): State<Fixture>, Path((id, action)): Path<(String, String)>| async move {
+                let mut invites = invites.lock().unwrap();
+                let row = invites.iter_mut().find(|row| row["id"] == id).unwrap();
+                assert_eq!(row["state"], "pending");
+                if action == "accept" {
+                    row["state"] = json!("accepted");
+                    row["accepted_user_id"] = json!("fay");
+                    members.lock().unwrap().push(json!({
+                        "id":format!("{id}-membership"),"organization_id":row["organization_id"],
+                        "user_id":"fay","status":"active","role":{"slug":row["role_slug"]},
+                    }));
+                } else {
+                    assert_eq!(action, "revoke");
+                    row["state"] = json!("revoked");
+                }
+                Json(row.clone())
+            }))
+        .route("/user_management/organization_memberships", get(
+            |State((_, roster)): State<Fixture>| async move {
+                Json(json!({"data":*roster.lock().unwrap(),"list_metadata":{"after":null}}))
+            }))
+        .with_state((invitations.clone(), roster.clone()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin =
+        reqwest::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, directory).await.unwrap() });
+    let mut store = crate::store::Store::from_pool(pool.clone());
+    store.workspace_directory = Some(Arc::new(WorkosDirectory::fixture(origin)));
+    let state = AppState {
+        store,
+        identity: Arc::new(FixtureIdentity(roster.clone())),
+        organizations_enabled: true,
+        organization_ids: Arc::new(vec![]),
+        runtime: None,
+        gateway: Arc::new(crate::gateway::Hub::default()),
+    };
+    let router = routes().with_state(state.clone());
+    let call = |user: &'static str, path: &'static str, invitation: Option<&'static str>| {
+        let router = router.clone();
+        async move {
+            let request = Request::builder()
+                .method(if invitation.is_some() { "POST" } else { "GET" })
+                .uri(path)
+                .header("authorization", format!("Bearer {user}"))
+                .header("x-zuse-workspace", "organization:ignored")
+                .header("content-type", "application/json")
+                .body(match invitation {
+                    Some(id) => Body::from(json!({"invitationId":id}).to_string()),
+                    None => Body::empty(),
+                })
+                .unwrap();
+            let response = router.oneshot(request).await.unwrap();
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+            (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+        }
+    };
+    const INBOX: &str = "/v1/workspaces/invitations";
+    const ACCEPT: &str = "/v1/workspaces/invitations/accept";
+    const DECLINE: &str = "/v1/workspaces/invitations/decline";
+
+    let (status, inbox) = call("fay", INBOX, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let rows = inbox["invitations"].as_array().unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["join", "paid", "decline"]
+    );
+    assert_eq!(rows[0]["workspaceName"], "New Team");
+    assert_eq!(rows[0]["inviterName"], "Alice River");
+    assert_eq!(rows[0]["role"], "developer");
+    assert!(rows[0]["expiresAt"].is_string());
+    assert!(!inbox.to_string().contains("directory-only"));
+    assert_eq!(
+        call("unverified", INBOX, None).await.1["invitations"],
+        json!([])
+    );
+
+    for (account, invitation) in [
+        ("other", "join"),
+        ("unverified", "join"),
+        ("fay", "expired"),
+        ("fay", "revoked"),
+    ] {
+        assert_eq!(
+            call(account, ACCEPT, Some(invitation)).await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+    assert_eq!(
+        call("other", DECLINE, Some("decline")).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call("fay", DECLINE, Some("decline")).await.1["declined"],
+        true
+    );
+    assert_eq!(
+        call("fay", ACCEPT, Some("decline")).await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    let (first, retry) = tokio::join!(
+        call("fay", ACCEPT, Some("join")),
+        call("fay", ACCEPT, Some("join"))
+    );
+    assert_eq!(first.0, StatusCode::OK);
+    assert_eq!(first, retry);
+    assert_eq!(first.1["workspace"]["membershipId"], "join-membership");
+    assert_eq!(roster.lock().unwrap().len(), 1);
+    assert!(
+        state
+            .store
+            .registered_workspace_organization("new-team")
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        call("fay", "/v1/workspaces", None).await.1["workspaces"][0]["id"],
+        "new-team"
+    );
+
+    sqlx::raw_sql("INSERT INTO zuse_brokeboy_agreement_terms(plan_id,terms,created_at)
+        VALUES('seat-test','{\"seatPriceMicros\":1000000}',0);
+        INSERT INTO zuse_brokeboy_workspace_agreements(account_id,revision,plan_id,effective_at,idempotency_key,request,reason,created_at)
+        VALUES('organization:paid-team',1,'seat-test',0,'fixture','{}','fixture',0);")
+        .execute(&pool).await.unwrap();
+    let (status, receipt) = call("fay", ACCEPT, Some("paid")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(receipt["error"], "workspace_seat_payment_pending");
+    let mut paid_headers = headers("fay");
+    paid_headers.insert(
+        "x-zuse-workspace",
+        HeaderValue::from_static("organization:paid-team"),
+    );
+    assert_eq!(
+        state
+            .access(&paid_headers, AccessKind::Content)
+            .await
+            .err()
+            .unwrap()
+            .code,
+        "workspace_seat_payment_pending"
+    );
+    sqlx::raw_sql("INSERT INTO zuse_workspace_seat_grants VALUES('paid-team','paid-membership','seat-test',0)")
+        .execute(&pool).await.unwrap();
+    assert_eq!(call("fay", ACCEPT, Some("paid")).await.0, StatusCode::OK);
+    assert!(
+        state
+            .access(&paid_headers, AccessKind::Content)
+            .await
+            .is_ok()
+    );
+    assert_eq!(roster.lock().unwrap().len(), 2);
+    server.abort();
+    pool.close().await;
+    sqlx::raw_sql(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&admin)
+        .await
+        .unwrap();
+}

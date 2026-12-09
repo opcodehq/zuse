@@ -737,8 +737,16 @@ impl CloudApi {
                     Some("workspace_membership_preview_changed") => {
                         "The billing preview changed. Review a new preview before confirming."
                     }
+                    Some("workspace_seat_payment_pending") if path.get(2) == Some(&"invitations") => {
+                        "Your workspace seat is awaiting payment. Try again once payment completes."
+                    }
                     Some("workspace_seat_payment_pending") => {
                         "Seat payment is pending. Membership remains unchanged until payment completes."
+                    }
+                    Some("workspace_invitation_not_found" | "organization_resource_not_found")
+                        if path.get(2) == Some(&"invitations") =>
+                    {
+                        "This invitation is no longer available. Refresh invitations."
                     }
                     Some("workspace_member_not_found") => {
                         "This member is no longer active. Refresh workspace settings."
@@ -1512,6 +1520,9 @@ impl CloudApi {
             | zuse_protocol::methods::CLOUD_WORKSPACE_INVITE_REVOKE
             | zuse_protocol::methods::CLOUD_WORKSPACE_CLEANUP
             | zuse_protocol::methods::CLOUD_WORKSPACE_LIST
+            | zuse_protocol::methods::CLOUD_WORKSPACE_INVITATIONS_RECEIVED
+            | zuse_protocol::methods::CLOUD_WORKSPACE_INVITATION_ACCEPT
+            | zuse_protocol::methods::CLOUD_WORKSPACE_INVITATION_DECLINE
             | zuse_protocol::methods::CLOUD_WORKSPACE_CREATE
             | zuse_protocol::methods::CLOUD_WORKSPACE_DEFAULT
             | zuse_protocol::methods::CLOUD_WORKSPACE_AGREEMENT
@@ -1693,6 +1704,21 @@ impl CloudApi {
                     }
                     zuse_protocol::methods::CLOUD_WORKSPACE_LIST => {
                         path[1] = "workspaces".into();
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_INVITATIONS_RECEIVED
+                    | zuse_protocol::methods::CLOUD_WORKSPACE_INVITATION_ACCEPT
+                    | zuse_protocol::methods::CLOUD_WORKSPACE_INVITATION_DECLINE => {
+                        use zuse_protocol::methods::*;
+                        path[1] = "workspaces".into();
+                        path.push("invitations".into());
+                        if method != CLOUD_WORKSPACE_INVITATIONS_RECEIVED {
+                            path.push(if method == CLOUD_WORKSPACE_INVITATION_ACCEPT {
+                                "accept".into()
+                            } else {
+                                "decline".into()
+                            });
+                            body = Some(params);
+                        }
                     }
                     zuse_protocol::methods::CLOUD_WORKSPACE_CREATE => {
                         path[1] = "workspaces".into();

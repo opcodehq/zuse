@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Loopback substitutes for directory, object storage, models and payments."""
 import base64
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -16,7 +16,7 @@ from uuid import uuid4
 from metering import UsageReports
 
 PEOPLE = {"alice": "owner", "bruno": "member", "chen": "billing",
-          "dana": "developer", "eli": "admin"}
+          "dana": "developer", "eli": "admin", "fay": None}
 CLIENT = "client_team_live"
 WORKSPACE = "org_team_live"
 SOLO_WORKSPACE = "org_team_live_solo"
@@ -29,7 +29,7 @@ def b64(value):
 
 def user(person):
     return {"id": f"user_{person}", "email": f"{person}@example.test",
-            "first_name": person.title(), "last_name": None}
+            "first_name": person.title(), "last_name": None, "email_verified": True}
 
 
 def run(*command, **kwargs):
@@ -49,7 +49,7 @@ class Services:
                      SOLO_WORKSPACE: {"id": SOLO_WORKSPACE, "name": "Dana’s solo workspace"}}
         self.members = {}
         for person, role in PEOPLE.items():
-            if person != "bruno":
+            if role and person != "bruno":
                 self.add_member(WORKSPACE, user(person)["id"], role)
         self.add_member(SOLO_WORKSPACE, user("dana")["id"], "owner")
         self.invites = {}
@@ -70,6 +70,11 @@ class Services:
             for key, value in json.loads(self.snapshot.read_text()).items():
                 if key in self.persistent:
                     setattr(self, key, value)
+            if "fay" not in self.tokens:
+                self.users["user_fay"] = user("fay")
+                self.tokens["fay"] = secrets.token_hex(24)
+            for profile in self.users.values():
+                profile.setdefault("email_verified", True)
 
     def save(self):
         temporary = self.snapshot.with_suffix(".tmp")
@@ -170,10 +175,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/fixture/accept" and method == "POST":
             inv = server.invites.get(body.get("invitationId"))
             profile = server.users.get(body.get("userId"))
-            if not inv or not profile or inv["state"] != "pending" or inv["email"] != profile["email"]:
-                return send(409, {"error": "invitation_invalid"})
-            inv["state"] = "accepted"
-            return send(200, server.add_member(inv["organization_id"], profile["id"], "member"))
+            member = self.accept_invitation(server, inv, profile)
+            return send(200, member) if member else send(409, {"error": "invitation_invalid"})
         if parts[0] in ("organizations", "user_management"):
             if self.headers.get("Authorization") != "Bearer sk_team_live_directory":
                 return send(401, {"error": "directory_auth_required"})
@@ -286,6 +289,18 @@ class Handler(BaseHTTPRequestHandler):
                 org["name"] = body["name"]
         return send(200 if org else 404, org)
 
+    def accept_invitation(self, server, invitation, profile):
+        if (not invitation or not profile or invitation["state"] != "pending"
+                or invitation["email"].lower() != profile["email"].lower()
+                or datetime.fromisoformat(invitation["expires_at"]) <= datetime.now(timezone.utc)):
+            return None
+        invitation.update(state="accepted", accepted_user_id=profile["id"])
+        org = invitation["organization_id"]
+        existing = next((row for row in server.members.values()
+                         if row["organization_id"] == org and row["user_id"] == profile["id"]
+                         and row["status"] == "active"), None)
+        return existing or server.add_member(org, profile["id"], invitation["role_slug"])
+
     def directory(self, server, method, parts, query, body):
         send = self.answer
         resource, *rest = parts
@@ -296,7 +311,8 @@ class Handler(BaseHTTPRequestHandler):
         if method == "GET" and not rest:
             values = [row for row in records.values()
                       if all(row.get(key) == val for key, val in query.items()
-                             if key in ("user_id", "organization_id", "email"))]
+                             if key in ("user_id", "organization_id"))
+                      and ("email" not in query or row["email"].lower() == query["email"].lower())]
             return send(200, {"data": values, "list_metadata": {"after": None}})
         if method == "GET":
             value = records.get(rest[0])
@@ -305,7 +321,8 @@ class Handler(BaseHTTPRequestHandler):
             return send(201, server.add_member(body["organization_id"], body["user_id"], body["role_slug"]))
         if method == "POST" and resource == "invitations" and not rest:
             invitation = {"id": "inv_" + uuid4().hex, "state": "pending", **body,
-                          "expires_at": datetime.now(timezone.utc).isoformat()}
+                          "token": secrets.token_urlsafe(24),
+                          "expires_at": (datetime.now(timezone.utc) + timedelta(days=7)).isoformat()}
             records[invitation["id"]] = invitation
             return send(201, invitation)
         if rest and rest[0] in records:
@@ -313,7 +330,14 @@ class Handler(BaseHTTPRequestHandler):
             if method == "DELETE":
                 records.pop(rest[0])
                 return send(204)
-            if rest[1:] == ["revoke"]:
+            if rest[1:] == ["accept"] and resource == "invitations":
+                profile = next((p for p in server.users.values()
+                                if p["email"].lower() == row["email"].lower()), None)
+                if not self.accept_invitation(server, row, profile):
+                    return send(409, {"error": "invitation_invalid"})
+            elif rest[1:] == ["revoke"]:
+                if row["state"] != "pending":
+                    return send(409, {"error": "invitation_invalid"})
                 row["state"] = "revoked"
             elif rest[1:] == ["resend"]:
                 if row["state"] != "pending":

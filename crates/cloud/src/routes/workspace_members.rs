@@ -44,6 +44,7 @@ pub(super) fn routes() -> Router<AppState> {
             get(list_workspaces).post(create_workspace),
         )
         .route("/v1/workspaces/default", post(default_workspace))
+        .merge(incoming::routes())
         .route("/v1/workspace/team", get(team))
         .route("/v1/workspace/agreement", get(agreement))
         .route("/v1/workspace/admission", post(admission))
@@ -246,6 +247,7 @@ async fn change_pending_invitation(
     )
     .await
 }
+mod incoming;
 mod transition;
 pub(crate) use transition::require_content_membership;
 
@@ -426,6 +428,7 @@ async fn provision(
         || name.chars().count() > 64
         || body.idempotency_key.is_empty()
         || body.idempotency_key.len() > 128
+        || body.idempotency_key.starts_with("accepted-invitation:")
     {
         return Err(ApiError::bad_request("invalid_workspace_request"));
     }

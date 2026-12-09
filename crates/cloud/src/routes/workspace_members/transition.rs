@@ -41,6 +41,40 @@ pub(super) async fn locked(
     Ok(conn)
 }
 
+/// The directory atomically consumes an invitation and activates its membership.
+pub(super) async fn accept_invitation(
+    conn: &mut PgConnection,
+    directory: &WorkosDirectory,
+    organization: &str,
+    user: &str,
+    invitation: &str,
+    pending: bool,
+) -> Result<Member, ApiError> {
+    let mut tx = conn.begin().await?;
+    super::super::workspace_administration::lock_open(&mut tx, organization).await?;
+    if pending {
+        let accepted = directory.invitation_action(invitation, "accept").await?;
+        if accepted["id"] != invitation
+            || accepted["state"] != "accepted"
+            || accepted["accepted_user_id"] != user
+            || accepted["organization_id"] != organization
+        {
+            return Err(ApiError::unavailable("organizations_invalid_response"));
+        }
+    }
+    let member = directory
+        .members(organization)
+        .await?
+        .into_iter()
+        .find(|member| {
+            member.organization_id == organization
+                && member.user_id == user
+                && member.status == "active"
+        })
+        .ok_or_else(|| ApiError::not_found("workspace_member_not_found"))?;
+    tx.commit().await?;
+    Ok(member)
+}
 async fn preserve_owner(
     conn: &mut PgConnection,
     organization: &str,

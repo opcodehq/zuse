@@ -152,6 +152,9 @@ fn unbound_control(method: &str) -> bool {
             | methods::CLOUD_WORKSPACE_CREATE
             | methods::CLOUD_WORKSPACE_DEFAULT
             | methods::CLOUD_WORKSPACE_TEAM
+            | methods::CLOUD_WORKSPACE_INVITATIONS_RECEIVED
+            | methods::CLOUD_WORKSPACE_INVITATION_ACCEPT
+            | methods::CLOUD_WORKSPACE_INVITATION_DECLINE
             | methods::CLOUD_MODEL_POLICY
             | methods::CLOUD_MODEL_POLICY_UPDATE
             | methods::CLOUD_MODEL_PREFERENCES

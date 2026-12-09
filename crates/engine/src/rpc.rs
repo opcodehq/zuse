@@ -2640,6 +2640,9 @@ impl EngineRpc {
         let personal_connection_control = matches!(
             method,
             methods::CLOUD_ACCOUNT_STATUS
+                | methods::CLOUD_WORKSPACE_INVITATIONS_RECEIVED
+                | methods::CLOUD_WORKSPACE_INVITATION_ACCEPT
+                | methods::CLOUD_WORKSPACE_INVITATION_DECLINE
                 | methods::CLOUD_ACCOUNT_SIGN_IN
                 | methods::CLOUD_ACCOUNT_SIGN_OUT
                 | methods::LIST_AGENT_ACCOUNTS
