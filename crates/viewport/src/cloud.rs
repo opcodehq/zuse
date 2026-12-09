@@ -347,9 +347,12 @@ mod admission_tests {
                     Some("new-model")
                 );
                 assert!(view.cloud.notice.is_none());
+                assert!(view.cloud.history_request.is_none(), "a matching validator completes the request");
+                assert!(!view.pending.contains_key(&req_id));
 
                 // Mismatched cursor triggers an unconditional CLOUD_HISTORY refresh without knownCursor.
                 view.cloud.history_request = Some(999);
+                view.pending.insert(999, methods::CLOUD_HISTORY.into());
                 assert!(view.receive_cloud(
                     &json!({
                         "id": 999,
@@ -374,6 +377,10 @@ mod admission_tests {
                 assert_eq!(refetch["method"], methods::CLOUD_HISTORY);
                 assert!(refetch["params"].get("knownCursor").is_none());
                 assert_eq!(refetch["params"]["sessionId"], "sess-1");
+                let refetch_id = refetch["id"].as_u64().unwrap();
+                assert!(!view.pending.contains_key(&999), "the finished request is retired");
+                assert_eq!(view.cloud.history_request, Some(refetch_id));
+                assert!(view.pending.contains_key(&refetch_id));
             })
             .unwrap();
     }
@@ -1350,7 +1357,7 @@ impl WorkspaceView {
                             .unbounded_send(json!({"connection":"connected","epoch":epoch}));
                     }
                 }
-                5 => {
+                5 => 'history: {
                     if value["accountId"].as_str() != self.cloud.account.as_deref()
                         || value["organizationId"].as_str() != self.cloud.organization.as_deref()
                         || value["apiOrigin"].as_str().is_some_and(|origin| {
@@ -1429,7 +1436,9 @@ impl WorkspaceView {
                             self.cloud.notice = None;
                             self.cloud.refresh_cached = true;
                             self.attach_running_cloud_history(frame, value);
-                            return true;
+                            // Fall through to the shared completion below so the
+                            // request slot clears and Load Earlier stays usable.
+                            break 'history;
                         } else if let Some(target) = &self.cloud.target {
                             let mut body = json!({
                                 "workspaceId": target["workspaceId"],
@@ -1443,8 +1452,12 @@ impl WorkspaceView {
                             {
                                 body["sessionId"] = json!(session);
                             }
+                            // Retire the finished request without clearing the
+                            // slot, which now belongs to the refetch.
+                            self.pending.remove(&id);
                             self.cloud.history_request =
                                 Some(self.call(methods::CLOUD_HISTORY, body));
+                            cx.notify();
                             return true;
                         }
                     }

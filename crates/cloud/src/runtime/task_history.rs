@@ -427,9 +427,22 @@ impl RuntimeControl {
                     .ok_or_else(invalid)?
                     .to_owned();
                 let version = head["cursor"]["version"].as_i64().ok_or_else(invalid)?;
-                if orig_before.is_none()
+                let cursor = format!("{generation}:{epoch}:{version}");
+                // `not-modified` must describe what a full read would serve. A gap in
+                // the opening page sends that read to the object checkpoint, which can
+                // be newer than this row, so only answer from the validator when the
+                // opening page is complete. Counting key-only rows skips decryption.
+                let known_page_complete = if orig_before.is_none()
                     && known_cursor_matches(&options, generation, &epoch, version)
                 {
+                    let expected = (before - 1).min(64);
+                    let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM zuse_rust_task_history_messages WHERE workspace_id=$1 AND session_id=$2 AND message_sequence>=$3 AND message_sequence<$4 AND projection_cursor=$5")
+                        .bind(id).bind(session).bind(before - expected).bind(before).bind(&cursor).fetch_one(&mut *tx).await?;
+                    stored == expected
+                } else {
+                    false
+                };
+                if known_page_complete {
                     json!({
                         "source": "not-modified",
                         "sessionId": session,
@@ -442,7 +455,6 @@ impl RuntimeControl {
                     if let Some(config) = &saved_config {
                         overlay_saved_config(&mut head, session, config);
                     }
-                    let cursor = format!("{generation}:{epoch}:{version}");
                     let records = sqlx::query("SELECT message_sequence,ciphertext FROM zuse_rust_task_history_messages WHERE workspace_id=$1 AND session_id=$2 AND message_sequence<$3 AND projection_cursor=$4 ORDER BY message_sequence DESC LIMIT 64")
                         .bind(id).bind(session).bind(before).bind(cursor).fetch_all(&mut *tx).await?;
                     let mut next = before - 1;
@@ -662,14 +674,14 @@ mod tests {
 
     #[tokio::test]
     async fn workspace_public_view_masks_permissions_for_viewers_and_editors() {
-        let row = json!({
-            "workspace_id": "ws-1",
-            "account_id": "organization:org-1",
-            "request_config": {
+        let row = |state: &str, sandbox: Value, extra: Value| {
+            let mut config = json!({
                 "commandDeliveryMode": "server-admitted-v2",
                 "rustCommandAdmissionVersion": 2,
                 "rustCommandMailboxEnabled": true,
                 "runtimeRpcProtocol": zuse_protocol::cloud_gateway::RUST_RPC,
+                "runtimeGeneration": 1,
+                "rustRuntimeStorage": {"storageIncarnationId": "inc-1"},
                 "sharingPolicy": {
                     "audience": "organization",
                     "permission": "view",
@@ -677,22 +689,67 @@ mod tests {
                     "creatorMembershipId": "mem-owner",
                     "grants": [],
                     "revision": 1
-                },
-                "allocationRecovery": {"retryAvailable": true},
-                "runtimeRepairAvailable": true
+                }
+            });
+            for (key, value) in extra.as_object().unwrap() {
+                config[key] = value.clone();
             }
-        });
-        let editor = Access {
+            json!({
+                "workspace_id": "ws-1",
+                "account_id": "organization:org-1",
+                "state": state,
+                "desired_state": "ready",
+                "provider_sandbox_id": sandbox,
+                "request_config": config
+            })
+        };
+        // A rejected first start the owner may retry.
+        let retry_row = row(
+            "provisioning",
+            Value::Null,
+            json!({
+                "rustAllocationOperationId": "op-1",
+                "rustAllocationRejection": {
+                    "version": 1,
+                    "operationId": "op-1",
+                    "generation": 1,
+                    "storageIncarnationId": "inc-1",
+                    "reason": "rejected"
+                }
+            }),
+        );
+        // A ready computer with committed storage that supports repair.
+        let repair_row = row(
+            "ready",
+            json!("machine-1"),
+            json!({
+                "gatewayEpoch": 1,
+                "runtimeBootstrapReceipt": {"workspaceId": "ws-1", "generation": 1, "gatewayEpoch": 1},
+                "rustStorageEnrollment": {
+                    "phase": "committed",
+                    "generation": 1,
+                    "sourceSandboxId": "machine-1",
+                    "storageIncarnationId": "inc-1",
+                    "credentialKeyThumbprint": "credential",
+                    "signingKeyThumbprint": "signing"
+                },
+                "runtimeCredentialKeyThumbprint": "credential",
+                "runtimeSigningKeyThumbprint": "signing",
+                "rustRuntimeRepairVersion": 1,
+                "rustRuntimeSupervisorVersion": 1
+            }),
+        );
+        let access = |subject: &str, membership: &str| Access {
             actor: Principal {
-                account_id: "user-owner".into(),
+                account_id: subject.into(),
             },
             scope: Scope::Organization {
                 organization_id: "org-1".into(),
             },
             owner_id: "organization:org-1".into(),
             membership: Some(Membership {
-                id: "mem-owner".into(),
-                user_id: "user-owner".into(),
+                id: membership.into(),
+                user_id: subject.into(),
                 organization_id: "org-1".into(),
                 status: "active".into(),
                 role: MembershipRole {
@@ -700,39 +757,34 @@ mod tests {
                 },
             }),
         };
-        let editor_view = workspace_public_view(&editor, &row, None).await.unwrap();
-        assert_eq!(editor_view["computerRecreationCanEdit"], true);
-        assert_eq!(editor_view["computerRecreationAvailable"], false);
-        assert_eq!(editor_view["runtimeRepairCanEdit"], true);
-        assert_eq!(editor_view["taskCommandCanEdit"], true);
+        let editor = access("user-owner", "mem-owner");
+        let viewer = access("user-viewer", "mem-viewer");
 
-        let viewer = Access {
-            actor: Principal {
-                account_id: "user-viewer".into(),
-            },
-            scope: Scope::Organization {
-                organization_id: "org-1".into(),
-            },
-            owner_id: "organization:org-1".into(),
-            membership: Some(Membership {
-                id: "mem-viewer".into(),
-                user_id: "user-viewer".into(),
-                organization_id: "org-1".into(),
-                status: "active".into(),
-                role: MembershipRole {
-                    slug: "member".into(),
-                },
-            }),
-        };
-        let viewer_view = workspace_public_view(&viewer, &row, None).await.unwrap();
-        assert_eq!(viewer_view["computerRecreationCanEdit"], false);
-        assert_eq!(viewer_view["computerRecreationAvailable"], false);
-        assert_eq!(viewer_view["runtimeRepairCanEdit"], false);
-        assert_eq!(viewer_view["runtimeRepairAvailable"], false);
-        assert_eq!(viewer_view["taskCommandCanEdit"], false);
-        if viewer_view["allocationRecovery"].is_object() {
-            assert_eq!(viewer_view["allocationRecovery"]["retryAvailable"], false);
-        }
+        let editor_retry = workspace_public_view(&editor, &retry_row, None)
+            .await
+            .unwrap();
+        assert_eq!(editor_retry["allocationRecovery"]["retryAvailable"], true);
+        let editor_repair = workspace_public_view(&editor, &repair_row, None)
+            .await
+            .unwrap();
+        assert_eq!(editor_repair["computerRecreationCanEdit"], true);
+        assert_eq!(editor_repair["computerRecreationAvailable"], false);
+        assert_eq!(editor_repair["runtimeRepairCanEdit"], true);
+        assert_eq!(editor_repair["runtimeRepairAvailable"], true);
+        assert_eq!(editor_repair["taskCommandCanEdit"], true);
+
+        let viewer_retry = workspace_public_view(&viewer, &retry_row, None)
+            .await
+            .unwrap();
+        assert_eq!(viewer_retry["allocationRecovery"]["retryAvailable"], false);
+        let viewer_repair = workspace_public_view(&viewer, &repair_row, None)
+            .await
+            .unwrap();
+        assert_eq!(viewer_repair["computerRecreationCanEdit"], false);
+        assert_eq!(viewer_repair["computerRecreationAvailable"], false);
+        assert_eq!(viewer_repair["runtimeRepairCanEdit"], false);
+        assert_eq!(viewer_repair["runtimeRepairAvailable"], false);
+        assert_eq!(viewer_repair["taskCommandCanEdit"], false);
     }
 
     #[tokio::test]
@@ -925,6 +977,39 @@ mod tests {
             )
             .unwrap();
         assert_eq!(decoded.entries.len(), 6);
+        // A matching validator skips the message rows only while the opening
+        // page is complete; a gap must still reach the object checkpoint.
+        let known = TaskHistoryOptions {
+            known_generation: latest["head"]["runtimeGeneration"].as_i64(),
+            known_epoch: Some("real-engine-epoch".into()),
+            known_version: Some(4),
+            ..TaskHistoryOptions::default()
+        };
+        let unchanged = control
+            .task_history_with_options(&access, "computer", "session", None, false, known.clone())
+            .await
+            .unwrap();
+        assert_eq!(unchanged["source"], "not-modified");
+        let saved_cursor: String = sqlx::query_scalar(
+            "SELECT projection_cursor FROM zuse_rust_task_history_messages WHERE workspace_id='computer' AND session_id='session' AND message_sequence=40",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE zuse_rust_task_history_messages SET projection_cursor='gap' WHERE workspace_id='computer' AND session_id='session' AND message_sequence=40")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let gapped = control
+            .task_history_with_options(&access, "computer", "session", None, false, known)
+            .await
+            .unwrap();
+        assert_eq!(gapped["source"], "object-fallback");
+        sqlx::query("UPDATE zuse_rust_task_history_messages SET projection_cursor=$1 WHERE workspace_id='computer' AND session_id='session' AND message_sequence=40")
+            .bind(saved_cursor)
+            .execute(&pool)
+            .await
+            .unwrap();
         assert_eq!(
             control
                 .task_history(&access, "computer", "session", Some(999))

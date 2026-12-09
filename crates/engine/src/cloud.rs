@@ -2080,7 +2080,12 @@ impl CloudApi {
                             (Some(known), true)
                         } else {
                             #[cfg(not(target_arch = "wasm32"))]
-                            let cached = if before.is_none() && !self.hosted {
+                            // Only incremental callers accept a head-only reply, so a
+                            // full-history read must not send the engine's own validator.
+                            let cached = if before.is_none()
+                                && !self.hosted
+                                && params["incremental"] == true
+                            {
                                 history
                                     .cached_head(&token, id, session_param)
                                     .ok()
@@ -2169,11 +2174,11 @@ impl CloudApi {
                             }
                         }
                     };
-                let command_metadata = workspace_value
+                let mut command_metadata = workspace_value
                     .get("workspace")
                     .unwrap_or(&workspace_value)
                     .clone();
-                let workspace: Workspace =
+                let mut workspace: Workspace =
                     serde_json::from_value(workspace_value["workspace"].clone())
                         .or_else(|_| serde_json::from_value(workspace_value.clone()))?;
                 if let Some(reference) = params["toolBlobRef"].as_str() {
@@ -2204,7 +2209,10 @@ impl CloudApi {
                         == Some(zuse_protocol::cloud_gateway::RUST_RPC),
                     "This workspace requires a runtime update."
                 );
-                let session = requested_session.unwrap_or(&workspace.initial_session_id);
+                let session = requested_session
+                    .unwrap_or(&workspace.initial_session_id)
+                    .to_owned();
+                let session = session.as_str();
                 let history = match history_preloaded {
                     Some(history) => history,
                     None => self.scoped_history_reader(&account, organization.as_deref())?,
@@ -2273,7 +2281,9 @@ impl CloudApi {
                                 saved["registeredConversations"].clone();
                             reply["queuePaused"] = saved["queuePaused"].clone();
                             break 'history reply;
-                        } else if let Some(mut head) = reauthorized {
+                        } else if let Some(mut head) = reauthorized.filter(|head| {
+                            params["incremental"] == true || head.older_message_sequence.is_none()
+                        }) {
                             if !saved["savedConfig"].is_null() {
                                 zuse_model::cloud::overlay_saved_config(
                                     &mut head,
@@ -2294,7 +2304,10 @@ impl CloudApi {
                             break 'history reply;
                         } else {
                             // Local cache entry was absent/evicted and the viewport lacks a head:
-                            // fetch once without known-cursor validators.
+                            // fetch once without known-cursor validators. Ask for the
+                            // workspace again so the reply reflects current permissions.
+                            let mut retry_query = query.clone();
+                            retry_query.push(("includeWorkspace".into(), "true".into()));
                             saved_result = self
                                 .request_scoped(
                                     &token,
@@ -2309,9 +2322,17 @@ impl CloudApi {
                                     ],
                                     None,
                                     organization.as_deref(),
-                                    &query,
+                                    &retry_query,
                                 )
                                 .await;
+                            if let Ok(retry) = &saved_result {
+                                if let Ok(fresh) =
+                                    serde_json::from_value::<Workspace>(retry["workspace"].clone())
+                                {
+                                    workspace = fresh;
+                                    command_metadata = retry["workspace"].clone();
+                                }
+                            }
                         }
                     }
                 }
@@ -3383,6 +3404,28 @@ mod history_1rtt_tests {
         assert_eq!(server.requests.lock().unwrap().len(), 1);
         let engine_not_modified_bytes = *server.wire_bytes.lock().unwrap();
         assert!(engine_not_modified_bytes < dedup_bytes);
+
+        // A full-history read needs every page, so the engine's cached cursor
+        // must not turn it into a head-only `not-modified` reply.
+        server.requests.lock().unwrap().clear();
+        let full = api
+            .handle(
+                &auth,
+                methods::CLOUD_HISTORY,
+                json!({"workspaceId":"ws-1","sessionId":"sess-1"}),
+            )
+            .await
+            .unwrap();
+        assert!(full["notModified"].is_null());
+        assert!(
+            server
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(_, query)| !query.contains("knownGeneration")),
+            "full-history reads must not send the engine's cached validator"
+        );
 
         // Next read with explicit viewport `knownCursor` returns `notModified: true`.
         server.requests.lock().unwrap().clear();
