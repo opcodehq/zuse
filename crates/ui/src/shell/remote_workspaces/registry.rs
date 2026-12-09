@@ -4,6 +4,15 @@ use super::*;
 use crate::computers::saved::{self, CachedChat, SavedRecipe};
 use sha2::{Digest, Sha256};
 
+/// A saved route, resolved against what is connected now.
+enum SavedRoute {
+    Ready(crate::state::RouteTarget),
+    /// What grants it is still starting.
+    Waiting,
+    /// Not usable this session (another account, a broken link); kept saved.
+    Unusable,
+}
+
 impl Shell {
     pub(in crate::shell) fn restore_computers(&mut self, cx: &mut Context<Self>) {
         if self.sidebar_owner.is_some() {
@@ -13,75 +22,66 @@ impl Shell {
             crate::toast::error(cx, "Saved computer connections could not be read.");
         }
         self.watch_account_computers(cx);
+        // Carry chats saved under keys that merged into another computer.
+        let aliases = std::mem::take(&mut self.computers.saved.migrated_aliases);
+        if saved::rename_chat_keys(&mut self.settings.closed_thread_conversations, &aliases) {
+            self.schedule_save(cx);
+        }
         let pending = std::mem::take(&mut self.computers.saved.pending);
         for saved in pending {
-            if self.computers.position(&saved.key).is_some() {
+            if std::iter::once(&saved.key)
+                .chain(&saved.aliases)
+                .any(|key| self.computers.position(key).is_some())
+            {
                 continue;
             }
-            let target = match &saved.recipe {
-                SavedRecipe::Paired { link } => zuse_remote::PairedTarget::parse_link(link)
-                    .ok()
-                    .map(crate::state::RemoteTarget::Paired),
-                SavedRecipe::Account {
-                    subject,
-                    environment,
-                    label,
-                    controller,
-                } => {
-                    let state = self
-                        .computers
-                        .iter()
-                        .find(|computer| &computer.key == controller)
-                        .map(|computer| computer.state.clone());
-                    state.and_then(|state| {
-                        let state = state.read(cx);
-                        if state
-                            .cloud_account
-                            .as_ref()
-                            .and_then(|account| account["user"]["id"].as_str())
-                            != Some(subject.as_str())
-                        {
-                            return None;
-                        }
-                        Some(crate::state::RemoteTarget::Account(
-                            crate::state::AccountTarget {
-                                controller: state.engine()?.clone(),
-                                subject: subject.clone(),
-                                environment: environment.clone(),
-                                label: label.clone(),
-                            },
-                        ))
-                    })
-                }
+            let mut routes = crate::state::ComputerRoutes {
+                device: saved.device().map(str::to_owned),
+                routes: Vec::new(),
             };
-            let Some(target) = target else {
+            let mut unresolved = Vec::new();
+            let mut waiting = false;
+            for recipe in saved.routes() {
+                match self.saved_route(recipe, cx) {
+                    SavedRoute::Ready(route) => routes = routes.with(route),
+                    SavedRoute::Waiting => {
+                        waiting = true;
+                        unresolved.push(recipe.clone());
+                    }
+                    SavedRoute::Unusable => unresolved.push(recipe.clone()),
+                }
+            }
+            // Wait for the account that grants a route while it is still
+            // starting, so the computer connects with all its routes.
+            if routes.routes.is_empty() || waiting {
                 self.computers.saved.pending.push(saved);
                 continue;
-            };
+            }
             let active = self.computers.focus();
             let saved_offline = saved.snapshot.seen_at.is_some();
-            self.open_remote_workspace(target, cx);
-            if let Some(workspace) = self
-                .computers
-                .remote()
-                .iter()
-                .find(|workspace| workspace.key == saved.key)
-            {
+            let index = self.open_remote_computer(
+                saved.key.clone(),
+                saved.label.clone(),
+                routes,
+                saved.aliases.clone(),
+                cx,
+            );
+            if let Some(remote) = index.and_then(|index| self.computers.remote_mut(index)) {
+                remote.saved_routes = unresolved;
                 let cached = saved::read_transcript(&self.boot.data_dir, &saved.key)
                     .filter(|cached| saved.snapshot.selected.as_ref() == Some(&cached.chat));
                 let as_of = self.computers.cached_as_of(&saved.snapshot);
-                workspace.surface.update(cx, |shell, cx| {
-                    shell.state.update(cx, |state, cx| {
-                        state.cached_as_of = as_of;
-                        state.local_device_id = saved.snapshot.device;
-                        state.spaces = saved.snapshot.spaces;
-                        state.chats = saved.snapshot.chats;
-                        state.selected_chat = saved.snapshot.selected;
-                        if let Some(cached) = cached {
-                            state.show_cached_transcript(cached.entries);
-                        }
-                        cx.notify();
-                    });
+                let state = self.computers.remote()[index.unwrap()].state.clone();
+                state.update(cx, |state, cx| {
+                    state.cached_as_of = as_of;
+                    state.local_device_id = saved.snapshot.device;
+                    state.spaces = saved.snapshot.spaces;
+                    state.chats = saved.snapshot.chats;
+                    state.selected_chat = saved.snapshot.selected;
+                    if let Some(cached) = cached {
+                        state.show_cached_transcript(cached.entries);
+                    }
+                    cx.notify();
                 });
             }
             if saved_offline
@@ -98,8 +98,58 @@ impl Shell {
         }
     }
 
+    /// A saved route as a route to connect over, once what it needs is there.
+    fn saved_route(&self, recipe: &SavedRecipe, cx: &App) -> SavedRoute {
+        match recipe {
+            SavedRecipe::Paired { link } => zuse_remote::PairedTarget::parse_link(link)
+                .map_or(SavedRoute::Unusable, |target| {
+                    SavedRoute::Ready(crate::state::RouteTarget::Paired(target))
+                }),
+            SavedRecipe::Account {
+                subject,
+                environment,
+                label,
+                controller,
+            } => {
+                let Some(state) = self
+                    .computers
+                    .iter()
+                    .find(|computer| &computer.key == controller)
+                    .map(|computer| computer.state.read(cx))
+                else {
+                    return SavedRoute::Unusable;
+                };
+                let Some(engine) = state.engine() else {
+                    return SavedRoute::Waiting;
+                };
+                match state
+                    .cloud_account
+                    .as_ref()
+                    .and_then(|account| account["user"]["id"].as_str())
+                {
+                    Some(account) if account == subject => {
+                        SavedRoute::Ready(crate::state::RouteTarget::Account(
+                            crate::state::AccountTarget {
+                                controller: engine.clone(),
+                                subject: subject.clone(),
+                                environment: environment.clone(),
+                                label: label.clone(),
+                            },
+                        ))
+                    }
+                    Some(_) => SavedRoute::Unusable,
+                    // Still loading unless it is known to be signed out.
+                    None if matches!(state.auth, Some(zuse_protocol::AuthState::SignedOut)) => {
+                        SavedRoute::Unusable
+                    }
+                    None => SavedRoute::Waiting,
+                }
+            }
+        }
+    }
+
     fn is_account_computer(&self, environment: &str, subject: &str, cx: &App) -> bool {
-        matches!(self.boot.target.as_ref(), Some(crate::state::RemoteTarget::Account(target)) if target.environment == environment && target.subject == subject)
+        matches!(self.boot.target.as_ref(), Some(target) if target.routes().and_then(|routes| routes.account().cloned()).is_some_and(|target| target.environment == environment && target.subject == subject))
             || self.state.read(cx).local_device_id.as_deref() == Some(environment)
     }
 
@@ -156,6 +206,15 @@ impl Shell {
         }
         self.computers.forget_pending_account(environment, subject);
         self.computers.retain(|workspace| {
+            // The same computer reached another way keeps that way: only
+            // its account route goes.
+            if workspace.recipe.has_account(environment, subject)
+                && let crate::computers::Recipe::Routes(routes) = &mut workspace.recipe
+                && routes.routes.len() > 1
+            {
+                routes.routes.retain(|route| !matches!(route, crate::state::RouteTarget::Account(target) if target.environment == environment && target.subject == subject));
+                return true;
+            }
             let shell = workspace.surface.read(cx);
             if !shell.is_account_computer(environment, subject, cx) {
                 return true;
@@ -240,8 +299,9 @@ impl Shell {
                             .remote()
                             .iter()
                             .filter_map(|workspace| match &workspace.recipe {
-                                crate::computers::Recipe::Account(target)
-                                    if target.subject == subject
+                                crate::computers::Recipe::Routes(routes)
+                                    if let Some(target) = routes.account()
+                                        && target.subject == subject
                                         && target.controller.same_connection(&engine)
                                         && !environments.contains(&target.environment) =>
                                 {
@@ -249,8 +309,8 @@ impl Shell {
                                 }
                                 _ => None,
                             })
-                            .chain(shell.computers.saved.pending.iter().filter_map(|computer| {
-                                match &computer.recipe {
+                            .chain(shell.computers.saved.pending.iter().flat_map(|computer| computer.routes().iter()).filter_map(|recipe| {
+                                match recipe {
                                     SavedRecipe::Account {
                                         subject: account,
                                         environment,
@@ -385,7 +445,11 @@ impl Shell {
             cx.notify();
             return;
         }
-        let target = shell.boot.target.clone();
+        let target = workspace
+            .recipe
+            .routes()
+            .and_then(|routes| routes.account().cloned())
+            .map(crate::state::RemoteTarget::Account);
         let key = key.to_owned();
         let task_key = key.clone();
         let task = cx.spawn(async move |this, cx| {
@@ -399,10 +463,10 @@ impl Shell {
                 if let Err(error) = result { crate::toast::error(cx, error); return; }
                 if let Some(crate::state::RemoteTarget::Account(target)) = target {
                     shell.account_computer_removed(&target.environment, &target.subject, cx);
-                } else {
-                    let root = shell.boot.data_dir.clone();
-                    shell.computers.forget(&task_key, &root);
                 }
+                // Remove drops the computer with every route it has.
+                let root = shell.boot.data_dir.clone();
+                shell.computers.forget(&task_key, &root);
                 shell.flush_computers(cx);
                 cx.notify();
             });

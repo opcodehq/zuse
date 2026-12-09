@@ -163,7 +163,7 @@ impl Shell {
             .into_iter()
             .filter(|computer| {
                 self.computers.remote().iter().any(|workspace| {
-                    workspace.key == computer.key && matches!(workspace.recipe, Recipe::Paired(_))
+                    workspace.key == computer.key && workspace.recipe.paired()
                 })
             })
             .collect()
@@ -1320,28 +1320,39 @@ impl Shell {
         target: crate::state::RemoteTarget,
         cx: &mut Context<Self>,
     ) {
-        let (key, label) = match &target {
-            crate::state::RemoteTarget::Paired(target) => (
-                format!(
-                    "paired:{}:{}",
-                    target.origin(),
-                    target.invitation().id.as_str()
-                ),
-                target.origin().to_owned(),
-            ),
-            crate::state::RemoteTarget::Account(target) => (
-                format!("account:{}:{}", target.subject, target.environment),
-                target.label.clone(),
-            ),
-            crate::state::RemoteTarget::Cloud(_) => return,
-        };
-        if self.computers.focus_key(&key) {
-            cx.notify();
+        let Some(routes) = target.routes() else {
             return;
+        };
+        let Some(first) = routes.routes.first() else {
+            return;
+        };
+        let (key, label) = (first.key(), first.label());
+        self.open_remote_computer(key, label, routes, Vec::new(), cx);
+    }
+
+    /// Connect another computer over its routes, or bring it to the front
+    /// when it is already listed under this key, an alias or one of the
+    /// routes. Returns its index.
+    pub(super) fn open_remote_computer(
+        &mut self,
+        key: String,
+        label: String,
+        routes: crate::state::ComputerRoutes,
+        aliases: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let known = std::iter::once(key.clone())
+            .chain(aliases.iter().cloned())
+            .chain(routes.keys())
+            .find_map(|known| self.computers.position(&known));
+        if let Some(index) = known {
+            self.computers.set_focus(Some(index));
+            cx.notify();
+            return Some(index);
         }
-        let recipe = Recipe::from_target(Some(&target));
+        let recipe = Recipe::Routes(routes.clone());
         let mut boot = self.boot.clone();
-        boot.target = Some(target);
+        boot.target = Some(crate::state::RemoteTarget::Routes(routes));
         let state = cx.new(|cx| {
             let mut state = AppState::new();
             state.watch_clock_transitions(cx);
@@ -1361,10 +1372,12 @@ impl Shell {
                 cx,
             )
         });
-        let remote = RemoteComputer::new(key, label, recipe, state, shell, cx);
+        let mut remote = RemoteComputer::new(key, label, recipe, state, shell, cx);
+        remote.aliases = aliases;
         let index = self.computers.add(remote);
         self.computers.set_focus(Some(index));
         cx.notify();
+        Some(index)
     }
 
     fn computer_heading(

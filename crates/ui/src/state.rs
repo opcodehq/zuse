@@ -69,7 +69,7 @@ fn unreachable_error(error: &anyhow::Error) -> bool {
 fn targets_remote_computer(config: &EngineBootConfig) -> bool {
     matches!(
         config.target,
-        Some(RemoteTarget::Paired(_) | RemoteTarget::Account(_))
+        Some(RemoteTarget::Paired(_) | RemoteTarget::Account(_) | RemoteTarget::Routes(_))
     )
 }
 
@@ -127,7 +127,7 @@ pub use cloud_plan::CloudAccess;
 pub(crate) use cloud_sidebar::{CloudArchive, CloudChatActivity, CloudLiveActivity, ProjectLabels};
 pub(crate) use pull_request_route::{PullRequestRoute, observe_pull_request_routes};
 mod remote_connection;
-pub use account_connection::{AccountTarget, RemoteTarget};
+pub use account_connection::{AccountTarget, ComputerRoutes, RemoteTarget, RouteTarget};
 
 /// Everything needed to reach (or start) an engine.
 #[derive(Debug, Clone)]
@@ -439,9 +439,11 @@ impl EngineHandle {
         if let Some(target) = config.target {
             return match target {
                 RemoteTarget::Cloud(target) => cloud_connection::bootstrap(target).await,
-                RemoteTarget::Account(target) => account_connection::bootstrap(target).await,
-                RemoteTarget::Paired(target) => {
-                    remote_connection::paired(target, &config.data_dir).await
+                // Every other computer has one connection owner over its
+                // ordered routes, a single route included.
+                computer => {
+                    let routes = computer.routes().unwrap_or_default();
+                    remote_connection::routes::connect(routes, &config.data_dir).await
                 }
             };
         }
