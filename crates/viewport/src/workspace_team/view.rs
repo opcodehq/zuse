@@ -804,14 +804,7 @@ impl TeamCard {
                 s::button(("workspace-switch", index), "Switch")
                     .tab_index(0)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if !busy {
-                            this.send(
-                                Kind::Select,
-                                methods::SELECT_ORG,
-                                json!({"organizationId":id}),
-                                cx,
-                            );
-                        }
+                        this.select_workspace(id.clone(), cx);
                     }))
                     .into_any_element()
             };
