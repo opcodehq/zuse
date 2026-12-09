@@ -1,17 +1,20 @@
 //! Fenced full-workspace recovery. Uses the original manifest, tar roots and chunk cipher.
+mod failure;
 mod files;
 #[cfg(test)]
 mod tests;
+mod transport;
 use aes_gcm::{
     Aes256Gcm, KeyInit, Nonce,
     aead::{Aead, Payload},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
 use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
+pub use failure::{Failure, failure_code, redact};
 use rand::{RngCore, rngs::OsRng};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -21,6 +24,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+pub use transport::{RetryPolicy, Retrying, TransportError};
 use zeroize::Zeroizing;
 use zuse_protocol::cloud::ArchiveManifest;
 const CHUNK: usize = 4 * 1024 * 1024;
@@ -252,13 +256,25 @@ impl Remote {
             .header("content-type", "text/plain")
             .send()
             .await
-            .map_err(|_| anyhow::anyhow!("recovery_transport_failed"))?;
-        ensure!(
-            response.status().is_success(),
-            "recovery_transport_rejected"
-        );
+            .map_err(|e| TransportError::failed(e.without_url().to_string()))?;
+        if !response.status().is_success() {
+            let status = response.status().as_u16();
+            // Only the start of an error body: it carries the server's code.
+            let mut body = vec![];
+            while let Ok(Some(chunk)) = response.chunk().await {
+                body.extend_from_slice(&chunk);
+                if body.len() >= 4096 {
+                    break;
+                }
+            }
+            return Err(TransportError::status(status, &body).into());
+        }
         let mut bytes = vec![];
-        while let Some(chunk) = response.chunk().await? {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|e| TransportError::failed(e.without_url().to_string()))?
+        {
             ensure!(
                 bytes.len() + chunk.len()
                     <= if name == "manifest" {
@@ -290,6 +306,16 @@ pub struct Layout {
     pub home: PathBuf,
     pub work: PathBuf,
 }
+/// What to do with an archive an earlier backup attempt left behind.
+#[derive(Debug)]
+pub(crate) enum Prior {
+    /// No finished archive: capture one.
+    None,
+    /// Upload it again; the server accepts identical objects again.
+    Reuse(ArchiveManifest),
+    /// It cannot be used (the code says why): remove it and capture again.
+    Discard(&'static str),
+}
 pub struct Recovery {
     binding: Binding,
     layout: Layout,
@@ -311,7 +337,8 @@ impl Recovery {
         binding.validate()?;
         files::validate_layout(&layout)?;
         let data_lock = crate::DataLock::acquire(&layout.data, inherited)?;
-        let engine_lock = zuse_engine::InstanceLock::acquire(&layout.data)?;
+        let engine_lock = zuse_engine::InstanceLock::acquire(&layout.data)
+            .map_err(|e| anyhow::Error::from(e).context("recovery_engine_lock_unavailable"))?;
         files::private_directory(&layout.work)?;
         let owner = layout.work.join("binding.json");
         let bytes = serde_json::to_vec(&binding)?;
@@ -336,65 +363,172 @@ impl Recovery {
     fn manifest(&self) -> PathBuf {
         self.layout.work.join("manifest.json")
     }
-    pub async fn backup(&self, objects: &dyn Objects) -> Result<ArchiveManifest> {
-        let manifest = if self.manifest().exists() {
-            let m: ArchiveManifest = serde_json::from_slice(&std::fs::read(self.manifest())?)?;
-            self.binding.check(&m)?;
-            m
-        } else {
-            let archive = self.layout.work.join("capture.tar.gz");
-            files::capture(&self.layout, &archive)?;
-            let verify = self.layout.work.join("capture-verification");
-            files::extract(&archive, &verify)?;
-            files::validate_stage(&verify, &self.binding)?;
-            let mut source = File::open(&archive)?;
-            let mut chunks = vec![];
-            loop {
-                let mut plain = Zeroizing::new(vec![0; CHUNK]);
-                let mut n = 0;
-                while n < CHUNK {
-                    let got = source.read(&mut plain[n..])?;
-                    if got == 0 {
-                        break;
-                    }
-                    n += got;
-                }
-                if n == 0 {
-                    break;
-                }
-                ensure!(chunks.len() < 8192, "recovery_archive_too_large");
-                let wire = self.key.seal(&self.binding, chunks.len(), &plain[..n])?;
-                let hash = digest(&wire);
-                write(&self.layout.work.join(&hash), &wire)?;
-                chunks.push(hash);
-            }
-            let m = ArchiveManifest {
-                version: 1,
-                operation_id: self.binding.operation_id.clone(),
-                workspace_id: self.binding.workspace_id.clone(),
-                chat_id: self.binding.chat_id.clone(),
-                session_id: self.binding.session_id.clone(),
-                chunks,
-                archive_sha256: file_digest(&archive)?,
-            };
-            self.binding.check(&m)?;
-            write(&self.manifest(), &serde_json::to_vec(&m)?)?;
-            m
+    fn source_digest_path(&self) -> PathBuf {
+        self.layout.work.join("source.sha256")
+    }
+    /// Whether an earlier attempt's archive can be uploaded as it is.
+    ///
+    /// Reusing it needs every chunk intact and, when the attempt recorded
+    /// it, the same source it captured: a computer woken between attempts
+    /// may have written newer work that the old archive lacks. Once the
+    /// server has accepted the manifest (`uploaded`), the archive is never
+    /// replaced: a different manifest for the same operation is refused.
+    pub(crate) fn prior_archive(&self) -> Result<Prior> {
+        if !self.manifest().exists() {
+            return Ok(Prior::None);
+        }
+        let published = self.layout.work.join("uploaded").exists();
+        let manifest = match std::fs::read(self.manifest())
+            .map_err(anyhow::Error::from)
+            .and_then(|bytes| Ok(serde_json::from_slice::<ArchiveManifest>(&bytes)?))
+        {
+            Ok(manifest) => manifest,
+            Err(_) if !published => return Ok(Prior::Discard("recovery_local_manifest_invalid")),
+            Err(error) => return Err(error.context("recovery_published_manifest_unreadable")),
         };
+        if self.binding.check(&manifest).is_err() {
+            ensure!(!published, "recovery_archive_identity_mismatch");
+            return Ok(Prior::Discard("recovery_archive_identity_mismatch"));
+        }
         for hash in &manifest.chunks {
+            let intact = file_digest(&self.layout.work.join(hash)).is_ok_and(|d| d == *hash);
+            if !intact {
+                ensure!(!published, "recovery_local_chunk_changed");
+                return Ok(Prior::Discard("recovery_local_chunk_changed"));
+            }
+        }
+        if !published {
+            // Archives from runtimes before the source record are reused as-is.
+            if let Ok(recorded) = std::fs::read_to_string(self.source_digest_path()) {
+                if recorded.trim() != files::source_digest(&self.layout)? {
+                    return Ok(Prior::Discard("recovery_source_changed"));
+                }
+            }
+        }
+        Ok(Prior::Reuse(manifest))
+    }
+    /// Remove an earlier attempt's archive so a fresh capture starts clean.
+    /// The manifest goes first: an interrupted discard then reads as no archive.
+    fn discard_archive(&self) -> Result<()> {
+        for name in ["manifest.json", "source.sha256", "capture.tar.gz"] {
+            match std::fs::remove_file(self.layout.work.join(name)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
+        for entry in std::fs::read_dir(&self.layout.work)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let chunk = name.len() == 64
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+            if chunk && entry.file_type()?.is_file() {
+                std::fs::remove_file(entry.path())?;
+            }
+        }
+        let verify = self.layout.work.join("capture-verification");
+        if verify.exists() {
+            std::fs::remove_dir_all(verify)?;
+        }
+        File::open(&self.layout.work)?.sync_all()?;
+        Ok(())
+    }
+    pub async fn backup(&self, objects: &dyn Objects) -> Result<ArchiveManifest> {
+        let manifest = match self.prior_archive()? {
+            Prior::Reuse(m) => {
+                eprintln!(
+                    "recovery: reusing the archive from an earlier attempt ({} chunks)",
+                    m.chunks.len()
+                );
+                m
+            }
+            Prior::Discard(reason) => {
+                eprintln!(
+                    "recovery: discarding the earlier attempt's archive ({reason}); capturing again"
+                );
+                self.discard_archive()?;
+                self.capture_archive()?
+            }
+            Prior::None => {
+                // Chunks of a capture interrupted before its manifest.
+                self.discard_archive()?;
+                self.capture_archive()?
+            }
+        };
+        let total = manifest.chunks.len();
+        for (index, hash) in manifest.chunks.iter().enumerate() {
             let wire = std::fs::read(self.layout.work.join(hash))?;
             ensure!(digest(&wire) == *hash, "recovery_local_chunk_changed");
-            objects.put(hash, &wire).await?;
+            objects
+                .put(hash, &wire)
+                .await
+                .with_context(|| format!("uploading chunk {}/{total}", index + 1))?;
         }
         // The original upload capability is write-only. Publish the manifest after all chunks.
         objects
             .put("manifest", &serde_json::to_vec(&manifest)?)
-            .await?;
+            .await
+            .context("publishing the archive manifest")?;
         write(
             &self.layout.work.join("uploaded"),
             manifest.archive_sha256.as_bytes(),
         )?;
+        eprintln!("recovery: uploaded {total} chunks and the manifest");
         Ok(manifest)
+    }
+    fn capture_archive(&self) -> Result<ArchiveManifest> {
+        // Recorded before capture; capture itself fails if the source
+        // moves while it reads, so this matches what the archive holds.
+        let source = files::source_digest(&self.layout)?;
+        let archive = self.layout.work.join("capture.tar.gz");
+        files::capture(&self.layout, &archive)?;
+        let verify = self.layout.work.join("capture-verification");
+        files::extract(&archive, &verify)?;
+        files::validate_stage(&verify, &self.binding)?;
+        // Only validation reads the extracted copy; free its space for the chunks.
+        std::fs::remove_dir_all(&verify)?;
+        let mut source_file = File::open(&archive)?;
+        let mut chunks = vec![];
+        loop {
+            let mut plain = Zeroizing::new(vec![0; CHUNK]);
+            let mut n = 0;
+            while n < CHUNK {
+                let got = source_file.read(&mut plain[n..])?;
+                if got == 0 {
+                    break;
+                }
+                n += got;
+            }
+            if n == 0 {
+                break;
+            }
+            ensure!(chunks.len() < 8192, "recovery_archive_too_large");
+            let wire = self.key.seal(&self.binding, chunks.len(), &plain[..n])?;
+            let hash = digest(&wire);
+            write(&self.layout.work.join(&hash), &wire)?;
+            chunks.push(hash);
+        }
+        let m = ArchiveManifest {
+            version: 1,
+            operation_id: self.binding.operation_id.clone(),
+            workspace_id: self.binding.workspace_id.clone(),
+            chat_id: self.binding.chat_id.clone(),
+            session_id: self.binding.session_id.clone(),
+            chunks,
+            archive_sha256: file_digest(&archive)?,
+        };
+        self.binding.check(&m)?;
+        write(&self.source_digest_path(), source.as_bytes())?;
+        write(&self.manifest(), &serde_json::to_vec(&m)?)?;
+        // The chunks hold everything uploads need.
+        std::fs::remove_file(&archive)?;
+        eprintln!(
+            "recovery: captured the workspace into {} chunks",
+            m.chunks.len()
+        );
+        Ok(m)
     }
     /// Privileged control-plane verification, separate from the guest's write-only upload grant.
     /// The caller persists its retirement barrier only after this returns successfully.
@@ -579,9 +713,13 @@ pub async fn run(data: PathBuf, raw: &str) -> Result<Outcome> {
         inherited,
     )?;
     let remote = Remote::new(&config.url, &config.token.0)?;
+    let objects = Retrying {
+        inner: &remote,
+        policy: RetryPolicy::default(),
+    };
     match config.mode.as_str() {
-        "backup" => helper.backup(&remote).await.map(Outcome::Uploaded),
-        "restore" => helper.restore(&remote).await.map(Outcome::Restored),
+        "backup" => helper.backup(&objects).await.map(Outcome::Uploaded),
+        "restore" => helper.restore(&objects).await.map(Outcome::Restored),
         _ => anyhow::bail!("recovery_mode_invalid"),
     }
 }
