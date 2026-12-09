@@ -537,6 +537,21 @@ impl Shell {
             name: s.display_name().to_string(),
             path: s.path.clone(),
         }));
+        // Opening, cloning and the project list all follow the chosen computer.
+        let local = self.state.read(cx).local_device_id.clone();
+        rows.extend(
+            self.project_computers(cx)
+                .into_iter()
+                .filter(|d| {
+                    let label = if local.as_deref() == Some(d.id.as_str()) {
+                        "This computer"
+                    } else {
+                        d.name.as_str()
+                    };
+                    matches(label)
+                })
+                .map(SetupRow::Computer),
+        );
         rows
     }
 
@@ -559,6 +574,7 @@ impl Shell {
             SetupRow::Open => self.project_open_folder(None, cx),
             SetupRow::Clone => self.project_mode(Mode::Clone, cx),
             SetupRow::Create => self.project_mode(Mode::Create, cx),
+            SetupRow::Computer(device) => self.project_pick_host(device, cx),
         }
     }
 
@@ -570,6 +586,7 @@ impl Shell {
         if setup.device.as_ref().is_some_and(|d| d.id == device.id) {
             return;
         }
+        let id = device.id.clone();
         setup.folder_task = None;
         setup.device = Some(device);
         setup.generation = uuid::Uuid::new_v4().to_string();
@@ -579,7 +596,16 @@ impl Shell {
         let mode = setup.mode;
         setup.parent.update(cx, |input, cx| input.set_text("", cx));
         self.load_project_parent(cx);
-        if mode != Mode::Choose {
+        if mode == Mode::Choose {
+            // The project list changed under the highlight; keep it on the computer.
+            let index = self
+                .project_action_rows(cx)
+                .iter()
+                .position(|row| matches!(row, SetupRow::Computer(d) if d.id == id));
+            if let (Some(setup), Some(index)) = (&mut self.project_setup, index) {
+                setup.active = index;
+            }
+        } else {
             self.load_project_github(1, cx);
         }
         cx.notify();
@@ -796,6 +822,7 @@ impl Shell {
         let query = setup.query.clone();
         let scroll = setup.scroll.clone();
         let current_device = setup.device.as_ref().map(|d| d.id.clone());
+        let local_id = self.state.read(cx).local_device_id.clone();
         let filter = query.read(cx).text().to_string();
         let creations = current_device
             .as_ref()
@@ -804,44 +831,73 @@ impl Shell {
             .unwrap_or_default();
         let mut items: Vec<AnyElement> = Vec::new();
         let mut first_project = true;
+        let mut first_computer = true;
         for (ix, entry) in self.project_action_rows(cx).into_iter().enumerate() {
-            if ix == 0 && !matches!(entry, SetupRow::Project { .. }) {
+            if ix == 0 && !matches!(entry, SetupRow::Project { .. } | SetupRow::Computer(_)) {
                 items.push(command_palette::cmd::group_label(&theme, "Start").into_any_element());
             }
             let row = command_palette::cmd::row(&theme, ix == active, ("project-setup-row", ix))
                 .on_mouse_move(cx.listener(move |this, _: &gpui::MouseMoveEvent, _, cx| {
                     this.project_setup_hover(ix, cx)
                 }));
-            let row = match &entry {
-                SetupRow::Project { id, name, path } => {
-                    if std::mem::take(&mut first_project) {
-                        items.push(
-                            command_palette::cmd::group_label(&theme, "Projects")
-                                .when(ix > 0, |el| el.mt(px(6.0)))
-                                .into_any_element(),
-                        );
+            let row =
+                match &entry {
+                    SetupRow::Project { id, name, path } => {
+                        if std::mem::take(&mut first_project) {
+                            items.push(
+                                command_palette::cmd::group_label(&theme, "Projects")
+                                    .when(ix > 0, |el| el.mt(px(6.0)))
+                                    .into_any_element(),
+                            );
+                        }
+                        let op = creations.iter().find(|op| &op.destination == path);
+                        row.child(command_palette::cmd::glyph(&theme, icons::PROJECT_DEFAULT))
+                            .child(div().flex_none().max_w(px(220.0)).truncate().child(
+                                popover::search_highlight(
+                                    name.clone().into(),
+                                    Some(&filter),
+                                    &theme,
+                                ),
+                            ))
+                            .child(command_palette::cmd::detail(&theme, path.clone()))
+                            .children(op.and_then(|op| {
+                                creation_badge(op, &theme, format!("setup-op-{id}"))
+                            }))
                     }
-                    let op = creations.iter().find(|op| &op.destination == path);
-                    row.child(command_palette::cmd::glyph(&theme, icons::PROJECT_DEFAULT))
-                        .child(div().flex_none().max_w(px(220.0)).truncate().child(
-                            popover::search_highlight(name.clone().into(), Some(&filter), &theme),
-                        ))
-                        .child(command_palette::cmd::detail(&theme, path.clone()))
-                        .children(
-                            op.and_then(|op| creation_badge(op, &theme, format!("setup-op-{id}"))),
-                        )
-                }
-                action => {
-                    let (glyph, title, hint) = action.action();
-                    row.child(command_palette::cmd::glyph(&theme, glyph))
-                        .child(div().flex_none().child(popover::search_highlight(
-                            title.into(),
-                            Some(&filter),
+                    SetupRow::Computer(d) => {
+                        if std::mem::take(&mut first_computer) {
+                            items.push(
+                                command_palette::cmd::group_label(&theme, "Computer")
+                                    .when(ix > 0, |el| el.mt(px(6.0)))
+                                    .into_any_element(),
+                            );
+                        }
+                        let current = current_device.as_deref() == Some(d.id.as_str());
+                        let label = if local_id.as_deref() == Some(d.id.as_str()) {
+                            "This computer".to_owned()
+                        } else {
+                            d.name.clone()
+                        };
+                        row.child(command_palette::cmd::glyph(
                             &theme,
-                        )))
-                        .child(command_palette::cmd::detail(&theme, hint))
-                }
-            };
+                            spaces::device_glyph(&d.platform),
+                        ))
+                        .child(div().flex_1().min_w_0().truncate().child(
+                            popover::search_highlight(label.into(), Some(&filter), &theme),
+                        ))
+                        .child(popover::radio_dot(&theme, current))
+                    }
+                    action => {
+                        let (glyph, title, hint) = action.action();
+                        row.child(command_palette::cmd::glyph(&theme, glyph))
+                            .child(div().flex_none().child(popover::search_highlight(
+                                title.into(),
+                                Some(&filter),
+                                &theme,
+                            )))
+                            .child(command_palette::cmd::detail(&theme, hint))
+                    }
+                };
             items.push(
                 row.on_click(
                     cx.listener(move |this, _, _, cx| this.project_pick_action(entry.clone(), cx)),
@@ -1398,6 +1454,7 @@ enum SetupRow {
         name: String,
         path: String,
     },
+    Computer(Device),
 }
 
 impl SetupRow {
@@ -1414,7 +1471,7 @@ impl SetupRow {
                 "Create project",
                 "Start fresh from a template",
             ),
-            SetupRow::Project { .. } => (icons::PROJECT_DEFAULT, "", ""),
+            SetupRow::Project { .. } | SetupRow::Computer(_) => (icons::PROJECT_DEFAULT, "", ""),
         }
     }
 }
@@ -1637,5 +1694,121 @@ impl Shell {
             self.land_in_space("project".into(), cx);
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{AppState, EngineBootConfig};
+
+    fn device(id: &str, name: &str) -> Device {
+        Device {
+            id: id.into(),
+            name: name.into(),
+            platform: "linux".into(),
+            last_seen_at: Some(Utc::now()),
+            created_at: None,
+            version: None,
+            cursor_sdk_version: None,
+            capabilities: Vec::new(),
+        }
+    }
+
+    fn space(id: &str, device_id: &str, path: &str) -> Space {
+        Space {
+            id: id.into(),
+            device_id: device_id.into(),
+            path: path.into(),
+            name: None,
+            git_detected: false,
+            git_checked_at: None,
+            checkout_id: None,
+            repository_id: None,
+            remote_repository: None,
+            created_at: Utc::now(),
+        }
+    }
+
+    fn projects(rows: &[SetupRow]) -> Vec<String> {
+        rows.iter()
+            .filter_map(|row| match row {
+                SetupRow::Project { id, .. } => Some(id.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The first step offers other online computers, and choosing one
+    /// moves the project list and Open/Clone/Create onto it.
+    #[gpui::test]
+    fn the_first_step_picks_projects_on_another_computer(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::default());
+            crate::app_menus::init(cx);
+            crate::history::init(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                cx,
+            );
+        });
+        let window = cx.add_window(|_, cx| {
+            let state = cx.new(|_| {
+                let mut state = AppState::new();
+                state.local_device_id = Some("here".into());
+                state.devices = vec![device("here", "Laptop"), device("there", "Build box")];
+                state.spaces = vec![
+                    space("local-project", "here", "/home/me/local"),
+                    space("remote-project", "there", "/srv/remote"),
+                ];
+                state
+            });
+            Shell::new(
+                state,
+                EngineBootConfig {
+                    target: None,
+                    data_dir: directory.path().into(),
+                    ipc_port: 0,
+                    edge_url: "http://127.0.0.1:1".into(),
+                    edge_token: None,
+                    org_id: None,
+                    workos_client_id: None,
+                    default_harness: zuse_protocol::HarnessId::Mock,
+                },
+                cx,
+            )
+        });
+        window
+            .update(cx, |shell, _, cx| {
+                shell.open_project_setup(None, cx);
+                let rows = shell.project_action_rows(cx);
+                assert_eq!(projects(&rows), ["local-project"]);
+                let remote = rows
+                    .iter()
+                    .find_map(|row| match row {
+                        SetupRow::Computer(d) if d.id == "there" => Some(row.clone()),
+                        _ => None,
+                    })
+                    .expect("another online computer is offered");
+                assert!(
+                    rows.iter()
+                        .any(|row| matches!(row, SetupRow::Computer(d) if d.id == "here"))
+                );
+
+                shell.project_pick_action(remote, cx);
+                let setup = shell.project_setup.as_ref().unwrap();
+                assert_eq!(setup.device.as_ref().unwrap().id, "there");
+                let rows = shell.project_action_rows(cx);
+                assert_eq!(projects(&rows), ["remote-project"]);
+                assert!(
+                    matches!(&rows[setup.active], SetupRow::Computer(d) if d.id == "there"),
+                    "the highlight stays on the chosen computer"
+                );
+            })
+            .unwrap();
     }
 }
