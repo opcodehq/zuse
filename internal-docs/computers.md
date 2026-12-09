@@ -28,9 +28,11 @@ One app holds a connection to every computer the user works on: this computer, t
 6. Retire the remote-workspace Shells.
 7. Settings get a computer selector; each project remembers its default computer for new chats, with no fallback when it is offline.
 
-## Open questions
+## Decisions (2026-12-09)
 
-- Keep relay-synced devices (`targetDeviceId`) as a second route to a computer that also has a direct link, or retire it?
-- Default sidebar layout: computer groups, merged projects or activity?
-- An offline computer's chat: read-only cached history, or queue messages until it returns?
-- A project's default computer: last used, or pinned?
+- **Routes, not extra computers.** A computer has one identity that survives restarts and address changes. A direct link, Tailscale, a LAN address and the account relay (`targetDeviceId`) are routes to that same computer, kept in an ordered list. The connection owner tries them in order, uses the first that answers as the expected computer, and moves back to a higher route when it works again. The relay stays as the last route; it never shows as a second computer. A route is a hint: verify the computer's id before sending credentials, and never fall back to loopback.
+- **Sidebar: one list across computers.** Chats from every computer share one list (Pinned, Active, Settled), not one group per computer. A row names its computer only when the list holds chats from more than one. A project that exists on several computers is one project in the list, matched by repository identity, and its chats keep their own computer. Grouping by project stays an optional view.
+- **An offline computer's chats stay readable.** The cached transcript stays open, labelled "<computer> is offline"; nothing pretends it is live. The composer keeps the draft ("What you write here stays and sends once it is back") but does not send. Local computers get no server-side queue. Cloud computers are different: they sleep rather than go offline, so sending wakes them through the cloud queue as today.
+- **New chats pick a computer in the composer.** The composer shows a "Run on" picker for a new chat. The default is the computer last used for that project; a project on one computer has no choice to make. If that computer is offline, the picker says so and does not swap computers silently. Computers that are often offline (a laptop) are never picked automatically when another one can take the chat.
+- **Settings name their computer.** Settings that live on a computer (agents, worktrees, setup) show which computer they apply to, with "All computers" as an explicit edit of the connected ones; offline computers keep their values. App preferences (appearance, shortcuts) stay on this device.
+- **Disconnect versus remove.** Losing a connection keeps the computer, its cache and its drafts. Only Remove (or signing out of the account that added it) clears them, and a removed computer stays removed until it is added again.
