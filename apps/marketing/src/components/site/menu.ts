@@ -1,3 +1,5 @@
+import type { WebsiteLocale } from "@/i18n/registry";
+import { marketingCopy } from "@/lib/copy/marketing-copy";
 import { type IconName, pagePath, type Section, SECTIONS } from "@/lib/pages";
 import {
 	BLOG_PATH,
@@ -8,7 +10,10 @@ import {
 	GITHUB_URL,
 } from "@/lib/site";
 
-/** The header's dropdown menus. Product and Use cases come from lib/pages.ts. */
+/**
+ * The header's dropdown menus. Product and Use cases come from lib/pages.ts;
+ * every label is translated through lib/copy/marketing-copy.ts.
+ */
 
 export interface MenuItem {
 	title: string;
@@ -24,47 +29,43 @@ export interface Menu {
 	columns: { label: string; items: MenuItem[] }[];
 }
 
-function fromSection(section: Section): Menu["columns"] {
-	const { pages, groups } = SECTIONS[section];
-	return groups.map((group) => ({
+function fromSection(section: Section, locale: WebsiteLocale): Menu["columns"] {
+	const copy = marketingCopy(locale);
+	return copy.groups[section].map((group) => ({
 		label: group.label,
 		items: group.slugs.map((slug) => {
-			const page = pages.find((p) => p.slug === slug);
-			if (!page) throw new Error(`Menu lists ${section}/${slug}, which has no page in lib/pages.ts`);
+			const page = copy.pages[section][slug];
+			if (!page || !SECTIONS[section].pages.some((p) => p.slug === slug)) {
+				throw new Error(`Menu lists ${section}/${slug}, which has no page in lib/pages.ts`);
+			}
 			return { title: page.name, blurb: page.blurb, icon: page.icon, href: pagePath(section, slug), soon: page.soon };
 		}),
 	}));
 }
 
-export const MENUS: Menu[] = [
-	{
-		id: "product",
-		columns: fromSection("product"),
-	},
-	{
-		id: "use-cases",
-		columns: fromSection("use-cases"),
-	},
-	{
-		id: "resources",
-		columns: [
-			{
-				label: "Learn",
-				items: [
-					{ title: "Docs", blurb: "Set up Zuse and your agents.", icon: "book", href: DOCS_START_URL, external: true },
-					{ title: "Blog", blurb: "How we build, and what we learn.", icon: "pen", href: BLOG_PATH },
-					{ title: "Changelog", blurb: "Everything new, every release.", icon: "list", href: CHANGELOG_PATH },
-					{ title: "Compare agents", blurb: "Cloud coding agents, side by side.", icon: "table", href: CLOUD_AGENTS_DIRECTORY_PATH },
-				],
-			},
-			{
-				label: "Build",
-				items: [
-					{ title: "Developers", blurb: "The Zuse API and CLI.", icon: "terminal", href: "/developers" },
-					{ title: "GitHub", blurb: "Open source under AGPL-3.0.", icon: "branch", href: GITHUB_URL, external: true },
-					{ title: "Discord", blurb: "Talk to the team and other users.", icon: "chat", href: DISCORD_URL, external: true },
-				],
-			},
-		],
-	},
+/** Where each Resources item goes, in the order of RESOURCES_EN. */
+const RESOURCE_LINKS: { icon: IconName; href: string; external?: boolean }[][] = [
+	[
+		{ icon: "book", href: DOCS_START_URL, external: true },
+		{ icon: "pen", href: BLOG_PATH },
+		{ icon: "list", href: CHANGELOG_PATH },
+		{ icon: "table", href: CLOUD_AGENTS_DIRECTORY_PATH },
+	],
+	[
+		{ icon: "terminal", href: "/developers" },
+		{ icon: "branch", href: GITHUB_URL, external: true },
+		{ icon: "chat", href: DISCORD_URL, external: true },
+	],
 ];
+
+export function menus(locale: WebsiteLocale): Menu[] {
+	const resources = marketingCopy(locale).resources.columns.map((column, c) => ({
+		label: column.label,
+		items: column.items.map((item, i) => ({ ...item, ...RESOURCE_LINKS[c][i] })),
+	}));
+	return [
+		{ id: "product", columns: fromSection("product", locale) },
+		{ id: "use-cases", columns: fromSection("use-cases", locale) },
+		{ id: "resources", columns: resources },
+	];
+}
