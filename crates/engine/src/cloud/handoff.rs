@@ -315,6 +315,11 @@ pub trait ToCloud: Send + Sync {
     async fn import(&self, workspace: &str, handoff: &wire::Handoff) -> Result<()>;
     async fn get(&self, handoff_id: &str) -> Result<wire::Handoff>;
     async fn fail(&self, handoff_id: &str, reason: &str) -> Result<()>;
+    /// Name the new computer's chat after the chat that moves into it.
+    async fn name_computer(&self, workspace: &str, title: &str) -> Result<()>;
+    /// Delete a computer this move started and never moved a chat into, so
+    /// a failed move leaves no empty cloud chat and no machine running.
+    async fn discard_computer(&self, workspace: &str, command_id: &str) -> Result<()>;
     /// Admit one command for the computer's conversation, as the app's own
     /// cloud commands are admitted.
     async fn command(
@@ -472,6 +477,27 @@ impl ToCloud for ToCloudApi {
             .call(
                 &["v1", "cloud", "handoffs", handoff_id, "fail"],
                 Some(serde_json::to_value(wire::Fail { reason })?),
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn name_computer(&self, workspace: &str, title: &str) -> Result<()> {
+        let title: String = title.chars().take(200).collect();
+        let _: Value = self
+            .call(
+                &["v1", "cloud", "workspaces", workspace, "rename"],
+                Some(json!({ "title": title })),
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn discard_computer(&self, workspace: &str, command_id: &str) -> Result<()> {
+        let _: Value = self
+            .call(
+                &["v1", "cloud", "workspaces", workspace, "delete"],
+                Some(json!({ "workspaceId": workspace, "commandId": command_id })),
             )
             .await?;
         Ok(())

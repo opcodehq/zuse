@@ -1246,6 +1246,11 @@ pub enum RowKind {
         source_chat_id: SharedString,
         source_title: SharedString,
     },
+    /// Where the chat moved between computers: a labeled divider,
+    /// "Moved to Cloud" or "Moved back to <device>".
+    Moved {
+        label: SharedString,
+    },
     /// The pull request this turn opened, followed live by
     /// [`crate::pull_request_card::PullRequestCard`].
     PullRequestCard {
@@ -2142,6 +2147,25 @@ pub fn rows_for_entry(
                             compact_fold: None,
                         });
                     }
+                    MessagePart::Moved {
+                        id: part_id,
+                        destination,
+                        back,
+                    } => {
+                        let label = moved_label(destination, *back);
+                        rows.push(Row {
+                            id: format!("{}#{}", entry.id, part_id).into(),
+                            version: fnv1a(label.as_bytes()),
+                            turn_start: false,
+                            kind: RowKind::Moved {
+                                label: label.into(),
+                            },
+                            entry_id: entry_id.clone(),
+                            timestamp: None,
+                            copy_text: None,
+                            compact_fold: None,
+                        });
+                    }
                     // Tools and thoughts are grouped by the outer arms;
                     // nothing reaches here.
                     MessagePart::Tool { .. }
@@ -2282,7 +2306,10 @@ pub fn rows_for_entry(
     // change when streaming flips off (chips).
     if !streaming
         && let Some(last) = rows.last_mut()
-        && !matches!(last.kind, RowKind::ForkMarker { .. })
+        && !matches!(
+            last.kind,
+            RowKind::ForkMarker { .. } | RowKind::Moved { .. }
+        )
     {
         last.timestamp = Some(entry.created_at);
         last.copy_text = assistant_copy_text(entry);
@@ -9822,6 +9849,7 @@ impl Transcript {
             } => self.render_image_generation(&row.id, tool, assets, *streaming, cx),
             RowKind::ErrorChip { message } => error_chip(message.clone(), &theme),
             RowKind::ForkMarker { source_title, .. } => fork_marker(source_title.clone(), &theme),
+            RowKind::Moved { label } => labeled_rule(label.clone().into_any_element(), &theme),
             RowKind::PullRequestCard { opened } => {
                 self.render_pull_request_card(&row.id, opened, cx)
             }
@@ -11758,6 +11786,42 @@ fn compaction_divider(
         )),
         _ => None,
     };
+    labeled_rule(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(shimmer_title(
+                label.into(),
+                shimmer_phase,
+                theme.text_muted,
+                theme.text_strong,
+                theme,
+            ))
+            .children(tokens.map(|tokens| div().text_color(theme.text_faint).child(tokens)))
+            .into_any_element(),
+        theme,
+    )
+}
+
+/// The label of a handoff seam.
+pub(crate) fn moved_label(destination: &str, back: bool) -> String {
+    let destination = single_line(destination);
+    let destination = if destination.trim().is_empty() {
+        if back { "this device" } else { "Cloud" }.to_owned()
+    } else {
+        destination
+    };
+    if back {
+        format!("Moved back to {destination}")
+    } else {
+        format!("Moved to {destination}")
+    }
+}
+
+/// A quiet centered label on a rule across the transcript: compactions and
+/// handoff seams.
+pub(crate) fn labeled_rule(label: AnyElement, theme: &Theme) -> AnyElement {
     let rule = || div().flex_1().min_w_0().h(px(1.0)).bg(theme.separator());
     div()
         .py(px(10.0))
@@ -11777,14 +11841,7 @@ fn compaction_divider(
                 .text_size(px(TOOL_LABEL_SIZE))
                 .line_height(px(TOOL_LABEL_LINE_HEIGHT))
                 .text_color(theme.text_muted)
-                .child(shimmer_title(
-                    label.into(),
-                    shimmer_phase,
-                    theme.text_muted,
-                    theme.text_strong,
-                    theme,
-                ))
-                .children(tokens.map(|tokens| div().text_color(theme.text_faint).child(tokens))),
+                .child(label),
         )
         .child(rule())
         .into_any_element()
@@ -13989,6 +14046,39 @@ mod tests {
                 .flatten()
                 .any(|tool| is_compaction_call(&tool.call));
             assert!(!folded, "{status:?} compact={compact}");
+        }
+    }
+
+    #[test]
+    fn a_moved_chat_reads_where_it_moved_as_a_divider() {
+        for (destination, back, label) in [
+            ("Cloud", false, "Moved to Cloud"),
+            ("Studio Linux", true, "Moved back to Studio Linux"),
+            ("", true, "Moved back to this device"),
+        ] {
+            let entry = SessionMessageEntry {
+                role: MessageRole::System,
+                ..assistant(
+                    "moved:chat",
+                    MessageStatus::Complete,
+                    vec![MessagePart::Moved {
+                        id: "moved:chat".into(),
+                        destination: destination.into(),
+                        back,
+                    }],
+                )
+            };
+            let rows = compaction_rows(&entry, false);
+            let labels: Vec<_> = rows
+                .iter()
+                .filter_map(|row| match &row.kind {
+                    RowKind::Moved { label } => Some(label.to_string()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(labels, [label]);
+            // A seam, not a message: no timestamp or copy strip under it.
+            assert!(rows.iter().all(|row| row.timestamp.is_none()));
         }
     }
 

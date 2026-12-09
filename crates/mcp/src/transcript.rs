@@ -151,6 +151,7 @@ fn render_one(entry: &SessionMessageEntry, options: RenderOptions) -> RenderedMe
             // The fork seam is a transcript marker, not agent content: an
             // orchestrator reads the copied history as ordinary turns.
             MessagePart::Fork { .. }
+            | MessagePart::Moved { .. }
             | MessagePart::AgentContext { .. }
             | MessagePart::MessageSource { .. } => {}
         }
