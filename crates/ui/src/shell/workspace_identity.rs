@@ -20,6 +20,9 @@ impl Shell {
                         return;
                     }
                     let Some(engine) = this.state.read(cx).engine().cloned() else {
+                        emitting_card.update(cx, |card, cx| {
+                            card.receive(request.id, Err("Workspace is reconnecting.".into()), cx)
+                        });
                         return;
                     };
                     let card = emitting_card.clone();
@@ -46,7 +49,7 @@ impl Shell {
         }
         let owner = {
             let state = self.state.read(cx);
-            state.cloud_user_id().map(|user| {
+            state.engine().and_then(|_| state.cloud_user_id()).map(|user| {
                 (
                     user.to_owned(),
                     state.cloud_organization_id().map(str::to_owned),
@@ -74,6 +77,9 @@ impl Shell {
                 &card,
                 |this, emitting_card, request: &Request, cx| {
                     let Some(engine) = this.state.read(cx).engine().cloned() else {
+                        emitting_card.update(cx, |card, cx| {
+                            card.receive(request.id, Err("Workspace is reconnecting.".into()), cx)
+                        });
                         return;
                     };
                     let card = emitting_card.clone();
