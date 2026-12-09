@@ -964,12 +964,15 @@ impl HarnessesPage {
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(theme.text_muted)
-                                .child(if enabled { "On" } else { "Off" }),
-                        )
+                        .child(div().text_size(px(11.)).text_color(theme.text_muted).child(
+                            if self.mixed(&harness, enabled) {
+                                "Mixed"
+                            } else if enabled {
+                                "On"
+                            } else {
+                                "Off"
+                            },
+                        ))
                         .child(
                             widgets::toggle_switch(
                                 theme,

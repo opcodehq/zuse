@@ -2560,6 +2560,8 @@ pub struct Shell {
     /// Other computers' Providers pages and plugins cards, by computer key.
     computer_harnesses: std::collections::HashMap<String, Entity<HarnessesPage>>,
     computer_plugins: std::collections::HashMap<String, Entity<settings::plugins::PluginsCard>>,
+    computer_accounts: std::collections::HashMap<String, Entity<AccountsPage>>,
+    computer_archived: std::collections::HashMap<String, Entity<ArchivedPage>>,
     defaults_page: Option<Entity<settings::defaults::DefaultsPage>>,
     shortcuts_sub: Option<Subscription>,
     notifications_sub: Option<Subscription>,
@@ -3367,6 +3369,8 @@ impl Shell {
             settings_computer_select: Default::default(),
             computer_harnesses: Default::default(),
             computer_plugins: Default::default(),
+            computer_accounts: Default::default(),
+            computer_archived: Default::default(),
             defaults_page: None,
             shortcuts_sub: None,
             notifications_sub: None,
@@ -6838,6 +6842,8 @@ impl Shell {
         if !matches!(self.route, Route::Settings(_)) {
             self.settings_focus_pending = true;
             self.settings_return_route = self.route;
+            // Settings open on the computer of the chat in front.
+            self.reset_settings_target();
         }
         self.set_route(Route::Settings(section), cx);
         self.remember_settings_section(section, cx);
@@ -7089,6 +7095,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if Self::settings_live_on_computer(section)
+            && let Some(note) = self.render_settings_scope_note(section, cx)
+        {
+            return note;
+        }
         match section {
             SettingsSection::Defaults => {
                 if self.defaults_page.is_none() {
@@ -7175,16 +7186,7 @@ impl Shell {
                 }
             }
             SettingsSection::Harnesses => self.computer_harnesses_page(cx),
-            SettingsSection::Agents => {
-                if self.accounts_page.is_none() {
-                    let state = self.state.clone();
-                    self.accounts_page = Some(cx.new(|cx| AccountsPage::new(state, cx)));
-                }
-                match &self.accounts_page {
-                    Some(page) => page.clone().into_any_element(),
-                    None => Empty.into_any_element(),
-                }
-            }
+            SettingsSection::Agents => self.computer_accounts_page(cx),
             SettingsSection::Appearance => {
                 self.ensure_appearance_page(cx);
                 match &self.appearance_page {
@@ -7373,16 +7375,7 @@ impl Shell {
                     None => Empty.into_any_element(),
                 }
             }
-            SettingsSection::Archived => {
-                if self.archived_page.is_none() {
-                    let state = self.state.clone();
-                    self.archived_page = Some(cx.new(|cx| ArchivedPage::new(state, cx)));
-                }
-                match &self.archived_page {
-                    Some(page) => page.clone().into_any_element(),
-                    None => Empty.into_any_element(),
-                }
-            }
+            SettingsSection::Archived => self.computer_archived_page(cx),
         }
     }
 

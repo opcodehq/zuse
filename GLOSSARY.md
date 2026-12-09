@@ -44,6 +44,12 @@
 
 **Computer surface**: Another computer's chat as the main pane shows it: its conversation, tabs and side panels, built on that computer's engine, beneath this window's own sidebar and controls.
 
-**Chat reference**: A chat id together with the key of the computer it belongs to. Saved without a computer, it means this computer.
+**Chat reference**: A chat id together with the key of the computer it belongs to. Saved without a computer, it means this computer. A key the computer is also known by (an alias) still finds it.
+
+**Route**: One way to reach a computer: a paired link (its address plus the local network and tailnet addresses it carries) or the account route, granted through this computer's engine. A computer has one identity and an ordered list of routes, paired links first and the account route last. Its connection owner uses the first route that answers as that computer and moves back to a higher route when it answers again. A route is never a computer of its own.
+
+**Alias**: Another key a computer is known by: the key of a saved entry or connection that turned out to be the same computer, or a route's own key. Chats, tabs and caches saved under an alias still reach the computer.
+
+**Settings scope**: The computer whose settings the Settings pages that live on a computer show and edit, chosen with "Settings for". "All computers" edits every connected computer at once and shows "Mixed" where their values differ.
 
 **Run on**: The composer's choice of computer for a new chat. It defaults to the computer last used for the project and never swaps an offline one for another silently.
