@@ -1265,14 +1265,14 @@ impl Repos {
         cursor: usize,
         limit: usize,
     ) -> HashMap<String, String> {
-        let Ok(remote) = self
+        let remote = self
             .git(&["remote", "get-url", "origin"], Some(repo_path))
             .await
-        else {
-            return HashMap::new();
-        };
-        let Some((owner, repo)) = parse_github_remote(&remote) else {
-            return HashMap::new();
+            .ok();
+        let Some((owner, repo)) = remote.as_deref().and_then(parse_github_remote) else {
+            // Outside GitHub only noreply addresses resolve: they name a
+            // GitHub account already. Other emails never leave the machine.
+            return self.email_avatar_paths("", authors, false).await;
         };
         let repo_key = format!("{owner}/{repo}").to_ascii_lowercase();
         let per_page = limit.clamp(1, 100);
@@ -1355,12 +1355,10 @@ impl Repos {
             }
         }
 
-        let Ok(cache) = self.inner.github_avatars.lock() else {
-            return HashMap::new();
-        };
-        authors
-            .iter()
-            .filter_map(|(sha, email)| {
+        let mut found = HashMap::new();
+        let mut missing = Vec::new();
+        if let Ok(cache) = self.inner.github_avatars.lock() {
+            for (sha, email) in authors {
                 let avatar = cache
                     .get(&format!("{repo_key}|sha|{}", sha.to_ascii_lowercase()))
                     .or_else(|| {
@@ -1368,10 +1366,79 @@ impl Repos {
                             "{repo_key}|email|{}",
                             email.trim().to_ascii_lowercase()
                         ))
-                    })?;
-                Some((email.trim().to_ascii_lowercase(), avatar.clone()))
-            })
-            .collect()
+                    });
+                match avatar {
+                    Some(path) => {
+                        found.insert(email.trim().to_ascii_lowercase(), path.clone());
+                    }
+                    None => missing.push((sha.clone(), email.clone())),
+                }
+            }
+        }
+        // The repository listing covers only the default branch's recent
+        // commits, and fails for private repositories without a token; the
+        // rest are looked up by their email, as GitHub's own commit list does.
+        found.extend(self.email_avatar_paths(&repo_key, &missing, true).await);
+        found
+    }
+
+    /// Avatars for `authors` by email alone: GitHub's noreply addresses name
+    /// the account, and any other address goes through GitHub's email
+    /// avatar lookup. Cached per email, misses included, for the session.
+    async fn email_avatar_paths(
+        &self,
+        repo_key: &str,
+        authors: &[(String, String)],
+        github_hosted: bool,
+    ) -> HashMap<String, String> {
+        const MAX_LOOKUPS: usize = 32;
+        let mut emails: Vec<String> = authors
+            .iter()
+            .map(|(_, email)| email.trim().to_ascii_lowercase())
+            .filter(|email| !email.is_empty() && email.contains('@'))
+            .filter(|email| github_hosted || is_github_noreply(email))
+            .collect();
+        emails.sort();
+        emails.dedup();
+        let mut found = HashMap::new();
+        let mut lookups = Vec::new();
+        if let Ok(mut cache) = self.inner.github_avatars.lock() {
+            for email in emails {
+                let key = format!("{repo_key}|email|{email}");
+                match cache.get(&key) {
+                    Some(path) if !path.is_empty() => {
+                        found.insert(email, path.clone());
+                    }
+                    Some(_) => {}
+                    None if lookups.len() < MAX_LOOKUPS => {
+                        // Claimed now so concurrent pages don't repeat it.
+                        cache.insert(key, String::new());
+                        lookups.push(email);
+                    }
+                    None => {}
+                }
+            }
+        }
+        let downloads = stream::iter(lookups.into_iter().map(|email| async move {
+            let path = match email_avatar_url(&email) {
+                Some(url) => self.cache_github_avatar(&url).await,
+                None => None,
+            };
+            (email, path)
+        }))
+        .buffer_unordered(8)
+        .collect::<Vec<_>>()
+        .await;
+        if let Ok(mut cache) = self.inner.github_avatars.lock() {
+            for (email, path) in downloads {
+                let key = format!("{repo_key}|email|{email}");
+                if let Some(path) = path {
+                    cache.insert(key, path.clone());
+                    found.insert(email, path);
+                }
+            }
+        }
+        found
     }
 
     async fn cache_github_avatar(&self, url: &str) -> Option<String> {
@@ -2760,6 +2827,34 @@ struct GitHubCommitAuthor {
     email: String,
 }
 
+fn is_github_noreply(email: &str) -> bool {
+    email
+        .trim()
+        .to_ascii_lowercase()
+        .ends_with("@users.noreply.github.com")
+}
+
+/// Where GitHub serves the avatar for a commit author's `email`: the
+/// account itself for a noreply address, otherwise GitHub's email lookup.
+fn email_avatar_url(email: &str) -> Option<String> {
+    let email = email.trim().to_ascii_lowercase();
+    if let Some(local) = email.strip_suffix("@users.noreply.github.com") {
+        return Some(match local.split_once('+') {
+            Some((id, _)) if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) => {
+                format!("https://avatars.githubusercontent.com/u/{id}?s=40")
+            }
+            Some((_, login)) => format!("https://github.com/{login}.png?size=40"),
+            None => format!("https://github.com/{local}.png?size=40"),
+        });
+    }
+    reqwest::Url::parse_with_params(
+        "https://avatars.githubusercontent.com/u/e",
+        &[("email", email.as_str()), ("s", "40")],
+    )
+    .ok()
+    .map(String::from)
+}
+
 fn parse_github_remote(remote: &str) -> Option<(String, String)> {
     let remote = remote.trim();
     let path = remote
@@ -2952,6 +3047,24 @@ fn windows_git_worktree_path(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commit_emails_map_to_github_avatars() {
+        assert_eq!(
+            email_avatar_url("123+octo@users.noreply.github.com").as_deref(),
+            Some("https://avatars.githubusercontent.com/u/123?s=40")
+        );
+        assert_eq!(
+            email_avatar_url("octo@users.noreply.github.com").as_deref(),
+            Some("https://github.com/octo.png?size=40")
+        );
+        assert_eq!(
+            email_avatar_url(" Me+tag@Example.com ").as_deref(),
+            Some("https://avatars.githubusercontent.com/u/e?email=me%2Btag%40example.com&s=40")
+        );
+        assert!(is_github_noreply("123+Octo@users.noreply.github.com"));
+        assert!(!is_github_noreply("employee@internal.example"));
+    }
 
     #[tokio::test]
     async fn worktree_location_containing_the_repository_is_refused() {

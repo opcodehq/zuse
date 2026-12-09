@@ -794,12 +794,18 @@ impl PullRequestDetailPage {
                 .id("pr-merge-comment")
                 .debug_selector(|| "pr-merge-comment".into())
                 .mb(px(2.0))
-                .px(px(7.0))
-                .py(px(5.0))
+                .px(px(8.0))
+                .py(px(6.0))
                 .min_h(px(36.0))
-                .rounded(px(6.0))
+                // Concentric with the card: its radius less the 1px ring and
+                // inset, drawn in the card's own ring color.
+                .rounded(px(crate::popover::MENU_ITEM_RADIUS))
                 .border_1()
-                .border_color(theme.border)
+                .border_color(if theme.floating_glass() {
+                    theme.popover_glass_border()
+                } else {
+                    theme.border
+                })
                 .bg(theme.composer_surface_bg())
                 .cursor_text()
                 .on_mouse_down(
