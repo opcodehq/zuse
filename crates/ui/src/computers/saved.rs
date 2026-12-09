@@ -37,6 +37,11 @@ pub(crate) struct Snapshot {
     pub(crate) spaces: Vec<zuse_protocol::Space>,
     pub(crate) chats: Vec<zuse_protocol::Chat>,
     pub(crate) selected: Option<String>,
+    /// When this was last live, for a computer that was offline when saved.
+    /// Absent for one that was connected: it was live until the file was
+    /// written (see [`Registry::saved_at`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) seen_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct SavedComputer {
@@ -66,6 +71,9 @@ pub(crate) struct Registry {
     pub(crate) pending: Vec<SavedComputer>,
     /// The key of the computer that was in front when saved.
     pub(crate) active: Option<String>,
+    /// When the saved file was last written: computers connected then were
+    /// live at least until this moment.
+    pub(crate) saved_at: Option<chrono::DateTime<chrono::Utc>>,
     pub(crate) digest: Option<[u8; 32]>,
     pub(crate) data: Option<Vec<u8>>,
     pub(crate) removing: std::collections::HashMap<String, Task<()>>,
@@ -181,6 +189,10 @@ impl ComputerConnection {
             spaces: state.spaces.clone(),
             chats: state.chats.clone(),
             selected: state.selected_chat.clone(),
+            seen_at: match super::Freshness::of(state) {
+                super::Freshness::Live => None,
+                super::Freshness::Cached { as_of } => as_of,
+            },
         }
     }
 }
@@ -193,6 +205,10 @@ impl Computers {
         }
         self.saved.loaded = true;
         let saved = read(root)?;
+        self.saved.saved_at = std::fs::metadata(root.join(FILE))
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .map(chrono::DateTime::<chrono::Utc>::from);
         self.saved.pending = saved.computers;
         self.saved.active = saved.active;
         Ok(())
@@ -261,6 +277,15 @@ impl Computers {
             computers,
         })
         .ok()
+    }
+
+    /// What a saved computer shows until it reconnects: its snapshot, as of
+    /// when it was last live.
+    pub(crate) fn cached_as_of(
+        &self,
+        snapshot: &Snapshot,
+    ) -> Option<chrono::DateTime<chrono::Utc>> {
+        snapshot.seen_at.or(self.saved.saved_at)
     }
 
     /// Explicitly remove the other computer with this key: its connection, its

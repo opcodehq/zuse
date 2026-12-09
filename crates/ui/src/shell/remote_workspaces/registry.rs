@@ -68,8 +68,10 @@ impl Shell {
             {
                 let cached = saved::read_transcript(&self.boot.data_dir, &saved.key)
                     .filter(|cached| saved.snapshot.selected.as_ref() == Some(&cached.chat));
+                let as_of = self.computers.cached_as_of(&saved.snapshot);
                 workspace.shell.update(cx, |shell, cx| {
                     shell.state.update(cx, |state, cx| {
+                        state.cached_as_of = as_of;
                         state.local_device_id = saved.snapshot.device;
                         state.spaces = saved.snapshot.spaces;
                         state.chats = saved.snapshot.chats;

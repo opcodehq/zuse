@@ -67,6 +67,17 @@ impl ComputerConnection {
             .map_or_else(|| self.key.clone(), str::to_owned)
     }
 
+    // Read by tests until the main pane reads computers from the registry.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn health(&self, cx: &App) -> Health {
+        Health::of(self.state.read(cx))
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn freshness(&self, cx: &App) -> Freshness {
+        Freshness::of(self.state.read(cx))
+    }
+
     fn matches(&self, id: &str, cx: &App) -> bool {
         self.key == id || self.verified_device(cx) == Some(id)
     }
@@ -78,6 +89,93 @@ fn verified_device<'a>(state: &Entity<AppState>, cx: &'a App) -> Option<&'a str>
         return None;
     }
     state.local_device_id.as_deref()
+}
+
+/// Whether a computer answers right now. Separate from [`Freshness`]: an
+/// offline computer still shows what it last sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Health {
+    Connected,
+    /// Its first connection this session is opening.
+    Connecting,
+    /// Not answering; its connection owner keeps trying.
+    Offline,
+    /// Answering is refused until something changes (access ended, the
+    /// computer changed, its account is signed out). Says why.
+    Blocked(String),
+}
+
+impl Health {
+    pub(crate) fn of(state: &AppState) -> Self {
+        if state.computer_offline() {
+            return match state.computer_refusal() {
+                Some(reason) => Self::Blocked(reason.to_owned()),
+                None => Self::Offline,
+            };
+        }
+        match &state.connection {
+            ConnectionStatus::Connecting => Self::Connecting,
+            ConnectionStatus::Failed(_) => Self::Offline,
+            ConnectionStatus::Ready => match state.auth {
+                Some(zuse_protocol::AuthState::SignedOut)
+                    if state.gate() == zuse_protocol::view::GatePhase::SignIn =>
+                {
+                    Self::Blocked("Signed out of its account".into())
+                }
+                Some(zuse_protocol::AuthState::NeedsOrganization { .. })
+                    if state.gate() == zuse_protocol::view::GatePhase::OrgGate =>
+                {
+                    Self::Blocked("Its account needs a workspace".into())
+                }
+                _ => Self::Connected,
+            },
+        }
+    }
+
+    /// The short word its sidebar heading shows; empty while connected.
+    pub(crate) fn label(&self) -> &'static str {
+        match self {
+            Self::Connected => "",
+            Self::Connecting => "Connecting…",
+            Self::Offline => "Offline",
+            Self::Blocked(_) => "Unavailable",
+        }
+    }
+}
+
+/// How current a computer's shown projects, chats and transcript are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Freshness {
+    /// Kept current by its connection.
+    Live,
+    /// What it last sent, as of when its connection was last live (`None`:
+    /// not known, e.g. never connected this session and nothing saved).
+    Cached {
+        as_of: Option<chrono::DateTime<chrono::Utc>>,
+    },
+}
+
+impl Freshness {
+    pub(crate) fn of(state: &AppState) -> Self {
+        match Health::of(state) {
+            Health::Connected => Self::Live,
+            _ => Self::Cached {
+                as_of: state.cached_as_of,
+            },
+        }
+    }
+
+    /// Says how old cached data is; `None` for live data, which needs no note.
+    pub(crate) fn note(&self, now: chrono::DateTime<chrono::Utc>) -> Option<String> {
+        match self {
+            Self::Live => None,
+            Self::Cached { as_of: Some(at) } => Some(format!(
+                "Showing what it last sent, {}",
+                crate::pull_requests::relative_time(*at, now)
+            )),
+            Self::Cached { as_of: None } => Some("Showing what it last sent".into()),
+        }
+    }
 }
 
 /// Another computer, with the shell that still renders it.
@@ -764,5 +862,70 @@ mod tests {
             );
             assert!(same(local_engine(cx), &replacement));
         });
+    }
+
+    /// An offline computer's snapshot says when it was last live, and a
+    /// restored one reads as cached from then; a connected one's is live
+    /// until the file was written. Only Remove drops a snapshot.
+    #[gpui::test]
+    fn an_offline_computer_saves_when_it_was_last_live(cx: &mut TestAppContext) {
+        let f = fixture(cx);
+        let authority = zuse_remote::authority::Authority::open(f.boot.data_dir.as_path()).unwrap();
+        let recipe = || {
+            let (_, invitation) = authority.create("Saved computer").unwrap();
+            Recipe::Paired(
+                zuse_remote::PairedTarget::new("http://127.0.0.1:1", invitation).unwrap(),
+            )
+        };
+        let root = f.boot.data_dir.clone();
+        let dropped = chrono::Utc::now() - chrono::TimeDelta::minutes(5);
+        f.window
+            .update(cx, |_, _, cx| {
+                let mut computers = Computers::new(f.local.clone());
+                computers.saved.loaded = true;
+                for key in ["server", "macbook"] {
+                    let remote = remote(key, recipe(), &f.boot, cx);
+                    verify(&remote.state, key, cx);
+                    computers.add(remote);
+                }
+                computers.remote()[0].state.update(cx, |state, _| {
+                    state.connection = ConnectionStatus::Failed("offline".into());
+                    state.cached_as_of = Some(dropped);
+                });
+                assert_eq!(computers.remote()[0].health(cx), Health::Offline);
+                assert_eq!(
+                    computers.remote()[0].freshness(cx),
+                    Freshness::Cached {
+                        as_of: Some(dropped)
+                    }
+                );
+                assert_eq!(computers.remote()[1].health(cx), Health::Connected);
+                assert_eq!(computers.remote()[1].freshness(cx), Freshness::Live);
+
+                let saved: saved::Saved =
+                    serde_json::from_slice(&computers.encode(cx).unwrap()).unwrap();
+                let seen: Vec<_> = saved
+                    .computers
+                    .iter()
+                    .map(|computer| (computer.key.as_str(), computer.snapshot.seen_at))
+                    .collect();
+                assert_eq!(seen, [("server", Some(dropped)), ("macbook", None)]);
+
+                let written = chrono::Utc::now();
+                computers.saved.saved_at = Some(written);
+                assert_eq!(
+                    computers.cached_as_of(&saved.computers[0].snapshot),
+                    Some(dropped)
+                );
+                assert_eq!(
+                    computers.cached_as_of(&saved.computers[1].snapshot),
+                    Some(written),
+                    "connected when saved: live until the file was written"
+                );
+
+                computers.forget("server", &root);
+                assert_eq!(keys(&computers), [LOCAL, "macbook"]);
+            })
+            .unwrap();
     }
 }

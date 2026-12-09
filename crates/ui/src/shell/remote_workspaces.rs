@@ -1182,7 +1182,7 @@ impl Shell {
         index: Option<usize>,
         label: String,
         collapsed: bool,
-        status: &'static str,
+        (status, note): (&'static str, Option<String>),
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1255,9 +1255,11 @@ impl Shell {
                     .when(!status.is_empty(), |el| {
                         el.child(
                             div()
+                                .id(format!("{id}-status"))
                                 .text_size(crate::typography::text_xs())
                                 .text_color(theme.text_faint)
-                                .child(status),
+                                .child(status)
+                                .when_some(note, |el, note| el.tip(note)),
                         )
                     }),
             )
@@ -1286,12 +1288,22 @@ impl Shell {
             .into_any_element()
     }
 
-    fn computer_status(&self, cx: &App) -> &'static str {
-        match self.state.read(cx).connection {
-            ConnectionStatus::Ready => "",
-            ConnectionStatus::Connecting => "Connecting…",
-            ConnectionStatus::Failed(_) => "Offline",
-        }
+    /// The heading's word for this computer's health, and a note on how old
+    /// what it shows is (and why it is blocked) while it is not connected.
+    fn computer_status(&self, cx: &App) -> (&'static str, Option<String>) {
+        use crate::computers::{Freshness, Health};
+        let state = self.state.read(cx);
+        let health = Health::of(state);
+        let freshness = Freshness::of(state).note(Utc::now());
+        let note = match &health {
+            Health::Blocked(reason) => Some(match freshness {
+                Some(freshness) => format!("{reason}. {freshness}."),
+                None => reason.clone(),
+            }),
+            Health::Connected | Health::Connecting => None,
+            Health::Offline => freshness.map(|freshness| format!("{freshness}.")),
+        };
+        (health.label(), note)
     }
 
     /// Layout is shared.

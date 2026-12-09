@@ -1014,6 +1014,10 @@ pub struct AppState {
     /// Moves [`Self::cloud_watches`] when this computer's engine changes; set
     /// on states that are not this computer's.
     local_engine_observation: Option<gpui::Subscription>,
+    /// When this computer's projects, chats and transcript were last kept
+    /// current by a live connection, once it is not (see
+    /// `crate::computers::Freshness`). Losing the connection keeps them.
+    pub(crate) cached_as_of: Option<DateTime<Utc>>,
     pub devices: Vec<Device>,
     pub project_creations: HashMap<String, Vec<zuse_protocol::project_creation::ProjectCreation>>,
     project_creation_watches: HashMap<String, Task<()>>,
@@ -1301,6 +1305,7 @@ impl AppState {
             cloud_plan: Default::default(),
             cloud_watches: None,
             local_engine_observation: None,
+            cached_as_of: None,
             devices: Vec::new(),
             project_creations: HashMap::new(),
             project_creation_watches: HashMap::new(),
@@ -3742,7 +3747,15 @@ impl AppState {
         if self.send_pending(chat_id, now) {
             return Indicator::Working;
         }
-        effective_indicator(self.session_for(chat_id), now)
+        let indicator = effective_indicator(self.session_for(chat_id), now);
+        // An offline computer's sessions are what it last sent: they never
+        // claim work is running now.
+        if self.computer_offline()
+            && matches!(indicator, Indicator::Working | Indicator::AwaitingInput)
+        {
+            return Indicator::None;
+        }
+        indicator
     }
 
     /// The earliest moment after `now` at which a clock-derived value flips
@@ -4210,6 +4223,7 @@ impl AppState {
         self.session_presence_presentation.clear();
         self.spaces.clear();
         self.chats.clear();
+        self.cached_as_of = None;
         self.chat_changes.clear();
         self.unsaved_side_chat = false;
         self.sessions.clear();
@@ -4521,6 +4535,10 @@ impl AppState {
         if (!ready || replaced) && matches!(self.connection, ConnectionStatus::Ready) {
             self.connectivity_observed = false;
             self.reset_configuration_transport();
+        }
+        if !ready && matches!(self.connection, ConnectionStatus::Ready) {
+            // What it shows stops being live now; it stays, as of now.
+            self.cached_as_of = Some(Utc::now());
         }
         self.remote_reconnecting = matches!(status, remote_connection::Status::Reconnecting)
             && matches!(self.gate(), GatePhase::Ready);
@@ -6796,6 +6814,77 @@ mod tests {
 
         assert!(state.device_supports("personal", zuse_protocol::capabilities::MESSAGE_QUEUE_V1));
         assert!(!state.device_supports("upstream", zuse_protocol::capabilities::MESSAGE_QUEUE_V1));
+    }
+
+    /// Losing a computer's connection (reconnecting, refused) is never a
+    /// reason to drop what it showed: its projects, chats, selection and
+    /// transcript stay, read as cached as of the drop, and its health says
+    /// offline. Its return makes them live again without a reload.
+    #[test]
+    fn losing_a_computer_keeps_what_it_showed_as_cached() {
+        use crate::computers::{Freshness, Health};
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let (send, _requests) = tokio::sync::mpsc::channel(1);
+        let (_reply, receive) = tokio::sync::mpsc::channel(1);
+        let engine = EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, receive));
+        let mut state = AppState::new();
+        state.engine = Some(engine.clone());
+        state.connection = ConnectionStatus::Ready;
+        state.workspace_scope = Some(WorkspaceScope::Local);
+        state.spaces = vec![space("project", "server", "/server/project", 0)];
+        state.chats = vec![chat("chat", 0, Some(1))];
+        state.selected_chat = Some("chat".into());
+        state.transcript = vec![user_entry("message")];
+        assert_eq!(Health::of(&state), Health::Connected);
+        assert_eq!(Freshness::of(&state), Freshness::Live);
+        assert!(Freshness::of(&state).note(Utc::now()).is_none());
+
+        let dropped = Utc::now();
+        for status in [
+            remote_connection::Status::Reconnecting,
+            remote_connection::Status::Blocked("Access ended".into()),
+        ] {
+            assert!(state.apply_remote_status(&engine, &status));
+            assert_eq!(state.spaces.len(), 1, "{status:?}");
+            assert_eq!(state.chats.len(), 1, "{status:?}");
+            assert_eq!(state.selected_chat.as_deref(), Some("chat"));
+            assert_eq!(state.transcript.len(), 1, "{status:?}");
+            assert_ne!(Health::of(&state), Health::Connected, "{status:?}");
+            let Freshness::Cached { as_of: Some(as_of) } = Freshness::of(&state) else {
+                panic!("cached data must say it is cached: {status:?}");
+            };
+            assert!(as_of >= dropped, "as of the drop, not before");
+            assert!(Freshness::of(&state).note(Utc::now()).is_some());
+        }
+        assert_eq!(
+            Health::of(&state),
+            Health::Offline,
+            "a refusal on a live connection reads as offline while it retries"
+        );
+
+        assert!(state.apply_remote_status(&engine, &remote_connection::Status::Ready));
+        assert_eq!(Health::of(&state), Health::Connected);
+        assert_eq!(Freshness::of(&state), Freshness::Live);
+        assert_eq!(state.chats.len(), 1);
+    }
+
+    #[test]
+    fn a_signed_out_computer_is_blocked_not_offline() {
+        use crate::computers::Health;
+        let mut state = AppState::new();
+        state.connection = ConnectionStatus::Ready;
+        state.workspace_scope = Some(WorkspaceScope::Synced);
+        state.auth = Some(AuthState::SignedOut);
+        assert!(matches!(Health::of(&state), Health::Blocked(_)));
+        // A local profile needs no account.
+        state.workspace_scope = Some(WorkspaceScope::Local);
+        assert_eq!(Health::of(&state), Health::Connected);
+        state.connection = ConnectionStatus::Connecting;
+        assert_eq!(Health::of(&state), Health::Connecting);
     }
 }
 
