@@ -41,3 +41,9 @@
 **Controller path**: How the provider controller treats a workspace: on a managed connection, on a provider connection, or legacy (not on the controller at all). Decided from the workspace's provider and settings alone.
 
 **Resolver**: The one module that decides a workspace's controller path and finds the provider adapter for it (managed or the account's own connection), and lists the adapters the worker's sweeps visit.
+
+**Computer surface**: Another computer's chat as the main pane shows it: its conversation, tabs and side panels, built on that computer's engine, beneath this window's own sidebar and controls.
+
+**Chat reference**: A chat id together with the key of the computer it belongs to. Saved without a computer, it means this computer.
+
+**Run on**: The composer's choice of computer for a new chat. It defaults to the computer last used for the project and never swaps an offline one for another silently.

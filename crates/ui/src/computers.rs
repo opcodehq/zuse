@@ -1,9 +1,10 @@
 //! Every computer this app holds a connection to, with this computer pinned first.
 //!
-//! The root shell owns the one [`Computers`]. Each other computer still opens as
-//! its own shell (to be retired); that shell holds a follower: a weak mirror of
-//! the owner's list that the owner publishes before each frame. A follower never
-//! reads back through the owner, because the owner is usually the one updating it.
+//! The root shell owns the one [`Computers`]. Each other computer has a surface
+//! shell that draws only its chat beneath the root's chrome. That shell holds a
+//! follower: a weak mirror of the owner's list that the owner publishes before
+//! each frame. A follower never reads back through the owner, because the owner
+//! is usually the one updating it.
 //!
 //! A computer's key is the stable recipe key it was connected with (`"local"` for
 //! this computer). Its id is its verified device id once its engine has answered,
@@ -294,7 +295,7 @@ impl Freshness {
     }
 }
 
-/// Another computer, with the shell that still renders it.
+/// Another computer, with the surface shell that draws its chat.
 pub(crate) struct RemoteComputer {
     connection: ComputerConnection,
     pub(crate) shell: Entity<Shell>,

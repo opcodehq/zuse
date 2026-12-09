@@ -36,8 +36,12 @@ pub(super) struct SettingsComputer {
 }
 
 /// The picker's options: each computer (this one first), then "All
-/// computers" when more than one is connected. Empty with one computer.
-pub(super) fn options(computers: &[SettingsComputer]) -> Vec<(SettingsTarget, String, bool)> {
+/// computers" when the page can edit several at once (`all`) and more than
+/// one is connected. Empty with one computer.
+pub(super) fn options(
+    computers: &[SettingsComputer],
+    all: bool,
+) -> Vec<(SettingsTarget, String, bool)> {
     if computers.len() < 2 {
         return Vec::new();
     }
@@ -52,7 +56,7 @@ pub(super) fn options(computers: &[SettingsComputer]) -> Vec<(SettingsTarget, St
             (target, computer.label.clone(), computer.online)
         })
         .collect();
-    if computers.iter().filter(|computer| computer.online).count() > 1 {
+    if all && computers.iter().filter(|computer| computer.online).count() > 1 {
         options.push((SettingsTarget::All, "All computers".into(), true));
     }
     options
@@ -190,7 +194,13 @@ impl Shell {
         if !Self::settings_live_on_computer(section) {
             return None;
         }
-        let options = options(&self.settings_computers(cx));
+        // Providers switches go to every connected computer; plugins are
+        // edited one computer at a time.
+        let all = section == SettingsSection::Harnesses;
+        if !all && self.settings_target == SettingsTarget::All {
+            self.settings_target = SettingsTarget::This;
+        }
+        let options = options(&self.settings_computers(cx), all);
         if options.is_empty() {
             return None;
         }
@@ -259,7 +269,7 @@ mod tests {
 
     #[test]
     fn one_computer_shows_no_picker() {
-        assert!(options(&[computer(LOCAL, true)]).is_empty());
+        assert!(options(&[computer(LOCAL, true)], true).is_empty());
     }
 
     #[test]
@@ -269,7 +279,7 @@ mod tests {
             computer("desk", true),
             computer("laptop", false),
         ];
-        let listed: Vec<_> = options(&computers)
+        let listed: Vec<_> = options(&computers, true)
             .into_iter()
             .map(|(target, _, online)| (target, online))
             .collect();
@@ -295,10 +305,16 @@ mod tests {
             edits(&SettingsTarget::One("gone".into()), &computers),
             (LOCAL.to_owned(), Vec::new())
         );
+        // A page edited one computer at a time offers no "All computers".
+        assert!(
+            !options(&computers, false)
+                .iter()
+                .any(|(target, _, _)| *target == SettingsTarget::All)
+        );
         // Only one connected: nothing to edit all at once.
         let one_up = [computer(LOCAL, true), computer("laptop", false)];
         assert!(
-            !options(&one_up)
+            !options(&one_up, true)
                 .iter()
                 .any(|(target, _, _)| *target == SettingsTarget::All)
         );

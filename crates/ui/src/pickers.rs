@@ -2930,7 +2930,8 @@ impl Pickers {
         use crate::computers::run_on::Candidate;
         let state = self.state.read(cx);
         let now = chrono::Utc::now();
-        self.device_rows(cx)
+        let mut candidates = self
+            .device_rows(cx)
             .into_iter()
             .map(|row| {
                 let computer = self.computers.iter().find(|c| c.device_id == row.device_id);
@@ -2951,7 +2952,11 @@ impl Pickers {
                     often_offline: computer.is_some_and(|c| c.often_offline),
                 }
             })
-            .collect()
+            .collect::<Vec<_>>();
+        // This computer first.
+        let local = state.local_device_id.clone();
+        candidates.sort_by_key(|candidate| candidate.device != local);
+        candidates
     }
 
     /// The selected project is on one computer only: nothing to choose.
@@ -2988,7 +2993,9 @@ impl Pickers {
     /// than the one this picker's canvas is on. The caller moves the canvas
     /// there; an offline default stays the default.
     pub(crate) fn default_computer_elsewhere(&self, cx: &App) -> Option<String> {
-        let last = self.last_computer_for_project(cx);
+        // Without a remembered computer the project stays where it was picked.
+        let last = self.last_computer_for_project(cx)?;
+        let last = Some(last);
         let run_on =
             crate::computers::run_on::default_for(&self.run_on_candidates(cx), last.as_deref())?;
         let here = self.state.read(cx).effective_device_id();

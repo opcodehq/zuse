@@ -9661,9 +9661,10 @@ impl Shell {
         };
         settings::widgets::set_sidebar_width(sidebar_width, cx);
         let nav = self.render_settings_nav(section, &theme, window, cx);
-        let outlet = self.settings_outlet(section, window, cx);
         // Settings that live on a computer say which one they edit.
-        let outlet = match self.render_settings_computer_picker(section, cx) {
+        let picker = self.render_settings_computer_picker(section, cx);
+        let outlet = self.settings_outlet(section, window, cx);
+        let outlet = match picker {
             Some(picker) => div()
                 .size_full()
                 .flex()
