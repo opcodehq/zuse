@@ -595,7 +595,10 @@ pub(crate) async fn call_when_ready(
             Err(_) => anyhow::bail!("The cloud computer didn't connect in time. {message}"),
         }
     }
-    Ok(environment.client.call(method, params).await?)
+    tokio::time::timeout_at(deadline, environment.client.call_scoped(method, params))
+        .await
+        .map_err(|_| anyhow::anyhow!("The cloud computer didn't answer the handoff in time."))?
+        .map_err(Into::into)
 }
 
 /// Pause is admitted on the controller and outlives a disappearing UI waiter.
