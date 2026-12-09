@@ -76,19 +76,23 @@
 .cmp-truncate { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* One tray row: icon, medium title, muted subtitle, trailing actions. */
-.cmp-pill { min-height: 32px; display: flex; align-items: center; gap: 8px; padding: 4px 12px; font-size: var(--text-sm); line-height: 16px; color: var(--text); min-width: 0; }
-.cmp-pill-icon { width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; color: var(--text-muted); }
+.cmp-pill { min-height: 32px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 12px; font-size: var(--text-sm); line-height: 16px; color: var(--text); min-width: 0; }
+.cmp-pill-icon { width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; align-self: center; flex-shrink: 0; color: var(--text-muted); }
 .cmp-pill[data-tone="warning"] .cmp-pill-icon { color: var(--warning); }
 .cmp-pill[data-tone="danger"] .cmp-pill-icon { color: var(--danger); }
 .cmp-pill[data-tone="accent"] .cmp-pill-icon { color: var(--accent); }
 .cmp-pill-body {
-  flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; border: 0; background: none; padding: 0; text-align: left; color: inherit;
+  flex: 1 1 10rem; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; border: 0; background: none; padding: 0; text-align: left; color: inherit;
 }
 button.cmp-pill-body { cursor: pointer; }
-.cmp-pill-title { font-weight: 500; white-space: nowrap; }
+.cmp-pill-title { font-weight: 500; flex-shrink: 0; max-width: 100%; }
 .cmp-pill[data-tone="warning"] .cmp-pill-title { color: color-mix(in srgb, var(--warning) 85%, var(--text)); }
-.cmp-pill-sub { color: var(--text-muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cmp-pill-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.cmp-pill-sub {
+  color: var(--text-muted); min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere;
+  /* A long message shows a short preview, so the tray cannot push the editor out of the chat pane. */
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden;
+}
+.cmp-pill-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; margin-left: auto; }
 .cmp-pill-details {
   max-height: 160px; overflow: auto; padding: 8px 12px; border-top: 0;
   font-size: var(--text-xs); line-height: 18px; color: var(--text-muted); white-space: pre-wrap; word-break: break-word;
