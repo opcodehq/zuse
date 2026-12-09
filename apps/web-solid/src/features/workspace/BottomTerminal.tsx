@@ -35,7 +35,7 @@ export function BottomTerminal() {
     handle.addEventListener("pointerup", end);
     handle.addEventListener("pointercancel", end);
   };
-  return <Show when={opened() ? target() : null} keyed>{selected =>
+  return <Show when={opened() ? target() : null}>{selected =>
     <section class="ws-bottom-terminal" aria-label="Bottom terminal" hidden={!workspace.bottomTerminalOpen} style={{ height: `${workspace.terminalHeight}px` }}>
       <div class="ws-terminal-seam" role="separator" aria-label="Resize terminal" aria-orientation="horizontal" aria-valuenow={workspace.terminalHeight} tabindex={0}
         onPointerDown={resize} onDblClick={() => setWorkspace(draft => { draft.terminalHeight = 280; })}
@@ -44,7 +44,7 @@ export function BottomTerminal() {
           event.preventDefault();
           setWorkspace(draft => { draft.terminalHeight = Math.max(160, Math.min(window.innerHeight - 240, draft.terminalHeight + (event.key === "ArrowUp" ? 16 : -16))); });
         }} />
-      <Loading fallback={<div class="ws-muted">Opening terminal…</div>}><Terminal target={selected} active={workspace.bottomTerminalOpen} onHide={toggleTerminal} /></Loading>
+      <Loading fallback={<div class="ws-muted">Opening terminal…</div>}><Terminal target={selected()} active={workspace.bottomTerminalOpen} onHide={toggleTerminal} /></Loading>
     </section>
   }</Show>;
 }

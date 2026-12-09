@@ -311,7 +311,10 @@ function TerminalView(props: { target: Target; tab: TermTab; visible: boolean })
   };
 
   // Output coalescing: a replay arrives as many small frames; one write per animation frame keeps xterm's parser busy less often.
+  // A background tab pauses animation frames while messages still arrive, so a byte limit drains the queue too.
+  const OUTPUT_FLUSH_BYTES = 256 * 1024;
   let output: Uint8Array[] = [];
+  let outputBytes = 0;
   let outputFrame: number | undefined;
   const flushOutput = () => {
     if (outputFrame !== undefined) cancelAnimationFrame(outputFrame);
@@ -325,11 +328,14 @@ function TerminalView(props: { target: Target; tab: TermTab; visible: boolean })
       at += chunk.length;
     }
     output = [];
+    outputBytes = 0;
     term?.write(bytes);
   };
   const queueOutput = (bytes: Uint8Array) => {
     output.push(bytes);
-    outputFrame ??= requestAnimationFrame(flushOutput);
+    outputBytes += bytes.length;
+    if (outputBytes >= OUTPUT_FLUSH_BYTES) flushOutput();
+    else outputFrame ??= requestAnimationFrame(flushOutput);
   };
 
   let resizeTimer: ReturnType<typeof setTimeout> | undefined;
