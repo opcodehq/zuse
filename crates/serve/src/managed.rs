@@ -2,7 +2,7 @@
 use crate::BrowserServer;
 use axum::{
     extract::{
-        State, WebSocketUpgrade,
+        Query, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
     http::{HeaderMap, StatusCode, header},
@@ -53,8 +53,15 @@ impl Authorization {
                 .is_ok_and(|now| now.as_secs() < self.expires_at as u64)
     }
 }
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ManagedQuery {
+    rpc_compression: Option<String>,
+}
+
 pub(super) async fn upgrade(
     State(server): State<BrowserServer>,
+    Query(query): Query<ManagedQuery>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
@@ -93,12 +100,14 @@ pub(super) async fn upgrade(
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
     let connections = server.connections.clone();
+    let compressed =
+        query.rpc_compression.as_deref() == Some(zuse_protocol::cloud_gateway::DEFLATE_STREAM_V1);
     ws.protocols([PROTOCOL])
         .max_message_size(2 * 1024 * 1024)
         .on_upgrade(move |socket| {
             connections.track_future(async move {
                 let _permit = permit;
-                session(server, socket).await;
+                session(server, socket, compressed).await;
             })
         })
 }
@@ -127,7 +136,7 @@ impl RpcService for Authorized {
         self.inner.handle(method, params).await
     }
 }
-async fn session(server: BrowserServer, mut socket: WebSocket) {
+async fn session(server: BrowserServer, mut socket: WebSocket, compressed: bool) {
     let authenticate = async {
         let Some(Ok(Message::Text(frame))) = socket.next().await else {
             return None;
@@ -177,13 +186,35 @@ async fn session(server: BrowserServer, mut socket: WebSocket) {
         zuse_rpc::serve_connection_bounded(service, output, incoming, crate::SOCKET_OUTPUT_BYTES),
     ));
     let exchange = async {
+        let mut encoder = compressed.then(zuse_rpc::deflate_stream::DeflateStreamEncoder::new);
+        let mut pending: Option<zuse_rpc::OutputFrame> = None;
         loop {
             tokio::select! {
-                frame = outgoing.recv() => match frame {
+                frame = async { match pending.take() { Some(frame) => Some(frame), None => outgoing.recv().await } } => match frame {
                     Some(mut frame) => {
-                        let text=std::mem::take(&mut frame.text);
-                        writer.send(Message::Text(text.into())).await.map_err(|_| ())?;
-                        drop(frame);
+                        let mut text = std::mem::take(&mut frame.text);
+                        let mut held = vec![frame];
+                        if let Some(encoder) = &mut encoder {
+                            while text.len() < 32 * 1024 {
+                                let Ok(next) = outgoing.try_recv() else { break; };
+                                if text.len() + next.len() + 1 > 64 * 1024 {
+                                    pending = Some(next);
+                                    break;
+                                }
+                                text.push('\n');
+                                text.push_str(&next);
+                                held.push(next);
+                            }
+                            if text.len() >= 256 {
+                                let bytes = encoder.encode(text.as_bytes())?;
+                                writer.send(Message::Binary(bytes.into())).await.map_err(|_| ())?;
+                            } else {
+                                writer.send(Message::Text(text.into())).await.map_err(|_| ())?;
+                            }
+                        } else {
+                            writer.send(Message::Text(text.into())).await.map_err(|_| ())?;
+                        }
+                        drop(held);
                     },
                     None => return Ok::<_, ()>(()),
                 },

@@ -50,7 +50,10 @@ fn socket_url(grant: &Bootstrap, expected: &str) -> Result<String, RpcError> {
             origin.strip_prefix("http://").ok_or_else(invalid)?
         )
     };
-    Ok(format!("{socket}/api/account-rpc"))
+    Ok(format!(
+        "{socket}/api/account-rpc?rpcCompression={}",
+        zuse_protocol::cloud_gateway::DEFLATE_STREAM_V1
+    ))
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -155,6 +158,7 @@ pub async fn connect_channel(
             }
         };
         let exchange = async {
+            let mut decoder = crate::deflate_stream::DeflateStreamDecoder::new(2 * 1024 * 1024);
             let mut renew_at =
                 Instant::now() + Duration::from_millis(renew_in_ms(at, now()).unwrap_or(1));
             let mut renewal: Option<AbortOnDropHandle<Result<Bootstrap, RpcError>>> = None;
@@ -213,6 +217,14 @@ pub async fn connect_channel(
                                 }
                             }
                             input.send(text.to_string()).await.map_err(|_|())?;
+                        },
+                        Some(Ok(Message::Binary(bytes)))=>{
+                            let raw=decoder.decode(&bytes)?;
+                            let text=String::from_utf8(raw).map_err(|_|())?;
+                            for line in text.split('\n') {
+                                if line.is_empty() { continue; }
+                                input.send(line.to_owned()).await.map_err(|_|())?;
+                            }
                         },
                         Some(Ok(Message::Ping(bytes)))=>writer.send(Message::Pong(bytes)).await.map_err(|_|())?,
                         Some(Ok(Message::Pong(_)))=>{},

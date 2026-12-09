@@ -53,6 +53,7 @@ sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio",
 tokio.workspace = true
 tower-http = { workspace = true, features = ["cors", "compression-gzip"] }
 uuid.workspace = true
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 zuse-protocol = { workspace = true, features = ["asset-cipher"] }
 zuse-usage.workspace = true
 zeroize = "1"

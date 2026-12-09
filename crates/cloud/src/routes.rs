@@ -98,9 +98,9 @@ pub fn gateway_router(state: AppState, origins: Vec<HeaderValue>) -> Router {
         .route("/readyz", get(ready))
         .route(
             "/v1/cloud/workspaces/{id}/gateway",
-            get(move |state, path, headers: HeaderMap, ws| {
+            get(move |state, path, query, headers: HeaderMap, ws| {
                 let origins = gateway_origins.clone();
-                async move { gateway_upgrade(state, path, headers, ws, origins).await }
+                async move { gateway_upgrade(state, path, query, headers, ws, origins).await }
             }),
         )
         .layer(middleware::map_response(private_response))
@@ -778,9 +778,9 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             )
             .route(
                 "/v1/cloud/workspaces/{id}/gateway",
-                get(move |state, path, headers: HeaderMap, ws| {
+                get(move |state, path, query, headers: HeaderMap, ws| {
                     let origins = gateway_origins.clone();
-                    async move { gateway_upgrade(state, path, headers, ws, origins).await }
+                    async move { gateway_upgrade(state, path, query, headers, ws, origins).await }
                 }),
             )
             .route(
@@ -1033,9 +1033,16 @@ async fn gateway_ticket(
             .await?,
     ))
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GatewayQuery {
+    compression: Option<String>,
+}
+
 async fn gateway_upgrade(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(query): Query<GatewayQuery>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
     origins: Arc<Vec<HeaderValue>>,
@@ -1097,11 +1104,21 @@ async fn gateway_upgrade(
     } else {
         zuse_protocol::cloud_gateway::MAX_FRAME
     };
-    Ok(ws
+    let compressed = query.compression.as_deref()
+        == Some(zuse_protocol::cloud_gateway::DEFLATE_STREAM_V1)
+        && grant.protocol == zuse_protocol::cloud_gateway::RUST_PROTOCOL;
+    let mut response = ws
         .protocols([grant.protocol.clone()])
         .max_message_size(max_frame)
         .max_frame_size(max_frame)
-        .on_upgrade(move |socket| room.serve(grant, socket, permit)))
+        .on_upgrade(move |socket| room.serve_with_compression(grant, socket, permit, compressed));
+    if compressed {
+        response.headers_mut().insert(
+            axum::http::HeaderName::from_static(zuse_protocol::cloud_gateway::COMPRESSION_HEADER),
+            HeaderValue::from_static(zuse_protocol::cloud_gateway::DEFLATE_STREAM_V1),
+        );
+    }
+    Ok(response)
 }
 async fn runtime_storage(
     State(state): State<AppState>,

@@ -108,8 +108,13 @@ fn request(
     {
         return Err(rejected());
     }
-    let mut request = grant
-        .ws_url
+    let compressed_url = format!(
+        "{}?{}={}",
+        grant.ws_url,
+        zuse_protocol::cloud_gateway::COMPRESSION_QUERY,
+        zuse_protocol::cloud_gateway::DEFLATE_STREAM_V1
+    );
+    let mut request = compressed_url
         .as_str()
         .into_client_request()
         .map_err(|_| rejected())?;
@@ -144,7 +149,12 @@ async fn dial(
     grant: &Grant,
     workspace: &str,
 ) -> Result<
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+    (
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        bool,
+    ),
     RpcError,
 > {
     let request = request(grant, workspace)?;
@@ -168,7 +178,12 @@ async fn dial(
     {
         return Err(rejected());
     }
-    Ok(socket)
+    let compressed = response
+        .headers()
+        .get(zuse_protocol::cloud_gateway::COMPRESSION_HEADER)
+        .and_then(|v| v.to_str().ok())
+        == Some(zuse_protocol::cloud_gateway::DEFLATE_STREAM_V1);
+    Ok((socket, compressed))
 }
 /// Opens one verified channel. A new grant/connection is required after failure;
 /// canonical RPC frames are never automatically resent on another socket.
@@ -177,11 +192,31 @@ pub async fn connect_channel(
     workspace: &str,
     cancel: CancellationToken,
 ) -> Result<Channel, RpcError> {
-    let mut socket = tokio::select! {biased; _=cancel.cancelled()=>return Err(RpcError::Closed),socket=dial(&grant,workspace)=>socket?};
+    let (mut socket, compressed) = tokio::select! {biased; _=cancel.cancelled()=>return Err(RpcError::Closed),socket=dial(&grant,workspace)=>socket?};
+    let mut decoder =
+        compressed.then(|| crate::deflate_stream::DeflateStreamDecoder::new(MAX_FRAME + 1));
     let ready = async {
         loop {
             match socket.next().await {
                 Some(Ok(Message::Text(text))) => {
+                    let value: serde_json::Value =
+                        serde_json::from_str(&text).map_err(|_| rejected())?;
+                    if value["_zuseGateway"] != "availability" {
+                        return Err(rejected());
+                    }
+                    match value["state"].as_str() {
+                        Some("available") if value["reset"] != true => return Ok(()),
+                        Some("pending") => {}
+                        _ => return Err(RpcError::Closed),
+                    }
+                }
+                Some(Ok(Message::Binary(bytes))) if compressed && bytes.starts_with(b"ZD") => {
+                    let dec = decoder.as_mut().expect("checked compressed");
+                    let Payload::Text(text) =
+                        decode_gateway_binary(dec, &bytes).map_err(|_| rejected())?
+                    else {
+                        return Err(rejected());
+                    };
                     let value: serde_json::Value =
                         serde_json::from_str(&text).map_err(|_| rejected())?;
                     if value["_zuseGateway"] != "availability" {
@@ -205,7 +240,14 @@ pub async fn connect_channel(
     let (outgoing, out) = mpsc::channel::<String>(8);
     let (input, incoming) = mpsc::channel::<String>(8);
     let closed = cancel.child_token();
-    tokio::spawn(pump(socket, input, out, closed.clone()));
+    tokio::spawn(pump(
+        socket,
+        input,
+        out,
+        closed.clone(),
+        compressed,
+        decoder,
+    ));
     Ok(Channel {
         outgoing,
         incoming,
@@ -213,6 +255,43 @@ pub async fn connect_channel(
         engine_info: None,
     })
 }
+const MIN_GATEWAY_COMPRESS_BYTES: usize = 256;
+const GATEWAY_KIND_TEXT: u8 = 0;
+const GATEWAY_KIND_BINARY: u8 = 1;
+
+fn encode_gateway_frame(
+    encoder: &mut Option<crate::deflate_stream::DeflateStreamEncoder>,
+    kind: u8,
+    payload: &[u8],
+) -> Result<Option<Message>, ()> {
+    let Some(enc) = encoder.as_mut() else {
+        return Ok(None);
+    };
+    if payload.len() < MIN_GATEWAY_COMPRESS_BYTES {
+        return Ok(None);
+    }
+    let mut framed = Vec::with_capacity(1 + payload.len());
+    framed.push(kind);
+    framed.extend_from_slice(payload);
+    let compressed = enc.encode(&framed)?;
+    Ok(Some(Message::Binary(compressed)))
+}
+
+fn decode_gateway_binary(
+    decoder: &mut crate::deflate_stream::DeflateStreamDecoder,
+    bytes: &[u8],
+) -> Result<Payload, ()> {
+    let raw = decoder.decode(bytes)?;
+    match raw.split_first() {
+        Some((&GATEWAY_KIND_TEXT, rest)) => {
+            let text = std::str::from_utf8(rest).map_err(|_| ())?;
+            Ok(Payload::Text(text.to_owned()))
+        }
+        Some((&GATEWAY_KIND_BINARY, rest)) => Ok(Payload::Binary(rest.to_vec())),
+        _ => Err(()),
+    }
+}
+
 /// Carries one desktop channel until either side ends it. The gateway pings
 /// every 15s, so a socket that stays silent for 45s (a sleeping laptop, a
 /// network change, a dropped NAT entry) is half-open: close it so the
@@ -224,6 +303,8 @@ async fn pump<S>(
     input: mpsc::Sender<String>,
     mut out: mpsc::Receiver<String>,
     stop: CancellationToken,
+    compressed: bool,
+    mut decoder: Option<crate::deflate_stream::DeflateStreamDecoder>,
 ) where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
@@ -234,6 +315,7 @@ async fn pump<S>(
     let mut heartbeat = tokio::time::interval(HEARTBEAT_TICK);
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     heartbeat.tick().await;
+    let mut encoder = compressed.then(crate::deflate_stream::DeflateStreamEncoder::new);
     loop {
         tokio::select! {biased;
             _=stop.cancelled()=>break,
@@ -247,12 +329,21 @@ async fn pump<S>(
                     if text.len()<=512 && serde_json::from_str::<serde_json::Value>(&text).ok().is_some_and(|v|v["_zuseGateway"]=="availability") {break;}
                     if !matches!(tokio::time::timeout(Duration::from_secs(2),input.send(text.to_string())).await,Ok(Ok(()))) {break;}
                 }
+                Some(Ok(Message::Binary(bytes))) if compressed && bytes.starts_with(b"ZD") => {
+                    let dec = decoder.as_mut().expect("checked compressed");
+                    let Ok(Payload::Text(text)) = decode_gateway_binary(dec, &bytes) else {break;};
+                    if text.len()<=512 && serde_json::from_str::<serde_json::Value>(&text).ok().is_some_and(|v|v["_zuseGateway"]=="availability") {break;}
+                    if !matches!(tokio::time::timeout(Duration::from_secs(2),input.send(text)).await,Ok(Ok(()))) {break;}
+                }
                 Some(Ok(Message::Ping(bytes)))=>{if !matches!(tokio::time::timeout(Duration::from_secs(2),socket.send(Message::Pong(bytes))).await,Ok(Ok(()))) {break;}}
                 Some(Ok(Message::Pong(_)))=>{},_=>break,
             }},
             next=out.recv()=> {
                 let Some(next)=next else {break;};
-                if next.len()>zuse_protocol::cloud_gateway::MAX_PAYLOAD || !matches!(tokio::time::timeout(Duration::from_secs(2),socket.send(Message::Text(next))).await,Ok(Ok(()))) {break;}
+                if next.len()>zuse_protocol::cloud_gateway::MAX_PAYLOAD {break;}
+                let Ok(encoded) = encode_gateway_frame(&mut encoder, GATEWAY_KIND_TEXT, next.as_bytes()) else {break;};
+                let msg = encoded.unwrap_or_else(|| Message::Text(next));
+                if !matches!(tokio::time::timeout(Duration::from_secs(2),socket.send(msg)).await,Ok(Ok(()))) {break;}
             }
         }
     }
@@ -385,7 +476,7 @@ pub async fn serve_guest_connected(
             "cloud.organization_access_unavailable".into(),
         ));
     }
-    let mut socket = tokio::select! {biased; _=cancel.cancelled()=>return Ok(()),socket=dial(&grant,workspace)=>socket?};
+    let (mut socket, compressed) = tokio::select! {biased; _=cancel.cancelled()=>return Ok(()),socket=dial(&grant,workspace)=>socket?};
     if let Some(connected) = connected {
         let _ = connected.send(());
     }
@@ -398,6 +489,59 @@ pub async fn serve_guest_connected(
     let mut heartbeat = tokio::time::interval(HEARTBEAT_TICK);
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     heartbeat.tick().await;
+    let mut encoder = compressed.then(crate::deflate_stream::DeflateStreamEncoder::new);
+    let mut decoder =
+        compressed.then(|| crate::deflate_stream::DeflateStreamDecoder::new(MAX_FRAME + 1));
+
+    let handle_control = |text: &str, peers: &mut HashMap<String, Peer>| -> Result<(), RpcError> {
+        let message: Control = serde_json::from_str(text)
+            .map_err(|_| RpcError::Transport("Invalid cloud gateway control message".into()))?;
+        match message {
+            Control::Open {
+                connection_id,
+                actor_id,
+                permission,
+            } => {
+                if connection_id.is_empty()
+                    || connection_id.len() > 512
+                    || actor_id != owner
+                    || permission != "edit"
+                    || peers.len() >= 64
+                {
+                    return Err(rejected());
+                }
+                let (input, receiver) = mpsc::channel(8);
+                let (sender, mut replies) = mpsc::channel(8);
+                let service = service.clone();
+                let output = output.clone();
+                let id = connection_id.clone();
+                let task = tokio::spawn(async move {
+                    tokio::select! {
+                        _=crate::serve_connection(service,sender,receiver)=>{},
+                        _=async {
+                            while let Some(reply)=replies.recv().await {
+                                if output.send((id.clone(),reply)).await.is_err() {break;}
+                            }
+                        }=>{},
+                    }
+                });
+                peers.insert(
+                    connection_id,
+                    Peer {
+                        input,
+                        _task: AbortOnDropHandle::new(task),
+                    },
+                );
+            }
+            Control::Close { connection_id } => {
+                peers.remove(&connection_id);
+            }
+            Control::Command => push.received(),
+            Control::RuntimeUpdatePollNow => runtime_update_poll_requests().notify_one(),
+        }
+        Ok(())
+    };
+
     loop {
         tokio::select! {biased;
             _=cancel.cancelled()=>break,
@@ -410,37 +554,28 @@ pub async fn serve_guest_connected(
             },
             incoming=socket.next()=>{liveness.received(std::time::Instant::now());match incoming {
                 Some(Ok(Message::Text(text)))=> {
-                    let message:Control=serde_json::from_str(&text).map_err(|_|RpcError::Transport("Invalid cloud gateway control message".into()))?;
-                    match message {
-                        Control::Open {connection_id,actor_id,permission}=> {
-                            if connection_id.is_empty() || connection_id.len()>512 || actor_id!=owner || permission!="edit" || peers.len()>=64 {return Err(rejected());}
-                            let (input,receiver)=mpsc::channel(8);
-                            let (sender,mut replies)=mpsc::channel(8);
-                            let service=service.clone();let output=output.clone();let id=connection_id.clone();
-                            let task=tokio::spawn(async move {
-                                tokio::select! {
-                                    _=crate::serve_connection(service,sender,receiver)=>{},
-                                    _=async {
-                                        while let Some(reply)=replies.recv().await {
-                                            if output.send((id.clone(),reply)).await.is_err() {break;}
-                                        }
-                                    }=>{},
-                                }
-                            });
-                            peers.insert(connection_id,Peer {input,_task:AbortOnDropHandle::new(task)});
-                        }
-                        Control::Close {connection_id}=>{peers.remove(&connection_id);}
-                        // A hint grants no execution authority; the mailbox still leases.
-                        Control::Command=>push.received(),
-                        Control::RuntimeUpdatePollNow=>runtime_update_poll_requests().notify_one(),
-                    }
+                    handle_control(&text, &mut peers)?;
                 }
                 Some(Ok(Message::Binary(bytes)))=> {
-                    let frame=Frame::decode(&bytes).ok_or_else(rejected)?;
-                    if frame.direction!=Direction::Client {return Err(rejected());}
-                    if let Some(peer)=peers.get(&frame.connection_id) {
-                        let Payload::Text(text)=frame.payload else {return Err(RpcError::BadParams("Rust cloud RPC requires text frames".into()));};
-                        if !matches!(tokio::time::timeout(Duration::from_secs(2),peer.input.send(text)).await,Ok(Ok(()))) {return Err(RpcError::Transport("Cloud client exceeded runtime capacity".into()));}
+                    let payload = if let Some(dec) = &mut decoder {
+                        if bytes.starts_with(b"ZD") {
+                            decode_gateway_binary(dec, &bytes).map_err(|_| rejected())?
+                        } else {
+                            Payload::Binary(bytes)
+                        }
+                    } else {
+                        Payload::Binary(bytes)
+                    };
+                    match payload {
+                        Payload::Text(text) => handle_control(&text, &mut peers)?,
+                        Payload::Binary(bytes) => {
+                            let frame=Frame::decode(&bytes).ok_or_else(rejected)?;
+                            if frame.direction!=Direction::Client {return Err(rejected());}
+                            if let Some(peer)=peers.get(&frame.connection_id) {
+                                let Payload::Text(text)=frame.payload else {return Err(RpcError::BadParams("Rust cloud RPC requires text frames".into()));};
+                                if !matches!(tokio::time::timeout(Duration::from_secs(2),peer.input.send(text)).await,Ok(Ok(()))) {return Err(RpcError::Transport("Cloud client exceeded runtime capacity".into()));}
+                            }
+                        }
                     }
                 }
                 Some(Ok(Message::Ping(bytes)))=> {tokio::time::timeout(Duration::from_secs(2),socket.send(Message::Pong(bytes))).await.map_err(|_|RpcError::Closed)?.map_err(|_|RpcError::Closed)?;}
@@ -452,7 +587,9 @@ pub async fn serve_guest_connected(
                 let Some((id,payload))=reply else {return Err(RpcError::Closed);};
                 if !peers.contains_key(&id) {continue;}
                 let frame=Frame {direction:Direction::Runtime,connection_id:id,payload:Payload::Text(payload)}.encode().ok_or_else(rejected)?;
-                tokio::time::timeout(Duration::from_secs(2),socket.send(Message::Binary(frame))).await.map_err(|_|RpcError::Closed)?.map_err(|_|RpcError::Closed)?;
+                let encoded = encode_gateway_frame(&mut encoder, GATEWAY_KIND_BINARY, &frame).map_err(|_| rejected())?;
+                let msg = encoded.unwrap_or_else(|| Message::Binary(frame));
+                tokio::time::timeout(Duration::from_secs(2),socket.send(msg)).await.map_err(|_|RpcError::Closed)?.map_err(|_|RpcError::Closed)?;
             }
         }
     }
@@ -508,5 +645,221 @@ mod handshake_tests {
                     .contains("authorization failed")
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod compression_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio_tungstenite::tungstenite::handshake::server::{
+        ErrorResponse, Request as WsRequest, Response as WsResponse,
+    };
+
+    struct EchoService;
+    #[async_trait::async_trait]
+    impl RpcService for EchoService {
+        async fn handle(
+            &self,
+            _method: &str,
+            params: serde_json::Value,
+        ) -> Result<crate::RpcReply, RpcError> {
+            crate::RpcReply::value(&params)
+        }
+    }
+
+    async fn run_relay_roundtrip(accept_compression: bool) -> (usize, usize) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client_to_runtime_wire = Arc::new(AtomicUsize::new(0));
+        let runtime_to_client_wire = Arc::new(AtomicUsize::new(0));
+        let c2r_counter = client_to_runtime_wire.clone();
+        let r2c_counter = runtime_to_client_wire.clone();
+
+        let server = tokio::spawn(async move {
+            let mut runtime_ws = None;
+            let mut client_ws = None;
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().await.unwrap();
+                let saw_query = Arc::new(std::sync::Mutex::new(false));
+                let is_runtime = Arc::new(std::sync::Mutex::new(false));
+                let q_flag = saw_query.clone();
+                let r_flag = is_runtime.clone();
+                let ws = tokio_tungstenite::accept_hdr_async(
+                    stream,
+                    move |req: &WsRequest,
+                          mut res: WsResponse|
+                          -> Result<WsResponse, ErrorResponse> {
+                        if let Some(q) = req.uri().query() {
+                            if q.contains("compression=deflate-stream-v1") {
+                                *q_flag.lock().unwrap() = true;
+                            }
+                        }
+                        if let Some(proto) = req.headers().get("sec-websocket-protocol") {
+                            let s = proto.to_str().unwrap_or("");
+                            if s.contains("runtime-cred") {
+                                *r_flag.lock().unwrap() = true;
+                            }
+                            res.headers_mut()
+                                .insert("sec-websocket-protocol", RUST_PROTOCOL.parse().unwrap());
+                        }
+                        if accept_compression && *q_flag.lock().unwrap() {
+                            res.headers_mut().insert(
+                                zuse_protocol::cloud_gateway::COMPRESSION_HEADER,
+                                zuse_protocol::cloud_gateway::DEFLATE_STREAM_V1
+                                    .parse()
+                                    .unwrap(),
+                            );
+                        }
+                        Ok(res)
+                    },
+                )
+                .await
+                .unwrap();
+                if *is_runtime.lock().unwrap() {
+                    runtime_ws = Some(ws);
+                } else {
+                    client_ws = Some(ws);
+                }
+            }
+            let mut runtime_ws = runtime_ws.unwrap();
+            let mut client_ws = client_ws.unwrap();
+            let mut dec_c = accept_compression
+                .then(|| crate::deflate_stream::DeflateStreamDecoder::new(MAX_FRAME + 1));
+            let mut dec_r = accept_compression
+                .then(|| crate::deflate_stream::DeflateStreamDecoder::new(MAX_FRAME + 1));
+            let mut enc_c =
+                accept_compression.then(crate::deflate_stream::DeflateStreamEncoder::new);
+            let mut enc_r =
+                accept_compression.then(crate::deflate_stream::DeflateStreamEncoder::new);
+
+            runtime_ws
+                .send(Message::Text(
+                    r#"{"type":"client.open","connectionId":"c-1","actorId":"owner-1","permission":"edit"}"#
+                        .into(),
+                ))
+                .await
+                .unwrap();
+            client_ws
+                .send(Message::Text(
+                    r#"{"_zuseGateway":"availability","state":"available","reset":false}"#.into(),
+                ))
+                .await
+                .unwrap();
+
+            loop {
+                tokio::select! {
+                    msg = client_ws.next() => match msg {
+                        Some(Ok(Message::Text(t))) => {
+                            c2r_counter.fetch_add(t.len(), Ordering::SeqCst);
+                            let frame = Frame { direction: Direction::Client, connection_id: "c-1".into(), payload: Payload::Text(t.to_string()) }.encode().unwrap();
+                            let out = encode_gateway_frame(&mut enc_r, GATEWAY_KIND_BINARY, &frame).unwrap().unwrap_or(Message::Binary(frame));
+                            runtime_ws.send(out).await.unwrap();
+                        }
+                        Some(Ok(Message::Binary(b))) => {
+                            c2r_counter.fetch_add(b.len(), Ordering::SeqCst);
+                            let payload = if let Some(dec) = dec_c.as_mut().filter(|_| b.starts_with(b"ZD")) {
+                                decode_gateway_binary(dec, &b).unwrap()
+                            } else {
+                                Payload::Binary(b.to_vec())
+                            };
+                            let frame = Frame { direction: Direction::Client, connection_id: "c-1".into(), payload }.encode().unwrap();
+                            let out = encode_gateway_frame(&mut enc_r, GATEWAY_KIND_BINARY, &frame).unwrap().unwrap_or(Message::Binary(frame));
+                            runtime_ws.send(out).await.unwrap();
+                        }
+                        _ => break,
+                    },
+                    msg = runtime_ws.next() => match msg {
+                        Some(Ok(Message::Binary(b))) => {
+                            r2c_counter.fetch_add(b.len(), Ordering::SeqCst);
+                            let bytes = if let Some(dec) = dec_r.as_mut().filter(|_| b.starts_with(b"ZD")) {
+                                let Payload::Binary(raw) = decode_gateway_binary(dec, &b).unwrap() else { panic!("expected binary ZUSE frame") };
+                                raw
+                            } else {
+                                b.to_vec()
+                            };
+                            let frame = Frame::decode(&bytes).unwrap();
+                            let out = match frame.payload {
+                                Payload::Text(t) => encode_gateway_frame(&mut enc_c, GATEWAY_KIND_TEXT, t.as_bytes()).unwrap().unwrap_or(Message::Text(t.into())),
+                                Payload::Binary(bin) => encode_gateway_frame(&mut enc_c, GATEWAY_KIND_BINARY, &bin).unwrap().unwrap_or(Message::Binary(bin.into())),
+                            };
+                            client_ws.send(out).await.unwrap();
+                        }
+                        _ => break,
+                    }
+                }
+            }
+        });
+
+        let ws_url = format!("ws://{addr}/v1/cloud/workspaces/ws-1/gateway");
+        let cancel = CancellationToken::new();
+        let guest_cancel = cancel.clone();
+        let runtime_grant = Grant {
+            workspace_id: "ws-1".into(),
+            ws_url: ws_url.clone(),
+            protocol: RUST_PROTOCOL.into(),
+            rpc_protocol: RUST_RPC.into(),
+            credential: "runtime-cred".into(),
+            generation: 1,
+            gateway_epoch: 1,
+            expires_at: millis() + 60_000,
+            storage_binding: None,
+        };
+        let guest = tokio::spawn(async move {
+            let _ = serve_guest(
+                Arc::new(EchoService),
+                runtime_grant,
+                "ws-1",
+                "owner-1",
+                guest_cancel,
+            )
+            .await;
+        });
+
+        let client_grant = Grant {
+            workspace_id: "ws-1".into(),
+            ws_url,
+            protocol: RUST_PROTOCOL.into(),
+            rpc_protocol: RUST_RPC.into(),
+            credential: "client-cred".into(),
+            generation: 1,
+            gateway_epoch: 1,
+            expires_at: millis() + 60_000,
+            storage_binding: None,
+        };
+        let conn = connect(client_grant, "ws-1", cancel.clone()).await.unwrap();
+        let payload = serde_json::json!({
+            "items": (0..20).map(|i| serde_json::json!({
+                "id": format!("msg-{i}"),
+                "role": "assistant",
+                "text": "Cloud gateway streaming RPC delta payload with shared structure and keys."
+            })).collect::<Vec<_>>()
+        });
+        for _ in 0..3 {
+            let res = conn.client.call("Echo", payload.clone()).await.unwrap();
+            assert_eq!(res, payload);
+        }
+        cancel.cancel();
+        let _ = guest.await;
+        server.abort();
+        (
+            client_to_runtime_wire.load(Ordering::SeqCst),
+            runtime_to_client_wire.load(Ordering::SeqCst),
+        )
+    }
+
+    #[tokio::test]
+    async fn gateway_negotiates_deflate_and_falls_back_when_server_omits_header() {
+        let (raw_c2r, raw_r2c) = run_relay_roundtrip(false).await;
+        let (comp_c2r, comp_r2c) = run_relay_roundtrip(true).await;
+        let raw_total = raw_c2r + raw_r2c;
+        let comp_total = comp_c2r + comp_r2c;
+        assert!(
+            comp_total < raw_total / 2,
+            "expected >50% reduction: raw={raw_total} (c2r={raw_c2r}, r2c={raw_r2c}) compressed={comp_total} (c2r={comp_c2r}, r2c={comp_r2c})"
+        );
+        println!(
+            "MEASURED_PR5_GATEWAY raw={raw_total} (c2r={raw_c2r},r2c={raw_r2c}) compressed={comp_total} (c2r={comp_c2r},r2c={comp_r2c})"
+        );
     }
 }

@@ -14780,6 +14780,7 @@ dependencies = [
  "brokeboy",
  "chrono",
  "ed25519-dalek",
+ "flate2",
  "futures",
  "hmac 0.12.1",
  "jsonwebtoken",
@@ -15348,6 +15349,7 @@ version = "0.27.19"
 dependencies = [
  "anyhow",
  "async-trait",
+ "flate2",
  "futures",
  "serde",
  "serde_json",
