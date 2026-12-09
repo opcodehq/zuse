@@ -1,13 +1,11 @@
 //! Stable native remote clients; each authentication mode supplies its own channel.
 use super::*;
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
+pub(super) mod routes;
 #[cfg(test)]
 mod tests;
 #[async_trait]
 pub(super) trait Source: Send + Sync {
-    fn controller(&self) -> Option<EngineHandle> {
-        None
-    }
     /// Whether account sign-in is served by an engine on this machine.
     fn signs_in_on_this_machine(&self) -> bool {
         false
@@ -54,9 +52,6 @@ struct RemoteEngine {
 }
 #[async_trait]
 impl EngineBackend for RemoteEngine {
-    fn controller(&self) -> Option<EngineHandle> {
-        self.source.controller()
-    }
     fn signs_in_on_this_machine(&self) -> bool {
         self.source.signs_in_on_this_machine()
     }
@@ -419,21 +414,15 @@ impl Source for Pairing {
         Some(self.host.status())
     }
 }
+/// A computer reached over one paired link.
+#[cfg(test)]
 pub(super) async fn paired(
     target: zuse_remote::PairedTarget,
     data_dir: &std::path::Path,
 ) -> anyhow::Result<EngineHandle> {
-    // Learned addresses persist so the next launch can start on the fastest
-    // route. They contain no pairing secret.
-    let routes = data_dir.join("paired-routes");
-    let host = zuse_rpc::paired_link::PairedHost::new(&target, Some(&routes));
-    bootstrap(
-        Arc::new(Pairing {
-            target,
-            host,
-            closed: CancellationToken::new(),
-        }),
-        None,
+    routes::connect(
+        super::ComputerRoutes::single(super::RouteTarget::Paired(target)),
+        data_dir,
     )
     .await
 }

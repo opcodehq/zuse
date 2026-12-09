@@ -12,9 +12,10 @@ struct CloudIntent: Codable {
     guard let bytes = try Vault.read(key) else { return nil }
     return try JSONDecoder().decode(CloudIntent.self, from: bytes)
   }
-  static func prepare(_ body: JSONValue, key: String) throws -> CloudIntent {
+  /// `id` when the request's identity is already in use, by the files uploaded for it.
+  static func prepare(_ body: JSONValue, id: String? = nil, key: String) throws -> CloudIntent {
     if let existing = try load(key: key), existing.body == body { return existing }
-    let intent = CloudIntent(body: body, id: UUID().uuidString)
+    let intent = CloudIntent(body: body, id: id ?? UUID().uuidString)
     try Vault.write(JSONEncoder().encode(intent), key: key)
     return intent
   }

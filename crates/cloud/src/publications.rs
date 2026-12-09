@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Row, Transaction};
 use std::{collections::HashSet, sync::Arc};
 use zuse_protocol::publications::*;
-pub const MIGRATION: &str = include_str!("../migrations/0065_publications.sql");
+pub const MIGRATION: &str = include_str!("../migrations/0070_publications.sql");
 pub struct Config {
     pub(crate) objects: Arc<dyn Objects>,
     domain: String,
@@ -169,14 +169,66 @@ fn permission(row: &Value, access: &Access, edit: bool) -> Result<(), ApiError> 
     }
     Ok(())
 }
+pub(crate) async fn owner_active(pool: &sqlx::PgPool, owner: &str) -> Result<(), ApiError> {
+    if owner.starts_with("organization:") {
+        return Ok(());
+    }
+    if crate::db::schema::present(
+        pool,
+        "SELECT to_regclass('zuse_rust_account_deletions') IS NOT NULL",
+    )
+    .await?
+    {
+        let deleted: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM zuse_rust_account_deletions WHERE account_id=$1)",
+        )
+        .bind(owner)
+        .fetch_one(pool)
+        .await?;
+        if deleted {
+            return Err(ApiError::forbidden(crate::account_deletion::DELETED));
+        }
+    }
+    Ok(())
+}
+async fn owner_active_tx(tx: &mut Transaction<'_, Postgres>, owner: &str) -> Result<(), ApiError> {
+    if owner.starts_with("organization:") {
+        return Ok(());
+    }
+    if crate::db::schema::present_in(
+        &mut **tx,
+        "SELECT to_regclass('zuse_rust_account_deletions') IS NOT NULL",
+    )
+    .await?
+    {
+        let deleted: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM zuse_rust_account_deletions WHERE account_id=$1)",
+        )
+        .bind(owner)
+        .fetch_one(&mut **tx)
+        .await?;
+        if deleted {
+            return Err(ApiError::forbidden(crate::account_deletion::DELETED));
+        }
+    }
+    Ok(())
+}
 async fn lock(tx: &mut Transaction<'_, Postgres>, id: &str) -> Result<Value, ApiError> {
-    sqlx::query_scalar(
+    let row: Value = sqlx::query_scalar(
         "SELECT to_jsonb(p) FROM zuse_rust_publications p WHERE publication_id=$1 FOR UPDATE",
     )
     .bind(id)
     .fetch_optional(&mut **tx)
     .await?
-    .ok_or_else(|| ApiError::not_found("publication_not_found"))
+    .ok_or_else(|| ApiError::not_found("publication_not_found"))?;
+    owner_active_tx(
+        tx,
+        row["owner_id"]
+            .as_str()
+            .ok_or_else(|| ApiError::unavailable("publication_owner_missing"))?,
+    )
+    .await?;
+    Ok(row)
 }
 fn runtime_owner(row: &Value, source: &Value) -> Result<(), ApiError> {
     if row["owner_id"] != source["account_id"] || row["workspace_id"] != source["workspace_id"] {
@@ -208,6 +260,7 @@ impl RuntimeControl {
         let source = self
             .publication_runtime_row(&mut tx, workspace, credential, true)
             .await?;
+        owner_active_tx(&mut tx, source["account_id"].as_str().unwrap_or_default()).await?;
         if let Some(existing) = sqlx::query_scalar::<_, Value>(
             "SELECT to_jsonb(p) FROM zuse_rust_publications p WHERE publication_id=$1",
         )
@@ -251,6 +304,7 @@ impl RuntimeControl {
             .bind(owner)
             .execute(&mut *tx)
             .await?;
+        owner_active_tx(&mut tx, owner).await?;
         let host = format!("p-{}.{}", r.publication_id, config.domain);
         sqlx::query("INSERT INTO zuse_rust_publications(publication_id,owner_id,workspace_id,source_policy,name,hostname,access_audience,access_team_domain,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$9) ON CONFLICT(publication_id) DO NOTHING").bind(&r.publication_id).bind(owner).bind(workspace).bind(json!({"sharingPolicy":source["request_config"]["sharingPolicy"]})).bind(&r.name).bind(host).bind(&route.audience).bind(&route.team_domain).bind(now()).execute(&mut *tx).await?;
         let row = lock(&mut tx, &r.publication_id).await?;
@@ -315,6 +369,7 @@ impl RuntimeControl {
                 })
             })
             .collect::<Result<Vec<_>, ApiError>>()?;
+        sqlx::query("UPDATE zuse_rust_publications SET upload_expires_at=GREATEST(upload_expires_at,$2) WHERE publication_id=$1").bind(&r.publication_id).bind(now()+i64::from(zuse_protocol::cloud_assets::LINK_EXPIRES_SECS)*1000).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(BeginResponse {
             publication: public(&row),
@@ -428,6 +483,7 @@ impl RuntimeControl {
         workspace: Option<&str>,
     ) -> Result<Value, ApiError> {
         self.publication_config()?;
+        owner_active(&self.pool, &access.owner_id).await?;
         let rows:Vec<Value>=sqlx::query_scalar("SELECT to_jsonb(p) FROM zuse_rust_publications p WHERE owner_id=$1 AND ($2::text IS NULL OR workspace_id=$2) ORDER BY created_at DESC LIMIT 128").bind(&access.owner_id).bind(workspace).fetch_all(&self.pool).await?;
         Ok(
             json!({"publications":rows.iter().filter(|r|permission(r,access,false).is_ok()).map(public).collect::<Vec<_>>()}),
@@ -445,6 +501,7 @@ impl RuntimeControl {
         let source = self
             .publication_runtime_row(&mut tx, workspace, credential, false)
             .await?;
+        owner_active_tx(&mut tx, source["account_id"].as_str().unwrap_or_default()).await?;
         let rows:Vec<Value>=sqlx::query_scalar("SELECT to_jsonb(p) FROM zuse_rust_publications p WHERE owner_id=$1 AND workspace_id=$2 ORDER BY created_at DESC LIMIT 128").bind(source["account_id"].as_str().unwrap_or_default()).bind(workspace).fetch_all(&mut *tx).await?;
         tx.commit().await?;
         Ok(json!({"publications":rows.iter().map(public).collect::<Vec<_>>()}))
@@ -586,7 +643,9 @@ impl RuntimeControl {
     pub(crate) async fn publication_authorization_row(&self, id: &str) -> Result<Value, ApiError> {
         self.publication_config()?;
         uuid(id)?;
-        sqlx::query_scalar("SELECT to_jsonb(p) FROM zuse_rust_publications p WHERE publication_id=$1 AND state='active'").bind(id).fetch_optional(&self.pool).await?.ok_or_else(||ApiError::not_found("publication_not_found"))
+        let row:Value=sqlx::query_scalar("SELECT to_jsonb(p) FROM zuse_rust_publications p WHERE publication_id=$1 AND state='active'").bind(id).fetch_optional(&self.pool).await?.ok_or_else(||ApiError::not_found("publication_not_found"))?;
+        owner_active(&self.pool, row["owner_id"].as_str().unwrap_or_default()).await?;
+        Ok(row)
     }
     pub async fn publication_resolve(&self, host: &str, path: &str) -> Result<Value, ApiError> {
         self.publication_resolve_spa(host, path, false).await
@@ -617,6 +676,7 @@ impl RuntimeControl {
             return Err(ApiError::bad_request("invalid_publication_path"));
         }
         let row:Value=sqlx::query_scalar("SELECT to_jsonb(p)||jsonb_build_object('manifest',v.manifest) FROM zuse_rust_publications p JOIN zuse_rust_publication_versions v ON v.version_id=p.active_version_id AND v.publication_id=p.publication_id WHERE p.hostname=$1 AND p.state='active' AND v.state='committed'").bind(host).fetch_optional(&self.pool).await?.ok_or_else(||ApiError::not_found("publication_not_found"))?;
+        owner_active(&self.pool, row["owner_id"].as_str().unwrap_or_default()).await?;
         let files: Vec<FileSpec> = serde_json::from_value(row["manifest"].clone())
             .map_err(|_| ApiError::unavailable("publication_manifest_invalid"))?;
         if normalized == "index.html"
@@ -656,7 +716,7 @@ impl RuntimeControl {
             })
             .ok_or_else(|| ApiError::not_found("publication_file_not_found"))?;
         Ok(
-            json!({"publicationId":row["publication_id"],"versionId":row["active_version_id"],"revision":row["revision"],"visibility":row["visibility"],"storageKey":key(row["publication_id"].as_str().unwrap(),row["active_version_id"].as_str().unwrap(),index),"contentType":file.content_type,"size":file.size,"sha256":file.sha256,"ownerId":row["owner_id"],"accessAudience":row["access_audience"],"accessTeamDomain":row["access_team_domain"]}),
+            json!({"publicationId":row["publication_id"],"versionId":row["active_version_id"],"revision":row["revision"],"visibility":row["visibility"],"storageKey":key(row["publication_id"].as_str().unwrap(),row["active_version_id"].as_str().unwrap(),index),"contentType":file.content_type,"path":file.path,"size":file.size,"sha256":file.sha256,"ownerId":row["owner_id"],"accessAudience":row["access_audience"],"accessTeamDomain":row["access_team_domain"]}),
         )
     }
 }

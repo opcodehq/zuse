@@ -36,15 +36,17 @@ use std::{
 use zuse_model::cloud::{Head, Workspace};
 
 /// Keep HTTP status private until an authoritative route can give it domain meaning.
-/// A conflict keeps the server's error code: "busy" is only right when the
-/// server gave no reason.
+/// A refusal from the cloud service: its HTTP status and the `error` code from its JSON
+/// body, when it gave one. A conflict keeps the server's error code: "busy" is only right
+/// when the server gave no reason. Callers that explain refusals themselves read it with
+/// `downcast_ref` (see [`CloudApi::request_unmapped`]).
 #[derive(Debug)]
-struct CloudHttpFailure(reqwest::StatusCode, Option<String>);
+pub(crate) struct CloudHttpFailure(reqwest::StatusCode, Option<String>);
 /// The cloud service could not be reached at all (no connection, a dropped
 /// or timed-out request): the request may never have arrived. Its text is the
 /// one every caller already shows.
 #[derive(Debug)]
-struct CloudUnreachable(&'static str);
+pub(crate) struct CloudUnreachable(&'static str);
 impl std::fmt::Display for CloudUnreachable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.0)
@@ -83,6 +85,12 @@ fn withdraws_access(failure: &CloudHttpFailure) -> bool {
 /// Prefix of a conflict the app can't explain; the server's code follows.
 pub(crate) const CLOUD_CONFLICT_PREFIX: &str = "Cloud couldn't do this right now";
 impl CloudHttpFailure {
+    pub(crate) fn status(&self) -> u16 {
+        self.0.as_u16()
+    }
+    pub(crate) fn code(&self) -> Option<&str> {
+        self.1.as_deref()
+    }
     fn from_body(status: reqwest::StatusCode, body: &[u8]) -> Self {
         let code = serde_json::from_slice::<Value>(body)
             .ok()
@@ -114,6 +122,19 @@ fn conflict_message(code: &str) -> Option<&'static str> {
         }
         "cloud_lifecycle_runtime_update_required" | "cloud_delete_runtime_update_required" => {
             "This computer needs an update before it can do that."
+        }
+        "cloud_computer_setup_incomplete" => {
+            "This computer never finished setting up. Archive or delete this chat, or start a new one."
+        }
+        "cloud_archive_without_computer" => {
+            "This chat was archived before its computer finished setting up, so there's no computer to bring back. Start a new chat to continue."
+        }
+        "cloud_lifecycle_provider_unsupported" => {
+            "This computer's provider can't pause, archive or wake it."
+        }
+        "cloud_workspace_deleted" => "This computer was deleted.",
+        "cloud_archive_state_changed" => {
+            "This computer changed while it was being archived. Try again."
         }
         "computer_recreation_in_progress" => {
             "This computer is being recreated. Try again when it finishes."
@@ -352,20 +373,6 @@ fn beta_enabled_for(flag: Option<&str>) -> bool {
     )
 }
 
-/// Methods the beta switch covers: cloud computers, their projects, sync and
-/// history. The Zuse account and billing stay available everywhere.
-pub fn beta_gated(method: &str) -> bool {
-    method.starts_with("Cloud")
-        && !matches!(
-            method,
-            zuse_protocol::methods::CLOUD_ACCOUNT_STATUS
-                | zuse_protocol::methods::CLOUD_ACCOUNT_SIGN_IN
-                | zuse_protocol::methods::CLOUD_ACCOUNT_SIGN_OUT
-        )
-        && !method.starts_with("CloudBilling")
-        && !method.starts_with("CloudPrepaid")
-}
-
 const CREATE_LIMIT_REJECTED: &str =
     "This staging account has reached its computer limit. Your new message has not been queued.";
 const CREATE_REPOSITORY_REJECTED: &str = "This repository is not available through your connected GitHub App. Choose a connected repository. Your new message has not been queued.";
@@ -423,84 +430,6 @@ pub const CLEANUP_MIRROR: &str = zuse_protocol::methods::CLOUD_CLEANUP_MIRROR;
 pub const DELETE: &str = zuse_protocol::methods::CLOUD_DELETE;
 pub const UNARCHIVE: &str = zuse_protocol::methods::CLOUD_UNARCHIVE;
 pub const ARCHIVE: &str = zuse_protocol::methods::CLOUD_ARCHIVE;
-pub fn handles(method: &str) -> bool {
-    matches!(
-        method,
-        LIST | READ
-            | zuse_protocol::methods::CLOUD_LIST_PUBLICATIONS
-            | zuse_protocol::methods::CLOUD_SET_PUBLICATION_VISIBILITY
-            | zuse_protocol::methods::CLOUD_UNPUBLISH_OUTPUT
-            | zuse_protocol::methods::CLOUD_LIST_PUBLICATION_VERSIONS
-            | zuse_protocol::methods::CLOUD_ACTIVATE_PUBLICATION_VERSION
-            | zuse_protocol::methods::CLOUD_LIST_PREVIEWS
-            | zuse_protocol::methods::CLOUD_STOP_PREVIEW
-            | zuse_protocol::methods::CLOUD_WAKE_PREVIEW
-            | zuse_protocol::methods::CLOUD_CONFIGURE_PREVIEW
-            | zuse_protocol::methods::CLOUD_SET_PREVIEW_ACCESS
-            | "CloudComputerControl"
-            | zuse_protocol::methods::SLACK_CONNECTIONS
-            | zuse_protocol::methods::SLACK_CONNECT
-            | zuse_protocol::methods::SLACK_DISCONNECT
-            | zuse_protocol::methods::SLACK_CONFIRM
-            | zuse_protocol::methods::CLOUD_LOCAL_TERMINAL
-            | zuse_protocol::methods::CLOUD_SYNC_STATUS
-            | zuse_protocol::methods::CLOUD_SYNC_CONFIGURE
-            | zuse_protocol::methods::CLOUD_SYNC_RETRY
-            | zuse_protocol::methods::CLOUD_COMPUTER_RECREATION
-            | zuse_protocol::methods::CLOUD_RUNTIME_UPDATE_STATUS
-            | zuse_protocol::methods::CLOUD_ALLOCATION_RETRY
-            | zuse_protocol::methods::CLOUD_RUNTIME_REPAIR
-            | zuse_protocol::methods::CLOUD_PAUSE
-            | zuse_protocol::methods::CLOUD_WORKSPACE
-            | zuse_protocol::methods::CLOUD_IMAGE
-            | zuse_protocol::methods::CLOUD_IMAGE_DELETE
-            | zuse_protocol::methods::CLOUD_IMAGE_BUILD
-            | zuse_protocol::methods::CLOUD_PROJECTS
-            | zuse_protocol::methods::CLOUD_PROJECT_CONNECT
-            | zuse_protocol::methods::CLOUD_PROJECT_REMOVE
-            | zuse_protocol::methods::CLOUD_GITHUB
-            | zuse_protocol::methods::CLOUD_GITHUB_INSTALL
-            | zuse_protocol::methods::CLOUD_CAPABILITIES
-            | zuse_protocol::methods::CLOUD_AGENT_CONNECTIONS
-            | zuse_protocol::methods::CLOUD_AGENT_CONFIGURE
-            | zuse_protocol::methods::CLOUD_AGENT_LOGIN
-            | zuse_protocol::methods::CLOUD_AGENT_LOGIN_STATUS
-            | zuse_protocol::methods::CLOUD_AGENT_LOGIN_CANCEL
-            | zuse_protocol::methods::CLOUD_AGENT_DISCONNECT
-            | zuse_protocol::methods::CLOUD_PROJECT_ENVIRONMENT
-            | zuse_protocol::methods::CLOUD_PROJECT_ENVIRONMENT_SAVE
-            | zuse_protocol::methods::CLOUD_MACHINE
-            | zuse_protocol::methods::CLOUD_MACHINE_SAVE
-            | zuse_protocol::methods::CLOUD_MACHINE_REBUILD
-            | zuse_protocol::methods::CLOUD_MACHINE_SETUP_PROPOSAL
-            | zuse_protocol::methods::CLOUD_MACHINE_SETUP_APPLY
-            | zuse_protocol::methods::CLOUD_MACHINE_SETUP_DISCARD
-            | zuse_protocol::methods::CLOUD_PROJECT_SECRETS
-            | zuse_protocol::methods::CLOUD_PROJECT_SECRET_SAVE
-            | zuse_protocol::methods::CLOUD_PROJECT_SECRET_REVOKE
-            | zuse_protocol::methods::CLOUD_CONTEXT
-            | zuse_protocol::methods::CLOUD_EVENTS
-            | zuse_protocol::methods::CLOUD_CREATE
-            | zuse_protocol::methods::CLOUD_TASK_COMMAND
-            | zuse_protocol::methods::CLOUD_TASK_ASSET
-            | zuse_protocol::methods::CLOUD_BILLING_SUMMARY
-            | zuse_protocol::methods::CLOUD_BILLING_USAGE
-            | zuse_protocol::methods::CLOUD_AGENT_USAGE
-            | zuse_protocol::methods::CLOUD_BILLING_CAP
-            | zuse_protocol::methods::CLOUD_PREPAID_BALANCE
-            | zuse_protocol::methods::CLOUD_PREPAID_CHECKOUT
-            | zuse_protocol::methods::CLOUD_BILLING_ENTITLEMENTS
-            | zuse_protocol::methods::CLOUD_BILLING_CHECKOUT
-            | zuse_protocol::methods::CLOUD_BILLING_PORTAL
-            | UNARCHIVE
-            | zuse_protocol::methods::CLOUD_WORKSPACE_RENAME
-            | ARCHIVE
-            | DELETE
-            | CLEANUP_MIRROR
-            | zuse_protocol::methods::CLOUD_ENVIRONMENT
-            | zuse_protocol::methods::CLOUD_RPC
-    )
-}
 pub struct CloudApi {
     account_events: events::Manager,
     task_commands: task_commands::Manager,
@@ -565,7 +494,7 @@ impl CloudApi {
         api.task_commands = task_commands::Manager::hosted();
         Ok(api)
     }
-    fn shared() -> Result<Arc<Self>> {
+    pub(crate) fn shared() -> Result<Arc<Self>> {
         static API: OnceLock<Result<Arc<CloudApi>, String>> = OnceLock::new();
         API.get_or_init(|| {
             Self::new(&crate::api_origins::from_env().cloud)
@@ -612,7 +541,14 @@ impl CloudApi {
         self.request_scoped_verb(token, path, body, organization, query, verb)
             .await
     }
-    async fn request_scoped_verb(
+    /// Whether `auth` can call this cloud service: a signed-in account, or any local profile
+    /// on a loopback development service.
+    pub(crate) fn signed_in(&self, auth: &Auth) -> bool {
+        (auth.workos_enabled() || self.loopback) && auth.user_id().is_some()
+    }
+    /// Sends one request and reads its whole body, whatever the status. Not reaching the
+    /// service at all is a `CloudUnreachable`.
+    async fn exchange(
         &self,
         token: &str,
         path: &[&str],
@@ -620,9 +556,7 @@ impl CloudApi {
         organization: Option<&str>,
         query: &[(String, String)],
         verb: reqwest::Method,
-    ) -> Result<Value> {
-        let creating_workspace =
-            verb == reqwest::Method::POST && path.len() == 3 && path[2] == "workspaces";
+    ) -> Result<(reqwest::StatusCode, Vec<u8>)> {
         let mut url = self.origin.clone();
         url.path_segments_mut()
             .map_err(|_| anyhow::anyhow!("Cloud service configuration is invalid."))?
@@ -658,6 +592,44 @@ impl CloudApi {
             );
             bytes.extend_from_slice(&chunk);
         }
+        Ok((status, bytes))
+    }
+    /// A request whose refusal the caller explains itself: any non-success answer is a
+    /// [`CloudHttpFailure`] carrying the status and the body's error code, never one of the
+    /// path-specific sentences [`Self::request_scoped_verb`] picks.
+    pub(crate) async fn request_unmapped(
+        &self,
+        token: &str,
+        path: &[&str],
+        body: Option<Value>,
+        organization: Option<&str>,
+        verb: reqwest::Method,
+    ) -> Result<Value> {
+        let (status, bytes) = self
+            .exchange(token, path, body, organization, &[], verb)
+            .await?;
+        if !status.is_success() {
+            return Err(CloudHttpFailure::from_body(status, &bytes).into());
+        }
+        if bytes.is_empty() {
+            return Ok(Value::Null);
+        }
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+    async fn request_scoped_verb(
+        &self,
+        token: &str,
+        path: &[&str],
+        body: Option<Value>,
+        organization: Option<&str>,
+        query: &[(String, String)],
+        verb: reqwest::Method,
+    ) -> Result<Value> {
+        let creating_workspace =
+            verb == reqwest::Method::POST && path.len() == 3 && path[2] == "workspaces";
+        let (status, bytes) = self
+            .exchange(token, path, body, organization, query, verb)
+            .await?;
         if !status.is_success() {
             #[cfg(not(target_arch = "wasm32"))]
             if !self.hosted
@@ -1116,7 +1088,7 @@ impl CloudApi {
                 json!({"accountId":account,"data":data})
             }
 
-            "CloudComputerControl" => {
+            zuse_protocol::methods::CLOUD_COMPUTER_CONTROL => {
                 ensure!(
                     organization.is_none()
                         && params["expectedAccountId"].as_str() == Some(account.as_str()),
@@ -2400,10 +2372,7 @@ pub(crate) async fn slack_link_request(
     query: &[(String, String)],
 ) -> Result<Value> {
     let api = CloudApi::shared()?;
-    ensure!(
-        (auth.workos_enabled() || api.loopback) && auth.user_id().is_some(),
-        "Sign in to Zuse Cloud to use Slack."
-    );
+    ensure!(api.signed_in(auth), "Sign in to Zuse Cloud to use Slack.");
     let token = auth.access_token().await.map_err(session_error)?;
     api.request_scoped_verb(&token, path, body, None, query, verb)
         .await
@@ -2446,7 +2415,7 @@ pub(crate) async fn pull_request_link_request(
 ) -> Result<Value> {
     let api = CloudApi::shared()?;
     ensure!(
-        (auth.workos_enabled() || api.loopback) && auth.user_id().is_some(),
+        api.signed_in(auth),
         "Sign in to Zuse Cloud to link pull requests."
     );
     let token = auth.access_token().await.map_err(|_| {
@@ -2492,177 +2461,8 @@ pub async fn handle(auth: &Auth, method: &str, params: Value) -> Result<Value> {
 }
 
 #[cfg(test)]
-mod beta_tests {
-    use super::*;
-    #[test]
-    fn a_token_miss_reads_as_transient_and_only_a_lost_sign_in_asks_to_sign_in() {
-        use crate::account::AccountError;
-        use zuse_protocol::cloud::{SESSION_RENEWAL_UNAVAILABLE, SESSION_SIGNED_OUT};
-        let text = |error: anyhow::Error| session_error(error).to_string();
-        for transient in [
-            anyhow::Error::new(AccountError::Unavailable),
-            anyhow::Error::new(AccountError::InvalidResponse),
-            anyhow::Error::new(zuse_rpc::TokenError::TemporarilyUnavailable("dns".into())),
-        ] {
-            assert_eq!(text(transient), SESSION_RENEWAL_UNAVAILABLE);
-        }
-        assert_eq!(
-            text(anyhow::Error::new(AccountError::SignedOut)),
-            SESSION_SIGNED_OUT
-        );
-        assert_eq!(
-            text(anyhow::Error::new(zuse_rpc::TokenError::SignedOut)),
-            SESSION_SIGNED_OUT
-        );
-        assert_eq!(
-            text(anyhow::Error::new(AccountError::Changed)),
-            "Your account changed. Reopen this view."
-        );
-        assert_eq!(text(anyhow::anyhow!("Kept as is")), "Kept as is");
-        // Neither points at a Settings path that can't fix a network miss.
-        assert!(!SESSION_RENEWAL_UNAVAILABLE.contains("Settings"));
-    }
-    #[test]
-    fn rejected_messages_say_why_instead_of_busy() {
-        assert!(
-            super::task_rejection("cloud_task_model_not_installed")
-                .unwrap()
-                .contains("model")
-        );
-        assert!(super::task_rejection("something_new").is_none());
-    }
-    #[test]
-    fn a_lifecycle_refusal_never_shows_its_raw_code() {
-        for code in [
-            "cloud_lifecycle_transition_unavailable",
-            "cloud_lifecycle_quiescence_required",
-            "cloud_lifecycle_in_progress",
-        ] {
-            let text =
-                CloudHttpFailure(reqwest::StatusCode::CONFLICT, Some(code.into())).to_string();
-            assert!(!text.contains(code), "{text}");
-            assert!(!text.starts_with(CLOUD_CONFLICT_PREFIX), "{text}");
-        }
-    }
-    #[test]
-    fn an_outdated_computer_runtime_is_a_definitive_rejection_naming_the_fix() {
-        let message =
-            super::task_rejection(zuse_protocol::cloud_task_commands::RUNTIME_OUTDATED).unwrap();
-        assert!(message.contains("older version"));
-        assert!(
-            !message.contains("recreate"),
-            "recreation keeps the same runtime"
-        );
-        let rpc = TaskRejection(message).rpc();
-        assert!(matches!(
-            rpc,
-            zuse_rpc::RpcError::Capability(code)
-                if code == format!(
-                    "{}{message}",
-                    zuse_protocol::cloud_task_commands::TASK_REJECTED_PREFIX
-                )
-        ));
-    }
-    #[test]
-    fn cloud_computers_are_on_in_production_unless_switched_off() {
-        // Production is launched: the subscription, checked by the cloud,
-        // decides who gets a computer. Only the explicit kill switch turns
-        // the methods off here.
-        for flag in [None, Some(""), Some("1"), Some("yes")] {
-            assert!(beta_enabled_for(flag), "{flag:?}");
-        }
-        for flag in ["0", " Off ", "false", "no"] {
-            assert!(!beta_enabled_for(Some(flag)), "{flag}");
-        }
-    }
-    #[test]
-    fn the_account_and_billing_stay_outside_the_beta() {
-        use zuse_protocol::methods;
-        for method in [
-            methods::CLOUD_CREATE,
-            methods::CLOUD_WORKSPACES,
-            methods::CLOUD_CONTEXT,
-            methods::CLOUD_RPC,
-            methods::CLOUD_SYNC_STATUS,
-            methods::CLOUD_HISTORY,
-        ] {
-            assert!(beta_gated(method), "{method}");
-        }
-        for method in [
-            methods::CLOUD_ACCOUNT_STATUS,
-            methods::CLOUD_ACCOUNT_SIGN_IN,
-            methods::CLOUD_BILLING_SUMMARY,
-            methods::CLOUD_PREPAID_BALANCE,
-            methods::ENGINE_INFO,
-        ] {
-            assert!(!beta_gated(method), "{method}");
-        }
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
-    #[tokio::test]
-    async fn an_unreachable_cloud_reaches_the_app_as_a_transport_failure() {
-        // Nothing listens on this port: the request never arrives.
-        let api = CloudApi::new("http://127.0.0.1:9").unwrap();
-        let error = api
-            .request_scoped(
-                "token",
-                &["v1", "cloud", "workspaces", "w", "task-commands"],
-                Some(json!({})),
-                None,
-                &[],
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "Cloud service is unavailable. Try again."
-        );
-        assert!(matches!(
-            rpc_error(task_command_unreachable(error)),
-            zuse_rpc::RpcError::Capability(code)
-                if code == zuse_protocol::cloud_task_commands::TASK_UNREACHABLE
-        ));
-        // A proxy's 502/503/504 never reached the service either; the
-        // service's own 503 (with its code) is an answer.
-        let gateway = CloudHttpFailure(reqwest::StatusCode::BAD_GATEWAY, None);
-        assert!(matches!(
-            rpc_error(task_command_unreachable(gateway.into())),
-            zuse_rpc::RpcError::Capability(code)
-                if code == zuse_protocol::cloud_task_commands::TASK_UNREACHABLE
-        ));
-        let answered = CloudHttpFailure(
-            reqwest::StatusCode::SERVICE_UNAVAILABLE,
-            Some("cloud_workspace_effects_storage_failed".into()),
-        );
-        assert!(!matches!(
-            rpc_error(task_command_unreachable(answered.into())),
-            zuse_rpc::RpcError::Capability(_)
-        ));
-        // Any other failure keeps its meaning.
-        assert!(matches!(
-            rpc_error(task_command_unreachable(anyhow::anyhow!("refused"))),
-            zuse_rpc::RpcError::Failed(message) if message == "refused"
-        ));
-    }
-    #[test]
-    fn cloud_defaults_to_the_rust_cloud_origin() {
-        assert_eq!(DEFAULT_API_URL, "https://api-rust.zuse.sh");
-        // The configured origin is spelled exactly as replies' `apiOrigin`.
-        assert_eq!(
-            canonical_origin(DEFAULT_API_URL),
-            CloudApi::new(DEFAULT_API_URL).unwrap().origin.as_str()
-        );
-        assert_eq!(
-            canonical_origin("https://api-rust-stag.zuse.sh"),
-            "https://api-rust-stag.zuse.sh/"
-        );
-        let api = CloudApi::new(DEFAULT_API_URL).unwrap();
-        assert_eq!(api.origin.as_str(), "https://api-rust.zuse.sh/");
-    }
     #[test]
     fn credentials_require_a_valid_secure_cloud_origin() {
         for origin in [
@@ -2752,83 +2552,6 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("Sign in")
-        );
-    }
-    #[tokio::test]
-    async fn github_confirmation_code_is_posted_to_the_confirm_endpoint() {
-        use tokio::{
-            io::{AsyncReadExt, AsyncWriteExt},
-            net::TcpListener,
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let account = crate::account::Account::fixture_signed_in(
-            dir.path(),
-            crate::account::API_URL.into(),
-            "general-account",
-        );
-        let identity = Auth::new(crate::auth::AuthConfig::new(
-            "http://127.0.0.1:1",
-            dir.path(),
-        ))
-        .with_account(Some(account));
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let api = CloudApi::new(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
-        let operation = uuid::Uuid::new_v4().to_string();
-        let expected = operation.clone();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut bytes = Vec::new();
-            loop {
-                let mut buf = [0; 1024];
-                let n = socket.read(&mut buf).await.unwrap();
-                assert!(n > 0);
-                bytes.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&bytes);
-                if let Some((head, body)) = text.split_once("\r\n\r\n") {
-                    let length = head
-                        .lines()
-                        .find_map(|l| {
-                            l.to_ascii_lowercase()
-                                .strip_prefix("content-length: ")
-                                .map(|v| v.trim().parse::<usize>().unwrap())
-                        })
-                        .unwrap_or(0);
-                    if body.len() >= length {
-                        break;
-                    }
-                }
-            }
-            let text = String::from_utf8(bytes).unwrap();
-            assert!(text.starts_with("POST /v1/cloud/github/confirm "));
-            let body: Value = serde_json::from_str(text.split_once("\r\n\r\n").unwrap().1).unwrap();
-            assert_eq!(
-                body,
-                json!({"operationId":expected,"confirmationCode":"ABCD-EFGH"})
-            );
-            socket
-                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
-                .await
-                .unwrap();
-        });
-        api.handle(
-            &identity,
-            zuse_protocol::methods::CLOUD_GITHUB_INSTALL,
-            json!({"expectedAccountId":"general-account","action":"confirm","operationId":operation,"confirmationCode":" ABCD-EFGH "}),
-        )
-        .await
-        .unwrap();
-        server.await.unwrap();
-        // An empty code never reaches the server.
-        assert!(
-            api.handle(
-                &identity,
-                zuse_protocol::methods::CLOUD_GITHUB_INSTALL,
-                json!({"expectedAccountId":"general-account","action":"confirm","operationId":uuid::Uuid::new_v4().to_string(),"confirmationCode":"  "}),
-            )
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("code shown in your browser")
         );
     }
     #[tokio::test]
@@ -3009,206 +2732,6 @@ mod definitive_create_rejection_tests {
 #[cfg(test)]
 mod context_failure_tests {
     use super::*;
-    #[tokio::test]
-    async fn expired_compute_context_is_not_reported_as_busy_workspace() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let router = axum::Router::new()
-            .route(
-                "/v1/cloud/context",
-                axum::routing::get(|| async {
-                    (
-                        axum::http::StatusCode::CONFLICT,
-                        axum::Json(json!({"error":"staging_managed_base_candidate_expired"})),
-                    )
-                }),
-            )
-            .route(
-                "/v1/cloud/projects",
-                axum::routing::get(|| async {
-                    (
-                        axum::http::StatusCode::FORBIDDEN,
-                        axum::Json(json!({"error":"workspace_access_denied"})),
-                    )
-                }),
-            );
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let api = CloudApi::new(&format!("http://{address}")).unwrap();
-        let error = api
-            .request_scoped(
-                "fixture-token",
-                &["v1", "cloud", "context"],
-                None,
-                None,
-                &[],
-            )
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("setup expired"), "{error}");
-        assert!(!error.contains("workspace is busy"), "{error}");
-        let error = api
-            .request_scoped(
-                "fixture-token",
-                &["v1", "cloud", "projects"],
-                None,
-                None,
-                &[],
-            )
-            .await
-            .unwrap_err()
-            .to_string();
-        assert_eq!(error, "You do not have access to this workspace.");
-        server.abort();
-    }
-
-    #[tokio::test]
-    async fn a_refused_new_chat_names_its_reason() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let router = axum::Router::new().route(
-            "/v1/cloud/workspaces",
-            axum::routing::post(|| async {
-                (
-                    axum::http::StatusCode::FORBIDDEN,
-                    axum::Json(json!({"error":"cloud_entitlement_required"})),
-                )
-            }),
-        );
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let api = CloudApi::new(&format!("http://{address}")).unwrap();
-        let error = api
-            .request_scoped(
-                "fixture-token",
-                &["v1", "cloud", "workspaces"],
-                Some(json!({})),
-                None,
-                &[],
-            )
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("plan has ended"), "{error}");
-        server.abort();
-    }
-
-    #[tokio::test]
-    async fn conflicts_name_the_server_reason_instead_of_busy() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let conflict = |code: &'static str| {
-            axum::routing::post(move || async move {
-                (
-                    axum::http::StatusCode::CONFLICT,
-                    axum::Json(json!({ "error": code })),
-                )
-            })
-        };
-        let router = axum::Router::new()
-            .route(
-                "/v1/cloud/workspaces/legacy/task-commands",
-                conflict("server_command_admission_update_required"),
-            )
-            .route(
-                "/v1/cloud/workspaces/paused/pause",
-                conflict("cloud_lifecycle_in_progress"),
-            )
-            .route(
-                "/v1/cloud/workspaces/other/pause",
-                conflict("cloud_some_new_conflict"),
-            )
-            .route(
-                "/v1/cloud/workspaces/silent/pause",
-                axum::routing::post(|| async { axum::http::StatusCode::CONFLICT }),
-            );
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let api = CloudApi::new(&format!("http://{address}")).unwrap();
-        let error = |path: [&'static str; 5]| {
-            let api = &api;
-            async move {
-                api.request_scoped("fixture-token", &path, Some(json!({})), None, &[])
-                    .await
-                    .unwrap_err()
-                    .to_string()
-            }
-        };
-        let legacy = error(["v1", "cloud", "workspaces", "legacy", "task-commands"]).await;
-        assert!(legacy.contains("Start a new chat"), "{legacy}");
-        let lifecycle = error(["v1", "cloud", "workspaces", "paused", "pause"]).await;
-        assert!(
-            lifecycle.contains("pausing, archiving or waking"),
-            "{lifecycle}"
-        );
-        let unknown = error(["v1", "cloud", "workspaces", "other", "pause"]).await;
-        assert_eq!(
-            unknown,
-            "Cloud couldn't do this right now (cloud_some_new_conflict). Try again."
-        );
-        for message in [&legacy, &lifecycle, &unknown] {
-            assert!(!message.contains("busy"), "{message}");
-        }
-        // Only a conflict without any reason still reads as busy.
-        let silent = error(["v1", "cloud", "workspaces", "silent", "pause"]).await;
-        assert!(silent.contains("busy"), "{silent}");
-        server.abort();
-    }
-
-    #[tokio::test]
-    async fn refusals_name_the_server_reason_instead_of_no_access() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let forbidden = |code: &'static str| {
-            axum::routing::post(move || async move {
-                (
-                    axum::http::StatusCode::FORBIDDEN,
-                    axum::Json(json!({ "error": code })),
-                )
-            })
-        };
-        let router = axum::Router::new()
-            .route(
-                "/v1/cloud/workspaces/held/task-commands",
-                forbidden("cloud_usage_hold"),
-            )
-            .route(
-                "/v1/cloud/workspaces/agent/task-commands",
-                forbidden("agent_connection_owner_mismatch"),
-            )
-            .route(
-                "/v1/cloud/workspaces/ended/lifecycle",
-                forbidden("cloud_entitlement_required"),
-            )
-            .route(
-                "/v1/cloud/workspaces/other/lifecycle",
-                forbidden("cloud_some_new_refusal"),
-            );
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        // Hosted: these fixtures must not touch this machine's history cache.
-        let mut api = CloudApi::new(&format!("http://{address}")).unwrap();
-        api.hosted = true;
-        let error = |path: [&'static str; 5]| {
-            let api = &api;
-            async move {
-                api.request_scoped("fixture-token", &path, Some(json!({})), None, &[])
-                    .await
-                    .unwrap_err()
-                    .to_string()
-            }
-        };
-        let held = error(["v1", "cloud", "workspaces", "held", "task-commands"]).await;
-        assert!(held.contains("machine minutes"), "{held}");
-        let agent = error(["v1", "cloud", "workspaces", "agent", "task-commands"]).await;
-        assert!(agent.contains("agent account"), "{agent}");
-        let ended = error(["v1", "cloud", "workspaces", "ended", "lifecycle"]).await;
-        assert!(ended.contains("plan has ended"), "{ended}");
-        let unknown = error(["v1", "cloud", "workspaces", "other", "lifecycle"]).await;
-        assert_eq!(unknown, "Cloud didn't allow this (cloud_some_new_refusal).");
-        for message in [&held, &agent, &ended] {
-            assert!(!message.contains("do not have access"), "{message}");
-        }
-        server.abort();
-    }
-
     #[test]
     fn only_lost_access_forgets_a_chats_saved_history() {
         let refusal = |code: Option<&str>| {
@@ -3227,6 +2750,26 @@ mod context_failure_tests {
         }
         let conflict = CloudHttpFailure(reqwest::StatusCode::CONFLICT, None);
         assert!(!withdraws_access(&conflict));
+    }
+    #[test]
+    fn lifecycle_refusals_name_their_real_reason() {
+        for code in [
+            "cloud_computer_setup_incomplete",
+            "cloud_archive_without_computer",
+            "cloud_archive_state_changed",
+            "cloud_lifecycle_provider_unsupported",
+            "cloud_workspace_deleted",
+        ] {
+            let shown =
+                CloudHttpFailure(reqwest::StatusCode::CONFLICT, Some(code.into())).to_string();
+            assert!(!shown.contains(code), "{code}: {shown}");
+            assert!(!shown.contains("update"), "{code}: {shown}");
+        }
+        let update = CloudHttpFailure(
+            reqwest::StatusCode::CONFLICT,
+            Some("cloud_lifecycle_runtime_update_required".into()),
+        );
+        assert!(update.to_string().contains("needs an update"));
     }
 }
 

@@ -47,7 +47,7 @@ impl RpcService for Controller {
             let mut frames = vec![json!({"state":"connecting","message":"Waking…"})];
             if !matches!(
                 std::env::var("FIXTURE_COMPUTER_STATE").as_deref(),
-                Ok("starting" | "asleep")
+                Ok("starting" | "asleep") | Ok("backing-up" | "creating" | "restoring")
             ) {
                 frames.push(json!({"state":"ready","epoch":1}));
             }
@@ -521,6 +521,20 @@ fn computer_seed() -> Value {
         workspace["state"] = json!(state);
         workspace["desiredState"] = json!(desired);
         workspace["statusCode"] = json!(code);
+        // `FIXTURE_COMPUTER_STATE=backing-up|creating|restoring`: Update
+        // computer is replacing the machine, which sleeps meanwhile.
+        let update = match std::env::var("FIXTURE_COMPUTER_STATE").as_deref() {
+            Ok("backing-up") => Some(("capturing", "archive-uploading")),
+            Ok("creating") => Some(("retiring", "paused")),
+            Ok("restoring") => Some(("restoring", "allocating")),
+            _ => None,
+        };
+        if let Some((phase, code)) = update {
+            workspace["state"] = json!("paused");
+            workspace["desiredState"] = json!("paused");
+            workspace["statusCode"] = json!(code);
+            workspace["computerRecreation"] = json!({"operationId":"fixture-update","state":phase});
+        }
     }
     // `FIXTURE_CHECKOUT`: the chat's repository has a checkout on this Mac.
     if checkout_mode().is_some() {
@@ -692,10 +706,21 @@ fn native_mixed_window(
     cx: &mut gpui::App,
 ) -> gpui::AnyWindowHandle {
     use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, point, px, size};
-    let state=cx.new(|_|{
+    let state=cx.new(|cx|{
         let mut s=state::AppState::new();
         s.connection=if offline{zuse_protocol::view::ConnectionStatus::Failed("Local engine is offline".into())}else{zuse_protocol::view::ConnectionStatus::Ready};
-        s.workspace_scope=Some(zuse_protocol::WorkspaceScope::Local);s.local_device_id=Some("fixture-local".into());s.devices=vec![serde_json::from_value(json!({"id":"fixture-local","name":"Offline local computer","platform":std::env::consts::OS,"lastSeenAt":null})).unwrap()];s.auto_selected=true;s.spaces_synced=true;s.chats_synced=true;
+        s.workspace_scope=Some(zuse_protocol::WorkspaceScope::Local);s.local_device_id=Some("fixture-local".into());s.devices=vec![serde_json::from_value(json!({"id":"fixture-local","name":"Offline local computer","platform":std::env::consts::OS,"lastSeenAt":null})).unwrap()];
+        // `FIXTURE_DEVICES=1`: this Mac is named, and the account has an
+        // online Linux box and an offline laptop to hand off to.
+        if std::env::var("FIXTURE_DEVICES").is_ok() {
+            let cap=zuse_protocol::capabilities::CLOUD_HANDOFF_DESTINATION_V1;let now=chrono::Utc::now();
+            s.devices=vec![
+                serde_json::from_value(json!({"id":"fixture-local","name":"MacBook Pro","platform":"macos","lastSeenAt":now,"capabilities":[cap]})).unwrap(),
+                serde_json::from_value(json!({"id":"fixture-box","name":"build-box","platform":"linux","lastSeenAt":now,"capabilities":[cap]})).unwrap(),
+                serde_json::from_value(json!({"id":"fixture-old","name":"Old laptop","platform":"macos","lastSeenAt":now-chrono::Duration::days(3),"capabilities":[cap]})).unwrap(),
+            ];
+        }
+        s.auto_selected=true;s.spaces_synced=true;s.chats_synced=true;
         s.apply_cloud_account(json!({"user":{"id":"fixture-owner","email":"alex@example.test"},"orgId":null}));
         s.spaces=vec![serde_json::from_value(if collide() {
             json!({"id":"mixed-space","deviceId":"fixture-local","path":"/Users/alex/code/zuse","remoteRepository":"https://github.com/opcodehq/zuse.git","createdAt":"2026-10-30T12:00:00Z"})
@@ -704,7 +729,7 @@ fn native_mixed_window(
         }).unwrap()];
         s.chats=vec![serde_json::from_value(json!({"id":"mixed-local-chat","deviceId":"fixture-local","spaceId":"mixed-space","title":"Tidy the settings layout","archived":false,"createdAt":"2026-10-30T12:00:00Z","config":{"harness":"codex","model":"gpt-5.5","sandbox":"workspace-write"}})).unwrap()];s.selected_chat=Some("mixed-local-chat".into());s.selected_space=Some("mixed-space".into());
         let mut workspace=computer_seed()["workspace"].clone();workspace["projectId"]=json!("cloud-only-project");
-        assert!(s.fixture_cloud_sidebar_catalog(client,&context,&json!({"accountId":"fixture-owner","organizationId":null,"workspaces":[workspace]})));
+        assert!(s.fixture_cloud_sidebar_catalog(client,&context,&json!({"accountId":"fixture-owner","organizationId":null,"workspaces":[workspace]}), cx));
         if subscribed {s.fixture_cloud_subscription(true);}
         s
     });
@@ -896,8 +921,8 @@ static CHECKOUT_CHANGED: Mutex<Option<Value>> = Mutex::new(None);
 /// `FIXTURE_CHECKOUT=off|kept|synced|paused|behind|update|error`: this chat
 /// synced to a folder of its own on this Mac. `kept` is off with the folder
 /// left behind; `update` means the cloud computer is too old to sync.
-/// `FIXTURE_NESTED=folder|ssh` (with a click that opens the computer menu,
-/// e.g. `FIXTURE_CLICKS`) also opens the folder's or SSH's app menu.
+/// `FIXTURE_NESTED=folder|ssh|handoff` (with a click that opens the
+/// computer menu, e.g. `FIXTURE_CLICKS`) also opens that row's submenu.
 fn checkout_reply(method: &str, params: &Value) -> Option<Result<RpcReply, RpcError>> {
     let mode = checkout_mode()?;
     if !matches!(

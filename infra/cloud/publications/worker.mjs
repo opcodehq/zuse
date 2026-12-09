@@ -110,7 +110,7 @@ export async function serve(request,env,fetcher=fetch,now=Date.now()) {
   try {range=byteRange(request.headers.get('range'),metadata.size);}catch{headers.set('content-range',`bytes */${metadata.size}`);return new Response(null,{status:416,headers});}
   headers.set('content-length',String(range?.length??metadata.size));
   if(range)headers.set('content-range',`bytes ${range.offset}-${range.offset+range.length-1}/${metadata.size}`);
-  if(!/^(?:text\/|image\/|application\/(?:javascript|json|pdf|wasm))/.test(metadata.contentType))headers.set('content-disposition',`attachment; filename="${metadata.storageKey.split('/').pop().replace(/[^a-zA-Z0-9._-]/g,'_')}"`);
+  if(!/^(?:text\/|image\/|application\/(?:javascript|json|pdf|wasm))/.test(metadata.contentType))headers.set('content-disposition',`attachment; filename="${(typeof metadata.path==='string'?metadata.path:path).split('/').pop().replace(/[^a-zA-Z0-9._-]/g,'_')}"`);
   if(listingBody)headers.set('content-security-policy',"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'");
   if(request.method==='HEAD')return new Response(null,{status:range?206:200,headers});
   if(listingBody)return new Response(range?listingBody.subarray(range.offset,range.offset+range.length):listingBody,{status:range?206:200,headers});

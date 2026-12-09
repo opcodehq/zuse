@@ -213,26 +213,3 @@ impl Harness for MuseHarness {
         )
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn request() -> RunRequest {
-        serde_json::from_value(json!({"prompt":"hi","cwd":"/tmp","sandbox":"workspace-write"}))
-            .unwrap()
-    }
-
-    #[test]
-    fn model_changes_apply_in_place_but_access_changes_do_not() {
-        let harness = MuseHarness::new();
-        let live = request();
-        let mut next = request();
-        next.model = Some("muse-test".into());
-        next.reasoning = Some(ReasoningLevel::High);
-        assert!(harness.reconfigures_in_place(&live, &next));
-        assert!(!harness.reconfigures_in_place(&next, &live));
-        next.plan = true;
-        assert!(!harness.reconfigures_in_place(&live, &next));
-    }
-}

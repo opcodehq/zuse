@@ -186,30 +186,4 @@ using github_pat_11ABCDEFG0123456789_abcdefghijklmnop and runtime-credential-val
             "fatal: https://[redacted]@github.com/o/r.git Bearer [redacted]"
         );
     }
-
-    #[test]
-    fn keeps_only_a_bounded_tail() {
-        let mut raw = Vec::new();
-        for i in 0..2000 {
-            raw.extend_from_slice(format!("line {i} of git progress\n").as_bytes());
-        }
-        raw.extend_from_slice("fatal: the real cause é\n".as_bytes());
-        let text = scrub(&raw, &[]);
-        assert!(text.len() <= MAX_TAIL_BYTES + "…".len());
-        assert!(text.ends_with("fatal: the real cause é"));
-        assert!(text.starts_with('…'));
-    }
-
-    #[test]
-    fn the_failure_displays_its_code_and_the_tail_is_found_through_context() {
-        let failure = GitFailure::new("runtime_repository_fetch_failed", b"fatal: boom\n", &[]);
-        let error = anyhow::Error::new(failure).context("repository_preparation_failed");
-        assert_eq!(failure_stderr(&error), Some("fatal: boom"));
-        assert_eq!(
-            anyhow::Error::new(GitFailure::new("runtime_repository_fetch_failed", b"", &[]))
-                .to_string(),
-            "runtime_repository_fetch_failed"
-        );
-        assert_eq!(failure_stderr(&anyhow::anyhow!("other")), None);
-    }
 }

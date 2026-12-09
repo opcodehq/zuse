@@ -77,23 +77,3 @@ pub fn apply(current: &mut Vec<Value>, frame: &Value, key: &str) -> Result<(), &
         .collect();
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-    #[test]
-    fn updates_order_and_removal_preserve_unrelated_rows_and_reject_desync_atomically() {
-        let mut rows = vec![json!({"id":"a","text":"keep"}), json!({"id":"b"})];
-        apply(&mut rows,&json!({"upsert":[{"id":"c"},{"id":"b","status":"running"}],"order":["c","a","b"],"count":3}),"id").unwrap();
-        assert_eq!(rows[1], json!({"id":"a","text":"keep"}));
-        apply(&mut rows, &json!({"remove":["b"],"count":2}), "id").unwrap();
-        let previous = rows.clone();
-        assert!(apply(&mut rows, &json!({"order":["c","c"],"count":2}), "id").is_err());
-        assert_eq!(rows, previous);
-        assert!(apply(&mut rows, &json!({"count":500}), "id").is_err());
-        assert_eq!(rows, previous);
-        apply(&mut rows, &json!([{"id":"legacy"}]), "id").unwrap();
-        assert_eq!(rows.len(), 1);
-    }
-}

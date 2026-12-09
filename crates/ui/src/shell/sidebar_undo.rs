@@ -13,6 +13,7 @@ pub(super) enum Change {
     },
     CloudArchive {
         target: crate::state::CloudTarget,
+        archive: crate::state::CloudArchive,
         outcome: futures::channel::oneshot::Receiver<bool>,
     },
     Archive {
@@ -140,7 +141,11 @@ impl Shell {
                             composer.restore_cleared_draft(&key, text, revision, cx)
                         });
                     }
-                    Change::CloudArchive { target, outcome } => {
+                    Change::CloudArchive {
+                        target,
+                        archive,
+                        outcome,
+                    } => {
                         cx.spawn(async move |this, cx| {
                             let timeout =
                                 Box::pin(cx.background_executor().timer(Duration::from_secs(20)));
@@ -163,18 +168,17 @@ impl Shell {
                                 return;
                             }
                             let result = target.unarchive(&uuid::Uuid::new_v4().to_string()).await;
+                            if result.is_ok() {
+                                cx.update(|cx| archive.take_back(cx));
+                            }
                             let _ = this.update(cx, |source, cx| {
                                 if source.state.read(cx).runtime_generation != undo.generation {
                                     return;
                                 }
                                 match result {
-                                    Ok(_) => {
-                                        source.state.update(cx, |state, cx| {
-                                            state.fail_cloud_sidebar_archive(&target.workspace);
-                                            state.retry_cloud_sidebar(cx);
-                                            cx.notify();
-                                        });
-                                    }
+                                    Ok(_) => source
+                                        .state
+                                        .update(cx, |state, cx| state.retry_cloud_sidebar(cx)),
                                     Err(error) => source.show_notice(
                                         crate::toast::ToastKind::Error,
                                         format!("Couldn’t restore this cloud chat. {error}"),

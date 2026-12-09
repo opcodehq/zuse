@@ -2816,6 +2816,12 @@ chat-tool_activity_fetching = Fetching page…
 # Variables: tool
 chat-tool_activity_using = Using { $tool }…
 chat-tool_group_thinking = Thinking
+# A context compaction's divider: running, settled, failed.
+chat-compaction_running = Compacting context…
+chat-compaction_done = Context compacted
+chat-compaction_failed = Couldn't compact context
+# Variables: before, after
+chat-compaction_tokens = { $before } → { $after } tokens
 # Variables: running, total
 chat-tool_group_agents_running = { $running } of { $total } running
 chat-tool_activity_summary_separator = { ", " }

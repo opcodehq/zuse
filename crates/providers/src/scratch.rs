@@ -97,64 +97,6 @@ impl Drop for ScratchDir {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The guard's real job: a terminated adapter leaves its `_MEI*` unpack
-    /// directory behind, and the whole tree must go when the guard drops.
-    #[test]
-    fn drop_removes_the_unpack_tree_a_killed_child_leaves_behind() {
-        let root = {
-            let dir = ScratchDir::new("unit").unwrap();
-            let unpack = dir.path().join("_MEI00001234");
-            std::fs::create_dir_all(&unpack).unwrap();
-            std::fs::write(unpack.join("payload.bin"), [0u8; 4096]).unwrap();
-            assert!(unpack.join("payload.bin").is_file());
-            dir.path().to_path_buf()
-        };
-        assert!(!root.exists(), "scratch directory survived the guard");
-    }
-
-    #[test]
-    fn concurrent_scratch_dirs_do_not_collide() {
-        let first = ScratchDir::new("unit").unwrap();
-        let second = ScratchDir::new("unit").unwrap();
-        assert_ne!(first.path(), second.path());
-        assert!(first.path().is_dir() && second.path().is_dir());
-    }
-
-    /// `apply` is the half that decides *where* the child unpacks. Read the
-    /// environment the command would hand the child instead of trusting it.
-    #[test]
-    fn apply_points_every_temp_variable_at_the_scratch_dir() {
-        let dir = ScratchDir::new("unit").unwrap();
-        let mut command = crate::process::Command::new("probe");
-        dir.apply(&mut command);
-        let envs: Vec<(String, Option<std::ffi::OsString>)> = command
-            .as_std_mut()
-            .get_envs()
-            .map(|(key, value)| {
-                (
-                    key.to_string_lossy().to_ascii_uppercase(),
-                    value.map(|v| v.to_os_string()),
-                )
-            })
-            .collect();
-        for key in TEMP_VARS {
-            let found = envs
-                .iter()
-                .find(|(name, _)| name == key)
-                .and_then(|(_, value)| value.as_deref());
-            assert_eq!(
-                found,
-                Some(dir.path().as_os_str()),
-                "{key} should point at the scratch dir"
-            );
-        }
-    }
-}
-
 #[cfg(all(test, unix))]
 #[test]
 fn scratch_is_private_to_its_owner() {

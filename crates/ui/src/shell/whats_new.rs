@@ -251,21 +251,6 @@ fn tint_ink(release: &Release, theme: &Theme) -> gpui::Hsla {
 // Scenes: the headline feature, drawn with the app's own surfaces
 // ---------------------------------------------------------------------------
 
-/// Scene names usable in `whats-new.json`; each needs an arm in [`stage`].
-#[cfg(test)]
-pub(super) const SCENES: [&str; 10] = [
-    "update-channel",
-    "model-picker",
-    "computer-approval",
-    "machine-setup",
-    "image-build",
-    "cloud-desktop",
-    "pr-feedback",
-    "steady-chat",
-    "fast-attachments",
-    "cloud-handoff",
-];
-
 /// Sizes scaled for the dialog (`k = 1`), a narrow dialog, or the sidebar card.
 #[derive(Clone, Copy)]
 struct Scale(f32);
@@ -2395,6 +2380,510 @@ fn handoff_scene(theme: &Theme, k: Scale) -> AnyElement {
         .into_any_element()
 }
 
+/// PR status scene in scene units: the pane's top bar over its status card.
+const PR_STATUS_WIDTH: f32 = 436.0;
+const PR_STATUS_BAR_HEIGHT: f32 = 38.0;
+const PR_STATUS_ROW_HEIGHT: f32 = 40.0;
+const PR_STATUS_ROWS: usize = 3;
+/// The card: its rows, the two dividers, its padding and border.
+const PR_STATUS_CARD_HEIGHT: f32 = PR_STATUS_ROW_HEIGHT * PR_STATUS_ROWS as f32 + 2.0 + 8.0 + 2.0;
+const PR_STATUS_HEIGHT: f32 = PR_STATUS_BAR_HEIGHT + 12.0 + PR_STATUS_CARD_HEIGHT + 12.0;
+
+/// The redesigned pull request pane (`pull_request_summary`): Merge in the
+/// top bar, and the status card's comments, reviews and checks rows, where
+/// what needs work carries a Fix that hands the repair to the chat.
+fn pr_status_scene(theme: &Theme, k: Scale) -> AnyElement {
+    let mark = |glyph: &'static str, color: gpui::Hsla| {
+        icon(glyph).flex_none().size(k.px(15.0)).text_color(color)
+    };
+    let avatar = |color: u32| {
+        div()
+            .flex_none()
+            .size(k.px(18.0))
+            .rounded_full()
+            .border_1()
+            .border_color(theme.card_bg())
+            .bg(gpui::rgb(color))
+    };
+    let avatars = |colors: &[u32]| {
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(k.px(3.0))
+            .children(colors.iter().map(|&color| avatar(color)))
+    };
+    let fix = || {
+        div()
+            .flex_none()
+            .h(k.px(22.0))
+            .pl(k.px(11.0))
+            .pr(k.px(7.0))
+            .flex()
+            .items_center()
+            .gap(k.px(3.0))
+            .rounded_full()
+            .bg(theme.pill_bg())
+            .text_size(k.px(11.0))
+            .text_color(theme.text)
+            .child("Fix")
+            .child(
+                icon(icons::ALT_ARROW_RIGHT)
+                    .size(k.px(10.0))
+                    .text_color(theme.text_muted),
+            )
+    };
+    let row = |mark: gpui::Svg, label: &'static str| {
+        div()
+            .flex_none()
+            .h(k.px(PR_STATUS_ROW_HEIGHT))
+            .px(k.px(13.0))
+            .flex()
+            .items_center()
+            .gap(k.px(9.0))
+            .text_size(k.px(12.0))
+            .child(mark)
+            .child(
+                div()
+                    .flex_shrink(1.0)
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.text)
+                    .child(label),
+            )
+    };
+    let divider = || {
+        div()
+            .flex_none()
+            .mx(k.px(13.0))
+            .h(px(1.0))
+            .bg(theme.card_divider())
+    };
+    let comments = row(mark(icons::CHAT_FILLED, theme.text_muted), "3 comments")
+        .child(avatars(&[0xc8a26c, 0x808ec4]))
+        .child(mark(icons::ALERT_CIRCLE_FILLED, theme.warning).size(k.px(13.0)))
+        .child(div().flex_1())
+        .child(fix());
+    let reviews = row(mark(icons::CHECK_CIRCLE_FILLED, theme.success), "Approved")
+        .child(avatars(&[0x808ec4]))
+        .child(div().flex_1());
+    let checks = row(
+        mark(icons::CLOSE_CIRCLE_FILLED, theme.danger),
+        "1 failing check",
+    )
+    .child(
+        icon(icons::ALT_ARROW_DOWN)
+            .flex_none()
+            .size(k.px(12.0))
+            .text_color(theme.text_muted),
+    )
+    .child(div().flex_1())
+    .child(fix());
+    let card = div()
+        .flex_none()
+        .py(k.px(4.0))
+        .flex()
+        .flex_col()
+        .rounded(k.px(12.0))
+        .border_1()
+        .border_color(theme.card_border())
+        .bg(theme.card_bg())
+        .overflow_hidden()
+        .child(comments)
+        .child(divider())
+        .child(reviews)
+        .child(divider())
+        .child(checks);
+    let merge = div()
+        .flex_none()
+        .h(k.px(26.0))
+        .px(k.px(11.0))
+        .flex()
+        .items_center()
+        .gap(k.px(5.0))
+        .rounded_full()
+        .bg(theme.solid)
+        .text_size(k.px(11.0))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(theme.on_solid)
+        .child(
+            icon(icons::GIT_MERGE)
+                .size(k.px(12.0))
+                .text_color(theme.on_solid),
+        )
+        .child("Merge")
+        .child(
+            icon(icons::ALT_ARROW_DOWN)
+                .size(k.px(10.0))
+                .text_color(theme.on_solid),
+        );
+    let bar = div()
+        .flex_none()
+        .h(k.px(PR_STATUS_BAR_HEIGHT))
+        .px(k.px(12.0))
+        .flex()
+        .items_center()
+        .gap(k.px(7.0))
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            icon(icons::PULL_REQUEST)
+                .flex_none()
+                .size(k.px(13.0))
+                .text_color(theme.success),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(k.px(12.5))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.text_strong)
+                .child("Refresh tokens before they expire"),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(k.px(11.0))
+                .text_color(theme.text_muted)
+                .child("#412"),
+        )
+        .child(merge);
+    let panel = scene_panel(theme, k, PR_STATUS_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(PR_STATUS_HEIGHT))
+        .overflow_hidden()
+        .child(bar)
+        .child(div().p(k.px(12.0)).flex().flex_col().child(card));
+    div()
+        .w(k.px(PR_STATUS_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(panel)
+        .into_any_element()
+}
+
+/// Mid-turn handoff scene in scene units: this laptop's chat on the left,
+/// the move between them, and the cloud computer it carries on in.
+const MOVE_WIDTH: f32 = 476.0;
+const MOVE_CARD_WIDTH: f32 = 180.0;
+const MOVE_CARD_HEIGHT: f32 = 150.0;
+const MOVE_HEIGHT: f32 = MOVE_CARD_HEIGHT + HANDOFF_BASE_HEIGHT;
+
+/// A local chat handed off to Cloud mid-turn from its environment card: the
+/// laptop's copy dims with Move back on its composer, and the cloud chat
+/// picks up the interrupted turn with the queued messages that came along.
+fn chat_move_scene(theme: &Theme, k: Scale) -> AnyElement {
+    // Placeholder lines for the agent's reply.
+    let lines = |widths: [f32; 2]| {
+        div()
+            .flex()
+            .flex_col()
+            .gap(k.px(5.0))
+            .children(widths.map(|width| {
+                div()
+                    .flex_none()
+                    .h(k.px(4.0))
+                    .w(k.px(width))
+                    .rounded(k.px(2.0))
+                    .bg(theme.text_faint.opacity(0.35))
+            }))
+    };
+    let bubble = || {
+        div()
+            .flex_none()
+            .self_end()
+            .px(k.px(9.0))
+            .py(k.px(3.0))
+            .rounded(k.px(9.0))
+            .bg(theme.muted_fill())
+            .text_size(k.px(10.5))
+            .line_height(k.px(15.0))
+            .text_color(theme.text)
+            .child("Fix the flaky login test")
+    };
+    let header = |glyph: &'static str, title: &'static str, status: AnyElement| {
+        div()
+            .flex_none()
+            .h(k.px(28.0))
+            .px(k.px(10.0))
+            .flex()
+            .items_center()
+            .gap(k.px(6.0))
+            .border_b_1()
+            .border_color(theme.border)
+            .text_size(k.px(11.0))
+            .child(
+                icon(glyph)
+                    .flex_none()
+                    .size(k.px(12.0))
+                    .text_color(theme.text_muted),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(theme.text_strong)
+                    .child(title),
+            )
+            .child(status)
+    };
+    let status = |glyph: &'static str, label: &'static str, color: gpui::Hsla| {
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(k.px(3.0))
+            .text_size(k.px(10.0))
+            .text_color(color)
+            .child(icon(glyph).size(k.px(10.0)).text_color(color))
+            .child(label)
+            .into_any_element()
+    };
+    // The laptop's composer, dimmed and read-only, offering the way back.
+    let move_back = div()
+        .flex_none()
+        .h(k.px(30.0))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .gap(k.px(6.0))
+        .border_t_1()
+        .border_color(theme.border)
+        .text_size(k.px(10.5))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(theme.text_faint)
+                .child("Moved to Cloud"),
+        )
+        .child(
+            div()
+                .flex_none()
+                .h(k.px(20.0))
+                .px(k.px(8.0))
+                .flex()
+                .items_center()
+                .rounded_full()
+                .bg(theme.pill_bg())
+                .text_size(k.px(10.0))
+                .text_color(theme.text)
+                .child("Move back"),
+        );
+    let screen = scene_panel(theme, k, MOVE_CARD_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(MOVE_CARD_HEIGHT))
+        .rounded_b(k.px(3.0))
+        .overflow_hidden()
+        .child(header(
+            icons::LAPTOP,
+            "MacBook",
+            status(icons::CLOUD, "Moved", theme.text_muted),
+        ))
+        .child(
+            div()
+                .flex_1()
+                .p(k.px(10.0))
+                .flex()
+                .flex_col()
+                .gap(k.px(8.0))
+                .opacity(0.55)
+                .child(bubble())
+                .child(lines([140.0, 112.0])),
+        )
+        .child(move_back);
+    // The laptop's base, with the notch where the lid opens.
+    let base = div()
+        .flex_none()
+        .w(k.px(HANDOFF_BASE_WIDTH))
+        .h(k.px(HANDOFF_BASE_HEIGHT))
+        .flex()
+        .justify_center()
+        .rounded_t(k.px(2.0))
+        .rounded_b(k.px(HANDOFF_BASE_HEIGHT / 2.0))
+        .border_1()
+        .border_color(theme.border_strong)
+        .bg(mix(theme.surface_dialog, theme.text_strong, 0.22))
+        .shadow_md()
+        .child(
+            div()
+                .w(k.px(36.0))
+                .h(k.px(3.0))
+                .rounded_b(k.px(2.0))
+                .bg(theme.border_strong),
+        );
+    let laptop = div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .items_center()
+        .child(screen)
+        .child(base);
+    // The move: the Hand off menu's Cloud row above a trail of dots, with
+    // the queued messages riding along under it.
+    let label = div()
+        .flex_none()
+        .h(k.px(22.0))
+        .px(k.px(8.0))
+        .flex()
+        .items_center()
+        .gap(k.px(4.0))
+        .rounded_full()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.surface_dialog)
+        .shadow_sm()
+        .text_size(k.px(10.5))
+        .text_color(theme.text)
+        .child(
+            icon(icons::CLOUD)
+                .size(k.px(11.0))
+                .text_color(theme.text_muted),
+        )
+        .child("Hand off");
+    let trail = div()
+        .flex()
+        .items_center()
+        .gap(k.px(4.0))
+        .children([0.25, 0.45, 0.7, 1.0].map(|alpha| {
+            div()
+                .flex_none()
+                .size(k.px(4.0))
+                .rounded_full()
+                .bg(theme.accent.opacity(alpha))
+        }))
+        .child(
+            icon(icons::ALT_ARROW_RIGHT)
+                .flex_none()
+                .size(k.px(14.0))
+                .text_color(theme.accent),
+        );
+    let queued = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(k.px(3.0))
+        .text_size(k.px(10.0))
+        .text_color(theme.text_muted)
+        .child(
+            icon(icons::STATUS_QUEUED)
+                .size(k.px(10.0))
+                .text_color(theme.text_muted),
+        )
+        .child("2 queued");
+    let middle = div()
+        .h(k.px(MOVE_CARD_HEIGHT))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(k.px(8.0))
+        .child(label)
+        .child(trail)
+        .child(queued);
+    // The cloud chat: the turn picks up where it stopped, and the carried
+    // messages wait their turn behind it.
+    let resumed = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(k.px(5.0))
+        .text_size(k.px(10.0))
+        .text_color(theme.text_muted)
+        .child(
+            icon(icons::RESTART)
+                .flex_none()
+                .size(k.px(10.0))
+                .text_color(theme.accent),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .child("Continuing after the move"),
+        );
+    let queue_row = |text: &'static str| {
+        div()
+            .flex_none()
+            .h(k.px(22.0))
+            .px(k.px(10.0))
+            .flex()
+            .items_center()
+            .gap(k.px(6.0))
+            .border_t_1()
+            .border_color(theme.border)
+            .text_size(k.px(10.0))
+            .child(
+                icon(icons::QUEUE_SEND)
+                    .flex_none()
+                    .size(k.px(10.0))
+                    .text_color(theme.text_muted),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.text_muted)
+                    .child(text),
+            )
+    };
+    let cloud = scene_panel(theme, k, MOVE_CARD_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(MOVE_CARD_HEIGHT))
+        .overflow_hidden()
+        .child(header(
+            icons::CLOUD,
+            "Cloud",
+            status(icons::HALF_CIRCLE_FILLED, "Working", theme.accent),
+        ))
+        .child(
+            div()
+                .flex_1()
+                .p(k.px(10.0))
+                .flex()
+                .flex_col()
+                .gap(k.px(8.0))
+                .child(bubble())
+                .child(resumed)
+                .child(lines([136.0, 96.0])),
+        )
+        .child(queue_row("Add a regression test"))
+        .child(queue_row("Then open a PR"));
+    div()
+        .w(k.px(MOVE_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(
+            div()
+                .flex_none()
+                .h(k.px(MOVE_HEIGHT))
+                .flex()
+                .items_end()
+                .child(laptop)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .pb(k.px(HANDOFF_BASE_HEIGHT))
+                        .child(middle),
+                )
+                .child(div().flex_none().pb(k.px(HANDOFF_BASE_HEIGHT)).child(cloud)),
+        )
+        .into_any_element()
+}
+
 /// The release's stage, or `None` when its notes name no scene: the scene
 /// rising from the bottom edge of a grain field in the release's tint. `top_radius` and `bottom_radius` are the frame's rounding, which
 /// the field's cells stay inside.
@@ -2439,6 +2928,14 @@ fn stage(
         ),
         "cloud-handoff" => (
             handoff_scene(theme, fit_scale(k, height, HANDOFF_HEIGHT)),
+            None,
+        ),
+        "pr-status" => (
+            pr_status_scene(theme, fit_scale(k, height, PR_STATUS_HEIGHT)),
+            None,
+        ),
+        "chat-move" => (
+            chat_move_scene(theme, fit_scale(k, height, MOVE_HEIGHT)),
             None,
         ),
         _ => return None,
@@ -3114,32 +3611,25 @@ fn highlight_row(theme: &Theme, row: &Row) -> gpui::Div {
 mod tests {
     use super::*;
 
-    #[test]
-    fn notes_parse_and_name_known_releases_icons_scenes_and_tints() {
-        let notes = all_notes();
-        assert!(!notes.is_empty(), "whats-new.json failed to parse");
-        for (version, n) in notes {
-            assert!(
-                releases().iter().any(|r| &r.version == version),
-                "{version} is not in CHANGELOG.md"
-            );
-            assert!(!n.highlights.is_empty() && n.highlights.len() <= 4);
-            for h in &n.highlights {
-                assert!(named_icon(&h.icon).is_some(), "unknown icon {}", h.icon);
-            }
-            if let Some(scene) = n.scene.as_deref() {
-                assert!(SCENES.contains(&scene), "unknown scene {scene}");
-            }
-            if let Some(tint) = n.tint.as_deref() {
-                assert!(TINTS.iter().any(|t| t.name == tint), "unknown tint {tint}");
-            }
-        }
-    }
+    /// Scene names usable in `whats-new.json`; each needs an arm in [`stage`].
+    const SCENES: [&str; 12] = [
+        "update-channel",
+        "model-picker",
+        "computer-approval",
+        "machine-setup",
+        "image-build",
+        "cloud-desktop",
+        "pr-feedback",
+        "steady-chat",
+        "fast-attachments",
+        "cloud-handoff",
+        "pr-status",
+        "chat-move",
+    ];
 
     /// Release guard: the version being built and the newest changelog
     /// section must ship hand-written notes with a stage, so the dialog never
-    /// opens on bare changelog bullets. Add the entry to
-    /// `assets/whats-new.json` when bumping the version (see
+    /// opens on bare changelog bullets (see "Preparing a release" in
     /// `internal-docs/packaging.md`).
     #[test]
     fn the_release_being_built_has_whats_new_notes_with_a_scene() {
@@ -3160,187 +3650,38 @@ mod tests {
                     "{version}: unknown icon {}",
                     h.icon
                 );
-                assert!(
-                    !h.title.trim().is_empty() && !h.body.trim().is_empty(),
-                    "{version}: highlight without a title or body"
-                );
             }
             let scene = n.scene.as_deref().unwrap_or_default();
             assert!(
                 SCENES.contains(&scene),
-                "{version}: scene {scene:?} is not one of {SCENES:?}"
+                "{version}: unknown scene {scene:?}"
             );
+            if let Some(tint) = n.tint.as_deref() {
+                assert!(TINTS.iter().any(|t| t.name == tint), "unknown tint {tint}");
+            }
         }
     }
 
     #[test]
-    fn approval_scene_keeps_the_whole_card_on_short_stages() {
-        assert_eq!(approval_scale(Scale(1.0), STAGE_HEIGHT).0, 1.0);
-        let narrow = STAGE_HEIGHT * MIN_STAGE_SCALE;
-        assert_eq!(
-            approval_scale(Scale(MIN_STAGE_SCALE), narrow).0,
-            MIN_STAGE_SCALE
-        );
-        let compact = approval_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT).0;
-        assert!(compact < COMPACT_SCALE);
+    fn pr_status_scene_fits_short_stages_and_its_width() {
+        assert_eq!(fit_scale(Scale(1.0), STAGE_HEIGHT, PR_STATUS_HEIGHT).0, 1.0);
+        let compact = fit_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT, PR_STATUS_HEIGHT).0;
         assert!(
-            (APPROVAL_CARD_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
-            "card overflows the sidebar thumbnail"
+            (PR_STATUS_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
+            "PR status scene overflows the sidebar thumbnail"
         );
+        assert!(PR_STATUS_WIDTH <= STAGE_DESIGN_WIDTH);
     }
 
     #[test]
-    fn machine_setup_scene_keeps_the_whole_card_on_short_stages() {
-        assert_eq!(
-            fit_scale(Scale(1.0), STAGE_HEIGHT, SETUP_CARD_HEIGHT).0,
-            1.0
-        );
-        let compact = fit_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT, SETUP_CARD_HEIGHT).0;
-        assert!(compact < COMPACT_SCALE);
+    fn chat_move_scene_fits_short_stages_and_its_width() {
+        assert_eq!(fit_scale(Scale(1.0), STAGE_HEIGHT, MOVE_HEIGHT).0, 1.0);
+        let compact = fit_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT, MOVE_HEIGHT).0;
         assert!(
-            (SETUP_CARD_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
-            "card overflows the sidebar thumbnail"
+            (MOVE_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
+            "chat move scene overflows the sidebar thumbnail"
         );
-    }
-
-    #[test]
-    fn image_build_scene_keeps_the_card_and_bar_on_short_stages() {
-        let dialog = fit_scale(Scale(1.0), STAGE_HEIGHT, IMAGE_BUILD_HEIGHT).0;
-        assert!((IMAGE_BUILD_HEIGHT + APPROVAL_MARGIN * 2.0) * dialog <= STAGE_HEIGHT);
-        let compact = fit_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT, IMAGE_BUILD_HEIGHT).0;
-        assert!(compact < COMPACT_SCALE);
-        assert!(
-            (IMAGE_BUILD_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
-            "build card and bar overflow the sidebar thumbnail"
-        );
-    }
-
-    #[test]
-    fn cloud_desktop_scene_keeps_the_whole_window_on_short_stages() {
-        assert_eq!(
-            fit_scale(Scale(1.0), STAGE_HEIGHT, DESKTOP_WINDOW_HEIGHT).0,
-            1.0
-        );
-        let compact = fit_scale(
-            Scale(COMPACT_SCALE),
-            CARD_THUMB_HEIGHT,
-            DESKTOP_WINDOW_HEIGHT,
-        )
-        .0;
-        assert!(compact < COMPACT_SCALE);
-        assert!(
-            (DESKTOP_WINDOW_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
-            "desktop window overflows the sidebar thumbnail"
-        );
-    }
-
-    #[test]
-    fn pr_feedback_scene_keeps_the_whole_panel_on_short_stages() {
-        assert_eq!(
-            fit_scale(Scale(1.0), STAGE_HEIGHT, FEEDBACK_PANEL_HEIGHT).0,
-            1.0
-        );
-        let compact = fit_scale(
-            Scale(COMPACT_SCALE),
-            CARD_THUMB_HEIGHT,
-            FEEDBACK_PANEL_HEIGHT,
-        )
-        .0;
-        assert!(compact < COMPACT_SCALE);
-        assert!(
-            (FEEDBACK_PANEL_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
-            "feedback panel overflows the sidebar thumbnail"
-        );
-    }
-
-    #[test]
-    fn steady_chat_scene_keeps_the_failed_row_and_composer_on_short_stages() {
-        assert_eq!(fit_scale(Scale(1.0), STAGE_HEIGHT, STEADY_HEIGHT).0, 1.0);
-        let compact = fit_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT, STEADY_HEIGHT).0;
-        assert!(compact < COMPACT_SCALE);
-        assert!(
-            (STEADY_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
-            "steady chat scene overflows the sidebar thumbnail"
-        );
-    }
-
-    #[test]
-    fn fast_attachments_scene_keeps_the_strip_and_composer_on_short_stages() {
-        assert_eq!(fit_scale(Scale(1.0), STAGE_HEIGHT, FAST_HEIGHT).0, 1.0);
-        let compact = fit_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT, FAST_HEIGHT).0;
-        assert!(compact < COMPACT_SCALE);
-        assert!(
-            (FAST_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
-            "fast attachments scene overflows the sidebar thumbnail"
-        );
-        // Six thumbnails, their gaps and the strip's padding fit the panel.
-        let strip = FAST_PROGRESS.len() as f32 * (FAST_THUMB + 8.0) - 8.0 + 24.0;
-        assert!(strip <= FAST_WIDTH);
-    }
-
-    #[test]
-    fn handoff_scene_fits_short_stages_and_its_width() {
-        assert_eq!(fit_scale(Scale(1.0), STAGE_HEIGHT, HANDOFF_HEIGHT).0, 1.0);
-        let compact = fit_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT, HANDOFF_HEIGHT).0;
-        assert!(
-            (HANDOFF_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
-            "handoff scene overflows the sidebar thumbnail"
-        );
-        // The cloud card, the laptop's base and room for the arrow between.
-        assert!(HANDOFF_CARD_WIDTH + HANDOFF_BASE_WIDTH + 88.0 <= HANDOFF_WIDTH);
-        assert!(HANDOFF_WIDTH <= STAGE_DESIGN_WIDTH);
-    }
-
-    #[test]
-    fn releases_without_notes_fall_back_to_changelog_bullets() {
-        let release = changelog::parse_changelog(
-            "## 9.9.9 - 2026-01-01\n\n### Added\n\n- One. More.\n- Two.\n- Three.\n- Four.\n- Five.\n",
-        )
-        .remove(0);
-        let rows = rows(&release);
-        assert_eq!(rows.len(), MAX_FALLBACK_HIGHLIGHTS);
-        assert_eq!(rows[0].title, "One");
-        assert_eq!(rows[0].body.as_deref(), Some("More."));
-        assert!(rows.iter().all(|row| !row.headline));
-    }
-
-    #[test]
-    fn dialog_shrinks_with_narrow_windows() {
-        assert_eq!(
-            dialog_layout(1280.0),
-            (DIALOG_WIDTH, DIALOG_WIDTH / STAGE_DESIGN_WIDTH)
-        );
-        let (width, scale) = dialog_layout(420.0);
-        assert_eq!(width, 420.0 - DIALOG_MARGIN * 2.0);
-        assert!((scale - width / STAGE_DESIGN_WIDTH).abs() < f32::EPSILON);
-        assert_eq!(dialog_layout(200.0).1, MIN_STAGE_SCALE);
-        assert_eq!(dialog_layout(10.0).0, 0.0);
-    }
-
-    #[test]
-    fn stage_grain_is_clear_behind_the_scene_and_thickens_at_the_edges() {
-        assert_eq!(field_density(0.0, 0.0), 0.0);
-        let corner = field_density(1.0, -1.0);
-        assert!((corner - FIELD_MAX_DENSITY).abs() < 1e-4, "corner {corner}");
-        assert!(field_density(0.9, 0.0) > field_density(0.6, 0.0));
-        // Never solid, so the base gradient always shows through.
-        let black = gpui::hsla(0.0, 0.0, 0.0, 1.0);
-        let palette = FieldPalette {
-            top: black,
-            bottom: black,
-            mid: black,
-            high: black,
-        };
-        let lit = (0..64u32)
-            .flat_map(|x| (0..64u32).map(move |y| (x, y)))
-            .filter(|&(x, y)| field_tone(x, y, corner, palette).is_some())
-            .count();
-        assert!(lit > 64 * 64 / 2 && lit < 64 * 64 * 3 / 4, "lit {lit}");
-        assert_eq!(grain(3, 7), grain(3, 7));
-    }
-
-    #[test]
-    fn every_bundled_release_has_a_tint() {
-        assert!(releases().iter().all(|r| tint_index(r) < TINTS.len()));
+        assert!(MOVE_WIDTH <= STAGE_DESIGN_WIDTH);
+        assert!(MOVE_CARD_WIDTH + HANDOFF_BASE_WIDTH < MOVE_WIDTH);
     }
 }

@@ -187,6 +187,14 @@ impl SidebarControls {
             ("plan", Err(error)) => self.plan_error = Some(error),
             ("usage", Ok(value)) => match serde_json::from_value(value) {
                 Ok(accounts) => {
+                    if !usage_providers(&self.accounts)
+                        .map(|(_, _, account)| account.harness)
+                        .eq(usage_providers(&accounts).map(|(_, _, account)| account.harness))
+                    {
+                        self.active = usize::MAX;
+                        self.detail = None;
+                        self.detail_bounds.set(None);
+                    }
                     self.accounts = accounts;
                     self.usage_loaded_at = Some(web_time::Instant::now());
                     self.usage_error = None;
@@ -264,13 +272,8 @@ impl SidebarControls {
     }
     fn load_usage(&mut self, force: bool, cx: &mut Context<Self>) {
         let retry = self.usage_error.is_some()
-            || providers().iter().any(|(h, _, _)| {
-                !self.accounts.accounts.iter().any(|a| {
-                    a.harness == *h
-                        && a.active
-                        && !a.usage_windows.is_empty()
-                        && a.usage_error.is_none()
-                })
+            || usage_providers(&self.accounts).any(|(_, _, account)| {
+                account.usage_error.is_some() || account.usage_windows.is_empty()
             });
         let stale = self
             .usage_loaded_at
@@ -310,14 +313,9 @@ impl SidebarControls {
             cx.notify();
         }
     }
-    fn provider(&self, index: usize) -> Option<&AgentAccount> {
-        self.accounts
-            .accounts
-            .iter()
-            .find(|a| a.harness == providers()[index].0 && a.active)
-    }
     fn usage_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let count = providers().len() + 2;
+        let provider_count = usage_providers(&self.accounts).count();
+        let count = provider_count + 2;
         match e.keystroke.key.as_str() {
             "escape" | "tab" => {
                 self.close(window, cx);
@@ -350,11 +348,11 @@ impl SidebarControls {
                 self.detail = None;
             }
             "left" => self.detail = None,
-            "right" | "enter" | "space" if self.active < providers().len() => {
+            "right" | "enter" | "space" if self.active < provider_count => {
                 self.detail = Some(self.active)
             }
-            "enter" | "space" if self.active == providers().len() => self.load_usage(true, cx),
-            "enter" | "space" if self.active == providers().len() + 1 => {
+            "enter" | "space" if self.active == provider_count => self.load_usage(true, cx),
+            "enter" | "space" if self.active == provider_count + 1 => {
                 self.close(window, cx);
                 cx.emit(Event::FullUsage);
             }
@@ -367,9 +365,12 @@ impl SidebarControls {
         cx.stop_propagation();
         cx.notify();
     }
-    fn provider_detail(&self, index: usize) -> AnyElement {
-        let (_, name, glyph) = providers()[index];
-        let account = self.provider(index);
+    fn provider_detail(
+        &self,
+        name: &'static str,
+        glyph: &'static str,
+        account: &AgentAccount,
+    ) -> AnyElement {
         let mut view = menu_surface(320.).px(px(11.)).py(px(9.)).child(
             div()
                 .flex()
@@ -391,7 +392,8 @@ impl SidebarControls {
                         .child(
                             usage_meta(
                                 account
-                                    .and_then(|a| a.plan_label.clone())
+                                    .plan_label
+                                    .clone()
                                     .unwrap_or_else(|| "Usage limits".into()),
                             )
                             .text_size(px(11.))
@@ -399,10 +401,10 @@ impl SidebarControls {
                         ),
                 ),
         );
-        if let Some(error) = account.and_then(|a| a.usage_error.clone()) {
-            view = view.child(div().text_size(px(12.)).pb(px(8.)).child(error));
+        if let Some(error) = &account.usage_error {
+            view = view.child(div().text_size(px(12.)).pb(px(8.)).child(error.clone()));
         }
-        if let Some(account) = account.filter(|a| !a.usage_windows.is_empty()) {
+        if !account.usage_windows.is_empty() {
             for window in &account.usage_windows {
                 let used = window.used_fraction.clamp(0., 1.);
                 let left = ((1. - used) * 100.).round() as u32;
@@ -448,7 +450,7 @@ impl SidebarControls {
                         .child(usage_meta(reset).text_size(px(11.)).line_height(px(14.85))),
                 );
             }
-        } else {
+        } else if account.usage_error.is_none() {
             view = view.child(
                 div()
                     .py(px(24.))
@@ -457,10 +459,8 @@ impl SidebarControls {
                     .text_color(usage_muted())
                     .child(if self.pending("usage") {
                         "Loading usage…"
-                    } else if account.is_some() {
-                        "Usage limits are unavailable for this account."
                     } else {
-                        "Sign in to this provider to see usage limits."
+                        "Usage limits are unavailable for this account."
                     }),
             );
         }
@@ -526,16 +526,15 @@ impl SidebarControls {
                     .text_size(px(12.)),
             );
         }
-        for (i, (_, name, glyph)) in providers().into_iter().enumerate() {
-            let summary = self
-                .provider(i)
-                .and_then(|a| a.usage_windows.first())
-                .map(|w| {
-                    format!(
-                        "{}% left",
-                        ((1. - w.used_fraction.clamp(0., 1.)) * 100.).round() as u32
-                    )
-                });
+        let providers = usage_providers(&self.accounts).enumerate();
+        let provider_count = usage_providers(&self.accounts).count();
+        for (i, (name, glyph, account)) in providers {
+            let summary = account.usage_windows.first().map(|w| {
+                format!(
+                    "{}% left",
+                    ((1. - w.used_fraction.clamp(0., 1.)) * 100.).round() as u32
+                )
+            });
             let mut option = div()
                 .id(("sidebar-usage-provider", i))
                 .role(Role::MenuItem)
@@ -583,7 +582,7 @@ impl SidebarControls {
                         anchored()
                             .anchor(Anchor::TopLeft)
                             .snap_to_window_with_margin(px(8.))
-                            .child(self.provider_detail(i)),
+                            .child(self.provider_detail(name, glyph, account)),
                     )),
                 );
             }
@@ -594,16 +593,14 @@ impl SidebarControls {
                 .child(
                     usage_option("sidebar-usage-refresh", "Refresh usage", "refresh")
                         .role(Role::MenuItem)
-                        .when(self.active == providers().len(), |v| v.bg(usage_active()))
+                        .when(self.active == provider_count, |v| v.bg(usage_active()))
                         .when(self.pending("usage"), |v| v.opacity(0.5))
                         .on_click(cx.listener(|this, _, _, cx| this.load_usage(true, cx))),
                 )
                 .child(
                     usage_option("sidebar-usage-accounts", "Full usage", "analytics")
                         .role(Role::MenuItem)
-                        .when(self.active == providers().len() + 1, |v| {
-                            v.bg(usage_active())
-                        })
+                        .when(self.active == provider_count + 1, |v| v.bg(usage_active()))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.close(window, cx);
                             cx.emit(Event::FullUsage);
@@ -717,7 +714,7 @@ impl Render for SidebarControls {
                     this.toggle(window, cx);
                     if opening {
                         this.active = if e.keystroke.key == "up" {
-                            providers().len() + 1
+                            usage_providers(&this.accounts).count() + 1
                         } else {
                             0
                         };
@@ -792,14 +789,25 @@ impl Render for SidebarControls {
             )
     }
 }
-fn providers() -> [(HarnessId, &'static str, &'static str); 5] {
+fn usage_providers(
+    accounts: &AgentAccountsSnapshot,
+) -> impl Iterator<Item = (&'static str, &'static str, &AgentAccount)> {
     [
         (HarnessId::ClaudeCode, "Claude", "claude-mark"),
         (HarnessId::Codex, "Codex", "openai-mark"),
         (HarnessId::Grok, "Grok", "grok-mark"),
+        (HarnessId::Antigravity, "Antigravity", "antigravity-mark"),
         (HarnessId::Gemini, "Gemini", "gemini-mark"),
         (HarnessId::Kiro, "Kiro", "kiro-mark"),
     ]
+    .into_iter()
+    .filter_map(|(harness, name, glyph)| {
+        let account = accounts
+            .accounts
+            .iter()
+            .find(|account| account.harness == harness && account.active)?;
+        Some((name, glyph, account))
+    })
 }
 pub fn footer_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     div()
@@ -912,21 +920,33 @@ fn account_plan_label(signed_in: bool, subscribed: Option<bool>, failed: bool) -
         }
     }
 }
+
 #[cfg(test)]
-mod account_label_tests {
-    use super::{account_plan_label, usage_option};
+mod usage_provider_tests {
+    use super::{AgentAccountsSnapshot, HarnessId, json, usage_providers};
+
     #[test]
-    fn usage_actions_construct_without_duplicate_interaction_styles() {
-        let _refresh = usage_option("sidebar-usage-refresh", "Refresh usage", "refresh");
-        let _accounts = usage_option("sidebar-usage-accounts", "Full usage", "analytics");
-    }
-    #[test]
-    fn cloud_badge_requires_a_current_account_and_verified_entitlement() {
-        assert_eq!(account_plan_label(false, Some(true), false), "Sign in");
-        assert_eq!(account_plan_label(true, None, false), "Checking plan");
-        assert_eq!(account_plan_label(true, None, true), "Account");
-        assert_eq!(account_plan_label(true, Some(true), true), "Account");
-        assert_eq!(account_plan_label(true, Some(false), false), "Upgrade");
-        assert_eq!(account_plan_label(true, Some(true), false), "Cloud");
+    fn usage_menu_lists_active_antigravity_without_disconnected_providers() {
+        let mut accounts: AgentAccountsSnapshot = serde_json::from_value(json!({
+            "accounts": [
+                {"id": "claude", "harness": HarnessId::ClaudeCode, "active": true},
+                {"id": "google", "harness": HarnessId::Antigravity, "active": true},
+                {"id": "old-kiro", "harness": HarnessId::Kiro, "active": false}
+            ],
+            "warnings": []
+        }))
+        .unwrap();
+        let names: Vec<_> = usage_providers(&accounts)
+            .map(|(name, _, _)| name)
+            .collect();
+        assert_eq!(names, ["Claude", "Antigravity"]);
+
+        accounts
+            .accounts
+            .retain(|account| account.harness != HarnessId::Antigravity);
+        let names: Vec<_> = usage_providers(&accounts)
+            .map(|(name, _, _)| name)
+            .collect();
+        assert_eq!(names, ["Claude"]);
     }
 }

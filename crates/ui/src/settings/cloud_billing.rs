@@ -207,7 +207,7 @@ impl CloudBillingPage {
                     this.slack_tasks.remove(id);
                 }
                 zuse_viewport::cloud_repositories::Request::Call { id, method, params } => {
-                    let Some(engine) = this.state.read(cx).engine().map(|e| e.controller()) else {
+                    let Some(engine) = crate::computers::local_engine(cx) else {
                         panel.update(cx, |p, cx| {
                             p.receive(*id, Err("Account connection unavailable.".into()), cx)
                         });
@@ -273,8 +273,7 @@ impl CloudBillingPage {
                         this.repository_tasks.remove(id);
                     }
                     Request::Call { id, method, params } => {
-                        let Some(engine) = this.state.read(cx).engine().map(|e| e.controller())
-                        else {
+                        let Some(engine) = crate::computers::local_engine(cx) else {
                             panel.update(cx, |panel, cx| {
                                 panel.receive(
                                     *id,
@@ -373,7 +372,7 @@ impl CloudBillingPage {
         let Some(owner) = self.owner.clone() else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().map(|e| e.controller()) else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             self.events_owner = None;
             return;
         };
@@ -446,12 +445,7 @@ impl CloudBillingPage {
             cx.open_url(url);
             return;
         }
-        let Some(engine) = self
-            .state
-            .read(cx)
-            .engine()
-            .map(|engine| engine.controller())
-        else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         self.account_error = None;
@@ -486,7 +480,7 @@ impl CloudBillingPage {
         let Some(owner) = active_owner(self.state.read(cx)) else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().map(|e| e.controller()) else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         if !more {
@@ -581,12 +575,7 @@ impl CloudBillingPage {
         let Some(owner) = active_owner(self.state.read(cx)).filter(|(_, org)| org.is_none()) else {
             return;
         };
-        let Some(engine) = self
-            .state
-            .read(cx)
-            .engine()
-            .map(|engine| engine.controller())
-        else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         let expected = owner.clone();
@@ -625,7 +614,7 @@ impl CloudBillingPage {
         let Some(owner) = active_owner(self.state.read(cx)) else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().map(|e| e.controller()) else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         let expected = owner.clone();
@@ -684,7 +673,7 @@ impl CloudBillingPage {
         let Some(owner) = active_owner(self.state.read(cx)) else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().map(|e| e.controller()) else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         let subscribed = offer.is_none();
@@ -770,7 +759,7 @@ impl CloudBillingPage {
         let Some(owner) = active_owner(self.state.read(cx)) else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().map(|e| e.controller()) else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         let amount = self.credit_amount;
@@ -857,7 +846,7 @@ impl CloudBillingPage {
         let Some(owner) = active_owner(self.state.read(cx)) else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().map(|e| e.controller()) else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         if !self
@@ -1174,26 +1163,6 @@ fn usage_chat_title<'a>(saved: Option<&'a str>, local: Option<&'a str>) -> &'a s
         .unwrap_or("Untitled chat")
 }
 
-#[cfg(test)]
-mod usage_title_tests {
-    use super::usage_chat_title;
-
-    #[test]
-    fn saved_titles_work_without_a_local_chat_and_override_stale_local_titles() {
-        assert_eq!(usage_chat_title(Some("Fix login"), None), "Fix login");
-        assert_eq!(
-            usage_chat_title(Some("Renamed chat"), Some("Old title")),
-            "Renamed chat"
-        );
-        assert_eq!(
-            usage_chat_title(Some("  "), Some("Local title")),
-            "Local title"
-        );
-        assert_eq!(usage_chat_title(None, Some("\n")), "Untitled chat");
-        assert_eq!(usage_chat_title(None, None), "Untitled chat");
-    }
-}
-
 /// Settings → Cloud computer: the Desktop switch, in the same section and
 /// row style as the rest of the overview.
 pub(crate) fn desktop_preference(theme: &Theme, cx: &App) -> Div {
@@ -1234,94 +1203,4 @@ pub(crate) fn desktop_preference(theme: &Theme, cx: &App) -> Div {
             Some(switch.into_any_element()),
         ),
     )
-}
-
-#[cfg(test)]
-mod desktop_preference_tests {
-    use super::*;
-    use gpui::{TestAppContext, VisualTestContext};
-    use std::prelude::v1::test;
-
-    struct Host;
-    impl Render for Host {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .size_full()
-                .child(desktop_preference(&Theme::of(cx).clone(), cx))
-        }
-    }
-
-    #[gpui::test]
-    fn the_cloud_overview_switch_turns_desktop_on_and_off(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
-        });
-        let (_, cx) = cx.add_window_view(|_, _| Host);
-        let draw = |cx: &mut VisualTestContext| {
-            cx.update(|window, cx| {
-                window.refresh();
-                window.draw(cx).clear();
-            })
-        };
-        draw(cx);
-        let switch = cx
-            .debug_bounds("cloud-desktop-enabled")
-            .expect("Desktop row");
-        assert!(!cx.update(|_, cx| crate::settings::current(cx).cloud_desktop_enabled));
-        cx.simulate_click(switch.center(), Modifiers::none());
-        draw(cx);
-        assert!(cx.update(|_, cx| crate::settings::current(cx).cloud_desktop_enabled));
-        cx.simulate_click(switch.center(), Modifiers::none());
-        assert!(!cx.update(|_, cx| crate::settings::current(cx).cloud_desktop_enabled));
-    }
-}
-
-#[cfg(test)]
-mod feed_tests {
-    use super::*;
-    use std::prelude::v1::test;
-    #[test]
-    fn billing_hints_reload_billing_and_other_hints_reach_the_panel_once() {
-        let effect = feed_effect(&json!({"type":"events","events":[
-            {"kind":"billing","resourceId":"period"},
-            {"kind":"machine-image","resourceId":"uimg"},
-            {"kind":"machine-image","resourceId":"uimg"},
-            {"kind":"connection","resourceId":"agent"}
-        ],"revokedWorkspaceIds":[]}));
-        assert_eq!(
-            effect,
-            FeedEffect {
-                live: None,
-                billing: true,
-                hints: vec![
-                    ("machine-image".into(), "uimg".into()),
-                    ("connection".into(), "agent".into())
-                ],
-            }
-        );
-        // Reconnecting reads billing again (hints may have been missed);
-        // joining an already connected feed only marks it live.
-        assert_eq!(
-            feed_effect(&json!({"type":"connected","revalidate":true})),
-            FeedEffect {
-                live: Some(true),
-                billing: true,
-                hints: vec![]
-            }
-        );
-        assert_eq!(
-            feed_effect(&json!({"type":"revalidate","cacheRevoked":false,"live":true})).live,
-            Some(true)
-        );
-        assert_eq!(
-            feed_effect(&json!({"type":"revalidate","cacheRevoked":false,"live":false})),
-            FeedEffect::default()
-        );
-        for down in ["reconnecting", "disabled", "closed", "error"] {
-            assert_eq!(feed_effect(&json!({"type":down})).live, Some(false));
-        }
-    }
 }

@@ -97,7 +97,7 @@ test('a single downloadable file retains its filename at the root link',async()=
   const response=await f.fetcher(url,options);
   if(!url.endsWith('/resolve'))return response;
   const metadata=await response.json();
-  return Response.json({...metadata,contentType:'application/zip',storageKey:`publications/${id}/versions/${version}/release.zip`});
+  return Response.json({...metadata,contentType:'application/zip',path:'release.zip'});
  };
  const response=await serve(request(),f.env,fetcher);
  assert.equal(response.status,200);

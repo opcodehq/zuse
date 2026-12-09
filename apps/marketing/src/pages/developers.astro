@@ -1,0 +1,99 @@
+---
+import Base from "@/layouts/Base.astro";
+import { getSEO } from "@/lib/seo";
+import { GITHUB_URL } from "@/lib/site";
+
+const seo = getSEO({
+	title: "Developer Resources",
+	description:
+		"Zuse developer documentation, OpenAPI specification, agent instructions, API availability, and local MCP integration details.",
+	path: "/developers",
+	keywords: ["Zuse developer resources", "Zuse API", "Zuse OpenAPI", "Zuse MCP server", "Zuse documentation"],
+});
+
+const resources = [
+	{
+		title: "Documentation",
+		description: "Set up Zuse, configure repositories, and understand local workspace behavior.",
+		href: "https://docs.zuse.sh",
+		label: "Read Zuse documentation",
+	},
+	{
+		title: "OpenAPI specification",
+		description: "Inspect the complete, typed contract for the public Zuse website API.",
+		href: "/openapi.json",
+		label: "Open openapi.json",
+	},
+	{
+		title: "Agent instructions",
+		description: "Read when an agent should use Zuse, how to discover resources, and current product boundaries.",
+		href: "/llms.txt",
+		label: "Open llms.txt",
+	},
+	{
+		title: "Source code",
+		description: "Explore Zuse’s source code and integration documentation.",
+		href: GITHUB_URL,
+		label: "View source code",
+	},
+];
+
+const notes = [
+	{
+		title: "Public API",
+		body: "The public web API currently contains one endpoint for registering Zuse Cloud interest. It does not expose repositories or sessions.",
+	},
+	{
+		title: "Authentication",
+		body: "The waitlist endpoint requires no authentication. Agent-provider credentials remain in each developer's local tools and are not part of the public web API.",
+	},
+	{
+		title: "Webhooks",
+		body: "Zuse does not currently publish a webhook API. Any future webhook contract will be added to the OpenAPI specification first.",
+	},
+];
+---
+
+<Base seo={seo}>
+	<main class="container-page pt-16 pb-28 md:pt-24">
+		<p class="text-muted text-sm font-medium">For developers and agents</p>
+		<h1 class="mt-4 text-5xl md:text-[72px]">Build with Zuse.</h1>
+		<p class="text-ink-2 mt-5 max-w-[52ch] text-lg">
+			Documentation, contracts, and tools for working with the open-source agent workspace.
+		</p>
+
+		<section class="mt-16 grid gap-5 md:grid-cols-2" aria-label="Resources">
+			{
+				resources.map((resource) => {
+					const external = resource.href.startsWith("http");
+					return (
+						<a
+							href={resource.href}
+							target={external ? "_blank" : undefined}
+							rel={external ? "noopener noreferrer" : undefined}
+							class="group bg-surface ring-line hover:ring-line-strong flex flex-col rounded-3xl p-7 ring-1 transition-shadow"
+						>
+							<h2 class="text-ink text-2xl font-medium tracking-tight">{resource.title}</h2>
+							<p class="text-ink-2 mt-3 text-[15px] leading-relaxed">{resource.description}</p>
+							<span class="text-ink mt-8 inline-flex items-center gap-1.5 text-sm font-medium group-hover:underline group-hover:underline-offset-4">
+								{resource.label}
+								<span aria-hidden="true">{external ? "↗" : "→"}</span>
+							</span>
+						</a>
+					);
+				})
+			}
+		</section>
+
+		<section class="border-line mt-20 grid gap-10 border-t pt-12 md:grid-cols-3" aria-label="API availability">
+			{
+				notes.map((note) => (
+					<div>
+						<h2 class="text-ink text-xl font-medium tracking-tight">{note.title}</h2>
+						<p class="text-ink-2 mt-3 text-[15px] leading-relaxed">{note.body}</p>
+					</div>
+				))
+			}
+		</section>
+	</main>
+</Base>

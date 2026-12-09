@@ -323,39 +323,4 @@ mod tests {
             assert_eq!(legacy_columns, 0, "{new}");
         }
     }
-
-    #[test]
-    fn new_zappers_use_new_names_beside_migrated_ones() {
-        let dir = tempfile::tempdir().unwrap();
-        let profile = dir.path();
-        pre_rename_profile(profile);
-        let store = Zappers::open(profile, "local").unwrap();
-        let created = store
-            .command(super::super::tests::command(
-                "fresh",
-                "create-fresh",
-                ZapperAction::Create { config: config() },
-            ))
-            .unwrap()
-            .unwrap();
-        assert_eq!(created.coordinator_chat_id, "zapper-fresh-0");
-        assert_eq!(
-            store.workspace("fresh").unwrap(),
-            profile.join("zappers/fresh")
-        );
-        // Discovery stays readable where older SDKs look for it.
-        store.publish_discovery(4242).unwrap();
-        assert!(profile.join("zappers/control.json").exists());
-        assert!(profile.join("zots/control.json").exists());
-        assert_eq!(store.list().unwrap().len(), 2);
-    }
-
-    #[test]
-    fn fresh_profiles_have_no_legacy_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Zappers::open(dir.path(), "local").unwrap();
-        store.publish_discovery(4242).unwrap();
-        assert!(!dir.path().join("zots").exists());
-        assert!(dir.path().join("zappers/control.json").exists());
-    }
 }

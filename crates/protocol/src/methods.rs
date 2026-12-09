@@ -1,4 +1,7 @@
-//! Canonical native/browser engine RPC method names.
+//! Canonical native/browser engine RPC method names. [`spec`] describes each one.
+mod spec;
+pub use spec::*;
+
 pub const SIMULATOR_STATE: &str = "SimulatorState";
 pub const CONFIGURE_SIMULATORS: &str = "ConfigureSimulators";
 pub const OPEN_SIMULATOR: &str = "OpenSimulator";
@@ -170,6 +173,8 @@ pub const GET_BRANCH_GRAPH: &str = "GetBranchGraph";
 pub const SEARCH_GIT_HISTORY: &str = "SearchGitHistory";
 /// Resolve hosted profile images for a page of Git commit authors.
 pub const RESOLVE_GIT_AVATARS: &str = "ResolveGitAvatars";
+/// The profile image of one hosted account, as image bytes the engine fetched and cached.
+pub const RESOLVE_AVATAR: &str = "ResolveAvatar";
 /// Update remote-tracking refs without changing HEAD, the index, or files.
 pub const FETCH_ALL: &str = "FetchAll";
 pub const SWITCH_REF: &str = "SwitchRef";
@@ -242,6 +247,8 @@ pub const GET_CHECKOUT_DIFF: &str = "GetCheckoutDiff";
 pub const DISCARD_WORKING_TREE: &str = "DiscardWorkingTree";
 pub const GET_CHECKOUT_FILE_DIFF_TEXT: &str = "GetCheckoutFileDiffText";
 // Agent accounts (ControlRpc, relay-forwardable — CLI logins are per-device).
+pub const LIST_PICKER_LABELS: &str = "ListPickerLabels";
+pub const SET_PICKER_LABEL: &str = "SetPickerLabel";
 pub const LIST_AGENT_ACCOUNTS: &str = "ListAgentAccounts";
 pub const ACTIVATE_AGENT_ACCOUNT: &str = "ActivateAgentAccount";
 pub const FORGET_AGENT_ACCOUNT: &str = "ForgetAgentAccount";
@@ -357,6 +364,8 @@ pub const CLOUD_COMPUTER_RECREATION: &str = "CloudComputerRecreation";
 pub const CLOUD_RUNTIME_UPDATE_STATUS: &str = "CloudRuntimeUpdateStatus";
 pub const CLOUD_WORKSPACE: &str = "CloudWorkspace";
 pub const CLOUD_WORKSPACE_RENAME: &str = "CloudWorkspaceRename";
+/// The account's cloud computers: list, pending and finished tasks.
+pub const CLOUD_COMPUTER_CONTROL: &str = "CloudComputerControl";
 pub const CLOUD_ACCOUNT_STATUS: &str = "CloudAccountStatus";
 pub const CLOUD_ACCOUNT_SIGN_IN: &str = "CloudAccountSignIn";
 pub const CLOUD_ACCOUNT_SIGN_OUT: &str = "CloudAccountSignOut";
@@ -377,200 +386,6 @@ pub const MODEL_COMPLETE_LOGIN: &str = "ModelConnectionCompleteLogin";
 /// Authenticated user controls; these methods must never be model tools.
 pub const INSPECT_RECOVERY: &str = "InspectRecovery";
 pub const RESOLVE_RECOVERY: &str = "ResolveRecovery";
-
-/// Only explicit read operations may be retried after an uncertain disconnect.
-/// Unknown methods and all actions keep their original delivery uncertainty.
-pub fn retryable_read(method: &str, params: &serde_json::Value) -> bool {
-    match method {
-        PROJECT_SKILL_CATALOG => params["action"] == "list",
-        LIST_PREVIEWS
-        | LIST_PUBLICATIONS
-        | GET_ANALYTICS_SETTINGS
-        | GET_GIT_WORKSPACE
-        | GET_USAGE_RESUME
-        | WATCH_GIT_WORKSPACE
-        | WATCH_CHANGE_REQUEST
-        | GET_BRANCH_GRAPH
-        | RELAY_ACCESS_STATUS
-        | DIRECT_ACCESS_STATUS
-        | LIST_PAIR_REQUESTS
-        | DISCOVER_TAILNET_HOSTS
-        | BROWSER_ACCESS_STATUS
-        | LIST_PAIRINGS
-        | LIST_ACCOUNT_ROUTES
-        | LIST_ACCOUNT_ENVIRONMENTS
-        | MANAGED_HOST_STATUS
-        | WATCH_MANAGED_HOST
-        | LIST_ACCOUNT_DEVICES
-        | CLOUD_ACCOUNT_STATUS
-        | CLOUD_CONTEXT
-        | CLOUD_EVENTS
-        | SLACK_CONNECTIONS
-        | SLACK_CHANNELS
-        | SLACK_CHAT_LINK
-        | WATCH_PULL_REQUEST_LINKS
-        | CLOUD_PROJECTS
-        | CLOUD_GITHUB
-        | CLOUD_CAPABILITIES
-        | CLOUD_AGENT_CONNECTIONS
-        | CLOUD_AGENT_LOGIN_STATUS
-        | CLOUD_PROJECT_ENVIRONMENT
-        | CLOUD_MACHINE
-        | CLOUD_MACHINE_SETUP_PROPOSAL
-        | CLOUD_PREPAID_BALANCE
-        | CLOUD_BILLING_ENTITLEMENTS
-        | CLOUD_BILLING_SUMMARY
-        | CLOUD_BILLING_USAGE
-        | CLOUD_AGENT_USAGE
-        | USAGE_SUMMARY
-        | ZAPPER_USAGE_SUMMARY
-        | CLOUD_WORKSPACES
-        | CLOUD_LIST_PUBLICATIONS
-        | CLOUD_LIST_PUBLICATION_VERSIONS
-        | CLOUD_LIST_PREVIEWS
-        | CLOUD_HISTORY
-        | CLOUD_WORKSPACE
-        | CLOUD_SYNC_STATUS
-        | CLOUD_CHECKOUT_SYNC_STATUS
-        | MACHINE_RESOURCES
-        | AUTH_STATUS
-        | LOCAL_DEVICE
-        | LIST_HARNESSES
-        | WATCH_CHATS
-        | WATCH_CHAT_CONFIG
-        | WATCH_SESSIONS
-        | WATCH_SPACES
-        | LIST_REPOS
-        | MODEL_CONNECTIONS
-        | LIST_MODELS
-        | LIST_PROVIDER_MODELS
-        | GET_CLAUDE_CONNECTION
-        | GET_MODEL_API_KEYS
-        | LIST_AGENT_ACCOUNTS
-        | WATCH_DOC_MESSAGES
-        | WATCH_QUEUE
-        | LIST_TERMINALS
-        | WORKSPACE_SYNC_SNAPSHOT
-        | LIST_WORKSPACE_DIRECTORY
-        | READ_WORKSPACE_FILE
-        | READ_WORKSPACE_FILE_CHUNK
-        | READ_ATTACHMENT_CHUNK
-        | GET_CHECKOUT_DIFF
-        | GET_CHECKOUT_FILE_DIFF_TEXT
-        | FETCH_TOOL_BLOB
-        | READ_MESSAGE_PART
-        | SUBSCRIBE_TERMINAL
-        | INSPECT_RECOVERY
-        | GET_CUSTOM_ACP_AGENTS
-        | crate::custom_acp::catalog::GET
-        | crate::custom_acp::catalog::ICON
-        | GET_CHAT_ARCHIVE_STATUS
-        | GET_THREAD_CONVERSATION
-        | LIST_REFS
-        | LIST_FOLDERS
-        | crate::project_creation::LIST
-        | crate::project_creation::WATCH
-        | crate::project_creation::DEFAULT_PARENT
-        | crate::project_creation::GITHUB_STATUS
-        | crate::project_creation::GITHUB_REPOS
-        | SEARCH_FILES
-        | CLOUD_RUNTIME_UPDATE_STATUS => true,
-        CLOUD_ENVIRONMENT => {
-            params.get("interactiveResume") == Some(&serde_json::Value::Bool(false))
-        }
-        CLOUD_RUNTIME_REPAIR | CLOUD_COMPUTER_RECREATION => params["action"] == "status",
-        PLUGINS => params["action"] == "list",
-        _ => false,
-    }
-}
-
-#[cfg(test)]
-mod retry_tests {
-    use super::*;
-    #[test]
-    fn only_explicit_passive_cloud_attachment_is_a_retryable_read() {
-        assert!(retryable_read(
-            CLOUD_ENVIRONMENT,
-            &serde_json::json!({"interactiveResume":false})
-        ));
-        for params in [
-            serde_json::Value::Null,
-            serde_json::json!({}),
-            serde_json::json!({"interactiveResume":true}),
-            serde_json::json!({"interactiveResume":null}),
-            serde_json::json!({"interactiveResume":"false"}),
-            serde_json::json!({"interactiveResume":0}),
-        ] {
-            assert!(!retryable_read(CLOUD_ENVIRONMENT, &params));
-        }
-    }
-    #[test]
-    fn privileged_actions_and_unknown_methods_keep_uncertain_delivery() {
-        for method in [
-            CREATE_PAIRING,
-            REVOKE_PAIRING,
-            START_DIRECT_ACCESS,
-            STOP_DIRECT_ACCESS,
-            START_RELAY_ACCESS,
-            RESUME_RELAY_ACCESS,
-            SET_RELAY_AUTO_START,
-            STOP_RELAY_ACCESS,
-            START_BROWSER_ACCESS,
-            STOP_BROWSER_ACCESS,
-            SELECT_PLUGIN_WORKSPACE,
-            GIT_WORKSPACE_ACTION,
-            QUEUE_COMMAND,
-            WRITE_WORKSPACE_FILE,
-            SWITCH_REF,
-            PLUGINS,
-            MODEL_CONNECT,
-            CLOUD_UNARCHIVE,
-            CLOUD_ARCHIVE,
-            CLOUD_PAUSE,
-            CLOUD_RUNTIME_REPAIR,
-            CLOUD_ALLOCATION_RETRY,
-            CLOUD_COMPUTER_RECREATION,
-            CLOUD_LOCAL_TERMINAL,
-            CLOUD_SYNC_CONFIGURE,
-            CLOUD_SYNC_RETRY,
-            CLOUD_CHECKOUT_SYNC_CONFIGURE,
-            CLOUD_CHECKOUT_SYNC_RESUME,
-            CLOUD_CHECKOUT_SYNC_DELETE_FOLDER,
-            CLOUD_DELETE,
-            CLOUD_CLEANUP_MIRROR,
-            CLOUD_CREATE,
-            CLOUD_PROJECT_CONNECT,
-            CLOUD_PROJECT_REMOVE,
-            CLOUD_PREPAID_CHECKOUT,
-            CLOUD_BILLING_CHECKOUT,
-            CLOUD_BILLING_CAP,
-            CLOUD_BILLING_PORTAL,
-            CLOUD_ENVIRONMENT,
-            CLOUD_RPC,
-            "FutureMethod",
-        ] {
-            assert!(!retryable_read(method, &serde_json::json!({})));
-        }
-        assert!(retryable_read(CLOUD_CONTEXT, &serde_json::Value::Null));
-        assert!(retryable_read(CLOUD_WORKSPACES, &serde_json::Value::Null));
-        assert!(retryable_read(CLOUD_HISTORY, &serde_json::Value::Null));
-        assert!(retryable_read(AUTH_STATUS, &serde_json::Value::Null));
-        assert!(retryable_read(LIST_PAIRINGS, &serde_json::Value::Null));
-        assert!(retryable_read(
-            BROWSER_ACCESS_STATUS,
-            &serde_json::Value::Null
-        ));
-        assert!(retryable_read(LIST_FOLDERS, &serde_json::Value::Null));
-        assert!(retryable_read(
-            PLUGINS,
-            &serde_json::json!({"action":"list"})
-        ));
-        assert!(!retryable_read(
-            PLUGINS,
-            &serde_json::json!({"action":"call"})
-        ));
-    }
-}
 
 /// Profile-owned pairing grants; only creation returns a private invitation.
 pub const LIST_PAIRINGS: &str = "ListPairings";
@@ -697,3 +512,9 @@ pub const UNPUBLISH_OUTPUT: &str = "UnpublishOutput";
 pub const CONFIGURE_PREVIEW: &str = "ConfigurePreview";
 
 pub const LIST_PREVIEWS: &str = "ListPreviews";
+// Subscription-backed review runs, owned and executed by the addressed device.
+pub const START_CODE_REVIEW: &str = "StartCodeReview";
+pub const LIST_CODE_REVIEWS: &str = "ListCodeReviews";
+pub const GET_CODE_REVIEW: &str = "GetCodeReview";
+pub const CANCEL_CODE_REVIEW: &str = "CancelCodeReview";
+pub const GET_CODE_REVIEW_SETUP: &str = "GetCodeReviewSetup";

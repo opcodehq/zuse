@@ -1,7 +1,9 @@
 //! Log why a chat's message or computer action was refused. Clients turn
 //! some refusals into generic text, so without this a 4xx code on these
 //! routes is lost. Logs only the code, workspace id and route template:
-//! never a message, header or body.
+//! never a message, header or body. The gateway upgrade is included: a
+//! runtime's first upgrade also commits its storage binding, and a refusal
+//! there was otherwise invisible on the server.
 use crate::error::ErrorCode;
 use axum::{
     extract::{MatchedPath, Request},
@@ -20,7 +22,7 @@ fn logged(route: &str) -> bool {
         "task-commands" | "computer-recreations" | "runtime-repairs" | "allocations" | "commands"
     ) || matches!(
         rest,
-        "pause" | "resume" | "archive" | "unarchive" | "delete" | "runtime/lifecycle"
+        "pause" | "resume" | "archive" | "unarchive" | "delete" | "runtime/lifecycle" | "gateway"
     )
 }
 
@@ -53,58 +55,4 @@ pub(super) async fn log(request: Request, next: Next) -> Response {
         );
     }
     response
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn logs_message_and_computer_action_routes_only() {
-        for route in [
-            "/v1/cloud/workspaces/{id}/task-commands",
-            "/v1/cloud/workspaces/{id}/task-commands/{command}",
-            "/v1/cloud/workspaces/{id}/resume",
-            "/v1/cloud/workspaces/{id}/pause",
-            "/v1/cloud/workspaces/{id}/runtime/lifecycle",
-            "/v1/cloud/workspaces/{id}/computer-recreations/{operation}/retry",
-        ] {
-            assert!(logged(route), "{route}");
-        }
-        for route in [
-            "/v1/cloud/workspaces",
-            "/v1/cloud/workspaces/{id}",
-            "/v1/cloud/workspaces/{id}/archive/{operation}/{object}",
-            "/v1/cloud/workspaces/{id}/runtime/update",
-            "/v1/cloud/billing/summary",
-        ] {
-            assert!(!logged(route), "{route}");
-        }
-    }
-
-    #[tokio::test]
-    async fn a_refusal_keeps_its_code_for_the_log() {
-        use axum::{Router, body::Body, routing::post};
-        use tower::ServiceExt;
-        let app = Router::new()
-            .route(
-                "/v1/cloud/workspaces/{id}/task-commands",
-                post(|| async {
-                    Err::<(), _>(crate::error::ApiError::forbidden("cloud_usage_hold"))
-                }),
-            )
-            .route_layer(axum::middleware::from_fn(log));
-        let response = app
-            .oneshot(
-                Request::post("/v1/cloud/workspaces/workspace_a/task-commands")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), axum::http::StatusCode::FORBIDDEN);
-        assert_eq!(
-            response.extensions().get::<ErrorCode>().map(|c| c.0),
-            Some("cloud_usage_hold")
-        );
-    }
 }

@@ -26,47 +26,21 @@ impl CanonicalTaskRpc {
         })
     }
 }
+/// Execution names older clients and harness bridges have used. None is a
+/// method today; they stay refused should one ever be served again.
+const RETIRED: &[&str] = &[
+    "ResumeSession",
+    "resumeSession",
+    "SetGoal",
+    "setGoal",
+    "RetryRun",
+    "RetrySession",
+    "Run",
+    "StartRun",
+    "Prompt",
+];
 pub(super) fn blocked(method: &str, params: &Value) -> bool {
-    if method == methods::MUTATE {
-        return !matches!(
-            params["op"].as_str(),
-            Some("renameChat" | "markChatSeen" | "changeSidebarPin")
-        );
-    }
-    matches!(
-        method,
-        methods::QUEUE_COMMAND
-            | methods::RELAY_COMMAND
-            | methods::RETRY_DELIVERY
-            | methods::CREATE_THREAD_SESSION
-            | methods::FORK_SIDE_CHAT
-            | methods::QUEUE_MESSAGE
-            | methods::UPDATE_QUEUED_MESSAGE
-            | methods::BEGIN_QUEUED_MESSAGE_EDIT
-            | methods::RENEW_QUEUED_MESSAGE_EDIT
-            | methods::FINISH_QUEUED_MESSAGE_EDIT
-            | methods::MOVE_QUEUED_MESSAGE
-            | methods::REMOVE_QUEUED_MESSAGE
-            | methods::SEND_QUEUED_MESSAGE_NOW
-            | methods::STEER_QUEUED_MESSAGE_NOW
-            | methods::WATCH_QUEUE
-            | methods::IMPORT_LOCAL_WORKSPACE
-            | methods::STOP_ENGINE
-            // Handoff on a cloud computer is export only
-            // (`ExportHandoffCheckpoint`, served by `HandoffRpc`). It never
-            // receives, stages or adopts a chat from elsewhere.
-            | zuse_protocol::handoff::STAGE
-            | zuse_protocol::handoff::MOVE_CLOUD_CHAT
-            | "ResumeSession"
-            | "resumeSession"
-            | "SetGoal"
-            | "setGoal"
-            | "RetryRun"
-            | "RetrySession"
-            | "Run"
-            | "StartRun"
-            | "Prompt"
-    )
+    methods::request(method, params).guest_blocked || RETIRED.contains(&method)
 }
 #[async_trait::async_trait]
 impl RpcService for CanonicalTaskRpc {

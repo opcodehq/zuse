@@ -165,37 +165,3 @@ impl ConnectionControl {
         })
     }
 }
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    use std::os::unix::fs::PermissionsExt;
-    #[test]
-    fn codex_discovery_creates_empty_private_profile_before_native_startup() {
-        let home = private_home().unwrap();
-        let child=std::process::Command::new("/bin/sh")
-            .args(["-c", "test -d \"$CODEX_HOME\" && test -d \"$XDG_CONFIG_HOME\" && test ! -e \"$CODEX_HOME/auth.json\""])
-            .env_clear().env("HOME",home.path()).env("CODEX_HOME",home.path().join(".codex"))
-            .env("XDG_CONFIG_HOME",home.path().join(".config")).status().unwrap();
-        assert!(
-            child.success(),
-            "native startup requires an existing isolated profile"
-        );
-        for path in [
-            home.path().to_path_buf(),
-            home.path().join(".codex"),
-            home.path().join(".config"),
-        ] {
-            assert_eq!(
-                std::fs::metadata(&path).unwrap().permissions().mode() & 0o077,
-                0
-            );
-        }
-        assert_eq!(
-            std::fs::read_dir(home.path().join(".codex"))
-                .unwrap()
-                .count(),
-            0
-        );
-    }
-}

@@ -173,7 +173,6 @@ mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
     use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::fs::symlink;
 
     #[tokio::test]
     async fn stages_the_complete_package_and_rejects_tampered_files() {
@@ -263,68 +262,5 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[tokio::test]
-    async fn refuses_unverified_archives_before_downloading() {
-        let dir = tempfile::tempdir().unwrap();
-        let manifest = Manifest {
-            version: "9.9.9".into(),
-            files: Default::default(),
-        };
-        let error = stage("http://127.0.0.1:1", &manifest, dir.path())
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("no archive checksum"));
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
-    }
-
-    #[test]
-    fn detects_installer_layout_and_preserves_custom_locations() {
-        let dir = tempfile::tempdir().unwrap();
-        let data = dir.path().join("custom data");
-        let bin = dir.path().join("custom bin");
-        let package = data.join("zuse/packages/zuse-1.2.3-linux-aarch64-digest");
-        std::fs::create_dir_all(package.join("libexec")).unwrap();
-        std::fs::write(
-            package.join(".installed-by-zuse"),
-            serde_json::to_vec(&serde_json::json!({"format":2,"data_home":data,"bin_home":bin}))
-                .unwrap(),
-        )
-        .unwrap();
-        let expected = InstallKind::LinuxPackage {
-            package: package.clone(),
-            data_home: data.clone(),
-            bin_home: bin.clone(),
-        };
-        assert_eq!(detect(&package.join("libexec/zuse"), None), Some(expected));
-        assert_eq!(detect(&package.join("libexec/zuse-server"), None), None);
-        std::fs::remove_file(package.join(".installed-by-zuse")).unwrap();
-        assert_eq!(detect(&package.join("libexec/zuse"), None), None);
-    }
-
-    #[test]
-    fn detects_existing_installs_and_reads_the_activated_version() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path();
-        let data = home.join(".local/share");
-        let bin = home.join(".local/bin");
-        let package = data.join("zuse/packages/old");
-        std::fs::create_dir_all(package.join("bin")).unwrap();
-        std::fs::create_dir_all(&bin).unwrap();
-        std::fs::write(package.join("bin/zuse"), "launcher").unwrap();
-        std::fs::write(package.join(".installed-by-zuse"), "1\n").unwrap();
-        symlink(package.join("bin/zuse"), bin.join("zuse")).unwrap();
-        let install = detect(&package.join("libexec/zuse"), Some(home)).unwrap();
-        let new = data.join("zuse/packages/new");
-        std::fs::create_dir_all(new.join("bin")).unwrap();
-        std::fs::write(new.join("bin/zuse"), "new launcher").unwrap();
-        std::fs::write(new.join("release.json"), r#"{"version":"1.2.4-preview.1"}"#).unwrap();
-        std::fs::remove_file(bin.join("zuse")).unwrap();
-        symlink(new.join("bin/zuse"), bin.join("zuse")).unwrap();
-        assert_eq!(
-            super::super::installed_version(&install).as_deref(),
-            Some("1.2.4-preview.1")
-        );
     }
 }

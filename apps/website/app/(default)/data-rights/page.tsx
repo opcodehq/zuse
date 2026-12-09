@@ -101,7 +101,7 @@ export default function DataRightsPage() {
 								</tr>
 								<tr>
 									<td className="px-4 py-3 text-foreground">Delete account</td>
-									<td className="px-4 py-3">Mobile Settings → Account</td>
+									<td className="px-4 py-3">Mobile app: More → Account</td>
 									<td className="px-4 py-3">
 										Permanently requests removal of the Zuse account and
 										account-owned linked data described below. It cannot be
@@ -144,32 +144,32 @@ export default function DataRightsPage() {
 						Deleting your Zuse account
 					</h2>
 					<p className="mt-2">
-						On mobile, open{" "}
+						In the mobile app, open{" "}
 						<strong className="font-medium text-foreground">
-							Settings → Account → Delete account
+							More → Account → Delete account
 						</strong>{" "}
-						and confirm the destructive prompt. The mobile client sends an
-						authenticated account-deletion request, then clears its local Zuse
-						data. The account action is permanent and cannot be undone, so
-						finish any important work and save anything you need first.
+						and confirm. You are signed out right away. This is permanent and
+						cannot be undone, so finish any important work and save anything you
+						need first.
 					</p>
 					<p className="mt-2">
-						The account endpoint removes account-owned control-plane records and
-						managed infrastructure before removing the identity account. This
-						includes linked computers or environments, mobile device
-						registrations, account-owned Cloud Workspace records, cloud projects
-						and related hosted objects when their deletion is safely fenced, and
-						account entitlements. If cleanup is still pending, the service can
-						return a pending result rather than claiming that every object has
-						already disappeared.
+						Deleting your account ends your subscription right away and removes
+						your sign-in, linked computers, device registrations, connected
+						apps, cloud projects, cloud chats and cloud computers. Clearing
+						cloud computers continues in the background and can take a little
+						while.
 					</p>
 					<p className="mt-2">
-						Deleting the account also clears the deleting phone&apos;s saved
-						session, connections, device key, push registration, offline cache,
-						pinned chats, crash marker, and analytics identity. It does not
-						reach into other devices, your repositories, your operating-system
-						credential store, your provider account, or a third party&apos;s
-						records. Remove or rotate those separately when appropriate.
+						We keep payment and usage records where tax, accounting or dispute
+						rules call for them, along with internal identifiers that carry none
+						of your content. Anything owned by a team stays with the team.
+					</p>
+					<p className="mt-2">
+						Deleting the account also clears your saved session and cloud chats
+						from that phone. It does not reach into other devices, your
+						repositories, your operating-system credential store, your provider
+						account, or a third party&apos;s records. Remove or rotate those
+						separately when appropriate.
 					</p>
 					<p className="mt-2">
 						Account deletion is different from signing out. Signing out ends
@@ -414,10 +414,10 @@ export default function DataRightsPage() {
 						community channel. For private support and account-specific privacy
 						requests, email{" "}
 						<a
-							href="mailto:hi@zuse.sh"
+							href="mailto:support@zuse.sh"
 							className="text-primary hover:underline"
 						>
-							hi@zuse.sh
+							support@zuse.sh
 						</a>
 						. You can also use the in-app account deletion control.
 					</p>

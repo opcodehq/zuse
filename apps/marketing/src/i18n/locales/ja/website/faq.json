@@ -1,0 +1,14 @@
+{
+	"what_is_zuse": "Zuse とは何ですか？",
+	"zuse_is_the_open_source_coding_agent_workspace_at_zuse_sh": "Zuse は zuse.sh で提供されている、オープンソースのコーディングエージェント用ワークスペースです。実際の Git リポジトリ上でコーディングエージェントを実行・管理するためのデスクトップアプリで、すでに使っているエージェントを一箇所から利用し、会話、ファイル、ターミナル出力、差分、チェック、プルリクエストの文脈を作業に紐づけたまま進められます。",
+	"is_zuse_free_or_open_source": "Zuse は無料ですか？オープンソースですか？",
+	"yes_zuse_is_open_source_under_the_agpl_3_0_license": "はい。Zuse は AGPL-3.0 ライセンスのオープンソースです。ベータ期間中、デスクトップアプリは自分のコンピュータ上で無料で使え、エージェントのサブスクリプションや API キーはご自身のものを使います。Cloud は最初の 1 週間が 1 ドル、その後は月額 20 ドル、Cloud Max は月額 50 ドルです。Zuse がモデルトークンの料金を請求することはありません。",
+	"which_agents_and_subscriptions_does_it_work_with": "どのエージェントやサブスクリプションに対応していますか？",
+	"zuse_ships_twelve_built_in_agent_integrations_plus_its_own_zuse_agent": "Zuse には 12 の組み込みエージェント連携に加え、独自の Zuse エージェントが付属し、Agent Client Protocol（ACP）に対応する任意のエージェントも実行できます。すでに使っているエージェントを接続し、並べて実行し、セッションごとに使うプロバイダーを選べます。プロバイダーのサブスクリプションや API キーはご自身で用意します。Zuse はモデルトークンを再販しません。クラウドチャットは Codex、Claude、または Grok のアカウントでサインインします。",
+	"where_do_agents_run": "エージェントはどこで動きますか？",
+	"agents_can_run_on_your_own_computer_or_in_isolated_zuse_cloud_computers": "エージェントは自分のコンピュータ上、または分離された Zuse Cloud のコンピュータ上で実行できます。ローカルチャットは、あなたのマシン、ファイル、ターミナルを使います。クラウドチャットは、接続した GitHub リポジトリごとに新しいクラウドコンピュータ上で動き、エージェントは Codex、Claude、または Grok のアカウントでサインインします。クラウドコンピュータの運用と課金は Zuse が行うため、別のクラウドプロバイダーアカウントを接続する必要はありません。",
+	"which_platforms_does_zuse_support": "Zuse はどのプラットフォームに対応していますか？",
+	"the_desktop_app_ships_for_macos_windows_and_linux": "デスクトップアプリは macOS（Apple silicon と Intel）、Windows x64、Linux（x64 と ARM64）向けに提供されています。クラウドチャットはブラウザからも開始できます。iPhone、iPad、Android 向けの Zuse は、お使いのコンピュータと Zuse Cloud のクライアントです。エージェントは接続したコンピュータまたはクラウド上で動き、チャットの追跡、メッセージの送信、変更の確認ができます。",
+	"how_is_zuse_different_from_a_single_agent_cli": "Zuse は単体のエージェント CLI と何が違いますか？",
+	"a_single_agent_cli_runs_one_provider_in_a_terminal": "単体のエージェント CLI は、ターミナルで 1 つのプロバイダーを実行します。Zuse はそれらのエージェントをまとめるワークスペースです。複数の作業を並行して実行し、それぞれを独自の Git ワークツリーに保ち、差分とターミナル出力を一箇所で確認し、リポジトリの文脈を手作業で作り直さずに、対応している別のエージェントで会話を続けられます。"
+}

@@ -215,6 +215,7 @@ async fn authorize(
     {
         return Err(ApiError::bad_request("invalid_publication_actor"));
     }
+    crate::publications::owner_active(&control.pool, &r.actor_id).await?;
     let row = control
         .publication_authorization_row(&r.publication_id)
         .await?;

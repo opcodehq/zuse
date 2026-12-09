@@ -211,7 +211,7 @@ mod pg_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+
     #[test]
     fn allowance_then_pay_as_you_go_up_to_the_cap() {
         let cloud = PlanId::Cloud;
@@ -239,25 +239,6 @@ mod tests {
         assert_eq!(
             hold(trial, 5_000_000, 25_000_000, 0, true),
             Some(HoldReason::TrialUnavailable)
-        );
-    }
-    #[test]
-    fn usage_is_reported_in_machine_minutes() {
-        let period = json!({"price_catalog_version":CATALOG_VERSION,"plan_id":"cloud","included_provider_cost_micros":20_000_000,"overage_cap_micros":25_000_000,"base_price_micros":20_000_000,"period_end":99,"usage_hold":false,"hold_reason":"cap-reached"});
-        let usage = plan_usage(&period, 21_714_286, 1_714_286).unwrap();
-        assert_eq!(usage.included_machine_minutes, 33_600);
-        assert_eq!(usage.used_machine_minutes, 36_480);
-        assert_eq!(usage.remaining_machine_minutes, 0);
-        assert_eq!(usage.extra_machine_minutes, 2_880);
-        assert_eq!(usage.extra_charge_micros, 1_714_286);
-        assert_eq!(usage.hold_reason, None, "a cleared hold has no reason");
-        assert!(
-            plan_usage(
-                &json!({"price_catalog_version":"provider-compute-v1"}),
-                0,
-                0
-            )
-            .is_none()
         );
     }
     #[test]

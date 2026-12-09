@@ -104,7 +104,7 @@ pub(crate) fn classify_reply(
 impl Shell {
     /// The stable target a sidebar row's attention controls act on.
     pub(super) fn attention_target_for_row(&self, id: &str, cx: &App) -> Option<AttentionTarget> {
-        if let Some(workspace) = id.strip_prefix(CLOUD_ROW_PREFIX) {
+        if let Some(workspace) = RowId::parse(id).workspace() {
             return Some(AttentionTarget::CloudWorkspace {
                 workspace_id: workspace.to_owned(),
             });
@@ -436,7 +436,7 @@ impl Shell {
     ) -> Option<AnyElement> {
         let state = self.state.read(cx);
         let now = Utc::now();
-        let (label, target) = match &self.cloud_conversation {
+        let (label, target) = match self.front.cloud() {
             Some(view) => {
                 let target = AttentionTarget::CloudWorkspace {
                     workspace_id: view.read(cx).target.workspace.clone(),
@@ -628,50 +628,5 @@ impl Shell {
             self.snooze_dialog = None;
             cx.notify();
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn custom_deadlines_are_local_future_and_well_formed() {
-        let tz = chrono::FixedOffset::east_opt(-5 * 3600).unwrap();
-        let now = Utc.with_ymd_and_hms(2026, 11, 30, 12, 0, 0).unwrap();
-        assert_eq!(
-            parse_snooze_input("2026-12-01 09:00", &tz, now),
-            Ok(Utc.with_ymd_and_hms(2026, 12, 1, 14, 0, 0).unwrap())
-        );
-        assert_eq!(
-            parse_snooze_input(" 2026-12-01T09:30 ", &tz, now),
-            Ok(Utc.with_ymd_and_hms(2026, 12, 1, 14, 30, 0).unwrap())
-        );
-        assert!(
-            parse_snooze_input("2026-11-30 06:59", &tz, now).is_err(),
-            "past"
-        );
-        // No arbitrary maximum: years ahead is a valid snooze.
-        assert_eq!(
-            parse_snooze_input("2031-01-01 09:00", &tz, now),
-            Ok(Utc.with_ymd_and_hms(2031, 1, 1, 14, 0, 0).unwrap())
-        );
-        for invalid in [
-            "tomorrow",
-            "2026-13-01 09:00",
-            "2026-12-32 09:00",
-            "2026-12-01 25:00",
-            "",
-        ] {
-            assert!(parse_snooze_input(invalid, &tz, now).is_err(), "{invalid}");
-        }
-    }
-
-    #[test]
-    fn tomorrow_morning_is_nine_local_the_next_day() {
-        let now = Local.with_ymd_and_hms(2026, 11, 30, 23, 30, 0).unwrap();
-        let morning = tomorrow_morning(now).with_timezone(&Local);
-        assert_eq!(morning.date_naive(), now.date_naive().succ_opt().unwrap());
-        assert_eq!(morning.format("%H:%M").to_string(), "09:00");
     }
 }

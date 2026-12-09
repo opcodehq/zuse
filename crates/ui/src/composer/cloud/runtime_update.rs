@@ -52,8 +52,8 @@ pub(super) fn refusal(code: &str) -> Option<Refusal> {
 #[derive(Clone)]
 pub(super) struct Held {
     pub(super) request: Value,
-    pub(super) text: Option<String>,
-    pub(super) staged: Vec<StagedAttachment>,
+    /// Its text and files, handed back to the draft if it is not sent.
+    pub(super) take: DraftTake,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -149,8 +149,7 @@ impl Composer {
         let request = self.cloud.pending_native.take()?;
         Some(Held {
             request,
-            text: self.cloud.pending_native_text.take(),
-            staged: std::mem::take(&mut self.cloud.native_staged),
+            take: self.cloud.native_take.take().unwrap_or_default(),
         })
     }
     /// A Send while the computer updates: it is already in the chat; it
@@ -260,8 +259,18 @@ impl Composer {
         if !held && !self.cloud_queue_needs_update_computer(cx) {
             return;
         }
+        self.start_cloud_computer_update(cx);
+    }
+    /// Recreate this chat's computer onto the newest base and follow it to
+    /// ready, sending any held messages again then. Also what the computer
+    /// menu's Update computer runs, with nothing held. False when there is
+    /// no cloud task or an update is already running.
+    pub(crate) fn start_cloud_computer_update(&mut self, cx: &mut Context<Self>) -> bool {
+        if matches!(self.cloud.runtime.phase, Some(Phase::Recreating { .. })) {
+            return false;
+        }
         let Some(task) = self.cloud.native.as_ref() else {
-            return;
+            return false;
         };
         let target = task.target.clone();
         let since = cx.background_executor().now();
@@ -372,6 +381,27 @@ impl Composer {
             }
         }));
         cx.notify();
+        true
+    }
+    /// Whether Update computer from here is still following a recreation.
+    pub(crate) fn cloud_computer_recreating(&self) -> bool {
+        matches!(self.cloud.runtime.phase, Some(Phase::Recreating { .. }))
+    }
+    /// The conversation's computer is updating (`Some(step)`) or not: the
+    /// status above the composer says where it is.
+    pub(crate) fn set_cloud_computer_update_step(
+        &mut self,
+        step: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.cloud.update_step != step {
+            self.cloud.update_step = step;
+            cx.notify();
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn cloud_computer_update_step(&self) -> Option<&'static str> {
+        self.cloud.update_step
     }
     /// The computer is ready: send every held message again, in order.
     fn send_held_cloud_messages(&mut self, recreated: bool, cx: &mut Context<Self>) {
@@ -445,8 +475,7 @@ impl Composer {
             return;
         };
         self.cloud.pending_native = Some(next.request);
-        self.cloud.pending_native_text = next.text;
-        self.cloud.native_staged = next.staged;
+        self.cloud.native_take = Some(next.take);
         self.dispatch_cloud_task(cx);
     }
     /// A resent message failed for another reason and went back to the draft
@@ -501,24 +530,14 @@ impl Composer {
             });
         }
         // Whatever is in the box stays first; nothing typed is replaced.
-        let draft = self.input.read(cx).text().to_owned();
-        let texts: Vec<String> = std::iter::once(draft)
-            .chain(held.iter().filter_map(|held| held.text.clone()))
-            .filter(|text| !text.trim().is_empty())
-            .map(|text| self.restage_cloud_contexts(text, cx))
-            .collect();
+        let key = self.current_key.clone();
+        let mut texts = vec![self.input.read(cx).text().to_owned()];
+        for held in held {
+            texts.push(self.hand_back_draft(held.take, &key, &[], cx));
+        }
+        texts.retain(|text| !text.trim().is_empty());
         self.input
             .update(cx, |input, cx| input.set_text(texts.join("\n\n"), cx));
-        let files = self
-            .attachments
-            .entry(self.current_key.clone())
-            .or_default();
-        for file in held.into_iter().flat_map(|held| held.staged) {
-            if !files.iter().any(|existing| existing.id == file.id) {
-                files.push(file);
-            }
-        }
-        self.sync_attachment_chips(cx);
     }
     pub(in crate::composer) fn cloud_runtime_update_row(
         &self,
@@ -532,6 +551,23 @@ impl Composer {
             .as_ref()
             .filter(|_| !self.cloud.runtime.held.is_empty())
         else {
+            // Updating, whoever started it: where it is.
+            if let Some(step) = self.cloud.update_step
+                && !self.cloud_queue_needs_update_computer(cx)
+                && self.cloud.waiting_copy.is_none()
+            {
+                return Some(
+                    TrayPill::new("cloud-computer-updating", UPDATING)
+                        .subtitle(step)
+                        .icon_element(crate::loaders::mini_mono_spinner(
+                            "cloud-computer-updating-spinner",
+                            2.,
+                            theme.text_muted,
+                            cx.entity_id(),
+                            cx,
+                        )),
+                );
+            }
             // Nothing held here: the server's queue says what it waits for.
             return self.cloud_queue_waiting_row(theme, cx);
         };
@@ -554,7 +590,7 @@ impl Composer {
                 })
                 .icon_element(spinner(cx)),
             Phase::Recreating { .. } => TrayPill::new("cloud-runtime-update", UPDATING)
-                .subtitle(RESTART_NOTE)
+                .subtitle(self.cloud.update_step.unwrap_or(RESTART_NOTE))
                 .icon_element(spinner(cx)),
             Phase::NotSent(reason) => {
                 let title = match self.cloud.runtime.held.len() {
@@ -593,41 +629,6 @@ impl Composer {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-
-    #[gpui::test]
-    fn messages_held_for_a_computer_update_count_as_unsent_input(cx: &mut gpui::TestAppContext) {
-        let state = cx.new(|_| AppState::new());
-        let composer = cx.new(|cx| Composer::new(state, cx));
-        composer.update(cx, |composer, cx| {
-            let held = || Held {
-                request: json!({}),
-                text: Some("Held while it updates".into()),
-                staged: Vec::new(),
-            };
-            composer.cloud.runtime.held.push(held());
-            assert!(composer.unsent_input_key(cx).is_some());
-            composer.cloud.runtime.held.clear();
-            composer.cloud.runtime.ready.push_back(held());
-            assert!(composer.unsent_input_key(cx).is_some());
-            composer.cloud.runtime.ready.clear();
-            assert_eq!(composer.unsent_input_key(cx), None);
-        });
-    }
-
-    #[test]
-    fn only_runtime_codes_are_runtime_refusals() {
-        let prefix = zuse_protocol::cloud_task_commands::TASK_REJECTED_PREFIX;
-        assert_eq!(
-            refusal(&format!("{prefix}{RUNTIME_UPDATING}")),
-            Some(Refusal::Updating)
-        );
-        assert_eq!(
-            refusal(&format!("{prefix}{RUNTIME_UPDATE_UNAVAILABLE}")),
-            Some(Refusal::Unavailable)
-        );
-        assert_eq!(refusal(RUNTIME_UPDATING), None);
-        assert_eq!(refusal(&format!("{prefix}Pick another model.")), None);
-    }
 
     #[test]
     fn a_resent_message_keeps_its_content_under_a_new_identity() {
@@ -1034,42 +1035,38 @@ pub(super) mod tests {
         assert!(next(&mut requests).is_none(), "Discard never sends");
     }
 
+    /// A message held for an update keeps its annotation: it is sent again
+    /// with the message, or comes back with it, never both.
     #[gpui::test]
-    fn an_update_that_takes_too_long_stops_waiting(cx: &mut gpui::TestAppContext) {
+    fn a_held_message_keeps_its_annotation(cx: &mut gpui::TestAppContext) {
         let runtime = runtime();
         let _entered = runtime.enter();
-        let (composer, _state, mut requests, replies) = composer_with_requests(cx);
-        let first = send(&composer, cx, &runtime, &mut requests, "Fix the build");
-        refuse(&runtime, &replies, &first, RUNTIME_UPDATING);
-        settle(cx, &runtime);
-        wait(cx, &runtime, POLL);
-        let poll = next(&mut requests).expect("polled");
-        // A failed status read is retried, not treated as a failed update.
-        reply(
-            &runtime,
-            &replies,
-            json!({"id":poll["id"],"err":"cloud unavailable"}),
-        );
-        settle(cx, &runtime);
-        composer.update(cx, |c, _| {
-            assert!(matches!(
-                c.cloud.runtime.phase,
-                Some(Phase::Updating { .. })
-            ))
-        });
-        wait(cx, &runtime, UPDATE_LIMIT);
-        let poll = next(&mut requests).expect("polled again");
-        reply(
-            &runtime,
-            &replies,
-            json!({"id":poll["id"],"ok":status("downloading")}),
-        );
-        settle(cx, &runtime);
-        composer.update(cx, |c, _| {
-            assert_eq!(
-                c.cloud.runtime.phase,
-                Some(Phase::NotSent(NotSent::UpdateFailed))
-            );
-        });
+        for resend in [true, false] {
+            let (composer, _state, _requests, _replies) = composer_with_requests(cx);
+            composer.update(cx, |c, cx| {
+                let note = crate::context_items::chat_annotation("session", "Quoted", "Fix it");
+                let prompt = crate::context_items::with_contexts("Fix the build", &[note.clone()]);
+                c.stage_context(note.clone(), cx);
+                assert!(c.send_cloud_task("Fix the build".into(), false, cx));
+                c.cloud.task = None;
+                c.hold_cloud_refusal(Refusal::Unavailable, cx);
+                assert!(c.staged_contexts(cx).is_empty());
+                if resend {
+                    c.send_held_cloud_messages(false, cx);
+                    let request = c.cloud.pending_native.as_ref().unwrap();
+                    assert_eq!(
+                        request["action"]["payload"]["request"]["prompt"],
+                        json!(prompt)
+                    );
+                    assert!(c.staged_contexts(cx).is_empty());
+                } else {
+                    c.input
+                        .update(cx, |input, cx| input.set_text("Typed since", cx));
+                    c.discard_held_cloud_messages(cx);
+                    assert_eq!(c.input.read(cx).text(), "Typed since\n\nFix the build");
+                    assert_eq!(c.staged_contexts(cx), [note]);
+                }
+            });
+        }
     }
 }

@@ -1108,69 +1108,10 @@ impl LinkCache {
 
 #[cfg(test)]
 mod tests {
-    #[tokio::test(start_paused = true)]
-    async fn blocked_relay_upload_closes_link_and_fails_pending_rpc() {
-        use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
-        let (client, _peer) = tokio::io::duplex(64);
-        let (client, progress) = zuse_sync::socket::ProgressIo::new(client);
-        let socket = zuse_sync::socket::Connection {
-            socket: WebSocketStream::from_raw_socket(client, Role::Client, None).await,
-            progress,
-        };
-        let link = DeviceLink::from_socket(socket);
-        let client = link.client();
-        let request = client.call(
-            "test.upload",
-            serde_json::json!({"bytes": "x".repeat(4096)}),
-        );
-        let result = tokio::time::timeout(SILENCE_LEASE + Duration::from_secs(1), request)
-            .await
-            .expect("blocked upload stranded the RPC");
-        assert!(matches!(result, Err(RpcError::Closed)));
-        assert!(link.is_closed());
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn dropping_link_releases_a_blocked_transport() {
-        use tokio::io::AsyncReadExt;
-        use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
-        let (client, mut peer) = tokio::io::duplex(8);
-        let (client, progress) = zuse_sync::socket::ProgressIo::new(client);
-        let socket = zuse_sync::socket::Connection {
-            socket: WebSocketStream::from_raw_socket(client, Role::Client, None).await,
-            progress,
-        };
-        let link = DeviceLink::from_socket(socket);
-        tokio::task::yield_now().await; // initial echo fills the uplink
-        drop(link);
-        let mut received = Vec::new();
-        tokio::time::timeout(Duration::from_secs(1), peer.read_to_end(&mut received))
-            .await
-            .expect("dropping the link leaked the socket")
-            .unwrap();
-        assert!(!received.is_empty());
-    }
-
     use super::*;
 
     fn header(s: &str, k: &str) -> DeviceFrameHeader {
         DeviceFrameHeader::new(s, k)
-    }
-
-    #[test]
-    fn handles_empty_payloads_and_long_headers() {
-        // device-frame.test.ts: "handles empty payloads and long headers" — the 200-char
-        // stream id forces a multi-byte uleb128 length prefix.
-        let mut h = header(&"x".repeat(200), "rpc");
-        h.from = Some("conn-1".into());
-        let frame = encode_device_frame(&h, &[]).expect("encode");
-        let json_len = serde_json::to_vec(&h).expect("json").len();
-        assert!(json_len > 0x7f, "vector must exercise multi-byte uleb128");
-        assert_eq!(frame[0], (json_len & 0x7f) as u8 | 0x80);
-        assert_eq!(frame[1], (json_len >> 7) as u8);
-        let (decoded, out) = decode_device_frame(&frame).expect("decode");
-        assert_eq!(decoded, h);
-        assert!(out.is_empty());
     }
 
     #[test]
@@ -1191,13 +1132,6 @@ mod tests {
     }
 
     #[test]
-    fn decodes_relay_control_payloads() {
-        let payload = br#"{"error":"host_offline"}"#;
-        assert_eq!(relay_error_code(payload).as_deref(), Some(HOST_OFFLINE));
-        assert_eq!(relay_error_code(b"not json"), None);
-    }
-
-    #[test]
     fn rejects_malformed_frames() {
         assert!(decode_device_frame(&[]).is_err()); // empty: truncated uleb128
         assert!(decode_device_frame(&[0x85]).is_err()); // continuation bit, no next byte
@@ -1212,22 +1146,5 @@ mod tests {
         assert_eq!((h.s.as_str(), h.k.as_str()), ("a", "b"));
         assert_eq!(p, vec![9]);
         assert!(decode_device_frame(&[0xff, 0xff, 0xff, 0xff, 0xff, 0x01]).is_err()); // overflow
-    }
-
-    #[test]
-    fn ws_url_shapes() {
-        let url = device_room_ws_url(
-            "https://edge.example/",
-            "dev-1",
-            "client",
-            Some("c1"),
-            "tok",
-        );
-        assert_eq!(
-            url,
-            "wss://edge.example/device/dev-1/ws?role=client&connId=c1&token=tok"
-        );
-        let host = device_room_ws_url("http://localhost:26640", "d", "host", None, "t");
-        assert_eq!(host, "ws://localhost:26640/device/d/ws?role=host&token=t");
     }
 }

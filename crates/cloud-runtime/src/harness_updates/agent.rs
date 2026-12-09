@@ -40,13 +40,6 @@ impl Updater {
             first_turn_grace: FIRST_TURN_GRACE,
         }))
     }
-    #[cfg(test)]
-    pub(crate) fn with_grace(mut self: Arc<Self>, grace: Duration) -> Arc<Self> {
-        Arc::get_mut(&mut self)
-            .expect("unshared updater")
-            .first_turn_grace = grace;
-        self
-    }
 
     pub async fn run(
         self: Arc<Self>,

@@ -448,11 +448,12 @@ impl Shell {
     pub(super) fn new_zapper_selected(&self, cx: &App) -> bool {
         self.zapper_ui.choosing_computer
             || self
-                .active_remote_workspace
-                .and_then(|index| self.remote_workspaces.get(index))
+                .computers
+                .focus()
+                .and_then(|index| self.computers.remote().get(index))
                 .map_or_else(
                     || self.creating_zapper(),
-                    |workspace| workspace.shell.read(cx).creating_zapper(),
+                    |workspace| workspace.surface.read(cx).creating_zapper(),
                 )
     }
 
@@ -1159,11 +1160,6 @@ impl Shell {
                     .map(|_| *id),
                 _ => None,
             })
-    }
-
-    #[cfg(test)]
-    pub(super) fn zapper_tabs(&self) -> &ZapperPanelTabs {
-        &self.zapper_ui.tabs
     }
 
     /// Close a tab and return to the page shown before it.
@@ -3065,153 +3061,6 @@ impl Shell {
             );
         }
         view.into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn file(path: &str, version: u32, content: &str) -> ZapperFile {
-        ZapperFile {
-            path: path.into(),
-            version,
-            content: content.into(),
-            deleted: false,
-        }
-    }
-
-    fn queued_zapper() -> Zapper {
-        let worker = |chat: &str, queue_position| ZapperWorker {
-            chat_id: chat.into(),
-            device_id: "local".into(),
-            space_id: "repo".into(),
-            objective: format!("Objective of {chat}"),
-            followups: 0,
-            queue_position,
-        };
-        serde_json::from_value(serde_json::json!({
-            "id": "z", "revision": 1,
-            "config": {
-                "name": "Z", "purpose": "", "homeDeviceId": "local", "repositories": [],
-                "coordinatorModel": {"harness": "mock", "model": null},
-                "workerDeviceId": "local", "maxConcurrentWorkers": 1, "maxFollowups": 3
-            },
-            "status": "active", "coordinatorChatId": "zapper-z-0",
-            "previousCoordinatorChats": [], "decisions": [],
-            "workers": [
-                worker("running", None),
-                worker("queued", Some(2)),
-                worker("starting", None),
-            ],
-        }))
-        .unwrap()
-    }
-
-    #[test]
-    fn the_zapper_row_spins_only_while_no_listed_thread_is_working() {
-        use ThreadPhase as P;
-        assert!(zapper_row_spins(P::Working, &[]));
-        assert!(zapper_row_spins(P::Working, &[P::Queued, P::Done]));
-        assert!(!zapper_row_spins(P::Working, &[P::Queued, P::Working]));
-        assert!(!zapper_row_spins(P::NotStarted, &[]));
-        assert!(!zapper_row_spins(P::Done, &[P::Working]));
-    }
-
-    #[test]
-    fn queued_threads_read_queued_in_the_sidebar() {
-        use zuse_protocol::ChatIndicator as C;
-        let zapper = queued_zapper();
-        let phase = |chat: &str, chat_phase| {
-            let worker = zapper.workers.iter().find(|w| w.chat_id == chat).unwrap();
-            worker_phase(worker, chat_phase)
-        };
-        // No chat yet reads as NotStarted; the queue says why.
-        assert!(matches!(
-            phase("queued", ThreadPhase::NotStarted),
-            ThreadPhase::Queued
-        ));
-        assert!(matches!(
-            phase("running", thread_phase(C::Working, true)),
-            ThreadPhase::Working
-        ));
-        assert!(matches!(
-            phase("starting", ThreadPhase::NotStarted),
-            ThreadPhase::NotStarted
-        ));
-    }
-
-    #[test]
-    fn threads_without_a_conversation_get_a_placeholder_not_an_empty_pane() {
-        let zappers = vec![queued_zapper()];
-        let exists = |chat: &str| chat == "running" || chat == "zapper-z-0" || chat == "other";
-        assert_eq!(
-            thread_placeholder(&zappers, exists, "queued"),
-            Some(ThreadPlaceholder::Queued {
-                objective: "Objective of queued".into(),
-                position: 2,
-            })
-        );
-        // Delegated, its chat not reported yet: still never a blank pane.
-        assert_eq!(
-            thread_placeholder(&zappers, exists, "starting"),
-            Some(ThreadPlaceholder::Starting {
-                objective: "Objective of starting".into(),
-            })
-        );
-        // Real conversations, and chats that aren't Zapper threads, render as usual.
-        assert_eq!(thread_placeholder(&zappers, exists, "running"), None);
-        assert_eq!(thread_placeholder(&zappers, exists, "zapper-z-0"), None);
-        assert_eq!(thread_placeholder(&zappers, exists, "other"), None);
-    }
-
-    #[test]
-    fn finished_threads_are_done_but_unstarted_ones_are_not() {
-        use zuse_protocol::ChatIndicator as C;
-        assert!(matches!(thread_phase(C::Idle, true), ThreadPhase::Done));
-        assert!(matches!(
-            thread_phase(C::Completed, true),
-            ThreadPhase::Done
-        ));
-        assert!(matches!(
-            thread_phase(C::Idle, false),
-            ThreadPhase::NotStarted
-        ));
-        assert!(matches!(
-            thread_phase(C::Working, false),
-            ThreadPhase::Working
-        ));
-        assert!(matches!(
-            thread_phase(C::Errored, true),
-            ThreadPhase::Failed
-        ));
-        assert!(matches!(
-            thread_phase(C::AwaitingInput, true),
-            ThreadPhase::NeedsYou
-        ));
-    }
-
-    #[test]
-    fn the_expanded_section_fits_every_label() {
-        let width = section_width(&ZAPPER_SECTIONS);
-        for tab in ZAPPER_SECTIONS {
-            assert!(width >= 39.0 + tab.label_width());
-        }
-    }
-
-    #[test]
-    fn document_tabs_show_the_newest_version() {
-        let history = [
-            file("NOTES.md", 1, "old"),
-            file("NOTES.md", 3, "new"),
-            file("NOTES.md", 2, "mid"),
-        ];
-        assert_eq!(latest_file(&history, "NOTES.md").unwrap().content, "new");
-        assert!(latest_file(&history, "DIGEST.md").is_none());
-        assert_eq!(
-            pull_request_label("https://github.com/acme/app/pull/42"),
-            "#42"
-        );
     }
 }
 

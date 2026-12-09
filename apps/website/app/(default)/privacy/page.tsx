@@ -165,9 +165,11 @@ export default function PrivacyPage() {
 						transcript.
 					</p>
 					<p className="mt-2">
-						Mobile settings include a Delete account control. It is intended to
-						permanently remove the account, linked computers, device
-						registrations, and associated cached chats. Reset app is different:
+						The mobile app includes a Delete account control under More →
+						Account. It permanently removes the account, its subscription,
+						linked computers, device registrations, and cloud chats; payment and
+						usage records are kept where the law calls for them. Reset app is
+						different:
 						it removes Zuse data from that phone but does not itself delete a
 						remote account or workspace.
 					</p>
@@ -445,10 +447,10 @@ export default function PrivacyPage() {
 						channel. Account deletion is available in the mobile app. For
 						private support and account-specific privacy requests, email{" "}
 						<a
-							href="mailto:hi@zuse.sh"
+							href="mailto:support@zuse.sh"
 							className="text-primary hover:underline"
 						>
-							hi@zuse.sh
+							support@zuse.sh
 						</a>
 						.
 					</p>

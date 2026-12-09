@@ -15,16 +15,20 @@ pub struct BoxdSettlementConfig {
 }
 impl BoxdSettlementConfig {
     pub fn from_env() -> anyhow::Result<Option<Self>> {
-        if std::env::var("BOXD_BILLING_ENABLED").as_deref() != Ok("true") {
+        Self::from_lookup(|name| std::env::var(name).ok())
+    }
+    pub fn from_lookup(env: impl Fn(&str) -> Option<String>) -> anyhow::Result<Option<Self>> {
+        if env("BOXD_BILLING_ENABLED").as_deref() != Some("true") {
             return Ok(None);
         }
-        let raw = std::env::var("BOXD_BILLING_CUTOVER_AT")?;
+        let raw = env("BOXD_BILLING_CUTOVER_AT")
+            .ok_or_else(|| anyhow::anyhow!("BOXD_BILLING_CUTOVER_AT is not set"))?;
         let cutover_at_ms = chrono::DateTime::parse_from_rfc3339(&raw)?.timestamp_millis();
         anyhow::ensure!(
             cutover_at_ms > 0 && cutover_at_ms % 1000 == 0,
             "Boxd billing cutover must be a positive whole second"
         );
-        if std::env::var("BOXD_ADAPTER_ENABLED").as_deref() != Ok("true") {
+        if env("BOXD_ADAPTER_ENABLED").as_deref() != Some("true") {
             return Ok(None);
         }
         Ok(Some(Self { cutover_at_ms }))
@@ -127,7 +131,7 @@ impl BillingControl {
                 };
                 let owner = resource["accountId"].as_str().ok_or_else(invalid)?;
                 if !self.accounts.contains(owner)
-                    || resource["config"]["providerConnectionId"].is_string()
+                    || crate::runtime::resolver::connection_id(&resource["config"]).is_some()
                 {
                     report.skipped += 1;
                     continue;

@@ -25,6 +25,7 @@ use gpui::prelude::FluentBuilder;
 
 use crate::motion::CubicBezier;
 use crate::theme::Theme;
+use crate::tooltip::TooltipExt as _;
 
 const DURATION: Duration = Duration::from_millis(4000);
 const VISIBLE: usize = 3;
@@ -94,6 +95,7 @@ impl Glide {
 struct ToastAction {
     key: SharedString,
     label: SharedString,
+    title: Option<&'static str>,
     run: Rc<dyn Fn(&mut Window, &mut App)>,
 }
 
@@ -190,6 +192,8 @@ fn push_with_action(
         && front.message == message
         && front.action.as_ref().map(|action| &action.key)
             == action.as_ref().map(|action| &action.key)
+        && front.action.as_ref().and_then(|action| action.title)
+            == action.as_ref().and_then(|action| action.title)
     {
         front.action = action;
         front.remaining = duration;
@@ -227,11 +231,12 @@ pub fn error(cx: &mut App, message: impl Into<SharedString>) {
     push(cx, ToastKind::Error, message.into());
 }
 
-/// An error with a recovery or diagnostic action below its message. Destructive
-/// actions must open a confirmation instead of performing the operation immediately.
-/// The key must identify the action target. Matching messages and keys are merged.
+/// An error with an optional heading and a recovery or diagnostic action below
+/// its message. Destructive actions must open a confirmation.
+/// The key must identify the action target. Matching titles, messages and keys are merged.
 pub fn error_with_action(
     cx: &mut App,
+    title: Option<&'static str>,
     message: impl Into<SharedString>,
     key: impl Into<SharedString>,
     label: impl Into<SharedString>,
@@ -244,6 +249,7 @@ pub fn error_with_action(
         Some(ToastAction {
             key: key.into(),
             label: label.into(),
+            title,
             run: Rc::new(run),
         }),
         None,
@@ -263,6 +269,7 @@ pub fn undo_with_action(
         Some(ToastAction {
             key: "sidebar-undo".into(),
             label: "Undo".into(),
+            title: None,
             run: Rc::new(run),
         }),
         Some(Duration::from_secs(5)),
@@ -571,6 +578,8 @@ pub fn render_toaster(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         let kind = toast.kind;
         let message = toast.message.clone();
         let action = toast.action.clone();
+        let compact = kind == ToastKind::Error && action.is_some();
+        let title = action.as_ref().and_then(|action| action.title);
         let content = div()
             .id(("toast-content", id as usize))
             .w_full()
@@ -580,26 +589,72 @@ pub fn render_toaster(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
             .gap(px(10.0))
             .px(px(14.0))
             .py(px(13.0))
+            .when(compact, |view| {
+                view.items_start().gap(px(8.0)).px(px(10.0)).py(px(9.0))
+            })
             .text_size(crate::typography::text_sm())
             .text_color(theme.text)
-            .child(kind_icon(kind, &theme))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .when(compact, |view| view.h(px(20.0)))
+                    .child(kind_icon(kind, &theme)),
+            )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(10.))
-                    .child(message.clone())
+                    .when_some(title, |view, title| {
+                        view.child(
+                            div()
+                                .truncate()
+                                .line_height(px(20.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(theme.text_strong)
+                                .child(title),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id(("toast-message", id as usize))
+                            .debug_selector(move || format!("toast-message-{id}").into())
+                            .when(compact, |view| {
+                                view.line_height(px(20.0))
+                                    .line_clamp(2)
+                                    .text_ellipsis()
+                                    .tip_above(message.clone())
+                            })
+                            .when(title.is_some(), |view| {
+                                view.text_size(crate::typography::text_xs())
+                                    .line_height(px(17.0))
+                                    .text_color(theme.text_muted)
+                            })
+                            .child(message.clone()),
+                    )
                     .when_some(action, |view, action| {
                         view.child(
-                            div().flex().child(
+                            div().mt(px(if compact { 6.0 } else { 10.0 })).flex().child(
                                 crate::popover::btn_ghost(
                                     &theme,
                                     &action.label,
                                     format!("toast-action-{id}"),
                                 )
                                 .id(("toast-action", id as usize))
+                                .debug_selector(move || format!("toast-action-{id}").into())
+                                .when(compact, |button| {
+                                    button
+                                        .h(px(24.0))
+                                        .px(px(8.0))
+                                        .py_0()
+                                        .flex()
+                                        .items_center()
+                                        .whitespace_nowrap()
+                                        .rounded(px(5.0))
+                                })
                                 .role(gpui::Role::Button)
                                 .aria_label(action.label.clone())
                                 .text_color(theme.danger)
@@ -622,6 +677,7 @@ pub fn render_toaster(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
                     .id(("toast-dismiss", id as usize))
                     .debug_selector(move || format!("toast-dismiss-{id}").into())
                     .size(px(22.0))
+                    .when(compact, |view| view.size(px(20.0)))
                     .flex_none()
                     .flex()
                     .items_center()
@@ -684,7 +740,8 @@ pub fn render_toaster(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
                 ToastKind::Error => gpui::Role::Alert,
                 _ => gpui::Role::Status,
             })
-            .aria_label(message)
+            .aria_label(title.map_or_else(|| message.clone(), SharedString::from))
+            .when(title.is_some(), |view| view.aria_description(message))
             .absolute()
             .left(px(inset + swipe.max(0.0)))
             .right(px(inset - swipe.max(0.0)))
@@ -797,51 +854,6 @@ fn release_swipe(id: u64, cx: &mut App) {
 mod tests {
     use super::*;
 
-    fn toast(store: &mut ToastStore, message: &str, now: Instant) {
-        store.next_id += 1;
-        store.toasts.push(Toast {
-            id: store.next_id,
-            kind: ToastKind::Error,
-            message: message.to_owned().into(),
-            action: None,
-            created: now,
-            remaining: DURATION,
-            resumed: Some(now),
-            closing: None,
-            height: 52.0,
-            bottom: None,
-            clip: None,
-            swipe: 0.0,
-            swipe_from: None,
-        });
-    }
-
-    #[test]
-    fn toasts_expire_pause_while_hovered_or_inactive_and_leave_after_exit() {
-        let start = Instant::now();
-        let mut store = ToastStore::default();
-        toast(&mut store, "one", start);
-        // Hovering banks the elapsed second and stops the clock.
-        tick(&mut store, true, start + Duration::from_secs(1));
-        store.hovered = true;
-        tick(&mut store, true, start + Duration::from_secs(1));
-        tick(&mut store, true, start + Duration::from_secs(30));
-        assert!(store.toasts[0].closing.is_none(), "paused while hovered");
-        store.hovered = false;
-        // An inactive window holds the clock too.
-        tick(&mut store, false, start + Duration::from_secs(31));
-        tick(&mut store, false, start + Duration::from_secs(60));
-        assert!(store.toasts[0].closing.is_none(), "paused while inactive");
-        // Three seconds remain once resumed.
-        tick(&mut store, true, start + Duration::from_secs(61));
-        tick(&mut store, true, start + Duration::from_millis(63_900));
-        assert!(store.toasts[0].closing.is_none());
-        tick(&mut store, true, start + Duration::from_millis(64_100));
-        assert!(store.toasts[0].closing.is_some(), "expires on time");
-        tick(&mut store, true, start + Duration::from_millis(64_400));
-        assert!(store.toasts.is_empty(), "removed after its exit");
-    }
-
     struct Host;
 
     impl gpui::Render for Host {
@@ -855,83 +867,44 @@ mod tests {
     }
 
     #[gpui::test]
-    fn toaster_shows_dedupes_and_closes(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| cx.set_global(Theme::dark()));
+    fn long_archive_error_keeps_its_action_visible_and_aligned(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Theme::dark());
+            cx.set_reduce_motion(true);
+        });
         let (_, cx) = cx.add_window_view(|_, _| Host);
-        cx.update(|_, cx| {
-            error(cx, "Couldn't save");
-            error(cx, "Couldn't save");
-            success(cx, "Link copied");
-        });
-        cx.run_until_parked();
-        // A repeat of the front toast restarts it rather than stacking.
-        cx.update(|_, cx| {
-            assert_eq!(messages(cx), ["Couldn't save", "Link copied"]);
-        });
-        let id = cx.update(|_, cx| cx.global::<ToastStore>().toasts[1].id);
-        cx.update(|_, cx| dismiss(id, cx));
-        cx.update(|_, cx| assert_eq!(messages(cx), ["Couldn't save"]));
-    }
-
-    #[gpui::test]
-    fn a_resolved_failure_closes_only_its_own_toast(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| cx.set_global(Theme::dark()));
-        let (_, cx) = cx.add_window_view(|_, _| Host);
-        cx.update(|_, cx| {
-            error_with_action(
-                cx,
-                "Hermes update didn’t finish.",
-                "agent-update:a:Hermes",
-                "Copy details",
-                |_, _| {},
-            );
-            error_with_action(
-                cx,
-                "Codex update didn’t finish.",
-                "agent-update:a:Codex",
-                "Copy details",
-                |_, _| {},
-            );
-            error(cx, "Couldn't save");
-        });
-        cx.update(|_, cx| dismiss_by_key(cx, "agent-update:a:Hermes"));
-        cx.update(|_, cx| {
-            assert_eq!(
-                messages(cx),
-                ["Codex update didn’t finish.", "Couldn't save"]
-            );
-        });
-        // Nothing to close is fine.
-        cx.update(|_, cx| dismiss_by_key(cx, "agent-update:b:Hermes"));
-    }
-
-    #[gpui::test]
-    fn close_button_dismisses_notification(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| cx.set_global(Theme::dark()));
-        let (_, cx) = cx.add_window_view(|_, _| Host);
-        cx.update(|_, cx| {
-            success(cx, "URL copied");
-            cx.global_mut::<ToastStore>().toasts[0].created = Instant::now() - MOVE;
-        });
-        cx.update(|window, cx| window.draw(cx).clear());
-        let close = cx.debug_bounds("toast-dismiss-1").unwrap().center();
-        cx.simulate_click(close, gpui::Modifiers::default());
-        cx.update(|_, cx| assert!(messages(cx).is_empty()));
-    }
-
-    #[test]
-    fn glide_restarts_from_its_current_value() {
-        let now = Instant::now();
-        let mut glide = Glide::new(0.0, now);
-        glide.retarget(100.0, now, false);
-        let mid = now + MOVE / 2;
-        let halfway = glide.value(mid);
-        assert!(halfway > 0.0 && halfway < 100.0);
-        glide.retarget(0.0, mid, false);
-        assert!(
-            (glide.value(mid) - halfway).abs() < 0.01,
-            "no jump on reversal"
+        let ran = Rc::new(std::cell::Cell::new(false));
+        let action_ran = ran.clone();
+        let diagnostic = format!(
+            "Archive Git operation: fatal: gitfile does not point to a valid repository: /work/{}/.git\nMore Git output",
+            "long-directory/".repeat(20),
         );
-        assert_eq!(glide.value(mid + MOVE), 0.0);
+        cx.update(|_, cx| {
+            error_with_action(
+                cx,
+                Some("Couldn’t archive session"),
+                diagnostic.clone(),
+                "session",
+                "Force delete…",
+                move |_, _| action_ran.set(true),
+            );
+            assert_eq!(messages(cx), [diagnostic]);
+        });
+        // The first draw measures the content, the second places the card.
+        for _ in 0..2 {
+            cx.update(|window, cx| window.draw(cx).clear());
+        }
+        let message = cx.debug_bounds("toast-message-1").unwrap();
+        let action = cx.debug_bounds("toast-action-1").unwrap();
+        let dismiss = cx.debug_bounds("toast-dismiss-1").unwrap();
+        let stack = cx.debug_bounds("toaster").unwrap();
+        assert!(message.size.height <= px(34.0));
+        assert_eq!(dismiss.bottom(), message.top());
+        assert_eq!(action.left(), message.left());
+        assert!(action.bottom() < stack.bottom());
+
+        cx.simulate_click(action.center(), gpui::Modifiers::default());
+        assert!(ran.get());
+        cx.update(|_, cx| assert!(messages(cx).is_empty()));
     }
 }

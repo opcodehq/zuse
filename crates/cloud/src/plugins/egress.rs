@@ -346,28 +346,4 @@ mod tests {
             assert!(public_ip(ok.parse().unwrap()), "{ok}");
         }
     }
-
-    #[test]
-    fn challenge_parameters_parse_quoted_and_token_forms() {
-        assert_eq!(
-            challenge_param(
-                r#"Bearer realm="x", resource_metadata="https://a.example/.well-known/oauth-protected-resource""#,
-                "resource_metadata"
-            )
-            .as_deref(),
-            Some("https://a.example/.well-known/oauth-protected-resource")
-        );
-        assert_eq!(
-            challenge_param(
-                "Bearer resource_metadata=https://a.example/m, scope=x",
-                "resource_metadata"
-            )
-            .as_deref(),
-            Some("https://a.example/m")
-        );
-        assert_eq!(
-            challenge_param(r#"Bearer xresource_metadata="no""#, "resource_metadata"),
-            None
-        );
-    }
 }

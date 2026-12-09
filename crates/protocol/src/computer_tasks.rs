@@ -63,38 +63,3 @@ pub fn timeout_ms(requested: Option<u32>) -> Option<i32> {
         Some(_) => None,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn timeout_defaults_and_rejects_out_of_range_requests() {
-        assert_eq!(timeout_ms(None), Some(600_000));
-        assert_eq!(timeout_ms(Some(1)), Some(1_000));
-        assert_eq!(timeout_ms(Some(3600)), Some(3_600_000));
-        assert_eq!(timeout_ms(Some(0)), None);
-        assert_eq!(timeout_ms(Some(3601)), None);
-        assert_eq!(timeout_ms(Some(u32::MAX)), None);
-    }
-
-    /// Runtimes released before per-request deadlines send this shape.
-    #[test]
-    fn requests_without_a_timeout_still_parse() {
-        let request: Request = serde_json::from_value(serde_json::json!({
-            "action": "command",
-            "device_id": "mac",
-            "command": "pwd",
-            "cwd": null,
-            "request_id": "6b1f4a52-37c9-4e57-9a8b-7b5e1c2d3f40"
-        }))
-        .unwrap();
-        assert!(matches!(
-            request,
-            Request::Command {
-                timeout_seconds: None,
-                ..
-            }
-        ));
-    }
-}

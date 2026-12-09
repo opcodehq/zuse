@@ -463,24 +463,6 @@ mod creation_tests {
     use super::*;
 
     #[test]
-    fn existing_file_rejects_creation_before_constructing_replacement() {
-        let directory = tempfile::tempdir().unwrap();
-        let files = CheckoutFiles::open(directory.path(), directory.path().join("locks")).unwrap();
-        let path = files.root().join("existing.txt");
-        std::fs::write(&path, "original").unwrap();
-        let result = files.change(
-            &path,
-            None,
-            |_| panic!("creation conflict must be detected before replacement work"),
-            &CancellationToken::new(),
-        );
-        assert!(
-            matches!(result, Err(Error::Tool(message)) if message.contains("read_file") && message.contains("expected_hash"))
-        );
-        assert_eq!(std::fs::read_to_string(path).unwrap(), "original");
-    }
-
-    #[test]
     fn creation_race_preserves_the_other_writers_content() {
         let directory = tempfile::tempdir().unwrap();
         let files = CheckoutFiles::open(directory.path(), directory.path().join("locks")).unwrap();

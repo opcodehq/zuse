@@ -12,13 +12,13 @@ import { SessionInfo } from "./SessionInfo";
 import { selectedTarget, setWorkspace, targetMemoOptions, toggleTerminal, toggleRightPanel, workspace } from "./store";
 import { ConversationTabs } from "@/features/transcript/Tabs";
 
-export function TopBar() {
+export function TopBar(props: { sidebarButton?: boolean; usage?: boolean } = {}) {
   const target = createMemo(selectedTarget, targetMemoOptions);
   return (
     <header class="ws-topbar" aria-label="Conversation">
       {/* A hidden sidebar comes back from here as well as with its shortcut. The drawer covers it on narrow
           windows, where it stays mounted so closing the drawer can hand focus back. */}
-      <Show when={!sidebarVisible() || narrowLayout()}>
+      <Show when={props.sidebarButton !== false && (!sidebarVisible() || narrowLayout())}>
         <IconButton icon="split-columns" label="Show sidebar" size="sm" iconSize={14} onClick={() => setSidebarVisible(true)} />
       </Show>
       <div class="ws-topbar-conversations"><ConversationTabs /></div>
@@ -34,7 +34,7 @@ export function TopBar() {
       </Show>
       <Show when={target()}>
         <div class="ws-topbar-actions">
-          <Show when={target()}>{t => <UsageButton
+          <Show when={props.usage !== false && target()}>{t => <UsageButton
             scope={conversationUsage(t().chatId, t().deviceId)}
             activity={JSON.stringify(Object.values(state.chats)
               .filter(chat => (chat.threadId ?? chat.id) === (state.chats[t().chatId]?.threadId ?? t().chatId))

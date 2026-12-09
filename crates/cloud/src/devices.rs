@@ -12,6 +12,29 @@ pub struct Authority {
 }
 
 impl Authority {
+    /// Removes the tunnels of the account's own linked computers.
+    pub async fn release_tunnels(&self, account: &str) -> Result<(), ApiError> {
+        let links: Vec<(String, String, String)> = sqlx::query_as("SELECT environment_id,tunnel_id,tunnel_hostname FROM api_environments WHERE account_id=$1 AND tunnel_id IS NOT NULL AND tunnel_hostname IS NOT NULL")
+            .bind(account)
+            .fetch_all(&self.store.pool)
+            .await?;
+        if links.is_empty() {
+            return Ok(());
+        }
+        let provider = self
+            .tunnels
+            .as_ref()
+            .ok_or_else(|| ApiError::unavailable("managed_tunnel_disabled"))?;
+        for (environment, tunnel, hostname) in links {
+            provider.release(&tunnel, &hostname).await?;
+            sqlx::query("DELETE FROM api_environments WHERE environment_id=$1 AND account_id=$2")
+                .bind(environment)
+                .bind(account)
+                .execute(&self.store.pool)
+                .await?;
+        }
+        Ok(())
+    }
     pub async fn link(&self, account: &str, body: &Value) -> Result<Value, ApiError> {
         // Reserve pool capacity for verification/finalization while the advisory
         // lock holds a connection. Waiting link requests must not hold pool slots.

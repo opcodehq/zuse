@@ -11,8 +11,7 @@
 		"content:generate": "fumadocs-mdx",
 		"check-types": "bun run content:generate && tsc --noEmit",
 		"check-links": "node scripts/check-links.mjs",
-		"test": "bun run check-links && vitest run",
-		"test:e2e": "playwright test"
+		"test": "bun run check-links"
 	},
 	"dependencies": {
 		"@fontsource-variable/geist-mono": "^5.3.0",

@@ -389,7 +389,7 @@ private fun MoreHome(
                     MoreLink(
                         Icons.Outlined.MailOutline,
                         "Contact support",
-                        { openUri(Uri.parse("mailto:hi@zuse.sh")) },
+                        { openUri(Uri.parse("mailto:support@zuse.sh")) },
                     )
                 }
             }

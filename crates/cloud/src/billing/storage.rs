@@ -149,7 +149,7 @@ impl BillingControl {
                 if owner != account {
                     return Err(invalid());
                 }
-                if settings["providerConnectionId"].is_string() {
+                if crate::runtime::resolver::connection_id(&settings).is_some() {
                     skipped += 1;
                     continue;
                 }

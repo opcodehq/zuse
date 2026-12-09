@@ -3,7 +3,7 @@ import ZuseCore
 
 /// Pages pushed from the More tab.
 enum MoreRoute: Hashable {
-  case account, issues, computers, appearance, archived, help
+  case account, issues, computers, appearance, archived, privacy, help
 }
 
 /// The More tab: your account, everything across Zappers, your computers and the app's settings.
@@ -91,6 +91,10 @@ struct MoreView: View {
           }
         }
       }
+      NavigationLink(value: MoreRoute.privacy) {
+        MoreRow(title: "Privacy", icon: "hand.raised")
+      }
+      .accessibilityIdentifier("more-privacy")
       NavigationLink(value: MoreRoute.help) {
         MoreRow(title: "Help", icon: "questionmark.circle")
       }

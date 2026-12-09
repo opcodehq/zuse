@@ -22,8 +22,3 @@ pub(crate) fn selection_step() {
 
 #[cfg(test)]
 thread_local! { static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
-
-#[cfg(test)]
-pub(crate) fn step_count() -> usize {
-    STEPS.with(|steps| steps.get())
-}

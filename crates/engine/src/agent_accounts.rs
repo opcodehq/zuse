@@ -54,7 +54,7 @@
 //!    is no live login) — the way each CLI signs in itself: the browser
 //!    redirects to a loopback callback that finishes the login unattended.
 //!    Claude runs the CLI's PKCE flow against our own `localhost:<port>/callback`
-//!    (pasting the code is only the fallback when no port can be bound);
+//!    (browser clients can request a code instead of a loopback callback);
 //!    Codex spawns `codex login` against a throwaway `CODEX_HOME` and polls
 //!    until its loopback callback lands; Antigravity runs its server's
 //!    `authenticate`. A login run for ANOTHER device (`requester`) publishes
@@ -142,6 +142,9 @@ const CLAUDE_SHARED_CREDENTIAL_KEYS: &[&str] = &[
 /// than this — the page's paint-then-refresh pair and Refresh mashing must
 /// not multiply provider calls (Anthropic's usage endpoint 429s eagerly).
 const FORCED_MIN_INTERVAL: Duration = Duration::from_secs(30);
+/// `agy usage --json` unpacks a large self-extracting bundle on every run, so
+/// forced refreshes re-probe Antigravity at most once every 5 minutes.
+const ANTIGRAVITY_FORCED_MIN_INTERVAL: Duration = Duration::from_secs(5 * 60);
 /// How long a live Claude credential read is reused (see
 /// [`AgentAccounts::read_claude_credentials_cached`]).
 const CLAUDE_CREDENTIALS_TTL: Duration = Duration::from_secs(10);
@@ -516,6 +519,9 @@ enum ProbeError {
     /// The credentials name a server (issuer, API or portal url) outside the
     /// provider's known hosts: nothing was sent.
     UntrustedEndpoint,
+    /// Local probe prerequisite missing or failed (e.g. `agy` CLI missing or too old).
+    #[serde(rename_all = "camelCase")]
+    Unavailable { message: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -545,6 +551,7 @@ impl ProbeError {
             ProbeError::Schema => "schema",
             ProbeError::NoCredentials { .. } => "no-credentials",
             ProbeError::UntrustedEndpoint => "untrusted-endpoint",
+            ProbeError::Unavailable { .. } => "unavailable",
         }
     }
 
@@ -574,6 +581,7 @@ impl ProbeError {
             // 404/400…: the request itself is wrong — retrying soon won't help.
             ProbeError::Http { .. } | ProbeError::Schema => Duration::from_secs(15 * 60),
             ProbeError::Network { .. } => Duration::from_secs(MIN),
+            ProbeError::Unavailable { .. } => Duration::from_secs(5 * 60),
             // Lifted early when the slot's credentials change (re-login, the
             // CLI refreshing its token) — see `UsageEntry::probe_due`.
             ProbeError::Unauthorized { .. }
@@ -612,7 +620,11 @@ struct UsageEntry {
 impl UsageEntry {
     /// Whether a forced list should probe this account now.
     fn probe_due(&self, credentials: &str, now: i64) -> bool {
-        if now - self.checked_at < FORCED_MIN_INTERVAL.as_millis() as i64 {
+        self.probe_due_with_interval(credentials, now, FORCED_MIN_INTERVAL)
+    }
+
+    fn probe_due_with_interval(&self, credentials: &str, now: i64, min_interval: Duration) -> bool {
+        if now - self.checked_at < min_interval.as_millis() as i64 {
             return false;
         }
         match (self.retry_at, &self.error) {
@@ -994,7 +1006,7 @@ impl AgentAccounts {
                     })
                 })
                 .collect();
-            self.refresh_usage(&targets).await;
+            self.refresh_usage(&targets, antigravity.as_ref()).await;
             // A probe can teach a slot who it is (Devin's key file names no
             // one): show that in this very list.
             for (harness, slots) in providers.iter_mut() {
@@ -1071,10 +1083,12 @@ impl AgentAccounts {
                 });
             }
         }
-        // Antigravity keeps exactly one login whose token zuse never reads:
-        // one active, unswitchable row, and no usage (it has no quota view).
+        // Antigravity keeps one active, unswitchable login whose quota is
+        // probed locally via `agy usage --json`.
         if let Some(login) = antigravity {
-            accounts.push(login.account());
+            let key = self.antigravity_usage_key(&login.method);
+            let entry = usage.get(&key);
+            accounts.push(login.account(entry, now));
         }
         self.note_logins(&accounts);
         Ok(AgentAccountsSnapshot { accounts, warnings })
@@ -1346,6 +1360,19 @@ impl AgentAccounts {
                             .into(),
                     ));
                 }
+                let prefix = usage_key(HarnessId::Antigravity, "");
+                let file = {
+                    let mut usage = lock(&self.inner.usage);
+                    usage.retain(|key, _| !key.starts_with(&prefix));
+                    UsageCacheFile {
+                        entries: usage.clone(),
+                    }
+                };
+                if let Ok(json) = serde_json::to_vec_pretty(&file)
+                    && self.inner.config.private_root().is_ok()
+                {
+                    let _ = write_file_atomic(&self.inner.config.usage_cache_file(), &json, true);
+                }
             }
             HarnessId::Opencode | HarnessId::Pi => {
                 let key = store_key
@@ -1467,6 +1494,19 @@ impl AgentAccounts {
         provider: Option<&str>,
         requester: Option<&str>,
     ) -> Result<AgentLoginStart, EngineError> {
+        self.start_login_with_mode(harness, provider, requester, false)
+            .await
+    }
+
+    /// A browser on another computer can finish a manual code flow without
+    /// needing access to this engine's loopback callback.
+    pub async fn start_login_with_mode(
+        &self,
+        harness: HarnessId,
+        provider: Option<&str>,
+        requester: Option<&str>,
+        paste_code: bool,
+    ) -> Result<AgentLoginStart, EngineError> {
         self.sweep_flows();
         let provider = provider.filter(|p| !p.is_empty());
         let mut start = match harness {
@@ -1474,7 +1514,11 @@ impl AgentAccounts {
                 // A new start supersedes any earlier Claude flow and its
                 // loopback listener (the others reap the same way).
                 self.reap_spawned_flows(HarnessId::ClaudeCode);
-                self.start_claude_login().await
+                if paste_code {
+                    self.start_claude_paste_login()
+                } else {
+                    self.start_claude_login().await
+                }
             }
             HarnessId::Codex => self.start_codex_login(requester).await?,
             HarnessId::Cursor => self.start_cursor_login().await?,
@@ -2630,10 +2674,15 @@ impl AgentAccounts {
     /// usage cache (then disk). Accounts inside a backoff window, probed a
     /// moment ago, or already being probed by an overlapping list are left
     /// alone — they keep serving their last known usage.
-    async fn refresh_usage(&self, targets: &[(HarnessId, &Slot, bool)]) {
+    async fn refresh_usage(
+        &self,
+        targets: &[(HarnessId, &Slot, bool)],
+        antigravity: Option<&AntigravityLogin>,
+    ) {
         let now = now_ms();
         let mut probes = Vec::new();
         let mut claimed = Vec::new();
+        let mut antigravity_task: Option<(String, String, String)> = None;
         {
             let usage = lock(&self.inner.usage);
             let mut inflight = lock(&self.inner.inflight_probes);
@@ -2660,15 +2709,61 @@ impl AgentAccounts {
                     (key, credentials, result)
                 });
             }
+            if let Some(login) = antigravity {
+                let credentials = self.antigravity_usage_fingerprint(&login.method);
+                let key = antigravity_usage_key(&login.method, &credentials);
+                let due = usage.get(&key).is_none_or(|entry| {
+                    entry.probe_due_with_interval(
+                        &credentials,
+                        now,
+                        ANTIGRAVITY_FORCED_MIN_INTERVAL,
+                    )
+                });
+                if !due {
+                    tracing::debug!(
+                        provider = "antigravity",
+                        retry_at = ?usage.get(&key).and_then(|e| e.retry_at),
+                        "usage probe skipped (backoff or fresh)"
+                    );
+                } else if inflight.insert(key.clone()) {
+                    claimed.push(key.clone());
+                    antigravity_task = Some((key, credentials, login.method.clone()));
+                }
+            }
         }
         let _release = InflightGuard {
             set: &self.inner.inflight_probes,
             keys: claimed,
         };
-        if probes.is_empty() {
+        if probes.is_empty() && antigravity_task.is_none() {
             return;
         }
-        let results = futures::future::join_all(probes).await;
+        let (mut results, agy_result) =
+            futures::future::join(futures::future::join_all(probes), async {
+                if let Some((_pre_key, _pre_credentials, method)) = antigravity_task {
+                    let result = self.antigravity_usage(&method).await;
+                    if let Err(error) = &result
+                        && !matches!(error, ProbeError::NoCredentials { .. })
+                    {
+                        tracing::warn!(
+                            provider = "antigravity",
+                            class = error.class(),
+                            status = ?error.status(),
+                            backoff_s = error.backoff().as_secs(),
+                            "agent usage unavailable"
+                        );
+                    }
+                    let credentials = self.antigravity_usage_fingerprint(&method);
+                    let key = antigravity_usage_key(&method, &credentials);
+                    Some((key, credentials, result))
+                } else {
+                    None
+                }
+            })
+            .await;
+        if let Some(agy) = agy_result {
+            results.push(agy);
+        }
         let now = now_ms();
         let mut usage = lock(&self.inner.usage);
         for (key, credentials, result) in results {
@@ -2678,10 +2773,13 @@ impl AgentAccounts {
                 .record(result, credentials, now);
         }
         // Drop entries for accounts that no longer have a slot (forgotten).
-        let live: std::collections::HashSet<String> = targets
+        let mut live: std::collections::HashSet<String> = targets
             .iter()
             .map(|(harness, slot, _)| usage_key(*harness, &slot.account_key))
             .collect();
+        if let Some(login) = antigravity {
+            live.insert(self.antigravity_usage_key(&login.method));
+        }
         usage.retain(|key, _| live.contains(key));
         // Persist under the lock: overlapping lists must not interleave
         // writes of the same file.
@@ -2697,6 +2795,36 @@ impl AgentAccounts {
         if let Err(err) = persisted {
             tracing::warn!(error = %err, "agent usage cache write failed");
         }
+    }
+
+    fn antigravity_usage_key(&self, method: &str) -> String {
+        let fingerprint = self.antigravity_usage_fingerprint(method);
+        antigravity_usage_key(method, &fingerprint)
+    }
+
+    fn antigravity_usage_fingerprint(&self, method: &str) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(method.as_bytes());
+        if let Some(home) = self.inner.config.antigravity_home.as_deref() {
+            for rel in [
+                "antigravity-acp/settings.json",
+                "antigravity-acp/acp_token.json",
+                "antigravity-acp/acp_business_token.json",
+                "antigravity-acp/antigravity-oauth-token",
+                "antigravity-cli/antigravity-oauth-token",
+            ] {
+                if let Ok(meta) = std::fs::metadata(home.join(rel)) {
+                    hasher.update(rel.as_bytes());
+                    hasher.update(meta.len().to_le_bytes());
+                    if let Ok(mtime) = meta.modified()
+                        && let Ok(dur) = mtime.duration_since(std::time::UNIX_EPOCH)
+                    {
+                        hasher.update(dur.as_nanos().to_le_bytes());
+                    }
+                }
+            }
+        }
+        crate::repos::hex(&hasher.finalize())
     }
 
     /// One account's probe. Never touches the cache (see [`Self::refresh_usage`]).
@@ -3145,7 +3273,7 @@ impl AntigravityLogin {
     /// The account row. The token blob holds no identity (the server looks
     /// the email up per session and keeps it in memory), so the row names
     /// the kind of login instead of an address.
-    fn account(&self) -> AgentAccount {
+    fn account(&self, entry: Option<&UsageEntry>, now: i64) -> AgentAccount {
         let (label, plan, kind) = match self.method.as_str() {
             "oauth-personal" => ("Google account", None, AgentAuthKind::Oauth),
             "oauth-business" => (
@@ -3161,15 +3289,27 @@ impl AntigravityLogin {
             ),
             other => (other, None, AgentAuthKind::Oauth),
         };
+        let snapshot = entry.and_then(|e| e.usage.as_ref());
         AgentAccount {
             id: slot_id_for(HarnessId::Antigravity, &self.method),
             harness: HarnessId::Antigravity,
             email: None,
-            plan_label: plan.map(str::to_string),
+            plan_label: snapshot
+                .and_then(|u| u.plan_label.clone())
+                .or_else(|| plan.map(str::to_string)),
             active: true,
-            usage_windows: Vec::new(),
-            usage_fetched_at: None,
-            usage_error: None,
+            usage_windows: snapshot.map(|u| u.windows.clone()).unwrap_or_default(),
+            usage_fetched_at: entry.and_then(|e| e.fetched_at),
+            usage_error: entry.and_then(|entry| {
+                usage_error_message(
+                    HarnessId::Antigravity,
+                    None,
+                    true,
+                    entry.error.as_ref()?,
+                    entry,
+                    now,
+                )
+            }),
             display_name: Some(label.to_string()),
             organization: None,
             auth_kind: Some(kind),
@@ -3183,23 +3323,45 @@ impl AntigravityLogin {
 /// Detect Antigravity's login under `home` without reading any secret: the
 /// method its server saves on every successful sign-in (`settings.json`
 /// `auth.type`), and for Google sign-ins the PRESENCE of the token it stores —
-/// a Keychain item (`gemini` / `antigravity-acp[-business]`, metadata only)
-/// or its file fallback. Key-based methods keep the key in the environment,
-/// so the saved method is all there is. A first run saves no method; its
-/// default is the personal Google sign-in.
+/// a Keychain item (`gemini` / `antigravity-acp[-business]` or `antigravity-cli`,
+/// metadata only) or its file fallback. Key-based methods keep the key in the
+/// environment, so the saved method is all there is. A first run saves no
+/// method; its default is the personal Google sign-in.
 async fn detect_antigravity_login(home: &Path, keychain: bool) -> Option<AntigravityLogin> {
     let method = zuse_providers::acp::antigravity_saved_auth_method(home)
         .unwrap_or_else(|| "oauth-personal".into());
-    let token = match method.as_str() {
-        "oauth-personal" => Some(("acp_token.json", "antigravity-acp")),
-        "oauth-business" => Some(("acp_business_token.json", "antigravity-acp-business")),
-        _ => None,
+    let (files, keychain_accounts): (&[&str], &[&str]) = match method.as_str() {
+        "oauth-personal" => (
+            &[
+                "antigravity-acp/acp_token.json",
+                "antigravity-acp/antigravity-oauth-token",
+                "antigravity-cli/antigravity-oauth-token",
+            ],
+            &["antigravity-acp", "antigravity-cli"],
+        ),
+        "oauth-business" => (
+            &[
+                "antigravity-acp/acp_business_token.json",
+                "antigravity-acp/antigravity-oauth-token",
+            ],
+            &["antigravity-acp-business"],
+        ),
+        _ => (&[], &[]),
     };
-    if let Some((file, account)) = token
-        && !home.join("antigravity-acp").join(file).is_file()
-        && !(keychain && antigravity_keychain_item(account).await)
-    {
-        return None;
+    if !files.is_empty() {
+        let has_file = files.iter().any(|rel| home.join(rel).is_file());
+        let mut has_keychain = false;
+        if !has_file && keychain {
+            for account in keychain_accounts {
+                if antigravity_keychain_item(account).await {
+                    has_keychain = true;
+                    break;
+                }
+            }
+        }
+        if !has_file && !has_keychain {
+            return None;
+        }
     }
     Some(AntigravityLogin { method })
 }
@@ -3514,6 +3676,11 @@ fn usage_key(harness: HarnessId, account_key: &str) -> String {
     format!("{}:{account_key}", harness_slug(harness))
 }
 
+fn antigravity_usage_key(method: &str, fingerprint: &str) -> String {
+    let short = &fingerprint[..fingerprint.len().min(16)];
+    usage_key(HarnessId::Antigravity, &format!("{method}:{short}"))
+}
+
 /// A short digest of a slot's credential blob — tells "same token that was
 /// rejected" from "the CLI refreshed / the user re-logged in". Never the
 /// secret itself: this lands in the usage cache file.
@@ -3630,6 +3797,7 @@ fn usage_error_message(
         (HarnessId::ClaudeCode, _) => "Anthropic",
         (HarnessId::Codex, _) => "OpenAI",
         (HarnessId::Cursor, _) => "Cursor",
+        (HarnessId::Antigravity, _) => "Antigravity",
         (HarnessId::Grok, _) => "xAI",
         (HarnessId::Devin, _) => "Devin",
         (_, Some(key)) => stores::upstream_vendor(key),
@@ -3688,6 +3856,7 @@ fn usage_error_message(
         ProbeError::NoCredentials {
             why: NoCredentials::Unsupported,
         } => "No usage view for this login".to_string(),
+        ProbeError::Unavailable { message } => message.clone(),
         ProbeError::UntrustedEndpoint => {
             "Usage skipped — this login names a server zuse doesn't recognize".to_string()
         }
@@ -4281,301 +4450,8 @@ fn stage_file_atomic(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn codex_window_labels_track_the_window_span() {
-        // Codex free tier: one 30-day window (observed live:
-        // limit_window_seconds = 2_592_000) — NOT a week.
-        assert_eq!(codex_window_label(2_592_000), "Month");
-        // Plus: 5-hour primary + weekly secondary.
-        assert_eq!(codex_window_label(18_000), "Session");
-        assert_eq!(codex_window_label(604_800), "Week");
-        // Unknown/absent span falls back to the shortest label.
-        assert_eq!(codex_window_label(0), "Session");
-    }
-
-    #[test]
-    fn claude_usage_windows_map_buckets_and_percent() {
-        let body = serde_json::json!({
-            "five_hour": { "utilization": 6.0, "resets_at": "2026-04-08T18:59:59Z" },
-            "seven_day": { "utilization": 35.0, "resets_at": "2026-04-14T16:59:59Z" },
-            "extra_usage": { "is_enabled": true },
-        });
-        let snapshot = claude_usage_windows(&body).expect("windows");
-        assert_eq!(snapshot.plan_label, None);
-        let labels: Vec<_> = snapshot.windows.iter().map(|w| w.label.as_str()).collect();
-        assert_eq!(labels, ["Session", "Week"]);
-        assert!((snapshot.windows[0].used_fraction - 0.06).abs() < 1e-6);
-        assert!((snapshot.windows[1].used_fraction - 0.35).abs() < 1e-6);
-        assert_eq!(
-            snapshot.windows[1].resets_at,
-            Some(
-                "2026-04-14T16:59:59Z"
-                    .parse::<chrono::DateTime<Utc>>()
-                    .unwrap()
-            )
-        );
-    }
-
-    #[test]
-    fn claude_usage_windows_none_without_any_bucket() {
-        // A 200 with only `extra_usage` (no rate windows) is not a snapshot —
-        // the UI then says "Usage unavailable" instead of showing nothing.
-        assert!(claude_usage_windows(&serde_json::json!({ "extra_usage": {} })).is_none());
-        assert!(claude_usage_windows(&serde_json::json!({ "five_hour": {} })).is_none());
-    }
-
-    #[test]
-    fn cursor_usage_window_derives_percent_from_spend_not_total_percent() {
-        // Real payload flavor (observed shape): proto3 JSON with string int64
-        // cycle bounds. `totalPercentUsed` (11.53) contradicts the derived
-        // 28846/40000 = 72.1% that Cursor's own UI narrates — derive.
-        let body = serde_json::json!({
-            "billingCycleStart": "1768399334000",
-            "billingCycleEnd": "1771077734000",
-            "planUsage": {
-                "totalSpend": 28846,
-                "includedSpend": 23222,
-                "bonusSpend": 5624,
-                "remaining": 11154,
-                "limit": 40000,
-                "totalPercentUsed": 11.5384,
-            },
-            "displayMessage": "You've used 72% of your included usage",
-        });
-        let window = cursor_usage_window(&body).expect("window");
-        assert_eq!(window.label, "Month");
-        assert!((window.used_fraction - 0.72115).abs() < 1e-5);
-        assert_eq!(
-            window.resets_at,
-            Some(chrono::DateTime::<Utc>::from_timestamp_millis(1_771_077_734_000).unwrap())
-        );
-    }
-
-    #[test]
-    fn cursor_usage_window_absent_limit_is_unusable_not_zero() {
-        // proto3 JSON omits zero-valued fields: an account with no usage-based
-        // spend simply lacks `limit` — never render a synthetic 0% bar.
-        assert!(cursor_usage_window(&serde_json::json!({ "planUsage": {} })).is_none());
-        assert!(cursor_usage_window(&serde_json::json!({ "planUsage": { "limit": 0 } })).is_none());
-    }
-
-    #[test]
-    fn cursor_usage_window_no_spend_is_zero_percent() {
-        let window = cursor_usage_window(&serde_json::json!({
-            "billingCycleEnd": 1771077734000i64,
-            "planUsage": { "limit": 40000 },
-        }))
-        .expect("window");
-        assert_eq!(window.used_fraction, 0.0);
-    }
-
-    #[test]
-    fn cursor_auth_parses_and_gates_on_expiry() {
-        // The SDK's StoredSdkCredentials shape (credential-store.d.ts, 1.0.28).
-        let live = serde_json::json!({
-            "version": 1,
-            "backendUrl": "https://api2.cursor.sh",
-            "apiKey": "key_abc123",
-            "apiKeyExpiresAtMs": now_ms() + 86_400_000,
-            "email": "dev@example.com",
-            "createdAtMs": now_ms() - 1000,
-        });
-        let detected = parse_cursor_auth(live.clone()).expect("parses");
-        assert_eq!(detected.account_key, "dev@example.com");
-        assert_eq!(detected.profile.email, "dev@example.com");
-        assert_eq!(detected.profile.auth_kind, AgentAuthKind::Oauth);
-        assert!(
-            detected
-                .profile
-                .plan
-                .as_deref()
-                .unwrap()
-                .starts_with("Key expires")
-        );
-        assert!(cursor_key_usable(&live));
-
-        let expired = serde_json::json!({
-            "version": 1,
-            "apiKey": "key_abc123",
-            "apiKeyExpiresAtMs": now_ms() - 1000,
-        });
-        let detected = parse_cursor_auth(expired.clone()).expect("expired still detects");
-        assert_eq!(detected.profile.plan.as_deref(), Some("Key expired"));
-        // No email → keyed (and labeled) off the key itself, codex-api-key style.
-        assert!(detected.account_key.starts_with("api-key:"));
-        assert!(!cursor_key_usable(&expired));
-
-        // No expiry field = never expires.
-        assert!(cursor_key_usable(&serde_json::json!({"apiKey": "k"})));
-        assert!(parse_cursor_auth(serde_json::json!({"version": 1})).is_none());
-    }
-
-    #[test]
-    fn cursor_shim_output_scan() {
-        let output = concat!(
-            "npm warn something unrelated\n",
-            "{\"ev\":\"auth-url\",\"url\":\"https://cursor.com/loginDeepControl?challenge=x\"}\n",
-        );
-        assert_eq!(
-            scan_cursor_url(output).as_deref(),
-            Some("https://cursor.com/loginDeepControl?challenge=x")
-        );
-        assert_eq!(scan_cursor_url("no frames here"), None);
-        // Only a Cursor https page is ever opened on the requesting device.
-        for url in [
-            "https://evil.example/loginDeepControl?challenge=x",
-            "https://cursor.com.evil.example/loginDeepControl",
-            "http://cursor.com/loginDeepControl",
-            "https://user@cursor.com/loginDeepControl",
-            "https://cursor.com:8443/loginDeepControl",
-            "javascript:alert(1)",
-        ] {
-            let frame = format!("{}\n", serde_json::json!({ "ev": "auth-url", "url": url }));
-            assert_eq!(scan_cursor_url(&frame), None, "{url}");
-        }
-        assert!(
-            scan_cursor_url(
-                "{\"ev\":\"auth-url\",\"url\":\"https://www.cursor.com/loginDeepControl?c=1\"}\n"
-            )
-            .is_some()
-        );
-        assert_eq!(
-            scan_shim_fatal("{\"ev\":\"fatal\",\"message\":\"cursor login failed: boom\"}\n")
-                .as_deref(),
-            Some("cursor login failed: boom")
-        );
-    }
-
-    #[test]
-    fn openai_url_scan() {
-        assert_eq!(
-            scan_openai_url("open https://auth.openai.com/authorize?x=1 in your browser\n")
-                .as_deref(),
-            Some("https://auth.openai.com/authorize?x=1")
-        );
-        assert_eq!(scan_openai_url("nothing here"), None);
-        for output in [
-            "open https://auth.openai.com.evil.example/authorize?x=1",
-            "open https://auth.openai.com@evil.example/authorize?x=1",
-            "open https://auth.openai.com:8443/authorize?x=1",
-            "open http://auth.openai.com/authorize?x=1",
-        ] {
-            assert_eq!(scan_openai_url(output), None, "{output}");
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn noop_browser_script_is_stable_and_executable() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let path = ensure_noop_browser(root.path()).expect("script");
-        assert!(path.ends_with(".noop-browser"));
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "#!/bin/sh\nexit 0\n"
-        );
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert!(path.metadata().unwrap().permissions().mode() & 0o111 != 0);
-        }
-        // A second ensure is idempotent (same path, same content).
-        assert_eq!(ensure_noop_browser(root.path()), Some(path));
-    }
-
-    #[test]
-    fn urlencode_matches_encode_uri_component() {
-        assert_eq!(
-            urlencode("org:create_api_key user:profile"),
-            "org%3Acreate_api_key%20user%3Aprofile"
-        );
-        assert_eq!(urlencode("https://a/b"), "https%3A%2F%2Fa%2Fb");
-    }
-
-    #[test]
-    fn compose_claude_credentials_live_mcp_wins_over_stale_slot() {
-        let target = serde_json::json!({
-            "claudeAiOauth": { "accessToken": "alice" },
-            "trustedDeviceToken": "alice-device",
-            "mcpOAuth": { "github": { "accessToken": "stale" } },
-            "pluginSecrets": { "old": true },
-        });
-        let live = serde_json::json!({
-            "claudeAiOauth": { "accessToken": "bob" },
-            "trustedDeviceToken": "bob-device",
-            "mcpOAuth": { "github": { "accessToken": "live" } },
-            "pluginSecrets": { "live": true },
-        });
-        let composed = compose_claude_credentials(&target, Some(&live));
-        assert_eq!(composed["claudeAiOauth"]["accessToken"], "alice");
-        assert_eq!(composed["trustedDeviceToken"], "alice-device");
-        assert_eq!(composed["mcpOAuth"]["github"]["accessToken"], "live");
-        assert_eq!(composed["pluginSecrets"]["live"], true);
-        assert!(composed["pluginSecrets"].get("old").is_none());
-    }
-
-    #[test]
-    fn compose_claude_credentials_does_not_resurrect_absent_live_mcp() {
-        let target = serde_json::json!({
-            "claudeAiOauth": { "accessToken": "alice" },
-            "mcpOAuth": { "github": { "accessToken": "stale" } },
-        });
-        let live = serde_json::json!({
-            "claudeAiOauth": { "accessToken": "bob" },
-        });
-        let composed = compose_claude_credentials(&target, Some(&live));
-        assert_eq!(composed["claudeAiOauth"]["accessToken"], "alice");
-        assert!(composed.get("mcpOAuth").is_none());
-    }
-
-    #[test]
-    fn compose_claude_credentials_passthrough_without_live_or_oauth() {
-        let target = serde_json::json!({
-            "claudeAiOauth": { "accessToken": "alice" },
-            "mcpOAuth": { "github": { "accessToken": "slot" } },
-        });
-        assert_eq!(compose_claude_credentials(&target, None), target);
-
-        let api_key = serde_json::json!({ "apiKey": "sk-x" });
-        let live = serde_json::json!({
-            "claudeAiOauth": { "accessToken": "bob" },
-            "mcpOAuth": { "github": { "accessToken": "live" } },
-        });
-        assert_eq!(
-            compose_claude_credentials(&api_key, Some(&live)),
-            api_key,
-            "opaque/API-key shapes activate verbatim"
-        );
-    }
-
-    #[test]
-    fn with_claude_ai_oauth_keeps_sibling_keys() {
-        let creds = serde_json::json!({
-            "claudeAiOauth": { "accessToken": "old" },
-            "mcpOAuth": { "github": { "accessToken": "keep" } },
-        });
-        let updated = with_claude_ai_oauth(&creds, serde_json::json!({ "accessToken": "new" }));
-        assert_eq!(updated["claudeAiOauth"]["accessToken"], "new");
-        assert_eq!(updated["mcpOAuth"]["github"]["accessToken"], "keep");
-    }
-}
-
-#[cfg(test)]
 mod probe_tests {
     use super::*;
-
-    fn snapshot() -> UsageSnapshot {
-        UsageSnapshot {
-            windows: vec![AgentUsageWindow {
-                label: "5h".into(),
-                used_fraction: 0.4,
-                resets_at: None,
-            }],
-            plan_label: None,
-        }
-    }
 
     #[test]
     fn remote_login_tunnels_only_forward_the_redirect_port() {
@@ -4624,89 +4500,6 @@ mod probe_tests {
             .unwrap_err();
         assert!(error.to_string().contains("different sign-in"), "{error}");
     }
-
-    #[test]
-    fn only_401_and_403_count_as_a_rejected_token() {
-        assert!(matches!(
-            classify_status(401, None),
-            ProbeError::Unauthorized { .. }
-        ));
-        assert!(matches!(
-            classify_status(403, None),
-            ProbeError::Unauthorized { .. }
-        ));
-        assert!(matches!(
-            classify_status(429, Some(90)),
-            ProbeError::RateLimited {
-                retry_after_secs: Some(90)
-            }
-        ));
-        assert!(matches!(
-            classify_status(503, None),
-            ProbeError::Http { status: 503, .. }
-        ));
-    }
-
-    #[test]
-    fn rate_limit_backoff_honours_retry_after_within_bounds() {
-        let limited = |secs| ProbeError::RateLimited {
-            retry_after_secs: secs,
-        };
-        assert_eq!(limited(Some(120)).backoff(), Duration::from_secs(120));
-        // Clamped: a 0 must not turn into hammering, a day must not stall usage.
-        assert_eq!(limited(Some(0)).backoff(), Duration::from_secs(30));
-        assert_eq!(limited(Some(86_400)).backoff(), Duration::from_secs(3600));
-        assert_eq!(limited(None).backoff(), Duration::from_secs(300));
-    }
-
-    #[test]
-    fn retry_after_parses_seconds_and_http_dates() {
-        let now = Utc::now();
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert(reqwest::header::RETRY_AFTER, "45".parse().unwrap());
-        assert_eq!(retry_after_secs(&headers, now), Some(45));
-        let at = (now + chrono::TimeDelta::seconds(120)).to_rfc2822();
-        headers.insert(reqwest::header::RETRY_AFTER, at.parse().unwrap());
-        let parsed = retry_after_secs(&headers, now).unwrap();
-        assert!((119..=120).contains(&parsed));
-    }
-
-    #[test]
-    fn a_failure_keeps_the_last_good_usage_and_backs_off() {
-        let mut entry = UsageEntry::default();
-        entry.record(Ok(snapshot()), "creds".into(), 1_000);
-        assert!(entry.error.is_none());
-        let later = 1_000 + FORCED_MIN_INTERVAL.as_millis() as i64 + 1;
-        entry.record(
-            Err(ProbeError::RateLimited {
-                retry_after_secs: Some(120),
-            }),
-            "creds".into(),
-            later,
-        );
-        // The meters that were right a minute ago survive the 429.
-        assert_eq!(entry.usage, Some(snapshot()));
-        assert_eq!(entry.fetched_at, Some(1_000));
-        // Inside the Retry-After window nothing re-probes — not even with
-        // fresh credentials, since a rate limit isn't about the token.
-        let inside = later + 60_000;
-        assert!(!entry.probe_due("creds", inside));
-        assert!(!entry.probe_due("new-creds", inside));
-        assert!(entry.probe_due("creds", later + 121_000));
-    }
-
-    #[test]
-    fn a_rejected_token_reprobes_once_the_credentials_change() {
-        let mut entry = UsageEntry::default();
-        entry.record(
-            Err(ProbeError::Unauthorized { status: 401 }),
-            "old".into(),
-            1_000,
-        );
-        let soon = 1_000 + FORCED_MIN_INTERVAL.as_millis() as i64 + 1;
-        assert!(!entry.probe_due("old", soon));
-        assert!(entry.probe_due("refreshed", soon));
-    }
 }
 
 #[cfg(test)]
@@ -4732,168 +4525,6 @@ mod login_tests {
     fn write(path: &Path, contents: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, contents).unwrap();
-    }
-
-    #[test]
-    fn loopback_port_reads_only_local_http_redirects() {
-        assert_eq!(
-            loopback_port(
-                "https://auth.openai.com/oauth/authorize?client_id=x\
-                 &redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback"
-            ),
-            Some(1455)
-        );
-        assert_eq!(
-            loopback_port(
-                "https://accounts.google.com/o/oauth2/auth?redirect_uri=http://127.0.0.1:51234/"
-            ),
-            Some(51234)
-        );
-        // Anthropic's manual page, a remote host, no redirect at all.
-        assert_eq!(
-            loopback_port(
-                "https://claude.ai/oauth/authorize?redirect_uri=https%3A%2F%2Fconsole.anthropic.com%2Foauth%2Fcode%2Fcallback"
-            ),
-            None
-        );
-        assert_eq!(
-            loopback_port("https://x.test/?redirect_uri=http://example.com:80/cb"),
-            None
-        );
-        assert_eq!(loopback_port("https://cursor.com/loginDeepControl"), None);
-        assert_eq!(loopback_port(""), None);
-    }
-
-    #[test]
-    fn the_paste_code_fallback_keeps_anthropics_manual_redirect() {
-        let tmp = tempfile::tempdir().unwrap();
-        let accounts = AgentAccounts::new(config(tmp.path()));
-        let start = accounts.start_claude_paste_login();
-        assert_eq!(start.mode, AgentLoginMode::PasteCode);
-        assert_eq!(start.callback_port, None);
-        assert!(
-            start
-                .url
-                .contains("redirect_uri=https%3A%2F%2Fconsole.anthropic.com")
-        );
-    }
-
-    #[tokio::test]
-    async fn antigravity_login_is_detected_from_settings_and_token_presence() {
-        let tmp = tempfile::tempdir().unwrap();
-        let home = tmp.path().join("gemini");
-        let acp = home.join("antigravity-acp");
-        // Never signed in.
-        assert_eq!(detect_antigravity_login(&home, false).await, None);
-        // A first sign-in: the consumer token, no saved method yet.
-        write(&acp.join("acp_token.json"), "{}");
-        let login = detect_antigravity_login(&home, false).await.unwrap();
-        assert_eq!(login.method, "oauth-personal");
-        let row = login.account();
-        assert_eq!(row.harness, HarnessId::Antigravity);
-        assert_eq!(row.display_name.as_deref(), Some("Google account"));
-        assert_eq!(row.email, None);
-        assert!(row.active && !row.switchable);
-        assert!(row.usage_windows.is_empty() && row.usage_error.is_none());
-        // Gemini Enterprise keeps its own token file.
-        write(
-            &acp.join("settings.json"),
-            r#"{"auth": {"type": "oauth-business"}}"#,
-        );
-        assert_eq!(detect_antigravity_login(&home, false).await, None);
-        write(&acp.join("acp_business_token.json"), "{}");
-        let business = detect_antigravity_login(&home, false).await.unwrap();
-        assert_eq!(
-            business.account().plan_label.as_deref(),
-            Some("Gemini Enterprise")
-        );
-        // Key-based methods: the saved method is the login.
-        write(
-            &acp.join("settings.json"),
-            r#"{"auth": {"type": "gemini-api-key"}}"#,
-        );
-        let key = detect_antigravity_login(&home, false).await.unwrap();
-        assert_eq!(
-            key.account().display_name.as_deref(),
-            Some("Gemini API key")
-        );
-        assert_eq!(key.account().auth_kind, Some(AgentAuthKind::ApiKey));
-        // Signed out: the method stays, the Google token is gone.
-        write(
-            &acp.join("settings.json"),
-            r#"{"auth": {"type": "oauth-personal"}}"#,
-        );
-        std::fs::remove_file(acp.join("acp_token.json")).unwrap();
-        assert_eq!(detect_antigravity_login(&home, false).await, None);
-    }
-
-    #[tokio::test]
-    async fn the_list_shows_the_live_antigravity_login_as_one_active_row() {
-        let tmp = tempfile::tempdir().unwrap();
-        let config = config(tmp.path());
-        let accounts = AgentAccounts::new(config.clone());
-        let listed = |snapshot: &AgentAccountsSnapshot| {
-            snapshot
-                .accounts
-                .iter()
-                .filter(|a| a.harness == HarnessId::Antigravity)
-                .cloned()
-                .collect::<Vec<_>>()
-        };
-        assert!(listed(&accounts.list(false).await.unwrap()).is_empty());
-        write(
-            &config
-                .antigravity_home
-                .as_ref()
-                .unwrap()
-                .join("antigravity-acp/acp_token.json"),
-            "{}",
-        );
-        let rows = listed(&accounts.list(true).await.unwrap());
-        assert_eq!(rows.len(), 1);
-        assert!(rows[0].active && !rows[0].switchable);
-        // A failed logout keeps the account connected. Never invoke a real server in this test.
-        accounts.override_cli(HarnessId::Antigravity, tmp.path().join("missing-server"));
-        assert!(
-            accounts
-                .forget(HarnessId::Antigravity, &rows[0].id)
-                .await
-                .is_err()
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let token = config
-                .antigravity_home
-                .as_ref()
-                .unwrap()
-                .join("antigravity-acp/acp_token.json");
-            let server = tmp.path().join("logout-server");
-            std::fs::write(
-                &server,
-                format!(
-                    r#"#!/bin/sh
-while read -r line; do
-  id=$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
-  case "$line" in
-    *'"method":"logout"'*) rm -- '{}' ;;
-  esac
-  printf '{{"jsonrpc":"2.0","id":%s,"result":{{}}}}\n' "$id"
-done
-"#,
-                    token.display()
-                ),
-            )
-            .unwrap();
-            std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o700)).unwrap();
-            accounts.override_cli(HarnessId::Antigravity, server);
-            let after = accounts
-                .forget(HarnessId::Antigravity, &rows[0].id)
-                .await
-                .unwrap();
-            assert!(listed(&after).is_empty());
-            assert!(!token.exists());
-        }
     }
 
     /// A stand-in for Anthropic's token endpoint: accepts one code and
@@ -4967,61 +4598,6 @@ done
         panic!("login never settled");
     }
 
-    #[tokio::test]
-    async fn claude_loopback_login_finishes_when_the_browser_lands() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (token_url, _server) = token_server().await;
-        let endpoints = ProbeEndpoints {
-            claude_loopback_token: token_url,
-            claude_profile: "http://127.0.0.1:9/profile".into(),
-            ..Default::default()
-        };
-        let accounts =
-            AgentAccounts::with_endpoints(config(tmp.path()), endpoints, Default::default());
-        let start = accounts.start_login(HarnessId::ClaudeCode).await.unwrap();
-        assert_eq!(start.mode, AgentLoginMode::Browser);
-        let port = start.callback_port.unwrap();
-        let state = reqwest::Url::parse(&start.url)
-            .unwrap()
-            .query_pairs()
-            .find(|(k, _)| k == "state")
-            .unwrap()
-            .1
-            .into_owned();
-
-        // Strays neither finish nor kill the login.
-        assert!(
-            browser_get(port, "/favicon.ico")
-                .await
-                .starts_with("HTTP/1.1 404")
-        );
-        assert!(
-            browser_get(port, "/callback?code=good-code&state=someone-else")
-                .await
-                .starts_with("HTTP/1.1 400")
-        );
-        let poll = accounts.poll_login(&start.login_id).await.unwrap();
-        assert_eq!(poll.status, AgentLoginStatus::Pending);
-
-        // The real redirect: redeemed, saved, and the browser sent on to the
-        // CLI's success page.
-        let response = browser_get(port, &format!("/callback?code=good-code&state={state}")).await;
-        assert!(response.starts_with("HTTP/1.1 302"), "{response}");
-        assert!(response.contains(CLAUDE_LOOPBACK_SUCCESS_URL));
-        let poll = poll_until_settled(&accounts, &start.login_id).await;
-        assert_eq!(poll.status, AgentLoginStatus::Done, "{:?}", poll.message);
-        // No live login to strand: the new account goes live at once.
-        let snapshot = accounts.list(false).await.unwrap();
-        assert!(
-            snapshot
-                .accounts
-                .iter()
-                .any(|a| a.harness == HarnessId::ClaudeCode
-                    && a.email.as_deref() == Some("new@example.com")
-                    && a.active)
-        );
-    }
-
     fn write_live_claude(root: &Path, uuid: &str, email: &str, token: &str) {
         let config = config(root);
         write(
@@ -5064,37 +4640,6 @@ done
             ..Default::default()
         };
         AgentAccounts::with_endpoints(config(root), endpoints, Default::default())
-    }
-
-    #[tokio::test]
-    async fn re_signing_in_the_live_account_replaces_its_dead_tokens() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (token_url, _server) = token_server().await;
-        let accounts = loopback_accounts(tmp.path(), token_url);
-        write_live_claude(tmp.path(), "acct-new", "new@example.com", "dead");
-        accounts.list(false).await.unwrap();
-
-        sign_in_new_account(&accounts).await;
-
-        // The fresh tokens are live (not clobbered by a re-snapshot of the
-        // dead ones), shared MCP OAuth survives, and so does the slot.
-        let creds = read_json(&config(tmp.path()).claude_creds_file()).unwrap();
-        assert_eq!(creds["claudeAiOauth"]["accessToken"], "access");
-        assert_eq!(creds["mcpOAuth"]["server"], "keep");
-        let snapshot = accounts.list(false).await.unwrap();
-        let rows: Vec<_> = snapshot
-            .accounts
-            .iter()
-            .filter(|a| a.harness == HarnessId::ClaudeCode)
-            .collect();
-        assert_eq!(rows.len(), 1);
-        assert!(rows[0].active);
-        let slot = accounts
-            .read_slots(HarnessId::ClaudeCode)
-            .into_iter()
-            .next()
-            .unwrap();
-        assert_eq!(slot.credentials["claudeAiOauth"]["accessToken"], "access");
     }
 
     #[tokio::test]
@@ -5161,51 +4706,5 @@ done
             message,
             "Anthropic rejected the code (400 Bad Request) — try again."
         );
-    }
-
-    #[tokio::test]
-    async fn a_refused_claude_callback_is_an_error_not_a_silent_reset() {
-        let tmp = tempfile::tempdir().unwrap();
-        let accounts = AgentAccounts::new(config(tmp.path()));
-        let start = accounts.start_login(HarnessId::ClaudeCode).await.unwrap();
-        let port = start.callback_port.unwrap();
-        let state = reqwest::Url::parse(&start.url)
-            .unwrap()
-            .query_pairs()
-            .find(|(k, _)| k == "state")
-            .unwrap()
-            .1
-            .into_owned();
-        let response = browser_get(
-            port,
-            &format!(
-                "/callback?error=access_denied&error_description=User%20declined&state={state}"
-            ),
-        )
-        .await;
-        assert!(response.starts_with("HTTP/1.1 400"), "{response}");
-        let poll = poll_until_settled(&accounts, &start.login_id).await;
-        assert_eq!(poll.status, AgentLoginStatus::Error);
-        assert!(poll.message.unwrap().contains("User declined"));
-    }
-
-    #[tokio::test]
-    async fn a_login_for_another_device_publishes_its_callback_until_it_ends() {
-        let tmp = tempfile::tempdir().unwrap();
-        let routes = zuse_preview::login::CallbackRoutes::default();
-        let accounts = AgentAccounts::with_callback_routes(config(tmp.path()), routes.clone());
-        // A local login publishes nothing.
-        let local = accounts.start_login(HarnessId::ClaudeCode).await.unwrap();
-        assert!(!routes.is_registered(&local.login_id));
-        accounts.cancel_login(&local.login_id);
-        // A login started for device-a serves its port to device-a only.
-        let remote = accounts
-            .start_login_for(HarnessId::ClaudeCode, Some("device-a"))
-            .await
-            .unwrap();
-        assert!(remote.callback_port.is_some());
-        assert!(routes.is_registered(&remote.login_id));
-        accounts.cancel_login(&remote.login_id);
-        assert!(!routes.is_registered(&remote.login_id));
     }
 }

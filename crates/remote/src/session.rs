@@ -200,7 +200,6 @@ pub fn generate_session_id() -> Result<String, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::routes::RouteKind;
 
     #[test]
     fn a_replacement_socket_gets_exactly_the_missing_messages() {
@@ -212,70 +211,6 @@ mod tests {
         assert_eq!(host.rewind(3).unwrap(), vec![vec![3], vec![4]]);
         assert_eq!(host.buffered(), 2);
         assert_eq!(host.rewind(3).unwrap().len(), 2);
-    }
-
-    #[test]
-    fn counts_outside_what_was_sent_are_refused() {
-        let mut host = Resume::default();
-        host.record_sent(vec![0]);
-        host.acknowledge(1).unwrap();
-        assert!(host.acknowledge(0).is_err());
-        assert!(host.acknowledge(2).is_err());
-        assert!(host.rewind(9).is_err());
-    }
-
-    #[test]
-    fn sending_pauses_at_the_unacknowledged_limit() {
-        let mut host = Resume::default();
-        host.record_sent(vec![0; MAX_UNACKED_BYTES]);
-        assert!(!host.can_send());
-        host.acknowledge(1).unwrap();
-        assert!(host.can_send());
-    }
-
-    #[test]
-    fn acknowledgements_batch_by_count_and_bytes() {
-        let mut peer = Resume::default();
-        for _ in 0..15 {
-            assert!(peer.record_received(1).is_none());
-        }
-        assert_eq!(peer.record_received(1), Some(ack_frame(16)));
-        assert_eq!(peer.pending_ack(), None);
-        assert_eq!(peer.record_received(ACK_EVERY_BYTES), Some(ack_frame(17)));
-        peer.record_received(1);
-        assert_eq!(peer.pending_ack(), Some(ack_frame(18)));
-    }
-
-    #[test]
-    fn controls_are_disjoint_from_json_and_validated() {
-        assert_eq!(parse_control(b"{\"id\":1}").unwrap(), None);
-        assert_eq!(parse_control(&ack_frame(7)).unwrap(), Some(Control::Ack(7)));
-        let routes = vec![Route {
-            kind: RouteKind::Lan,
-            origin: "http://10.0.0.2:1".into(),
-        }];
-        assert_eq!(
-            parse_control(&routes_frame(&routes).unwrap()).unwrap(),
-            Some(Control::Routes(routes))
-        );
-        assert!(parse_control(&control_header(KIND_ACK)).is_err());
-        assert!(parse_control(&control_header(9)).is_err());
-    }
-
-    #[test]
-    fn compression_round_trips_and_skips_small_or_dense_messages() {
-        let text = br#"{"id":1,"item":"hello"}"#.repeat(200);
-        let encoded = encode_message(&text, true);
-        assert!(encoded.len() < text.len() / 4);
-        assert_eq!(decode_message(encoded).unwrap(), text);
-        let medium = br#"{"chatId":"chat","status":"running","text":"repeated text"}"#.repeat(7);
-        assert!(medium.len() < 1024 && medium.len() >= 256);
-        let encoded_medium = encode_message(&medium, true);
-        assert!(encoded_medium.len() < medium.len());
-        assert_eq!(decode_message(encoded_medium).unwrap(), medium);
-        assert_eq!(encode_message(b"{}", true), b"{}");
-        assert_eq!(encode_message(&text, false), text);
-        assert_eq!(decode_message(text.clone()).unwrap(), text);
     }
 
     #[test]

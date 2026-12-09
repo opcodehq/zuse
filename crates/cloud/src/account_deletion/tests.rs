@@ -1,0 +1,730 @@
+use super::*;
+use crate::{auth::Identity, crypto::MasterKey, gateway::Hub, store::Store, tickets::TicketSigner};
+use axum::{
+    body::Body,
+    http::{Request, StatusCode},
+};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use serde_json::json;
+use std::{
+    collections::{BTreeSet, HashSet},
+    sync::Mutex,
+};
+use tower::ServiceExt;
+
+/// A person who can sign in until they ask to be deleted.
+#[derive(Default)]
+struct People {
+    refused: Mutex<HashSet<String>>,
+    deleted: Mutex<Vec<String>>,
+    unavailable: std::sync::atomic::AtomicBool,
+}
+#[async_trait::async_trait]
+impl Identity for People {
+    async fn verify(&self, token: &str) -> Result<Principal, ApiError> {
+        if token == "invalid" {
+            return Err(ApiError::unauthorized("invalid_workos_token"));
+        }
+        let account_id = format!("user-{token}");
+        if self.refused.lock().unwrap().contains(&account_id) {
+            return Err(ApiError::unauthorized(DELETED));
+        }
+        Ok(Principal { account_id })
+    }
+    async fn membership(&self, _: &str, _: &str) -> Result<crate::auth::Membership, ApiError> {
+        Err(ApiError::forbidden("organization_access_denied"))
+    }
+    fn refuse(&self, account: &str) {
+        self.refused.lock().unwrap().insert(account.into());
+    }
+    async fn delete_account(&self, account: &str) -> Result<(), ApiError> {
+        if self.unavailable.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(ApiError::unavailable("workos_auth_unavailable"));
+        }
+        self.deleted.lock().unwrap().push(account.into());
+        Ok(())
+    }
+}
+
+struct Objects;
+#[async_trait::async_trait]
+impl crate::objects::Objects for Objects {
+    async fn get(&self, _: &str) -> Result<Option<Vec<u8>>, ApiError> {
+        Ok(None)
+    }
+    async fn put(&self, _: &str, _: &[u8]) -> Result<(), ApiError> {
+        Ok(())
+    }
+    fn supports_purge(&self) -> bool {
+        true
+    }
+    async fn purge_prefix(&self, _: &str) -> Result<bool, ApiError> {
+        Ok(true)
+    }
+}
+
+#[derive(Default)]
+struct PublicationObjects {
+    keys: Mutex<std::collections::BTreeMap<String, Vec<u8>>>,
+    fail: std::sync::atomic::AtomicBool,
+    purged: Mutex<Vec<String>>,
+}
+#[async_trait::async_trait]
+impl crate::objects::Objects for PublicationObjects {
+    async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, ApiError> {
+        Ok(self.keys.lock().unwrap().get(key).cloned())
+    }
+    async fn put(&self, key: &str, bytes: &[u8]) -> Result<(), ApiError> {
+        self.keys.lock().unwrap().insert(key.into(), bytes.into());
+        Ok(())
+    }
+    fn supports_purge(&self) -> bool {
+        true
+    }
+    async fn purge_prefix(&self, prefix: &str) -> Result<bool, ApiError> {
+        self.purged.lock().unwrap().push(prefix.into());
+        if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(ApiError::unavailable("publication_fixture_unavailable"));
+        }
+        assert!(prefix.starts_with("publications/"));
+        let mut keys = self.keys.lock().unwrap();
+        let existed = keys.keys().any(|key| key.starts_with(prefix));
+        keys.retain(|key, _| !key.starts_with(prefix));
+        Ok(!existed)
+    }
+}
+
+struct Fixture {
+    admin: PgPool,
+    schema: String,
+    pool: PgPool,
+    people: Arc<People>,
+    state: AppState,
+    deletions: Arc<AccountDeletions>,
+    publication_objects: Arc<PublicationObjects>,
+}
+impl Fixture {
+    /// Every migration, so a new table is seen by these tests on the day it is added.
+    async fn new() -> Self {
+        let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").unwrap();
+        assert!(matches!(
+            reqwest::Url::parse(&url).unwrap().host_str(),
+            Some("localhost" | "127.0.0.1" | "::1")
+        ));
+        let admin = PgPool::connect(&url).await.unwrap();
+        let schema = format!("account_deletion_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+            .execute(&admin)
+            .await
+            .unwrap();
+        let scope = schema.clone();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(6)
+            .after_connect(move |c, _| {
+                let scope = scope.clone();
+                Box::pin(async move {
+                    sqlx::query(&format!("SET search_path={scope}"))
+                        .execute(c)
+                        .await?;
+                    Ok(())
+                })
+            })
+            .connect(&url)
+            .await
+            .unwrap();
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/migrations");
+        let mut files: Vec<_> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            // Superseded by 0027 and never installed.
+            .filter(|path| !path.ends_with("0022_computer_recreations.sql"))
+            .filter(|path| path.extension().is_some_and(|e| e == "sql"))
+            .collect();
+        files.sort();
+        for file in files {
+            sqlx::raw_sql(&std::fs::read_to_string(&file).unwrap())
+                .execute(&pool)
+                .await
+                .unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        }
+        let key = ed25519_dalek::SigningKey::from_bytes(&[71; 32]);
+        let jwk = json!({"kty":"OKP","crv":"Ed25519","d":URL_SAFE_NO_PAD.encode([71;32]),"x":URL_SAFE_NO_PAD.encode(key.verifying_key().as_bytes())});
+        let mut runtime = crate::runtime::RuntimeControl::from_pool(
+            pool.clone(),
+            MasterKey::parse(&URL_SAFE_NO_PAD.encode([72; 32])).unwrap(),
+            TicketSigner::from_jwk(&jwk.to_string(), "https://api.example.test").unwrap(),
+        )
+        .with_transcript_objects(Arc::new(Objects));
+        let publication_objects = Arc::new(PublicationObjects::default());
+        runtime.publications = Some(crate::publications::Config::for_test(
+            publication_objects.clone(),
+        ));
+        let deletions = AccountDeletions::open(pool.clone()).await.unwrap().unwrap();
+        let people = Arc::new(People::default());
+        let mut store = Store::from_pool(pool.clone());
+        store.account_deletions = Some(deletions.clone());
+        let state = AppState {
+            store,
+            identity: people.clone(),
+            organizations_enabled: false,
+            organization_ids: Arc::new(vec![]),
+            runtime: Some(Arc::new(runtime)),
+            gateway: Arc::new(Hub::default()),
+        };
+        Self {
+            admin,
+            schema,
+            pool,
+            people,
+            state,
+            deletions,
+            publication_objects,
+        }
+    }
+    async fn close(self) {
+        self.pool.close().await;
+        sqlx::query(&format!("DROP SCHEMA {} CASCADE", self.schema))
+            .execute(&self.admin)
+            .await
+            .unwrap();
+    }
+    async fn run(&self, sql: &str) {
+        sqlx::raw_sql(sql)
+            .execute(&self.pool)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    async fn count(&self, sql: &str) -> i64 {
+        sqlx::query_scalar(sql).fetch_one(&self.pool).await.unwrap()
+    }
+    async fn text(&self, sql: &str) -> Option<String> {
+        sqlx::query_scalar(sql).fetch_one(&self.pool).await.unwrap()
+    }
+    async fn names(&self, sql: &str) -> BTreeSet<String> {
+        sqlx::query_scalar(sql)
+            .bind(&self.schema)
+            .fetch_all(&self.pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .collect()
+    }
+    /// One account's project, finished build, chat, usage and links.
+    async fn seed(&self, name: &str) {
+        let account = format!("user-{name}");
+        self.run(&format!("
+INSERT INTO api_cloud_projects(project_id,account_id,repository_identity,repository_url,display_name,default_branch,visibility,git_connection_kind,cloud_environment,configuration_digest,state,idempotency_key,created_at,updated_at) VALUES('p-{name}','{account}','github.com/{name}/private','https://github.com/{name}/private','{name} private','main','private','github','{{\"setup\":\"secret\"}}','x','ready','k-{name}',1,1);
+INSERT INTO api_devices(device_id,account_id,platform,dpop_thumbprint,updated_at) VALUES('d-{name}','{account}','ios','t-{name}',1);
+INSERT INTO zuse_rust_github_users(actor_id,updated_at) VALUES('{account}',1);
+")).await;
+    }
+    async fn delete(&self, token: &str) -> (StatusCode, serde_json::Value) {
+        let response = crate::routes::router(self.state.clone(), vec![])
+            .oneshot(
+                Request::delete("/v1/account")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+    /// The next pass, `after` milliseconds from now.
+    async fn pass(&self, after: i64) {
+        self.run("UPDATE zuse_rust_account_deletions SET next_attempt_at=0")
+            .await;
+        assert!(
+            self.deletions
+                .run_once(&self.state, now() + after)
+                .await
+                .unwrap()
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn every_account_table_is_deleted_or_kept_on_purpose() {
+    let f = Fixture::new().await;
+    let owned = f.names("SELECT DISTINCT table_name::text FROM information_schema.columns WHERE table_schema=$1 AND column_name IN ('account_id','owner_id','actor_id','subject','tenant_id','credential_owner_id')").await;
+    let listed: BTreeSet<String> = ACCESS
+        .iter()
+        .chain(RECORDS)
+        .map(|(table, _)| *table)
+        .chain(KEPT.iter().copied())
+        .map(str::to_owned)
+        .collect();
+    let missing: Vec<_> = owned.difference(&listed).collect();
+    assert!(
+        missing.is_empty(),
+        "say what an account deletion does with {missing:?}"
+    );
+    let unknown: Vec<_> = listed.difference(&owned).collect();
+    assert!(unknown.is_empty(), "no such account table: {unknown:?}");
+    for (table, column) in ACCESS.iter().chain(RECORDS) {
+        let known: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2 AND column_name=$3)")
+            .bind(&f.schema).bind(table).bind(column).fetch_one(&f.pool).await.unwrap();
+        assert!(known, "{table}.{column}");
+        assert!(!KEPT.contains(table), "{table} is both deleted and kept");
+        // Tables added after 0065 grant the app role DELETE in their own
+        // migration.
+        let later = [
+            (
+                "zuse_rust_provider_connections",
+                include_str!("../../migrations/0067_provider_connections.sql"),
+            ),
+            ("zuse_rust_publications", crate::publications::MIGRATION),
+        ];
+        assert!(
+            MIGRATION.contains(&format!("'{table}'"))
+                || later.iter().any(|(name, sql)| *name == *table
+                    && sql.contains(&format!(
+                        "GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE %I.{table} TO"
+                    ))),
+            "0065 must let the app role delete from {table}"
+        );
+    }
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn rows_are_deleted_before_the_rows_they_reference() {
+    let f = Fixture::new().await;
+    let links: Vec<(String, String)> = sqlx::query_as("SELECT DISTINCT child.relname::text,parent.relname::text FROM pg_constraint k JOIN pg_class child ON child.oid=k.conrelid JOIN pg_class parent ON parent.oid=k.confrelid JOIN pg_namespace n ON n.oid=child.relnamespace WHERE k.contype='f' AND k.confdeltype IN ('a','r') AND n.nspname=$1 AND child.oid<>parent.oid")
+        .bind(&f.schema).fetch_all(&f.pool).await.unwrap();
+    let place = |table: &str| {
+        // Deleted through its request, ahead of both lists.
+        if matches!(
+            table,
+            "zuse_rust_project_preparation_keys"
+                | "zuse_rust_publication_versions"
+                | "zuse_rust_publication_audit"
+        ) {
+            return Some((0, 0));
+        }
+        let index = |list: &[(&str, &str)]| {
+            (
+                list.iter().position(|(t, _)| *t == table),
+                list.iter().rposition(|(t, _)| *t == table),
+            )
+        };
+        match (index(ACCESS), index(RECORDS)) {
+            ((Some(first), Some(last)), _) => Some((first + 1, last + 1)),
+            (_, (Some(first), Some(last))) => {
+                Some((first + 1 + ACCESS.len(), last + 1 + ACCESS.len()))
+            }
+            _ => None,
+        }
+    };
+    for (child, parent) in links {
+        if let Some((first, _)) = place(&parent) {
+            let (_, last) = place(&child).unwrap_or_else(|| panic!("{child} blocks {parent}"));
+            assert!(last < first, "{child} must go before {parent}");
+        }
+    }
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_request_is_durable_repeatable_and_signs_the_person_out() {
+    let f = Fixture::new().await;
+    let (status, body) = f.delete("invalid").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(
+        f.count("SELECT count(*) FROM zuse_rust_account_deletions")
+            .await,
+        0
+    );
+    for _ in 0..2 {
+        let (status, body) = f.delete("alice").await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(body, json!({"cleanupPending":true}));
+    }
+    assert_eq!(
+        f.deletions.refused(now()).await.unwrap(),
+        ["user-alice".to_owned()]
+    );
+    assert_eq!(
+        f.people.verify("alice").await.unwrap_err().code,
+        DELETED,
+        "the person's sign-in stops working at once"
+    );
+    assert!(f.people.verify("bob").await.is_ok());
+    // A team is never an account.
+    assert!(f.deletions.request("organization:team", 1).await.is_err());
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn everything_goes_except_billing_and_other_people() {
+    let f = Fixture::new().await;
+    f.seed("alice").await;
+    f.seed("bob").await;
+    f.run("
+INSERT INTO api_cloud_project_builds(build_id,project_id,account_id,provider,source_commit,template_version,configuration_digest,log_text,state,idempotency_key,next_action_at,created_at,updated_at) VALUES('b-alice','p-alice','user-alice','boxd','abc','1','x','private log','ready','k',1,1,1);
+INSERT INTO api_cloud_workspaces(workspace_id,account_id,project_id,build_id,provider,chat_id,initial_session_id,branch,base_ref,state,desired_state,status_code,idempotency_key,request_config,next_action_at,created_at,updated_at,last_activity_at,managed_release_id) VALUES('ws-alice','user-alice','p-alice','b-alice','boxd','c','s','secret-branch','main','ready','ready','ready','k','{\"runtimeGeneration\":1,\"gatewayEpoch\":1,\"runtimeRpcProtocol\":\"PROTOCOL\"}',1,1,1,1,NULL);
+INSERT INTO zuse_rust_control_owners VALUES('workspace','ws-alice','rust',1,1);
+INSERT INTO api_cloud_workspace_usage(event_id,workspace_id,account_id,provider,kind,quantity,occurred_at,created_at) VALUES('u','ws-alice','user-alice','boxd','runtime-seconds',60,1,1);
+".replace("PROTOCOL", zuse_protocol::cloud_gateway::RUST_RPC).as_str()).await;
+    f.people
+        .unavailable
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    f.delete("alice").await;
+
+    // The sign-in provider is down: everything else still happens.
+    f.pass(0).await;
+    assert_eq!(
+        f.text("SELECT last_error_code FROM zuse_rust_account_deletions")
+            .await
+            .as_deref(),
+        Some("workos_auth_unavailable")
+    );
+    assert_eq!(
+        f.text("SELECT waiting_on FROM zuse_rust_account_deletions")
+            .await
+            .as_deref(),
+        Some("sign-in,cloud-computers,images,settling")
+    );
+    assert_eq!(
+        f.count("SELECT count(*) FROM api_devices WHERE account_id='user-alice'")
+            .await,
+        0
+    );
+    assert_eq!(
+        f.text("SELECT desired_state FROM api_cloud_workspaces WHERE workspace_id='ws-alice'")
+            .await
+            .as_deref(),
+        Some("deleted"),
+        "the computer's own deletion is under way"
+    );
+    assert_eq!(f.count("SELECT count(*) FROM zuse_rust_jobs WHERE kind='workspace-delete' AND resource_id='ws-alice'").await, 1);
+
+    // It comes back, but the computer isn't gone yet.
+    f.people
+        .unavailable
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    f.pass(SETTLE_MS).await;
+    f.pass(SETTLE_MS).await;
+    assert_eq!(
+        *f.people.deleted.lock().unwrap(),
+        ["user-alice"],
+        "a step done at another company is not repeated"
+    );
+    assert_eq!(
+        f.text("SELECT waiting_on FROM zuse_rust_account_deletions")
+            .await
+            .as_deref(),
+        Some("cloud-computers,images")
+    );
+    assert_eq!(
+        f.count("SELECT count(*) FROM zuse_rust_account_deletions WHERE completed_at IS NULL")
+            .await,
+        1
+    );
+
+    f.run("UPDATE api_cloud_workspaces SET state='deleted'")
+        .await;
+    f.pass(SETTLE_MS).await;
+    assert_eq!(
+        f.count("SELECT count(*) FROM zuse_rust_account_deletions WHERE completed_at IS NOT NULL AND waiting_on IS NULL").await,
+        1
+    );
+    for (table, column) in ACCESS.iter().chain(RECORDS) {
+        assert_eq!(
+            f.count(&format!(
+                "SELECT count(*) FROM {table} WHERE {column}='user-alice'"
+            ))
+            .await,
+            0,
+            "{table}"
+        );
+    }
+    assert_eq!(
+        f.text("SELECT concat_ws('|',repository_identity,repository_url,display_name,default_branch,cloud_environment::text,idempotency_key) FROM api_cloud_projects WHERE account_id='user-alice'").await.as_deref(),
+        Some("deleted:p-alice||||{}|deleted:p-alice")
+    );
+    assert_eq!(
+        f.count("SELECT count(*) FROM api_cloud_project_builds WHERE log_text IS NULL AND source_commit IS NULL").await,
+        1
+    );
+    assert_eq!(
+        f.count("SELECT count(*) FROM api_cloud_workspace_usage WHERE account_id='user-alice'")
+            .await,
+        1,
+        "what was billed stays on record"
+    );
+    // Nobody else is touched.
+    for sql in [
+        "SELECT count(*) FROM api_devices WHERE account_id='user-bob'",
+        "SELECT count(*) FROM zuse_rust_github_users WHERE actor_id='user-bob'",
+        "SELECT count(*) FROM api_cloud_projects WHERE account_id='user-bob' AND included AND display_name='bob private'",
+    ] {
+        assert_eq!(f.count(sql).await, 1, "{sql}");
+    }
+    assert!(!f.deletions.run_once(&f.state, now()).await.unwrap());
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_paying_account_keeps_its_sign_in_until_the_subscription_ends() {
+    let f = Fixture::new().await;
+    f.run("INSERT INTO api_stripe_customers(account_id,customer_id,created_at) VALUES('user-alice','cus_alice',1)").await;
+    f.delete("alice").await;
+    f.pass(SETTLE_MS).await;
+    assert_eq!(
+        f.text("SELECT waiting_on FROM zuse_rust_account_deletions")
+            .await
+            .as_deref(),
+        Some("subscription,sign-in")
+    );
+    assert_eq!(
+        f.text("SELECT last_error_code FROM zuse_rust_account_deletions")
+            .await
+            .as_deref(),
+        Some("billing_provider_unavailable")
+    );
+    assert!(f.people.deleted.lock().unwrap().is_empty());
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn publications_are_revoked_immediately_and_purged_after_upload_grants_expire() {
+    use std::sync::atomic::Ordering;
+    let f = Fixture::new().await;
+    let publication = uuid::Uuid::new_v4().to_string();
+    let bob = uuid::Uuid::new_v4().to_string();
+    let team = uuid::Uuid::new_v4().to_string();
+    for (id, owner) in [
+        (&publication, "user-alice"),
+        (&bob, "user-bob"),
+        (&team, "organization:team"),
+    ] {
+        sqlx::query("INSERT INTO zuse_rust_publications(publication_id,owner_id,workspace_id,source_policy,name,hostname,access_audience,access_team_domain,recipients,visibility,state,active_version_id,created_at,updated_at) VALUES($1,$2,'retired-workspace','{}','Report',$3,'audience','https://team.cloudflareaccess.com','[\"user-alice\"]','private','active',$1,1,1)").bind(id).bind(owner).bind(format!("p-{id}.publish.example")).execute(&f.pool).await.unwrap();
+        sqlx::query("INSERT INTO zuse_rust_publication_versions(version_id,publication_id,request_id,fingerprint,manifest,size_bytes,base_revision,state,created_at) VALUES($1,$1,$1,'digest',$2,5,1,'committed',1)").bind(id).bind(json!([{"path":"report.pdf","sha256":"a".repeat(64),"size":5,"contentType":"application/pdf"}])).execute(&f.pool).await.unwrap();
+        sqlx::query("INSERT INTO zuse_rust_publication_audit(publication_id,request_id,action,fingerprint,actor_id,revision,result,created_at) VALUES($1,$1,'commit','digest',$2,1,'{}',1)").bind(id).bind(owner).execute(&f.pool).await.unwrap();
+        f.publication_objects.keys.lock().unwrap().insert(
+            format!("publications/{id}/versions/{id}/0"),
+            b"bytes".to_vec(),
+        );
+    }
+    sqlx::query("UPDATE zuse_rust_publications SET visibility='public' WHERE publication_id=$1")
+        .bind(&publication)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let runtime = f.state.runtime.as_ref().unwrap();
+    let host = format!("p-{publication}.publish.example");
+    assert_eq!(
+        runtime.publication_resolve(&host, "/").await.unwrap()["visibility"],
+        "public"
+    );
+    let authorize = || {
+        Request::builder()
+            .method("POST")
+            .uri("/v1/cloud/publications/authorize")
+            .header(
+                "authorization",
+                "Bearer service-token-000000000000000000000000000",
+            )
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"publicationId":bob,"actorId":"user-alice"}).to_string(),
+            ))
+            .unwrap()
+    };
+    assert_eq!(
+        crate::routes::router(f.state.clone(), vec![])
+            .oneshot(authorize())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    let requested = now();
+    f.deletions.request("user-alice", requested).await.unwrap();
+    let deadline: i64 = sqlx::query_scalar(
+        "SELECT upload_expires_at FROM zuse_rust_publications WHERE publication_id=$1",
+    )
+    .bind(&publication)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        deadline,
+        requested + i64::from(zuse_protocol::cloud_assets::LINK_EXPIRES_SECS) * 1000
+    );
+    f.deletions
+        .request("user-alice", requested + 5000)
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT upload_expires_at FROM zuse_rust_publications WHERE publication_id=$1"
+        )
+        .bind(&publication)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap(),
+        deadline,
+        "retry does not extend upload-grant settlement forever"
+    );
+    assert!(runtime.publication_resolve(&host, "/").await.is_err());
+    assert_eq!(
+        crate::routes::router(f.state.clone(), vec![])
+            .oneshot(authorize())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN,
+        "a recipient's old Access JWT does not survive their deletion request"
+    );
+    // Recreate the effect of a transaction admitted before account deletion.
+    sqlx::query("UPDATE zuse_rust_publications SET state='active' WHERE publication_id=$1")
+        .bind(&publication)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        runtime
+            .publication_resolve(&host, "/")
+            .await
+            .unwrap_err()
+            .code,
+        DELETED
+    );
+    assert_eq!(
+        runtime
+            .publication_authorization_row(&publication)
+            .await
+            .unwrap_err()
+            .code,
+        DELETED
+    );
+    assert_eq!(
+        runtime
+            .publication_activate(
+                &personal("user-alice"),
+                &publication,
+                zuse_protocol::publications::ActivateRequest {
+                    version_id: publication.clone(),
+                    request_id: uuid::Uuid::new_v4().to_string(),
+                    expected_revision: 2
+                }
+            )
+            .await
+            .unwrap_err()
+            .code,
+        DELETED
+    );
+    assert_eq!(
+        f.deletions
+            .finish("user-alice", deadline)
+            .await
+            .unwrap_err()
+            .code,
+        "publication_cleanup_pending"
+    );
+    assert!(
+        !f.deletions
+            .remove_publications(&f.state, "user-alice", deadline - 1)
+            .await
+            .unwrap()
+    );
+    assert!(f.publication_objects.purged.lock().unwrap().is_empty());
+    // A previously issued conditional PUT can finish during its remaining lease.
+    f.publication_objects.keys.lock().unwrap().insert(
+        format!("publications/{publication}/versions/{publication}/1"),
+        b"late upload".to_vec(),
+    );
+    let settled = deadline + SETTLE_MS;
+    assert!(
+        !f.deletions
+            .remove_publications(&f.state, "user-alice", settled - 1)
+            .await
+            .unwrap()
+    );
+    f.publication_objects.fail.store(true, Ordering::SeqCst);
+    assert_eq!(
+        f.deletions
+            .remove_publications(&f.state, "user-alice", settled)
+            .await
+            .unwrap_err()
+            .code,
+        "publication_fixture_unavailable"
+    );
+    assert_eq!(
+        f.count("SELECT count(*) FROM zuse_rust_publications WHERE owner_id='user-alice'")
+            .await,
+        1
+    );
+    f.publication_objects.fail.store(false, Ordering::SeqCst);
+    assert!(
+        !f.deletions
+            .remove_publications(&f.state, "user-alice", settled)
+            .await
+            .unwrap(),
+        "the first purge only deletes a bounded page"
+    );
+    assert!(
+        f.deletions
+            .remove_publications(&f.state, "user-alice", settled)
+            .await
+            .unwrap(),
+        "a subsequent empty listing proves completion"
+    );
+    assert_eq!(
+        f.count("SELECT count(*) FROM zuse_rust_publications WHERE owner_id='user-alice'")
+            .await,
+        0
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM zuse_rust_publication_versions WHERE publication_id=$1"
+        )
+        .bind(&publication)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM zuse_rust_publication_audit WHERE publication_id=$1"
+        )
+        .bind(&publication)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        f.publication_objects.keys.lock().unwrap().len(),
+        2,
+        "another person and the organization retain their bytes"
+    );
+    assert!(
+        f.publication_objects
+            .purged
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|prefix| prefix == &format!("publications/{publication}/"))
+    );
+    f.deletions.finish("user-alice", settled).await.unwrap();
+    assert_eq!(
+        f.count("SELECT count(*) FROM zuse_rust_account_deletions WHERE completed_at IS NOT NULL")
+            .await,
+        1
+    );
+    f.close().await;
+}

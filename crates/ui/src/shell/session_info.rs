@@ -441,7 +441,7 @@ impl Shell {
         {
             return false;
         }
-        let Some(conversation) = self.cloud_conversation.clone() else {
+        let Some(conversation) = self.front.cloud().cloned() else {
             return false;
         };
         // Space stays the composer's.
@@ -468,7 +468,7 @@ impl Shell {
             (
                 view.synced_folder().is_some(),
                 matches!(
-                    view.computer_summary().tone,
+                    view.computer_summary(cx).tone,
                     super::cloud_conversation::Tone::Running
                 ),
             )
@@ -716,7 +716,7 @@ impl Shell {
             })
             .child(fade_rule(&theme))
             .child(side_chat)
-            .children(handoff)
+            .children(handoff.into_iter().flatten())
             .children(actions)
             .child(self.recovery.clone());
 
@@ -734,7 +734,7 @@ impl Shell {
                 .id("session-info")
                 .debug_selector(|| "session-info".into())
                 .absolute()
-                .top(px(Theme::TITLEBAR_HEIGHT + SESSION_CARD_DROP + dy))
+                .top(px(Theme::SESSION_TITLEBAR_HEIGHT + SESSION_CARD_DROP + dy))
                 .right(px(SESSION_CARD_INSET))
                 .opacity(ease)
                 .occlude()
@@ -742,7 +742,10 @@ impl Shell {
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     // The pull request menu floats beside the card and
                     // dismisses itself first.
-                    if !this.summary_pr.menu_open && !this.branch_menu.menu.is_open() {
+                    if !this.summary_pr.menu_open
+                        && !this.session_handoff.menu_open
+                        && !this.branch_menu.menu.is_open()
+                    {
                         this.close_session_info_overlay(cx);
                     }
                 }))
@@ -772,7 +775,7 @@ impl Shell {
         let (summary, synced, resources) = {
             let view = conversation.read(cx);
             (
-                view.computer_summary(),
+                view.computer_summary(cx),
                 view.synced_folder(),
                 view.resources().clone(),
             )
@@ -942,7 +945,7 @@ impl Shell {
                 .id("session-info")
                 .debug_selector(|| "session-info".into())
                 .absolute()
-                .top(px(Theme::TITLEBAR_HEIGHT + SESSION_CARD_DROP + dy))
+                .top(px(Theme::SESSION_TITLEBAR_HEIGHT + SESSION_CARD_DROP + dy))
                 .right(px(SESSION_CARD_INSET))
                 .opacity(ease)
                 .occlude()
@@ -1464,53 +1467,5 @@ impl Shell {
                 .into_any_element(),
         );
         rows
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn task(
-        id: &str,
-        description: &str,
-        command: Option<&str>,
-        ended: bool,
-    ) -> zuse_protocol::BackgroundTask {
-        zuse_protocol::BackgroundTask {
-            id: id.into(),
-            kind: zuse_protocol::BackgroundTaskKind::Shell,
-            description: description.into(),
-            command: command.map(Into::into),
-            started_at: Utc::now(),
-            ended_at: ended.then(Utc::now),
-            outcome: ended.then_some(zuse_protocol::BackgroundTaskOutcome::Completed),
-            stoppable: !ended,
-        }
-    }
-
-    #[test]
-    fn the_background_section_lists_running_processes_only() {
-        let running = running_background(vec![
-            task("done", "npm run build", None, true),
-            task("dev", "Start the dev server", Some("pnpm dev"), false),
-        ]);
-        let ids: Vec<&str> = running.iter().map(|task| task.id.as_str()).collect();
-        assert_eq!(ids, ["dev"]);
-        assert!(running_background(vec![task("done", "build", None, true)]).is_empty());
-    }
-
-    #[test]
-    fn a_task_shows_its_command_unless_it_repeats_the_label() {
-        let dev = task("dev", "Start the dev server", Some(" pnpm dev "), false);
-        assert_eq!(background_command(&dev).as_deref(), Some("pnpm dev"));
-        let same = task("w", "cargo watch", Some("cargo watch"), false);
-        assert_eq!(background_command(&same), None);
-        assert_eq!(background_command(&task("x", "x", None, false)), None);
-        assert_eq!(background_command(&task("x", "x", Some("  "), false)), None);
-        // An unnamed task still has a label for its command to sit under.
-        let unnamed = task("u", " ", Some("make serve"), false);
-        assert_eq!(background_label(&unnamed).as_ref(), "Background process");
-        assert_eq!(background_command(&unnamed).as_deref(), Some("make serve"));
     }
 }

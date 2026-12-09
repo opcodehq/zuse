@@ -133,6 +133,7 @@ async fn durable_versions_visibility_receipts_and_revocation() {
         .unwrap();
     let download = control.publication_resolve(&host, "/").await.unwrap();
     assert_eq!(download["contentType"], "application/pdf");
+    assert_eq!(download["path"], "report.pdf");
     assert!(download["storageKey"].as_str().unwrap().ends_with("/0"));
     sqlx::query("UPDATE zuse_rust_publication_versions SET manifest=$2 WHERE version_id=$1")
         .bind(&v1)

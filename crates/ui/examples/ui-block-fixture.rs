@@ -450,7 +450,7 @@ fn main() -> anyhow::Result<()> {
                             &json!({"accountId":"owner","organizationId":null,"workspaces":[
                                 row("workspace_setup", "Install Rust and bun", now - 60_000, true),
                                 row("workspace_checkout", "Fix checkout rounding", now - 3_600_000, false),
-                            ]}),
+                            ]}), cx,
                         );
                         cx.notify();
                     });

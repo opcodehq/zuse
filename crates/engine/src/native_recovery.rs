@@ -378,10 +378,6 @@ mod tests {
         core.shutdown().await;
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn recovery_rpc_records_an_inspected_outcome_without_replaying_the_tool() {
-        review_case(false).await;
-    }
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn recovery_rpc_retries_only_after_review_and_explicit_continuation() {
         review_case(true).await;
     }

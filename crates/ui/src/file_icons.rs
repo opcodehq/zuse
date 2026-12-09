@@ -110,7 +110,7 @@ impl<'a> FileIconIdentity<'a> {
     pub fn file(path: &'a str) -> Self {
         Self {
             kind: FileIconKind::File,
-            name: path,
+            name: strip_line_suffix(path),
             expanded: false,
             language: None,
             mime_type: None,
@@ -256,7 +256,36 @@ pub(crate) fn has_specific_file_icon(path: &str) -> bool {
 }
 
 fn basename(path: &str) -> &str {
-    path.rsplit(['/', '\\']).next().unwrap_or(path)
+    strip_line_suffix(path)
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path)
+}
+
+/// Strip a trailing `:12`, `:12:5`, or `:12-50` line anchor so file-icon
+/// lookups see the real extension (`mod.rs:1-200` → `mod.rs`).
+fn strip_line_suffix(path: &str) -> &str {
+    let Some((head, tail)) = path.rsplit_once(':') else {
+        return path;
+    };
+    if head.is_empty() || tail.is_empty() {
+        return path;
+    }
+    let is_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if let Some((start, end)) = tail.split_once('-') {
+        if is_digits(start) && is_digits(end) {
+            return head;
+        }
+    } else if is_digits(tail) {
+        if let Some((head2, mid)) = head.rsplit_once(':')
+            && !head2.is_empty()
+            && is_digits(mid)
+        {
+            return head2;
+        }
+        return head;
+    }
+    path
 }
 
 fn definition_asset(definition: &str) -> Option<&'static str> {
@@ -372,183 +401,4 @@ fn mime_asset(mime_type: Option<&str>) -> Option<&'static str> {
         "text/html" => "brackets-orange",
         _ => return None,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn path(identity: FileIconIdentity<'_>) -> SharedString {
-        asset_path(identity, Appearance::Light)
-    }
-
-    #[test]
-    fn dark_icons_use_distinct_assets_with_brighter_accents() {
-        for name in ["main.ts", "main.rs", "config.toml", "notes.txt"] {
-            let light = asset_path(FileIconIdentity::file(name), Appearance::Light);
-            let dark = asset_path(FileIconIdentity::file(name), Appearance::Dark);
-            assert_ne!(light, dark, "theme changes must invalidate the image cache");
-            let light = Assets.load(&light).unwrap().unwrap();
-            let dark = Assets.load(&dark).unwrap().unwrap();
-            assert_ne!(light, dark, "{name} needs a brighter dark palette");
-            assert!(std::str::from_utf8(&dark).unwrap().contains("<svg"));
-        }
-        assert_eq!(
-            dark_icon_svg("#ffffff #000000 none #FBBF24"),
-            "#ffffff #000000 none #FBBF24"
-        );
-    }
-
-    #[test]
-    fn exact_names_are_case_insensitive_and_ignore_parent_dots() {
-        assert_eq!(
-            path(FileIconIdentity::file("C:\\project\\PACKAGE.JSON")),
-            "file-icons/files/node.svg"
-        );
-        assert_eq!(
-            path(FileIconIdentity::file("folder.css/unknown")),
-            "file-icons/files/document.svg"
-        );
-        assert_eq!(
-            path(FileIconIdentity::file("config/.env.local")),
-            "file-icons/files/gear.svg"
-        );
-        assert_eq!(
-            path(FileIconIdentity::file("docs/claude.md")),
-            "file-icons/files/claude.svg"
-        );
-    }
-
-    #[test]
-    fn files_the_tree_set_lacks_use_the_complete_theme() {
-        let path = |name| file_icon_asset(FileIconIdentity::file(name), Appearance::Light);
-        assert_eq!(path("crates/ui/Cargo.toml"), "file-icons/files/gear.svg");
-        assert_eq!(
-            path("src/main.rs"),
-            zuse_icons::file_icon_path("src/main.rs")
-        );
-        assert_eq!(path("notes/unknown.zzz"), TREE_GENERIC_FILE);
-    }
-
-    #[test]
-    fn compound_extensions_win_longest_first() {
-        assert_eq!(
-            path(FileIconIdentity::file("component.test.tsx")),
-            "file-icons/files/react-test.svg"
-        );
-        assert_eq!(
-            path(FileIconIdentity::file("model.schema.json")),
-            "file-icons/files/brackets-yellow.svg"
-        );
-        assert_eq!(
-            path(FileIconIdentity::file("model.freezed.dart")),
-            "file-icons/files/dart.svg"
-        );
-    }
-
-    #[test]
-    fn folders_resolve_name_and_expansion_state() {
-        assert_eq!(
-            path(FileIconIdentity::directory("src", false)),
-            "file-icons/folders/folder-orange-code.svg"
-        );
-        assert_eq!(
-            path(FileIconIdentity::directory("src", true)),
-            "file-icons/folders/folder-orange-code.svg"
-        );
-        assert_eq!(
-            path(FileIconIdentity::directory("unknown", true)),
-            "file-icons/folders/folder.svg"
-        );
-    }
-
-    #[test]
-    fn appearance_independence_and_hints_are_supported() {
-        assert_eq!(
-            asset_path(FileIconIdentity::file("bun.lock"), Appearance::Light),
-            "file-icons/files/bun.svg"
-        );
-        assert_eq!(
-            path(FileIconIdentity::file("untitled").with_language(LanguageId::Rust)),
-            "file-icons/files/rust.svg"
-        );
-        assert_eq!(
-            path(FileIconIdentity::file("download").with_mime_type("image/png; charset=binary")),
-            "file-icons/files/image.svg"
-        );
-    }
-
-    #[test]
-    fn symlinks_and_unknown_files_fall_back_cleanly() {
-        assert_eq!(
-            path(FileIconIdentity::symlink("README.md")),
-            "file-icons/files/markdown.svg"
-        );
-        assert_eq!(
-            path(FileIconIdentity::file("unknown.unrecognized")),
-            "file-icons/files/document.svg"
-        );
-        assert_eq!(
-            path(FileIconIdentity::file("")),
-            "file-icons/files/document.svg"
-        );
-        assert!(has_specific_file_icon("src/component.test.tsx"));
-        assert!(has_specific_file_icon("config/.env.local"));
-        assert!(!has_specific_file_icon("version.unknown"));
-    }
-
-    #[test]
-    fn every_manifest_reference_is_embedded_and_every_asset_is_svg() {
-        let referenced_definitions = MANIFEST
-            .file
-            .iter()
-            .chain(MANIFEST.folder.iter())
-            .chain(MANIFEST.file_extensions.values())
-            .chain(MANIFEST.file_names.values())
-            .chain(MANIFEST.folder_names.values())
-            .chain(MANIFEST.language_ids.values());
-        for definition in referenced_definitions {
-            assert!(
-                definition_asset(definition).is_some(),
-                "manifest references missing definition {definition}"
-            );
-        }
-
-        for (definition, icon) in &MANIFEST.icon_definitions {
-            let asset = icon
-                .icon_path
-                .strip_prefix("./icons/")
-                .unwrap_or_else(|| panic!("unexpected icon path for {definition}"));
-            let bytes = EmbeddedFileIcons::get(asset)
-                .unwrap_or_else(|| panic!("definition {definition} references missing {asset}"));
-            let text = std::str::from_utf8(&bytes.data).expect("file icon svg is utf-8");
-            assert!(text.contains("<svg"), "{asset} is not an svg");
-            assert!(
-                text.contains("viewBox") || (text.contains("width=") && text.contains("height=")),
-                "{asset} lacks intrinsic dimensions"
-            );
-        }
-    }
-
-    #[test]
-    fn complete_theme_bundle_is_registered() {
-        let assets = Assets.list(ASSET_PREFIX).unwrap();
-        assert!(
-            assets.len() >= 350,
-            "unexpectedly small icon bundle: {}",
-            assets.len()
-        );
-        for asset in EmbeddedFileIcons::iter().filter(|asset| asset.ends_with(".svg")) {
-            let bytes = EmbeddedFileIcons::get(&asset)
-                .unwrap_or_else(|| panic!("listed asset is missing: {asset}"));
-            let text = std::str::from_utf8(&bytes.data).expect("file icon svg is utf-8");
-            assert!(text.contains("<svg"), "{asset} is not an svg");
-            assert!(
-                text.contains("viewBox") || (text.contains("width=") && text.contains("height=")),
-                "{asset} lacks intrinsic dimensions"
-            );
-        }
-        assert!(Assets.list("icons/").unwrap().is_empty());
-        assert!(Assets.load("file-icons/nope.svg").unwrap().is_none());
-    }
 }

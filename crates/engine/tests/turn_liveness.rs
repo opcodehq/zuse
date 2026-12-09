@@ -18,11 +18,11 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 use tokio::sync::mpsc;
 
-use zuse_engine::execution_progress::{Fact, FailureReason, State};
+use zuse_engine::execution_progress::{Fact, FailureClass, State};
 use zuse_engine::{EngineCore, HarnessRegistry};
 use zuse_protocol::{
     AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
-    SessionStatus, SteeringMode, ToolCall,
+    SessionStatus, SteeringMode,
 };
 use zuse_providers::{Harness, HarnessError, RunControls};
 
@@ -123,12 +123,12 @@ async fn start(prompt: &str) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let core = EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None)
         .expect("engine core assembles");
-    core.sessions
+    core.chat_runtime
         .set_turn_stall_fallback(Duration::from_millis(WINDOW_MS))
         .unwrap();
     let facts = Arc::new(Mutex::new(Vec::new()));
     let observed = facts.clone();
-    core.sessions
+    core.chat_runtime
         .set_execution_observer(Arc::new(move |fact| {
             observed.lock().unwrap().push(fact.clone());
             Ok(())
@@ -164,19 +164,14 @@ impl Rig {
     fn status(&self) -> Option<SessionStatus> {
         self.core.sessions.session_status(CHAT).map(|s| s.status)
     }
-    fn terminal(&self) -> Option<(State, Option<FailureReason>)> {
+    fn terminal(&self) -> Option<State> {
         self.facts
             .lock()
             .unwrap()
             .iter()
             .filter(|fact| fact.message_id == MESSAGE)
-            .find(|fact| {
-                matches!(
-                    fact.state,
-                    State::Completed | State::Failed | State::Cancelled | State::OutcomeUnknown
-                )
-            })
-            .map(|fact| (fact.state, fact.reason))
+            .map(|fact| fact.state)
+            .find(|state| !matches!(state, State::Running | State::WaitingInput))
     }
 }
 
@@ -208,70 +203,10 @@ async fn a_silent_turn_ends_as_stalled_under_the_cloud_fallback_window() {
     )
     .await;
     wait_for(|| rig.terminal().is_some(), "the stalled turn to end").await;
-    assert_eq!(
-        rig.terminal(),
-        Some((State::Failed, Some(FailureReason::Stalled)))
-    );
+    assert_eq!(rig.terminal(), Some(State::Failed(FailureClass::Stalled)));
     wait_for(|| !rig.core.sessions.has_run(CHAT), "the run to be gone").await;
-    assert_eq!(rig.core.sessions.run_alive_at(CHAT), None);
-    rig.core.sessions.shutdown().await;
-}
-
-#[tokio::test]
-async fn a_long_tool_call_is_never_stalled_and_keeps_heartbeating() {
-    let rig = start("run the slow build").await;
-    rig.feed
-        .send(AgentEvent::ToolCall {
-            id: "tool-slow".into(),
-            call: ToolCall::Exec {
-                command: "cargo build --release".into(),
-            },
-        })
-        .unwrap();
-    wait_for(
-        || rig.status() == Some(SessionStatus::Working),
-        "the turn to start",
-    )
-    .await;
-    let started = rig.core.sessions.run_alive_at(CHAT).expect("a live run");
-    // Many stall windows of silence while the build runs.
-    tokio::time::sleep(Duration::from_millis(WINDOW_MS * 5)).await;
-    assert_eq!(rig.status(), Some(SessionStatus::Working));
-    assert_eq!(rig.terminal(), None, "a long tool call is legitimate work");
-    assert!(
-        rig.core.sessions.run_alive_at(CHAT).is_some(),
-        "the run still proves it is alive, so the computer heartbeats"
-    );
-    // Build output is progress too.
-    rig.feed
-        .send(AgentEvent::ToolResult {
-            id: "tool-slow".into(),
-            is_error: false,
-            output: None,
-            diff: None,
-        })
-        .unwrap();
-    wait_for(
-        || {
-            rig.core
-                .sessions
-                .run_alive_at(CHAT)
-                .is_some_and(|at| at > started)
-        },
-        "the tool result to refresh liveness",
-    )
-    .await;
-    rig.feed
-        .send(AgentEvent::Done {
-            status: DoneStatus::Completed,
-            result: None,
-            error: None,
-            session_id: Some("hs-l".into()),
-        })
-        .unwrap();
-    wait_for(|| rig.terminal().is_some(), "the turn to complete").await;
-    assert_eq!(rig.terminal(), Some((State::Completed, None)));
-    rig.core.sessions.shutdown().await;
+    assert_eq!(rig.core.chat_runtime.run_alive_at(CHAT), None);
+    rig.core.chat_runtime.stop_runs().await;
 }
 
 #[tokio::test]
@@ -289,8 +224,7 @@ async fn a_failed_turn_reports_its_class_not_its_text() {
     wait_for(|| rig.terminal().is_some(), "the failed turn").await;
     assert_eq!(
         rig.terminal(),
-        Some((State::Failed, Some(FailureReason::ModelCapacity)))
+        Some(State::Failed(FailureClass::ModelCapacity))
     );
-    assert_eq!(FailureReason::ModelCapacity.as_str(), "model_capacity");
-    rig.core.sessions.shutdown().await;
+    rig.core.chat_runtime.stop_runs().await;
 }

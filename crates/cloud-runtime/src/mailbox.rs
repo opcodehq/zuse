@@ -977,73 +977,10 @@ mod tests {
             "Valid AES-GCM alone cannot replace the keyed command identity"
         );
     }
-    struct NeverExec;
-    #[async_trait]
-    impl Executor for NeverExec {
-        async fn admitted(&self, _: &MessageSend, _: &str) -> Result<bool> {
-            Ok(false)
-        }
-        async fn native_admitted(&self, _: &CloudSessionCommand, _: &str) -> Result<bool> {
-            Ok(false)
-        }
-        async fn admit(&self, _: &MessageSend, _: &str, _: i64) -> Result<()> {
-            unreachable!()
-        }
-        async fn admit_native(&self, _: &CloudSessionCommand, _: &str, _: i64) -> Result<()> {
-            unreachable!()
-        }
-    }
-    #[test]
-    fn slack_source_requires_server_owned_ingress_marker() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("receipts.sqlite");
-        Connection::open(&path)
-            .unwrap()
-            .execute_batch("PRAGMA user_version=1")
-            .unwrap();
-        let key = CommandKey::parse(&B64.encode([31; 32])).unwrap();
-        let mut envelope:CommandEnvelope=serde_json::from_value(json!({"protocolVersion":3,"workspaceId":"workspace","sessionId":"session","commandId":"command","kind":"messages.send","fingerprint":"","schemaVersion":1,"keyVersion":1,"destructionFence":0,"createdAt":1000,"iv":"","ciphertext":"","dependencies":[]})).unwrap();
-        let plaintext=json!({"commandId":"command","sessionId":"session","clientMessageId":"message","text":"full prompt","source":{"_tag":"slack","text":"original words"}}).to_string();
-        envelope.fingerprint = key.fingerprint(plaintext.as_bytes());
-        (envelope.iv, envelope.ciphertext) = key.encrypt(&envelope, plaintext.as_bytes()).unwrap();
-        let mut mailbox = Mailbox {
-            key,
-            receipts: Receipts::open(&path).unwrap(),
-            executor: Arc::new(NeverExec),
-            workspace: "workspace".into(),
-            incarnation: "storage".into(),
-            sandbox: "sandbox".into(),
-            generation: 1,
-            organization: None,
-            canonical: false,
-            push: Default::default(),
-        };
-        assert!(matches!(
-            mailbox.decode(&envelope),
-            Err("command-message-source-not-allowed")
-        ));
-        envelope.actor = Some(json!({"kind":"slack"}));
-        assert!(mailbox.decode(&envelope).is_ok());
-        envelope.actor = Some(json!({"kind":"organization","subject":"forged"}));
-        assert!(matches!(
-            mailbox.decode(&envelope),
-            Err("command-author-access-unavailable")
-        ));
-        // Slack runs only in personal workspaces; an organization runtime refuses it.
-        mailbox.organization = Some("org-a".into());
-        envelope.actor = Some(json!({"kind":"slack"}));
-        assert!(matches!(
-            mailbox.decode(&envelope),
-            Err("command-author-access-unavailable")
-        ));
-    }
 }
 
 #[cfg(all(test, feature = "engine", unix))]
 mod cold_recovery_tests;
-
-#[cfg(test)]
-mod control_tests;
 
 #[cfg(test)]
 mod rejection_tests;

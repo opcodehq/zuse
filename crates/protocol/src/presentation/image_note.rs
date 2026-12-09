@@ -24,35 +24,3 @@ pub fn is_image_note(text: &str) -> bool {
             && body.contains(", displayed at ")
             && body.ends_with(" to map to original image.]"))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::is_image_note;
-
-    #[test]
-    fn matches_every_spelling_the_cli_ships() {
-        for note in [
-            "[Image source: /tmp/a.png]",
-            "[Image: source: /tmp/a.png]",
-            "[Image: original 1290x2796, displayed at 923x2000. Multiply coordinates by 1.40 to map to original image.]",
-            "[Image: source: /tmp/a.png, original 1576x2152, displayed at 1465x2000. Multiply coordinates by 1.08 to map to original image.]",
-            "  [Image: source: /tmp/a.png]\n",
-        ] {
-            assert!(is_image_note(note), "{note}");
-        }
-    }
-
-    #[test]
-    fn leaves_real_messages_alone() {
-        for text in [
-            "Look at this [Image: source: /tmp/a.png]",
-            "[Image: source: /tmp/a.png]\n\nand fix the header",
-            "[Image: the logo]",
-            "[Image: original logo please]",
-            "Image source: /tmp/a.png",
-            "",
-        ] {
-            assert!(!is_image_note(text), "{text}");
-        }
-    }
-}

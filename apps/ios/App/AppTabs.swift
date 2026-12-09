@@ -189,8 +189,34 @@ enum TabIcon {
   static let symbolPointSize: CGFloat = 16
   static let avatarSize: CGFloat = 22
 
-  static func asset(_ name: String) -> Image {
+  #if os(iOS)
+    /// Drawn once: a new picture makes the tab bar lay itself out again.
+    @MainActor private static var drawn: [String: Image] = [:]
+    @MainActor private static func once(_ name: String, _ draw: () -> Image) -> Image {
+      if let image = drawn[name] { return image }
+      let image = draw()
+      drawn[name] = image
+      return image
+    }
+  #endif
+
+  @MainActor static func asset(_ name: String) -> Image {
     #if os(iOS)
+      return once("asset:" + name) { drawAsset(name) }
+    #else
+      return Image(name)
+    #endif
+  }
+  @MainActor static func symbol(_ name: String) -> Image {
+    #if os(iOS)
+      return once("symbol:" + name) { drawSymbol(name) }
+    #else
+      return Image(systemName: name)
+    #endif
+  }
+
+  #if os(iOS)
+    private static func drawAsset(_ name: String) -> Image {
       guard let source = UIImage(named: name), source.size.height > 0 else { return Image(name) }
       let height = assetHeight
       let size = CGSize(width: height * source.size.width / source.size.height, height: height)
@@ -198,23 +224,16 @@ enum TabIcon {
         source.draw(in: CGRect(origin: .zero, size: size))
       }
       return Image(uiImage: drawn.withRenderingMode(.alwaysTemplate))
-    #else
-      return Image(name)
-    #endif
-  }
-
-  static func symbol(_ name: String) -> Image {
-    #if os(iOS)
+    }
+    private static func drawSymbol(_ name: String) -> Image {
       let configuration = UIImage.SymbolConfiguration(pointSize: symbolPointSize, weight: .regular)
       guard let source = UIImage(systemName: name, withConfiguration: configuration) else {
         return Image(systemName: name)
       }
       let drawn = UIGraphicsImageRenderer(size: source.size).image { _ in source.draw(at: .zero) }
       return Image(uiImage: drawn.withRenderingMode(.alwaysTemplate))
-    #else
-      return Image(systemName: name)
-    #endif
-  }
+    }
+  #endif
 }
 
 enum NativeTabBar {

@@ -3,6 +3,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=HUGEICONS_SOLID_VERSION");
     println!("cargo:rerun-if-changed=mapping.tsv");
     println!("cargo:rerun-if-changed=assets/free");
+    println!("cargo:rerun-if-changed=assets/zuse");
     println!("cargo:rerun-if-changed=../../scripts/prepare-icons.mjs");
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
@@ -45,7 +46,13 @@ fn main() {
     );
     for line in map.lines().filter(|line| !line.is_empty()) {
         let (name, _) = line.split_once('\t').expect("icon mapping entry");
-        let path = assets.join(format!("{name}.svg"));
+        // Zuse's own glyphs take precedence over the mapped fallback set.
+        let own = root.join("assets/zuse").join(format!("{name}.svg"));
+        let path = if own.is_file() {
+            own
+        } else {
+            assets.join(format!("{name}.svg"))
+        };
         assert!(path.is_file(), "Missing prepared icon: {name}");
         generated.push_str(&format!(
             "{:?} => Some(include_bytes!({:?}).as_slice()),\n",

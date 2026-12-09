@@ -1,0 +1,142 @@
+---
+title: "T3 Code 替代品：2026 年的客觀選擇"
+description: "在找 T3 Code 的替代品？T3 Code 擅長什麼、在哪裡止步，以及 Zuse、Synara、Orca、Conductor、Capy 和 Paseo 的比較。更新日期：2026 年 12 月 3 日。"
+date: "2026-12-03"
+category: "Guide"
+related: ["conductor-alternative", "devin-alternatives", "switch-coding-agents-mid-task"]
+timeToRead: "約 13 分鐘"
+authorName: "Zuse 團隊"
+authorRole: "產品與工程"
+authorAvatar: "/app-icon.png"
+labels: [{ name: "比較", hex: "#c9f34e" }]
+faq:
+  - q: "T3 Code 是什麼？"
+    a: "T3 Code 是 T3 Tools, Inc. 推出的免費、MIT 授權的應用程式，用一個介面驅動你已經安裝的程式開發代理，例如 Claude Code、Codex、Grok Build、OpenCode 和 Antigravity，支援桌面、網頁、iPhone 和 Android。它不是模型，也不是代理框架（harness）；至少需要安裝並登入一個代理才能使用。"
+  - q: "T3 Code 免費嗎？"
+    a: "免費。T3 Code 的 FAQ 寫明它不收費，你只需向自己的模型或代理服務供應商付費。它的遠端存取中繼 T3 Connect 最多免費支援 3 台主機；關聯付費的 T3 Chat 帳號後，上限提高到 10 台（Pro）或 100 台（Premier）。"
+  - q: "T3 Code 會在雲端執行代理嗎？"
+    a: "不會在 T3 託管的機器上執行。代理執行在 T3 Code 伺服器端所在的地方：你的桌面電腦、你自己管理的伺服器或 VPS。工作期間主機必須保持開機。如果你想要合上筆電後仍能繼續工作的託管機器，可以看看 Zuse Cloud、Capy、Conductor Cloud、Codex 雲端或 Claude Code 雲端會話。"
+  - q: "最好的開源 T3 Code 替代品是什麼？"
+    a: "取決於你缺什麼。Synara（MIT，T3 Code 的分支）增加了看板和桌面工作區工具；Orca（MIT）以聊天或原生終端檢視執行代理，支援遠端伺服器和 SSH；Paseo（開源）可以在桌面或手機上使用，沒有遙測；Zuse（AGPL-3.0）增加了可選的託管雲端電腦。如果你只需要一個快速的本機控制面板，T3 Code 本身就很難被超越。"
+  - q: "Zuse 和 T3 Code 有關聯嗎？"
+    a: "沒有。Zuse 由另一個團隊開發。T3 Code 是 T3 Tools, Inc. 的商標。"
+---
+
+**簡短回答：** T3 Code 是最好的免費開源程式開發代理控制面板之一，對很多人來說，繼續用它就是正確的選擇。當你需要 T3 Code 有意不做的東西時，再考慮替代品：**合上筆電後仍能繼續工作的託管機器**（Zuse Cloud、Capy、Conductor Cloud）、**看板或桌面工作區風格**（Synara、Orca）、**以終端為主、能看到每個代理的檢視**（Orca、Emdash Classic），或者**帶共享席位、審查和 Slack 的團隊平台**（Capy）。如果你想保留 T3 Code 那種「自帶代理」的模式，再加上由 Zuse 執行並計費的可選雲端電腦（首週 $1 起），[Zuse](/zh-Hant) 是最接近的選擇。
+
+Zuse 是我們做的，所以請把本文當作廠商寫的指南，並自行核對連結。T3 Code 的詳細資訊可在 [t3.codes](https://t3.codes)、[pingdotgg/t3code 儲存庫](https://github.com/pingdotgg/t3code)或其[文件](https://github.com/pingdotgg/t3code/tree/main/docs)中查到。更新於 2026 年 12 月 3 日。T3 Code 是 T3 Tools, Inc. 的商標；Zuse 與其沒有關聯。
+
+## T3 Code 是什麼
+
+T3 Code 自稱「程式開發代理的開源控制面板」。它由 T3 Tools, Inc. 開發，也就是 T3 Chat 背後的團隊（關聯付費 T3 Chat 帳號可以[提高 T3 Connect 的機器數量上限](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md)）。它不是代理框架：其 [FAQ](https://github.com/pingdotgg/t3code/blob/main/docs/user/faq.md) 說明，T3 Code 透過一個快速的介面驅動這些框架，沒有至少一個已安裝的代理就無法工作。
+
+根據 [README](https://github.com/pingdotgg/t3code)，你能得到：
+
+- **使用你自己的訂閱。** 「T3 Code 不轉售 Token。」它可以驅動 Claude Code、Codex、Cursor、OpenCode、Grok Build、Antigravity、Kiro、Pi、Muse Code、fx 以及任何 ACP 代理。
+- **桌面、網頁和手機。** macOS、Windows 和 Linux 桌面應用程式，一個 `t3` 命令列工具，位於 app.t3.codes 的託管網頁客戶端，以及 iOS 和 Android 應用程式。
+- **為遠端使用而設計。** 在任意機器上執行 `t3 up`，即可透過區域網路、Tailscale、SSH 或 T3 Connect 連線。
+- **內建 Git。** 每個執行緒都可以在獨立的 worktree 中工作，支援 diff 審查，一鍵提交、推送和建立拉取要求（PR）。
+- **不止 GitHub。** [原始碼託管文件](https://github.com/pingdotgg/t3code/blob/main/docs/user/source-control.md)列出了 GitHub、GitLab、Forgejo、Gitea、Bitbucket、Azure DevOps、Linear 和 Jira Cloud。
+- **MIT 授權**的原始碼，名稱和標誌另有[商標政策](https://github.com/pingdotgg/t3code/blob/main/TRADEMARK.md)。
+
+它也非常受歡迎。截至 2026 年 12 月 3 日，該儲存庫約有 87,000 顆星和 15,000 個 fork，最新穩定版為 [v0.1.13](https://github.com/pingdotgg/t3code/releases/tag/v0.1.13)（2026 年 11 月 26 日），nightly 版本每天發佈好幾次。
+
+## T3 Code 真正強的地方
+
+換工具之前，先對自己誠實一點。T3 Code 免費、快速，覆蓋面也很廣：
+
+- **價格。** 「T3 Code 要多少錢？不要錢。」每個帳號最多 3 台主機可免費使用 T3 Connect。
+- **支援的代理和程式碼託管平台多。** 十個具名代理，加上 ACP 註冊中心，本文所有工具中它支援的 Git 託管平台最多。
+- **遠端存取做得好。** T3 Connect 透過 Cloudflare 隧道把主機連線到你的其他裝置，無需埠轉發；T3 的中繼只負責協調連線，不代理你的 HTTP/WebSocket 會話（[FAQ](https://github.com/pingdotgg/t3code/blob/main/docs/user/faq.md)）。它還能在你的多台機器之間為新執行緒挑選主機（[負載平衡](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md)）。
+- **行動版。** App Store 和 Google Play 上都有原生 iOS 和 Android 應用程式。
+- **可以 fork。** MIT 原始碼，你可以用自己的品牌建置自己的版本。
+
+如果這些正是你選擇它的原因，換成替代品多半只是平移。
+
+## 為什麼有人尋找 T3 Code 替代品
+
+下面這些是文件中寫明、通常會促使人們另尋工具的限制。它們都不是缺陷，大多是有意為之的選擇。
+
+1. **沒有託管機器。** 代理執行在 T3 Code 伺服器端所在的地方（桌面、伺服器或 VPS），而且工作期間主機必須保持開機（[遠端存取文件](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md)）。手機 App 只是遙控器：代理由你的主機執行，主機必須開著。如果你不想租用和維護 VPS，就需要一個替你執行電腦的產品。
+2. **圍繞個人的機器設計。** T3 Code 連線的是你自己的主機和帳號。文件中沒有描述共享團隊席位或面向組織的代理算力計費。
+3. **預設傳送使用事件。** [FAQ](https://github.com/pingdotgg/t3code/blob/main/docs/user/faq.md) 說明，除非設定 `T3CODE_TELEMETRY_ENABLED=false` 或 `DO_NOT_TRACK=1`，T3 Code 會傳送基本的產品使用事件（服務供應商、模型、Token 總量，不含提示詞或檔案內容）。這個預設值合理，但有些團隊希望改為主動開啟。
+4. **版本號還很年輕。** 穩定版仍是 0.1.x，nightly 迭代很快。有些人更喜歡節奏慢一些。
+5. **不支援本機模型。** FAQ 說明 T3 Code 專注於前沿程式開發代理，不支援本機模型。
+6. **fork 規則。** 原始碼是 MIT，但公開的 fork 必須去掉 T3 的名稱和品牌，並宣告為非官方版本。只有當你打算發佈自己的建置版本時，這一點才有影響。
+
+## 替代品一覽
+
+### Zuse：同樣的自帶代理模式，外加可選的雲端電腦
+
+[Zuse](/zh-Hant) 是一個 [AGPL-3.0](https://github.com/opcodehq/zuse) 授權的工作區，可以執行你已經在用的程式開發代理（十二種內建整合，外加自己的 Zuse 代理和任何 ACP 代理），在並行會話中配合 Git worktree、diff、終端和拉取要求審查使用。桌面應用程式支援 macOS（Apple 晶片和 Intel）、Windows x64，以及 Linux x64 和 ARM64（[安裝文件](https://docs.zuse.sh/start/install)）。Beta 期間本機使用免費，本機會話、金鑰和歷史紀錄都保留在你的電腦上（[local-first by design](/blog/local-first-by-design)，英文）。每個會話都可以執行在獨立的 [Git worktree](/blog/git-worktrees-for-every-chat) 中，合併前你可以[審查 diff 和檢查結果](/blog/review-the-evidence)（均為英文）。
+
+與 T3 Code 的區別在於 **Zuse Cloud**。雲端會話執行在由 Zuse 執行並計費的電腦上，合上筆電後仍會繼續工作，空閒約十分鐘後進入休眠。[定價](/zh-Hant/pricing)：Cloud 首週 $1（8,400 機器分鐘），之後每月 $20（33,600 分鐘，在 Standard 4 vCPU / 16 GB 電腦上約 140 小時）；Cloud Max 每月 $50（84,000 分鐘，Large 電腦最高 8 vCPU / 32 GB）。Zuse 從不收取模型 Token 費用。
+
+坦白說，Zuse 不如 T3 Code 的地方：
+
+- **雲端支援範圍更窄。** 雲端會話只能用 Codex、Claude 或 Grok 帳號登入，且只能用於你連線的 GitHub 儲存庫（[雲端設定](https://docs.zuse.sh/how-to/cloud-start-chat)）。T3 Code 能驅動更多代理和更多程式碼託管平台。
+- **遠端存取較新。** Zuse 可以透過 Wi-Fi 或 Tailscale 配對裝置，也可以用 `zuse link` 把一台電腦關聯到你的帳號，讓你已登入的裝置從任意網路存取它（[帳號存取](https://docs.zuse.sh/remote/hosted-access)）。App 內的 Zuse Relay 路線仍標註為即將推出（[遠端存取](https://docs.zuse.sh/remote)）。T3 Connect 更成熟。
+- **行動 App 更早期。** Zuse 的原始碼中有 iPhone 和 Android 客戶端，但文件說明 GitHub 上的桌面版本不包含它們（[行動版文件](https://docs.zuse.sh/mobile)）。T3 Code 的應用程式兩個商店都能下載。
+- **授權條款。** 如果你打算 fork 並託管修改後的版本，AGPL-3.0 比 MIT 更嚴格。
+- **社群。** T3 Code 的社群要大得多。
+
+### Synara：帶更多桌面工具的 T3 Code 分支
+
+[Synara](https://www.trysynara.com) 採用 MIT 授權，根據它自己的[比較頁面](https://www.trysynara.com/compare/t3-code)，Synara 「最初是 T3 Code 的一個分支」。同一頁面寫道，如果你想要「看板、收件箱和分割畫面檢視」，或它的 Computer Use、Hubs、Studio、Debug 模式，就選 Synara；如果需要網頁、iOS 或 Android，T3 Code 可能更適合。Synara 支援十個代理，包括 Claude Code、Codex、Cursor、OpenCode、Antigravity、Grok Build 和 Devin CLI。本機使用免費且無需帳號；Synara Alto（每月 $9.99 或每年 $79.99）增加了遠端存取和 iPhone/iPad 測試版（[定價](https://www.trysynara.com/pricing)）。如果你喜歡 T3 Code 的模式，但想要更豐富的桌面體驗，可以選它。它同樣沒有託管機器。參見我們的 [Synara 替代品指南](/blog/synara-alternative)（英文）。
+
+### Orca：聊天或原生終端，遠端伺服器，SSH
+
+[Orca](https://orca.dev) 採用 MIT 授權（[儲存庫](https://github.com/stablyai/orca)），「在 macOS、Windows 和 Linux 上免費開源」，並提供 iOS 和 Android 配套 App。它可以在聊天介面或終端中執行 Claude Code、Codex 等代理，支援由協調代理排程工作代理；README 寫道，你可以「配對遠端 Orca 伺服器、在任意 SSH 主機上工作，或為一個 worktree 分配獨立的雲端虛擬機」。如果你想看到每個代理的真實終端，並驅動自己的伺服器，可以選 Orca。
+
+### Conductor：精緻、僅限 Mac，現已歸屬 Meta
+
+[Conductor](https://www.conductor.build) 在並行工作區中執行 Claude Code、Codex、Cursor 和 OpenCode。其[安裝文件](https://www.conductor.build/docs/installation)寫明它「暫不支援 Windows 或 Linux」。它於 [2026 年 11 月 4 日加入 Meta](https://www.conductor.build/changelog/0.93.0-conductor-is-joining-meta)，宣佈關閉雲端服務，又在 11 月 13 日撤回了這一決定（[0.94.2](https://www.conductor.build/changelog)）。Conductor Cloud 在 Pro、Teams 或 Enterprise 方案中透過 Vercel 沙箱執行代理，僅支援 GitHub（[Cloud FAQ](https://www.conductor.build/docs/cloud/faq)）。它是閉源的。參見我們的 [Conductor 替代品指南](/zh-Hant/blog/conductor-alternative)。
+
+### Capy：帶託管機器的團隊平台
+
+[Capy](https://capy.ai) 是一個面向「代理叢集」的閉源平台：長期執行的 Captain 代理負責編排其他代理，並提供程式碼審查、整合和雲端 microVM（[比較頁面](https://capy.ai/compare)）。在你自己的電腦上使用免費；Capy Lite 首週 $1，之後每月 $20；Pro 每月 $100，Max 每月 $200，每個方案成員人數不限（[定價](https://capy.ai/pricing)）。如果你是一個想要共享訂閱和內建審查的團隊，可以選 Capy。參見我們的 [Capy 替代品指南](/blog/capy-alternative)（英文）。
+
+### Paseo 和 Emdash Classic
+
+[Paseo](https://paseo.sh) 是開源的（[儲存庫](https://github.com/getpaseo/paseo)），可以「在任意機器上」執行多種程式開發代理，在桌面和手機上都能使用，支援編排、程式碼審查和端到端加密中繼。它的網站承諾「沒有遙測、追蹤或強制登入」。[Emdash Classic](https://github.com/generalaction/emdash) 採用 Apache-2.0 授權，可在 macOS、Windows 和 Linux 上執行，在你的電腦或透過 SSH 在獨立的 Git worktree 中執行代理。如果困擾你的是 T3 Code 的預設設定，這兩個都是不錯的免費選擇。
+
+### 官方應用程式
+
+如果你只用一家服務供應商，它自己的應用程式可能就夠了：OpenAI 的 Codex 應用程式或 Anthropic 的 Claude Code 都支援並行工作，付費方案也有云端選項。目前方案請檢視 [OpenAI](https://developers.openai.com/codex) 和 [Anthropic](https://www.anthropic.com/claude-code)。代價是失去多代理檢視。
+
+## 比較表
+
+更新於 2026 年 12 月 3 日。
+
+| | T3 Code | Zuse | Synara | Orca | Conductor | Capy |
+| --- | --- | --- | --- | --- | --- | --- |
+| 授權條款 | MIT | AGPL-3.0 | MIT | MIT | 專有 | 專有 |
+| 價格 | 免費 | 本機免費（Beta）；Cloud 首週 $1，之後 $20/月；Max $50/月 | 免費；Alto $9.99/月 | 免費 | 應用程式免費；Cloud 需付費方案 | 在自己的電腦上免費；Lite $20/月；Pro $100；Max $200 |
+| 桌面端 | macOS、Windows、Linux | macOS、Windows x64、Linux x64/ARM64 | macOS、Windows、Linux | macOS、Windows、Linux | 僅 macOS | macOS、Windows、Linux |
+| 手機 | iOS、Android 應用程式 | iPhone、Android 客戶端（不含在桌面版本中） | iPhone/iPad 測試版（Alto） | iOS、Android 配套 App | iOS 應用程式 | 網頁 App |
+| 託管機器 | 無，使用你自己的主機 | 有，由 Zuse 執行 | 無 | 每個 worktree 一台雲端虛擬機 | 有，Vercel 沙箱 | 有，microVM |
+| 代理 | 10 個具名 + ACP | 12 個內建 + Zuse 代理 + ACP；雲端：Codex、Claude、Grok | 10 個具名 | Claude Code、Codex 及任意 CLI 代理 | Claude Code、Codex、Cursor、OpenCode、Muse Code | 自家代理，支援多種模型 |
+| 使用你的訂閱 | 是 | 是 | 是 | 是 | 是 | 是 |
+
+依賴某一列資訊之前，請先檢視對應產品的頁面；這些工具每週都在更新。
+
+## 從 T3 Code 遷移到 Zuse
+
+哪些能帶過來，哪些不能：
+
+- **你的儲存庫、分支和 worktree** 都是普通的 Git。把同一個資料夾作為 Zuse 專案開啟即可。T3 Code 推送過的分支已經在你的遠端儲存庫上。
+- **你的代理登入狀態**會沿用，因為兩個工具驅動的是同一批 CLI。Zuse 會在 **Settings → Providers & accounts** 中檢查已安裝的內容（[服務供應商設定](https://docs.zuse.sh/providers/setup)）。
+- **最近的對話：** Zuse 的 **Import chat** 會列出電腦上受支援的代理應用程式中的最近對話，並把它們作為 Zuse 會話繼續（[第一個會話](https://docs.zuse.sh/start/first-chat)）。它匯入的是代理的對話，不是 T3 Code 自己的執行緒資料庫；我們沒有專門測試過 T3 Code 的執行緒歷史，所以請做好新開執行緒的準備。
+- **遠端設定：** 如果你之前用 `t3 up` 驅動家裡的伺服器，可以在那台機器上安裝 Zuse，執行 [`zuse serve`](https://docs.zuse.sh/serve)，然後透過 Wi-Fi 或 Tailscale 配對，或用 `zuse link` 把它關聯到你的帳號。
+- **雲端：** 如果不想再依賴一台常開的主機，可以用 Codex、Claude 或 Grok 帳號在 GitHub 儲存庫上發起一個 Cloud 會話。首週 $1。
+
+一個穩妥的試法：保留 T3 Code，在 Zuse Cloud 上合著筆電跑一個真實任務，然後比較拿回來的分支。如果你從不合上筆電，也許根本不需要換。
+
+## 結論
+
+- **繼續用 T3 Code**：如果你想要最多的代理、最多的程式碼託管平台、免費的遠端存取和成熟的行動 App，並且有一台常開的機器。
+- **選 Zuse**：如果你想要同樣的自帶代理模式，外加託管雲端電腦和首週 $1，並且 GitHub 加上 Codex、Claude 或 Grok 能覆蓋你的雲端工作。
+- **選 Synara 或 Orca**：想要不一樣的免費桌面體驗。
+- **選 Capy 或 Conductor**：需要團隊功能，或想要一個在 Mac 上更精緻的閉源產品。
+
+想了解更多選擇，請檢視[雲端程式開發代理目錄](/zh-Hant/cloud-coding-agents)和[2026 年最佳雲端程式開發代理](/blog/best-cloud-coding-agents)（英文）。

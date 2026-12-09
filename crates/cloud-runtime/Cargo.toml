@@ -44,5 +44,6 @@ zuse-rpc.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+zuse-handoff = { path = "../handoff" }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

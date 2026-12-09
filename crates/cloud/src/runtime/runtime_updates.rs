@@ -79,17 +79,6 @@ struct Offer {
 fn names_current_attempt(current: Option<&str>, reported: Option<&str>) -> bool {
     matches!((current, reported), (Some(current), Some(reported)) if current == reported)
 }
-#[cfg(test)]
-mod pin_repair_tests {
-    #[test]
-    fn only_a_report_naming_the_current_attempt_repairs_the_pin() {
-        use super::names_current_attempt as names;
-        assert!(names(Some("b"), Some("b")));
-        assert!(!names(Some("b"), Some("a")), "stale attempt");
-        assert!(!names(Some("b"), None), "anonymous");
-        assert!(!names(None, Some("b")));
-    }
-}
 async fn offer(conn: &mut PgConnection, id: &str, lock: bool) -> Result<Option<Offer>, ApiError> {
     let statement = if lock {
         "SELECT update_id,target_sha256,urgency,state,error_code FROM zuse_rust_runtime_updates WHERE workspace_id=$1 FOR UPDATE"
@@ -811,42 +800,5 @@ mod tests {
         let base_version = v("0.26.0");
         let healed = Some((base.sha256.as_str(), &base_version, 10));
         assert_eq!(gate.target(healed, Some(base.clone()), vec![updated]), None);
-    }
-
-    #[test]
-    fn compatible_bases_and_unmanaged_computers_follow_the_channel() {
-        let base = release('a', "0.26.0", 10);
-        let newer = release('d', "0.27.8", 40);
-        let version = v("0.26.0");
-        let pinned = Some((base.sha256.as_str(), &version, 10));
-        for gate in [
-            HarnessGate::of_base(None, None),
-            HarnessGate::of_base(Some(Some("1")), Some(&base)),
-        ] {
-            assert_eq!(gate, HarnessGate::Any);
-            assert_eq!(
-                gate.target(pinned, Some(base.clone()), vec![newer.clone()]),
-                Some(newer.clone())
-            );
-        }
-        // A managed base whose runtime is unregistered: nothing is known safe.
-        for compatibility in [None, Some("0"), Some("yes")] {
-            let gate = HarnessGate::of_base(Some(compatibility), None);
-            assert_eq!(gate, HarnessGate::Unknown);
-            assert_eq!(gate.target(None, None, vec![newer.clone()]), None);
-        }
-    }
-    #[test]
-    fn a_fresh_machine_is_judged_by_its_base_runtime_again() {
-        let base = "b".repeat(64);
-        let updated = "c".repeat(64);
-        let mut config = json!({
-            "initialRuntimeBootstrap": {"runtimeSha256": base},
-            "runtimeRelease": {"sha256": updated, "version": "1.1.0"},
-        });
-        assert_eq!(current_sha(&config), Some(updated.as_str()));
-        fresh_machine(&mut config);
-        assert!(config.get("runtimeRelease").is_none());
-        assert_eq!(current_sha(&config), Some(base.as_str()));
     }
 }

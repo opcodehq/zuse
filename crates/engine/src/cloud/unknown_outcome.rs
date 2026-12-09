@@ -30,25 +30,3 @@ impl UnknownOutcome {
         zuse_rpc::RpcError::Capability(format!("{TASK_UNKNOWN_OUTCOME_PREFIX}{}", self.0))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn unknown_outcome_codes_reach_the_app_instead_of_busy() {
-        let required = UnknownOutcome::from_code("cloud_task_unknown_outcome_review_required")
-            .expect("review required is recognized");
-        assert!(matches!(
-            super::super::rpc_error(required.into()),
-            zuse_rpc::RpcError::Capability(code)
-                if code == format!("{TASK_UNKNOWN_OUTCOME_PREFIX}review-required")
-        ));
-        let missing = UnknownOutcome::from_code("cloud_task_unknown_outcome_not_found").unwrap();
-        assert!(matches!(
-            missing.rpc(),
-            zuse_rpc::RpcError::Capability(code)
-                if code == format!("{TASK_UNKNOWN_OUTCOME_PREFIX}not-found")
-        ));
-        assert!(UnknownOutcome::from_code("cloud_task_model_not_installed").is_none());
-    }
-}

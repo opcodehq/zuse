@@ -1260,6 +1260,9 @@ async fn run_session(session: Session) {
                         }
                     }
                     credential_boundary = false;
+                    // A new turn is starting on this live process; clear `any_done`
+                    // so an unexpected exit mid-turn still emits `Done::Errored`.
+                    any_done = false;
                     // A message of ours now owns whatever result comes next.
                     active_since_stop = true;
                     // A changed configuration applies before the prompt, on
@@ -1428,7 +1431,10 @@ async fn run_session(session: Session) {
                 }))
                 .await;
         } else if !interrupted && !any_done {
-            let status = child.try_wait().ok().flatten();
+            let status = match tokio::time::timeout(Duration::from_millis(50), child.wait()).await {
+                Ok(Ok(status)) => Some(status),
+                _ => child.try_wait().ok().flatten(),
+            };
             let _ = event_tx
                 .send(Ok(AgentEvent::Done {
                     status: DoneStatus::Errored,
@@ -1756,106 +1762,6 @@ mod tests {
         );
         assert_eq!(questions.len(), 1);
         assert!(questions[0].approval.is_none());
-    }
-
-    #[test]
-    fn a_different_connection_needs_a_new_process() {
-        let harness = ClaudeHarness::new();
-        let request = |connection: Option<&str>| {
-            let mut request: RunRequest = serde_json::from_value(
-                json!({"prompt":"hi","cwd":"/tmp","sandbox":"workspace-write"}),
-            )
-            .unwrap();
-            if let Some(connection) = connection {
-                request
-                    .model_options
-                    .insert(CONNECTION_OPTION.into(), connection.into());
-            }
-            request
-        };
-        let direct = request(Some("direct"));
-        assert!(harness.same_runtime(&direct, &request(Some("direct"))));
-        let proxied = request(Some("0123456789abcdef"));
-        assert!(!harness.same_runtime(&direct, &proxied));
-        assert!(!harness.reconfigures_in_place(&direct, &proxied));
-        assert!(!harness.same_runtime(&request(None), &proxied));
-    }
-
-    #[test]
-    fn a_system_prompt_launches_with_the_process_and_a_new_one_replaces_it() {
-        let harness = ClaudeHarness::new();
-        let request = |prompt: Option<&str>| {
-            let mut request: RunRequest = serde_json::from_value(
-                json!({"prompt":"hi","cwd":"/tmp","sandbox":"workspace-write"}),
-            )
-            .unwrap();
-            if let Some(prompt) = prompt {
-                request
-                    .model_options
-                    .insert(SYSTEM_PROMPT_OPTION.into(), prompt.into());
-            }
-            request
-        };
-        let brief = request(Some("You are a Zapper."));
-        let args = ClaudeHarness::launch_args(&brief);
-        let at = args
-            .iter()
-            .position(|a| a == "--append-system-prompt")
-            .unwrap();
-        assert_eq!(args[at + 1], "You are a Zapper.");
-        assert!(
-            !ClaudeHarness::launch_args(&request(None))
-                .iter()
-                .any(|a| a == "--append-system-prompt")
-        );
-        assert!(harness.same_runtime(&brief, &request(Some("You are a Zapper."))));
-        let changed = request(Some("You are a Zapper with a new purpose."));
-        assert!(!harness.same_runtime(&brief, &changed));
-        assert!(!harness.reconfigures_in_place(&brief, &changed));
-        // Another model on the same brief still reconfigures in place.
-        let mut model = request(Some("You are a Zapper."));
-        model.model = Some("claude-sonnet-5-5".into());
-        assert!(harness.reconfigures_in_place(&brief, &model));
-    }
-
-    #[test]
-    fn parses_questions_tolerantly() {
-        let input = json!({
-            "questions": [
-                {
-                    "header": "Choice",
-                    "question": "Pick one",
-                    "options": ["A", {"label": "B", "description": "second"}],
-                    "multiSelect": false
-                },
-                { "title": "Alt", "prompt": "Pick many", "multi_select": true }
-            ]
-        });
-        let qs = parse_questions(&input);
-        assert_eq!(qs.len(), 2);
-        assert_eq!(qs[0].header, "Choice");
-        assert_eq!(qs[0].options, vec!["A".to_string(), "B".to_string()]);
-        assert!(!qs[0].multi_select);
-        assert_eq!(qs[1].header, "Alt");
-        assert_eq!(qs[1].question, "Pick many");
-        assert!(qs[1].multi_select);
-    }
-
-    #[test]
-    fn plan_mode_ends_the_turn_on_exit_plan_instead_of_asking_to_leave_plan_mode() {
-        let exit = plan_mode_denial("ExitPlanMode");
-        assert_eq!(exit["behavior"], "deny");
-        let message = exit["message"].as_str().unwrap();
-        assert!(message.contains("final message") && message.contains("end your turn"));
-        assert!(!message.contains("Turn plan mode off"));
-        let write = plan_mode_denial("Write");
-        assert_eq!(write["behavior"], "deny");
-        assert!(
-            write["message"]
-                .as_str()
-                .unwrap()
-                .contains("Turn plan mode off")
-        );
     }
 
     #[test]

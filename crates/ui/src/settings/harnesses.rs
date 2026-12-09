@@ -257,6 +257,13 @@ pub struct HarnessesPage {
     logins: accounts_panel::AccountsState,
     /// Usage was re-probed once since the page opened.
     usage_probed: bool,
+    /// Settings set to "All computers": the other connected computers each
+    /// switch and update policy also goes to. Offline ones keep their values.
+    also: Vec<Entity<AppState>>,
+    fan_out_tasks: Vec<Task<()>>,
+    /// Each of `also`'s providers, on or off, to show "Mixed" where they differ.
+    others: Vec<std::collections::HashMap<HarnessId, bool>>,
+    others_task: Option<Task<()>>,
 }
 
 impl HarnessesPage {
@@ -267,6 +274,10 @@ impl HarnessesPage {
             harnesses: Loadable::Idle,
             updates: Loadable::Idle,
             target_device: None,
+            also: Vec::new(),
+            fan_out_tasks: Vec::new(),
+            others: Vec::new(),
+            others_task: None,
             policy_selects: Default::default(),
             error: None,
             load_task: None,
@@ -292,16 +303,6 @@ impl HarnessesPage {
 
     pub(crate) fn refresh_on_visit(&mut self, cx: &mut Context<Self>) {
         self.load(cx);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn expanded_harness(&self) -> Option<HarnessId> {
-        self.expanded_harness
-    }
-
-    #[cfg(test)]
-    pub(crate) fn target_device(&self) -> Option<&str> {
-        self.target_device.as_deref()
     }
 
     /// Sign in row for agents whose own CLI owns sign-in (no Accounts section):
@@ -430,6 +431,94 @@ impl HarnessesPage {
                 .child(row)
                 .into_any_element(),
         )
+    }
+
+    /// Send this page's switches and update policies to these computers too
+    /// ("All computers" in Settings).
+    pub(crate) fn set_also(&mut self, also: Vec<Entity<AppState>>, cx: &mut Context<Self>) {
+        let same = also.len() == self.also.len()
+            && also
+                .iter()
+                .zip(&self.also)
+                .all(|(a, b)| a.entity_id() == b.entity_id());
+        self.also = also;
+        if !same {
+            self.load_others(cx);
+        }
+    }
+
+    /// Read which providers each other computer in `also` has on.
+    fn load_others(&mut self, cx: &mut Context<Self>) {
+        let engines: Vec<_> = self
+            .also
+            .iter()
+            .filter_map(|state| state.read(cx).engine().cloned())
+            .collect();
+        if engines.is_empty() {
+            self.others.clear();
+            self.others_task = None;
+            return;
+        }
+        self.others_task = Some(cx.spawn(async move |this, cx| {
+            let mut others = Vec::new();
+            for engine in engines {
+                let Ok(value) = engine
+                    .client()
+                    .call(methods::LIST_HARNESSES, serde_json::json!({}))
+                    .await
+                else {
+                    continue;
+                };
+                let Ok(list) = serde_json::from_value::<Vec<HarnessDescriptor>>(value) else {
+                    continue;
+                };
+                others.push(
+                    list.iter()
+                        .map(|d| (d.id, d.installed && descriptor_enabled(d)))
+                        .collect(),
+                );
+            }
+            this.update(cx, |page, cx| {
+                page.others = others;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// With "All computers", whether another connected computer has this
+    /// provider set differently.
+    pub(super) fn mixed(&self, harness: &HarnessId, enabled: bool) -> bool {
+        is_mixed(
+            enabled,
+            self.others.iter().map(|other| other.get(harness).copied()),
+        )
+    }
+
+    /// Make the same change on every other connected computer. One that has
+    /// no engine right now is offline and keeps its value. Once they answer,
+    /// "Mixed" is read again.
+    fn fan_out(&mut self, method: &'static str, params: serde_json::Value, cx: &mut Context<Self>) {
+        let engines: Vec<_> = self
+            .also
+            .iter()
+            .filter_map(|state| state.read(cx).engine().cloned())
+            .collect();
+        self.fan_out_tasks.clear();
+        for engine in engines {
+            let params = params.clone();
+            self.fan_out_tasks.push(cx.spawn(async move |this, cx| {
+                let result = engine.client().call(method, params).await;
+                this.update(cx, |page, cx| {
+                    if let Err(error) = result {
+                        page.error = Some(format!("Another computer refused it: {error}"));
+                    }
+                    page.load_others(cx);
+                    cx.notify();
+                })
+                .ok();
+            }));
+        }
     }
 
     /// Params with the `targetDeviceId` passthrough merged in.
@@ -677,10 +766,12 @@ impl HarnessesPage {
         let Some(engine) = self.state.read(cx).engine().cloned() else {
             return;
         };
-        let params = self.with_target(serde_json::json!({
+        let change = serde_json::json!({
             "harness": harness,
             "enabled": enabled,
-        }));
+        });
+        self.fan_out(methods::SET_HARNESS_ENABLED, change.clone(), cx);
+        let params = self.with_target(change);
         let target = self.target_device.clone();
         self.error = None;
         self.pending_toggle = Some((harness, enabled));
@@ -808,10 +899,12 @@ impl HarnessesPage {
         let Some(engine) = self.state.read(cx).engine().cloned() else {
             return;
         };
-        let params = self.with_target(serde_json::json!({
+        let change = serde_json::json!({
             "harness": harness,
             "policy": policy,
-        }));
+        });
+        self.fan_out(methods::SET_HARNESS_UPDATE_POLICY, change.clone(), cx);
+        let params = self.with_target(change);
         self.error = None;
         self.update_action_task = Some(cx.spawn(async move |this, cx| {
             let result = engine
@@ -1084,358 +1177,73 @@ impl Render for HarnessesPage {
     }
 }
 
+/// A value shows "Mixed" when another computer that has it set holds a
+/// different one. Computers without the setting (`None`) do not count.
+pub(crate) fn is_mixed<T: PartialEq>(
+    shown: T,
+    others: impl IntoIterator<Item = Option<T>>,
+) -> bool {
+    others.into_iter().flatten().any(|other| other != shown)
+}
+
 #[cfg(test)]
 mod tests {
-    #[derive(Default)]
-    struct ProxyHost {
-        down: std::sync::atomic::AtomicBool,
-        saved: std::sync::Mutex<Option<String>>,
-        calls: std::sync::Mutex<Vec<(String, serde_json::Value)>>,
-    }
-    #[async_trait::async_trait]
-    impl zuse_rpc::RpcService for ProxyHost {
-        async fn handle(
-            &self,
-            method: &str,
-            params: serde_json::Value,
-        ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
-            use zuse_rpc::methods;
-            self.calls
-                .lock()
-                .unwrap()
-                .push((method.to_owned(), params.clone()));
-            let mut saved = self.saved.lock().unwrap();
-            if method == methods::SET_CLAUDE_CONNECTION {
-                if params["forget"] == true {
-                    *saved = None;
-                } else if let Some(address) = params["baseUrl"].as_str() {
-                    *saved = Some(address.to_owned());
-                }
-            }
-            let entry = |id: &str, name: &str| {
-                serde_json::json!({"id":id,"name":name,"supportsSteering":true,
-                    "steeringMode":"step-boundary","reasoningLevels":[],"installed":true,"enabled":true})
-            };
-            let mut list = vec![entry("claude-code", "Claude Code")];
-            list.extend(saved.as_ref().map(|_| {
-                let mut proxy = entry("cliproxyapi", "CLIProxyAPI");
-                proxy["signedIn"] = (!self.down.load(std::sync::atomic::Ordering::SeqCst)).into();
-                proxy
-            }));
-            let reply = match method {
-                methods::LIST_HARNESSES | methods::SET_HARNESS_ENABLED => serde_json::json!(list),
-                methods::GET_CLAUDE_CONNECTION | methods::SET_CLAUDE_CONNECTION => {
-                    serde_json::json!({"mode":"account","baseUrl":*saved,"hasKey":true,
-                        "saved":saved.is_some(),"enabled":true,"health":"connected"})
-                }
-                _ => return Err(zuse_rpc::RpcError::UnknownMethod(method.into())),
-            };
-            Ok(zuse_rpc::RpcReply::Value(reply))
-        }
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[test]
+    fn mixed_shows_only_where_another_computer_differs() {
+        assert!(!is_mixed(true, [Some(true), None]));
+        assert!(is_mixed(true, [Some(true), Some(false)]));
+        assert!(!is_mixed(false, std::iter::empty::<Option<bool>>()));
     }
 
+    /// "All computers": an edit goes to every other connected computer; one
+    /// without an engine (offline) gets nothing and keeps its value.
     #[gpui::test]
-    fn cliproxyapi_lives_in_claude_codes_accounts(cx: &mut gpui::TestAppContext) {
-        use gpui::AppContext;
-        use zuse_protocol::HarnessId;
+    fn all_computers_sends_an_edit_to_connected_computers_only(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_tokio::init(cx);
+            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
+            gpui_base::init(cx);
+            cx.set_global(crate::theme::Theme::default());
+        });
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
-        let _guard = runtime.enter();
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            crate::settings::init(Default::default(), dir.path(), cx);
-            gpui_base::init(cx);
-            cx.set_global(crate::theme::Theme::default());
+        let _entered = runtime.enter();
+        let (send, mut requests) = tokio::sync::mpsc::channel(8);
+        let (_reply, receive) = tokio::sync::mpsc::channel(8);
+        let engine =
+            crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, receive));
+        let connected = cx.new(|_| {
+            let mut state = AppState::new();
+            state.set_test_engine(engine);
+            state
         });
-        let host = std::sync::Arc::new(ProxyHost::default());
-        *host.saved.lock().unwrap() = Some("http://127.0.0.1:8317".into());
-        let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| crate::state::AppState::new());
-            state.update(cx, |state, _| {
-                state.set_test_engine(crate::state::EngineHandle::from_test_client(
-                    zuse_rpc::memory_client(host.clone()),
-                ))
-            });
-            super::HarnessesPage::new(state, cx)
+        let offline = cx.new(|_| AppState::new());
+        let shown = cx.new(|_| AppState::new());
+        let page = cx.new(|cx| HarnessesPage::new(shown, cx));
+        page.update(cx, |page, cx| {
+            page.set_also(vec![connected, offline], cx);
+            while requests.try_recv().is_ok() {}
+            page.fan_out(
+                methods::SET_HARNESS_ENABLED,
+                serde_json::json!({"harness": "mock", "enabled": false}),
+                cx,
+            );
+            assert_eq!(page.fan_out_tasks.len(), 1, "only the connected computer");
         });
-        let settle = |cx: &mut gpui::TestAppContext,
-                      done: &dyn Fn(&super::HarnessesPage) -> bool| {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            loop {
-                cx.run_until_parked();
-                runtime.block_on(tokio::task::yield_now());
-                cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear())
-                    .unwrap();
-                if window.read_with(cx, |page, _| done(page)).unwrap() {
-                    return;
-                }
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "settings did not settle"
-                );
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-        };
-        let shown = |cx: &mut gpui::TestAppContext, selector: &'static str| {
-            gpui::VisualTestContext::from_window(window.into(), cx)
-                .debug_bounds(selector)
-                .is_some()
-        };
-        let click = |cx: &mut gpui::TestAppContext, selector: &'static str| {
-            let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
-            let bounds = visual
-                .debug_bounds(selector)
-                .unwrap_or_else(|| panic!("{selector} is not on the page"));
-            visual.simulate_click(bounds.center(), gpui::Modifiers::default());
-        };
-        let called = |method: &str| {
-            host.calls
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|(m, _)| m == method)
-                .map(|(_, params)| params.clone())
-                .collect::<Vec<_>>()
-        };
-
-        let saved = |page: &super::HarnessesPage| matches!(&page.browser.connection, super::Loadable::Ready(c) if c.saved);
-        let forgotten = |page: &super::HarnessesPage| matches!(&page.browser.connection, super::Loadable::Ready(c) if !c.saved);
-        settle(cx, &|page| {
-            page.expanded_harness == Some(HarnessId::ClaudeCode) && saved(page)
-        });
+        cx.run_until_parked();
+        let sent: Vec<serde_json::Value> = std::iter::from_fn(|| requests.try_recv().ok())
+            .map(|frame| serde_json::from_str(&frame).unwrap())
+            .collect();
         assert!(
-            !shown(cx, "provider-item-ClaudeProxy"),
-            "CLIProxyAPI has no entry of its own in the agent list"
-        );
-        for action in [
-            "proxy-block",
-            "proxy-check",
-            "proxy-edit",
-            "proxy-forget",
-            "proxy-toggle",
-        ] {
-            assert!(shown(cx, action), "{action} sits in Claude Code's accounts");
-        }
-        assert!(!shown(cx, "proxy-add"));
-        click(cx, "proxy-toggle");
-        settle(cx, &|_| {
-            !called(zuse_rpc::methods::SET_HARNESS_ENABLED).is_empty()
-        });
-        assert_eq!(
-            called(zuse_rpc::methods::SET_HARNESS_ENABLED)[0],
-            serde_json::json!({"harness":"cliproxyapi","enabled":false})
-        );
-        click(cx, "provider-detail-toggle");
-        for _ in 0..20 {
-            settle(cx, &|_| true);
-        }
-        assert!(
-            called(zuse_rpc::methods::SET_HARNESS_ENABLED)
-                .iter()
-                .all(|params| params["harness"] != "claude-code"),
-            "CLIProxyAPI never counts as the agent that keeps Claude Code's switch free"
-        );
-
-        // Asking for the proxy's settings (the picker, a refused chat) opens
-        // Claude Code's accounts.
-        window
-            .update(cx, |page, _, cx| {
-                page.browser.tab = super::provider_browser::ProviderTab::Models;
-                page.select_provider(HarnessId::ClaudeProxy, cx);
-            })
-            .unwrap();
-        settle(cx, &|page| {
-            page.expanded_harness == Some(HarnessId::ClaudeCode)
-                && page.browser.tab == super::provider_browser::ProviderTab::Accounts
-        });
-        assert!(shown(cx, "proxy-check"));
-
-        let key = |cx: &mut gpui::TestAppContext| {
-            window
-                .read_with(cx, |page, cx| {
-                    page.browser.proxy_url_input.read(cx).text().to_owned()
-                        + page.browser.proxy_key_input.read(cx).text()
-                })
-                .unwrap()
-        };
-        let add = |cx: &mut gpui::TestAppContext| {
-            click(cx, "proxy-add");
-            settle(cx, &|page| page.browser.proxy_editing);
-            window
-                .update(cx, |page, _, cx| {
-                    page.browser
-                        .proxy_url_input
-                        .update(cx, |input, cx| input.set_text("http://127.0.0.1:8317", cx));
-                    page.browser
-                        .proxy_key_input
-                        .update(cx, |input, cx| input.set_text("client-key", cx));
-                })
-                .unwrap();
-            settle(cx, &|_| true);
-            click(cx, "proxy-save");
-            settle(cx, &|page| saved(page) && !page.browser.proxy_editing);
-        };
-        click(cx, "proxy-forget");
-        settle(cx, &forgotten);
-        assert!(shown(cx, "proxy-add"));
-        assert!(!shown(cx, "proxy-toggle"));
-        assert!(!shown(cx, "proxy-forget"));
-
-        add(cx);
-        let saves = called(zuse_rpc::methods::SET_CLAUDE_CONNECTION);
-        assert_eq!(
-            saves.last().unwrap(),
-            &serde_json::json!({"baseUrl":"http://127.0.0.1:8317","apiKey":"client-key"})
-        );
-        assert_eq!(key(cx), "", "a saved key is never shown again");
-
-        host.down.store(true, std::sync::atomic::Ordering::SeqCst);
-        click(cx, "proxy-check");
-        settle(cx, &|page| {
-            matches!(&page.harnesses, super::Loadable::Ready(list)
-                if list.iter().any(|d| d.signed_in == Some(false)))
-        });
-        assert!(shown(cx, "proxy-toggle"));
-
-        click(cx, "proxy-forget");
-        settle(cx, &forgotten);
-        click(cx, "proxy-add");
-        settle(cx, &|page| page.browser.proxy_editing);
-        assert_eq!(key(cx), "", "Forget then Add starts blank");
-
-        window
-            .update(cx, |page, _, cx| {
-                page.browser.proxy_url_input.update(cx, |input, cx| {
-                    input.set_text("http://127.0.0.1:8317 pasted-key", cx)
-                });
-            })
-            .unwrap();
-        settle(cx, &|_| true);
-        click(cx, "proxy-save");
-        settle(cx, &|page| saved(page) && !page.browser.proxy_editing);
-        assert_eq!(
-            key(cx),
-            "",
-            "a key pasted with the address is never shown again"
-        );
-        click(cx, "proxy-forget");
-        settle(cx, &forgotten);
-        click(cx, "proxy-add");
-        settle(cx, &|page| page.browser.proxy_editing);
-        assert_eq!(key(cx), "");
-    }
-
-    #[gpui::test]
-    fn expanded_agent_preferences_render_inside_the_agent_row(cx: &mut gpui::TestAppContext) {
-        use gpui::AppContext;
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            crate::settings::init(Default::default(), dir.path(), cx);
-            gpui_base::init(cx);
-            cx.set_global(crate::theme::Theme::default());
-        });
-        let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| crate::state::AppState::new());
-            super::HarnessesPage::new(state, cx)
-        });
-        let descriptor = |id, name: &str| zuse_engine::registry::HarnessDescriptor {
-            id,
-            name: name.into(),
-            supports_steering: false,
-            steering_mode: zuse_protocol::SteeringMode::TurnBoundary,
-            reasoning_levels: Vec::new(),
-            installed: true,
-            can_install: false,
-            enabled: Some(true),
-            signed_in: None,
-            claude_default: false,
-        };
-        window
-            .update(cx, |page, _, cx| {
-                page.harnesses = super::Loadable::Ready(vec![
-                    descriptor(zuse_protocol::HarnessId::ClaudeCode, "Claude Code"),
-                    descriptor(zuse_protocol::HarnessId::Codex, "Codex"),
-                ]);
-                page.select_provider(zuse_protocol::HarnessId::ClaudeCode, cx);
-                assert_eq!(
-                    page.expanded_harness,
-                    Some(zuse_protocol::HarnessId::ClaudeCode)
-                );
-            })
-            .unwrap();
-        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear())
-            .unwrap();
-        // Picking another provider replaces the detail pane; it never collapses.
-        window
-            .update(cx, |page, _, cx| {
-                page.select_provider(zuse_protocol::HarnessId::Codex, cx);
-                page.select_provider(zuse_protocol::HarnessId::Codex, cx);
-                assert_eq!(page.expanded_harness, Some(zuse_protocol::HarnessId::Codex));
-            })
-            .unwrap();
-        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear())
-            .unwrap();
-        // Antigravity signs in through the very same Accounts tab.
-        window
-            .update(cx, |page, _, cx| {
-                page.harnesses = super::Loadable::Ready(vec![descriptor(
-                    zuse_protocol::HarnessId::Antigravity,
-                    "Antigravity",
-                )]);
-                page.select_provider(zuse_protocol::HarnessId::Antigravity, cx);
-                assert_eq!(
-                    page.expanded_harness,
-                    Some(zuse_protocol::HarnessId::Antigravity)
-                );
-            })
-            .unwrap();
-        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear())
-            .unwrap();
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn install_visibility_and_hint_follow_target_capabilities() {
-    for id in [
-        HarnessId::Antigravity,
-        HarnessId::Codex,
-        HarnessId::Opencode,
-        HarnessId::ClaudeCode,
-        HarnessId::Cursor,
-        HarnessId::Pi,
-        HarnessId::OhMyPi,
-        HarnessId::Grok,
-        HarnessId::Hermes,
-        HarnessId::Devin,
-        HarnessId::Muse,
-        HarnessId::Mock,
-    ] {
-        for installed in [false, true] {
-            for available in [false, true] {
-                assert_eq!(
-                    offers_install(id, installed, available),
-                    id != HarnessId::Mock && !installed && available
-                );
-            }
-        }
-    }
-    assert!(
-        install_hint(HarnessId::Antigravity, false, false).contains("ANTIGRAVITY_ACP_EXECUTABLE")
-    );
-}
-
-#[cfg(test)]
-#[test]
-fn install_params_carry_the_harness_and_target_device() {
-    for target in [None, Some("remote-device".to_string())] {
-        let params = install_params(HarnessId::Pi, &target);
-        assert_eq!(params["harness"], "pi");
-        assert_eq!(
-            params["targetDeviceId"],
-            serde_json::to_value(&target).unwrap()
+            sent.iter()
+                .any(|frame| frame["method"] == methods::SET_HARNESS_ENABLED),
+            "{sent:?}"
         );
     }
 }

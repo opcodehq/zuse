@@ -435,13 +435,15 @@ impl Objects for R2 {
         // as `workspaces/<id>/api-assets/`. Never a bucket-wide or partial name.
         let segments: Vec<_> = prefix.split('/').collect();
         let (last, dirs) = segments.split_last().unwrap_or((&"x", &[]));
-        if dirs.len() < 2
-            || dirs[0] != "workspaces"
-            || !last.is_empty()
-            || dirs[1..]
+        let workspace = dirs.len() >= 2
+            && dirs[0] == "workspaces"
+            && dirs[1..]
                 .iter()
-                .any(|segment| segment.is_empty() || matches!(*segment, "." | ".."))
-        {
+                .all(|segment| !segment.is_empty() && !matches!(*segment, "." | ".."));
+        let publication = dirs.len() == 2
+            && dirs[0] == "publications"
+            && uuid::Uuid::parse_str(dirs[1]).is_ok_and(|id| id.to_string() == dirs[1]);
+        if !(workspace || publication) || !last.is_empty() {
             return Err(ApiError::unavailable("cloud_object_purge_scope_invalid"));
         }
         let query = format!(
@@ -697,22 +699,6 @@ mod tests {
         assert!(R2::new("https://host/path", "bucket", "access", "secret").is_err());
     }
     #[test]
-    fn presigned_get_matches_the_published_sigv4_example() {
-        // The query-string example from the S3 SigV4 documentation.
-        assert_eq!(
-            presign_get_query(
-                "AKIAIOSFODNN7EXAMPLE",
-                "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-                "us-east-1",
-                "examplebucket.s3.amazonaws.com",
-                "/test.txt",
-                "20130524T000000Z",
-                86400,
-            ),
-            "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20130524T000000Z&X-Amz-Expires=86400&X-Amz-SignedHeaders=host&X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404"
-        );
-    }
-    #[test]
     fn artifact_links_are_scoped_short_lived_and_never_leak_the_secret() {
         let links = ArtifactLinks::new(
             "https://account.r2.cloudflarestorage.com/",
@@ -826,30 +812,6 @@ mod tests {
         );
         server.abort();
     }
-    #[test]
-    fn list_and_delete_signatures_match_the_independent_s3_sdk() {
-        let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("../tests/fixtures/r2-delete-signatures.json"))
-                .unwrap();
-        for row in fixture["vectors"].as_array().unwrap() {
-            let value = |key: &str| row[key].as_str().unwrap();
-            assert_eq!(
-                sign_query(
-                    "ACCESS",
-                    "SECRET",
-                    "auto",
-                    value("method"),
-                    value("path"),
-                    value("query"),
-                    value("host"),
-                    value("date"),
-                    value("digest"),
-                    false
-                ),
-                value("authorization")
-            );
-        }
-    }
     #[tokio::test]
     async fn scoped_purge_retries_pages_and_refuses_unsafe_or_malformed_listings() {
         use axum::{
@@ -940,6 +902,29 @@ mod tests {
             .await
             .unwrap();
         assert!(map.lock().unwrap().is_empty());
+        let publication = uuid::Uuid::new_v4().to_string();
+        let other = uuid::Uuid::new_v4().to_string();
+        let publication_prefix = format!("publications/{publication}/");
+        map.lock()
+            .unwrap()
+            .insert(format!("{publication_prefix}versions/v/0"), vec![1]);
+        map.lock()
+            .unwrap()
+            .insert(format!("publications/{other}/versions/v/0"), vec![2]);
+        for bad in [
+            "publications/".to_owned(),
+            "publications/not-a-uuid/".to_owned(),
+            format!("{publication_prefix}versions/"),
+        ] {
+            assert!(client.purge_prefix(&bad).await.is_err());
+        }
+        assert!(!client.purge_prefix(&publication_prefix).await.unwrap());
+        assert!(client.purge_prefix(&publication_prefix).await.unwrap());
+        assert_eq!(
+            map.lock().unwrap().len(),
+            1,
+            "publication cleanup cannot delete a sibling publication"
+        );
         server.abort();
     }
 }

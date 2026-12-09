@@ -165,7 +165,7 @@ impl Shell {
         start: &zuse_viewport::cloud_repositories::StartChat,
         cx: &mut Context<Self>,
     ) {
-        let project = first_chat_project(&self.state.read(cx), start.repository.as_ref());
+        let project = first_chat_project(self.state.read(cx), start.repository.as_ref(), cx);
         match project {
             Some(project) => {
                 self.cloud_first_chat = Some(FirstCloudChat {
@@ -202,7 +202,8 @@ impl Shell {
         start: &zuse_viewport::cloud_repositories::StartSetupChat,
         cx: &mut Context<Self>,
     ) {
-        let Some(mut project) = first_chat_project(&self.state.read(cx), Some(&start.repository))
+        let Some(mut project) =
+            first_chat_project(self.state.read(cx), Some(&start.repository), cx)
         else {
             return;
         };
@@ -229,7 +230,7 @@ impl Shell {
             .cloud_first_chat
             .as_ref()
             .filter(|guide| project["projectId"] == guide.project_id.as_str());
-        if opened.is_none() && !state.cloud_sidebar_workspaces().is_empty() {
+        if opened.is_none() && !state.cloud_sidebar_workspaces(cx).is_empty() {
             return None;
         }
         let building = opened.is_some_and(|guide| {
@@ -421,8 +422,9 @@ pub(crate) struct FirstCloudChat {
 pub(crate) fn first_chat_project(
     state: &AppState,
     picked: Option<&zuse_viewport::cloud_repositories::FirstChatRepository>,
+    cx: &App,
 ) -> Option<serde_json::Value> {
-    let projects = state.cloud_sidebar_projects();
+    let projects = state.cloud_sidebar_projects(cx);
     if let Some(repo) = picked {
         if let Some(row) = projects
             .iter()

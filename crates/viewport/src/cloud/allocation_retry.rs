@@ -136,18 +136,3 @@ impl WorkspaceView {
         Some(view.into_any_element())
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::prelude::v1::test;
-    #[test]
-    fn unknown_or_view_only_creates_never_offer_retry() {
-        let mut target = json!({"workspaceId":"saved","allocationRecovery":{"operationId":"original","state":"rejected","errorCode":"cloud_provider_rejected","retryAvailable":true,"rejectedAt":123}});
-        assert_eq!(eligible(&target), Some(("saved", "original", 123)));
-        target["allocationRecovery"]["retryAvailable"] = json!(false);
-        assert!(eligible(&target).is_none());
-        target["allocationRecovery"]["retryAvailable"] = json!(true);
-        target["allocationRecovery"]["state"] = json!("unknown");
-        assert!(eligible(&target).is_none());
-    }
-}

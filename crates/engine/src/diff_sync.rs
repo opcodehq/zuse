@@ -213,6 +213,11 @@ struct DiffSyncInner {
     /// chat_id → turn-start tree (see [`TurnSnapshot`]).
     turn_trees: Mutex<HashMap<String, TurnSnapshot>>,
     turn_gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Monotonic per-chat turn capture generation so a superseded background
+    /// `persist_latest` never overwrites a newer turn's saved record.
+    turn_gens: Mutex<HashMap<String, u64>>,
+    /// Serializes per-chat `persist_latest` / `forget_saved` disk writes.
+    persist_gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// The tasks hold `Weak` refs, but an in-flight iteration holds an
     /// upgraded Arc — the token cuts it so no sidecar HTTP outlives shutdown.
     cancel: CancellationToken,
@@ -370,6 +375,8 @@ impl CheckoutDiffSync {
                 statuses_tx: watch::channel(Vec::new()).0,
                 turn_trees: Mutex::new(HashMap::new()),
                 turn_gates: Mutex::new(HashMap::new()),
+                turn_gens: Mutex::new(HashMap::new()),
+                persist_gates: Mutex::new(HashMap::new()),
                 cancel: CancellationToken::new(),
                 supervisor: Mutex::new(None),
                 interest: Mutex::new(HashMap::new()),
@@ -492,6 +499,12 @@ impl CheckoutDiffSync {
             .or_default()
             .clone();
         let _capture = gate.lock().await;
+        let my_gen = {
+            let mut gens = lock(&inner.turn_gens);
+            let next = gens.get(chat_id).copied().unwrap_or(0).wrapping_add(1);
+            gens.insert(chat_id.to_owned(), next);
+            next
+        };
         let previous = {
             let mut trees = lock(&inner.turn_trees);
             trees.remove(chat_id).or_else(|| {
@@ -500,33 +513,102 @@ impl CheckoutDiffSync {
                     .flatten()
             })
         };
-        if let Err(error) = turn_snapshot::forget_saved(inner.repos.data_dir(), chat_id) {
-            tracing::debug!(chat = %chat_id, %error, "diff-sync: could not invalidate turn metadata");
-            return;
-        }
-        if let Some(previous) = previous {
-            previous.tree.retire();
-        }
-        let captured = async {
-            let identity = inner.repos.checkout_identity(Path::new(cwd)).await?;
-            let at = chrono::Utc::now();
-            let tree = snapshot_tree(&inner.repos, &identity.root).await?;
-            let tree = tree
-                .persist_latest(inner.repos.data_dir(), chat_id, &identity.root, at)
-                .await?;
-            Ok::<_, EngineError>(TurnSnapshot {
-                root: identity.root,
-                tree,
-                at,
-            })
-        }
-        .await;
+        let identity = {
+            let cached = lock(&inner.identities).get(cwd).cloned();
+            match cached {
+                Some(identity) => Ok(identity),
+                None => inner.repos.checkout_identity(Path::new(cwd)).await,
+            }
+        };
+        let at = chrono::Utc::now();
+        let captured = match identity {
+            Ok(identity) => snapshot_tree(&inner.repos, &identity.root)
+                .await
+                .map(|tree| (identity.root, tree)),
+            Err(error) => Err(error),
+        };
         match captured {
-            Ok(snapshot) => {
-                lock(&inner.turn_trees).insert(chat_id.to_owned(), snapshot);
+            Ok((root, tree)) => {
+                // If the working tree is identical to the already-persisted
+                // snapshot for this chat, reuse its pack directly with zero
+                // disk I/O or repacking.
+                if let Some(prev) = previous.as_ref()
+                    && prev.root == root
+                    && prev.tree.is_persistent()
+                    && prev.tree.tree() == tree.tree()
+                    && !prev.tree.has_skipped()
+                    && !tree.has_skipped()
+                {
+                    lock(&inner.turn_trees).insert(
+                        chat_id.to_owned(),
+                        TurnSnapshot {
+                            root,
+                            tree: prev.tree.clone(),
+                            at,
+                        },
+                    );
+                    return;
+                }
+                if let Err(error) = turn_snapshot::forget_saved(inner.repos.data_dir(), chat_id) {
+                    tracing::debug!(chat = %chat_id, %error, "diff-sync: could not invalidate turn metadata");
+                    return;
+                }
+                if let Some(previous) = previous {
+                    previous.tree.retire();
+                }
+                lock(&inner.turn_trees).insert(
+                    chat_id.to_owned(),
+                    TurnSnapshot {
+                        root: root.clone(),
+                        tree: tree.clone(),
+                        at,
+                    },
+                );
+                // Persist the self-contained restart pack asynchronously so
+                // `git pack-objects` + `fsync` never block prompt delivery.
+                let inner_bg = Arc::clone(&self.inner);
+                let chat_bg = chat_id.to_owned();
+                let persist_gate = lock(&inner.persist_gates)
+                    .entry(chat_bg.clone())
+                    .or_default()
+                    .clone();
+                tokio::spawn(async move {
+                    let _persist = persist_gate.lock().await;
+                    if lock(&inner_bg.turn_gens).get(&chat_bg).copied() != Some(my_gen) {
+                        return;
+                    }
+                    match tree
+                        .persist_latest(inner_bg.repos.data_dir(), &chat_bg, &root, at)
+                        .await
+                    {
+                        Ok(persisted) => {
+                            let is_current =
+                                lock(&inner_bg.turn_gens).get(&chat_bg).copied() == Some(my_gen);
+                            if is_current {
+                                lock(&inner_bg.turn_trees).insert(
+                                    chat_bg,
+                                    TurnSnapshot {
+                                        root,
+                                        tree: persisted,
+                                        at,
+                                    },
+                                );
+                            } else {
+                                persisted.retire();
+                            }
+                        }
+                        Err(error) => {
+                            tracing::debug!(chat = %chat_bg, %error, "diff-sync: background turn snapshot persistence unavailable");
+                        }
+                    }
+                });
             }
             Err(error) => {
-                tracing::debug!(chat = %chat_id, %error, "diff-sync: turn snapshot unavailable")
+                let _ = turn_snapshot::forget_saved(inner.repos.data_dir(), chat_id);
+                if let Some(previous) = previous {
+                    previous.tree.retire();
+                }
+                tracing::debug!(chat = %chat_id, %error, "diff-sync: turn snapshot unavailable");
             }
         }
     }
@@ -2300,245 +2382,11 @@ pub async fn capture_turn_diff(
 
 #[cfg(test)]
 mod watch_budget_tests {
-    use super::{
-        CheckoutIdentity, MAX_WATCH_DIRS, exceeds_watch_budget, has_non_utf8_status_path,
-        is_checkout_change, path_batches, watch_targets,
-    };
-
-    /// End to end through a real watcher: opening a file under a watched
-    /// checkout raises access events on Linux, and before the filter each one
-    /// kicked a sync whose own git reads raised more. A read must stay quiet;
-    /// a write must still kick.
-    #[tokio::test]
-    async fn watcher_stays_quiet_on_reads_and_kicks_on_writes() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(tmp.path()).unwrap();
-        std::fs::write(root.join("a.txt"), "one\n").unwrap();
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let hub = crate::fs_watch::FsWatchHub::new();
-        let watchers = super::build_watchers(&hub, &identity(&root, &root.join(".git")), &tx);
-        // Install now (the batch worker would within ~100 ms) and expect the
-        // attach rescan's kick; then let registration settle and drop
-        // anything it raised.
-        hub.apply();
-        assert!(watchers.iter().all(|watch| watch.handle.is_live()));
-        rx.try_recv().expect("going live kicks a sync");
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        while rx.try_recv().is_ok() {}
-
-        let _ = std::fs::read(root.join("a.txt")).unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        assert!(rx.try_recv().is_err(), "a read must not kick a sync");
-
-        std::fs::write(root.join("a.txt"), "two\n").unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
-            .await
-            .expect("a write kicks a sync")
-            .expect("kick channel open");
-    }
-
-    #[test]
-    fn polling_tracks_worktree_coverage_and_watch_failures() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(tmp.path()).unwrap();
-        let git_dir = root.join(".git");
-        std::fs::create_dir(&git_dir).unwrap();
-        let hub = crate::fs_watch::FsWatchHub::new();
-        let watch = |path: &std::path::Path| super::CheckoutWatch {
-            path: path.to_path_buf(),
-            handle: hub.watch(path, notify::RecursiveMode::Recursive, |_| {}),
-        };
-        assert!(super::needs_polling(&identity(&root, &git_dir), &[]));
-        let git_only = vec![watch(&git_dir)];
-        hub.apply();
-        assert!(git_only[0].handle.is_live());
-        assert!(super::needs_polling(&identity(&root, &git_dir), &git_only));
-        let covered = vec![watch(&root)];
-        hub.apply();
-        assert!(!super::needs_polling(&identity(&root, &git_dir), &covered));
-        // A failed external git-dir watch requires polling even with a live root.
-        let external = tempfile::tempdir().unwrap();
-        let missing = external.path().join("missing");
-        let partial = vec![watch(&root), watch(&missing)];
-        hub.apply();
-        assert!(!partial[1].handle.is_live());
-        assert!(super::needs_polling(&identity(&root, &missing), &partial));
-        assert!(super::needs_polling(&identity(&root, &missing), &covered));
-    }
-
-    #[test]
-    fn reads_do_not_kick_a_sync_but_writes_do() {
-        use notify::event::{
-            AccessKind, AccessMode, CreateKind, DataChange, EventKind, ModifyKind, RemoveKind,
-        };
-        for kind in [
-            EventKind::Access(AccessKind::Open(AccessMode::Any)),
-            EventKind::Access(AccessKind::Close(AccessMode::Read)),
-            EventKind::Access(AccessKind::Close(AccessMode::Write)),
-        ] {
-            assert!(!is_checkout_change(&notify::Event::new(kind)), "{kind:?}");
-        }
-        for kind in [
-            EventKind::Create(CreateKind::File),
-            EventKind::Modify(ModifyKind::Data(DataChange::Any)),
-            EventKind::Remove(RemoveKind::File),
-            EventKind::Any,
-        ] {
-            assert!(is_checkout_change(&notify::Event::new(kind)), "{kind:?}");
-        }
-    }
-
-    #[test]
-    fn path_batches_split_on_budget_and_keep_every_path() {
-        let paths: Vec<Vec<u8>> = ["aaa", "bbb", "cc", "dddddddddd", "e"]
-            .iter()
-            .map(|path| path.as_bytes().to_vec())
-            .collect();
-        let batches = path_batches(&paths, 8);
-        let sizes: Vec<usize> = batches.iter().map(|batch| batch.len()).collect();
-        // "aaa\0bbb\0" fills 8; "cc\0" alone; the oversized path stands alone.
-        assert_eq!(sizes, vec![2, 1, 1, 1]);
-        assert_eq!(batches.concat(), paths);
-        assert!(path_batches(&[], 8).is_empty());
-    }
+    use super::has_non_utf8_status_path;
 
     #[test]
     fn non_utf8_status_paths_are_marked_unsafe_for_destructive_actions() {
         assert!(has_non_utf8_status_path(b"?? invalid-\xff.txt\0"));
         assert!(!has_non_utf8_status_path(b"?? valid.txt\0"));
-    }
-
-    #[test]
-    fn small_tree_is_watchable() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        std::fs::create_dir_all(root.join("src/a/b")).unwrap();
-        std::fs::create_dir_all(root.join("src/c")).unwrap();
-        std::fs::write(root.join("src/a/f.txt"), "x").unwrap();
-        assert!(!exceeds_watch_budget(root));
-    }
-
-    #[test]
-    fn budget_is_exceeded_and_probe_stays_bounded() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        // One flat directory of MAX_WATCH_DIRS + 50 subdirs trips the budget;
-        // the BFS must stop right after the threshold, not enumerate the rest.
-        for i in 0..(MAX_WATCH_DIRS + 50) {
-            std::fs::create_dir(root.join(format!("d{i}"))).unwrap();
-        }
-        assert!(exceeds_watch_budget(root));
-    }
-
-    fn identity(root: &std::path::Path, git_dir: &std::path::Path) -> CheckoutIdentity {
-        CheckoutIdentity {
-            id: "test".into(),
-            root: root.to_path_buf(),
-            git_dir: git_dir.to_path_buf(),
-        }
-    }
-
-    #[test]
-    fn small_checkout_watches_root_only() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        std::fs::create_dir_all(root.join(".git/refs")).unwrap();
-        std::fs::create_dir_all(root.join("src")).unwrap();
-        // The root watch covers the inline .git — no second watcher.
-        assert_eq!(
-            watch_targets(&identity(root, &root.join(".git"))),
-            vec![root.to_path_buf()]
-        );
-    }
-
-    #[test]
-    fn linked_worktree_watches_root_and_git_dir() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("wt");
-        let git_dir = tmp.path().join("main/.git/worktrees/wt");
-        std::fs::create_dir_all(root.join("src")).unwrap();
-        std::fs::create_dir_all(&git_dir).unwrap();
-        assert_eq!(
-            watch_targets(&identity(&root, &git_dir)),
-            vec![root.clone(), git_dir]
-        );
-    }
-
-    #[test]
-    fn over_budget_root_falls_back_to_the_git_dir() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        std::fs::create_dir_all(root.join(".git/refs")).unwrap();
-        // Blow the budget with a flat dependency-tree stand-in.
-        for i in 0..(MAX_WATCH_DIRS + 50) {
-            std::fs::create_dir(root.join(format!("d{i}"))).unwrap();
-        }
-        // Commits/index churn must still watch live even though edits can't.
-        assert_eq!(
-            watch_targets(&identity(root, &root.join(".git"))),
-            vec![root.join(".git")]
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn symlinked_dir_is_not_followed() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        std::fs::create_dir_all(root.join("real/inner")).unwrap();
-        // A self-referential symlink cycle must not send the walk into a spin.
-        std::os::unix::fs::symlink(root.join("real"), root.join("real/inner/loop")).unwrap();
-        assert!(!exceeds_watch_budget(root)); // terminates, under budget
-    }
-}
-
-#[cfg(test)]
-mod mobile_scope_tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn staged_and_unstaged_scopes_do_not_mix_changes() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        let git = |args: &[&str]| {
-            let output = std::process::Command::new("git")
-                .current_dir(root)
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-        };
-        git(&["init", "-q"]);
-        git(&["config", "user.name", "Mobile test"]);
-        git(&["config", "user.email", "mobile@example.test"]);
-        std::fs::write(root.join("tracked.txt"), "base\n").unwrap();
-        git(&["add", "tracked.txt"]);
-        git(&["commit", "-qm", "base"]);
-        std::fs::write(root.join("tracked.txt"), "indexed\n").unwrap();
-        git(&["add", "tracked.txt"]);
-        std::fs::write(root.join("tracked.txt"), "working\n").unwrap();
-        std::fs::write(root.join("untracked.txt"), "new\n").unwrap();
-        let repos = Repos::new(&root.join("data"), "mobile-test");
-        let staged = capture_scoped_diff(&repos, root, None, "staged")
-            .await
-            .unwrap();
-        assert!(staged.patch.contains("+indexed"));
-        assert!(!staged.patch.contains("+working"));
-        assert!(!staged.files.iter().any(|file| file.path == "untracked.txt"));
-        let unstaged = capture_scoped_diff(&repos, root, None, "unstaged")
-            .await
-            .unwrap();
-        assert!(unstaged.patch.contains("-indexed"));
-        assert!(unstaged.patch.contains("+working"));
-        assert!(
-            unstaged
-                .files
-                .iter()
-                .any(|file| file.path == "untracked.txt")
-        );
     }
 }

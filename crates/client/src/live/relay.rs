@@ -141,7 +141,7 @@ impl Relay {
                 Ok(Ok(value)) => return Ok(value),
                 Ok(Err(err @ (RpcError::Closed | RpcError::Transport(_)))) => {
                     self.links.invalidate(device_id);
-                    if !methods::retryable_read(method, &params) {
+                    if !methods::request(method, &params).retryable_read() {
                         return Err(ClientError::HostUnavailable(
                             "Connection lost. This action may have completed. Check the host before trying again.".into(),
                         ));

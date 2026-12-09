@@ -1,4 +1,58 @@
 {
+	"0.27.19": {
+		"summary": "Move a chat mid-turn",
+		"scene": "chat-move",
+		"tint": "teal",
+		"highlights": [
+			{
+				"icon": "cloud",
+				"title": "Hand off mid-turn",
+				"body": "Move a chat between this computer and Cloud while it works. Queued messages go with it, the agent carries on where it lands, and Move back brings it home."
+			},
+			{
+				"icon": "refresh",
+				"title": "Steadier cloud chats",
+				"body": "Cloud chats keep working when another desktop closes or a live feed drops."
+			},
+			{
+				"icon": "pull-request",
+				"title": "Pull requests",
+				"body": "A tidier board and detail pane, linked PR counts, a searchable PR picker and Zuse Review in the PR pane."
+			},
+			{
+				"icon": "bolt",
+				"title": "Lighter and faster",
+				"body": "Less memory and idle CPU, and a quicker first word from the agent."
+			}
+		]
+	},
+	"0.27.18": {
+		"summary": "A PR pane that shows what's left",
+		"scene": "pr-status",
+		"tint": "olive",
+		"highlights": [
+			{
+				"icon": "pull-request",
+				"title": "Status card with Fix",
+				"body": "The PR pane opens on comments, reviews and checks. What needs work has a Fix that puts the repair on the chat's composer, and Merge sits in the top bar."
+			},
+			{
+				"icon": "sparkle",
+				"title": "A new icon set",
+				"body": "Zuse's own solid icons across desktop and web. Compacting a chat's context shows as a divider."
+			},
+			{
+				"icon": "cloud",
+				"title": "A cleaner computer menu",
+				"body": "Hand off, SSH and folder apps open as side submenus, Hand off lists your devices by name, and Restart, Recreate and Delete confirm in a dialog."
+			},
+			{
+				"icon": "refresh",
+				"title": "Steadier cloud chats",
+				"body": "Stuck starts stop at their deadline, Archive always works, long chats load in order, and an offline computer keeps its chats on screen."
+			}
+		]
+	},
 	"0.27.17": {
 		"summary": "Hand off a cloud chat to your computer",
 		"scene": "cloud-handoff",

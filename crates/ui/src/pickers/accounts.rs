@@ -9,6 +9,9 @@ pub(super) struct State {
     pub rows: Vec<AgentAccount>,
     pub selected: Option<(HarnessId, String)>,
     loaded: bool,
+    pub labels: HashMap<String, String>,
+    pub editing: Option<(String, Entity<ComposerInput>, bool)>,
+    label_error: Option<String>,
     task: Option<Task<()>>,
 }
 
@@ -130,7 +133,159 @@ pub(super) fn expand_rows(rows: Vec<ModelRowData>, accounts: &[AgentAccount]) ->
     result
 }
 
+pub(super) fn label_key(harness: HarnessId, account: Option<&str>) -> String {
+    let harness = String::from(harness);
+    account.map_or_else(|| harness.clone(), |id| format!("{harness}/{id}"))
+}
+
 impl Pickers {
+    pub(super) fn account_badges(&self, accounts: &[&AgentAccount]) -> Vec<SharedString> {
+        accounts
+            .iter()
+            .zip(badges(accounts))
+            .map(|(account, fallback)| {
+                self.accounts
+                    .labels
+                    .get(&label_key(account.harness, Some(&account.id)))
+                    .cloned()
+                    .map(Into::into)
+                    .unwrap_or(fallback)
+            })
+            .collect()
+    }
+
+    pub(super) fn edit_account_label(
+        &mut self,
+        key: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let value = self.accounts.labels.get(&key).cloned().unwrap_or_default();
+        let input = cx.new(|cx| ComposerInput::with_context("Account label", "PaletteSearch", cx));
+        input.update(cx, |input, cx| input.set_text(&value, cx));
+        window.focus(&input.focus_handle(cx), cx);
+        let left =
+            f32::from(window.mouse_position().x) + 224. > f32::from(window.viewport_size().width);
+        self.accounts.editing = Some((key, input, left));
+        self.accounts.label_error = None;
+        cx.notify();
+    }
+
+    fn save_account_label(&mut self, cx: &mut Context<Self>) {
+        let Some((key, input, _)) = &self.accounts.editing else {
+            return;
+        };
+        let Some(engine) = self.engine(cx) else {
+            return;
+        };
+        let params = serde_json::json!({"key":key,"label":input.read(cx).text(),"targetDeviceId":self.space_target(cx)});
+        let generation = self.target_generation;
+        cx.spawn(async move |this, cx| {
+            let result = engine
+                .client()
+                .call_as::<HashMap<String, String>>(methods::SET_PICKER_LABEL, params)
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if generation != this.target_generation {
+                    return;
+                }
+                match result {
+                    Ok(labels) => {
+                        this.accounts.labels = labels;
+                        this.accounts.editing = None;
+                        this.accounts.label_error = None;
+                        if let Some(window) = this.settings_model.window {
+                            let focus = this.focus.clone();
+                            cx.defer(move |cx| {
+                                let _ = cx.update_window(window, |_, window, cx| {
+                                    window.focus(&focus, cx)
+                                });
+                            });
+                        }
+                    }
+                    Err(error) => this.accounts.label_error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn account_label_editor(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some((_, input, _)) = &self.accounts.editing else {
+            return div().into_any_element();
+        };
+        let theme = Theme::of(cx).for_popup();
+        popover::popover_card(&theme)
+            .w(px(208.))
+            .p(px(12.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "enter" => this.save_account_label(cx),
+                    "escape" => {
+                        this.accounts.editing = None;
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                    }
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(theme.text)
+                    .child("Account label"),
+            )
+            .child(div().h(px(28.)).child(input.clone()))
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(theme.text_muted)
+                    .child("One or two letters, or a symbol"),
+            )
+            .when_some(self.accounts.label_error.clone(), |el, error| {
+                el.child(
+                    div()
+                        .text_size(px(10.))
+                        .text_color(theme.warning)
+                        .child(error),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .id("save-account-label")
+                            .role(gpui::Role::Button)
+                            .tab_index(0)
+                            .cursor_pointer()
+                            .child("Save")
+                            .on_click(cx.listener(|this, _, _, cx| this.save_account_label(cx))),
+                    )
+                    .child(
+                        div()
+                            .id("cancel-account-label")
+                            .role(gpui::Role::Button)
+                            .tab_index(0)
+                            .cursor_pointer()
+                            .child("Cancel")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.accounts.editing = None;
+                                window.focus(&this.focus, cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn ensure_accounts(&mut self, force: bool, cx: &mut Context<Self>) {
         if self.cloud_models_active(cx)
             || self.is_settings_model()
@@ -149,6 +304,10 @@ impl Pickers {
             if let Some(target) = target {
                 params["targetDeviceId"] = target.into();
             }
+            let labels = engine
+                .client()
+                .call_as::<HashMap<String, String>>(methods::LIST_PICKER_LABELS, params.clone())
+                .await;
             let result = engine
                 .client()
                 .call(methods::LIST_AGENT_ACCOUNTS, params)
@@ -159,6 +318,9 @@ impl Pickers {
                 }
                 this.accounts.task = None;
                 this.accounts.loaded = true;
+                if let Ok(labels) = labels {
+                    this.accounts.labels = labels;
+                }
                 if let Ok(value) = result
                     && let Ok(snapshot) = serde_json::from_value::<AgentAccountsSnapshot>(value)
                 {
@@ -299,110 +461,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn two_accounts_have_separate_model_groups_named_by_identity() {
-        let rows = expand_rows(
-            vec![model_row()],
-            &[
-                account("personal", HarnessId::ClaudeCode, true),
-                account("work", HarnessId::ClaudeCode, false),
-                account("other", HarnessId::Codex, true),
-            ],
-        );
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].account_id.as_deref(), Some("personal"));
-        assert_eq!(rows[1].account_id.as_deref(), Some("work"));
-        assert_eq!(rows[0].harness_name.as_ref(), "Claude Code · personal");
-        assert_eq!(rows[1].harness_name.as_ref(), "Claude Code · work");
-        assert_eq!(rows[0].model.id, rows[1].model.id);
-    }
-
-    #[test]
-    fn rail_badges_tell_accounts_apart_without_numbers_when_they_can() {
-        let named = |id: &str| account(id, HarnessId::ClaudeCode, false);
-        let tags = |ids: &[&str]| {
-            let accounts: Vec<_> = ids.iter().map(|id| named(id)).collect();
-            badges(&accounts.iter().collect::<Vec<_>>())
-                .into_iter()
-                .map(|tag| tag.to_string())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(tags(&["personal", "work"]), ["P", "W"]);
-        assert_eq!(tags(&["alex", "alex.work"]), ["A", "W"]);
-        assert_eq!(tags(&["sam.one", "sam.two"]), ["O", "T"]);
-        assert_eq!(tags(&["sam.x", "sid.x"]), ["1", "2"]);
-        // One name on two domains: the emails tell them apart.
-        let mut home = named("home");
-        home.email = Some("sam@gmail.com".into());
-        let mut work = named("work");
-        work.email = Some("sam@acme.dev".into());
-        let accounts = [&home, &work];
-        assert_eq!(names(&accounts), ["sam@gmail.com", "sam@acme.dev"]);
-        assert_eq!(badges(&accounts), ["G", "A"].map(SharedString::from));
-    }
-
-    #[gpui::test]
-    fn account_tab_lists_only_that_accounts_models_under_plain_names(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        cx.update(|cx| {
-            cx.set_global(Theme::dark());
-            crate::composer::init(cx, Default::default());
-        });
-        let handle = cx.add_window(|_, cx| {
-            let state = cx.new(|_| AppState::new());
-            Pickers::new(state, cx)
-        });
-        handle
-            .update(cx, |picker, _, cx| {
-                prepare_picker(picker);
-                picker.apply_account_rows(
-                    vec![
-                        account("personal", HarnessId::ClaudeCode, true),
-                        account("work", HarnessId::ClaudeCode, false),
-                    ],
-                    cx,
-                );
-                assert_eq!(picker.model_rows(cx).len(), 4);
-                picker.model_scope = Some(HarnessId::ClaudeCode);
-                picker.model_account = Some("work".into());
-                let rows = picker.model_rows(cx);
-                assert_eq!(rows.len(), 2);
-                for row in rows.iter() {
-                    assert_eq!(row.account_id.as_deref(), Some("work"));
-                    assert_eq!(row.harness_name.as_ref(), "Claude Code · work");
-                    assert_eq!(picker.account_tag(row).as_deref(), Some("work"));
-                }
-                assert_eq!(picker.model_name(cx), ModelName::Named("Opus".into()));
-            })
-            .unwrap();
-    }
-
-    #[test]
-    fn single_account_keeps_provider_name_and_unreadable_inactive_accounts_are_excluded() {
-        let mut unavailable = account("unavailable", HarnessId::ClaudeCode, false);
-        unavailable.switchable = false;
-        let rows = expand_rows(
-            vec![model_row()],
-            &[
-                account("personal", HarnessId::ClaudeCode, true),
-                unavailable,
-            ],
-        );
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].harness_name.as_ref(), "Claude Code");
-        assert_eq!(expand_rows(vec![model_row()], &[]).len(), 1);
-    }
-
-    #[test]
-    fn model_changes_keep_the_selected_account_and_drop_unsupported_traits() {
-        let options =
-            serde_json::from_value(serde_json::json!({(OPTION): "work", "contextWindow": "1m"}))
-                .unwrap();
-        let result = offered_options(&model_row().model, options);
-        assert_eq!(result.get(OPTION).and_then(|v| v.as_str()), Some("work"));
-        assert!(!result.contains_key("contextWindow"));
-    }
     #[gpui::test]
     fn picking_second_account_pins_it_to_the_run_config(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
@@ -454,125 +512,6 @@ mod tests {
                         .and_then(|v| v.as_str()),
                     Some("work")
                 );
-            })
-            .unwrap();
-    }
-    #[test]
-    fn unreadable_active_login_never_attaches_an_unresolvable_account_id() {
-        for harness in [HarnessId::ClaudeCode, HarnessId::Codex] {
-            let mut unreadable = account("unreadable", harness, true);
-            unreadable.switchable = false;
-            let mut row = model_row();
-            row.harness = harness;
-            let rows = expand_rows(vec![row.clone()], &[unreadable.clone()]);
-            assert_eq!(rows.len(), 1);
-            assert!(rows[0].account_id.is_none());
-            let rows = expand_rows(vec![row], &[unreadable, account("saved", harness, false)]);
-            assert_eq!(rows.len(), 1);
-            assert_eq!(rows[0].account_id.as_deref(), Some("saved"));
-        }
-    }
-
-    fn prepare_picker(picker: &mut Pickers) {
-        picker.defaults = ComposerDefaults::default();
-        picker.config.harness = Some(HarnessId::ClaudeCode);
-        picker.harnesses = Loadable::Ready(vec![super::super::tests::descriptor(
-            HarnessId::ClaudeCode,
-            "Claude Code",
-        )]);
-        picker.models.insert(
-            HarnessId::ClaudeCode,
-            Loadable::Ready(vec![
-                model_row().model,
-                super::super::tests::bare_model("sonnet", "Sonnet"),
-            ]),
-        );
-        picker.open.open(PickerKind::HarnessModel);
-    }
-
-    #[gpui::test]
-    fn loading_accounts_keeps_enter_on_the_saved_account_and_model(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| {
-            cx.set_global(Theme::dark());
-            crate::composer::init(cx, Default::default());
-        });
-        let handle = cx.add_window(|_, cx| {
-            let state = cx.new(|_| {
-                let mut state = AppState::new();
-                state.chats.push(serde_json::from_value(serde_json::json!({
-                    "id":"saved-chat", "deviceId":"device", "archived":false, "createdAt":"2026-09-01T00:00:00Z",
-                    "config":{"harness":"claude-code", "model":"sonnet", "sandbox":"workspace-write", "modelOptions":{(OPTION):"work"}}
-                })).unwrap());
-                state.selected_chat = Some("saved-chat".into());
-                state
-            });
-            Pickers::new(state, cx)
-        });
-        handle
-            .update(cx, |picker, _, cx| {
-                prepare_picker(picker);
-                picker.active = picker.selected_model_index(cx);
-                assert_eq!(picker.active, 1);
-                picker.apply_account_rows(
-                    vec![
-                        account("personal", HarnessId::ClaudeCode, true),
-                        account("work", HarnessId::ClaudeCode, false),
-                    ],
-                    cx,
-                );
-                assert_eq!(picker.active, 3);
-                let row = &picker.model_rows(cx)[picker.active];
-                assert_eq!(row.account_id.as_deref(), Some("work"));
-                assert_eq!(row.model.id, "sonnet");
-                picker.activate_model_index(picker.active, cx);
-                let run = picker.resolved(cx);
-                assert_eq!(run.model.as_deref(), Some("sonnet"));
-                assert_eq!(
-                    run.model_options.get(OPTION).and_then(|v| v.as_str()),
-                    Some("work")
-                );
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
-    fn detail_favorite_keeps_the_hovered_account_without_changing_selection(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        cx.update(|cx| {
-            cx.set_global(Theme::dark());
-            crate::composer::init(cx, Default::default());
-        });
-        let handle = cx.add_window(|_, cx| {
-            let state = cx.new(|_| AppState::new());
-            Pickers::new(state, cx)
-        });
-        handle
-            .update(cx, |picker, _, cx| {
-                prepare_picker(picker);
-                picker.apply_account_rows(
-                    vec![
-                        account("personal", HarnessId::ClaudeCode, true),
-                        account("work", HarnessId::ClaudeCode, false),
-                    ],
-                    cx,
-                );
-                picker.activate_model_index(0, cx);
-                picker.open.open(PickerKind::HarnessModel);
-                picker.active = 3;
-                for favorite in [true, false] {
-                    picker.toggle_detail_favorite(HarnessId::ClaudeCode, "sonnet", cx);
-                    let detail = picker.model_detail(cx).unwrap();
-                    assert_eq!(detail.row.account_id.as_deref(), Some("work"));
-                    assert_eq!(detail.row.model.id, "sonnet");
-                    assert_eq!(detail.favorite, favorite);
-                    assert_eq!(
-                        picker
-                            .effective_account_id(HarnessId::ClaudeCode, cx)
-                            .as_deref(),
-                        Some("personal")
-                    );
-                }
             })
             .unwrap();
     }

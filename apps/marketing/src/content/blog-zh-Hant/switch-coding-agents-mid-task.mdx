@@ -1,0 +1,107 @@
+---
+title: "任務做到一半，從 Claude Code 切換到 Codex 而不丟失上下文"
+description: "改到一半撞上用量上限怎麼辦？如何把未完成的任務從 Claude Code 交給 Codex、Cursor 或其他代理，而不用從頭再解釋一遍：哪些內容會保留、哪些不會，以及哪些工具能幫上忙。"
+date: "2026-12-03"
+category: "Guide"
+related: ["t3-code-alternative", "conductor-alternative", "devin-alternatives"]
+timeToRead: "約 9 分鐘"
+authorName: "Zuse 團隊"
+authorRole: "產品與工程"
+authorAvatar: "/app-icon.png"
+labels: [{ name: "工作流程", hex: "#38BDF8" }]
+faq:
+  - q: "任務進行到一半，可以從 Claude Code 切換到 Codex 嗎？"
+    a: "可以。檔案和分支都是普通的 Git，任何代理都能接著做。預設會丟失的是對話：新代理不知道之前嘗試過什麼、做過哪些決定、還有什麼沒完成。你可以自己交接（一份簡短的交接說明，加上 diff 和測試輸出），也可以用能攜帶會話紀錄的工具，例如 Zuse、casr、continues 或 showagent。"
+  - q: "在 Zuse 裡切換代理時，會帶上哪些上下文？"
+    a: "在 Zuse 中，簽出（checkout）歸會話所有，所以下一個代理在同一個 worktree、同一批未提交變更和同一份 diff 上繼續工作。把一個對話切換到另一個代理時，新代理會拿到之前的對話作為上下文，並被要求不要重做已經完成的工作。對話很長時，它會先拿到最重要的部分，如果代理能使用對話歷史工具，你可以讓它去閱讀其餘內容；否則請重申要點。上一個模型的隱藏推理過程和內部狀態不會被帶過去。"
+  - q: "Claude Code 在任務中途達到用量上限時該怎麼辦？"
+    a: "先確認已經發生了什麼：檢視 diff 和最近一次測試輸出，因為即使這一輪失敗了，檔案或提交也可能已經寫入。然後可以換用同一服務供應商的另一個帳號，或者在同一分支上交給另一個代理，並給出一條了解目前狀態的指令，例如：閱讀目前的 diff 和測試輸出，總結已完成的部分，然後從第一個失敗的檢查繼續。"
+  - q: "有沒有在不同代理之間轉換會話的開源工具？"
+    a: "有，幾個社群專案可以做到。cross_agent_session_resumer（casr）透過一種通用格式在 Codex、Claude、Gemini 等會話格式之間轉換；continues（MIT）可以在另一個工具中恢復來自 Claude Code、Copilot、Gemini、Codex 或 Cursor 的會話；showagent（MIT）在一個終端選擇器裡列出多個代理的本機會話。它們都還是年輕的專案，建議先拿一個無關緊要的會話試一試。"
+---
+
+**簡短回答：** 任務做到一半時，你可以從 Claude Code 切換到 Codex（或 Cursor、Grok、OpenCode 等），不必從頭開始，前提是有三樣東西在切換後保留下來：**工作區**（同一分支或 worktree，包括未提交的變更）、**證據**（diff 和最近的測試輸出），以及**對話**（提出了什麼需求、嘗試過什麼、還剩什麼沒完成）。前兩樣由 Git 保留。第三樣可以靠一份簡短的交接說明、一個社群的會話轉換工具（如 casr、continues 或 showagent），或者一個在不同代理之間共用同一份會話紀錄的工作區。[Zuse](/zh-Hant) 採用的是最後一種：同一會話中的下一個代理會拿到之前的對話和同一個簽出。
+
+Zuse 是我們做的，所以本文會詳細介紹我們的做法。文中也介紹了純 Git 的方法和其他工具，它們不依賴 Zuse 也能用。
+
+## 為什麼切換代理會丟失上下文
+
+每個代理 CLI 都維護自己的會話：Claude Code 的會話紀錄是 Claude Code 的格式，Codex 的是 Codex 的格式。開啟第二個代理時，它能看到磁碟上的檔案，卻看不到：
+
+- 最初的需求，以及你後來補充的約束；
+- 已經失敗過的方案；
+- 哪些步驟已經完成、哪些只做了一半；
+- 影響上一個決定的工具輸出，例如測試失敗資訊。
+
+結果你只好重新解釋一遍程式碼庫。更糟的是，新代理可能會重做，甚至撤銷上一個代理已經完成的工作。
+
+## 適用於任何工具的方法
+
+1. **交接前先停下來看一看。** 因用量上限而失敗的那一輪，可能已經寫入了檔案或完成了提交。執行 `git status` 和 `git diff`，再看看最近一次的測試結果。
+2. **保持同一個簽出。** 在同一個資料夾或 worktree 中啟動下一個代理。不要 stash，也不要 reset；未提交的變更本身就是上下文的一部分。如果多個代理並行工作，給每個任務一個獨立的 worktree，這樣一次交接只涉及一個分支（[為什麼要用 worktree](/blog/git-worktrees-for-every-chat)，英文）。
+3. **寫一份十行左右的交接說明**，放在儲存庫裡或寫進第一條訊息：
+   - 目標和驗收標準（例如「`auth/` 下的測試全部透過」）。
+   - 已完成的部分，附上檔名。
+   - 失敗的部分以及原因。
+   - 下一步。
+4. **給出一條了解目前狀態的第一條指令：**「閱讀目前的 diff 和測試輸出，總結已經完成的部分，然後從第一個失敗的檢查繼續。」這是我們在[文件](https://docs.zuse.sh/how-to/local-recover-task)中推薦的恢復提示詞。
+5. **把共同規則寫進 `AGENTS.md`**，這樣每個代理都會讀到同樣的約定，你不必一遍遍重複。
+6. **合併前先審查。** 兩個代理都改過這個分支，所以要通讀完整的 diff，並重新執行檢查。參見 [review the evidence](/blog/review-the-evidence)（英文）。
+
+## 能替你攜帶對話的工具
+
+### 會話轉換工具（開源，命令列）
+
+這類工具讀取一個代理的本機會話檔案，再為另一個代理重建會話。它們是社群專案，建議先用一個無關緊要的會話試一試。
+
+- **[cross_agent_session_resumer](https://github.com/Dicklesworthstone/cross_agent_session_resumer)**（casr）：透過一種規範的中間表示，在 Codex、Claude、Gemini 等會話格式之間轉換，讓你從上次中斷的地方繼續。
+- **[continues](https://github.com/yigitkonur/cli-continues)**（MIT）：在另一個工具中恢復任意 AI 程式設計會話，支援 Claude Code、Copilot、Gemini、Codex、Cursor。
+- **[showagent](https://github.com/aytzey/showagent)**（MIT）：任務中途切換程式開發代理並保留對話，在一個終端選擇器中列出本機的 Claude Code、Codex、Gemini CLI、OpenCode、Antigravity 和 Pi 會話。
+
+它們只解決對話的問題；分支、diff 和測試仍要你自己管理。
+
+### 代理工作區
+
+能驅動多個代理的桌面工作區，可以在切換時把任務留在同一個地方。例如 [Synara](https://www.trysynara.com) 宣傳的服務供應商交接功能，下一個代理會「在同一環境中，帶著 Synara 傳遞過來的上下文繼續工作」。下面介紹 Zuse 的做法。
+
+## 在 Zuse 中如何交接
+
+Zuse 是一個 [AGPL-3.0](https://github.com/opcodehq/zuse) 授權的工作區，使用你自己的登入帳號執行 Claude Code、Codex、Cursor、Grok、OpenCode、Kiro、Pi、Devin、Antigravity 等代理（[服務供應商](https://docs.zuse.sh/providers)）。Beta 期間本機使用免費。
+
+**簽出歸會話所有。** 一個 Zuse 會話（chat）就是一個工作單元，對應一個簽出：一個新的 **Worktree**、你的 **Local** 資料夾，或一台 **Cloud** 電腦。該會話中的每個對話標籤頁都作用於同一批檔案（[專案、會話與 session](https://docs.zuse.sh/concepts/project-chat-session)）。切換代理永遠不會把你帶到另一個分支。
+
+**換代理，留對話。** 你可以在模型選擇器中變更一個對話的代理或模型，也可以在同一個簽出上用另一個代理開啟一個新的對話標籤頁。當新代理啟動一個新的服務供應商會話時，Zuse 會把之前的對話作為上下文交給它。
+
+- 新代理會拿到之前的對話，並被要求不要重做已經完成的工作。
+- 對話很長時，它會先拿到最重要的部分，如果代理能使用對話歷史工具，你可以讓它閱讀其餘內容，包括之前的工具輸出；否則請重申要點。
+- 推理過程和內部狀態不會包含在內。下一個代理看到的是說過什麼、做過什麼，而不是上一個模型在想什麼。
+
+**遇到用量上限時。** 會話中會顯示 **Usage limit reached**。如果你在該服務供應商有另一個帳號，選擇 **Switch account**；或者把這個對話切換到另一個代理繼續（[恢復任務](https://docs.zuse.sh/how-to/local-recover-task)）。如果服務供應商自身的執行緒無法恢復，文件建議保留同一個會話，並根據時間線和目前 diff 給出簡明的交接說明。
+
+**在一個地方審查。** 會話的 **Changes** 檢視可以顯示工作區、整個分支，或只顯示最近一輪的變更，不論是哪個代理做的（[審查變更](https://docs.zuse.sh/how-to/local-review-changes)）。終端輸出也留在會話裡。
+
+**合併後清理。** 分支合併後，歸檔這個會話。如果 worktree 是 Zuse 建立的，且沒有其他會話在用，歸檔時會刪除該簽出，同時保留對話和分支（[worktrees](https://docs.zuse.sh/projects/worktrees)）。
+
+**匯入已有會話。** 在新會話中，**Import chat** 會列出你電腦上受支援的代理應用程式中的最近對話，並用同一個代理把其中一個作為 Zuse 會話繼續（[第一個會話](https://docs.zuse.sh/start/first-chat)）。
+
+Zuse 不做的事：它不會把一個 CLI 的原生會話檔案轉換成另一個 CLI 的格式。下一個代理拿到的是作為上下文的會話紀錄，而不是原生恢復，所以對話很長時，你可能需要讓它閱讀之前的對話（前提是它能使用對話歷史工具），或在訊息裡重申要點。雲端會話支援 Codex、Claude 和 Grok，並且需要 GitHub（[雲端設定](https://docs.zuse.sh/how-to/cloud-start-chat)）。
+
+## 「Claude Code 達到上限」時的處理流程
+
+1. 不要盲目點 Retry。先看 diff 和最近的測試輸出。
+2. 記下已完成的部分和下一步（兩三行即可）。
+3. 在同一個會話或資料夾中，把對話切換到 Codex（或其他代理）。
+4. 第一條訊息：「閱讀目前的 diff 和測試輸出，總結已經完成的部分，然後從第一個失敗的檢查繼續。」
+5. 變更完成後，等原來的代理額度重置，在第二個標籤頁裡讓它審查整個分支的 diff。
+6. 合併，然後歸檔會話，或執行 `git worktree remove` 清理簽出。
+
+## 哪種方案適合你
+
+| 你想要 | 推薦 |
+| --- | --- |
+| 不引入新工具 | 純 Git，加交接說明和 `AGENTS.md` |
+| 在另一個 CLI 中原生恢復會話 | casr、continues 或 showagent |
+| 在多個代理之間統一管理會話紀錄、diff、終端和 worktree | Zuse、Synara 或類似的工作區 |
+| 合上筆電後任務仍繼續執行 | 雲端代理；參見[最佳雲端程式開發代理](/blog/best-cloud-coding-agents)（英文） |
+
+想了解如何同時執行多個代理，可閱讀 [run six agents side by side](/blog/run-six-agents-side-by-side) 和 [parallel agents without collisions](/blog/parallel-agents-without-collisions)（英文）。

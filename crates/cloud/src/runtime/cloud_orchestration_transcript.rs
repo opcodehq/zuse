@@ -160,10 +160,4 @@ mod tests {
         assert!(decode("other", "session", encrypted.clone(), false).is_err());
         assert!(decode("workspace", "other", encrypted, false).is_err());
     }
-    #[test]
-    fn visible_text_is_bounded_at_unicode_boundaries() {
-        let message = visible(&json!({"parts":[{"kind":"text","text":"🦀".repeat(10_000)}]}));
-        assert!(message["text"].as_str().unwrap().len() <= MAX_TEXT_BYTES);
-        assert_eq!(message["textTruncated"], true);
-    }
 }

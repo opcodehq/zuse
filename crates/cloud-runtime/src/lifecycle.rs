@@ -51,7 +51,7 @@ pub fn reopen_conversations(
             && chat.device_id == core.device_id
             && (chat.id == boot.chat_id || chat.thread_id.as_deref() == Some(&boot.chat_id))
         {
-            core.doc_host.open_local(&chat.id)?;
+            core.chat_runtime.reopen(&chat.id)?;
             opened.push(chat.id);
         }
     }
@@ -72,11 +72,10 @@ pub fn hold(
             && directive.phase == "quiescing",
         "runtime_lifecycle_directive_invalid"
     );
-    core.doc_host.pause_all_queues();
+    core.chat_runtime.pause_all();
     let mut handles = Vec::new();
     for id in family(core, boot)? {
-        core.doc_host.pause_chat_queue(&id)?;
-        handles.push(core.doc_host.open_local(&id)?);
+        handles.push(core.chat_runtime.pause(&id)?);
         if directive.action == Action::Archive {
             core.workspace.set_chat_archived(&id, true)?;
         }
@@ -93,7 +92,7 @@ impl Shutdown {
         publisher: Option<&crate::projection::Publisher>,
     ) -> Result<()> {
         for handle in &self.handles {
-            core.doc_host.flush_chat_checked(handle)?;
+            core.chat_runtime.flush(handle)?;
         }
         core.workspace.flush_checked()?;
         if let Some(publisher) = publisher {
@@ -177,7 +176,7 @@ pub async fn memory_sleep(
                 .is_some_and(|s| s.storage_incarnation_id == directive.storage_incarnation_id),
         "runtime_memory_sleep_not_admitted"
     );
-    let parked = core.park_execution().await?;
+    let parked = core.chat_runtime.park().await?;
     let listener = crate::parking::WakeListener::bind(
         directory,
         &boot.workspace_id,
@@ -186,7 +185,7 @@ pub async fn memory_sleep(
     )?;
     let handles = family(core, &boot)?
         .iter()
-        .map(|id| core.doc_host.open_local(id))
+        .map(|id| core.chat_runtime.reopen(id))
         .collect::<std::result::Result<Vec<_>, _>>()?;
     if let Some(publisher) = publisher {
         loop {
@@ -206,7 +205,7 @@ pub async fn memory_sleep(
         }
     }
     if let Some(progress) = progress {
-        // park_execution has joined model writers; flush their final facts before
+        // park has joined model writers; flush their final facts before
         // Parked can allow the provider to freeze this process.
         tokio::time::timeout(
             std::time::Duration::from_secs(8),
@@ -360,7 +359,7 @@ pub async fn memory_sleep(
             }
         }
         wake_trace::record(&mut timing, "resumed-acknowledged");
-        core.resume_execution(parked)?;
+        core.chat_runtime.resume(parked)?;
         wake_trace::record(&mut timing, "core-reopened");
         return Ok(true);
     }

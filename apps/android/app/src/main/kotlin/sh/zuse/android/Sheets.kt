@@ -275,7 +275,7 @@ private fun SettingsHome(
         NavRow(Icons.AutoMirrored.Outlined.HelpOutline, "Help", "Connecting computers, Tailscale and SSH") { go("help") }
         InsetDivider()
         NavRow(Icons.Outlined.MailOutline, "Contact support", chevron = false) {
-            openUri(Uri.parse("mailto:hi@zuse.sh"))
+            openUri(Uri.parse("mailto:support@zuse.sh"))
         }
         InsetDivider()
         Row(
@@ -389,7 +389,7 @@ private fun HelpPage(openUri: (Uri) -> Unit, onComputers: () -> Unit) {
     CommandChip("zuse link")
     Spacer(Modifier.height(4.dp))
     CompactAction("Add a computer", onClick = onComputers)
-    TextButton(onClick = { openUri(Uri.parse("mailto:hi@zuse.sh")) }) { Text("Contact support") }
+    TextButton(onClick = { openUri(Uri.parse("mailto:support@zuse.sh")) }) { Text("Contact support") }
 }
 
 @Composable

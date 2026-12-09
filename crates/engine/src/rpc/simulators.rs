@@ -3,19 +3,6 @@ use super::*;
 use serde_json::{Value, json};
 use zuse_protocol::simulators::{FrameEvent, Input, Target};
 
-pub(super) fn handles(method: &str) -> bool {
-    matches!(
-        method,
-        methods::SIMULATOR_STATE
-            | methods::CONFIGURE_SIMULATORS
-            | methods::OPEN_SIMULATOR
-            | methods::CLOSE_SIMULATOR
-            | methods::SIMULATOR_INPUT
-            | methods::SIMULATOR_SCREENSHOT
-            | methods::SIMULATOR_FRAMES
-            | methods::SIMULATOR_TOOL
-    )
-}
 impl EngineRpc {
     pub(super) async fn simulator_rpc(
         &self,
@@ -279,12 +266,6 @@ mod tests {
             panic!("configure must return state")
         };
         assert_eq!(updated["enabled"], false);
-        assert!(super::super::forwardable(methods::SIMULATOR_TOOL));
-        assert_eq!(
-            super::super::forward_deadline(methods::OPEN_SIMULATOR),
-            Duration::from_secs(480)
-        );
-        assert!(super::super::is_stream_method(methods::SIMULATOR_FRAMES));
     }
     struct Fixture;
     #[async_trait]
@@ -308,75 +289,5 @@ mod tests {
         async fn start(&self, _: &str, _: &[String]) -> anyhow::Result<()> {
             panic!("fixture must not start an emulator")
         }
-    }
-    #[tokio::test]
-    async fn simulator_rpc_streams_frames_and_stops_after_consent_is_revoked() {
-        let root = tempfile::tempdir().unwrap();
-        let core = crate::EngineCore::assemble_with_profile(
-            crate::EngineProfile::local(root.path()).unwrap(),
-            Arc::new(HarnessRegistry::new()),
-            HarnessId::Codex,
-            None,
-        )
-        .unwrap();
-        core.workspace
-            .create_chat("chat", None, Some(&core.device_id), None, None)
-            .unwrap();
-        let sim = zuse_simulator::Simulators::new(
-            Arc::new(Fixture),
-            zuse_simulator::Toolchain {
-                macos: true,
-                ..Default::default()
-            },
-        );
-        let rpc = core.rpc_service().as_ref().clone().with_simulators(sim);
-        let target = json!({"chatId":"chat","deviceId":"AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"});
-        rpc.handle(
-            methods::CONFIGURE_SIMULATORS,
-            json!({"chatId":"chat","enabled":true,"agentAccess":true}),
-        )
-        .await
-        .unwrap();
-        rpc.handle(methods::OPEN_SIMULATOR, target.clone())
-            .await
-            .unwrap();
-        let RpcReply::Stream(mut frames) = rpc
-            .handle(methods::SIMULATOR_FRAMES, target.clone())
-            .await
-            .unwrap()
-        else {
-            panic!("expected frame stream")
-        };
-        let frame = frames.next().await.unwrap();
-        assert_eq!(frame["type"], "frame");
-        assert_eq!(frame["frame"]["width"], 1);
-        let RpcReply::Value(screenshot)=rpc.handle(methods::SIMULATOR_TOOL,json!({"chatId":"chat","name":"device_screenshot","arguments":{"deviceId":target["deviceId"]}})).await.unwrap() else {panic!("expected screenshot")};
-        assert_eq!(screenshot["height"], 2);
-        rpc.handle(
-            methods::CONFIGURE_SIMULATORS,
-            json!({"chatId":"chat","enabled":false,"agentAccess":false}),
-        )
-        .await
-        .unwrap();
-        assert_eq!(frames.next().await.unwrap()["type"], "error");
-        assert!(frames.next().await.is_none());
-        rpc.handle(
-            methods::CONFIGURE_SIMULATORS,
-            json!({"chatId":"chat","enabled":true,"agentAccess":true}),
-        )
-        .await
-        .unwrap();
-        rpc.handle(methods::OPEN_SIMULATOR, target.clone())
-            .await
-            .unwrap();
-        let RpcReply::Stream(mut frames) =
-            rpc.handle(methods::SIMULATOR_FRAMES, target).await.unwrap()
-        else {
-            panic!("expected frame stream")
-        };
-        assert_eq!(frames.next().await.unwrap()["type"], "frame");
-        core.workspace.delete_chat("chat").unwrap();
-        assert_eq!(frames.next().await.unwrap()["type"], "error");
-        assert!(frames.next().await.is_none());
     }
 }

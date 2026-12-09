@@ -851,6 +851,3 @@ impl PreparationBackend for BoxdPreparation {
 
 #[cfg(test)]
 mod transport_tests;
-
-#[cfg(test)]
-pub(super) use transport_tests::exercise_staging_pilot;

@@ -1815,6 +1815,12 @@ chat-tool_activity_fetching = 正在获取页面…
 # Variables: tool
 chat-tool_activity_using = 正在使用 { $tool }…
 chat-tool_group_thinking = 思考中
+# A context compaction's divider: running, settled, failed.
+chat-compaction_running = 正在压缩上下文…
+chat-compaction_done = 上下文已压缩
+chat-compaction_failed = 无法压缩上下文
+# Variables: before, after
+chat-compaction_tokens = { $before } → { $after } 个令牌
 # Variables: running, total
 chat-tool_group_agents_running = { $total } 个中 { $running } 个正在运行
 chat-tool_activity_summary_separator = ，

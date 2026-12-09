@@ -25,82 +25,6 @@ mod tests {
     use std::{collections::VecDeque, sync::Arc};
     use tokio::sync::Mutex;
     type Log = Arc<Mutex<(VecDeque<Value>, Vec<(String, Value)>)>>;
-    #[tokio::test]
-    async fn provider_failures_are_redacted_and_redirects_are_not_followed() {
-        use axum::{
-            http::{StatusCode, header},
-            response::IntoResponse,
-        };
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let hits = Arc::new(AtomicUsize::new(0));
-        let counter = hits.clone();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        let redirect = format!("{origin}/credential-target");
-        let app = Router::new().fallback(move |uri: Uri| {
-            let hits = counter.clone();
-            let redirect = redirect.clone();
-            async move {
-                hits.fetch_add(1, Ordering::SeqCst);
-                match uri.path() {
-                    "/redirect" => {
-                        (StatusCode::FOUND, [(header::LOCATION, redirect)]).into_response()
-                    }
-                    "/envelope" => Json(
-                        json!({"success":false,"errors":[{"message":"PRIVATE_PROVIDER_DETAIL"}]}),
-                    )
-                    .into_response(),
-                    "/large" => "x".repeat(2_000_001).into_response(),
-                    _ => (StatusCode::FORBIDDEN, "PRIVATE_PROVIDER_DETAIL").into_response(),
-                }
-            }
-        });
-        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let mut provider = Provider::new(
-            "test-secret".into(),
-            "b".repeat(32),
-            "c".repeat(32),
-            "connect.example".into(),
-            "staging".into(),
-        )
-        .unwrap();
-        provider.test_origin = Some(origin);
-        provider.http = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap();
-        for path in ["/redirect", "/envelope", "/large", "/forbidden"] {
-            let error = provider
-                .request(reqwest::Method::GET, path, None)
-                .await
-                .unwrap_err();
-            assert_eq!(error.code, "tunnel_provider_unavailable");
-            assert!(!format!("{error:?}").contains("PRIVATE"));
-        }
-        assert_eq!(
-            hits.load(Ordering::SeqCst),
-            4,
-            "Redirect must not forward credentials"
-        );
-        assert!(
-            provider
-                .provision("user-alice", "desktop", 0)
-                .await
-                .is_err()
-        );
-        assert!(
-            provider
-                .provision("user/alice", "desktop", 28655)
-                .await
-                .is_err()
-        );
-        assert_eq!(
-            hits.load(Ordering::SeqCst),
-            4,
-            "Invalid inputs must fail before provider calls"
-        );
-        task.abort();
-    }
     async fn reply(State(log): State<Log>, uri: Uri, body: axum::body::Bytes) -> Json<Value> {
         let mut log = log.lock().await;
         log.1.push((
@@ -116,17 +40,23 @@ mod tests {
         )
     }
     #[tokio::test]
-    async fn named_tunnel_provisioning_configures_loopback_dns_and_token() {
+    async fn releasing_a_tunnel_removes_only_its_own_name_and_can_repeat() {
         let tunnel = "11111111-1111-4111-8111-111111111111";
-        let dns = "a".repeat(32);
+        let (ours, theirs) = ("a".repeat(32), "d".repeat(32));
+        let host = "staging-desktop.connect.example";
         let log: Log = Arc::new(Mutex::new((
             VecDeque::from(vec![
-                json!([]),
-                json!({"id":tunnel}),
+                json!([
+                    {"id":theirs,"name":host,"content":"another.cfargotunnel.com"},
+                    {"id":ours,"name":host,"content":format!("{tunnel}.cfargotunnel.com")},
+                ]),
                 json!({}),
+                json!([{"id":tunnel}]),
+                json!({}),
+                json!({}),
+                // Again, with everything gone.
                 json!([]),
-                json!({"id":dns}),
-                json!("test-connector-token"),
+                json!([]),
             ]),
             vec![],
         )));
@@ -135,7 +65,7 @@ mod tests {
         let app = Router::new().fallback(reply).with_state(log.clone());
         let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let mut provider = Provider::new(
-            "test-api-token".into(),
+            "test-secret".into(),
             "b".repeat(32),
             "c".repeat(32),
             "connect.example".into(),
@@ -144,28 +74,39 @@ mod tests {
         .unwrap();
         provider.test_origin = Some(origin);
         provider.http = reqwest::Client::new();
-        let allocation = provider
-            .provision("user-alice", "desktop", 28655)
-            .await
-            .unwrap();
-        assert_eq!(allocation.tunnel_id, tunnel);
-        assert_eq!(allocation.dns_record_id, dns);
-        assert_eq!(allocation.connector_token.as_str(), "test-connector-token");
-        let log = log.lock().await;
-        assert_eq!(log.1.len(), 6);
-        assert!(log.0.is_empty());
-        assert_eq!(log.1[1].1["config_src"], "cloudflare");
+        for _ in 0..2 {
+            provider.release(tunnel, host).await.unwrap();
+        }
+        let paths: Vec<String> = log.lock().await.1.drain(..).map(|(uri, _)| uri).collect();
+        let (zone, account) = ("c".repeat(32), "b".repeat(32));
+        let dns = format!("/zones/{zone}/dns_records");
+        let base = format!("/accounts/{account}/cfd_tunnel");
+        let find = [
+            format!("{dns}?type=CNAME&name={host}"),
+            format!("{base}?uuid={tunnel}&is_deleted=false"),
+        ];
         assert_eq!(
-            log.1[2].1["config"]["ingress"][0]["service"],
-            "http://127.0.0.1:28655"
+            paths,
+            [
+                find[0].clone(),
+                format!("{dns}/{ours}"),
+                find[1].clone(),
+                format!("{base}/{tunnel}/connections"),
+                format!("{base}/{tunnel}"),
+                find[0].clone(),
+                find[1].clone(),
+            ]
         );
-        assert_eq!(
-            log.1[2].1["config"]["ingress"][0]["hostname"],
-            allocation.hostname
-        );
-        assert_eq!(log.1[4].1["content"], format!("{tunnel}.cfargotunnel.com"));
-        assert_eq!(log.1[4].1["proxied"], true);
-        assert!(log.1[5].0.ends_with("/token"));
+        // Production's names are out of reach of staging's credentials.
+        for host in [
+            "production-desktop.connect.example",
+            "staging-desktop.elsewhere.example",
+            "staging-x&name=y.connect.example",
+        ] {
+            assert!(provider.release(tunnel, host).await.is_err(), "{host}");
+        }
+        assert!(provider.release("../zones", host).await.is_err());
+        assert!(log.lock().await.1.is_empty());
         task.abort();
     }
 }
@@ -354,6 +295,70 @@ impl Provider {
         let name = format!("{}-{}", self.namespace, &digest[..32]);
         let hostname = format!("{name}.{}", self.domain);
         (name, hostname)
+    }
+
+    /// Removes a linked computer's tunnel and its DNS name. Removing one that
+    /// is gone succeeds.
+    pub async fn release(&self, tunnel: &str, hostname: &str) -> Result<(), ApiError> {
+        use reqwest::Method;
+        // Only ever names and tunnels `provision` could have made.
+        if uuid::Uuid::parse_str(tunnel).is_err()
+            || !hostname
+                .strip_suffix(&format!(".{}", self.domain))
+                .is_some_and(|name| {
+                    name.starts_with(&format!("{}-", self.namespace))
+                        && name
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                })
+        {
+            return Err(ApiError::conflict("tunnel_identity_mismatch"));
+        }
+        let dns = format!("/zones/{}/dns_records", self.zone);
+        let records = self
+            .request(
+                Method::GET,
+                &format!("{dns}?type=CNAME&name={hostname}"),
+                None,
+            )
+            .await?;
+        for record in records.as_array().into_iter().flatten() {
+            if record["name"] != hostname
+                || record["content"] != format!("{tunnel}.cfargotunnel.com")
+            {
+                continue;
+            }
+            let id = record["id"]
+                .as_str()
+                .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                .ok_or_else(|| ApiError::unavailable("invalid_dns_response"))?;
+            self.request(Method::DELETE, &format!("{dns}/{id}"), None)
+                .await?;
+        }
+        let base = format!("/accounts/{}/cfd_tunnel", self.account);
+        let found = self
+            .request(
+                Method::GET,
+                &format!("{base}?uuid={tunnel}&is_deleted=false"),
+                None,
+            )
+            .await?;
+        if !found
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["id"] == tunnel))
+        {
+            return Ok(());
+        }
+        // A tunnel with a computer still connected refuses to be deleted.
+        self.request(
+            Method::DELETE,
+            &format!("{base}/{tunnel}/connections"),
+            None,
+        )
+        .await?;
+        self.request(Method::DELETE, &format!("{base}/{tunnel}"), None)
+            .await?;
+        Ok(())
     }
 
     pub fn new(

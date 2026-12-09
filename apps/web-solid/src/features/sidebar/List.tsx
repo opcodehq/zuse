@@ -17,6 +17,7 @@ import { dragging, query } from "./overlay";
 import { changeSection } from "./pins";
 import { option, setOption, toggleCollapsed, toggleShelf } from "./prefs";
 import { CloudRow, ProjectAvatar, Row } from "./Row";
+import { RowHover } from "./RowHover";
 import { now, refreshClock } from "./util";
 
 type ItemOf<K extends Item["kind"]> = Extract<Item, { kind: K }>;
@@ -368,6 +369,7 @@ export function List() {
           }}
         </For>
       </div>
+      <RowHover list={() => scroller} />
     </div>
   );
 }

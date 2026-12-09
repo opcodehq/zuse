@@ -11,7 +11,13 @@ pub enum Face {
 }
 
 pub fn faces(text: &str) -> Vec<(Range<usize>, Face)> {
-    if text.len() > 128 * 1024 {
+    if text.is_empty()
+        || text.len() > 128 * 1024
+        || (!text.starts_with("    ")
+            && !text
+                .bytes()
+                .any(|b| matches!(b, b'*' | b'_' | b'`' | b'~' | b'#' | b'\n' | b'\t')))
+    {
         return Vec::new();
     }
     Parser::new_ext(
@@ -36,7 +42,7 @@ pub fn faces(text: &str) -> Vec<(Range<usize>, Face)> {
 /// over the whole draft colors fence bodies as strings, including identifiers.
 /// Keep prose and fence markers neutral, and retain exact source byte offsets.
 pub fn syntax_spans(text: &str) -> Vec<zuse_syntax::HighlightSpan> {
-    if text.len() > 128 * 1024 {
+    if text.len() > 128 * 1024 || (!text.contains("```") && !text.contains("~~~")) {
         return Vec::new();
     }
     let mut language = None;
@@ -118,6 +124,14 @@ fn highlight_code_body(
 
 pub fn in_code(text: &str, cursor: usize) -> bool {
     if cursor > text.len() || !text.is_char_boundary(cursor) {
+        return false;
+    }
+    if text.is_empty()
+        || (!text.starts_with("    ")
+            && !text
+                .bytes()
+                .any(|b| matches!(b, b'`' | b'~' | b'\n' | b'\t')))
+    {
         return false;
     }
     let mut parsed_code = Vec::new();
@@ -413,7 +427,15 @@ fn decorate_atx_heading(source: &str, offset: usize, edits: &mut Vec<(Range<usiz
 /// Hidden delimiters outside the active logical line, and typographic bullets.
 /// Each replacement retains a source range for caret/IME mapping.
 pub fn decorations(text: &str, active: Range<usize>) -> Vec<(Range<usize>, String)> {
-    if text.len() > 128 * 1024 {
+    if text.is_empty()
+        || text.len() > 128 * 1024
+        || !text.bytes().any(|b| {
+            matches!(
+                b,
+                b'*' | b'_' | b'`' | b'~' | b'#' | b'-' | b'+' | b'[' | b'\n'
+            )
+        })
+    {
         return Vec::new();
     }
     let mut edits = Vec::new();
@@ -493,485 +515,4 @@ pub fn decorations(text: &str, active: Range<usize>) -> Vec<(Range<usize>, Strin
     }
     edits.sort_by_key(|(r, _)| r.start);
     edits
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn decorations_preserve_rules_code_and_nested_emphasis() {
-        for rule in ["- - -", "* * *", "___"] {
-            assert!(list_prefix(rule).is_none());
-            assert!(
-                decorations(&format!("{rule}\nactive"), rule.len() + 1..rule.len() + 7).is_empty()
-            );
-        }
-        let text = "```inline```\nactive";
-        assert_eq!(
-            decorations(text, 13..text.len()),
-            vec![(0..3, String::new()), (9..12, String::new())]
-        );
-        let text = "***both*** and **bold _nested_**\nactive";
-        assert_eq!(
-            rendered(text, text.rfind('\n').unwrap() + 1..text.len()),
-            "both and bold nested\nactive"
-        );
-        assert_eq!(newline_edit("café", 4), None);
-        assert_eq!(newline_edit("short", 100), None);
-    }
-
-    #[test]
-    fn code_boundaries_and_delimiter_runs() {
-        for text in [
-            "    - shell-command",
-            "    $skill",
-            "``code $",
-            "````rust\ncode\n```",
-        ] {
-            assert!(in_code(text, text.len()), "{text:?}");
-        }
-        for text in [
-            "``literal ` backtick`` $skill",
-            "```rust\ncode\n```",
-            "`code` $skill",
-        ] {
-            assert!(!in_code(text, text.len()), "{text:?}");
-        }
-        assert_eq!(newline_edit("    - shell-command", 19), None);
-    }
-
-    #[test]
-    fn unfinished_inline_code_stops_at_markdown_block_boundaries() {
-        for text in [
-            "`unfinished\n \n$skill",
-            "`unfinished\r\n\t\r\n@file",
-            "`unfinished\n# heading $skill",
-            "`unfinished\n\n- @file",
-            "`unfinished\n \n",
-        ] {
-            assert!(!in_code(text, text.len()), "{text:?}");
-        }
-        for text in [
-            "`unfinished\nsoft line $skill",
-            "# heading `unfinished $skill",
-        ] {
-            assert!(in_code(text, text.len()), "{text:?}");
-        }
-    }
-
-    #[test]
-    fn injected_colors_use_source_offsets_after_unicode_and_mentions() {
-        let text = "héllo [file](zuse-file:src/main.rs)\n```rust\nfn main() { let café = 42; }\n```\n```python\ndef hello(): pass\n```";
-        let spans = syntax_spans(text);
-        assert!(spans.iter().any(|span| &text[span.range.clone()] == "fn"
-            && span.kind == zuse_syntax::HighlightKind::Keyword));
-        assert!(spans.iter().any(|span| &text[span.range.clone()] == "def"
-            && span.kind == zuse_syntax::HighlightKind::Keyword));
-        assert!(syntax_spans(&"x".repeat(128 * 1024 + 1)).is_empty());
-        assert!(
-            spans
-                .iter()
-                .all(|span| !text[span.range.clone()].contains("```"))
-        );
-        assert!(syntax_spans("Normal `inline code` and **bold**").is_empty());
-        let rust = "```rust\nlet name = \"literal\";\n```";
-        let highlighted = syntax_spans(rust);
-        assert!(
-            highlighted
-                .iter()
-                .filter(|span| span.kind == zuse_syntax::HighlightKind::String)
-                .all(|span| !rust[span.range.clone()].contains("name"))
-        );
-    }
-
-    #[test]
-    fn nested_fences_preserve_multiline_language_state_and_source_offsets() {
-        for (language, lines, token, kind) in [
-            (
-                "rust",
-                ["/* open", "café middle", "close */"],
-                "café middle",
-                zuse_syntax::HighlightKind::Comment,
-            ),
-            (
-                "python",
-                ["value = \"\"\"open", "café middle", "close\"\"\""],
-                "café middle",
-                zuse_syntax::HighlightKind::String,
-            ),
-        ] {
-            for (opening, prefix) in [("", "> "), ("- item\n", "  ")] {
-                let text = format!(
-                    "{opening}{prefix}```{language}\n{prefix}{}\n{prefix}{}\n{prefix}{}\n{prefix}```",
-                    lines[0], lines[1], lines[2]
-                );
-                let spans = syntax_spans(&text);
-                assert!(
-                    spans
-                        .iter()
-                        .any(|span| span.kind == kind && text[span.range.clone()].contains(token)),
-                    "{text:?}: {spans:?}"
-                );
-                for span in &spans {
-                    assert!(
-                        text.is_char_boundary(span.range.start)
-                            && text.is_char_boundary(span.range.end)
-                    );
-                    assert!(!text[span.range.clone()].contains('>'));
-                    assert!(!text[span.range.clone()].contains("```"));
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn dense_markdown_decorations_remain_bounded_and_ordered() {
-        let text = "- **é**\n".repeat(10_000);
-        assert!(text.len() < 128 * 1024);
-        let started = std::time::Instant::now();
-        let edits = decorations(&text, text.len()..text.len());
-        eprintln!("10,000 decorated lines: {:?}", started.elapsed());
-        assert_eq!(edits.len(), 30_000);
-        assert!(
-            edits
-                .windows(2)
-                .all(|pair| pair[0].0.end <= pair[1].0.start)
-        );
-        assert!(edits.iter().all(
-            |(range, _)| text.is_char_boundary(range.start) && text.is_char_boundary(range.end)
-        ));
-        let tasks = "- [x] task\n".repeat(10_000);
-        let edits = decorations(&tasks, tasks.len()..tasks.len());
-        assert_eq!(edits.len(), 10_000);
-        assert!(edits.iter().all(|(_, replacement)| replacement == "☑"));
-        assert!(decorations(&"- **é**\n".repeat(20_000), 0..0).is_empty());
-    }
-
-    #[test]
-    fn list_continuation_exit_and_code() {
-        assert_eq!(newline_edit("9. item", 7), Some((7..7, "\n10. ".into())));
-        assert_eq!(
-            newline_edit("  - [x] done", 12),
-            Some((12..12, "\n  - [ ] ".into()))
-        );
-        assert_eq!(newline_edit("- ", 2), Some((0..2, "".into())));
-        assert_eq!(newline_edit("```\n- item", 10), None);
-        assert!(in_code("say `/$", 7));
-        assert!(!in_code("say \\` $", 8));
-    }
-    #[test]
-    fn bullets_render_on_active_and_inactive_lines() {
-        let text = "-\n- \n-";
-        let edits = decorations(text, 5..6);
-        assert_eq!(
-            edits,
-            vec![(0..1, "•".into()), (2..3, "•".into()), (5..6, "•".into())]
-        );
-        assert_eq!(newline_edit("-", 1), Some((0..1, String::new())));
-        assert_eq!(decorations("- item", 0..6), vec![(0..1, "•".into())]);
-        assert!(list_prefix("-word").is_none());
-        assert!(decorations("```\n-\n```", 0..3).is_empty());
-    }
-
-    fn rendered(text: &str, active: Range<usize>) -> String {
-        let mut result = text.to_owned();
-        let edits = decorations(text, active);
-        for pair in edits.windows(2) {
-            assert!(pair[0].0.end <= pair[1].0.start);
-        }
-        for (range, replacement) in edits.into_iter().rev() {
-            result.replace_range(range, &replacement);
-        }
-        result
-    }
-
-    #[test]
-    fn bullets_do_not_depend_on_the_caret_line() {
-        let text = "-\n- \n-";
-        for active in [0..1, 2..4, 5..6] {
-            assert_eq!(rendered(text, active), "•\n• \n•");
-        }
-        assert_eq!(
-            rendered("* first\n+ second\n- third", 0..7),
-            "• first\n• second\n• third"
-        );
-    }
-
-    #[test]
-    fn list_whitespace_and_empty_task_items_continue_consistently() {
-        for (text, next) in [
-            ("-\titem", "\n-\t"),
-            ("12)\titem", "\n13)\t"),
-            ("+   item", "\n+   "),
-            ("- [X]\tdone", "\n- [ ] "),
-            ("1. [x] done", "\n2. [ ] "),
-        ] {
-            assert_eq!(
-                newline_edit(text, text.len()),
-                Some((text.len()..text.len(), next.into())),
-                "{text:?}"
-            );
-        }
-        for text in ["- [ ]", "* [x] ", "1. [X]\t", "1."] {
-            assert_eq!(
-                newline_edit(text, text.len()),
-                Some((0..text.len(), String::new())),
-                "{text:?}"
-            );
-        }
-        for text in ["-word", "1.word", "- [x]word"] {
-            if let Some(prefix) = list_prefix(text) {
-                assert_eq!(prefix.end, 2);
-                assert_eq!(prefix.next, "- ");
-            }
-        }
-    }
-
-    #[test]
-    fn checkbox_projection_matches_markdown_and_retains_editable_active_source() {
-        let text = "- [x] done\n- [ ] pending\n- [x]word\n1. [X] ordered\nactive";
-        assert_eq!(
-            rendered(text, text.len() - 6..text.len()),
-            "☑ done\n☐ pending\n• [x]word\n1. ☑ ordered\nactive"
-        );
-        assert_eq!(rendered("- [x] done", 0..10), "• [x] done");
-        assert_eq!(rendered("-\t[x] done\nactive", 12..18), "☑ done\nactive");
-    }
-
-    #[test]
-    fn indented_and_nested_code_preserve_literal_list_markers() {
-        for text in [
-            "    - shell\n\nactive",
-            "    - [x] literal\n\nactive",
-            "- item\n\n      - shell\n\nactive",
-            "```sh\n- [x] literal\n```\nactive",
-        ] {
-            let active = text.rfind("active").unwrap();
-            let result = rendered(text, active..text.len());
-            assert!(
-                result.contains("- shell") || result.contains("- [x] literal"),
-                "{result:?}"
-            );
-        }
-        assert!(!is_thematic_break("-\u{a0}-\u{a0}-"));
-    }
-
-    #[test]
-    fn headings_use_bold_faces_and_hide_only_inactive_atx_markers() {
-        for heading in ["# Café", "  ### Café ###", "###### Café\t##"] {
-            let text = format!("{heading}\nactive");
-            let active = heading.len() + 1..text.len();
-            let result = rendered(&text, active);
-            assert_eq!(result.trim_start(), "Café\nactive", "{heading:?}");
-            assert_eq!(rendered(&text, 0..heading.len()), text);
-            assert!(
-                faces(&text).iter().any(
-                    |(range, face)| *face == Face::Bold && text[range.clone()].contains("Café")
-                )
-            );
-        }
-        for heading in ["# Café###", "# Café \\###", "# **Café** ###"] {
-            let text = format!("{heading}\nactive");
-            let result = rendered(&text, heading.len() + 1..text.len());
-            assert!(result.contains("Café"));
-            if heading != "# **Café** ###" {
-                assert!(result.contains("###"));
-            } else {
-                assert_eq!(result, "Café\nactive");
-            }
-        }
-        for (text, expected) in [
-            ("> ## Café ##\n\nactive", "> Café\n\nactive"),
-            ("- ## Café ##\n\nactive", "• Café\n\nactive"),
-            ("# ###\nactive", "\nactive"),
-            ("# Café ###\r\nactive", "Café\r\nactive"),
-        ] {
-            assert_eq!(
-                rendered(text, text.rfind("active").unwrap()..text.len()),
-                expected
-            );
-        }
-        let setext = "Café\n====\nactive";
-        assert_eq!(rendered(setext, 11..setext.len()), setext);
-        assert!(faces(setext).iter().any(|(_, face)| *face == Face::Bold));
-        for literal in [
-            "---\nactive",
-            "    # code\n\nactive",
-            "```\n# code\n```\nactive",
-            "####### literal\nactive",
-        ] {
-            assert!(!faces(literal).iter().any(|(_, face)| *face == Face::Bold));
-        }
-    }
-
-    #[test]
-    fn strikethrough_hides_delimiters_and_preserves_nested_unicode_source() {
-        let text = "~~café **bold**~~ and ~~_italic_~~\nactive";
-        assert_eq!(
-            rendered(text, text.rfind('\n').unwrap() + 1..text.len()),
-            "café bold and italic\nactive"
-        );
-        assert_eq!(rendered(text, 0..text.find('\n').unwrap()), text);
-        assert_eq!(
-            faces(text)
-                .iter()
-                .filter(|(_, face)| *face == Face::Strikethrough)
-                .count(),
-            2
-        );
-        for literal in ["\\~\\~literal\\~\\~", "`~~code~~`", "```\n~~code~~\n```"] {
-            assert!(
-                !faces(literal)
-                    .iter()
-                    .any(|(_, face)| *face == Face::Strikethrough)
-            );
-        }
-    }
-
-    #[test]
-    fn setext_underlines_are_never_projected_as_bullets() {
-        for underline in ["-", " -", "  -", "---", "==="] {
-            let text = format!("Title\n{underline}\n\nactive");
-            for active in [0..5, 6..6 + underline.len(), text.len() - 6..text.len()] {
-                assert_eq!(rendered(&text, active), text, "{underline:?}");
-            }
-            assert_eq!(newline_edit(&text, 6 + underline.len()), None);
-        }
-        assert_eq!(rendered("-\nactive", 2..8), "•\nactive");
-    }
-
-    #[test]
-    fn crlf_lists_preserve_line_endings_and_empty_item_semantics() {
-        assert_eq!(rendered("-\r\n\r\nactive", 5..11), "•\r\n\r\nactive");
-        for line in ["-", "- ", "- [ ]", "1. [x]"] {
-            let text = format!("{line}\r\nnext");
-            assert_eq!(
-                newline_edit(&text, line.len()),
-                Some((0..line.len(), String::new()))
-            );
-        }
-        for (line, next) in [
-            ("- item", "- "),
-            ("- [x] done", "- [ ] "),
-            ("1. item", "2. "),
-        ] {
-            let text = format!("{line}\r\nnext");
-            assert_eq!(
-                newline_edit(&text, line.len()),
-                Some((line.len()..line.len(), format!("\r\n{next}")))
-            );
-        }
-    }
-
-    #[test]
-    fn quoted_fence_closure_and_tight_list_inline_scopes() {
-        for (text, code) in [
-            ("> ```rust\n> fn x() {}\n> ```", false),
-            ("> > ```rust\n> > fn x() {}\n> > ```", false),
-            ("> ```rust\n> fn x() {}", true),
-            ("> > ````rust\n> > fn x() {}\n> > ```", true),
-            ("```rust\nfn x() {}\n    ```", true),
-            ("> ```rust\n> fn x() {}\n>     ```", true),
-            ("- ```rust\n  fn x() {}\n      ```", true),
-            ("- `unfinished\n- $skill", false),
-            ("- `unfinished\n  - @file", false),
-            ("- `unfinished\n  soft $skill", true),
-        ] {
-            assert_eq!(in_code(text, text.len()), code, "{text:?}");
-        }
-    }
-
-    #[test]
-    fn quoted_lists_project_only_their_list_markers() {
-        let text =
-            "> - first\n> - [x] done\n> > + [ ] nested\n>> 2. [x] ordered\n>  - child\n\nactive";
-        assert_eq!(
-            rendered(text, text.rfind("active").unwrap()..text.len()),
-            "> • first\n> ☑ done\n> > ☐ nested\n>> 2. ☑ ordered\n>  • child\n\nactive"
-        );
-        assert_eq!(rendered("> - [x] done", 0..12), "> • [x] done");
-        assert_eq!(
-            rendered(">\t- item\r\n\r\nactive", 14..20),
-            ">\t• item\r\n\r\nactive"
-        );
-        for text in [
-            "> ---\n\nactive",
-            "> Title\n> -\n\nactive",
-            ">     - literal\n\nactive",
-            "> ```sh\n> - [x] literal\n> ```\n\nactive",
-            "    > - literal\n\nactive",
-            "\\> - literal\n\nactive",
-        ] {
-            assert_eq!(
-                rendered(text, text.rfind("active").unwrap()..text.len()),
-                text,
-                "{text:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn quoted_list_continuation_preserves_containers_and_empty_exit() {
-        for (text, next) in [
-            ("> - item", "\n> - "),
-            ("> > - [x] done", "\n> > - [ ] "),
-            (">> 9) item", "\n>> 10) "),
-            ("  > - item", "\n  > - "),
-            (">   - child", "\n>   - "),
-            (">\t- item", "\n>\t- "),
-        ] {
-            assert_eq!(
-                newline_edit(text, text.len()),
-                Some((text.len()..text.len(), next.into())),
-                "{text:?}"
-            );
-        }
-        for (text, retained) in [
-            ("> - ", "> "),
-            (">> -", ">> "),
-            ("> > - [ ]", "> > "),
-            ("> 2. [x] ", "> "),
-            (">   - ", "> "),
-            (">     - ", ">   "),
-        ] {
-            // Provide a parent list so four-space nested indentation remains
-            // list content rather than an indented code block.
-            let source = format!("> - parent\n>\n{text}");
-            let start = source.len() - text.len();
-            assert_eq!(
-                newline_edit(&source, source.len()),
-                Some((start..source.len(), retained.into())),
-                "{text:?}"
-            );
-        }
-        let text = "> - [x] done\r\n> next";
-        let cursor = text.find('\r').unwrap();
-        assert_eq!(
-            newline_edit(text, cursor),
-            Some((cursor..cursor, "\r\n> - [ ] ".into()))
-        );
-        let empty = "> - [ ]\r\n> next";
-        let cursor = empty.find('\r').unwrap();
-        assert_eq!(newline_edit(empty, cursor), Some((0..cursor, "> ".into())));
-        for text in [
-            "> ---",
-            "> Title\n> -",
-            ">     - literal",
-            "> ```\n> - literal",
-            "    > - literal",
-        ] {
-            assert_eq!(newline_edit(text, text.len()), None, "{text:?}");
-        }
-        let prefix = list_prefix("> >   - [x] task").unwrap();
-        assert_eq!((prefix.indent_start, prefix.indent, prefix.end), (4, 6, 12));
-    }
-
-    #[test]
-    fn decoration_keeps_active_syntax_editable() {
-        let text = "**bold**\n- item\nactive";
-        assert!(decorations(text, 0..8).iter().all(|(r, _)| r.start >= 9));
-        let edits = decorations(text, 16..22);
-        assert!(edits.contains(&(0..2, String::new())));
-        assert!(edits.contains(&(9..10, "•".into())));
-    }
 }

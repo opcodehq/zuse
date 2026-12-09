@@ -4,6 +4,7 @@ use crate::providers::{ExecResult, Machine, ProviderError, contract::*};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use sqlx::PgPool;
 use std::{collections::BTreeSet, sync::Mutex};
+use zuse_protocol::cloud_computers::ProviderId;
 
 #[derive(Default)]
 struct Limited(Mutex<Vec<String>>);
@@ -11,9 +12,6 @@ struct Limited(Mutex<Vec<String>>);
 impl Provider for Limited {
     fn id(&self) -> ProviderId {
         ProviderId::E2b
-    }
-    fn has_running_limit(&self) -> bool {
-        true
     }
     async fn keep_running(&self, id: &str) -> Result<(), ProviderError> {
         self.0.lock().unwrap().push(id.into());

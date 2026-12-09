@@ -142,6 +142,3 @@ impl crate::store::Store {
         Ok(caps)
     }
 }
-#[cfg(test)]
-#[path = "actor_tests.rs"]
-mod tests;

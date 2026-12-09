@@ -11,7 +11,7 @@ import { type JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import { deviceOnline, draftSpace, resolve, selectedChat } from "./catalog";
 import { attachmentsFor, clearFailure, composer, draftFor, focusComposer, removeDraftAnnotation, removeAttachment, setComposer } from "./drafts";
-import { cancelLogin, login, providerName, reopenLoginPage, signsIn, startLogin } from "./login";
+import { cancelLogin, login, providerName, reopenLoginPage, signsIn, startLogin, submitLoginCode } from "./login";
 import { beginQueueEdit, cancelQueueEdit, commitQueueEdit, queueEdit, queueTitle, type QueuedMessage } from "./queueEdit";
 import { useUsageResume } from "./usageResume";
 import { draftKey, hasContent, lastPrompt, queueAction, retry, runLive } from "./send";
@@ -181,6 +181,8 @@ function SendFailure() {
 }
 
 function ProviderRows() {
+  const [code, setCode] = createSignal("");
+  const [signedInErrors, setSignedInErrors] = createSignal<Set<string>>(new Set());
   const chatId = () => view.selectedChatId;
   const harness = () => resolve().harness;
   const recovery = useUsageResume(chatId);
@@ -201,12 +203,24 @@ function ProviderRows() {
     return at ? new Date(at).toLocaleString([], { hour: "numeric", minute: "2-digit", month: "short", day: "numeric" }) : null;
   };
   const activeLogin = () => (login()?.chatId === chatId() ? login() : null);
-  const showSignIn = () => signsIn(harness()) && (activeLogin() || kind() === "signIn");
+  const needsSignIn = () => kind() === "signIn" && !signedInErrors().has(error()!.id);
+  const showSignIn = () => signsIn(harness()) && (activeLogin() || needsSignIn());
   const signIn = () => {
     const id = chatId();
     const h = harness();
     if (!id || !h) return;
-    void startLogin(id, h, kind() === "signIn" ? error()?.id : activeLogin()?.errorId, (resolved) => resolved && dismiss(resolved));
+    setCode("");
+    void startLogin(id, h, kind() === "signIn" ? error()?.id : activeLogin()?.errorId, (resolved) => {
+      setCode("");
+      if (!resolved) return;
+      setSignedInErrors((previous) => new Set([...previous, resolved]));
+      if (chatId() !== id || latestError()?.id !== resolved || runLive(id) || hasContent()) return;
+      const prompt = lastPrompt();
+      if (prompt) {
+        dismiss(resolved);
+        void retry(prompt);
+      }
+    });
   };
   return (
     <>
@@ -216,7 +230,7 @@ function ProviderRows() {
             <TrayPill
               iconElement={<Spinner label="Signing in" cell={2.5} />}
               title={`Signed out of ${providerName(harness())}`}
-              subtitle={activeLogin()!.step === "starting" ? `Starting ${providerName(harness())} sign-in…` : activeLogin()!.message || "Waiting for browser sign-in…"}
+              subtitle={activeLogin()!.step === "starting" ? `Starting ${providerName(harness())} sign-in…` : activeLogin()!.step === "submitting" ? "Verifying sign-in…" : activeLogin()!.message || (activeLogin()!.step === "paste" ? "Finish in your browser, then paste the sign-in code below." : "Waiting for browser sign-in…")}
             >
               <Show when={activeLogin()!.url}>
                 <button type="button" class="cmp-text-action" onClick={reopenLoginPage}>
@@ -226,6 +240,13 @@ function ProviderRows() {
               </Show>
               <button type="button" class="cmp-text-action" onClick={cancelLogin}>Cancel</button>
             </TrayPill>
+            <Show when={activeLogin()?.step === "paste" || activeLogin()?.step === "submitting"}>
+              <form class="cmp-login-code" onSubmit={(event) => { event.preventDefault(); void submitLoginCode(code()); }}>
+                <input aria-label="Sign-in code" placeholder="Paste the authorization code" autocomplete="off" spellcheck="false"
+                  value={code()} onInput={(event) => setCode(event.currentTarget.value)} disabled={activeLogin()?.step === "submitting"} />
+                <button type="submit" class="cmp-text-action" disabled={!code().trim() || activeLogin()?.step === "submitting"}>Finish sign-in</button>
+              </form>
+            </Show>
           </Match>
           <Match when={true}>
             <TrayPill icon="logout-2" title={`Signed out of ${providerName(harness())}`} subtitle={activeLogin()?.message ?? "Sign in to continue this chat."}>
@@ -236,7 +257,7 @@ function ProviderRows() {
           </Match>
         </Switch>
       </Show>
-      <Show when={!(kind() === "signIn" && signsIn(harness())) ? error() : null}>
+      <Show when={!(needsSignIn() && signsIn(harness())) ? error() : null}>
         {(current) => {
           const e = current;
           const k = () => kind()!;

@@ -505,6 +505,7 @@ mod tests {
 impl RuntimeControl {
     pub(super) async fn preview_subjects(&self, row: &Value) -> Result<Vec<String>, ApiError> {
         let owner = required(row, "account_id")?;
+        crate::publications::owner_active(&self.pool, owner).await?;
         let mut subjects = Vec::new();
         if let Some(org) = owner.strip_prefix("organization:") {
             let authority = self
@@ -559,6 +560,23 @@ impl RuntimeControl {
         {
             return Err(ApiError::forbidden("invalid_preview_audience"));
         }
+        if crate::db::schema::present(
+            &self.pool,
+            "SELECT to_regclass('zuse_rust_account_deletions') IS NOT NULL",
+        )
+        .await?
+        {
+            let deleted: Vec<String> = sqlx::query_scalar(
+                "SELECT account_id FROM zuse_rust_account_deletions WHERE account_id=ANY($1)",
+            )
+            .bind(&subjects)
+            .fetch_all(&self.pool)
+            .await?;
+            subjects.retain(|actor| !deleted.contains(actor));
+            if subjects.is_empty() {
+                return Err(ApiError::forbidden("invalid_preview_audience"));
+            }
+        }
         Ok(subjects)
     }
 }
@@ -583,10 +601,7 @@ mod preview_audience_tests {
             Ok(self.0.lock().await.clone())
         }
     }
-    fn control() -> RuntimeControl {
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://unused:unused@127.0.0.1:1/unused")
-            .unwrap();
+    fn control(pool: PgPool) -> RuntimeControl {
         let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
         let signing = ed25519_dalek::SigningKey::from_bytes(&[49; 32]);
         let jwk = json!({"kty":"OKP","crv":"Ed25519","d":b64.encode([49u8;32]),"x":b64.encode(signing.verifying_key().as_bytes())});
@@ -600,8 +615,39 @@ mod preview_audience_tests {
         serde_json::from_value(json!({"id":id,"user_id":user,"organization_id":"org-test","status":status,"role":{"slug":role}})).unwrap()
     }
     #[tokio::test]
+    #[ignore = "requires explicit isolated localhost PostgreSQL"]
     async fn preview_audiences_follow_live_membership_and_workspace_grants() {
-        let control = control();
+        let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").unwrap();
+        assert!(matches!(
+            reqwest::Url::parse(&url).unwrap().host_str(),
+            Some("127.0.0.1" | "localhost" | "::1")
+        ));
+        let admin = PgPool::connect(&url).await.unwrap();
+        let schema = format!("preview_audience_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+            .execute(&admin)
+            .await
+            .unwrap();
+        let search = schema.clone();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(4)
+            .after_connect(move |c, _| {
+                let search = search.clone();
+                Box::pin(async move {
+                    sqlx::query(&format!("SET search_path={search}"))
+                        .execute(c)
+                        .await?;
+                    Ok(())
+                })
+            })
+            .connect(&url)
+            .await
+            .unwrap();
+        sqlx::raw_sql(crate::account_deletion::MIGRATION)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let control = control(pool.clone());
         let identity = Arc::new(Members(tokio::sync::Mutex::new(vec![
             member("user-admin", "mem-admin", "admin", "active"),
             member("user-granted", "mem-granted", "member", "active"),
@@ -630,5 +676,19 @@ mod preview_audience_tests {
             vec!["user-admin", "user-invited"]
         );
         assert_eq!(control.preview_subjects(&json!({"account_id":"user-owner","request_config":{"cloudPreviews":{"recipients":["user-invited","user-owner"]}}})).await.unwrap(),vec!["user-invited","user-owner"]);
+        sqlx::query("INSERT INTO zuse_rust_account_deletions(account_id,requested_at,next_attempt_at) VALUES('user-invited',1,1)").execute(&pool).await.unwrap();
+        assert_eq!(
+            control.preview_subjects(&row).await.unwrap(),
+            vec!["user-admin"]
+        );
+        assert_eq!(control.preview_subjects(&json!({"account_id":"user-owner","request_config":{"cloudPreviews":{"recipients":["user-invited"]}}})).await.unwrap(),vec!["user-owner"]);
+        sqlx::query("INSERT INTO zuse_rust_account_deletions(account_id,requested_at,next_attempt_at) VALUES('user-owner',1,1)").execute(&pool).await.unwrap();
+        assert_eq!(control.preview_subjects(&json!({"account_id":"user-owner","request_config":{"cloudPreviews":{"recipients":["user-admin"]}}})).await.unwrap_err().code,crate::account_deletion::DELETED);
+        pool.close().await;
+        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+            .execute(&admin)
+            .await
+            .unwrap();
+        admin.close().await;
     }
 }

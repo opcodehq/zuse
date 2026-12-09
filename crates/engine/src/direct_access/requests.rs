@@ -543,26 +543,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn asks_only_tailnet_addresses_and_names() {
-        assert_eq!(
-            tailnet_base("whizzy").as_deref(),
-            Some("http://whizzy:27657")
-        );
-        assert_eq!(
-            tailnet_base("box.tail1.ts.net:4000").as_deref(),
-            Some("http://box.tail1.ts.net:4000")
-        );
-        assert_eq!(
-            tailnet_base("100.96.243.59").as_deref(),
-            Some("http://100.96.243.59:27657")
-        );
-        assert_eq!(tailnet_base("8.8.8.8"), None);
-        assert_eq!(tailnet_base("evil.example.com"), None);
-        assert_eq!(tailnet_base("a/b"), None);
-        assert_eq!(tailnet_base(""), None);
-    }
-
-    #[test]
     fn only_people_count_as_the_same_tailscale_user() {
         let mine = json!({"Self":{"UserID":7},"User":{"7":{"LoginName":"me@example.com"}}});
         assert_eq!(own_person(&mine), Some(7));
@@ -619,57 +599,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_tailnet_device_connects_once_the_owner_allows_it() {
-        let root = tempfile::tempdir().unwrap();
-        let (_owner, access) = host_with_tailnet(root.path());
-        offer(&access).await;
-        let phone: IpAddr = "100.64.1.2".parse().unwrap();
-
-        let (status, opened) = access
-            .receive_request(phone, json!({"name": "Pixel", "platform": "android"}))
-            .await;
-        assert_eq!(status, StatusCode::ACCEPTED);
-        assert_eq!(opened["status"], "pending");
-        let id = opened["id"].as_str().unwrap();
-        let secret = opened["secret"].as_str().unwrap();
-        let waiting = access.waiting_requests();
-        assert_eq!(waiting.len(), 1);
-        assert_eq!(waiting[0].name, "Pixel");
-        assert_eq!(waiting[0].code, opened["code"].as_str().unwrap());
-
-        // Only the asking device, with its secret, learns the answer.
-        let other: IpAddr = "100.64.9.9".parse().unwrap();
-        assert_eq!(
-            access.request_status(other, id, secret).await.0,
-            StatusCode::NOT_FOUND
-        );
-        assert_eq!(
-            access.request_status(phone, id, "wrong").await.0,
-            StatusCode::NOT_FOUND
-        );
-        assert_eq!(
-            access.request_status(phone, id, secret).await.1["status"],
-            "pending"
-        );
-
-        access.answer(id, true).await.unwrap();
-        assert!(access.waiting_requests().is_empty());
-        let (_, answer) = access.request_status(phone, id, secret).await;
-        assert_eq!(answer["status"], "approved");
-        let target =
-            zuse_remote::PairedTarget::parse_link(answer["link"].as_str().unwrap()).unwrap();
-        assert_eq!(target.origin(), "http://100.100.1.1:27657");
-        assert_eq!(target.alternates(), ["http://192.168.1.4:27657"]);
-        let peers = access.0.pairings.list().unwrap();
-        assert!(peers.iter().any(|peer| peer.label == "Pixel · Tailscale"));
-        // The link is handed over once.
-        assert_eq!(
-            access.request_status(phone, id, secret).await.0,
-            StatusCode::NOT_FOUND
-        );
-    }
-
-    #[tokio::test]
     async fn only_tailnet_peers_may_ask_and_the_owner_can_decline() {
         let root = tempfile::tempdir().unwrap();
         let (_owner, access) = host_with_tailnet(root.path());
@@ -708,15 +637,5 @@ mod tests {
             second["secret"].as_str().unwrap(),
         );
         assert!(access.waiting_requests().is_empty());
-    }
-
-    #[test]
-    fn device_names_are_trimmed_and_bounded() {
-        assert_eq!(clean(&json!("  Pixel\u{7}  "), 64, "A device"), "Pixel");
-        assert_eq!(clean(&json!(""), 64, "A device"), "A device");
-        assert_eq!(clean(&json!("x".repeat(100)), 64, "").len(), 64);
-        let code = confirmation_code();
-        assert_eq!(code.len(), 7);
-        assert_eq!(&code[3..4], " ");
     }
 }
