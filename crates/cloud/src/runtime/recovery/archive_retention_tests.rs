@@ -20,8 +20,9 @@ CREATE TABLE cloud_machine_images(image_id text PRIMARY KEY, state text NOT NULL
 ";
 const MIGRATION_0050: &str = include_str!("../../../migrations/0050_archive_machine_deletion.sql");
 const MIGRATION_0051: &str = include_str!("../../../migrations/0051_archive_machine_due_cap.sql");
+const MIGRATION_0070: &str = include_str!("../../../migrations/0070_archive_retention_one_day.sql");
 /// Both archive deletion migrations, as installed in production.
-const ARCHIVE_DUE: &[&str] = &[MIGRATION_0050, MIGRATION_0051];
+const ARCHIVE_DUE: &[&str] = &[MIGRATION_0050, MIGRATION_0051, MIGRATION_0070];
 
 async fn scoped_pool(url: &str, schema: &str, max: u32) -> PgPool {
     let scope = schema.to_owned();
