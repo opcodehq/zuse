@@ -116,6 +116,7 @@ impl Shell {
             && !matches!(
                 command,
                 Command::Settings
+                    | Command::SwitchWorkspace
                     | Command::OpenChatSwitcher
                     | Command::SearchFiles
                     | Command::ShowShortcuts
@@ -132,6 +133,18 @@ impl Shell {
             }
             Command::OpenProject => window.dispatch_action(Box::new(AddSpacePalette), cx),
             Command::Settings => self.toggle_settings(cx),
+            Command::SwitchWorkspace => {
+                if self.settings.sidebar_collapsed {
+                    self.toggle_sidebar(cx);
+                }
+                if let Some(card) = &self.workspace_card {
+                    card.update(cx, |card, cx| {
+                        card.toggle_switcher(cx);
+                        card.focus_switcher(window, cx);
+                    });
+                }
+                cx.notify();
+            }
             Command::CloseTab => {
                 if self.close_active_surface(window, cx) {
                     return;

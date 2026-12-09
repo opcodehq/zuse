@@ -183,6 +183,14 @@ mod tests {
 
     fn row(tenant: &str, id: &str, subject: &str) -> ConnectionRow {
         ConnectionRow {
+            tenant: tenant.into(),
+            credential_tenant: None,
+            shared_by: None,
+            shared_by_subject: None,
+            shared_by_name: None,
+            sign_in: None,
+            parent_id: None,
+            sharer_departed: false,
             id: id.into(),
             plugin_id: format!("custom-{tenant}"),
             label: id.into(),

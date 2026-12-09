@@ -387,6 +387,10 @@ impl RuntimeControl {
         tx.commit().await?;
         Ok(Some(plan))
     }
+    /// Uploads or downloads one archive object. The row is locked only to
+    /// check the capability and phase; the object store call runs with no
+    /// database connection held, so many machines backing up at once cannot
+    /// starve the API's pool while R2 is slow.
     pub async fn archive_object(
         &self,
         id: &str,
@@ -405,19 +409,111 @@ impl RuntimeControl {
             .transcript_objects
             .as_ref()
             .ok_or_else(|| ApiError::unavailable("cloud_archive_store_unavailable"))?;
+        let limit = if name == "manifest" {
+            1024 * 1024
+        } else {
+            WIRE_LIMIT
+        };
+        let key = object_key(id, operation, name);
+        let Some(body) = body else {
+            let mut tx = self.pool.begin().await?;
+            let (_, a) = self
+                .archive_object_access(&mut tx, id, operation, token, false, now)
+                .await?;
+            tx.commit().await?;
+            if a.phase != ArchivePhase::Restoring {
+                return Err(ApiError::unauthorized(
+                    "workspace_archive_operation_inactive",
+                ));
+            }
+            let bytes = objects
+                .get_archive(&key)
+                .await?
+                .ok_or_else(|| ApiError::not_found("workspace_archive_object_missing"))?;
+            if bytes.len() > limit {
+                return Err(failed());
+            }
+            return Ok(Some(bytes));
+        };
+        if body.is_empty() || body.len() > limit {
+            return Err(ApiError::bad_request("workspace_archive_object_invalid"));
+        }
+        if name != "manifest" {
+            if hash_bytes(&body) != name {
+                return Err(ApiError::bad_request("workspace_archive_checksum_mismatch"));
+            }
+            let mut tx = self.pool.begin().await?;
+            self.archive_upload_access(&mut tx, id, operation, token, now)
+                .await?;
+            tx.commit().await?;
+            // Content-addressed: a late write after cancellation only leaves
+            // an unreferenced object under this operation's prefix.
+            objects.put_archive(&key, &body).await?;
+            return Ok(None);
+        }
+        let manifest: ArchiveManifest = serde_json::from_slice(&body)
+            .map_err(|_| ApiError::bad_request("workspace_archive_manifest_invalid"))?;
+        let check = |row: &Value, a: &RecoveryArchive| -> Result<(), ApiError> {
+            if !manifest.valid()
+                || manifest.operation_id != operation
+                || manifest.workspace_id != id
+                || manifest.chat_id != row["chat_id"]
+                || manifest.session_id != row["initial_session_id"]
+            {
+                return Err(ApiError::bad_request("workspace_archive_identity_mismatch"));
+            }
+            if let Some(prior) = &a.manifest {
+                if serde_json::to_value(prior).map_err(|_| failed())?
+                    != serde_json::to_value(&manifest).map_err(|_| failed())?
+                {
+                    return Err(ApiError::conflict("workspace_archive_manifest_conflict"));
+                }
+            }
+            Ok(())
+        };
         let mut tx = self.pool.begin().await?;
-        let row = if body.is_some() {
-            locked_workspace(&mut tx, id).await?.0
+        let (row, a) = self
+            .archive_upload_access(&mut tx, id, operation, token, now)
+            .await?;
+        check(&row, &a)?;
+        tx.commit().await?;
+        objects.put_archive(&key, &body).await?;
+        // Re-check under the lock: the operation may have moved on while the
+        // manifest was being written.
+        let mut tx = self.pool.begin().await?;
+        let (row, mut a) = self
+            .archive_upload_access(&mut tx, id, operation, token, now)
+            .await?;
+        check(&row, &a)?;
+        a.manifest = Some(manifest.clone());
+        a.phase = ArchivePhase::Verifying;
+        sqlx::query("UPDATE zuse_rust_recovery_operations SET phase='verifying',manifest=$2,updated_at=$3 WHERE operation_id=$1").bind(operation).bind(serde_json::to_value(&a.manifest).map_err(|_|failed())?).bind(now).execute(&mut *tx).await?;
+        save(&mut tx, &row, &a, "archive-verifying", now).await?;
+        tx.commit().await?;
+        Ok(None)
+    }
+    /// Locks the workspace and checks the archive capability.
+    async fn archive_object_access(
+        &self,
+        tx: &mut Transaction<'static, Postgres>,
+        id: &str,
+        operation: &str,
+        token: &str,
+        upload: bool,
+        now: i64,
+    ) -> Result<(Value, RecoveryArchive), ApiError> {
+        let row = if upload {
+            locked_workspace(tx, id).await?.0
         } else {
             sqlx::query_scalar::<_, Value>(
                 "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 FOR UPDATE",
             )
             .bind(id)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await?
             .ok_or_else(|| ApiError::unauthorized("workspace_archive_capability_invalid"))?
         };
-        let mut a = archive(&row)
+        let a = archive(&row)
             .map_err(|_| ApiError::unauthorized("workspace_archive_capability_invalid"))?;
         if deleted(&row)
             || a.id != operation
@@ -428,78 +524,28 @@ impl RuntimeControl {
                 "workspace_archive_capability_invalid",
             ));
         }
-        let key = object_key(id, operation, name);
-        if let Some(body) = body {
-            if body.is_empty()
-                || body.len()
-                    > if name == "manifest" {
-                        1024 * 1024
-                    } else {
-                        WIRE_LIMIT
-                    }
-            {
-                return Err(ApiError::bad_request("workspace_archive_object_invalid"));
-            }
-            let op = locked_op(&mut tx, &row).await?;
-            if (row["desired_state"] != "archived" && !super::recreation::capture_intent(&row))
-                || !matches!(op["phase"].as_str(), Some("uploading" | "verifying"))
-                || !matches!(a.phase, ArchivePhase::Uploading | ArchivePhase::Verifying)
-            {
-                return Err(fenced());
-            }
-            if name == "manifest" {
-                let manifest: ArchiveManifest = serde_json::from_slice(&body)
-                    .map_err(|_| ApiError::bad_request("workspace_archive_manifest_invalid"))?;
-                if !manifest.valid()
-                    || manifest.operation_id != operation
-                    || manifest.workspace_id != id
-                    || manifest.chat_id != row["chat_id"]
-                    || manifest.session_id != row["initial_session_id"]
-                {
-                    return Err(ApiError::bad_request("workspace_archive_identity_mismatch"));
-                }
-                if let Some(prior) = &a.manifest {
-                    if serde_json::to_value(prior).map_err(|_| failed())?
-                        != serde_json::to_value(&manifest).map_err(|_| failed())?
-                    {
-                        return Err(ApiError::conflict("workspace_archive_manifest_conflict"));
-                    }
-                }
-                objects.put_archive(&key, &body).await?;
-                a.manifest = Some(manifest);
-                a.phase = ArchivePhase::Verifying;
-                sqlx::query("UPDATE zuse_rust_recovery_operations SET phase='verifying',manifest=$2,updated_at=$3 WHERE operation_id=$1").bind(operation).bind(serde_json::to_value(&a.manifest).map_err(|_|failed())?).bind(now).execute(&mut *tx).await?;
-                save(&mut tx, &row, &a, "archive-verifying", now).await?;
-            } else {
-                if hash_bytes(&body) != name {
-                    return Err(ApiError::bad_request("workspace_archive_checksum_mismatch"));
-                }
-                objects.put_archive(&key, &body).await?;
-            }
-            tx.commit().await?;
-            Ok(None)
-        } else {
-            if a.phase != ArchivePhase::Restoring {
-                return Err(ApiError::unauthorized(
-                    "workspace_archive_operation_inactive",
-                ));
-            }
-            let bytes = objects
-                .get_archive(&key)
-                .await?
-                .ok_or_else(|| ApiError::not_found("workspace_archive_object_missing"))?;
-            if bytes.len()
-                > if name == "manifest" {
-                    1024 * 1024
-                } else {
-                    WIRE_LIMIT
-                }
-            {
-                return Err(failed());
-            }
-            tx.commit().await?;
-            Ok(Some(bytes))
+        Ok((row, a))
+    }
+    /// The capability check plus: the operation is still uploading or verifying.
+    async fn archive_upload_access(
+        &self,
+        tx: &mut Transaction<'static, Postgres>,
+        id: &str,
+        operation: &str,
+        token: &str,
+        now: i64,
+    ) -> Result<(Value, RecoveryArchive), ApiError> {
+        let (row, a) = self
+            .archive_object_access(tx, id, operation, token, true, now)
+            .await?;
+        let op = locked_op(tx, &row).await?;
+        if (row["desired_state"] != "archived" && !super::recreation::capture_intent(&row))
+            || !matches!(op["phase"].as_str(), Some("uploading" | "verifying"))
+            || !matches!(a.phase, ArchivePhase::Uploading | ArchivePhase::Verifying)
+        {
+            return Err(fenced());
         }
+        Ok((row, a))
     }
 }
 fn hash_bytes(bytes: &[u8]) -> String {

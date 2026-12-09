@@ -251,12 +251,7 @@ impl Shell {
                 },
                 now,
             );
-            let target = zuse_protocol::AttentionTarget::CloudWorkspace {
-                workspace_id: row.workspace.clone(),
-            };
-            let own = state
-                .attention_policy(&target)
-                .map_or(AttentionState::Active, |policy| policy.state(now));
+            let own = row.attention(state.attention_entries(), now);
             let pin = pins.iter().position(|pin| pin == &id);
             let shelf = shelf_for(
                 own,

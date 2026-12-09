@@ -7,8 +7,10 @@ publish.workspace = true
 
 [features]
 engine = ["dep:zuse-engine", "dep:zuse-doc", "dep:zuse-providers", "dep:loro"]
+local-acceptance = []
 
 [dependencies]
+axum.workspace = true
 futures.workspace = true
 tracing.workspace = true
 zuse-cloud-projection.workspace = true

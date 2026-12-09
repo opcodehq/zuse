@@ -22,6 +22,7 @@ mod tests {
     fn row(id: &str, agent: AgentId, scope: &str) -> Value {
         // Use the actual public authority contract, then add the route's scope tag.
         let mut row = serde_json::to_value(AgentConnection {
+            owner_scope: None,
             connection_id: id.into(),
             agent,
             method: ConnectionMethod::ApiKey,
@@ -135,8 +136,8 @@ impl ConnectionChoices {
             let (rank, connection_owner, connection_organization) = match row["connectionScope"]
                 .as_str()
             {
-                Some("organization") if organization.is_some() => (0, owner.as_str(), organization),
-                Some("personal") => (u8::from(organization.is_some()), account, None),
+                Some("organization") if organization.is_some() => (1, owner.as_str(), organization),
+                Some("personal") => (0, account, None),
                 // Older personal contexts did not label their already-scoped rows.
                 None if organization.is_none() => (0, account, None),
                 _ => return None,

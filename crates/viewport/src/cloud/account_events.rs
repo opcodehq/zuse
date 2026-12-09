@@ -169,7 +169,7 @@ impl WorkspaceView {
                     // Billing hints sent while disconnected were missed.
                     if !self.cloud.account_events.live
                         && self.settings
-                        && self.settings_section == crate::settings_view::Section::Cloud
+                        && self.settings_section.shows_billing()
                     {
                         self.refresh_billing(false);
                     }
@@ -303,9 +303,7 @@ impl WorkspaceView {
                             }
                             _ => {}
                         }
-                        if self.settings
-                            && self.settings_section == crate::settings_view::Section::Cloud
-                        {
+                        if self.settings && self.settings_section.shows_billing() {
                             if event["kind"] == "billing" {
                                 // Plan, period or usage changed: the open
                                 // usage and billing view reads it again.

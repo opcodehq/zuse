@@ -527,7 +527,7 @@ pub(super) async fn run(mut outbound: mpsc::UnboundedReceiver<Value>, events: Se
                     }
                     continue;
                 }
-                Next::Inbound(Err(_)) if socket.resumable() => {
+                Next::Inbound(Err(_)) if socket.resumable() && !socket.actor_changed() => {
                     probe = None;
                     let Some(resumed) = connecting(socket.reattach(), &mut outbound, &events).await
                     else {
@@ -572,6 +572,8 @@ pub(super) async fn run(mut outbound: mpsc::UnboundedReceiver<Value>, events: Se
                         frame["generation"].as_u64().unwrap_or_default(),
                         epoch,
                         upload_target.clone(),
+                        frame["profileBinding"].as_str().map(str::to_owned),
+                        frame["draftOrigin"].clone(),
                     );
                 } else {
                     reject(&events, &frame);
@@ -606,10 +608,11 @@ pub(super) async fn run(mut outbound: mpsc::UnboundedReceiver<Value>, events: Se
                 break;
             }
         }
+        let actor_changed = socket.actor_changed();
         drop(socket);
         let interrupted = link.close();
         let blocked = controller.as_ref().is_some_and(|c| c.is_blocked());
-        let _=events.unbounded_send(json!({"connection":if blocked {"accountRequired"}else{"retrying"},"interrupted":interrupted,"paired":paired && account_target.is_none(),"accountRemote":account_target.is_some(),"message":if blocked {Some("The controller account changed or computer access was rejected. Return to the controller and select it again.")}else{None}}));
+        let _=events.unbounded_send(json!({"connection":if blocked {"accountRequired"}else{"retrying"},"interrupted":interrupted,"actorChanged":actor_changed,"hostedSessionRevoked":actor_changed,"paired":paired && account_target.is_none(),"accountRemote":account_target.is_some(),"message":if blocked {Some("The controller account changed or computer access was rejected. Return to the controller and select it again.")}else{None}}));
         if blocked {
             while wait_offline(8000, &mut outbound, &events).await {}
             return;

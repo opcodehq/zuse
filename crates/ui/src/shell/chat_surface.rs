@@ -442,7 +442,7 @@ impl Shell {
     pub(super) fn recent_files(&self, chat_id: &str, cx: &App) -> Vec<String> {
         self.chat_surface
             .read(cx)
-            .recent_files(chat_id)
+            .recent_files(chat_id, cx)
             .cloned()
             .collect()
     }

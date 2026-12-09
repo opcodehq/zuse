@@ -310,9 +310,13 @@ async fn idle_deadline_respects_recent_work_busy_states_scope_and_durable_pause(
             .unwrap(),
         2
     );
-    // Credit exhaustion must pause active work, regardless of recent activity.
-    sqlx::raw_sql("CREATE TABLE zuse_brokeboy_compute_charges(probe text); CREATE TABLE api_cloud_billing_periods(account_id text,period_start bigint,period_end bigint,shared_credit_account boolean,shared_credit_hold boolean,usage_hold boolean NOT NULL DEFAULT false); INSERT INTO api_cloud_billing_periods VALUES('user-bob',0,999999999,true,false);").execute(&pool).await.unwrap();
-    sqlx::query("UPDATE api_cloud_workspaces SET state='ready',desired_state='ready',request_config=$1,last_activity_at=$2,next_action_at=$2 WHERE workspace_id='ws-bob'").bind(config()).bind(resumed+grace).execute(&pool).await.unwrap();
+    // Billing holds must pause active work, regardless of recent activity.
+    // A member's own monthly limit pauses only that member's computers.
+    sqlx::raw_sql("CREATE TABLE api_cloud_billing_periods(period_id text,account_id text,period_start bigint,period_end bigint,usage_hold boolean NOT NULL DEFAULT false); INSERT INTO api_cloud_billing_periods VALUES('p-bob','user-bob',0,999999999,false); CREATE TABLE api_cloud_member_usage(period_id text,membership_id text,held boolean); INSERT INTO api_cloud_member_usage VALUES('p-bob','om_other',true);").execute(&pool).await.unwrap();
+    let mut owned = config();
+    owned["sharingPolicy"] =
+        serde_json::json!({"creatorSubject":"bob","creatorMembershipId":"om_bob"});
+    sqlx::query("UPDATE api_cloud_workspaces SET state='ready',desired_state='ready',request_config=$1,last_activity_at=$2,next_action_at=$3 WHERE workspace_id='ws-bob'").bind(owned).bind(resumed+grace).bind(resumed+grace+600_000).execute(&pool).await.unwrap();
     sqlx::query("UPDATE zuse_rust_task_command_execution SET state='running'")
         .execute(&pool)
         .await
@@ -321,20 +325,36 @@ async fn idle_deadline_respects_recent_work_busy_states_scope_and_durable_pause(
     assert_eq!(
         control.idle_sleep_due(resumed + grace).await.unwrap(),
         None,
-        "busy and not held: nothing to schedule"
+        "busy and only another member held: nothing to schedule"
     );
-    sqlx::query("UPDATE api_cloud_billing_periods SET shared_credit_hold=true")
+    sqlx::query("INSERT INTO api_cloud_member_usage VALUES('p-bob','om_bob',true)")
         .execute(&pool)
         .await
         .unwrap();
     assert_eq!(
         control.idle_sleep_due(resumed + grace).await.unwrap(),
         Some(resumed + grace),
-        "a held account's computers are due at their next action"
+        "a held member's computers are due even before their idle deadline"
     );
     assert!(control.idle_sleep_once(resumed + grace).await.unwrap());
     let reason:String=sqlx::query_scalar("SELECT request_config->'rustLifecycleOperation'->>'reason' FROM api_cloud_workspaces WHERE workspace_id='ws-bob'").fetch_one(&pool).await.unwrap();
-    assert_eq!(reason, "credits-exhausted");
+    assert_eq!(reason, "member-limit");
+    let mut tx = pool.begin().await.unwrap();
+    let (mut row, _, _) = locking::workspace(&mut tx, "ws-bob", true).await.unwrap();
+    let operation = row["request_config"]["rustLifecycleOperation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    progress(
+        &mut row["request_config"],
+        &operation,
+        Action::Pause,
+        "paused",
+    );
+    row["state"] = serde_json::json!("paused");
+    let view = crate::store::Workspace { row }.public();
+    assert_eq!(view["pauseReason"], "member-limit");
+    tx.rollback().await.unwrap();
     pool.close().await;
     sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
         .execute(&admin)

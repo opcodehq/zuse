@@ -140,6 +140,7 @@ pub struct Link {
     resume: Resume,
     session: Option<String>,
     codec: session::Codec,
+    batch: bool,
     mode: Mode,
     sockets: BTreeMap<SocketId, Socket>,
     next_socket: SocketId,
@@ -222,6 +223,7 @@ impl Link {
             resume: Resume::default(),
             session: None,
             codec: session::Codec::None,
+            batch: false,
             mode: Mode::Connecting,
             sockets: BTreeMap::new(),
             next_socket: 1,
@@ -483,7 +485,7 @@ impl Link {
             "params": AttachRequest {
                 session: self.session.clone(),
                 received: self.resume.received(),
-                caps: session::Codec::offered_caps(),
+                caps: session::offered_attach_caps(),
             },
         });
         if let Ok(bytes) = serde_json::to_vec(&frame) {
@@ -606,6 +608,7 @@ impl Link {
             return;
         }
         self.learn(reply.routes);
+        self.batch = session::supports_batch(&reply.caps);
         if asked_to_resume {
             let Ok(replay) = self.resume.rewind(reply.received) else {
                 self.end(LinkEnd::Lost);
@@ -694,7 +697,15 @@ impl Link {
             self.lose(id, now);
             return;
         };
-        self.effects.deliver.push(decoded);
+        if self.batch {
+            for line in decoded.split(|&b| b == b'\n') {
+                if !line.is_empty() {
+                    self.effects.deliver.push(line.to_vec());
+                }
+            }
+        } else {
+            self.effects.deliver.push(decoded);
+        }
         if self.session.is_some()
             && let Some(ack) = self.resume.record_received(size)
             && !self.seal_to(id, &ack)
@@ -1257,7 +1268,7 @@ mod tests {
             let req: serde_json::Value = serde_json::from_slice(&host.open(&flight[1])).unwrap();
             let offered: Vec<String> =
                 serde_json::from_value(req["params"]["caps"].clone()).unwrap();
-            assert_eq!(offered, session::Codec::offered_caps());
+            assert_eq!(offered, session::offered_attach_caps());
 
             let record = host.seal(&answer);
             link.record(id, record, 3);
@@ -1281,6 +1292,55 @@ mod tests {
             let raw_wire = host.open(&writes_to(&send_effects, id)[0]);
             assert_eq!(raw_wire[0], expected_tag);
             assert_eq!(session::decode_message(raw_wire).unwrap(), msg);
+        }
+    }
+
+    #[test]
+    fn link_splits_batched_ndjson_frames_only_when_negotiated() {
+        for (peer_caps, expect_batch, expected_deliveries) in [
+            (
+                vec![
+                    session::CAP_DEFLATE_DICT_V1.into(),
+                    session::CAP_BATCH_NDJSON_V1.into(),
+                ],
+                true,
+                2usize,
+            ),
+            (vec![session::CAP_DEFLATE_DICT_V1.into()], false, 1usize),
+        ] {
+            let invitation = Invitation::generate().unwrap();
+            let (mut link, effects) = Link::open(relay(), invitation.clone(), None, "home", 0);
+            let id = effects.open[0].0;
+            let mut host = Host::new(&invitation);
+            let opened = link.socket_opened(id, 1);
+            let reply = host.handshake(&writes_to(&opened, id)[0]);
+            let flight = writes_to(&link.record(id, reply, 2), id);
+            let answer = heartbeat::response(&host.open(&flight[0]))
+                .unwrap()
+                .unwrap();
+            link.record(id, host.seal(&answer), 3);
+            let attach_reply = AttachReply {
+                session: "s".into(),
+                resumed: false,
+                received: 0,
+                caps: peer_caps,
+                engine_info: None,
+                routes: vec![],
+            };
+            let frame = serde_json::json!({"id":session::ATTACH_ID,"ok":attach_reply});
+            link.record(id, host.seal(&serde_json::to_vec(&frame).unwrap()), 4);
+            assert_eq!(link.batch, expect_batch);
+
+            let batched = b"{\"id\":1,\"item\":{\"n\":1}}\n{\"id\":1,\"item\":{\"n\":2}}";
+            let encoded = session::encode_message_with_codec(batched, link.codec);
+            let delivered = link.record(id, host.seal(&encoded), 5);
+            assert_eq!(delivered.deliver.len(), expected_deliveries);
+            if expect_batch {
+                assert_eq!(delivered.deliver[0], br#"{"id":1,"item":{"n":1}}"#);
+                assert_eq!(delivered.deliver[1], br#"{"id":1,"item":{"n":2}}"#);
+            } else {
+                assert_eq!(delivered.deliver[0], batched);
+            }
         }
     }
 }

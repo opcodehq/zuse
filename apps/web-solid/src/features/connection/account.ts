@@ -151,6 +151,7 @@ export class AccountTransport implements Transport {
     this.controllerTransport = base;
     base.onClose = (reason) => this.lose(`The controller connection closed: ${reason}`);
     this.controller.attach(base);
+    await this.controller.bindWorkspaceProfile();
     await this.watchAccount();
     const grant = await this.grant();
     const url = socketUrl(grant);

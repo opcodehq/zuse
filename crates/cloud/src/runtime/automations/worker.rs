@@ -35,7 +35,7 @@ impl RuntimeControl {
             if once {
                 return Ok(());
             }
-            let next:Option<i64>=sqlx::query_scalar("SELECT MIN(deadline) FROM (SELECT MIN(next_run_at) AS deadline FROM zuse_rust_automation_registrations WHERE enabled UNION ALL SELECT MIN(CASE WHEN state='processing' THEN lease_until ELSE next_attempt_at END) FROM zuse_rust_automation_ingress WHERE state IN ('pending','processing') UNION ALL SELECT MIN(CASE WHEN state='sending' THEN lease_until ELSE next_attempt_at END) FROM zuse_rust_automation_outbox WHERE state IN ('pending','sending') UNION ALL SELECT MIN(next_attempt_at) FROM zuse_rust_automation_events WHERE state='pending' UNION ALL SELECT MIN(expires_at) FROM zuse_rust_automation_events UNION ALL SELECT MIN(expires_at) FROM zuse_rust_automation_ingress UNION ALL SELECT MIN(expires_at) FROM zuse_rust_automation_outbox UNION ALL SELECT MIN(next_attempt_at) FROM zuse_rust_automation_launch_cancellations WHERE state='pending') deadlines").fetch_one(&self.pool).await?;
+            let next:Option<i64>=sqlx::query_scalar("SELECT MIN(deadline) FROM (SELECT MIN(next_run_at) AS deadline FROM zuse_rust_automation_registrations WHERE enabled AND ($1 OR workspace_id<>account_id OR account_id NOT LIKE 'organization:%') UNION ALL SELECT MIN(CASE WHEN state='processing' THEN lease_until ELSE next_attempt_at END) FROM zuse_rust_automation_ingress WHERE state IN ('pending','processing') UNION ALL SELECT MIN(CASE WHEN state='sending' THEN lease_until ELSE next_attempt_at END) FROM zuse_rust_automation_outbox WHERE state IN ('pending','sending') UNION ALL SELECT MIN(next_attempt_at) FROM zuse_rust_automation_events WHERE state='pending' AND ($1 OR workspace_id<>account_id OR account_id NOT LIKE 'organization:%') UNION ALL SELECT MIN(expires_at) FROM zuse_rust_automation_events UNION ALL SELECT MIN(expires_at) FROM zuse_rust_automation_ingress UNION ALL SELECT MIN(expires_at) FROM zuse_rust_automation_outbox UNION ALL SELECT MIN(next_attempt_at) FROM zuse_rust_automation_launch_cancellations WHERE state='pending') deadlines").bind(workspace::enabled()).fetch_one(&self.pool).await?;
             let delay = std::time::Duration::from_millis(
                 next.map(|t| (t - now()).clamp(1000, 86_400_000) as u64)
                     .unwrap_or(86_400_000),
@@ -44,6 +44,14 @@ impl RuntimeControl {
         }
     }
     pub async fn automation_once(&self, time: i64) -> Result<Value, ApiError> {
+        self.automation_once_at(time, workspace::enabled()).await
+    }
+
+    pub(super) async fn automation_once_at(
+        &self,
+        time: i64,
+        include_workspace: bool,
+    ) -> Result<Value, ApiError> {
         self.automation_settings()?;
         for table in [
             "zuse_rust_automation_events",
@@ -60,7 +68,7 @@ impl RuntimeControl {
             self.advance_launch_cancellation(&owner, &key, &run, time)
                 .await?;
         }
-        let due:Vec<(String,String)>=sqlx::query_as("SELECT workspace_id,automation_id FROM zuse_rust_automation_registrations WHERE enabled AND next_run_at<=$1 ORDER BY next_run_at LIMIT 100").bind(time).fetch_all(&self.pool).await?;
+        let due:Vec<(String,String)>=sqlx::query_as("SELECT workspace_id,automation_id FROM zuse_rust_automation_registrations WHERE enabled AND next_run_at<=$1 AND ($2 OR workspace_id<>account_id OR account_id NOT LIKE 'organization:%') ORDER BY next_run_at LIMIT 100").bind(time).bind(include_workspace).fetch_all(&self.pool).await?;
         let mut scheduled = 0;
         for (workspace, automation) in due {
             match self
@@ -112,13 +120,17 @@ impl RuntimeControl {
             sqlx::query("UPDATE zuse_rust_automation_ingress SET state=$3,lease_token=NULL,lease_until=NULL,next_attempt_at=$4,error_code=$5 WHERE id=$1 AND lease_token=$2 AND lease_until>$6").bind(id).bind(&token).bind(state).bind(time+retry_delay(attempts)).bind(error).bind(now()).execute(&self.pool).await?;
             ingress += 1;
         }
-        let wakes:Vec<Value>=sqlx::query_scalar("SELECT to_jsonb(e) FROM zuse_rust_automation_events e WHERE state='pending' AND next_attempt_at<=$1 AND expires_at>$1 ORDER BY next_attempt_at LIMIT 10").bind(time).fetch_all(&self.pool).await?;
+        let wakes:Vec<Value>=sqlx::query_scalar("SELECT to_jsonb(e) FROM zuse_rust_automation_events e WHERE state='pending' AND next_attempt_at<=$1 AND expires_at>$1 AND ($2 OR workspace_id<>account_id OR account_id NOT LIKE 'organization:%') ORDER BY next_attempt_at LIMIT 10").bind(time).bind(include_workspace).fetch_all(&self.pool).await?;
         for event in wakes {
             let id = required(&event, "id")?;
             let workspace = required(&event, "workspace_id")?;
             let owner = required(&event, "account_id")?;
             let claimed=sqlx::query("UPDATE zuse_rust_automation_events SET attempts=attempts+1,next_attempt_at=$2 WHERE id=$1 AND state='pending' AND next_attempt_at<=$3").bind(id).bind(time+retry_delay(event["attempts"].as_i64().unwrap_or(0)+1)).bind(time).execute(&self.pool).await?.rows_affected();
             if claimed == 0 {
+                continue;
+            }
+            if workspace::definition_scope(workspace, owner) {
+                self.advance_workspace_automation(&event, time).await?;
                 continue;
             }
             let outcome = async {
@@ -182,6 +194,11 @@ impl RuntimeControl {
         automation: &str,
         time: i64,
     ) -> Result<usize, ApiError> {
+        if workspace::definition_scope(workspace, workspace) {
+            return self
+                .advance_workspace_schedule(workspace, automation, time)
+                .await;
+        }
         let mut tx = self.pool.begin().await?;
         let (row, _, _) = locked_workspace(&mut tx, workspace).await?;
         let r:Option<(String,Value)>=sqlx::query_as("SELECT sealed,cursors FROM zuse_rust_automation_registrations WHERE workspace_id=$1 AND automation_id=$2 AND account_id=$3 AND enabled AND next_run_at<=$4 FOR UPDATE").bind(workspace).bind(automation).bind(required(&row,"account_id")?).bind(time).fetch_optional(&mut *tx).await?;

@@ -368,6 +368,18 @@ impl WorkspaceView {
                     .picker_menu
                     .focus(format!("row:{}:{}", entry.provider, entry.model.id), cx);
                 let hovered = selection;
+                let badge = self
+                    .model_runs_on(&entry.provider, &entry.model.id, cx)
+                    .map(|runs_on| {
+                        ui::runs_on_badge(
+                            SharedString::from(format!(
+                                "model-runs-on-{}-{}",
+                                entry.provider, entry.model.id
+                            )),
+                            icon(runs_on.glyph),
+                            runs_on.tooltip,
+                        )
+                    });
                 div()
                     .pb(px(*bottom))
                     .child(
@@ -384,6 +396,7 @@ impl WorkspaceView {
                             selected,
                             active,
                             (*index < 9).then_some(index + 1),
+                            badge,
                             star,
                         )
                         .track_focus(&focus)

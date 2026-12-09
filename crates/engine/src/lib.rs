@@ -66,7 +66,10 @@ pub mod machine_resources;
 mod memory_watchdog;
 pub mod model_prefs;
 mod picker_labels;
+pub mod runtime_host;
 pub mod ssh_access;
+pub(crate) mod workspace_authority;
+mod workspace_models;
 pub use cloud::hosted as hosted_cloud;
 mod external_chats;
 mod fs_watch;
@@ -252,6 +255,7 @@ pub struct EngineCore {
     /// Local→synced profile import (account-scoped runtimes only).
     pub local_import: Option<local_import::LocalImporter>,
     workspace_scope: WorkspaceScope,
+    workspace_account_profile: Option<(String, String)>,
     desktop_import_profile: PathBuf,
     /// Auth service (attached by [`Engine::run`]; a lazy dev-mode instance otherwise).
     auth: std::sync::Mutex<Option<Auth>>,
@@ -264,7 +268,8 @@ pub struct EngineCore {
     updater_wake: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     cloud_mirror_reconcile: std::sync::Mutex<Option<cloud::MirrorReconciler>>,
     /// Exclusive data-dir lock — held for the engine's lifetime (single-instance).
-    _instance_lock: InstanceLock,
+    _instance_lock: Arc<InstanceLock>,
+    runtime_host_quiescent: Arc<std::sync::RwLock<Option<Arc<dyn Fn() -> bool + Send + Sync>>>>,
 }
 
 impl EngineCore {
@@ -322,7 +327,14 @@ impl EngineCore {
         edge: Option<EdgeConfig>,
         lock: InstanceLock,
     ) -> Result<Self, EngineError> {
-        Self::assemble_profile_locked(profile, registry, default_harness, edge, lock, None)
+        Self::assemble_profile_locked(
+            profile,
+            registry,
+            default_harness,
+            edge,
+            Arc::new(lock),
+            None,
+        )
     }
 
     /// Hosted automation schedules are disabled locally before any worker starts.
@@ -338,9 +350,19 @@ impl EngineCore {
             registry,
             default_harness,
             None,
-            lock,
+            Arc::new(lock),
             automation_thread,
         )
+    }
+
+    fn assemble_with_profile_shared(
+        profile: EngineProfile,
+        registry: Arc<HarnessRegistry>,
+        default_harness: HarnessId,
+        edge: Option<EdgeConfig>,
+        lock: Arc<InstanceLock>,
+    ) -> Result<Self, EngineError> {
+        Self::assemble_profile_locked(profile, registry, default_harness, edge, lock, None)
     }
 
     fn assemble_profile_locked(
@@ -348,7 +370,7 @@ impl EngineCore {
         registry: Arc<HarnessRegistry>,
         default_harness: HarnessId,
         edge: Option<EdgeConfig>,
-        lock: InstanceLock,
+        lock: Arc<InstanceLock>,
         automation_thread: Option<&str>,
     ) -> Result<Self, EngineError> {
         let data_dir = profile.device_root();
@@ -389,7 +411,7 @@ impl EngineCore {
         }
         let sidebar_ready_without_edge =
             matches!(profile.scope(), WorkspaceScope::Development) && edge.is_none();
-        let workspace = WorkspaceHost::open_with_sidebar_readiness(
+        let workspace = WorkspaceHost::open_owned_with_sidebar_readiness(
             store,
             WorkspaceHostConfig {
                 device_id: device_id.clone(),
@@ -401,6 +423,7 @@ impl EngineCore {
                 local_only: matches!(profile.scope(), WorkspaceScope::Local),
             },
             sidebar_ready_without_edge,
+            profile.chat_ownership(),
         )?;
         workspace.set_zappers(zappers.clone());
         doc_host.set_workspace(workspace.clone());
@@ -468,6 +491,42 @@ impl EngineCore {
         // Queued-attachment support: the doc host resolves `pending://` refs
         // against this store and pushes staged bytes to remote hosts.
         doc_host.set_uploads(uploads.clone());
+        let account =
+            account::Account::shared(data_dir).map_err(|e| EngineError::Other(e.to_string()))?;
+        let preview_owner = account.status().user.map(|user| user.id);
+        let preview_ownership = profile.chat_ownership();
+        if preview_ownership.is_some() {
+            previews.use_dynamic_proxy_port();
+        }
+        let preview_account = account.clone();
+        previews.set_access_authority(Arc::new(move |callback,peer|{
+            let account=preview_account.clone();let actor=preview_owner.clone();let ownership=preview_ownership.clone();
+            Box::pin(async move {
+                anyhow::ensure!(account.status().user.map(|user|user.id)==actor,"Preview actor changed");
+                if !callback && ownership.is_some(){anyhow::ensure!(peer.is_none(),"An authenticated personal-device preview grant is required");}
+                let lease=account.session_cancellation().child_token();
+                if !callback {if let Some(owner)=&ownership{let member=account.current_workspace_membership(&owner.workspace_id).await?;anyhow::ensure!(member==owner.creator_membership_id,"Preview creator membership changed");}}
+                anyhow::ensure!(account.status().user.map(|user|user.id)==actor,"Preview actor changed");
+                let monitor=lease.clone();
+                tokio::spawn(async move {
+                    loop {
+                        tokio::select!{biased;_=monitor.cancelled()=>return,_=tokio::time::sleep(std::time::Duration::from_secs(5))=>{}}
+                        if account.status().user.map(|user|user.id)!=actor {monitor.cancel();return}
+                        if !callback {if let Some(owner)=&ownership{if !account.current_workspace_membership(&owner.workspace_id).await.is_ok_and(|membership|membership==owner.creator_membership_id){monitor.cancel();return}}}
+                    }
+                });
+                Ok(lease)
+            })
+        }));
+        let account = if let Some(membership) = profile.membership_id() {
+            account.for_workspace_user(
+                profile.org_id().to_owned(),
+                membership,
+                profile.user_id().to_owned(),
+            )
+        } else {
+            account
+        };
         let agent_accounts_config = AgentAccountsConfig::detect(data_dir);
         sessions.set_generated_images(
             uploads.clone(),
@@ -488,11 +547,12 @@ impl EngineCore {
         // Logins started from another device publish their callback port to
         // the P2P service, which serves it to that device alone.
         let agent_accounts =
-            AgentAccounts::with_callback_routes(agent_accounts_config, previews.callback_routes());
+            AgentAccounts::with_callback_routes(agent_accounts_config, previews.callback_routes())
+                .with_personal_accounts(account.clone(), data_dir.to_path_buf());
         let workspace_key = format!("{}/{}", profile.org_id(), profile.user_id());
         agent_accounts.adopt_legacy_proxy_chats(&workspace, workspace_key, default_harness);
-        // Claude runs launch against the connection their chat names: the
-        // CLI's own login, or the CLIProxyAPI (see `agent_accounts::connection`).
+        // Claude runs launch against the connection picked in Accounts — the
+        // CLI's own login, or a local proxy (see `agent_accounts::connection`).
         let connections: Arc<dyn zuse_providers::credentials::CredentialResolver> =
             Arc::new(agent_accounts::ClaudeConnections(agent_accounts.clone()));
         registry.set_factory(
@@ -542,6 +602,50 @@ impl EngineCore {
                 );
             }
         }));
+        let execution_account = account.clone();
+        let execution_root = data_dir.to_path_buf();
+        let execution_origin = crate::api_origins::from_env().cloud;
+        let execution_workspace = if (profile.scope() == WorkspaceScope::Synced
+            || account.selected_workspace().as_deref() == Some(profile.org_id()))
+            && !profile.durable_command_commits()
+        {
+            Some((profile.org_id().to_owned(), profile.user_id().to_owned()))
+        } else {
+            None
+        };
+        let execution_authority = execution_workspace
+            .as_ref()
+            .map(|(org, user)| {
+                workspace_authority::WorkspaceAuthority::new(
+                    account.clone(),
+                    user.clone(),
+                    org.clone(),
+                    execution_origin.clone(),
+                )
+            })
+            .transpose()?;
+        if let Some(authority) = &execution_authority {
+            sessions.monitor_workspace_authority(authority.clone());
+        }
+        let account_for_watch = account.clone();
+        sessions.stop_on_account_change(account_for_watch.watch());
+        sessions.set_execution_admission(Arc::new(move |harness| {
+            let account=execution_account.clone();let root=execution_root.clone();let workspace=execution_workspace.clone();let authority=execution_authority.clone();
+            Box::pin(async move {
+                let Some(user)=account.status().user else { return Ok(tokio_util::sync::CancellationToken::new()); };
+                let lifetime=account.session_cancellation();
+                if harness!=HarnessId::Zuse {
+                    let owner=std::fs::read_to_string(root.join("legacy-agent-account-owner.json")).ok().and_then(|text|serde_json::from_str::<String>(&text).ok());
+                    if owner.as_deref()!=Some(user.id.as_str()) { return Err(EngineError::Other("Import device credentials explicitly before running a legacy CLI while signed in. You can use Zuse's personal model connections without importing.".into())); }
+                }
+                if let Some((_,profile_user))=workspace {
+                    if user.id!=profile_user { return Err(EngineError::Other("The active account does not own this workspace profile.".into())); }
+                    return authority.as_ref().expect("workspace authority is configured with its profile").admit().await;
+                }
+                if lifetime.is_cancelled() || account.status().user.as_ref().map(|active|active.id.as_str())!=Some(user.id.as_str()) { return Err(EngineError::Other("Your account changed during admission.".into())); }
+                Ok(lifetime)
+            })
+        }))?;
         let harness_updates =
             harness_updates::HarnessUpdateCoordinator::new(data_dir, registry.clone());
         harness_updates.start();
@@ -560,8 +664,6 @@ impl EngineCore {
             })
         }));
         let spaces_sync = SpacesSync::start(repos.clone(), workspace.clone(), &device_id);
-        let account =
-            account::Account::open(data_dir).map_err(|e| EngineError::Other(e.to_string()))?;
         let managed_access =
             managed_access::AccountClient::new(account.clone(), profile.store_root())
                 .map_err(|e| EngineError::Other(e.to_string()))?;
@@ -620,6 +722,13 @@ impl EngineCore {
                 });
             });
         }
+        let plugins = if profile.scope() == WorkspaceScope::Synced
+            || account.selected_workspace().as_deref() == Some(profile.org_id())
+        {
+            plugins.with_workspace_scope(profile.org_id(), profile.user_id())
+        } else {
+            plugins
+        };
         let browser_access =
             browser_access::Owner::new(profile.store_root(), device_id.clone(), pairings.clone())
                 .with_managed_authority(Arc::new(managed_host.control()));
@@ -708,7 +817,7 @@ impl EngineCore {
             zappers,
             harness_models,
             model_connections,
-            account,
+            account: account.clone(),
             managed_access,
             managed_host,
             plugins,
@@ -738,6 +847,13 @@ impl EngineCore {
             device_id,
             local_import,
             workspace_scope: profile.scope(),
+            workspace_account_profile: if account.selected_workspace().as_deref()
+                == Some(profile.org_id())
+            {
+                Some((profile.user_id().to_owned(), profile.org_id().to_owned()))
+            } else {
+                None
+            },
             desktop_import_profile: profile.store_root().to_path_buf(),
             auth: std::sync::Mutex::new(None),
             links: std::sync::Mutex::new(None),
@@ -745,6 +861,7 @@ impl EngineCore {
             updater_wake: std::sync::Mutex::new(None),
             cloud_mirror_reconcile: std::sync::Mutex::new(None),
             _instance_lock: lock,
+            runtime_host_quiescent: Arc::new(std::sync::RwLock::new(None)),
         };
         if let Some(thread) = automation_thread {
             core.automations.set_hosted(thread);
@@ -923,6 +1040,7 @@ impl EngineCore {
         .with_model_connections(self.model_connections.clone())
         .with_model_api_keys(self.harness_models.api_keys())
         .with_account(self.account.clone(), self.plugins.clone())
+        .with_workspace_account_profile(self.workspace_account_profile.clone())
         .with_managed_access(self.managed_access.clone())
         .with_managed_host(self.managed_host.control())
         .with_auth(self.auth())
@@ -1155,6 +1273,35 @@ impl Engine {
         auth: &Auth,
         scope: WorkspaceScope,
     ) -> Result<Option<EngineProfile>, EngineError> {
+        {
+            let account = account::Account::shared(&config.data_dir)
+                .map_err(|error| EngineError::Other(error.to_string()))?;
+            if let (Some(user), Some(workspace)) =
+                (account.status().user, account.selected_workspace())
+            {
+                // Legacy selections without an authoritative membership receipt
+                // open an empty quarantine until selection validates membership.
+                let membership = account
+                    .selected_membership()
+                    .unwrap_or_else(|| "unverified-selection".into());
+                if scope == WorkspaceScope::Synced
+                    && auth.state().org_id() == Some(workspace.as_str())
+                    && auth
+                        .state()
+                        .user()
+                        .is_some_and(|active| active.id == user.id)
+                {
+                    return Ok(Some(
+                        EngineProfile::synced(&config.data_dir, &workspace, &user.id)
+                            .with_membership_storage(&membership),
+                    ));
+                }
+                return Ok(Some(
+                    EngineProfile::account_workspace(&config.data_dir, &workspace, &user.id)
+                        .with_membership_storage(&membership),
+                ));
+            }
+        }
         match scope {
             WorkspaceScope::Local => EngineProfile::local(&config.data_dir).map(Some),
             WorkspaceScope::Development => {
@@ -1202,6 +1349,7 @@ impl Engine {
     ) -> Result<EngineInfo, EngineError> {
         std::fs::create_dir_all(&config.data_dir)?;
         Ok(EngineInfo {
+            profile_id: None,
             device_id: load_or_create_device_id(&config.data_dir)?,
             workspace_scope,
             cursor_sdk_version: Some(zuse_providers::CursorHarness::sdk_version().into()),
@@ -1229,14 +1377,22 @@ impl Engine {
         profile: EngineProfile,
         lock: InstanceLock,
     ) -> anyhow::Result<EngineRuntime> {
-        Self::assemble_runtime_inner(config, auth, profile, Some(lock)).await
+        Self::assemble_runtime_inner(config, auth, profile, Some(Arc::new(lock))).await
     }
 
+    pub(crate) async fn assemble_runtime_shared(
+        config: &EngineConfig,
+        auth: Auth,
+        profile: EngineProfile,
+        lock: Arc<InstanceLock>,
+    ) -> anyhow::Result<EngineRuntime> {
+        Self::assemble_runtime_inner(config, auth, profile, Some(lock)).await
+    }
     async fn assemble_runtime_inner(
         config: &EngineConfig,
         auth: Auth,
         profile: EngineProfile,
-        lock: Option<InstanceLock>,
+        lock: Option<Arc<InstanceLock>>,
     ) -> anyhow::Result<EngineRuntime> {
         let edge_enabled = match profile.scope() {
             WorkspaceScope::Local => false,
@@ -1275,8 +1431,9 @@ impl Engine {
         });
 
         let preview_org = profile.org_id().to_string();
+        let creator_private_previews = profile.chat_ownership().is_some();
         let core = match lock {
-            Some(lock) => EngineCore::assemble_with_profile_locked(
+            Some(lock) => EngineCore::assemble_with_profile_shared(
                 profile,
                 Arc::new(default_registry()),
                 config.default_harness,
@@ -1306,6 +1463,7 @@ impl Engine {
             edge_url: config.edge_url.clone(),
             org_id: preview_org,
             tokens: Arc::new(auth.clone()),
+            private_projects: creator_private_previews,
         });
         core.previews.start(projects, preview_signaling).await;
         // Release checker: polls {edge}/releases hourly (wall clock); headless
@@ -1317,7 +1475,16 @@ impl Engine {
         let quiescent: zuse_update::QuiescentCheck = {
             let sessions = core.sessions.clone();
             let terminals = core.terminals.clone();
-            Arc::new(move || !sessions.any_active() && !terminals.any_open())
+            let host = core.runtime_host_quiescent.clone();
+            Arc::new(move || {
+                !sessions.any_active()
+                    && !terminals.any_open()
+                    && host
+                        .read()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .as_ref()
+                        .is_none_or(|check| check())
+            })
         };
         let updater = zuse_update::Updater::spawn_for_profile(
             config.edge_url.clone(),
@@ -1365,15 +1532,6 @@ impl Engine {
             core.start_host_relay(&edge.url)
         });
 
-        core.relay_access
-            .control()
-            .restore_on_startup(core.rpc_service())
-            .await;
-        core.direct_access
-            .control()
-            .restore_on_startup(core.rpc_service())
-            .await;
-
         Ok(EngineRuntime {
             core,
             host_relay: std::sync::Mutex::new(host_relay),
@@ -1404,7 +1562,7 @@ impl Engine {
         let profile = profile
             .ok_or_else(|| EngineError::Other("synced workspace profile is not ready".into()))?;
 
-        let runtime = Self::assemble_runtime(&config, auth, profile).await?;
+        let runtime = Self::assemble_runtime(&config, auth.clone(), profile).await?;
         // The desktop app or `zuse update` may install a newer binary under
         // a running service; restart into it once no run or terminal is live.
         if let Some(updater) = runtime.core().updater() {
@@ -1414,25 +1572,13 @@ impl Engine {
         // A daemon exists to serve this port, so a bind failure is fatal here —
         // unlike the headed app, which can still work over its in-process
         // transport (see `serve_ipc`).
+        let host = runtime_host::NativeRuntimeHost::new(config.clone(), auth, runtime).await?;
         let (stop_tx, mut stop_rx) = tokio::sync::mpsc::unbounded_channel();
         let service: Arc<dyn RpcService> = Arc::new(HeadlessRpc {
-            inner: runtime.core().rpc_service(),
+            inner: host.clone(),
             stop_tx,
         });
         let server = serve_ipc(config.ipc_port, service).await?;
-        // Only a port this process actually serves goes to agents: the
-        // injected MCP server must dial back into THIS engine.
-        runtime.core().sessions.set_ipc_port(config.ipc_port);
-        runtime
-            .core()
-            .managed_host
-            .control()
-            .restore_listener(
-                &runtime.core().browser_access.control(),
-                runtime.core().rpc_service(),
-            )
-            .await;
-
         tokio::select! {
             result = shutdown_signal() => result?,
             requested = stop_rx.recv() => {
@@ -1444,14 +1590,13 @@ impl Engine {
                 // Edge transports observe the same auth signal and close at
                 // once. Leave a brief reply window for a SignOut RPC before
                 // the localhost server itself is aborted.
-                runtime.disconnect_edge();
-                tracing::info!("headless authentication revoked; stopping synced runtime");
+                tracing::info!("headless authentication revoked; stopping workspace host");
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             }
         }
         tracing::info!("shutting down");
         server.abort();
-        runtime.shutdown().await;
+        host.shutdown().await;
         Ok(())
     }
 }

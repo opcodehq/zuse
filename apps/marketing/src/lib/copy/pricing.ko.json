@@ -1,0 +1,141 @@
+{
+	"metaTitle": "요금: 로컬 및 클라우드 코딩 에이전트",
+	"metaDescription": "베타 기간 로컬은 무료. Cloud는 첫 주 $1, 이후 월 $20, Cloud Max는 월 $50. 에이전트 구독은 직접 가져오세요.",
+	"eyebrow": "요금 / 내 에이전트를 그대로",
+	"titleLine": "베타 기간 동안 로컬은 무료입니다.",
+	"titleAccent": "Cloud는 첫 주 $1, 이후 월 $20, Cloud Max는 월 $50.",
+	"description": "머신 분은 클라우드 컴퓨터에만 적용됩니다. 에이전트 구독은 직접 가져오세요. Zuse는 모델 토큰 비용을 청구하지 않습니다.",
+	"plans": [
+		{
+			"name": "Free",
+			"audience": "내 컴퓨터에서",
+			"price": "$0",
+			"period": "베타 기간 동안",
+			"features": [
+				"내 컴퓨터에서 에이전트 실행",
+				"내 구독과 키를 그대로 사용",
+				"병렬 채팅과 워크트리",
+				"로컬 파일, 터미널, diff 검토",
+				"오픈 소스 데스크톱 앱"
+			],
+			"cta": "무료 다운로드",
+			"note": "macOS, Windows, Linux",
+			"featured": false
+		},
+		{
+			"name": "Cloud",
+			"audience": "시작하는 분께",
+			"price": "$1",
+			"period": "첫 주, 이후 월 $20",
+			"features": [
+				"첫 주 8,400 머신 분",
+				"이후 매월 33,600 머신 분 (약 140시간)",
+				"Standard 컴퓨터, 4 vCPU / 16 GB",
+				"초과분은 같은 요율로 종량제",
+				"기본 월 한도 $25, 직접 조정 가능"
+			],
+			"cta": "$1로 시작하기",
+			"note": "다운로드 후 앱에서 구독하세요",
+			"featured": true
+		},
+		{
+			"name": "Cloud Max",
+			"audience": "많은 병렬 작업용",
+			"price": "$50",
+			"period": "/ 월",
+			"features": [
+				"매월 84,000 머신 분 (약 350시간)",
+				"Standard 및 Large 컴퓨터, 최대 8 vCPU / 32 GB",
+				"초과분은 같은 요율로 종량제",
+				"기본 월 한도 $25, 직접 조정 가능"
+			],
+			"cta": "Cloud Max 시작하기",
+			"note": "다운로드 후 앱에서 구독하세요",
+			"featured": false
+		}
+	],
+	"badge": "첫 주 $1",
+	"enterpriseEyebrow": "팀을 위해",
+	"enterpriseTitle": "Enterprise",
+	"enterpriseBody": "더 많은 머신 분, 더 큰 컴퓨터, 인보이스 결제, 팀 지원.",
+	"enterpriseCta": "상담 예약",
+	"costsTitle": "비용이 드는 항목",
+	"costs": [
+		{
+			"title": "AI 토큰 비용 $0",
+			"body": "내 Claude, ChatGPT 등의 구독이나 API 키를 사용하세요. 머신 분은 모델 토큰에 쓰이지 않습니다."
+		},
+		{
+			"title": "마크업 0%",
+			"body": "포함량을 넘는 분도 포함된 분과 같은 가격입니다: 33,600분당 $20."
+		},
+		{
+			"title": "켜져 있는 시간만 계산",
+			"body": "컴퓨터는 약 10분 동안 활동이 없으면 절전 상태가 되고, 메시지를 보내면 깨어납니다. 절전 중에는 분이 차감되지 않습니다."
+		}
+	],
+	"minuteNote": "머신 1분은 1 vCPU / 4 GB 컴퓨터를 1분 사용한 양입니다. Standard 4 vCPU / 16 GB 컴퓨터는 켜져 있는 1분마다 4분, Large 8 vCPU / 32 GB 컴퓨터는 8분을 사용합니다. Cloud 가격은 USD 기준이며 해당 세금은 별도입니다.",
+	"planLabel": "요금제",
+	"columns": [
+		"Free",
+		"Cloud",
+		"Cloud Max",
+		"Enterprise"
+	],
+	"comparison": [
+		[
+			"월 머신 분",
+			"—",
+			"33,600",
+			"84,000",
+			"추가 제공"
+		],
+		[
+			"첫 주 $1",
+			"—",
+			"예",
+			"—",
+			"—"
+		],
+		[
+			"최대 컴퓨터 사양",
+			"내 컴퓨터",
+			"4 vCPU / 16 GB",
+			"8 vCPU / 32 GB",
+			"더 큰 사양"
+		],
+		[
+			"종량제",
+			"—",
+			"예",
+			"예",
+			"예"
+		],
+		[
+			"인보이스 결제",
+			"—",
+			"—",
+			"—",
+			"예"
+		]
+	],
+	"breadcrumb": "요금",
+	"plansLabel": "요금제",
+	"calculatorTitle": "몇 분이 필요할까요?",
+	"calculatorBody": "작업 방식에 맞게 슬라이더를 조정하세요. 켜져 있는 시간만 계산됩니다.",
+	"calculator": {
+		"agents": "동시에 켜져 있는 에이전트 수",
+		"hours": "에이전트당 하루 가동 시간",
+		"hoursValue": "{v}시간",
+		"size": "컴퓨터 크기",
+		"assumption": "한 달 근무일 22일 기준. 절전 중에는 분이 차감되지 않습니다.",
+		"estimate": "예상 사용량",
+		"unit": "머신 분 / 월",
+		"bestFit": "추천",
+		"perMonth": " / 월",
+		"overage": "포함된 {included}분에 더해 {over}분을 같은 요율의 종량제로 사용합니다.",
+		"fits": "포함된 {included}분 안에서 충분합니다.",
+		"numberLocale": "ko-KR"
+	},
+	"compareTitle": "요금제 비교"
+}

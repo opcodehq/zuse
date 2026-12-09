@@ -475,6 +475,7 @@ mod tests {
                 workspace_scope: WorkspaceScope::Local,
                 cursor_sdk_version: None,
                 capabilities: vec![],
+                profile_id: None,
             };
             Ok((
                 zuse_rpc::reconnect::Channel {

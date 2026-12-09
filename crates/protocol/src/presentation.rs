@@ -158,6 +158,7 @@ pub enum WorkspaceMode {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct WorkspacePreferences {
+    pub keyboard_shortcuts: Vec<crate::keybindings::Rule>,
     pub display_name: String,
     pub sidebar_width: Option<u16>,
     pub sidebar_view: SidebarView,

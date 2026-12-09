@@ -15,6 +15,7 @@ mod progress;
 mod queue;
 mod read;
 mod sessions;
+mod usage_resume;
 mod validation;
 pub const MIGRATION: &str = include_str!("../../migrations/0026_task_command_admission.sql");
 /// Runtime paths are resolved on the guest; this ciphertext persists the

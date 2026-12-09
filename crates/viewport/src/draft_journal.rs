@@ -10,7 +10,7 @@ impl WorkspaceView {
         } else if self.device_id.is_some() {
             let _ = self
                 .requests
-                .unbounded_send(json!({"ui":"loadDrafts","deviceId":self.device_id}));
+                .unbounded_send(json!({"ui":"loadDrafts","deviceId":self.device_id,"profileScope":self.runtime_profile_id}));
         }
     }
     pub(super) fn draft_host(&self) -> Option<String> {
@@ -89,13 +89,18 @@ impl WorkspaceView {
         self.draft_journal_last = Some(value.clone());
         let _ = self
             .requests
-            .unbounded_send(json!({"ui":"saveDrafts","deviceId":self.device_id,"value":value}));
+            .unbounded_send(json!({"ui":"saveDrafts","deviceId":self.device_id,"profileScope":self.runtime_profile_id,"value":value}));
     }
     pub(super) fn receive_draft_journal(&mut self, frame: &Value, cx: &mut Context<Self>) -> bool {
         let Some(result) = frame.get("browserDrafts") else {
             return false;
         };
-        if result["deviceId"].as_str() != self.device_id.as_deref() {
+        if self.workspace_content_revoked {
+            return true;
+        }
+        if result["deviceId"].as_str() != self.device_id.as_deref()
+            || result["profileScope"].as_str() != self.runtime_profile_id.as_deref()
+        {
             return true;
         }
         if let Some(error) = result["error"].as_str() {

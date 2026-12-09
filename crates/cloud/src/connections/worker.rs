@@ -182,6 +182,10 @@ impl AuthDriver for CommandDriver {
                 command.env(name, value);
             }
         }
+        #[cfg(feature = "local-acceptance")]
+        if let Ok(origin) = crate::local_acceptance::directory_origin() {
+            command.env("ZUSE_LOCAL_DIRECTORY_ORIGIN", origin.as_str());
+        }
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;

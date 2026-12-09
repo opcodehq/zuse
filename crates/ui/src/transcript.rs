@@ -362,6 +362,8 @@ pub struct ToolItem {
     /// Stable document part identity, independent of arrival order.
     pub part_id: String,
     pub call: ToolCall,
+    computer_request: Option<String>,
+    computer_name: Option<String>,
     pub is_error: bool,
     pub resolved: bool,
     /// Expandable detail: a code-block of output lines, or a real diff
@@ -816,6 +818,8 @@ fn thought_item(part_id: &str, tree: &BlockTree, live: bool) -> ToolItem {
             name: "Thinking".into(),
             input: None,
         },
+        computer_request: None,
+        computer_name: None,
         is_error: false,
         resolved: !live,
         detail: (!lines.is_empty()).then(|| {
@@ -1527,7 +1531,7 @@ fn zapper_full_prompt(
         Some(
             source @ (zuse_protocol::slack::MessageSource::Zapper { typed: false, .. }
             | zuse_protocol::slack::MessageSource::GitHub { .. }),
-        ) if !raw.trim().is_empty() && raw.trim() != source.text().trim() => {
+        ) if !raw.trim().is_empty() && Some(raw.trim()) != source.text().map(str::trim) => {
             Some(raw.to_owned().into())
         }
         _ => None,
@@ -1588,7 +1592,10 @@ pub fn rows_for_entry(
         if source.is_none() && zuse_protocol::presentation::image_note::is_image_note(&raw) {
             return rows;
         }
-        let raw = source.as_ref().map(|s| s.text().to_owned()).unwrap_or(raw);
+        let raw = source
+            .as_ref()
+            .and_then(|s| s.text().map(str::to_owned))
+            .unwrap_or(raw);
         // Attachment refs ride the plain text (the `withAttachments`
         // transport); split them back out for the thumbnail strip.
         let parsed = crate::attachments::parse_user_message_images(&raw);
@@ -1771,6 +1778,7 @@ pub fn rows_for_entry(
                 is_error,
                 resolved,
                 output,
+                computer_label,
                 diff,
                 output_ref,
                 output_bytes,
@@ -1793,6 +1801,10 @@ pub fn rows_for_entry(
                     } else {
                         call.clone()
                     },
+                    computer_request: computer_command(call)
+                        .and_then(|_| output.as_deref())
+                        .and_then(computer_request_id),
+                    computer_name: computer_label.clone(),
                     is_error: *is_error,
                     resolved: *resolved,
                     detail: tool_detail(output.as_deref(), diff.as_ref(), diff_stats.as_deref())
@@ -9546,6 +9558,9 @@ impl Transcript {
                 let text = text.clone();
                 let mentions = mentions.clone();
                 let pending = *pending;
+                // A teammate's message carries their name; the viewer's own
+                // messages stay plain, right-aligned bubbles.
+                let sender = zuse_viewport::zapper_issues::visible_sender(sender.clone(), cx);
                 // Chips ride ABOVE the bubble, right-aligned: context pills
                 // first, then attachments and mentioned files. A message with
                 // no text of its own shows no bubble at all.
@@ -10376,8 +10391,8 @@ impl Transcript {
             let mut calls = tools.iter().filter(|tool| tool.kind == ToolItemKind::Call);
             match (calls.next(), calls.next()) {
                 (Some(only), None) => computer_command(&only.call).map(|(command, device)| {
+                    let found = computer_label(only, device.as_deref(), cx);
                     let command = single_line(&command);
-                    let found = computer_label(device.as_deref(), cx);
                     let verb = if live && !only.resolved {
                         "Running"
                     } else {
@@ -12271,7 +12286,7 @@ fn chip_header_row(
     let detail = match (tool.kind == ToolItemKind::Call)
         .then(|| computer_command(&tool.call))
         .flatten()
-        .and_then(|(_, device)| computer_label(device.as_deref(), cx))
+        .and_then(|(_, device)| computer_label(tool, device.as_deref(), cx))
     {
         Some((name, _)) => format!("{detail} · {name}"),
         None => detail,
@@ -12894,6 +12909,11 @@ fn activity_rail(
     } else {
         theme.text_muted
     };
+    let computer_icon = (tool.kind == ToolItemKind::Call)
+        .then(|| computer_command(&tool.call))
+        .flatten()
+        .and_then(|(_, device)| computer_label(tool, device.as_deref(), cx))
+        .map(|(_, icon)| icon);
     let (_, branch_reveal) = tool_connector_parts(reveal, has_predecessor);
     activity_connectors(
         has_predecessor,
@@ -12905,12 +12925,14 @@ fn activity_rail(
         theme,
     )
     .child(
-        match (tool.kind == ToolItemKind::Call)
-            .then(|| plugin_tool_logo(&tool.call))
-            .flatten()
-        {
+        match (
+            computer_icon,
+            (tool.kind == ToolItemKind::Call)
+                .then(|| plugin_tool_logo(&tool.call))
+                .flatten(),
+        ) {
             // A plugin call shows its plugin's logo in place of the glyph.
-            Some(logo) => gpui::img(logo)
+            (None, Some(logo)) => gpui::img(logo)
                 .absolute()
                 .left(px(ACTIVITY_ICON_LEFT))
                 .top(px(row_height / 2.0 - ACTIVITY_ICON_SIZE / 2.0))
@@ -12918,20 +12940,20 @@ fn activity_rail(
                 .rounded(px(3.0))
                 .opacity(branch_reveal)
                 .into_any_element(),
-            None => crate::icons::icon(match tool.kind {
-                ToolItemKind::Thought => crate::icons::BRAIN,
-                ToolItemKind::Note => crate::icons::PEN,
-                ToolItemKind::Call => computer_command(&tool.call)
-                    .and_then(|(_, device)| computer_label(device.as_deref(), cx))
-                    .map_or_else(|| tool_icon_path(&tool.call), |(_, icon)| icon),
-            })
-            .absolute()
-            .left(px(ACTIVITY_ICON_LEFT))
-            .top(px(row_height / 2.0 - ACTIVITY_ICON_SIZE / 2.0))
-            .size(px(ACTIVITY_ICON_SIZE))
-            .opacity(branch_reveal)
-            .text_color(tint)
-            .into_any_element(),
+            (computer_icon, _) => {
+                crate::icons::icon(computer_icon.unwrap_or_else(|| match tool.kind {
+                    ToolItemKind::Thought => crate::icons::BRAIN,
+                    ToolItemKind::Note => crate::icons::PEN,
+                    ToolItemKind::Call => tool_icon_path(&tool.call),
+                }))
+                .absolute()
+                .left(px(ACTIVITY_ICON_LEFT))
+                .top(px(row_height / 2.0 - ACTIVITY_ICON_SIZE / 2.0))
+                .size(px(ACTIVITY_ICON_SIZE))
+                .opacity(branch_reveal)
+                .text_color(tint)
+                .into_any_element()
+            }
         },
     )
 }
@@ -12964,10 +12986,30 @@ pub(crate) fn computer_command(call: &ToolCall) -> Option<(String, Option<String
     Some((command, computer.map(str::to_owned)))
 }
 
-/// The name and icon of a command's computer, from the account's computers.
-fn computer_label(device: Option<&str>, cx: &gpui::App) -> Option<(String, &'static str)> {
-    cx.try_global::<crate::composer::computers::ComputerDirectory>()?
-        .label(device)
+/// The name and icon of a command's computer, from the account's computers
+/// or, in a shared chat, a teammate's ("Bruno's MacBook").
+fn computer_label(
+    tool: &ToolItem,
+    device: Option<&str>,
+    cx: &gpui::App,
+) -> Option<(String, &'static str)> {
+    cx.try_global::<crate::composer::computers::ComputerDirectory>()
+        .and_then(|directory| directory.label_for(device, tool.computer_request.as_deref()))
+        .or_else(|| {
+            tool.computer_name
+                .clone()
+                .map(|name| (name, crate::icons::MONITOR))
+        })
+}
+
+fn computer_request_id(output: &str) -> Option<String> {
+    let result: serde_json::Value = serde_json::from_str(output).ok()?;
+    let decoded = result["content"][0]["text"]
+        .as_str()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+    decoded.as_ref().unwrap_or(&result)["requestId"]
+        .as_str()
+        .map(str::to_owned)
 }
 
 /// The task tree's trunk and rounded elbow for one row, `width` wide; the
@@ -13953,6 +13995,7 @@ mod tests {
             diff: None,
             output_ref: None,
             output_bytes: None,
+            computer_label: None,
             diff_ref: None,
             diff_stats: None,
             subagent_ref: None,
@@ -13989,6 +14032,7 @@ mod tests {
             diff: None,
             output_ref,
             output_bytes,
+            computer_label: None,
             diff_ref,
             diff_stats,
             subagent_ref,

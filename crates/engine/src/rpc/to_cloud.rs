@@ -62,7 +62,10 @@ fn computer_request(
     create.attachments.clear();
     create.pending_attachments.clear();
     create.fork_source = None;
-    create.purpose = None;
+    create.purpose = request
+        .expected_organization_id
+        .as_ref()
+        .map(|_| zuse_protocol::handoff::WORKSPACE_MOVE_PURPOSE.to_owned());
     create.local_device_id = None;
     create.idempotency_key = format!("handoff:{}", request.request_id);
     Ok(create)

@@ -232,6 +232,10 @@ impl AllocationProvider for RuntimeProvider {
             .await
     }
     async fn launch(&self, machine: &str, launch: &RuntimeLaunch) -> Result<(), ProviderError> {
+        #[cfg(feature = "local-acceptance")]
+        if let Some(result) = self.provider.launch_local(machine, launch).await {
+            return result;
+        }
         let layout = super::machine_layout::Layout::for_provider(self.provider.id());
         let mut verification = String::new();
         if let Some(binding) = self.verified_binding().await? {

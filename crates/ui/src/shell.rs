@@ -121,6 +121,7 @@ pub(crate) mod spaces;
 mod summary_pull_request;
 mod thread_search;
 mod usage_dashboard;
+mod workspace_identity;
 mod workspace_layout;
 mod workspace_storage;
 mod zapper_avatar;
@@ -171,6 +172,7 @@ actions!(
         SaveFile,
         RandomWallpaper,
         ToggleSidebar,
+        SwitchWorkspace,
         ToggleChanges,
         ToggleFiles,
         AddSpacePalette,
@@ -538,6 +540,7 @@ pub fn apply_keymap(
 /// The settings sections (feature-inventory §1.5 routes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsSection {
+    Workspace,
     /// Cloud computer → Overview (slug `cloud`, the historical Cloud page).
     Cloud,
     CloudRepositories,
@@ -575,9 +578,9 @@ pub enum SettingsSection {
 
 impl SettingsSection {
     /// Sections shown in Settings. `Agents` is a legacy Accounts route alias.
-    /// App settings first, followed by plan, local agents and cloud computer.
-    /// See [`Self::heading`].
-    pub const ALL: [SettingsSection; 21] = [
+    /// App settings first, followed by the workspace, plan, local agents and
+    /// cloud computer. See [`Self::heading`].
+    pub const ALL: [SettingsSection; 22] = [
         SettingsSection::General,
         SettingsSection::Appearance,
         SettingsSection::Notifications,
@@ -588,6 +591,7 @@ impl SettingsSection {
         SettingsSection::Devices,
         SettingsSection::Appshots,
         SettingsSection::Archived,
+        SettingsSection::Workspace,
         SettingsSection::Usage,
         SettingsSection::Billing,
         SettingsSection::Harnesses,
@@ -604,9 +608,9 @@ impl SettingsSection {
     /// The sidebar heading this section opens, if it starts a group.
     fn heading(self) -> Option<&'static str> {
         match self {
+            SettingsSection::Workspace => Some("Workspace"),
             SettingsSection::Harnesses => Some("Local agents"),
             SettingsSection::Cloud => Some("Cloud computer"),
-            SettingsSection::Usage => Some("Plan & usage"),
             SettingsSection::General => Some("App"),
             _ => None,
         }
@@ -735,6 +739,7 @@ impl SettingsSection {
             SettingsSection::Voice => "voice",
             SettingsSection::Shortcuts => "shortcuts",
             SettingsSection::General => "general",
+            SettingsSection::Workspace => "workspace",
             SettingsSection::Appshots => "appshots",
             SettingsSection::Archived => "archived",
         }
@@ -763,6 +768,7 @@ impl SettingsSection {
             "voice" => SettingsSection::Voice,
             "shortcuts" => SettingsSection::Shortcuts,
             "general" | "conversations" => SettingsSection::General,
+            "workspace" => SettingsSection::Workspace,
             "appshots" => SettingsSection::Appshots,
             "archived" => SettingsSection::Archived,
             _ => return None,
@@ -793,6 +799,7 @@ impl SettingsSection {
             SettingsSection::Voice => "Voice",
             SettingsSection::Shortcuts => "Keyboard shortcuts",
             SettingsSection::General => "General",
+            SettingsSection::Workspace => "Members & settings",
             SettingsSection::Appshots => "Appshots",
             SettingsSection::Archived => "Archived chats",
         }
@@ -972,6 +979,13 @@ pub struct SessionPanels {
     map: std::collections::HashMap<String, ChatPanels>,
     /// Unique surface visits, oldest first, independent of the strip order.
     right_tab_history: std::collections::HashMap<String, Vec<RightSurface>>,
+}
+
+fn panel_cache_prefix(profile: Option<&str>) -> String {
+    match profile {
+        Some(profile) => format!("@ui-panel:workspace:{}:{profile}:", profile.len()),
+        None => "@ui-panel:local:".into(),
+    }
 }
 
 impl SessionPanels {
@@ -2366,6 +2380,7 @@ pub(crate) struct AppshotDeliveryIdentity {
     pub(crate) account: Option<String>,
     pub(crate) organization: Option<String>,
     pub(crate) canvas: Option<String>,
+    pub(crate) profile_binding: Option<String>,
 }
 fn dismiss_update_prompt(cx: &mut App) {
     if let Some(update) = crate::app_update::AppUpdate::global(cx) {
@@ -2703,6 +2718,10 @@ pub(super) struct ChatArea {
 pub struct Shell {
     /// This computer's chat area (see internal-docs/computers.md).
     chat_surface: Entity<ChatSurface>,
+    /// The workspace profile whose private panes are on screen; a switch
+    /// retires them and swaps navigation history.
+    private_pane_scope: String,
+    profile_navigation: std::collections::HashMap<String, NavHistory>,
     sidebar_undo: Option<sidebar_undo::Undo>,
     /// What the sidebar keeps between frames for each computer's rows, by key.
     computer_rows: std::collections::HashMap<String, computer_rows::ComputerRows>,
@@ -2826,6 +2845,10 @@ pub struct Shell {
     notifications_page: Option<Entity<NotificationsPage>>,
     pr_settings_page: Option<Entity<settings::pull_requests::PullRequestsPage>>,
     shortcuts_page: Option<Entity<ShortcutsPage>>,
+    workspace_card: Option<Entity<zuse_viewport::workspace_team::TeamCard>>,
+    workspace_card_events: Option<Subscription>,
+    chat_sharing: Option<Entity<zuse_viewport::chat_sharing::ChatSharing>>,
+    chat_sharing_events: Option<Subscription>,
     accounts_page: Option<Entity<AccountsPage>>,
     harnesses_page: Option<Entity<HarnessesPage>>,
     /// Which computer the computer settings pages edit.
@@ -3576,6 +3599,8 @@ impl Shell {
             automations: automations::AutomationsUi::default(),
             pending_exit: None,
             chat_frame: ChatFrame::default(),
+            private_pane_scope: panel_cache_prefix(None),
+            profile_navigation: Default::default(),
             route,
             settings_focus: cx.focus_handle(),
             settings_end_focus: cx.focus_handle(),
@@ -3614,6 +3639,10 @@ impl Shell {
             notifications_page: None,
             pr_settings_page: None,
             shortcuts_page: None,
+            workspace_card: None,
+            workspace_card_events: None,
+            chat_sharing: None,
+            chat_sharing_events: None,
             accounts_page: None,
             harnesses_page: None,
             settings_target: Default::default(),
@@ -3791,7 +3820,16 @@ impl Shell {
         } else {
             None
         };
+        let profile_binding = self.state.read(cx).engine().and_then(|engine| {
+            engine
+                .engine_info()
+                .capabilities
+                .iter()
+                .find(|cap| cap.starts_with("workspace-runtime-binding:"))
+                .cloned()
+        });
         AppshotDeliveryIdentity {
+            profile_binding,
             account,
             organization,
             canvas,
@@ -3804,7 +3842,15 @@ impl Shell {
         cx: &App,
     ) -> bool {
         let state = self.state.read(cx);
-        state.cloud_user_id() == identity.account.as_deref()
+        let profile_binding = state.engine().and_then(|engine| {
+            engine
+                .engine_info()
+                .capabilities
+                .iter()
+                .find(|cap| cap.starts_with("workspace-runtime-binding:"))
+        });
+        profile_binding == identity.profile_binding.as_ref()
+            && state.cloud_user_id() == identity.account.as_deref()
             && state.cloud_organization_id() == identity.organization.as_deref()
             && identity.canvas.as_deref().is_none_or(|key| {
                 self.retains_cloud_canvas(key, cx)
@@ -3933,6 +3979,27 @@ impl Shell {
         let local = self.own_rows();
         self.schedule_attention_wake(&local, cx);
         self.close_stale_snooze_dialog(&local, cx);
+        self.sync_private_pane_scope(cx);
+        if state.read(cx).workspace_switch_requested && self.runtime_change_task.is_none() {
+            state.update(cx, |state, cx| {
+                state.workspace_switch_requested = false;
+                cx.notify();
+            });
+            if state.read(cx).has_workspace_runtime_host() {
+                self.org = None;
+                self.space_boot_applied = false;
+                self.runtime_change_error = None;
+                self.sync_flow = SyncFlow::Idle;
+                // The device host retains the original execution graph. Only
+                // foreground views/receivers are replaced here.
+                state.update(cx, |state, cx| state.prepare_runtime_replacement(cx));
+                AppState::bootstrap(state.clone(), self.boot.clone(), cx);
+                cx.notify();
+            } else {
+                self.start_local_runtime_transition(false, cx);
+            }
+            return;
+        }
         self.refresh_pr_watches(cx);
         self.refresh_pull_request_links(cx);
         self.open_pending_chat(cx);
@@ -4322,11 +4389,131 @@ impl Shell {
     // ---- layout state ----
 }
 
+impl Shell {
+    fn sync_private_pane_scope(&mut self, cx: &mut Context<Self>) {
+        let next = self.current_panel_cache_prefix(cx);
+        if self.private_pane_scope == next {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.private_pane_scope, next.clone());
+        let nav = std::mem::replace(
+            &mut self.nav,
+            NavHistory::new(NavEntry::Chat(String::new())),
+        );
+        self.profile_navigation.insert(previous, nav);
+        if let Some(nav) = self.profile_navigation.remove(&next) {
+            self.nav = nav;
+        }
+        // Retire private presentation, never the retained execution graph.
+        self.with_chat(cx, |chat, cx| chat.reset_private_presentation(cx));
+        self.pull_requests_page = None;
+        self.pending_pull_request = None;
+        self.pull_request_cache = Default::default();
+        self.reset_pull_request_pane();
+        self.archived_page = None;
+        self.project_archives.clear();
+        self.project_archive_events.clear();
+        self.archive_project = None;
+        self.usage_dashboard = None;
+        self.usage_tasks.clear();
+        self.usage_project = None;
+        self.cloud_billing_page = None;
+        self.cloud_page_sub = None;
+        self.workspace_card = None;
+        self.workspace_card_events = None;
+        self.chat_sharing = None;
+        self.chat_sharing_events = None;
+        self.sidebar_controls
+            .update(cx, |controls, cx| controls.set_workspace_switcher(None, cx));
+        self.usage_pending = true;
+        self.pending_exit = None;
+        self.chat_menu = Default::default();
+        self.space_menu = Default::default();
+        self.chat_rename = None;
+        self.delete_confirm = None;
+        self.delete_space_confirm = None;
+        self.rename_space_dialog = None;
+        self.section_dialog = None;
+        self.section_menu = None;
+        self.background_stop_armed_at = None;
+        self.add_space = None;
+        self.project_setup = None;
+        self.sidebar_session_transfer = None;
+        self.pinned_session_drag = None;
+        self.cloud_delete_commands.clear();
+    }
+
+    fn current_panel_cache_prefix(&self, cx: &App) -> String {
+        current_panel_cache_prefix(self.state.read(cx))
+    }
+
+    /// UI-only keys. Raw creator chat IDs are still passed separately to RPCs.
+    fn panel_cache_key(&self, chat: &str, cx: &App) -> String {
+        format!("{}{chat}", self.current_panel_cache_prefix(cx))
+    }
+}
+
+/// The panel cache prefix for `state`'s workspace profile.
+fn current_panel_cache_prefix(state: &AppState) -> String {
+    let mut prefix = panel_cache_prefix(state.engine().and_then(|engine| engine.profile_id()));
+    if state.workspace_content_revoked {
+        prefix.push_str("content-revoked:");
+    }
+    prefix
+}
+
 impl ChatSurface {
     /// Does the selected space's folder have git? Owner-stamped and synced —
     /// gates the Changes pane, its toggle, and Cmd-B with zero RPCs.
     fn space_git_detected(&self, cx: &App) -> bool {
         self.conversation_state(cx).read(cx).selected_space_git()
+    }
+
+    /// A workspace switch retires this chat area's private presentation
+    /// (never the retained execution graph). Editors keep unsaved buffers
+    /// under their original profile keys; their affinity guard cancels
+    /// autosaves and rejects foreground rebinding.
+    pub(super) fn reset_private_presentation(&mut self, cx: &mut Context<Self>) {
+        for pane in self.chat.simulators.values() {
+            pane.update(cx, |pane, cx| pane.set_active(false, cx));
+        }
+        for browser in self.chat.browsers.values() {
+            browser.update(cx, |browser, cx| browser.close(cx));
+        }
+        self.chat.simulators.clear();
+        self.chat.browsers.clear();
+        self.chat.browser_subs.clear();
+        self.chat.diffs.clear();
+        self.chat.diff_subs.clear();
+        self.chat.subagent_tabs.clear();
+        self.chat.side_chats.clear();
+        self.chat.side_chat_creating = false;
+        self.chat.thread_conversation_creating = false;
+        self.chat.chat_pull_requests.clear();
+        self.drop_cloud_front();
+        self.chat.terminal = None;
+        self.chat.right_terminal = None;
+        self.chat.right_tab_drag = None;
+        self.chat.pending_file_closes.clear();
+        self.chat.right_plus = Default::default();
+        self.chat.discard_working_tree = None;
+        for file in self
+            .chat
+            .files
+            .values()
+            .chain(self.chat.file_surfaces.values())
+        {
+            file.update(cx, |file, cx| file.suspend_foreign_profile(cx));
+        }
+    }
+
+    fn current_panel_cache_prefix(&self, cx: &App) -> String {
+        current_panel_cache_prefix(self.state.read(cx))
+    }
+
+    /// UI-only keys. Raw creator chat IDs are still passed separately to RPCs.
+    fn panel_cache_key(&self, chat: &str, cx: &App) -> String {
+        format!("{}{chat}", self.current_panel_cache_prefix(cx))
     }
 
     /// Whether the right pane shows. NOT gated on git any more: the pane is
@@ -4932,7 +5119,7 @@ impl ChatSurface {
                     file.update(cx, |file, cx| file.ensure_loaded(cx));
                     if let Some(path) = self.chat.file_surface_paths.get(&id).cloned() {
                         let chat_id = file.read(cx).chat_id().to_owned();
-                        self.note_recent_file(&chat_id, &path);
+                        self.note_recent_file(&chat_id, &path, cx);
                     }
                 }
             }
@@ -5184,12 +5371,25 @@ impl ChatSurface {
     fn sync_browser_profile(&mut self, cx: &mut Context<Self>) {
         let browser_profile = {
             let state = self.state.read(cx);
-            crate::browser::profile::BrowserProfile::for_workspace(
-                &self.data_dir,
-                state.workspace_scope,
-                state.auth.as_ref(),
-                state.local_device_id.as_deref(),
-            )
+            if state.has_workspace_runtime_host() && state.cloud_account.is_none() {
+                // Await the General account receipt before selecting any
+                // persistent cookie jar during foreground bootstrap.
+                None
+            } else if state.has_workspace_runtime_host() && state.cloud_user_id().is_some() {
+                state.cloud_organization_id().and_then(|_| {
+                    crate::browser::profile::BrowserProfile::for_runtime_profile(
+                        &self.data_dir,
+                        state.engine().and_then(|engine| engine.profile_id()),
+                    )
+                })
+            } else {
+                crate::browser::profile::BrowserProfile::for_workspace(
+                    &self.data_dir,
+                    state.workspace_scope,
+                    state.auth.as_ref(),
+                    state.local_device_id.as_deref(),
+                )
+            }
         };
         if browser_profile != self.chat.browser_profile {
             for browser in self.chat.browsers.values() {
@@ -5445,6 +5645,9 @@ impl ChatSurface {
             &file,
             window,
             move |this: &mut Self, source, event, window, cx| {
+                if !source.read(cx).profile_matches(cx) {
+                    return;
+                }
                 if matches!(event, FilesEvent::OpenFile(_) | FilesEvent::RevealFile(_))
                     && !this.accepts_file_navigation(&event_panel_key, &source, cx)
                     && !(this.active_main_file(cx) == Some(id)
@@ -6746,6 +6949,7 @@ impl Shell {
             Route::Settings(section) => (
                 Screen::Settings,
                 Some(match section.canonical() {
+                    SettingsSection::Workspace => SettingsPage::Workspace,
                     SettingsSection::Cloud => SettingsPage::Cloud,
                     SettingsSection::CloudRepositories => SettingsPage::CloudRepositories,
                     SettingsSection::CloudEnvironments => SettingsPage::CloudEnvironments,
@@ -6802,6 +7006,12 @@ impl Shell {
             self.activate_sidebar_computer(cx);
         }
         self.record_route(route, cx);
+        if route == Route::Settings(SettingsSection::Workspace)
+            && self.route != route
+            && let Some(card) = &self.workspace_card
+        {
+            card.update(cx, |card, cx| card.refresh_workspace_settings(cx));
+        }
         // Your computers refreshes only while it is the page on screen.
         if let Some(page) = self.cloud_computers_page.clone() {
             let shown = route == Route::Settings(SettingsSection::CloudComputers);
@@ -7460,6 +7670,26 @@ impl Shell {
             return note;
         }
         match section {
+            SettingsSection::Workspace => {
+                let Some(card) = self.workspace_card.clone() else {
+                    return Empty.into_any_element();
+                };
+                let theme = Theme::of(cx).for_settings_surface();
+                div()
+                    .id("workspace-settings")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .child(
+                        settings::widgets::settings_page_column(window)
+                            .child(settings::widgets::section_title(
+                                &theme,
+                                "Workspace",
+                                "Members, roles and settings for the workspace you're in.",
+                            ))
+                            .child(settings::widgets::section_stack().child(card)),
+                    )
+                    .into_any_element()
+            }
             SettingsSection::Defaults => {
                 if self.defaults_page.is_none() {
                     let state = self.state.clone();
@@ -8539,7 +8769,8 @@ impl Shell {
         if self.delete_confirm.as_ref().map(|(_, chat)| chat) == Some(&chat_id) {
             self.delete_confirm = None;
         }
-        let chat_tabs = self.chat(cx).right_tabs.get(&chat_id).cloned();
+        let panel_key = self.panel_cache_key(&chat_id, cx);
+        let chat_tabs = self.chat(cx).right_tabs.get(&panel_key).cloned();
         if let Some(tabs) = chat_tabs {
             for surface in tabs {
                 if let RightSurface::Browser(id) = surface {
@@ -10170,6 +10401,7 @@ impl Shell {
             SettingsSection::Voice => icons::DITHER_MIC,
             SettingsSection::Shortcuts => icons::DITHER_KEYBOARD,
             SettingsSection::General => icons::DITHER_GEAR,
+            SettingsSection::Workspace => icons::DITHER_GEAR,
             SettingsSection::Appshots => icons::DITHER_DOCUMENT,
             SettingsSection::Archived => icons::DITHER_ARCHIVE,
             SettingsSection::CloudRepositories => icons::GIT_BRANCH,
@@ -10415,11 +10647,12 @@ impl Shell {
         // The cloud mark is green only while the computer is up. Prefer
         // an open conversation's live state, then the state in the account list.
         // A setup chat can change the account's machine image: a quiet mark.
-        let setup_chat = sidebar
-            && row
-                .workspace()
-                .and_then(|workspace| state.cloud_sidebar_workspace(workspace, cx))
-                .is_some_and(zuse_protocol::machine_setup::is_setup_workspace);
+        let cloud_row = row
+            .workspace()
+            .and_then(|workspace| state.cloud_sidebar_workspace(workspace, cx));
+        let setup_chat =
+            sidebar && cloud_row.is_some_and(zuse_protocol::machine_setup::is_setup_workspace);
+        let sharing = cloud_row.and_then(zuse_viewport::chat_sharing::row_sharing);
         let cloud_online = row
             .workspace()
             .is_some_and(|workspace| self.cloud_row_online(workspace, cx));
@@ -11316,6 +11549,15 @@ impl Shell {
                     .tip_above(SETUP_CHAT_TIP)
                     .child(icon(icons::DITHER_GEAR).size(px(size)).text_color(faint))
             });
+            // A cloud chat shared inside the workspace wears a small people mark.
+            let shared_mark = sharing.map(|sharing| {
+                div()
+                    .id(SharedString::from(format!("{row_id}-shared")))
+                    .aria_label(sharing.tooltip.clone())
+                    .flex_none()
+                    .child(icon(icons::TOOL_AGENT).size(px(12.0)).text_color(faint))
+                    .tip(sharing.tooltip)
+            });
             let title_line = div()
                 .w_full()
                 .min_w_0()
@@ -11333,6 +11575,7 @@ impl Shell {
                         .gap(px(3.0))
                         .children(setup_mark)
                         .children(title_cloud)
+                        .children(shared_mark)
                         .child(trailing),
                 );
             let body = if two_line {
@@ -12324,7 +12567,7 @@ impl Shell {
             .child(
                 div()
                     .px(px(8.))
-                    .h(px(36.))
+                    .min_h(px(36.))
                     .flex_none()
                     .flex()
                     .items_center()
@@ -13124,28 +13367,45 @@ impl Shell {
         self.update_sidebar_controls(cx);
         let update = self.render_update_pill(theme, cx);
         let settings = self.render_settings_trigger(theme, cx);
-        self.sidebar_footer_layout(update, settings)
+        let switcher = self
+            .sidebar_controls
+            .update(cx, |controls, cx| controls.workspace_switcher(cx));
+        self.sidebar_footer_layout(update, settings, switcher)
     }
 
     fn sidebar_footer_layout(
         &self,
         update: Option<AnyElement>,
         settings: AnyElement,
+        switcher: Option<AnyElement>,
     ) -> AnyElement {
+        // Icon controls on one row; the workspace switcher, once signed in,
+        // takes the full row beneath them.
         div()
             .w_full()
             .min_w_0()
             .flex()
-            .items_center()
-            .gap(px(2.))
+            .flex_col()
+            .gap(px(4.))
             .child(
                 div()
-                    .flex_1()
+                    .w_full()
                     .min_w_0()
-                    .child(self.sidebar_controls.clone()),
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.sidebar_controls.clone()),
+                    )
+                    .when_some(update, |el, update| el.child(update))
+                    .child(settings),
             )
-            .when_some(update, |el, update| el.child(update))
-            .child(settings)
+            .when_some(switcher, |footer, switcher| {
+                footer.pb(px(4.)).child(switcher)
+            })
             .into_any_element()
     }
 
@@ -17329,6 +17589,7 @@ fn pane_resize_handle<T: 'static>(
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_workspace_identity(window, cx);
         self.pull_settings(cx);
         self.restore_computers(cx);
         self.reconcile_computer_identities(cx);
@@ -17946,6 +18207,12 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &NewSession, _, cx| this.open_new_session(None, cx)))
             // Native Settings menu item and the platform convention (Cmd+, on
             // macOS, Ctrl+, elsewhere) toggle the modal from any section.
+            .on_action(cx.listener(|this, _: &SwitchWorkspace, _, cx| {
+                if let Some(card) = &this.workspace_card {
+                    card.update(cx, |card, cx| card.toggle_switcher(cx));
+                }
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.toggle_settings(cx)))
             .on_action(cx.listener(|this, _: &ShowWhatsNew, _, cx| this.show_whats_new(cx)))
             .on_action(cx.listener(|this, _: &OpenDevices, _, cx| {

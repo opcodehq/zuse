@@ -100,6 +100,8 @@ struct DocPartJson {
     /// Full-output byte length (additive).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     output_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    computer_label: Option<String>,
     /// Sidecar key of the full diff JSON (additive).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     diff_ref: Option<String>,
@@ -185,6 +187,7 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             diff,
             output_ref,
             output_bytes,
+            computer_label,
             diff_ref,
             diff_stats,
             subagent_ref,
@@ -201,6 +204,7 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             diff: diff.as_ref().map(serde_json::to_value).transpose()?,
             output_ref: output_ref.clone(),
             output_bytes: *output_bytes,
+            computer_label: computer_label.clone(),
             diff_ref: diff_ref.clone(),
             diff_stats: diff_stats.as_ref().map(serde_json::to_value).transpose()?,
             subagent_ref: subagent_ref.clone(),
@@ -308,6 +312,7 @@ fn from_doc_part(p: DocPartJson) -> MessagePart {
                 diff: p.diff.and_then(|d| serde_json::from_value(d).ok()),
                 output_ref: p.output_ref,
                 output_bytes: p.output_bytes,
+                computer_label: p.computer_label,
                 diff_ref: p.diff_ref,
                 diff_stats: p.diff_stats.and_then(|s| serde_json::from_value(s).ok()),
                 subagent_ref: p.subagent_ref,
@@ -1124,6 +1129,9 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
     if let Some(output_bytes) = doc_part.output_bytes {
         map.insert("outputBytes", output_bytes as i64)?;
     }
+    if let Some(label) = &doc_part.computer_label {
+        map.insert("computerLabel", label.as_str())?;
+    }
     if let Some(diff_ref) = &doc_part.diff_ref {
         map.insert("diffRef", diff_ref.as_str())?;
     }
@@ -1298,6 +1306,7 @@ fn salvage_part(part: &serde_json::Value, entry_id: &str, ix: usize) -> Option<M
             diff: None,
             output_ref: None,
             output_bytes: None,
+            computer_label: None,
             diff_ref: None,
             diff_stats: None,
             subagent_ref: None,
@@ -1577,6 +1586,9 @@ fn update_part_fields(map: &LoroMap, part: &MessagePart) -> Result<(), DocError>
     if let Some(output_bytes) = doc_part.output_bytes {
         map.insert("outputBytes", output_bytes as i64)?;
     }
+    if let Some(label) = &doc_part.computer_label {
+        map.insert("computerLabel", label.as_str())?;
+    }
     if let Some(diff_ref) = &doc_part.diff_ref {
         map.insert("diffRef", diff_ref.as_str())?;
     }
@@ -1797,6 +1809,7 @@ mod tests {
                 }),
                 output_ref: None,
                 output_bytes: None,
+                computer_label: None,
                 diff_ref: None,
                 diff_stats: None,
                 subagent_ref: None,

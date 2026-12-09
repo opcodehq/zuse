@@ -51,6 +51,8 @@ pub struct PluginSetup {
     menu: Option<crate::input::edit_menu::EditMenu>,
     pub busy: bool,
     pub colors: SetupColors,
+    /// The workspace plugin a catalog connection reconnects or signs in for.
+    pub workspace_plugin_id: Option<String>,
     _inputs: Vec<Subscription>,
 }
 impl EventEmitter<SetupEvent> for PluginSetup {}
@@ -192,6 +194,7 @@ impl PluginSetup {
             error: None,
             menu: None,
             busy: false,
+            workspace_plugin_id: None,
             colors,
             _inputs: subscriptions,
         }
@@ -412,6 +415,7 @@ impl PluginSetup {
                             request_id: uuid::Uuid::new_v4().to_string(),
                             return_to: Some(self.return_to.clone()),
                             api_key,
+                            workspace_plugin_id: self.workspace_plugin_id.clone(),
                         })
                 }
             }
@@ -961,6 +965,17 @@ impl crate::WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_plugin_setup_in(target, None, window, cx)
+    }
+    /// `workspace_plugin`: sign in for that workspace plugin (in the
+    /// snapshot's workspace) instead of adding a new connection.
+    pub(super) fn open_plugin_setup_in(
+        &mut self,
+        target: SetupTarget,
+        workspace_plugin: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.plugin_state.active_attempt() {
             self.plugin_state.notice =
                 Some("Finish or cancel the current plugin sign-in first.".into());
@@ -970,18 +985,21 @@ impl crate::WorkspaceView {
         if !self.connected
             || self.plugin_request.is_some()
             || self.cloud_account["user"]["id"].as_str().is_none()
-            || self.plugin_state.snapshot["canManage"] == false
+            || (workspace_plugin.is_none() && !self.plugin_state.can_add())
         {
             return;
         }
-        let Some(tenant) = self.plugin_state.snapshot["tenantId"]
-            .as_str()
-            .map(str::to_owned)
-        else {
+        // New connections from a workspace view go to Personal.
+        let Some(tenant) = (match workspace_plugin {
+            Some(_) => self.plugin_state.tenant(),
+            None => self.plugin_state.connect_tenant(),
+        })
+        .map(str::to_owned) else {
             return;
         };
         let owner = self.cloud_account["user"]["id"].clone();
         let expected = tenant.clone();
+        let signs_in = workspace_plugin.is_some();
         let colors = SetupColors {
             text: crate::palette::rgb(crate::shell::TEXT).into(),
             muted: crate::palette::rgb(crate::shell::MUTED).into(),
@@ -994,7 +1012,11 @@ impl crate::WorkspaceView {
         } else {
             PluginReturnTo::Web
         };
-        let form = cx.new(|cx| PluginSetup::new(tenant, target, return_to, colors, window, cx));
+        let form = cx.new(|cx| {
+            let mut form = PluginSetup::new(tenant, target, return_to, colors, window, cx);
+            form.workspace_plugin_id = workspace_plugin;
+            form
+        });
         self.plugin_setup_events = Some(cx.subscribe(&form, move |this, _, event, cx| {
             match event {
                 SetupEvent::Cancel => {
@@ -1005,8 +1027,9 @@ impl crate::WorkspaceView {
                     if !this.connected
                         || this.plugin_request.is_some()
                         || this.cloud_account["user"]["id"] != owner
-                        || this.plugin_state.snapshot["tenantId"] != expected
-                        || this.plugin_state.snapshot["canManage"] == false
+                        || (this.plugin_state.connect_tenant() != Some(expected.as_str())
+                            && this.plugin_state.tenant() != Some(expected.as_str()))
+                        || (!signs_in && !this.plugin_state.can_add())
                     {
                         return;
                     }

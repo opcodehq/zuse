@@ -1,5 +1,5 @@
 //! HTTP authorization boundary for the native plugin host.
-use super::{PluginControl, PluginIdentity};
+use super::{PluginActor, PluginControl, PluginIdentity};
 use crate::{
     access::{AccessKind, Scope},
     error::ApiError,
@@ -14,7 +14,10 @@ use axum::{
 };
 use serde_json::Value;
 use std::sync::Arc;
-use zuse_protocol::plugins::{PluginRequest, PluginTenant, PluginToolRequest};
+use zuse_protocol::{
+    plugins::{PluginRequest, PluginTenant, PluginToolRequest},
+    workspace_account::WorkspaceRole,
+};
 
 pub fn router(origins: Arc<Vec<axum::http::HeaderValue>>) -> Router<AppState> {
     Router::new()
@@ -76,7 +79,9 @@ async fn organizations(
                 Err(error) if error.status == StatusCode::FORBIDDEN => continue,
                 Err(error) => return Err(error),
             };
-            if member.status == "active" && matches!(member.role.slug.as_str(), "admin" | "member")
+            // Every role with content access uses workspace plugins.
+            if member.status == "active"
+                && WorkspaceRole::parse(&member.role.slug).is_some_and(WorkspaceRole::can_run)
             {
                 let name = state.identity.organization_name(id).await?;
                 organizations
@@ -100,7 +105,7 @@ async fn identity(
     headers: &HeaderMap,
     tenant: Option<&str>,
     kind: AccessKind,
-) -> Result<(PluginIdentity, PluginTenant, bool), ApiError> {
+) -> Result<(PluginIdentity, PluginTenant, PluginActor), ApiError> {
     // Explicit tenant selection may supply the scope when there is no header.
     // A supplied header must agree with the body/path, never silently override it.
     let mut headers = headers.clone();
@@ -126,13 +131,18 @@ async fn identity(
     if tenant.is_some_and(|tenant| tenant != id) {
         return Err(ApiError::forbidden("plugin_tenant_rejected"));
     }
+    // Owners and admins manage workspace plugins; Personal is always yours.
     let can_manage = access
         .membership
         .as_ref()
-        .is_none_or(|m| m.role.slug == "admin");
+        .is_none_or(|m| WorkspaceRole::parse(&m.role.slug).is_some_and(WorkspaceRole::can_manage));
+    let organization = kind == "organization";
     Ok((
         PluginIdentity {
             tenant: id.clone(),
+            // In a workspace, the caller's personal plugins join its tools.
+            personal: organization.then(|| access.actor.account_id.clone()),
+            member: Some(access.actor.account_id.clone()),
             subject: access.actor.account_id,
         },
         PluginTenant {
@@ -140,7 +150,11 @@ async fn identity(
             kind: kind.into(),
             name: name.into(),
         },
-        can_manage,
+        PluginActor {
+            membership_id: access.membership.as_ref().map(|m| m.id.clone()),
+            name: None,
+            can_manage,
+        },
     ))
 }
 
@@ -169,13 +183,25 @@ async fn manage(
     Json(input): Json<PluginRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     let host = control(&state)?;
-    let kind = if matches!(&input, PluginRequest::List { .. }) {
+    // Members may list, share and sign in for workspace plugins; the host
+    // checks each target row. Everything else needs workspace administration.
+    let kind = if PluginControl::member_request(&input) {
         AccessKind::Content
     } else {
         AccessKind::Administration
     };
-    let (identity, mut tenant, can_manage) =
+    let (identity, mut tenant, mut actor) =
         identity(&state, &headers, input.tenant_id(), kind).await?;
+    if matches!(&input, PluginRequest::Share { .. }) {
+        // Teammates see who shared a plugin. Optional metadata.
+        actor.name = state
+            .identity
+            .account_label(&identity.subject)
+            .await
+            .ok()
+            .flatten()
+            .map(|label| display_name(&label));
+    }
     // Display metadata is optional. Tool execution depends on fresh membership,
     // never on the availability of an organization-name lookup.
     if matches!(&input, PluginRequest::List { .. }) && tenant.kind == "organization" {
@@ -185,9 +211,7 @@ async fn manage(
             }
         }
     }
-    Ok(Json(
-        host.request(&identity, tenant, can_manage, input).await?,
-    ))
+    Ok(Json(host.request(&identity, tenant, actor, input).await?))
 }
 async fn org_manage(
     State(state): State<AppState>,
@@ -284,4 +308,16 @@ async fn runtime_tools(
         )
         .await?;
     Ok(Json(host.tools(&identity, input).await?))
+}
+
+/// "First Last <email>" as "First Last"; an email alone stays as it is.
+fn display_name(label: &str) -> String {
+    match label.split_once(" <") {
+        Some((name, _)) if !name.trim().is_empty() => name.trim().to_owned(),
+        _ => label
+            .trim()
+            .trim_start_matches('<')
+            .trim_end_matches('>')
+            .to_owned(),
+    }
 }

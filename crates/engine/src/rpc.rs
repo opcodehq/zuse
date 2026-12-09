@@ -73,6 +73,7 @@ mod usage;
 mod visuals;
 mod voice_chat;
 mod voice_remote;
+mod workspace_authority;
 mod zappers;
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -390,6 +391,8 @@ struct ResizeTerminalParams {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ListAgentAccountsParams {
+    #[serde(default)]
+    adopt_legacy: bool,
     #[serde(default)]
     force_usage: Option<bool>,
 }
@@ -807,6 +810,8 @@ pub struct EngineRpc {
     diff_sync: CheckoutDiffSync,
     uploads: Uploads,
     agent_accounts: AgentAccounts,
+    workspace_account_profile: Option<(String, String)>,
+    workspace_membership: Option<String>,
     auth: Option<Auth>,
     links: Option<std::sync::Arc<LinkCache>>,
     updater: Option<zuse_update::Updater>,
@@ -834,6 +839,7 @@ impl EngineRpc {
         workspace_scope: WorkspaceScope,
     ) -> Self {
         let engine_info = EngineInfo {
+            profile_id: None,
             device_id: doc_host.device_id().to_string(),
             workspace_scope,
             cursor_sdk_version: Some(zuse_providers::CursorHarness::sdk_version().into()),
@@ -882,6 +888,8 @@ impl EngineRpc {
             diff_sync,
             uploads,
             agent_accounts,
+            workspace_account_profile: None,
+            workspace_membership: None,
             auth: None,
             links: None,
             updater: None,
@@ -916,6 +924,11 @@ impl EngineRpc {
     }
 
     pub fn with_desktop_import(mut self, profile: std::path::PathBuf) -> Self {
+        use sha2::{Digest, Sha256};
+        self.engine_info.profile_id = Some(format!(
+            "{:x}",
+            Sha256::digest(profile.to_string_lossy().as_bytes())
+        ));
         self.desktop_import_profile = Some(profile);
         self
     }
@@ -974,6 +987,51 @@ impl EngineRpc {
     }
 
     /// Attach the auth service (AuthStatus + AuthRpc mutations).
+    pub fn with_workspace_account_profile(mut self, profile: Option<(String, String)>) -> Self {
+        self.workspace_membership = profile
+            .as_ref()
+            .and_then(|_| self.account.as_ref())
+            .and_then(|account| account.selected_membership());
+        self.workspace_account_profile = profile;
+        self
+    }
+    async fn check_workspace_membership(&self) -> Result<(), RpcError> {
+        if let Some((_, org)) = &self.workspace_account_profile {
+            let account = self
+                .account
+                .as_ref()
+                .ok_or_else(|| RpcError::Failed("Sign in to this workspace again.".into()))?;
+            let expected=self.workspace_membership.as_deref().ok_or_else(||RpcError::Failed("Select this workspace again to validate your membership. Retained chats stay quarantined.".into()))?;
+            let current=account.current_workspace_membership(org).await.map_err(|_|RpcError::Failed("Workspace membership could not be verified. Reconnect and select the workspace again.".into()))?;
+            if current != expected {
+                return Err(RpcError::Failed("Workspace membership changed. Select the workspace again; retained chats belong to the previous membership.".into()));
+            }
+        }
+        Ok(())
+    }
+    fn check_workspace_account_profile(&self) -> Result<(), RpcError> {
+        if let Some((user, organization)) = &self.workspace_account_profile {
+            if self
+                .account
+                .as_ref()
+                .and_then(|account| account.status().user)
+                .as_ref()
+                .map(|active| &active.id)
+                != Some(user)
+                || self
+                    .account
+                    .as_ref()
+                    .and_then(|account| account.selected_workspace())
+                    .as_ref()
+                    != Some(organization)
+            {
+                return Err(RpcError::Failed(
+                    "The workspace account changed. Reopen the workspace.".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
     pub fn with_auth(mut self, auth: Auth) -> Self {
         self.auth = Some(auth);
         self
@@ -1482,12 +1540,18 @@ impl EngineRpc {
     /// scope is checked again after the await so a sign-in switch in between
     /// can never write a policy for the previous account.
     async fn confirm_cloud_workspace(&self, workspace_id: &str) -> Result<(), RpcError> {
-        let scope = |auth: &Auth| (auth.user_id(), auth.state().org_id().map(str::to_owned));
-        let before = scope(self.auth()?);
+        let rpc = AuthRpc::new(self.auth()?.clone()).with_account(self.account.clone());
+        let scope = || {
+            let state = rpc.cloud.state();
+            (
+                state.user().map(|user| user.id.clone()),
+                state.org_id().map(str::to_owned),
+            )
+        };
+        let before = scope();
         let read = |cache_only: bool| {
-            let auth = self.auth().cloned();
+            let rpc = &rpc;
             async move {
-                let rpc = AuthRpc::new(auth?).with_account(self.account.clone());
                 let reply = rpc
                     .handle(
                         methods::CLOUD_WORKSPACES,
@@ -1501,7 +1565,7 @@ impl EngineRpc {
             }
         };
         confirm_cloud_catalog(workspace_id, before.0.as_deref(), before.1.as_deref(), read).await?;
-        if scope(self.auth()?) != before {
+        if scope() != before {
             return Err(RpcError::Failed(
                 "Your account changed. Nothing was changed; reopen this view.".into(),
             ));
@@ -2359,6 +2423,14 @@ impl RpcService for AuthRpc {
                     organization_id: String,
                 }
                 let p: P = parse_params(params)?;
+                if self
+                    .cloud
+                    .select_workspace(&p.organization_id)
+                    .await
+                    .map_err(|error| RpcError::Failed(error.to_string()))?
+                {
+                    return RpcReply::value(&serde_json::json!({"ok":true,"restartRequired":true}));
+                }
                 self.auth
                     .select_org(&p.organization_id)
                     .await
@@ -2374,6 +2446,25 @@ fn feature_rpc_refused(method: &str, reply: &RpcReply) -> bool {
     methods::spec(method).may_refuse
         && matches!(reply, RpcReply::Value(value) if value.get("refusal")
             .and_then(serde_json::Value::as_str).is_some_and(|value| !value.trim().is_empty()))
+}
+
+/// Cancelling or rejecting a selection restores the previous runtime's gate.
+struct WorkspaceSelectionPause {
+    admission: crate::execution::ExecutionAdmission,
+    drain: Option<crate::execution::ExecutionDrain>,
+}
+impl Drop for WorkspaceSelectionPause {
+    fn drop(&mut self) {
+        if let Some(drain) = self.drain.take() {
+            let admission = self.admission.clone();
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                runtime.spawn(async move {
+                    drain.drained().await;
+                    let _ = drain.reopen(&admission);
+                });
+            }
+        }
+    }
 }
 
 #[async_trait]
@@ -2512,17 +2603,130 @@ impl EngineRpc {
         method: &str,
         params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
-        if methods::request(method, &params).retryable_read() {
-            return self.handle_admitted(method, params).await;
+        if method == methods::SELECT_ORG {
+            let admission = self.sessions.execution_admission().clone();
+            let drain = admission
+                .close()
+                .map_err(|error| RpcError::Failed(error.to_string()))?;
+            let mut pause = WorkspaceSelectionPause {
+                admission,
+                drain: Some(drain),
+            };
+            pause
+                .drain
+                .as_ref()
+                .expect("selection owns its drain")
+                .drained()
+                .await;
+            if self.sessions.any_active() {
+                return Err(RpcError::Failed("Stop running local sessions before switching workspaces. Cloud sessions continue.".into()));
+            }
+            let result = self.handle_admitted(method, params).await;
+            if result.as_ref().is_ok_and(
+                |reply| matches!(reply,RpcReply::Value(value) if value["restartRequired"]==true),
+            ) {
+                // Keep the old graph closed until the headed host replaces it.
+                // Headless callers receive restartRequired and must reassemble.
+                pause.drain.take();
+            }
+            return result;
         }
-        let permit = self
-            .sessions
-            .execution_admission()
-            .enter()
-            .map_err(|error| RpcError::Failed(error.to_string()))?;
-        permit.scope(self.handle_admitted(method, params)).await
+        // Personal connection management remains available after workspace
+        // removal; these services bind every operation to the General account.
+        let personal_connection_control = matches!(
+            method,
+            methods::CLOUD_ACCOUNT_STATUS
+                | methods::CLOUD_WORKSPACE_INVITATIONS_RECEIVED
+                | methods::CLOUD_WORKSPACE_INVITATION_ACCEPT
+                | methods::CLOUD_WORKSPACE_INVITATION_DECLINE
+                | methods::CLOUD_ACCOUNT_SIGN_IN
+                | methods::CLOUD_ACCOUNT_SIGN_OUT
+                | methods::LIST_AGENT_ACCOUNTS
+                | methods::ACTIVATE_AGENT_ACCOUNT
+                | methods::FORGET_AGENT_ACCOUNT
+                | methods::START_AGENT_LOGIN
+                | methods::COMPLETE_AGENT_LOGIN
+                | methods::POLL_AGENT_LOGIN
+                | methods::CANCEL_AGENT_LOGIN
+                | methods::MODEL_CONNECTIONS
+                | methods::MODEL_CONNECT
+                | methods::MODEL_RENAME
+                | methods::MODEL_PREFERRED
+                | methods::MODEL_DISCONNECT
+                | methods::MODEL_ACKNOWLEDGE_PLAN
+                | methods::MODEL_CANCEL_LOGIN
+                | methods::MODEL_COMPLETE_LOGIN
+        );
+        let private_profile = !AuthRpc::handles(method)
+            && method != methods::ENGINE_INFO
+            && method != methods::WATCH_WORKSPACE_CONTENT_ACCESS
+            && !personal_connection_control;
+        if private_profile {
+            self.check_workspace_account_profile()?;
+            self.check_workspace_membership().await?;
+        }
+        let lifetime = if private_profile {
+            self.workspace_account_profile
+                .as_ref()
+                .and_then(|_| self.account.as_ref())
+                .map(|account| account.session_cancellation())
+        } else {
+            None
+        };
+        let result = if methods::request(method, &params).retryable_read() {
+            self.handle_admitted(method, params).await?
+        } else {
+            let permit = self
+                .sessions
+                .execution_admission()
+                .enter()
+                .map_err(|error| RpcError::Failed(error.to_string()))?;
+            permit.scope(self.handle_admitted(method, params)).await?
+        };
+        if private_profile {
+            self.check_workspace_account_profile()?;
+            self.check_workspace_membership().await?;
+        }
+        let membership_watch = if private_profile {
+            self.account
+                .clone()
+                .zip(
+                    self.workspace_account_profile
+                        .as_ref()
+                        .map(|(_, org)| org.clone()),
+                )
+                .zip(self.workspace_membership.clone())
+        } else {
+            None
+        };
+        let stop_private_stream = move |token: tokio_util::sync::CancellationToken| async move {
+            if let Some(((account, org), membership)) = membership_watch {
+                loop {
+                    tokio::select! {biased;_=token.cancelled()=>return, _=tokio::time::sleep(std::time::Duration::from_secs(5))=>{}}
+                    if !account
+                        .current_workspace_membership(&org)
+                        .await
+                        .is_ok_and(|current| current == membership)
+                    {
+                        return;
+                    }
+                }
+            } else {
+                token.cancelled().await
+            }
+        };
+        Ok(match (result, lifetime) {
+            (RpcReply::Stream(stream), Some(token)) => {
+                RpcReply::Stream(stream.take_until(stop_private_stream(token)).boxed())
+            }
+            (RpcReply::TypedStream(stream), Some(token)) => {
+                RpcReply::TypedStream(stream.take_until(stop_private_stream(token)).boxed())
+            }
+            (reply, _) => reply,
+        })
     }
 }
+
 impl EngineRpc {
     async fn handle_admitted(
         &self,
@@ -3837,7 +4041,7 @@ impl EngineRpc {
                     .ok_or_else(|| RpcError::Failed("Account service is unavailable.".into()))?;
                 let stream = match self.auth() {
                     Ok(auth) => crate::cloud::identity::CloudIdentity::workspace(auth.clone())
-                        .with_account(Some(account.clone()))
+                        .with_account(Some(account.unbound()))
                         .status_stream(),
                     Err(_) => watch_stream(account.watch()),
                 };
@@ -5101,12 +5305,22 @@ impl EngineRpc {
             methods::WATCH_SIDEBAR_PREFERENCES => Ok(RpcReply::Stream(watch_stream(
                 self.workspace.watch_sidebar_preferences(),
             ))),
-            methods::WATCH_DEVICES => Ok(RpcReply::Stream(watch_stream(
-                self.workspace.watch_devices(),
-            ))),
-            methods::WATCH_SPACES => Ok(RpcReply::Stream(watch_stream(
-                self.workspace.watch_spaces(),
-            ))),
+            methods::WATCH_DEVICES => {
+                let rx = self.workspace.watch_devices();
+                if params["delta"] == true {
+                    Ok(RpcReply::TypedStream(list_watch::stream(rx, |row| &row.id)))
+                } else {
+                    Ok(RpcReply::Stream(watch_stream(rx)))
+                }
+            }
+            methods::WATCH_SPACES => {
+                let rx = self.workspace.watch_spaces();
+                if params["delta"] == true {
+                    Ok(RpcReply::TypedStream(list_watch::stream(rx, |row| &row.id)))
+                } else {
+                    Ok(RpcReply::Stream(watch_stream(rx)))
+                }
+            }
             methods::WATCH_SESSIONS => {
                 // Local live statuses merged with remote devices' workspace rows.
                 let merged = self
@@ -5121,7 +5335,14 @@ impl EngineRpc {
                 }
             }
             methods::LOCAL_DEVICE => {
-                RpcReply::value(&serde_json::json!({ "deviceId": self.doc_host.device_id() }))
+                use sha2::{Digest, Sha256};
+                let profile_id = self
+                    .desktop_import_profile
+                    .as_ref()
+                    .map(|path| format!("{:x}", Sha256::digest(path.to_string_lossy().as_bytes())));
+                RpcReply::value(
+                    &serde_json::json!({ "deviceId": self.doc_host.device_id(),"profileId":profile_id,"workspaceScope":self.engine_info.workspace_scope }),
+                )
             }
             methods::DISCOVER_LOCAL_MCP_SERVERS => {
                 let home = std::env::var_os("HOME")
@@ -6717,6 +6938,11 @@ impl EngineRpc {
             }
             methods::LIST_AGENT_ACCOUNTS => {
                 let p: ListAgentAccountsParams = parse_params(params)?;
+                if p.adopt_legacy {
+                    self.agent_accounts
+                        .adopt_legacy_accounts()
+                        .map_err(failed)?;
+                }
                 let snapshot = self
                     .agent_accounts
                     .list(p.force_usage.unwrap_or(false))
@@ -6849,6 +7075,7 @@ impl EngineRpc {
                 .map_err(failed)?;
                 RpcReply::value(&chunk)
             }
+            methods::WATCH_WORKSPACE_CONTENT_ACCESS => self.workspace_content_access(),
             methods::SIMULATOR_STATE
             | methods::CONFIGURE_SIMULATORS
             | methods::OPEN_SIMULATOR

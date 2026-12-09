@@ -1369,6 +1369,7 @@ mod tests {
             subagent_ref: None,
             subagent_status: None,
             subagent_tail: None,
+            computer_label: None,
         };
         let entry = |role, parts| zuse_model::SessionMessageEntry {
             id: "e".into(),

@@ -30,7 +30,7 @@ impl RuntimeControl {
             return Err(ApiError::bad_request("cloud_task_session_invalid"));
         }
         let fresh = self
-            .scope_access(id, Some(&access.actor.account_id), false)
+            .scope_chat_actor(id, access, crate::access::ChatOperation::Read)
             .await?;
         let authorized = fresh.as_ref().map_or(access, |(access, _)| access);
         let mut tx = self.pool.begin().await?;
@@ -40,7 +40,7 @@ impl RuntimeControl {
         let workspace = self.task_read_workspace_tx(&mut tx, id, authorized).await?;
         if fresh
             .as_ref()
-            .is_some_and(|(_, policy)| workspace["request_config"]["sharingPolicy"] != *policy)
+            .is_some_and(|(_, policy)| !policy.matches(&workspace))
         {
             return Err(ApiError::conflict("workspace_sharing_changed"));
         }
@@ -79,7 +79,7 @@ impl RuntimeControl {
             return Err(ApiError::bad_request("cloud_task_command_identity_invalid"));
         }
         let fresh = self
-            .scope_access(id, Some(&access.actor.account_id), false)
+            .scope_chat_actor(id, access, crate::access::ChatOperation::Read)
             .await?;
         let authorized = fresh.as_ref().map_or(access, |(access, _)| access);
         let mut tx = self.pool.begin().await?;
@@ -89,7 +89,7 @@ impl RuntimeControl {
         let workspace = self.task_read_workspace_tx(&mut tx, id, authorized).await?;
         if fresh
             .as_ref()
-            .is_some_and(|(_, policy)| workspace["request_config"]["sharingPolicy"] != *policy)
+            .is_some_and(|(_, policy)| !policy.matches(&workspace))
         {
             return Err(ApiError::conflict("workspace_sharing_changed"));
         }

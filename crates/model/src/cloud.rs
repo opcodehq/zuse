@@ -116,6 +116,42 @@ pub struct Workspace {
     /// leave it out.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub machine_setup: bool,
+    /// How this chat is shared in its workspace, from the caller's point of view.
+    #[serde(
+        default,
+        deserialize_with = "read_sharing",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sharing: Option<ChatSharing>,
+}
+/// A cloud chat's sharing badge. `your_permission` is `"view"` or `"edit"`;
+/// view-only chats are read-only for the caller.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSharing {
+    /// `"private"` or `"organization"`.
+    pub audience: String,
+    pub your_permission: String,
+    /// Set for chats someone else created.
+    #[serde(default)]
+    pub creator_display_name: Option<String>,
+    /// Shared with anyone besides its creator.
+    #[serde(default)]
+    pub shared: bool,
+    /// The caller created the chat and may change its sharing.
+    #[serde(default)]
+    pub can_manage: bool,
+}
+impl ChatSharing {
+    pub fn read_only(&self) -> bool {
+        self.your_permission != "edit"
+    }
+}
+fn read_sharing<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ChatSharing>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
 }
 fn read_archive_status<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -328,6 +364,7 @@ mod tests {
             local_mirror_cleanup: None,
             archive_status: None,
             machine_setup: false,
+            sharing: None,
         }
     }
     fn recovery(id: &str, phase: &str) -> zuse_protocol::cloud::CloudArchiveStatus {
@@ -350,6 +387,30 @@ mod tests {
             serde_json::from_value::<Workspace>(wire)
                 .unwrap()
                 .archive_status()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn workspace_list_round_trip_preserves_the_sharing_badge() {
+        let mut wire = serde_json::to_value(workspace("task")).unwrap();
+        assert!(wire.get("sharing").is_none());
+        wire["sharing"] = serde_json::json!({"audience":"organization","yourPermission":"view","creatorDisplayName":"Alice","shared":true,"canManage":false});
+        let row: Workspace = serde_json::from_value(wire).unwrap();
+        let sharing = row.sharing.clone().unwrap();
+        assert!(sharing.read_only());
+        assert_eq!(sharing.creator_display_name.as_deref(), Some("Alice"));
+        assert_eq!(
+            serde_json::to_value(&row).unwrap()["sharing"]["yourPermission"],
+            "view"
+        );
+        // A malformed badge never hides the chat.
+        let mut wire = serde_json::to_value(workspace("task")).unwrap();
+        wire["sharing"] = serde_json::json!("shared");
+        assert!(
+            serde_json::from_value::<Workspace>(wire)
+                .unwrap()
+                .sharing
                 .is_none()
         );
     }

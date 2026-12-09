@@ -409,6 +409,7 @@ pub fn scoped_summary(
             .map(|r| (r.chat_id.clone(), r.machine_id.clone()))
             .collect(),
         compute: None,
+        team_minutes: None,
     }
 }
 

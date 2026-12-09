@@ -56,7 +56,8 @@ const CHAT_COMMANDS: [Command; 7] = [
     Command::StopBackgroundTasks,
 ];
 
-const APP_COMMANDS: [Command; 7] = [
+const APP_COMMANDS: [Command; 8] = [
+    Command::SwitchWorkspace,
     Command::NewChat,
     Command::OpenChatSwitcher,
     Command::SearchFiles,

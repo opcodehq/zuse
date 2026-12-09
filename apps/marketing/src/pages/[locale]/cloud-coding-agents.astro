@@ -1,0 +1,13 @@
+---
+import LocalizedDirectory from "@/components/cloud-agents/LocalizedDirectory.astro";
+import { TRANSLATED_LOCALES } from "@/lib/localized-pages";
+
+/** The agents directory in every translated locale. English is src/pages/cloud-coding-agents.astro. */
+export function getStaticPaths() {
+	return TRANSLATED_LOCALES.map((locale) => ({ params: { locale }, props: { locale } }));
+}
+
+const { locale } = Astro.props;
+---
+
+<LocalizedDirectory locale={locale} />

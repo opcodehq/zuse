@@ -27,8 +27,11 @@ impl crate::store::Store {
             .map_err(|_| anyhow::anyhow!("Account events require an API issuer"))?;
         let url = reqwest::Url::parse(&issuer)
             .map_err(|_| anyhow::anyhow!("Invalid account event issuer"))?;
+        let secure = url.scheme() == "https";
+        #[cfg(feature = "local-acceptance")]
+        let secure = secure || crate::local_acceptance::loopback_http(&url);
         anyhow::ensure!(
-            url.scheme() == "https"
+            secure
                 && url.host_str().is_some()
                 && url.username().is_empty()
                 && url.password().is_none()

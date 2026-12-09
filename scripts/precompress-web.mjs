@@ -18,7 +18,7 @@ visit(directory);
 const assets = [];
 for (const file of files.sort()) {
   const raw = fs.readFileSync(file);
-  const compressible = /\.(wasm|js|css|html|json|svg|ttf|otf)$/.test(file);
+  const compressible = /\.(wasm|js|mjs|css|html|json|svg|ttf|otf|woff)$/.test(file);
   const encodings = {
     gzip: compressible ? gzipSync(raw, {level:9}) : raw,
     brotli: compressible ? brotliCompressSync(raw, {params:{[constants.BROTLI_PARAM_QUALITY]:11}}) : raw,

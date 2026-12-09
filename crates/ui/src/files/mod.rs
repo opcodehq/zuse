@@ -309,6 +309,7 @@ pub struct FilesSurface {
     /// The header's inline new file / new folder field.
     tree_create: Option<create::TreeCreate>,
     state: Entity<AppState>,
+    profile_id: Option<String>,
     chat_id: String,
     review_comment_flush_source: u64,
     presentation: FilesPresentation,
@@ -355,6 +356,12 @@ pub struct FilesSurface {
 
 impl Render for FilesSurface {
     fn render(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.profile_matches(cx) {
+            self.suspend_foreign_profile(cx);
+            return div()
+                .child("This file is open in another workspace. Switch back to it to continue.")
+                .into_any_element();
+        }
         if !cx.has_active_drag() || !self.is_current_target(cx) {
             self.clear_tree_drag(window, cx);
         }
@@ -401,6 +408,7 @@ impl Render for FilesSurface {
             .children(editor_context_menu)
             .children(self.render_tree_context_menu(&theme, cx))
             .children(self.render_tree_delete(&theme, window, cx))
+            .into_any_element()
     }
 }
 
@@ -657,7 +665,13 @@ impl FilesSurface {
             weak.update(cx, |this: &mut Self, cx| this.on_tree_scrolled(cx))
                 .ok();
         });
+        let profile_id = state
+            .read(cx)
+            .engine()
+            .and_then(|engine| engine.profile_id())
+            .map(str::to_owned);
         let mut surface = Self {
+            profile_id,
             surface_id: cx.entity_id(),
             interaction_generation: 0,
             effective_checkout_id: None,
@@ -871,7 +885,18 @@ impl FilesSurface {
         self.apply_show_all_files(show_all_files, cx);
     }
 
+    pub(crate) fn suspend_foreign_profile(&mut self, cx: &mut Context<Self>) {
+        if !self.profile_matches(cx) {
+            self.preview.cancel_autosaves();
+            self.release_git_status();
+            self.suspend_images(cx);
+        }
+    }
     pub fn ensure_loaded(&mut self, cx: &mut Context<Self>) {
+        if !self.profile_matches(cx) {
+            self.preview.cancel_autosaves();
+            return;
+        }
         self.sync_target(cx);
         // A sleeping cloud computer is woken first; the read follows once its
         // tools connect (see `observe_computer_wake`).
@@ -1050,7 +1075,8 @@ impl FilesSurface {
     }
 
     pub(crate) fn is_current_target(&self, cx: &gpui::App) -> bool {
-        self.request_context.is_some()
+        self.profile_matches(cx)
+            && self.request_context.is_some()
             && self.request_context
                 == FilesRequestContext::for_chat(self.state.read(cx), &self.chat_id)
             && !self.target_change_pending
@@ -1191,6 +1217,12 @@ impl FilesSurface {
     }
 
     fn state_changed(&mut self, cx: &mut Context<Self>) {
+        // A workspace switch retires this surface's files and git watches.
+        if !self.profile_matches(cx) {
+            self.preview.cancel_autosaves();
+            self.release_git_status();
+            return;
+        }
         if self.sync_target(cx) {
             self.ensure_loaded(cx);
         }
@@ -1212,7 +1244,19 @@ impl FilesSurface {
         cx.notify();
     }
 
+    pub(crate) fn profile_matches(&self, cx: &gpui::App) -> bool {
+        !self.state.read(cx).workspace_content_revoked
+            && self.profile_id.as_deref()
+                == self
+                    .state
+                    .read(cx)
+                    .engine()
+                    .and_then(|engine| engine.profile_id())
+    }
     fn sync_target(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.profile_matches(cx) {
+            return false;
+        }
         let next = FilesRequestContext::for_chat(self.state.read(cx), &self.chat_id);
         if self.request_context == next {
             self.target_change_pending = false;

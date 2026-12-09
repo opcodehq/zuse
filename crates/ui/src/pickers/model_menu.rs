@@ -638,6 +638,20 @@ impl Pickers {
             && self.defaults.is_favorite(row.harness, &row.model.id))
         .then(|| self.account_tag(row))
         .flatten();
+        let runs_on = if self.cloud_models_active(cx) {
+            self.cloud_model_runs_on(row.harness)
+        } else {
+            zuse_viewport::model_runs_on::harness(&String::from(row.harness), &row.model.id, None)
+        };
+        let runs_on = runs_on.map(|runs_on| {
+            ui::runs_on_badge(
+                ("model-runs-on", index),
+                gpui::svg()
+                    .path(SharedString::from(format!("icons/{}.svg", runs_on.glyph)))
+                    .text_color(theme.text_muted),
+                runs_on.tooltip,
+            )
+        });
         let item = div()
             .id(("model-row", index))
             .debug_selector(move || selector)
@@ -718,6 +732,7 @@ impl Pickers {
                         )
                     }),
             )
+            .when_some(runs_on, |el, badge| el.child(badge))
             .when(is_default, |el| {
                 el.child(
                     div()

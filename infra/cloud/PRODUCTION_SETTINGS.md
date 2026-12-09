@@ -36,8 +36,9 @@ These stay unchanged under `entitled`:
 - **Organizations.** Organization workspaces still need
   `ORGANIZATION_WORKSPACES_ENABLED=true` and the organization ID in
   `ZUSE_CLOUD_ORGANIZATION_IDS`. WorkOS membership and role checks always apply.
-- **Embedded shared-credit billing.** It stays limited to the accounts in
-  `ZUSE_BROKEBOY_ACCOUNTS`.
+- **Embedded billing.** It stays limited to the accounts in
+  `ZUSE_BROKEBOY_ACCOUNTS`. Its subscriptions use the same machine-minute
+  periods as every other account, without metered pay as you go.
 - **Staging-only paths.** These refuse to start under `entitled`: the staging
   base pin (`ZUSE_CLOUD_STAGING_BASE_PIN`), and with it the staging compute
   allowance and project cache pilots, plus candidate authority releases. Staging
@@ -113,10 +114,12 @@ CLOUD_SNAPSHOT_BILLING_CUTOVER_AT=<RFC 3339>        # snapshot storage
 
 ## Stripe objects to create (live mode)
 
-1. A product with a $40 per month recurring price for
-   `cloud-workspace-standard-v1`. Set it as `STRIPE_PRICE_CLOUD_WORKSPACE_STANDARD_V1`.
-   A period includes $35 of provider cost, then charges cost + 5%, with a default
-   overage cap of $25.
+1. Products with monthly recurring prices for the public plans: Cloud at $20
+   (`cloud-starter-v1`, `STRIPE_PRICE_CLOUD_STARTER_V1`, 33,600 machine minutes)
+   and Cloud Max at $50 (`cloud-pro-v1`, `STRIPE_PRICE_CLOUD_PRO_V1`, 84,000
+   machine minutes), plus the one-time $1 trial fee (`STRIPE_PRICE_CLOUD_TRIAL_FEE_V1`).
+   A workspace has one subscription; all members draw from its machine minutes.
+   Past the allowance, usage is pay as you go up to the monthly cap (default $25).
 2. A billing meter with event name `zuse_cloud_overage_cent`, summing values and
    keyed by customer (`STRIPE_CLOUD_OVERAGE_METER_ID`). Add a $0.01 per unit metered
    price on it (`STRIPE_CLOUD_OVERAGE_PRICE_ID`). Checkout adds it as the second line

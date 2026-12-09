@@ -590,6 +590,10 @@ impl ProjectIcons {
                 .unwrap_or_else(|| state.representative_space(space))
         });
         let context = artwork.map(|space| FilesRequestContext {
+            profile_id: state
+                .engine()
+                .and_then(|engine| engine.profile_id())
+                .map(str::to_owned),
             target: zuse_protocol::WorkspaceTarget {
                 chat_id: None,
                 space_id: Some(space.id.clone()),

@@ -663,6 +663,11 @@ impl WorkspaceView {
                             })),
                     ),
             )
+            .when_some(
+                self.sidebar_controls
+                    .update(cx, |controls, cx| controls.workspace_switcher(cx)),
+                |sidebar, switcher| sidebar.child(div().px(px(6.)).pb(px(6.)).child(switcher)),
+            )
             .into_any_element()
     }
     fn project_groups(
@@ -833,6 +838,23 @@ impl WorkspaceView {
                     .truncate()
                     .text_size(px(12.))
                     .child(title),
+            )
+            .when_some(
+                crate::chat_sharing::row_sharing(&workspace),
+                |row, sharing| {
+                    use crate::tooltip::TooltipExt;
+                    row.child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "cloud-thread-shared-{}",
+                                workspace["workspaceId"].as_str().unwrap_or_default()
+                            )))
+                            .aria_label(sharing.tooltip.clone())
+                            .flex_none()
+                            .child(icon("tool-agent").size(px(12.)).text_color(rgb(FAINT)))
+                            .tip(sharing.tooltip),
+                    )
+                },
             )
             .child(label(state).text_size(px(10.)).text_color(rgb(FAINT)))
             .on_click(cx.listener(move |this, _, _, cx| {

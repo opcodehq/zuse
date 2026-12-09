@@ -231,13 +231,28 @@ impl WorkspaceHost {
         Self::open_with_sidebar_readiness(store, config, false)
     }
 
-    /// Same as [`Self::open`], while optionally marking sidebar preferences as
-    /// locally editable when no edge is configured without enabling `local_only`
-    /// row folding.
     pub fn open_with_sidebar_readiness(
         store: Arc<DocsStore>,
         config: WorkspaceHostConfig,
         sidebar_ready_without_edge: bool,
+    ) -> Result<Self, EngineError> {
+        Self::open_owned_with_sidebar_readiness(store, config, sidebar_ready_without_edge, None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_owned(
+        store: Arc<DocsStore>,
+        config: WorkspaceHostConfig,
+        ownership: Option<zuse_protocol::ChatOwnership>,
+    ) -> Result<Self, EngineError> {
+        Self::open_owned_with_sidebar_readiness(store, config, false, ownership)
+    }
+
+    pub(crate) fn open_owned_with_sidebar_readiness(
+        store: Arc<DocsStore>,
+        config: WorkspaceHostConfig,
+        sidebar_ready_without_edge: bool,
+        ownership: Option<zuse_protocol::ChatOwnership>,
     ) -> Result<Self, EngineError> {
         let sidebar_ready_without_edge = sidebar_ready_without_edge && config.edge.is_none();
         let stored = store.load_snapshot(REGISTRY_DOC_ID)?;
@@ -323,6 +338,9 @@ impl WorkspaceHost {
             capabilities: zuse_protocol::capabilities::current(),
         })?;
 
+        if let Some(ownership) = ownership {
+            doc.set_chat_authority(ownership)?;
+        }
         let state = doc.read_all()?;
         let (chats_tx, _) = watch::channel(state.chats);
         let (devices_tx, _) = watch::channel(state.devices);
@@ -763,6 +781,20 @@ impl WorkspaceHost {
         Ok(self.read(|doc| doc.chat(chat_id))?)
     }
 
+    #[cfg(test)]
+    pub(crate) fn chat_ownership(
+        &self,
+        chat_id: &str,
+    ) -> Result<Option<zuse_protocol::ChatOwnership>, EngineError> {
+        self.read(|doc| {
+            if doc.chat(chat_id)?.is_none() {
+                return Ok(None);
+            }
+            doc.chat_ownership(chat_id)
+        })
+        .map_err(EngineError::from)
+    }
+
     /// The space row as currently known (overlay view).
     pub fn space(&self, space_id: &str) -> Result<Option<Space>, EngineError> {
         Ok(self.read(|doc| doc.space(space_id))?)
@@ -962,7 +994,7 @@ impl WorkspaceHost {
             Ok(None) => true,
             Err(err) => {
                 tracing::warn!(chat = %chat_id, error = %err, "registry chat read failed");
-                true
+                false
             }
         }
     }
@@ -2382,5 +2414,67 @@ impl zuse_sync::RegistryTransport for WsDerivedRegistryTransport {
                 .await
                 .map_err(|e| zuse_sync::SyncError::WebSocket(describe_http_error(e)))
         })
+    }
+}
+#[cfg(test)]
+mod profile_ownership_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn owned_create_and_claim_reject_legacy_and_reinvited_chat_id_collisions() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+        let config = WorkspaceHostConfig {
+            device_id: "device".into(),
+            device_name: "Test".into(),
+            platform: "test".into(),
+            org_id: "org".into(),
+            user_id: "user".into(),
+            edge: None,
+            local_only: true,
+        };
+        let legacy = WorkspaceHost::open(store.clone(), config.clone()).unwrap();
+        legacy
+            .create_chat(
+                "legacy",
+                None,
+                Some("device"),
+                None,
+                Some("/project".into()),
+            )
+            .unwrap();
+        legacy.inner.persist_snapshot().unwrap();
+        drop(legacy);
+        let owner = zuse_protocol::ChatOwnership {
+            workspace_id: "org".into(),
+            creator_user_id: "user".into(),
+            creator_membership_id: "membership-first".into(),
+        };
+        let host =
+            WorkspaceHost::open_owned(store.clone(), config.clone(), Some(owner.clone())).unwrap();
+        assert!(
+            host.create_chat("legacy", None, Some("device"), None, None)
+                .is_err()
+        );
+        assert!(host.claim_chat("legacy", None).is_err());
+        assert!(!host.is_host("legacy"));
+        host.create_chat("bound", None, Some("device"), None, Some("/project".into()))
+            .unwrap();
+        assert_eq!(
+            host.read(|doc| doc.chat_ownership("bound")).unwrap(),
+            Some(owner.clone())
+        );
+        host.inner.persist_snapshot().unwrap();
+        drop(host);
+        let mut rejoined = owner;
+        rejoined.creator_membership_id = "membership-reinvited".into();
+        let host = WorkspaceHost::open_owned(store, config, Some(rejoined)).unwrap();
+        assert!(host.read_chats().unwrap().is_empty());
+        assert!(
+            host.create_chat("bound", None, Some("device"), None, None)
+                .is_err()
+        );
+        assert!(host.claim_chat("bound", None).is_err());
+        assert!(!host.is_host("bound"));
     }
 }

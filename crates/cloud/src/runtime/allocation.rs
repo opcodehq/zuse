@@ -1237,5 +1237,6 @@ pub(super) async fn check_creation_capacity(
     if !entitled {
         return Err(ApiError::forbidden("cloud_entitlement_required"));
     }
-    crate::billing::require_capacity(tx, account, now).await
+    crate::billing::require_capacity(tx, account, now).await?;
+    crate::billing::require_creator_capacity(tx, workspace, now).await
 }

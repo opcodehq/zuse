@@ -264,7 +264,7 @@ impl ChatSurface {
                     file.update(cx, |file, cx| file.ensure_loaded(cx));
                     if let Some(path) = self.chat.file_surface_paths.get(&id).cloned() {
                         let chat_id = file.read(cx).chat_id().to_owned();
-                        self.note_recent_file(&chat_id, &path);
+                        self.note_recent_file(&chat_id, &path, cx);
                     }
                 }
                 self.chat

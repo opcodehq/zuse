@@ -8,6 +8,7 @@ use zuse_protocol::cloud_connections::*;
 pub mod credentials;
 pub mod discovery;
 pub mod due;
+mod model_controls;
 mod reconfiguration;
 mod refresh_journal;
 pub mod renewal;
