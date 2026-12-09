@@ -865,6 +865,7 @@ impl Composer {
                 .into_iter()
                 .map(TrayRow::Pill),
         );
+        rows.extend(self.held_send_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(self.connection_row(cx).map(TrayRow::Pill));
         rows.extend(self.attachment_limit_row(cx).map(TrayRow::Pill));
         rows.extend(self.cloud_refused_row(&theme, cx).map(TrayRow::Pill));
@@ -1087,6 +1088,21 @@ impl Composer {
         )
     }
 
+    /// A message held for an offline computer: it sends when the computer is
+    /// back, and Cancel leaves it as a draft.
+    fn held_send_row(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<TrayPill> {
+        self.pending_held_send(cx)?;
+        let name = offline_computer_name(self.state.read(cx));
+        Some(
+            TrayPill::new("tray-held-send", held_send_note(&name))
+                .glyph(icons::WIFI_OFF)
+                .action(
+                    tray_text_action("tray-held-send-cancel", "Cancel", None, theme)
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel_held_send(cx))),
+                ),
+        )
+    }
+
     /// "No connection" while offline; a quiet reconnecting row while only the
     /// selected target's delivery path is degraded (sends will queue).
     fn connection_row(&self, cx: &App) -> Option<TrayPill> {
@@ -1101,6 +1117,10 @@ impl Composer {
         }
         // A remote computer this workspace can't reach: its cached chats stay
         // readable, and Retry tries it once more. Nothing retries on its own.
+        // A held message's row already says the computer is away.
+        if state.computer_offline() && self.pending_held_send(cx).is_some() {
+            return None;
+        }
         if state.computer_offline() {
             let theme = Theme::of(cx);
             let action = if state.connecting_now() {
@@ -3277,6 +3297,11 @@ impl Composer {
         self.drafts.insert_files(&self.current_key, staged);
         cx.notify();
     }
+}
+
+/// The row under a message held for an offline computer.
+pub(crate) fn held_send_note(computer: &str) -> String {
+    format!("Sends when {computer} is back")
 }
 
 /// What an offline computer's tray row calls it: its own device name.

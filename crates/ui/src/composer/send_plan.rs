@@ -239,9 +239,13 @@ fn cloud_files(limit: AttachmentLimit, message: &Outgoing) -> Result<(), Refusal
 impl Composer {
     /// Show (and log) why a send didn't go, under the draft it refused.
     pub(crate) fn refuse(&mut self, refusal: Refusal, cx: &mut Context<Self>) {
-        // An offline computer's tray row already says so: the draft stays put
-        // without a second notice.
+        // An offline computer's tray row already says so: the draft stays
+        // put without a second notice, held to send once it is back.
         if refusal == Refusal::EngineOffline && self.state.read(cx).computer_offline() {
+            self.held_send = Some(super::HeldSend {
+                key: self.current_key.clone(),
+                text: self.input.read(cx).text().to_owned(),
+            });
             cx.notify();
             return;
         }
@@ -672,6 +676,57 @@ mod tests {
             crate::computers::run_on::offline_note(&name),
             "This computer is offline"
         );
+        assert_eq!(
+            super::super::tray::held_send_note(&name),
+            "Sends when This computer is back"
+        );
+
+        // Send was pressed: the message waits for the computer.
+        composer.read_with(cx, |c, cx| {
+            assert_eq!(
+                c.pending_held_send(cx).map(|held| held.text.as_str()),
+                Some("finish the release notes")
+            );
+        });
+        // An edit lets it go back to a plain draft.
+        composer.update(cx, |c, cx| {
+            c.input
+                .update(cx, |input, cx| input.set_text("finish the notes", cx));
+            assert!(c.pending_held_send(cx).is_none());
+            c.input.update(cx, |input, cx| {
+                input.set_text("finish the release notes", cx)
+            });
+            assert!(c.pending_held_send(cx).is_some());
+            // Cancel keeps the draft and sends nothing when it is back.
+            c.cancel_held_send(cx);
+            assert!(c.pending_held_send(cx).is_none());
+        });
+        let back = |cx: &mut gpui::TestAppContext| {
+            state.update(cx, |state, cx| {
+                state.remote_reconnecting = false;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        back(cx);
+        composer.read_with(cx, |c, cx| {
+            assert_eq!(c.input.read(cx).text(), "finish the release notes");
+        });
+
+        // Held again, the computer comes back and it sends.
+        state.update(cx, |state, cx| {
+            state.remote_reconnecting = true;
+            cx.notify();
+        });
+        composer.update(cx, |c, cx| {
+            assert!(!c.send("finish the release notes".into(), false, false, false, cx));
+            assert!(c.pending_held_send(cx).is_some());
+        });
+        back(cx);
+        composer.read_with(cx, |c, cx| {
+            assert!(c.held_send.is_none());
+            assert_eq!(c.input.read(cx).text(), "", "it was sent");
+        });
     }
 
     #[gpui::test]

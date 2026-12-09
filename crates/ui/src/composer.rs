@@ -454,6 +454,14 @@ struct AttachmentRow {
     image: Option<std::sync::Arc<gpui::Image>>,
 }
 
+/// A message Send was pressed on while its computer was offline.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HeldSend {
+    /// The draft key it belongs to.
+    pub(crate) key: String,
+    pub(crate) text: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct MentionPlugin {
     pub id: String,
@@ -6840,6 +6848,9 @@ pub struct Composer {
     /// under their own chat — a blanket clear-on-switch erased the one
     /// visible trace of a failed send (2026-08-19).
     failure_key: Option<String>,
+    /// A message sent while its computer was offline: it stays in the editor
+    /// and sends when the computer is back, unless edited or cancelled.
+    pub(crate) held_send: Option<HeldSend>,
     /// Files a cloud draft left out at its limit: the draft, the quiet note
     /// its tray shows, and how many files it held then (the note goes once
     /// that changes).
@@ -7577,6 +7588,7 @@ impl Composer {
         )
         .detach();
         let observe = cx.observe(&state, |this: &mut Self, _, cx| {
+            this.release_held_send(cx);
             this.on_state_changed(cx);
             this.purge_vanished_chats(cx);
         });
@@ -7724,6 +7736,7 @@ impl Composer {
             wizard_focus: cx.focus_handle(),
             answered_requests: HashSet::new(),
             failure_key: None,
+            held_send: None,
             attachment_limit_note: None,
             action_task: None,
             answers_in_flight: HashMap::new(),
@@ -10238,6 +10251,45 @@ impl Composer {
     /// new messages queue. The computer's stage never changes the turn.
     pub(crate) fn run_live(&self, cx: &App) -> bool {
         self.turn_activity(false, cx).running()
+    }
+
+    /// The held message, while it is still what the editor holds for the
+    /// draft in front. An edit or another chat lets it go back to a plain
+    /// draft.
+    pub(crate) fn pending_held_send(&self, cx: &App) -> Option<&HeldSend> {
+        self.held_send
+            .as_ref()
+            .filter(|held| held.key == self.current_key && self.input.read(cx).text() == held.text)
+    }
+
+    /// Don't send the held message when the computer is back; it stays as a
+    /// draft.
+    pub(crate) fn cancel_held_send(&mut self, cx: &mut Context<Self>) {
+        if self.held_send.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// The computer is back: send the message held for it, as if Send were
+    /// pressed now. Nothing goes if it was edited, cancelled or moved away
+    /// from.
+    fn release_held_send(&mut self, cx: &mut Context<Self>) {
+        if self.held_send.is_none() {
+            return;
+        }
+        let back = {
+            let state = self.state.read(cx);
+            state.engine().is_some() && !state.computer_offline()
+        };
+        if !back {
+            return;
+        }
+        let pending = self.pending_held_send(cx).is_some();
+        self.held_send = None;
+        if pending {
+            self.submit_with(SubmitIntent::Enter, cx);
+        }
+        cx.notify();
     }
 
     /// The selected engine chat (or the new-chat canvas) as a send target.
