@@ -29,7 +29,18 @@ fun JsonElement.array(key: String): List<JsonElement> = field(key) as? JsonArray
 
 inline fun <reified T> JsonElement.decode(): T = WireJson.decodeFromJsonElement(this)
 
-@Serializable data class Project(val id: String, val name: String)
+@Serializable
+data class Project(
+    val id: String,
+    val name: String,
+    /**
+     * The engine's repository identity for the folder (`Space.repositoryId`): shared by every clone
+     * and worktree of one repository. Opaque: `commit:<sha>`, `host/owner/repo` or `local:<hash>`.
+     */
+    val repositoryId: String? = null,
+    /** The folder's `origin` remote as `host/owner/repo` (`Space.remoteRepository`), for naming it. */
+    val remoteRepository: String? = null,
+)
 
 @Serializable
 data class Session(

@@ -11,14 +11,7 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
     private suspend fun snapshot(method: String): List<JsonElement> =
         withTimeout(30_000) { rpc.stream(method).first().jsonArray.toList() }
 
-    suspend fun projects(): List<Project> =
-        snapshot("WatchSpaces").map { space ->
-            val path = space.text("path").orEmpty()
-            Project(
-                requireNotNull(space.text("id")),
-                space.text("name") ?: path.trimEnd('/').substringAfterLast('/').ifEmpty { path },
-            )
-        } + Project(PROJECTLESS, ChatList.NO_PROJECT)
+    suspend fun projects(): List<Project> = projects(snapshot("WatchSpaces"))
 
     suspend fun sessions(projectId: String): List<Session> =
         snapshot("WatchChats")
@@ -91,19 +84,7 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
         )
     }
 
-    private fun session(chat: JsonElement): Session {
-        val config = chat.field("config")
-        return Session(
-            requireNotNull(chat.text("id")),
-            chat.text("spaceId") ?: PROJECTLESS,
-            chat.text("title") ?: "New chat",
-            config.text("harness") ?: "",
-            config.text("model") ?: "",
-            preview = chat.text("lastMessagePreview")?.takeIf { it.isNotBlank() },
-            activityAt = chat.text("lastMessageAt") ?: chat.text("createdAt"),
-            branch = chat.text("branch")?.takeIf { it.isNotBlank() },
-        )
-    }
+    private fun session(chat: JsonElement): Session = Companion.session(chat)
 
     suspend fun catalog(): JsonElement {
         val providers = linkedMapOf<String, JsonElement>()
@@ -394,5 +375,32 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
 
     companion object {
         const val PROJECTLESS = "__projectless__"
+
+        /** Projects from `WatchSpaces` rows, with the projectless bucket last. */
+        fun projects(spaces: List<JsonElement>): List<Project> =
+            spaces.mapNotNull { space ->
+                val path = space.text("path").orEmpty()
+                Project(
+                    space.text("id") ?: return@mapNotNull null,
+                    space.text("name") ?: path.trimEnd('/').substringAfterLast('/').ifEmpty { path },
+                    space.text("repositoryId")?.takeIf { it.isNotEmpty() },
+                    space.text("remoteRepository")?.takeIf { it.isNotEmpty() },
+                )
+            } + Project(PROJECTLESS, ChatList.NO_PROJECT)
+
+        /** A top-level chat row from `WatchChats` as a session. */
+        fun session(chat: JsonElement): Session {
+            val config = chat.field("config")
+            return Session(
+                requireNotNull(chat.text("id")),
+                chat.text("spaceId") ?: PROJECTLESS,
+                chat.text("title") ?: "New chat",
+                config.text("harness") ?: "",
+                config.text("model") ?: "",
+                preview = chat.text("lastMessagePreview")?.takeIf { it.isNotBlank() },
+                activityAt = chat.text("lastMessageAt") ?: chat.text("createdAt"),
+                branch = chat.text("branch")?.takeIf { it.isNotBlank() },
+            )
+        }
     }
 }

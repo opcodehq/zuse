@@ -39,9 +39,10 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
+import androidx.compose.ui.graphics.asImageBitmap
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
-import sh.zuse.android.WorkspaceViewModel.ComputerState
+import kotlinx.coroutines.launch
 import sh.zuse.core.*
 
 private val connectedGreen: Color
@@ -51,18 +52,17 @@ private val pendingAmber = Color(0xFFD08C1F)
 @Composable
 fun stateColor(state: ComputerState): Color =
     when (state) {
-        ComputerState.Connected,
-        ComputerState.Reachable -> connectedGreen
-        ComputerState.Connecting,
-        ComputerState.Checking -> pendingAmber
+        ComputerState.Connected -> connectedGreen
+        ComputerState.Connecting -> pendingAmber
         ComputerState.Unreachable -> MaterialTheme.colorScheme.error
+        ComputerState.Idle -> MaterialTheme.colorScheme.outline
     }
 
 /** A status dot; live states breathe so a glance tells settled from in-progress. */
 @Composable
 fun StatusDot(state: ComputerState, size: Dp = 8.dp, modifier: Modifier = Modifier) {
     val color = stateColor(state)
-    val pulsing = state == ComputerState.Connecting || state == ComputerState.Checking
+    val pulsing = state == ComputerState.Connecting
     val halo = state == ComputerState.Connected
     val transition = rememberInfiniteTransition(label = "dot")
     val pulse by
@@ -90,9 +90,8 @@ fun ComputersButton(workspace: WorkspaceViewModel, onClick: () -> Unit) {
         when (state) {
             ComputerState.Connected -> "Computers, connected"
             ComputerState.Unreachable -> "Computers, can’t reach a computer"
-            ComputerState.Connecting,
-            ComputerState.Checking -> "Computers, connecting"
-            ComputerState.Reachable -> "Computers, available"
+            ComputerState.Connecting -> "Computers, connecting"
+            ComputerState.Idle -> "Computers, not connected"
             null -> "Computers"
         }
     IconButton(onClick = onClick, modifier = Modifier.size(44.dp).semantics { contentDescription = description }) {
@@ -111,27 +110,12 @@ fun ComputersButton(workspace: WorkspaceViewModel, onClick: () -> Unit) {
     }
 }
 
-fun ago(epochMs: Long?, now: Long = System.currentTimeMillis()): String? {
-    epochMs ?: return null
-    val minutes = (now - epochMs).coerceAtLeast(0) / 60_000
-    return when {
-        minutes < 1 -> "just now"
-        minutes < 60 -> "$minutes min ago"
-        minutes < 60 * 24 -> "${minutes / 60} h ago"
-        else -> "${minutes / (60 * 24)} d ago"
-    }
-}
+fun ago(epochMs: Long?, now: Long = System.currentTimeMillis()): String? =
+    epochMs?.let { ComputerStatusText.ago(it, now) }
 
 fun statusLine(status: WorkspaceViewModel.ComputerStatus): String =
-    when (status.state) {
-        ComputerState.Connected ->
-            listOfNotNull("Connected", status.route, status.rttMs?.let { "$it ms" }).joinToString(" · ")
-        ComputerState.Connecting -> status.route ?: "Connecting…"
-        ComputerState.Checking -> "Checking…"
-        ComputerState.Reachable -> "Available" + (ago(status.lastSeen)?.let { " · seen $it" } ?: "")
-        ComputerState.Unreachable ->
-            "Can’t reach" + (ago(status.lastSeen)?.let { " · last connected $it" } ?: "")
-    }
+    if (status.state == ComputerState.Connecting && status.route != null) status.route
+    else ComputerStatusText.line(status.state, status.route, status.rttMs, status.lastSeen)
 
 private fun copy(context: Context, label: String, text: String) {
     context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(label, text))
@@ -167,7 +151,7 @@ fun ComputersSheet(
     fun back() {
         if (stack.size > 1) stack = stack.dropLast(1) else onClose()
     }
-    LaunchedEffect(Unit) { workspace.refreshComputerInboxes(quiet = true) }
+    LaunchedEffect(Unit) { workspace.syncConnections() }
     ModalBottomSheet(
         onDismissRequest = onClose,
         sheetMaxWidth = 600.dp,
@@ -186,6 +170,7 @@ fun ComputersSheet(
                     page == "add" -> "Add computer"
                     page == "ssh" -> "Connect with SSH"
                     page.startsWith("check:") -> "Check connection"
+                    page.startsWith("access:") -> "Phone access"
                     page.startsWith("detail:") ->
                         workspace.places.firstOrNull { it.first == page.removePrefix("detail:") }?.second
                             ?: "Computer"
@@ -236,6 +221,7 @@ fun ComputersSheet(
                                 workspace,
                                 current.removePrefix("detail:"),
                                 onCheck = { go("check:$it") },
+                                onAccess = { go("access:$it") },
                                 onShowChats = onClose,
                                 onForgotten = ::back,
                             )
@@ -243,6 +229,8 @@ fun ComputersSheet(
                             workspace.devices.firstOrNull { it.id == current.removePrefix("check:") }?.let {
                                 CheckConnection(workspace, it)
                             }
+                        current.startsWith("access:") ->
+                            ComputerAccess(workspace, current.removePrefix("access:"))
                     }
                 }
             }
@@ -397,6 +385,7 @@ private fun ComputerDetail(
     workspace: WorkspaceViewModel,
     key: String,
     onCheck: (String) -> Unit,
+    onAccess: (String) -> Unit,
     onShowChats: () -> Unit,
     onForgotten: () -> Unit,
 ) {
@@ -438,9 +427,32 @@ private fun ComputerDetail(
             }
         }
     }
+    val routes = workspace.routeRows(key)
+    if (routes.isNotEmpty())
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                "Ways to connect",
+                Modifier.padding(start = 4.dp),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Group {
+                routes.forEachIndexed { index, row ->
+                    if (index > 0) InsetDivider()
+                    RouteRow(row, if (row.state == ComputerRouteRow.State.InUse) status.rttMs else null)
+                }
+            }
+            HelpText(
+                if (routes.any { it.state == ComputerRouteRow.State.Missing })
+                    "Turn on Tailscale on $name and on this phone, then connect once. Zuse remembers it and switches when you leave this Wi-Fi."
+                else "Zuse uses the best one and switches by itself."
+            )
+        }
     Group {
-        InfoRow("Route", status.route?.let { r -> status.rttMs?.let { "$r · $it ms" } ?: r } ?: "—")
-        InsetDivider()
+        if (routes.isEmpty()) {
+            InfoRow("Route", status.route?.let { r -> status.rttMs?.let { "$r · $it ms" } ?: r } ?: "—")
+            InsetDivider()
+        }
         InfoRow(
             "Connected through",
             when {
@@ -477,7 +489,13 @@ private fun ComputerDetail(
             chevron = false,
         ) {
             if (workspace.currentPlace == key) workspace.reconnect()
-            else if (target != null) workspace.refreshComputerInboxes()
+            else if (target != null) workspace.connections[key]?.reopen()
+        }
+        if (workspace.connections[key]?.client?.canonical == true) {
+            InsetDivider()
+            NavRow(Icons.Outlined.PhonelinkLock, "Phone access", "Devices paired with $name, and pairing another") {
+                onAccess(key)
+            }
         }
         if (device != null) {
             InsetDivider()
@@ -675,6 +693,10 @@ private fun AddComputer(workspace: WorkspaceViewModel, onSsh: () -> Unit, onDone
             } else Text("Connect")
         }
     }
+    TailnetConnectSection(workspace) { link, computer ->
+        if (name.isBlank()) name = computer
+        submit(link)
+    }
     Group {
         NavRow(
             Icons.Outlined.Terminal,
@@ -693,8 +715,127 @@ private fun AddComputer(workspace: WorkspaceViewModel, onSsh: () -> Unit, onDone
         HelpText(
             "Turn on Tailscale on this phone and the computer (Headscale works too), and turn on Direct connections on the computer. Zuse picks the fastest route, at home or away, and keeps everything end-to-end encrypted."
         )
+        HelpText(
+            "With Tailscale on, you can also skip the link: type the computer’s Tailscale name above and allow this phone when the computer asks. Check that the code matches first."
+        )
         HelpText("Or link the computer to your Zuse account, then sign in here:")
         CommandChip("zuse link")
+    }
+}
+
+/**
+ * Connect by name: asks a computer on the same tailnet to let this phone pair, shows the code both
+ * screens show, and pairs with the link it hands back once allowed, exactly like a scanned one.
+ */
+@Composable
+private fun TailnetConnectSection(workspace: WorkspaceViewModel, onLink: (link: String, computer: String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var input by rememberSaveable { mutableStateOf("") }
+    var checking by remember { mutableStateOf(false) }
+    var waiting by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var failure by remember { mutableStateOf<String?>(null) }
+    var job by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    fun connect() {
+        val text = input.trim()
+        if (text.isEmpty() || checking || workspace.busy) return
+        failure = null
+        checking = true
+        job =
+            scope.launch {
+                try {
+                    val base = TailnetConnect.baseUrl(text)
+                    val host = TailnetConnect.hostInfo(base)
+                    val device = android.os.Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android phone"
+                    val pending = TailnetConnect.request(base, device, "android")
+                    val computer = host.name?.takeIf { it.isNotEmpty() } ?: java.net.URI(base).host ?: text
+                    waiting = computer to pending.code
+                    val link = TailnetConnect.waitForLink(base, pending)
+                    waiting = null
+                    onLink(link, computer)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Throwable) {
+                    failure = error.message ?: "Couldn’t connect. Try again."
+                } finally {
+                    checking = false
+                    waiting = null
+                }
+            }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            "Or connect over Tailscale",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        val pending = waiting
+        if (pending != null) {
+            Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(14.dp)) {
+                Column(
+                    Modifier.fillMaxWidth().padding(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        "Allow this phone on ${pending.first}",
+                        style = MaterialTheme.typography.titleSmall,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        pending.second,
+                        Modifier.semantics { contentDescription = "Confirmation code ${pending.second}" },
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 34.sp,
+                    )
+                    Text(
+                        "Check that Zuse on the computer shows the same code.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                        Text(
+                            "Waiting for the computer…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    OutlinedButton(onClick = { job?.cancel() }) { Text("Cancel") }
+                }
+            }
+        } else
+            OutlinedTextField(
+                input,
+                {
+                    input = it
+                    failure = null
+                },
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Computer name or Tailscale address" },
+                placeholder = { Text("Computer name, like my-mac") },
+                singleLine = true,
+                enabled = !checking,
+                isError = failure != null,
+                shape = RoundedCornerShape(14.dp),
+                keyboardOptions =
+                    KeyboardOptions(
+                        keyboardType = KeyboardType.Uri,
+                        autoCorrectEnabled = false,
+                        imeAction = androidx.compose.ui.text.input.ImeAction.Go,
+                    ),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = { connect() }),
+                trailingIcon = {
+                    if (checking) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    else TextButton(enabled = input.isNotBlank() && !workspace.busy, onClick = ::connect) { Text("Connect") }
+                },
+            )
+        failure?.let {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(16.dp).padding(top = 2.dp), tint = MaterialTheme.colorScheme.error)
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+        }
     }
 }
 
@@ -945,6 +1086,259 @@ private fun StepRow(
                         else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
         }
+    }
+}
+
+/** One way to reach a computer: what it is, its address, and whether it's in use. */
+@Composable
+private fun RouteRow(row: ComputerRouteRow, rttMs: Long?) {
+    val missing = row.state == ComputerRouteRow.State.Missing
+    Row(
+        Modifier.fillMaxWidth()
+            .semantics(mergeDescendants = true) {}
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Icon(
+            when (row.kind) {
+                RouteClass.Lan -> Icons.Outlined.Wifi
+                RouteClass.Tailnet -> Icons.Outlined.Hub
+                RouteClass.Relay -> Icons.Outlined.CloudQueue
+                RouteClass.Ssh -> Icons.Outlined.Terminal
+                RouteClass.Loopback -> Icons.Outlined.Laptop
+                RouteClass.Public -> Icons.Outlined.Language
+            },
+            null,
+            Modifier.size(20.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (missing) .5f else 1f),
+        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                row.kind.label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (missing) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+            )
+            row.addressText?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.MiddleEllipsis,
+                )
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (row.state == ComputerRouteRow.State.InUse) StatusDot(ComputerState.Connected, 6.dp)
+            Text(
+                if (row.state == ComputerRouteRow.State.InUse && rttMs != null) "In use · $rttMs ms" else row.state.label,
+                style = MaterialTheme.typography.bodySmall,
+                color =
+                    if (row.state == ComputerRouteRow.State.NeedsTailscale) pendingAmber
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/**
+ * The devices paired with a computer, with a way to pair another (a QR code or link) and to revoke
+ * one. Reads and changes the computer over its open connection.
+ */
+@Composable
+private fun ComputerAccess(workspace: WorkspaceViewModel, key: String) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val client = workspace.connections[key]?.client
+    var devices by remember { mutableStateOf<List<PairedDevice>>(emptyList()) }
+    var invitation by remember { mutableStateOf<PairingInvitation?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<String?>(null) }
+    var revoking by remember { mutableStateOf<PairedDevice?>(null) }
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    fun act(block: suspend (RpcClient) -> Unit) {
+        val active = client
+        if (active == null) {
+            failure = "Connect to this computer to manage its devices."
+            return
+        }
+        if (busy) return
+        busy = true
+        failure = null
+        scope.launch {
+            try {
+                block(active)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                failure = error.message ?: "That didn’t work. Try again."
+            } finally {
+                busy = false
+            }
+        }
+    }
+    fun load() = act { devices = PairedDevice.list(it.call("ListPairings")) }
+    LaunchedEffect(client) { if (client != null) load() }
+    LaunchedEffect(invitation) {
+        while (invitation != null) {
+            now = System.currentTimeMillis()
+            kotlinx.coroutines.delay(1_000)
+        }
+    }
+    failure?.let {
+        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            "Pair another device",
+            Modifier.padding(start = 4.dp),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Group {
+            val current = invitation
+            if (current != null) {
+                if (current.expiresAt > now) {
+                    val qr =
+                        remember(current.link) {
+                            runCatching {
+                                    com.journeyapps.barcodescanner
+                                        .BarcodeEncoder()
+                                        .encodeBitmap(current.link, com.google.zxing.BarcodeFormat.QR_CODE, 512, 512)
+                                        .asImageBitmap()
+                                }
+                                .getOrNull()
+                        }
+                    Column(
+                        Modifier.fillMaxWidth().padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (qr != null)
+                            Image(
+                                qr,
+                                "Pairing QR code",
+                                Modifier.size(192.dp)
+                                    .background(Color.White, RoundedCornerShape(10.dp))
+                                    .padding(10.dp),
+                                filterQuality = androidx.compose.ui.graphics.FilterQuality.None,
+                            )
+                        val seconds = ((current.expiresAt - now) / 1000).coerceAtLeast(0)
+                        Text(
+                            "Expires in ${seconds / 60}:${"%02d".format(seconds % 60)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { copy(context, "Pairing link", current.link) }) { Text("Copy link") }
+                            OutlinedButton(
+                                onClick = {
+                                    context.startActivity(
+                                        android.content.Intent.createChooser(
+                                            android.content.Intent(android.content.Intent.ACTION_SEND)
+                                                .setType("text/plain")
+                                                .putExtra(android.content.Intent.EXTRA_TEXT, current.link),
+                                            "Share pairing link",
+                                        )
+                                    )
+                                }
+                            ) {
+                                Text("Share")
+                            }
+                        }
+                    }
+                } else
+                    Text(
+                        "This code expired. Generate a new one to pair another device.",
+                        Modifier.padding(16.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                InsetDivider()
+            }
+            NavRow(
+                Icons.Outlined.QrCode2,
+                if (invitation == null) "Generate pairing code" else "Generate a new code",
+                chevron = false,
+            ) {
+                act { rpc ->
+                    // A new invitation replaces the previous unredeemed one.
+                    invitation?.takeIf { previous -> devices.none { it.id == previous.pairId } }?.let {
+                        runCatching { rpc.call("RevokePairing", obj("pairId" to it.pairId.json())) }
+                    }
+                    invitation = PairingInvitation.parse(rpc.call("CreatePairing", obj("label" to PairingInvitation.label().json())))
+                    now = System.currentTimeMillis()
+                }
+            }
+        }
+        HelpText(
+            "Scan this code with Zuse on your other device, or share the link privately. It works once and expires in 10 minutes."
+        )
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            "Paired devices",
+            Modifier.padding(start = 4.dp),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Group {
+            devices.forEachIndexed { index, device ->
+                if (index > 0) InsetDivider()
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(device.displayName, style = MaterialTheme.typography.bodyLarge)
+                        device.pairedAt?.let {
+                            Text(
+                                "Paired ${ComputerStatusText.ago(it * 1000)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    TextButton(enabled = !busy, onClick = { revoking = device }) {
+                        Text("Revoke", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+            if (devices.isEmpty())
+                Text(
+                    if (busy) "Loading…" else "No paired devices",
+                    Modifier.padding(16.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            InsetDivider()
+            NavRow(Icons.Outlined.Refresh, "Refresh devices", chevron = false) { load() }
+        }
+    }
+    revoking?.let { device ->
+        AlertDialog(
+            onDismissRequest = { revoking = null },
+            title = { Text("Revoke ${device.displayName}?") },
+            text = {
+                Text("This device will need to pair again. Revoking this phone may end your current connection.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        revoking = null
+                        act { rpc ->
+                            rpc.call("RevokePairing", obj("pairId" to device.id.json()))
+                            devices = devices.filterNot { it.id == device.id }
+                        }
+                    }
+                ) {
+                    Text("Revoke", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = { TextButton(onClick = { revoking = null }) { Text("Cancel") } },
+        )
     }
 }
 

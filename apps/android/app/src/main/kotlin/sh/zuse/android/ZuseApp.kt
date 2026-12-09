@@ -28,9 +28,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 import sh.zuse.core.*
 
@@ -246,21 +243,11 @@ internal fun ChatsPane(
     var viewMenu by remember { mutableStateOf(false) }
     var actions by remember { mutableStateOf(false) }
     var folded by rememberSaveable { mutableStateOf(listOf<String>()) }
+    // Groups showing every chat instead of the first few.
+    var expanded by rememberSaveable { mutableStateOf(listOf<String>()) }
+    // Each saved computer keeps its own connection, and its lists update themselves over it.
     LaunchedEffect(workspace.devices.toList(), workspace.computers.toList(), workspace.signedIn) {
-        // Returning to the list refreshes in place; only pulling shows the indicator.
-        workspace.refreshComputerInboxes(quiet = true)
-    }
-    // Keep previews and run status fresh while the list is on screen, easing off while it sits
-    // idle. Returning to the list or pulling to refresh starts the schedule over.
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(lifecycle, workspace.inboxRefreshing) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            var attempt = 0
-            while (true) {
-                kotlinx.coroutines.delay(PollSchedule.backoff(attempt++, 30_000, 60_000))
-                workspace.refreshComputerInboxes(quiet = true)
-            }
-        }
+        workspace.syncConnections()
     }
     val places = workspace.places
     val filter = workspace.activePlaceFilter
@@ -323,9 +310,10 @@ internal fun ChatsPane(
                                     workspace.loadArchivedChats()
                                 }
                                 MenuDivider()
-                                workspace
-                                    .chatRows()
-                                    .mapNotNull { it.projectName }
+                                // Named as their groups are, so repeated names read owner/repo.
+                                ChatList.groups(workspace.chatRows(), place = filter)
+                                    .filter { it.title != ChatList.NO_PROJECT }
+                                    .map { it.title }
                                     .distinct()
                                     .forEach { name ->
                                         MenuItem(
@@ -355,6 +343,12 @@ internal fun ChatsPane(
                     contentPadding = PaddingValues(top = 2.dp, bottom = 12.dp),
                 ) {
                     groups.forEach { group ->
+                        val page =
+                            group.page(
+                                folded = group.key in folded,
+                                expanded = group.key in expanded,
+                                keeping = groupSelection(workspace, group, showSelection),
+                            )
                         item(key = "group:${group.key}", contentType = "header") {
                             ProjectHeader(
                                 group.title,
@@ -367,17 +361,22 @@ internal fun ChatsPane(
                                 },
                             )
                         }
-                        items(
-                            if (group.key in folded) emptyList() else group.rows,
-                            key = { it.key },
-                            contentType = { "chat" },
-                        ) { row ->
+                        items(page.rows, key = { it.key }, contentType = { "chat" }) { row ->
                             if (row.archived)
                                 ArchivedChatRow(workspace, row, archive == ArchiveFilter.All)
                             else
                                 ChatListRow(row, showSelection && workspace.isOpen(row)) {
                                     onOpen(row)
                                 }
+                        }
+                        page.toggleTitle?.let { title ->
+                            item(key = "more:${group.key}", contentType = "more") {
+                                ShowMoreRow(title) {
+                                    expanded =
+                                        if (group.key in expanded) expanded - group.key
+                                        else expanded + group.key
+                                }
+                            }
                         }
                     }
                     if (groups.isEmpty())
@@ -412,6 +411,30 @@ internal fun ChatsPane(
                 }
             }
         }
+    }
+}
+
+/** The open chat's row in this group, kept visible when the group is cut short. */
+private fun groupSelection(workspace: WorkspaceViewModel, group: ChatGroup, showSelection: Boolean): String? =
+    if (!showSelection) null else group.rows.firstOrNull { workspace.isOpen(it) }?.key
+
+/** "Show 4 more" under a long project, or "Show less" once it's expanded. */
+@Composable
+private fun ShowMoreRow(title: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth()
+            .padding(horizontal = 8.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .heightIn(min = 40.dp)
+            .padding(start = 44.dp, end = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            title,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -804,10 +827,10 @@ private fun ConversationPane(
     // A finished turn may have renamed the chat; refresh the list behind it quietly.
     LaunchedEffect(workspace.activeTurnId == null) {
         if (workspace.activeTurnId == null && session != null) {
-            workspace.refreshComputerInboxes(quiet = true)
+            workspace.listsMayHaveChanged()
             // Hosts name a chat shortly after its first reply.
             kotlinx.coroutines.delay(6_000)
-            workspace.refreshComputerInboxes(quiet = true)
+            workspace.listsMayHaveChanged()
         }
     }
     val dragging by list.interactionSource.collectIsDraggedAsState()

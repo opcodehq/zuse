@@ -81,8 +81,11 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         private set
 
     var status by mutableStateOf("Not connected")
-    var linkRoute by mutableStateOf<PairedRouteStatus?>(null)
-        private set
+    /** The open link's route: the shared computer connection's, or the focused one's own. */
+    val linkRoute: PairedRouteStatus?
+        get() = sharedConnection()?.route ?: ownRoute
+
+    private var ownRoute by mutableStateOf<PairedRouteStatus?>(null)
 
     var connected by mutableStateOf(false)
         private set
@@ -149,6 +152,27 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     private var launching = true
     private var rpc: RpcClient? = null
 
+    /** [rpc] belongs to a saved computer's connection, which outlives switching chats. */
+    private var rpcShared = false
+
+    /** Lets go of the focused connection; a shared one stays open for its computer. */
+    private fun releaseRpc() {
+        val client = rpc ?: return
+        rpc = null
+        if (!rpcShared) client.close()
+        rpcShared = false
+    }
+
+    /** The focused connection stopped working: replace it, through its computer when shared. */
+    private fun dropRpc() {
+        val client = rpc ?: return
+        if (rpcShared) {
+            rpc = null
+            rpcShared = false
+            sharedConnection()?.takeIf { it.client === client }?.reopen()
+        } else client.close()
+    }
+
     /** Browse reads share the active connection; callers cancel them when leaving a tab. */
     suspend fun browseSnapshot(method: String): JsonElement {
         val client = rpc?.takeIf { it.canonical }
@@ -201,6 +225,12 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 devices.addAll(WireJson.decodeFromString<List<SavedDevice>>(it))
             }
             loadLastSeen()
+            vault.read("computer-routes")?.let {
+                runCatching { WireJson.decodeFromString<Map<String, List<ComputerRoute>>>(it) }
+                    .getOrNull()
+                    ?.let(knownRoutes::putAll)
+            }
+            syncConnections()
             vault.read("new-chat-modes")?.let {
                 checkoutModes.putAll(WireJson.decodeFromString<Map<String, String>>(it))
             }
@@ -431,6 +461,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     .onSuccess {
                         computers.clear()
                         computers.addAll(it)
+                        syncConnections()
                     }
                     .onFailure { error = it.message }
             }
@@ -439,7 +470,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    /** Chats on one computer, loaded over a short-lived connection for the home list. */
+    /** Chats on one computer for the home list, kept current by its connection. */
     data class ComputerInbox(
         val target: Source,
         val label: String,
@@ -451,9 +482,17 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     )
 
     val computerInboxes = mutableStateMapOf<String, ComputerInbox>()
-    private var inboxJob: Job? = null
     var inboxRefreshing by mutableStateOf(false)
         private set
+
+    /** One persistent connection per saved computer, keyed like [places]. */
+    val connections = mutableStateMapOf<String, ComputerConnection>()
+    private var refreshJob: Job? = null
+    private var backgroundJob: Job? = null
+    private val catalogSaves = HashMap<String, Job>()
+
+    /** Addresses each paired computer answered at, by device id. They hold no secrets. */
+    val knownRoutes = mutableStateMapOf<String, List<ComputerRoute>>()
 
     /** The home list's place filter: a place key from [places], or null for every place. */
     var placeFilter by mutableStateOf<String?>(null)
@@ -541,6 +580,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                         chat.branch,
                         ChatList.parseTime(chat.activityAt),
                         archived,
+                        repositoryId = project?.repositoryId,
+                        repository = project?.remoteRepository ?: project?.repositoryId,
                     )
             }
         }
@@ -608,6 +649,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         val session = inbox.archived.firstOrNull { it.id == row.chatId } ?: return@chatAction
         val client =
             if (source == inbox.target && connected && rpc?.canonical == true) null
+            else if (connections[row.placeKey]?.client?.canonical == true) null
             else
                 when (val target = inbox.target) {
                     is Source.Device -> deviceClient(target.device)
@@ -620,7 +662,11 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     else -> throw ClientException("This chat can’t be restored here.")
                 }
         try {
-            CanonicalWorkspace(client ?: requireNotNull(rpc)).setArchived(session.id, false)
+            val active =
+                client
+                    ?: rpc?.takeIf { source == inbox.target && connected }
+                    ?: requireNotNull(connections[row.placeKey]?.client)
+            CanonicalWorkspace(active).setArchived(session.id, false)
         } finally {
             client?.close()
         }
@@ -718,115 +764,148 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 .map { it.label }
 
     fun refreshHome() {
-        refreshComputerInboxes()
+        refreshComputers()
         if (signedIn) refreshCloud()
     }
 
-    /** Reloads every computer's chats; [quiet] refreshes in place without a progress indicator. */
-    fun refreshComputerInboxes(quiet: Boolean = false) {
-        if (!foreground) return
-        inboxJob?.cancel()
+    /**
+     * Gives every saved computer its own connection and drops those no longer saved. Each one
+     * reconnects by itself; nothing here polls.
+     */
+    fun syncConnections() {
         val targets =
-            devices.map { "device:${it.id}" to ComputerInbox(Source.Device(it), it.label) } +
-                linkedComputers.map {
-                    "computer:${it.environmentId}" to
-                        ComputerInbox(Source.Computer(it), it.label ?: "Computer")
-                }
+            devices.map { "device:${it.id}" to (Source.Device(it) as Source) } +
+                linkedComputers.map { "computer:${it.environmentId}" to (Source.Computer(it) as Source) }
+        val wanted = targets.map { it.first }.toSet()
+        connections.keys.filter { it !in wanted }.forEach { key ->
+            connections.remove(key)?.close()
+            catalogSaves.remove(key)?.cancel()
+        }
         val preview = BuildConfig.DEBUG && status.startsWith("Preview")
-        computerInboxes.keys.retainAll(
-            targets.map { it.first }.toSet() + if (preview) setOf("device:preview") else emptySet()
-        )
-        targets.forEach { (key, value) ->
-            if (key !in computerInboxes) computerInboxes[key] = value
-        }
-        if (targets.isEmpty()) {
-            inboxRefreshing = false
-            return
-        }
-        if (!quiet) inboxRefreshing = true
-        val job =
+        computerInboxes.keys.retainAll(wanted + if (preview) setOf("device:preview") else emptySet())
+        targets.forEach { (key, target) ->
+            val existing = connections[key]
+            if (existing != null) {
+                if (existing.target != target) existing.update(target)
+                return@forEach
+            }
+            val connection =
+                ComputerConnection(key, target, viewModelScope, ::dialComputer, connectionEvents)
+            connection.eager = key == currentPlace
+            connections[key] = connection
+            computerInboxes[key] = ComputerInbox(target, placeLabel(target))
             viewModelScope.launch {
-                val limit = kotlinx.coroutines.sync.Semaphore(3)
-                supervisorScope {
-                    targets.forEach { (key, row) ->
-                        launch {
-                            limit.acquire()
-                            var client: RpcClient? = null
-                            try {
-                                // SSH computers may try direct routes before their tunnel.
-                                val budget =
-                                    if ((row.target as? Source.Device)?.device?.ssh != null) 30_000L
-                                    else 12_000L
-                                var archived = emptyList<Session>()
-                                val (projects, chats) =
-                                    withTimeout(budget) {
-                                        client =
-                                            when (val target = row.target) {
-                                                is Source.Device -> deviceClient(target.device)
-                                                is Source.Computer ->
-                                                    cloud.connectEnvironment(
-                                                        target.device.environmentId,
-                                                        DeviceProof()::sign,
-                                                        target.device.canonicalAccount,
-                                                    )
-                                                else -> error("Invalid computer")
-                                            }
-                                        val active = requireNotNull(client)
-                                        if (active.canonical) {
-                                            val workspace = CanonicalWorkspace(active)
-                                            val projects = workspace.projects()
-                                            val live = workspace.runtimeStatuses()
-                                            val (active, stored) = workspace.sessionsWithArchived()
-                                            archived = stored
-                                            projects to active.map { it.copy(status = live[it.id]) }
-                                        } else {
-                                            val projects =
-                                                active.call("workspace.list").decode<List<Project>>()
-                                            projects to
-                                                projects.flatMap {
-                                                    active
-                                                        .call(
-                                                            "session.list",
-                                                            obj("projectId" to it.id.json()),
-                                                        )
-                                                        .decode<List<Session>>()
-                                                }
-                                        }
-                                    }
-                                computerInboxes[key] =
-                                    row.copy(
-                                        projects = projects,
-                                        chats = chats,
-                                        archived = archived,
-                                        reachable = true,
-                                    )
-                                markSeen(key)
-                                // Titles are named by the host after the first reply.
-                                val open = selectedSession
-                                if (row.target == source && open != null)
-                                    chats
-                                        .firstOrNull { it.id == open.id && it.title != open.title }
-                                        ?.let { selectedSession = open.copy(title = it.title) }
-                            } catch (cancelled: CancellationException) {
-                                if (cancelled is TimeoutCancellationException)
-                                    computerInboxes[key] =
-                                        (computerInboxes[key] ?: row).copy(reachable = false)
-                                else throw cancelled
-                            } catch (failure: Throwable) {
-                                failure.message?.let { failures[key] = it }
-                                computerInboxes[key] =
-                                    (computerInboxes[key] ?: row).copy(reachable = false)
-                            } finally {
-                                client?.close()
-                                limit.release()
-                            }
-                        }
+                runCatching {
+                    vault.read("catalog:$key")?.let { WireJson.parseToJsonElement(it) }?.let { saved ->
+                        connection.showSaved(
+                            saved.field("projects").decode(),
+                            saved.field("chats").decode(),
+                        )
                     }
                 }
             }
-        inboxJob = job
-        job.invokeOnCompletion { viewModelScope.launch { if (inboxJob === job) inboxRefreshing = false } }
+            if (foreground) connection.open()
+        }
     }
+
+    /** Pull to refresh: reopens computers that aren't connected and rereads older hosts' lists. */
+    private fun refreshComputers() {
+        syncConnections()
+        if (connections.isEmpty()) return
+        connections.values.forEach { it.refresh() }
+        refreshJob?.cancel()
+        inboxRefreshing = true
+        refreshJob =
+            viewModelScope.launch {
+                try {
+                    withTimeoutOrNull(15_000) {
+                        while (connections.values.any { it.loading }) delay(200)
+                    }
+                } finally {
+                    inboxRefreshing = false
+                }
+            }
+    }
+
+    /** A turn ended, which may have renamed its chat; only hosts without live lists need asking. */
+    fun listsMayHaveChanged() {
+        source?.let { connections[placeKey(it)] }?.takeIf { it.client?.canonical == false }?.refresh()
+    }
+
+    private suspend fun dialComputer(target: Source, onRoute: (PairedRouteStatus) -> Unit): RpcClient =
+        when (target) {
+            is Source.Device -> deviceClient(target.device, onRoute)
+            is Source.Computer ->
+                cloud.connectEnvironment(
+                    target.device.environmentId,
+                    withContext(Dispatchers.IO) { DeviceProof() }::sign,
+                    target.device.canonicalAccount,
+                )
+            is Source.Cloud -> cloud.connect(target.chat.workspaceId)
+        }
+
+    private val connectionEvents =
+        object : ComputerConnection.Listener {
+            override fun changed(connection: ComputerConnection) {
+                val key = connection.key
+                if (connections[key] !== connection) return
+                computerInboxes[key] =
+                    ComputerInbox(
+                        connection.target,
+                        placeLabel(connection.target),
+                        connection.projects,
+                        connection.chats,
+                        connection.archived,
+                        connection.reachable,
+                    )
+                // Titles are named by the host after the first reply.
+                val open = selectedSession
+                if (source?.let(::placeKey) == key && open != null)
+                    connection.chats
+                        .firstOrNull { it.id == open.id && it.title != open.title }
+                        ?.let { selectedSession = open.copy(title = it.title) }
+                if (connection.connected) saveCatalog(connection)
+            }
+
+            override fun connected(connection: ComputerConnection) {
+                markSeen(connection.key)
+            }
+
+            override fun failed(connection: ComputerConnection, failure: Throwable) {
+                failure.message?.let { failures[connection.key] = it }
+            }
+
+            override fun routed(connection: ComputerConnection, route: PairedRouteStatus) {
+                val device = (connection.target as? Source.Device)?.device ?: return
+                if (connection.tunnelled || route.routes.isEmpty()) return
+                val remembered = route.routes.map { it.remembered }.distinct()
+                if (knownRoutes[device.id]?.toSet() == remembered.toSet()) return
+                knownRoutes[device.id] = remembered
+                val snapshot = knownRoutes.toMap()
+                viewModelScope.launch {
+                    runCatching { vault.write("computer-routes", WireJson.encodeToString(snapshot)) }
+                }
+            }
+        }
+
+    /** Keeps a computer's lists so the next launch shows them before it answers. */
+    private fun saveCatalog(connection: ComputerConnection) {
+        val key = connection.key
+        catalogSaves.remove(key)?.cancel()
+        val snapshot =
+            obj(
+                "projects" to WireJson.encodeToJsonElement(connection.projects),
+                "chats" to WireJson.encodeToJsonElement(connection.chats),
+            )
+        catalogSaves[key] =
+            viewModelScope.launch {
+                delay(500)
+                runCatching { vault.write("catalog:$key", snapshot.toString()) }
+            }
+    }
+
+    /** The connection for the place in focus, when it is a saved computer. */
+    private fun sharedConnection(): ComputerConnection? = source?.let { connections[placeKey(it)] }
 
     fun connect(next: Source, initialSession: Session? = null) {
         error = null
@@ -840,11 +919,12 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         timelineJob?.cancel()
         diffJob?.cancel()
         checkpointJob?.cancel()
-        rpc?.close()
-        rpc = null
+        releaseRpc()
         generation = UUID.randomUUID()
         sessionGeneration = UUID.randomUUID()
         source = next
+        // Retries come sooner for the computer in front.
+        connections.forEach { (key, connection) -> connection.eager = key == placeKey(next) }
         val sourceRecord =
             obj(
                 "source" to WireJson.encodeToJsonElement<Source>(next),
@@ -897,19 +977,23 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     error = "Could not restore the previous chat: ${failure.message}"
                 }
                 launching = false
+                var previous: RpcClient? = null
                 while (isActive && foreground && current == generation) {
                     var client: RpcClient? = null
                     var readyAt: Long? = null
+                    // A saved computer's connection is shared: its owner reconnects it.
+                    val shared = source?.let { connections[placeKey(it)] }
                     try {
                         connected = false
                         synced = false
                         status = if (backoff.attempt == 0) "Connecting…" else "Reconnecting…"
-                        linkRoute = null
+                        ownRoute = null
                         client =
-                            when (val target = source) {
+                            if (shared != null) shared.awaitClient(previous).also { previous = it }
+                            else when (val target = source) {
                                 is Source.Device ->
                                     deviceClient(target.device) { route ->
-                                        viewModelScope.launch { linkRoute = route }
+                                        viewModelScope.launch { ownRoute = route }
                                     }
                                 is Source.Cloud -> cloud.connect(target.chat.workspaceId)
                                 is Source.Computer ->
@@ -923,6 +1007,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                         ensureActive()
                         if (current != generation) return@launch
                         rpc = client
+                        rpcShared = shared != null
                         val rows: List<Project> =
                             if (client.canonical) CanonicalWorkspace(client).projects()
                             else client.call("workspace.list").decode()
@@ -991,12 +1076,15 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                         connectionIssue = failure.message
                         source?.let { place -> failure.message?.let { failures[placeKey(place)] = it } }
                         timelineJob?.cancel()
-                        client?.close()
+                        if (shared == null) client?.close()
                         rpc = null
+                        rpcShared = false
                         val healthyFor = readyAt?.let { (System.nanoTime() - it) / 1_000_000 } ?: 0L
-                        delay(backoff.nextDelay(healthyFor))
+                        // A shared connection's owner decides when to try again.
+                        if (shared == null) delay(backoff.nextDelay(healthyFor))
+                        else backoff.nextDelay(healthyFor)
                     } finally {
-                        if (!isActive || current != generation) client?.close()
+                        if ((!isActive || current != generation) && shared == null) client?.close()
                     }
                 }
             }
@@ -1004,7 +1092,11 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun reconnect() {
         if (source != null) {
-            rpc?.close()
+            val shared = sharedConnection()
+            if (shared != null) {
+                releaseRpc()
+                shared.reopen()
+            } else rpc?.close()
             startConnection()
         }
     }
@@ -1014,15 +1106,33 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         foreground = value
         if (!value) {
             persistDraft()
-            inboxJob?.cancel()
             connectionJob?.cancel()
             timelineJob?.cancel()
-            rpc?.close()
-            rpc = null
+            releaseRpc()
             connected = false
             synced = false
             status = "Paused"
-        } else if (source != null) startConnection()
+            // Computers stay connected for a quick return; nothing is checked or retried meanwhile.
+            connections.values.forEach { it.leftForeground() }
+            backgroundJob?.cancel()
+            backgroundJob =
+                viewModelScope.launch {
+                    delay(BACKGROUND_GRACE_MS)
+                    connections.values.forEach { it.close() }
+                }
+        } else {
+            backgroundJob?.cancel()
+            backgroundJob = null
+            connections.values.forEach {
+                if (it.phase == ComputerConnection.Phase.NotConnected) it.open() else it.cameToForeground()
+            }
+            if (source != null) startConnection()
+        }
+    }
+
+    /** The phone joined or lost a network: a new route may answer right away. */
+    fun networkChanged(available: Boolean) {
+        connections.values.forEach { it.networkChanged(available) }
     }
 
     private fun previewTool(
@@ -1070,8 +1180,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun networkRecovered() {
         tunnels.networkChanged()
-        if (foreground && source != null && !connected) reconnect()
-        if (foreground) refreshComputerInboxes(quiet = true)
+        networkChanged(available = true)
+        if (foreground && source != null && !connected && sharedConnection() == null) reconnect()
     }
 
     fun disconnect() {
@@ -1084,8 +1194,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         connectionJob?.cancel()
         timelineJob?.cancel()
         diffJob?.cancel()
-        rpc?.close()
-        rpc = null
+        releaseRpc()
         source = null
         connected = false
         synced = false
@@ -1374,7 +1483,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     if (current == sessionGeneration) {
                         synced = false
                         connectionIssue = failure.message
-                        rpc?.close()
+                        dropRpc()
                     }
                 }
             }
@@ -2237,6 +2346,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         vault.write("devices", WireJson.encodeToString(remaining))
         devices.remove(device)
         lastSeen.remove("device:${device.id}")
+        knownRoutes.remove(device.id)
+        vault.write("catalog:device:${device.id}", null)
+        syncConnections()
     }
 
     fun renameDevice(device: SavedDevice, label: String) = action {
@@ -2249,6 +2361,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         devices.addAll(updated)
         val current = source
         if (current is Source.Device && current.device.id == device.id) source = Source.Device(renamed)
+        syncConnections()
     }
 
     /** Saves [device], replacing any entry for the same computer. */
@@ -2257,6 +2370,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         vault.write("devices", WireJson.encodeToString(updated))
         devices.clear()
         devices.addAll(updated)
+        syncConnections()
     }
 
     fun pair(link: String, label: String, pin: String? = null, done: () -> Unit) = action {
@@ -2354,6 +2468,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 )
             vault.write("devices", WireJson.encodeToString(devices.toList() + device))
             devices.add(device)
+            syncConnections()
             connect(Source.Device(device))
             pairingLink = null
             done()
@@ -2420,6 +2535,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                         token = device.token,
                         http = pinnedHttp(device.certificatePin),
                         pairingLink = lease?.link ?: device.pairingLink,
+                        // Every pairing with this computer shares the addresses that worked; over
+                        // an SSH tunnel the route is the tunnel, so nothing is remembered.
+                        place = if (lease == null) device.environmentId else null,
                         onRoute = routed,
                         onClosed = { lease?.close() },
                     )
@@ -2477,8 +2595,6 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    enum class ComputerState { Connected, Connecting, Reachable, Unreachable, Checking }
-
     data class ComputerStatus(
         val state: ComputerState,
         /** Route in use, such as "Local network", with its round trip when known. */
@@ -2488,41 +2604,75 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         val hint: String? = null,
     )
 
-    /** Status of one place for the Computers screen, combining the open link and the inbox. */
+    /** Status of one place for the Computers screen, from its own connection. */
     fun computerStatus(key: String): ComputerStatus {
         val seen = lastSeen[key]
-        if (currentPlace == key) {
-            if (connected && linkRoute?.state == "reattaching")
-                return ComputerStatus(ComputerState.Connecting, route = "Reconnecting…", lastSeen = seen)
-            if (connected)
-                return ComputerStatus(
+        val connection = connections[key]
+        if (connection == null) {
+            // A computer that isn't saved, such as a test fixture: only the open link knows.
+            if (currentPlace != key) return ComputerStatus(ComputerState.Idle, lastSeen = seen)
+            return when {
+                connected -> ComputerStatus(ComputerState.Connected, ownRoute?.label, ownRoute?.rttMs, seen)
+                connectionIssue != null -> ComputerStatus(ComputerState.Unreachable, lastSeen = seen)
+                else -> ComputerStatus(ComputerState.Connecting, lastSeen = seen)
+            }
+        }
+        val route = connection.route
+        return when (connection.state) {
+            ComputerState.Connected ->
+                ComputerStatus(
                     ComputerState.Connected,
-                    linkRoute?.label ?: (source as? Source.Computer)?.let { "Zuse account" },
-                    linkRoute?.rttMs,
+                    if (connection.tunnelled) RouteClass.Ssh.label
+                    else route?.label ?: (connection.target as? Source.Computer)?.let { "Zuse account" },
+                    route?.rttMs?.takeIf { !connection.tunnelled },
                     seen,
                 )
-            if (reconnecting || status.startsWith("Connecting"))
-                return ComputerStatus(
-                    if (connectionIssue != null) ComputerState.Unreachable else ComputerState.Connecting,
-                    route = if (status.startsWith("Reconnecting")) "Reconnecting…" else null,
+            ComputerState.Connecting ->
+                ComputerStatus(
+                    ComputerState.Connecting,
+                    route = if (connection.interrupted) "Reconnecting…" else null,
                     lastSeen = seen,
-                    hint = connectionIssue?.let { hintFor(key) },
                 )
-        }
-        return when (computerInboxes[key]?.reachable) {
-            true -> ComputerStatus(ComputerState.Reachable, lastSeen = seen)
-            false -> ComputerStatus(ComputerState.Unreachable, lastSeen = seen, hint = hintFor(key))
-            null -> ComputerStatus(ComputerState.Checking, lastSeen = seen)
+            ComputerState.Unreachable ->
+                ComputerStatus(ComputerState.Unreachable, lastSeen = seen, hint = hintFor(key))
+            ComputerState.Idle -> ComputerStatus(ComputerState.Idle, lastSeen = seen)
         }
     }
 
+    /** Whether this phone's own Tailscale (or Headscale, which runs as the system VPN) is on. */
+    val tailscaleOn: Boolean
+        get() = network.vpn
+
+    /** Every address this phone knows for a paired computer, best guess first. */
+    private fun routesFor(device: SavedDevice): List<ComputerRoute> =
+        connections["device:${device.id}"]?.route?.routes?.takeIf { it.isNotEmpty() }
+            ?: knownRoutes[device.id]?.takeIf { it.isNotEmpty() }
+            ?: device.pairingLink?.let(Invitation::parse)?.let {
+                listOf(ComputerRoute(it.routeClass, ComputerRoute.bare(it.host)))
+            }
+            ?: emptyList()
+
+    /** The ways to reach a paired computer, Wi-Fi and Tailscale both listed, and which is in use. */
+    fun routeRows(key: String): List<ComputerRouteRow> {
+        val device = deviceFor(key) ?: return emptyList()
+        if (device.pairingLink == null || (device.ssh != null && device.tunnel)) return emptyList()
+        val connection = connections[key]
+        val current =
+            connection?.route?.takeIf { connection.connected }?.let { RouteClass.from(it.kind, it.label) }
+        return ComputerRouteRow.rows(routesFor(device), current, tailscaleOn)
+    }
+
     private fun hintFor(key: String): String? {
-        val device = devices.firstOrNull { "device:${it.id}" == key } ?: return null
+        val device = devices.firstOrNull { "device:${it.id}" == key }
+            ?: return connections[key]?.problem
         val ssh = device.ssh
+        if (!network.online) return unreachableHint(null)
         if (ssh != null)
-            return if (!network.online) unreachableHint(null)
-            else failures[key] ?: "Can’t reach ${ssh.display}. Check connection to find out why."
-        return unreachableHint(device.pairingLink?.let(Invitation::parse), device.label)
+            return failures[key] ?: "Can’t reach ${ssh.display}. Check connection to find out why."
+        val routes = routesFor(device)
+        if (routes.isEmpty()) return unreachableHint(device.pairingLink?.let(Invitation::parse), device.label)
+        return ComputerStatusText.unreachableTip(routes.map { it.kind }.toSet(), device.label, tailscaleOn)
+            ?: unreachableHint(device.pairingLink?.let(Invitation::parse), device.label)
     }
 
     /** Overall dot for the home header: worst state across saved computers. */
@@ -2533,12 +2683,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             val states = keys.map { computerStatus(it).state }
             return when {
                 ComputerState.Connected in states && ComputerState.Unreachable !in states -> ComputerState.Connected
-                ComputerState.Unreachable in states && states.none {
-                    it == ComputerState.Connected || it == ComputerState.Reachable
-                } -> ComputerState.Unreachable
+                ComputerState.Unreachable in states && ComputerState.Connected !in states -> ComputerState.Unreachable
                 ComputerState.Unreachable in states -> ComputerState.Connecting
-                ComputerState.Connecting in states || ComputerState.Checking in states -> ComputerState.Connecting
-                else -> ComputerState.Reachable
+                ComputerState.Connecting in states -> ComputerState.Connecting
+                else -> ComputerState.Idle
             }
         }
 
@@ -2865,14 +3013,17 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         const val CLOUD_PLACE = ChatList.CLOUD_PLACE
         /** What deleting the account leaves: computers paired directly and how to reach them. */
         private val PAIRING_RECORDS =
-            setOf("devices", "device-id", "ssh-identity", "new-chat-modes", "last-seen")
+            setOf("devices", "device-id", "ssh-identity", "new-chat-modes", "last-seen", "computer-routes")
+        /** How long computers stay connected after leaving the app, for a quick return. */
+        private const val BACKGROUND_GRACE_MS = 120_000L
         private const val DIRECT_BEFORE_SSH_MS = 8_000L
         const val LOOPBACK_LINK =
             "This link only works on that computer. On it, turn on Settings → Devices → Direct connections, or run zuse serve --lan, then create a new link. You can also connect with SSH."
     }
 
     override fun onCleared() {
-        rpc?.close()
+        releaseRpc()
+        connections.values.forEach { it.close() }
         super.onCleared()
     }
 }
