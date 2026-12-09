@@ -85,7 +85,7 @@ In a workspace the delivery also carries the chat creator's personal
 instructions and skills, merged by the server (personal skills replace
 workspace skills with the same name; personal instructions follow the
 workspace's under their own heading). The runtime is unchanged. See
-[workspace accounts](workspace-accounts.md#workspace-environment-secrets-and-defaults).
+[workspace accounts](workspace-accounts.md#machine-recipe-setup-and-secrets).
 
 Files are written atomically, owner-only, never through a link and never
 inside the checkout, so the repository's own `AGENTS.md` stays authoritative

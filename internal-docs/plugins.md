@@ -35,7 +35,7 @@ Management, OAuth ticket completion, discovery, schema lookup and execution all 
 
 The membership lookup is optional metadata. An unavailable lookup preserves the authorized snapshot; it never changes an existing session's workspace or retries a tool in Personal. Account cancellation, sign-out and identity changes still abort or reject the request. Plugin responses are bounded, redirect forwarding is disabled, and another workspace's snapshot cannot replace the requested one.
 
-The sharing columns are added by `plugin-migrate` (`0009_plugins.sql`); run it before deploying this version.
+The sharing columns are added by `plugin-migrate` (`0083_workspace_plugin_sharing.sql`); run it before deploying this version.
 
 ## Local stdio servers
 

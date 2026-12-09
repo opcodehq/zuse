@@ -1,203 +1,160 @@
-# Workspace billing, agreements and financial identity
+# Workspace billing
 
-A workspace (an organization billing owner) has one subscription. The public
-plans are Cloud ($20/month, 33,600 machine minutes) and Cloud Max ($50/month,
-84,000 machine minutes), with a $1 first-week trial once per workspace and pay
-as you go past the allowance up to the monthly cap. Every member's cloud
-computers draw on the workspace's machine minutes; usage stays attributed to
-the member who created each computer (Usage → Team).
+A workspace has one subscription and one pool of machine minutes that every member
+shares. Roles and access are in [workspace accounts](workspace-accounts.md).
 
-Plan changes, checkout, the pay-as-you-go cap, member limits and clearing
-usage holds need billing access: the owner, admin and billing roles. Any other
-role, including roles added later, has no billing permission.
+## Plans
 
-Workspace ownership does not change a processor customer or a Brokeboy financial
-identity. Negotiated platform price and included machine minutes are
-independent. A zero-minute partner subscription can authorize own-machine BYOK
-without hosted compute. Zuse-funded models keep their prepaid `zuse-usd`
-balance; cloud computers never draw on it.
+- **Cloud**: $20/month, 33,600 machine minutes.
+- **Cloud Max**: $50/month, 84,000 machine minutes.
+- A $1 first-week trial, once per workspace.
+- Pay as you go past the allowance, up to the monthly cap the workspace sets.
+
+Members are free; standard plans have no seat charge. Plan changes, checkout, the
+pay-as-you-go cap, member limits and clearing holds need billing access (owner,
+admin or billing). No other role has it, including roles added later.
+
+Zuse-funded models keep their own prepaid `zuse-usd` balance. Cloud computers never
+draw on it.
+
+## Who used the minutes
+
+Settlement (`billing/settlement.rs`) splits each computer's machine time by the
+turn that was running (`billing/turn_attribution.rs`): time while a turn runs counts
+against the member who sent it; time with no turn running counts against the
+member who created the computer. Builds and storage aren't attributed to anyone.
+Usage → Team shows the totals per member.
 
 ## Member limits
 
-Owners, admins and billing members can cap how many machine minutes each member
-uses per billing period. Limits are off by default. A workspace-wide default
-applies to every member; a per-member override replaces it, and an override with
-no minutes means "no limit" for that member. Reads and writes go through
-`GET` and `POST /v1/cloud/billing/member-limits` (RPC
-`CloudBillingMemberLimits` and `CloudBillingMemberLimitsUpdate`, with an
-expected revision). Migration `0077_member_minute_limits.sql` stores the
-limits and each member's machine time per period.
+Owners, admins and billing members can cap each member's machine minutes per
+billing period (`billing/member_limits.rs`, migration
+`0077_member_minute_limits.sql`):
 
-Settlement adds every settled segment's machine time to its creator's period
-total and recomputes that member's hold. A member at their limit cannot start
-or resume cloud computers (`cloud_member_limit_reached`) and the runtime worker
-pauses only their computers; everyone else keeps using the workspace plan.
-Changing the limits recomputes every member hold at once. Totals reset with the
-billing period.
+- off by default;
+- a workspace default applies to every member without their own limit;
+- a per-member override replaces it, and an override with no minutes means no limit.
 
-## Publish and assign a deal
+API: `GET`/`POST /v1/cloud/billing/member-limits` (RPC `CloudBillingMemberLimits`
+and `CloudBillingMemberLimitsUpdate`, with an expected revision).
 
-Install the optional Brokeboy migrations with the existing reviewed schema tool.
-The optional installer now includes workspace agreements, membership journals and
-financial bindings. It never publishes catalog data or migrates customer accounts
-on startup.
+When a member reaches their limit they can't start or resume cloud computers
+(`cloud_member_limit_reached`, shown as "Monthly minute limit reached"), and the
+runtime worker pauses only their computers. Everyone else keeps working. Changing
+the limits recomputes every member's hold at once. Totals reset each billing period.
 
-Create a private processor price and reviewed catalog entry from
-`infra/cloud/workspace-agreement.catalog.example.json`. Its amount is an example,
-not a product default. Publish through `billing-catalog --catalog ...
---expected-revision ...`, preserving all other catalog entries. Custom plans must
-be private and carry no items: no metering, no wallet grant. The included
-machine minutes are host terms, recorded on each projected period.
+## Custom agreements
 
-Copy `infra/cloud/workspace-agreement.example.json`, set the negotiated terms,
-explicit effective date in Unix milliseconds, unique retry key, expected workspace
-revision and audit reason. A new terms version uses a new plan ID; existing terms
-cannot be redefined.
+Custom deals are private plans assigned to one workspace. The price and the included
+machine minutes are set separately; a zero-minute agreement can allow own-machine
+and own-key use without hosted computers.
+
+1. Install the optional billing migrations with the existing schema tool
+   (`python3 infra/cloud/database.py --environment staging apply-brokeboy`). Nothing
+   is published or migrated on startup.
+2. Create a private processor price and a catalog entry from
+   `infra/cloud/workspace-agreement.catalog.example.json` (the amount is only an
+   example). Publish with `billing-catalog --catalog ... --expected-revision ...`,
+   keeping every other catalog entry. Custom plans must be private and carry no
+   metered items or wallet grants.
+3. Copy `infra/cloud/workspace-agreement.example.json` and fill in the terms, the
+   effective date (Unix ms), a unique retry key, the expected revision and an audit
+   reason. Terms are fixed per plan ID; new terms need a new plan ID.
 
 ```
 cargo run -p zuse-cloud-api -- billing-agreement --owner organization:ORG
-cargo run -p zuse-cloud-api -- billing-agreement --owner organization:ORG --terms /path/to/terms.json
-cargo run -p zuse-cloud-api -- billing-agreement --owner organization:ORG --terms /path/to/terms.json --apply
+cargo run -p zuse-cloud-api -- billing-agreement --owner organization:ORG --terms terms.json
+cargo run -p zuse-cloud-api -- billing-agreement --owner organization:ORG --terms terms.json --apply
 ```
 
-The second command previews. For an existing subscriber it calls the processor's
-native subscription preview. Applying an immediate change uses Brokeboy's durable
-subscription update. A future change must use the canonical paid-through date and
-uses a subscription schedule. One pending change per owner prevents competing
-intents; repeat the exact request after an interrupted operation. Processor failure
-never grants a new workspace agreement. Applying to an unpaid pending processor
-change may temporarily deny platform admission until canonical paid entitlement
-projection catches up.
+The first command shows the current agreement, the second previews (including the
+processor's proration for an existing subscriber), the third applies. Immediate
+changes use the durable subscription update; future changes use a subscription
+schedule on the paid-through date. Only one change per workspace can be pending;
+after an interruption, repeat the exact request. A processor failure never grants
+the new agreement.
 
-Ends-at is an explicit non-renewing term. Admission ends at that instant, and native
-maintenance cancels its processor subscription with a stable retry identity. Billing
-and retained data remain readable, and retained storage liabilities remain payable.
-Custom subscriptions cannot enter the unrestricted processor plan-change portal.
+Agreement terms:
 
-`includedMachineMinutes` is the monthly allowance shared by the workspace; a
-yearly agreement's period includes twelve months' worth. Agreement periods stop
-at their allowance (hold reason `allowance-used`); embedded billing has no
-metered pay as you go. `maxConcurrentMachines` limits hosted coding computers
-independently of minutes. Own-machine and BYOK capability checks for explicitly
-assigned deals require a canonical active/paid-through platform entitlement.
-Used-up minutes do not cancel that entitlement. Historical default local
-operation is not newly gated. A workspace without an agreement buys the public
-plans at checkout and has every capability.
+- `includedMachineMinutes`: the monthly allowance (a yearly period includes twelve
+  months' worth). Agreement periods stop at the allowance (hold reason
+  `allowance-used`); there is no pay as you go.
+- `maxConcurrentMachines`: caps running computers, separately from minutes.
+- `endsAt`: a non-renewing end. Admission stops then and the processor subscription
+  is cancelled; billing history and retained data stay readable.
+- `seatPriceMicros`: only on legacy terms. New offers with seat pricing are rejected
+  (`workspace_seat_pricing_unavailable`); old seat lines are still parsed so past
+  charges reconcile.
 
-## Historical seat compatibility
+Custom subscriptions can't use the self-service plan-change portal. A limited
+payment and invoice portal is available only when
+`STRIPE_WORKSPACE_PORTAL_CONFIGURATION` names a configuration with subscription
+updates turned off.
 
-New enterprise and seat-priced offers are outside this rollout. Operator catalog
-publication, agreement assignment/preview and checkout reject seat pricing with
-`workspace_seat_pricing_unavailable`. Partner agreements have only a workspace
-platform fee and the independently configured machine-minute allowance.
+## Moving a personal billing account to a workspace
 
-The adapter retains parsing and canonical reconciliation of previously recorded
-base/seat processor lines so financial recovery cannot discard historical
-liabilities. This compatibility does not expose
-an enterprise checkout or a seat offer in the product. Existing immutable records
-and their financial identities remain readable.
+`billing-workspace-cutover` moves one user's existing billing account, and their
+chats and computers, into a workspace they belong to. It keeps the same processor
+customer and wallet. It is one-way; going back needs its own reviewed migration.
 
-## Explicit personal billing cutover
+Before running it:
 
-No startup or catalog publication moves financial ownership. Configure both the
-original personal account and destination workspace in the Rust/native writer
-allowlists and give both explicit Rust billing ownership. Do not enroll the empty
-destination: doing so would create a second financial identity.
+- add both the user and the workspace to the Rust and native writer allowlists and
+  give both Rust billing ownership. Don't enroll the empty workspace, or it gets a
+  second financial identity;
+- stop or drain every old API and worker version, finish pending wallet
+  reservations and meter exports, and stop the user's hosted computers.
 
-The operator command verifies the original user's active destination WorkOS
-membership and uses that membership to bind migrated private chats. Preview first:
+Preview, then apply with the same arguments plus `--apply --writers-drained`:
 
 ```
-cargo run -p zuse-cloud-api -- billing-workspace-cutover --source USER --workspace organization:ORG --idempotency-key HANDOFF --reason 'Reviewed default workspace adoption'
+cargo run -p zuse-cloud-api -- billing-workspace-cutover --source USER --workspace organization:ORG --idempotency-key HANDOFF --reason 'Reviewed workspace adoption'
 ```
 
-Stop/drain all old API and worker versions, finish pending wallet reservations,
-native operations and meter exports, and stop hosted resources.
-Resolve any existing destination financial state explicitly. Apply with the same
-arguments plus `--apply --writers-drained`. Do not assert writers are drained while
-an older deployment can still write.
+In one PostgreSQL transaction the command checks the user's active membership,
+re-encrypts the database ciphertext under the workspace (needs
+`CLOUD_DATA_ENCRYPTION_KEY` or the runtime vault key), moves stopped resources and
+host accounting, and binds the workspace to the existing financial identity.
+Transcript objects keep their content key, so they don't need rewriting. Late
+processor webhooks are routed to the workspace, and the old personal writer is
+denied from then on. Rerunning a finished cutover returns its receipt.
 
-The handoff takes creation and billing ownership fences, rejects running resources
-and unresolved liabilities, and atomically rekeys host accounting and eligible stopped
-resource ownership. With `CLOUD_DATA_ENCRYPTION_KEY` (or the existing runtime vault
-key fallback), the operator command authenticates and reseals known database
-ciphertext under its destination ownership context before changing ownership.
-The transcript content key stays identical, so retained transcript objects do not
-need rewriting. Admissions, history, preparation logs, inline tool chunks, task
-policies/session metadata/queue/presentation, launch intents and project secrets
-have explicit rewrap contracts. Plaintext environment and machine recipes move
-with their projects. Old runtime and boot credentials and edit leases are retired.
-The command verifies all ciphertext before writing, and its authenticated rewrap,
-resource ownership updates and financial identity binding commit in one PostgreSQL
-transaction. A malformed envelope or another blocker leaves both owners unchanged.
+GitHub links move too when the user is a workspace admin and a freshly verified
+GitHub installation admin, and both owners are in `ZUSE_CLOUD_GITHUB_WRITE_ACCOUNTS`.
+Personal OAuth credentials are left unchanged.
 
-Native GitHub links have a separate optional authority handoff using the existing
-GitHub operator configuration. The original user must also be a destination
-workspace administrator and a freshly verified GitHub installation administrator;
-writable repository subsets do not suffice. The transaction checks OAuth version,
-scope epochs and installation revisions again, moves links, invalidates scope
-epochs and cancels old pending link operations. Personal OAuth credentials remain
-byte-for-byte unchanged. Expired OAuth requires an explicit login first; preview
-never refreshes personal credentials implicitly.
-Configure both source and destination in `ZUSE_CLOUD_GITHUB_WRITE_ACCOUNTS` and
-provide the existing native GitHub App/OAuth configuration to enable this hook.
-Without that authority configuration, existing installation links remain blockers.
+The preview lists anything that blocks the move; any blocker aborts everything:
 
-Preview lists precise remaining blockers: `billing_cutover_data_key_required`,
-`billing_cutover_object_store_rewrap_required` for object-backed tool chunks or
-launch assets, `billing_cutover_provider_grant_retirement_required` for unexpired
-provider grants, `billing_cutover_commands_must_be_drained`,
-`billing_cutover_legacy_message_rewrap_required` for the retired message format,
-and `billing_cutover_legacy_github_authority_required` for links without a verified
-native installation. The command does **not** implement external object rewrites
-or provider artifact ownership transfer: accounts with object-backed tool chunks,
-launch assets, machine images, project cache entries/operations/preparation or
-source bundles remain blocked. Supplying the database encryption key alone cannot
-make those external artifacts portable. Complete a separately reviewed provider or
-object-store handoff before using this command; never delete their receipts or
-relabel their ciphertext to bypass preflight. This boundary does not apply to
-retained transcript objects, whose unchanged content key is explicitly rewrapped.
-Ambiguous creators and old runtime versions remain
-quarantined. Any blocker or ciphertext authentication failure aborts all ownership
-and financial writes. These hooks change neither Brokeboy scopes nor external customer,
-subscription, wallet, grant, movement, reservation or operation identities. A
-workspace-to-financial-owner binding translates every native customer-scoped call.
-Late native webhooks reverse-route to the new host owner. The old personal Rust
-writer and configuration-removal fallback are denied permanently. Repeating the
-same completed handoff returns its receipt; a different destination or intent fails.
+| Blocker | Meaning |
+| --- | --- |
+| `billing_cutover_data_key_required` | no database encryption key configured |
+| `billing_cutover_object_store_rewrap_required` | tool output or launch assets in object storage |
+| `billing_cutover_provider_grant_retirement_required` | unexpired provider grants |
+| `billing_cutover_commands_must_be_drained` | commands still running |
+| `billing_cutover_legacy_message_rewrap_required` | messages in the retired format |
+| `billing_cutover_legacy_github_authority_required` | GitHub links without a verified installation |
 
-This is a one-way ownership handoff requiring an explicit reviewed reverse
-migration, not an environment-variable rollback. Existing invoices and their
-processor-side invoice credit retain their original financial identity.
+The command doesn't move objects held outside the database (object-backed tool
+output, launch assets, machine images, project caches, source bundles). Accounts
+that have them stay blocked until a separate provider or object-store move is done.
+Never delete their receipts or relabel ciphertext to get past the check.
 
-## Model controls
+## Model keys and gateways
 
-Workspace model settings expose personal-first ordering, per-connection priorities,
-model allowlists and an administrator policy governing personal API keys. Personal
-provider subscriptions remain personal. Policy changes are checked during request
-admission and ongoing transport leases. All workspace-owned API keys stay server-side: enrolled hosted tasks receive only
-a purpose-limited proxy credential bound to their creator, original membership,
-runtime generation and credential incarnation, selected key and authority epoch.
-The proxy rechecks these bindings during requests and streaming leases, and supports
-provider model catalogs without returning keys. Personal raw-secret grants reject
-model-restricted or gateway-bound keys so those requests also use the enforcing
-proxy. An upstream key already disclosed by an older runtime requires provider-side
-rotation; expiration of its old Zuse envelope cannot retract a copied provider key.
+Workspace API keys never leave the server. Hosted chats get a proxy credential bound
+to the chat creator, their membership, the runtime generation and the chosen key;
+the proxy rechecks these during requests and while streaming. Editing a gateway or
+revoking a connection ends its leases, and no other key is substituted. A key that
+an older runtime already received has to be rotated at the provider.
 
-Custom gateways use an explicitly selected connection's encrypted secret and a
-configured Messages, Responses or Chat Completions protocol. They require HTTPS on
-port 443. Every outbound operation resolves and pins public DNS addresses, rejects
-private and reserved destinations, disables ambient proxies and redirects, and pins
-the selected credential epoch. No workspace API returns raw keys. Editing a gateway
-or revoking a connection invalidates its active authority lease; no other personal
-key is substituted for the gateway connection.
+Custom gateways speak Messages, Responses or Chat Completions over HTTPS on port 443.
+Each call resolves and pins public DNS addresses, rejects private and reserved
+addresses, and ignores proxies and redirects.
 
-URL/IP rejection is tested for custom HTTPS gateways; no live gateway or
-merchant configuration is certified by these tests.
+## Invoices
 
-Invoice drain checks paginate canonical Stripe invoices beyond the first 100 under
-the verified financial customer. Each page validates customer identity, mode and
-invoice status; identical overlapping rows are deduplicated. Conflicting duplicate
-observations, repeated cursors, malformed pages or more than 100 pages fail closed
-with `workspace_invoice_reconciliation_required` for explicit operator review.
-The read does not forgive unpaid invoices or mutate customer balances.
+Invoice checks before closing or moving an account page through every Stripe invoice
+for the customer, checking customer, mode and status on each page. Conflicting
+duplicates, repeated cursors, malformed pages or more than 100 pages stop with
+`workspace_invoice_reconciliation_required` for an operator to review. The check
+never forgives or changes balances.
