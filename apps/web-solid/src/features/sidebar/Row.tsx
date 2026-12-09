@@ -1,4 +1,5 @@
 import { ActivityRowContent } from "./ActivityRowContent";
+import { registerRowTip, type RowTipInfo } from "./RowHover";
 import { ActivityRowActions } from "./ActivityRowActions";
 import { EntriesMenu } from "./menus";
 import { attentionSupported, changeAttention, chatTarget, openSnoozeDialog, snoozeDialog } from "./attention";
@@ -191,10 +192,22 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
   const statusMark = () => !!label() && !unseenDone();
   const leadsTitle = () => !nested() && statusMark() && !avatarBadge() && !attentionBadge();
   const branch = () => (option("showBranch") ? branchOf(props.chat) : "");
-  const tooltip = () => {
+  // Hover card: the full title, then what the truncated row cannot show. The list shows it (RowHover).
+  const tip = (): RowTipInfo => {
     const s = space();
-    return `${s ? spaceName(s) : "No project"} · ${deviceName(props.chat.deviceId) ?? "Unknown device"}`;
+    const request = pullRequest();
+    const at = time(props.chat.lastMessageAt) || time(props.chat.createdAt);
+    const lines = [
+      [label() === "Input" ? "Needs input" : label(), fullQuiet()].filter(Boolean).join(" · "),
+      `${s ? spaceName(s) : "No project"} · ${deviceName(props.chat.deviceId) ?? "Unknown device"}`,
+      branchOf(props.chat) && `Branch ${branchOf(props.chat)}`,
+      [harnessOf(props.chat), props.chat.config?.model].filter(Boolean).join(" · "),
+      request && `#${request.number} ${request.state} pull request`,
+      at && `Active ${new Date(at).toLocaleString()}`,
+    ];
+    return { title: name(), lines: lines.filter((line): line is string => !!line) };
   };
+  registerRowTip(untrack(id), tip);
   let row!: HTMLDivElement;
   // Where focus goes when the menu closes: the control that opened it, the row button for the keyboard keys.
   let restoreFocus: HTMLElement | null = null;
@@ -219,7 +232,7 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
     >
       {(s) => (
         <span class="sb-avatar-wrap">
-          <ProjectAvatar name={spaceName(s())} remotes={projectRemotes(s())} title={tooltip()} />
+          <ProjectAvatar name={spaceName(s())} remotes={projectRemotes(s())} />
           <Show when={avatarBadge()}>
             <span class="sb-badge" role="img" aria-label="Working"><TerminalSpinner size={10} decorative /></span>
           </Show>
@@ -280,7 +293,7 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
                   <Show
                     when={statusMark()}
                     fallback={
-                      <span class="sb-branch" title={branchOf(props.chat) || undefined}>
+                      <span class="sb-branch">
                         <Icon name="git-state-branch" size={12} />
                       </span>
                     }
@@ -301,7 +314,7 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
                   </Show>
                   {/* Search rows: quiet state stays readable however long the title is. */}
                   <Show when={renaming() !== id() && quiet()}>
-                    {(state) => <span class="sb-row-quiet" title={fullQuiet() ?? state()} aria-label={fullQuiet() ?? state()}>{compactQuiet()}</span>}
+                    {(state) => <span class="sb-row-quiet" aria-label={fullQuiet() ?? state()}>{compactQuiet()}</span>}
                   </Show>
                 </span>
                 <Show when={twoLine()}>
@@ -310,8 +323,8 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
                       {locationLabel(props.chat)}
                       <Show when={branch()}>{(b) => <> · {b()}</>}</Show>
                     </span>
-                    <Show when={harness()}>{provider => <span title={provider()} style={{ display: "inline-flex", color: harnessTint(provider()) ?? undefined }}><Icon name={harnessIcon(provider())} size={11} /></span>}</Show>
-                    <Show when={pullRequest()}>{pr => <span title={`${pr().state} pull request`}>#{pr().number}</span>}</Show>
+                    <Show when={harness()}>{provider => <span style={{ display: "inline-flex", color: harnessTint(provider()) ?? undefined }}><Icon name={harnessIcon(provider())} size={11} /></span>}</Show>
+                    <Show when={pullRequest()}>{pr => <span>#{pr().number}</span>}</Show>
                     <Show when={diff()}>{(d) => <DiffStat additions={d().additions} deletions={d().deletions} />}</Show>
                   </span>
                 </Show>
@@ -355,9 +368,9 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
             </span>
           </>
         }>
-          <ActivityRowContent title={<><Show when={renaming() === id()} fallback={name()}><RenameField chat={props.chat} /></Show><Show when={renaming() !== id() && quiet()}>{state => <span class="sb-row-quiet" title={fullQuiet() ?? state()}>{compactQuiet()}</span>}</Show></>}
+          <ActivityRowContent title={<><Show when={renaming() === id()} fallback={name()}><RenameField chat={props.chat} /></Show><Show when={renaming() !== id() && quiet()}><span class="sb-row-quiet">{compactQuiet()}</span></Show></>}
             metadata={<><Show when={showAvatar() && space()}>{s => <ProjectAvatar name={spaceName(s())} remotes={projectRemotes(s())} />}</Show><span class="sb-activity-project">{locationLabel(props.chat)}</span><Show when={branch()}>{b => <span class="sb-activity-branch">{b()}</span>}</Show><span class="sb-activity-marks"><Show when={pullRequest()}>{pr => <span>#{pr().number}</span>}</Show><Show when={harness()}>{h => <Icon name={harnessIcon(h())} size={12} />}</Show><Icon name={isRemote(props.chat) ? "remote-server" : "dither-monitor"} size={12} /></span></>}
-            age={props.item.shelf === "snoozed" ? compactQuiet() ?? age() : age()} ageTitle={fullQuiet() ?? undefined}
+            age={props.item.shelf === "snoozed" ? compactQuiet() ?? age() : age()}
             status={status() !== "idle" ? <StatusMark chatId={id()} status={status()} /> : undefined} pinned={props.item.shelf === "pinned"}
             button={{ "aria-label": `${title()}${label() ? `, ${label() === "Input" ? "needs input" : label()!.toLowerCase()}` : ""}`, "aria-keyshortcuts": "F2 Shift+F10", "aria-current": selected() ? "page" : undefined, onClick: () => selectChat(id()), onDblClick: () => setRenaming(id()), onKeyDown: (e: KeyboardEvent) => { if (e.key === "F2") { e.preventDefault(); setRenaming(id()); } else if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) { e.preventDefault(); openMenu(); } } }}
             actions={props.item.shelf && !archived() && attentionSupported() ? <ActivityRowActions quiet={props.item.shelf === "snoozed" || props.item.shelf === "settled"}
