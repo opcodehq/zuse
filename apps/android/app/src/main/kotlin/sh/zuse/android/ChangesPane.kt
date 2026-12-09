@@ -136,7 +136,7 @@ fun ChangesPane(workspace: WorkspaceViewModel, openFile: (String) -> Unit) {
 
 /** One file from the checkout, read-only, with line numbers. */
 @Composable
-fun FileContentsPane(workspace: WorkspaceViewModel, path: String) {
+fun FileContentsPane(workspace: WorkspaceViewModel, chatId: String, path: String) {
     var lines by remember(path) { mutableStateOf<List<String>?>(null) }
     var failure by remember(path) { mutableStateOf<String?>(null) }
     var attempt by remember(path) { mutableIntStateOf(0) }
@@ -148,7 +148,9 @@ fun FileContentsPane(workspace: WorkspaceViewModel, path: String) {
         }
         failure = null
         try {
-            lines = workspace.readFile(path)
+            lines =
+                workspace.paneClient?.let { WorkspaceFiles(it, chatId).read(path) }
+                    ?: workspace.readFile(path)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (error: Exception) {

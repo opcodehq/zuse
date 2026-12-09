@@ -321,6 +321,8 @@ private fun PaneSelection(scope: ChatPaneScope) {
     val workspace = scope.workspace
     val tiles = buildList {
         if (workspace.connected) add(ChatPaneTile(ChatPaneKind.Changes, "Changes"))
+        // Files need the current engine protocol.
+        if (workspace.paneClient != null) add(ChatPaneTile(ChatPaneKind.Files, "Files"))
         ChatPaneProviders.tiles.forEach { addAll(it(scope)) }
     }
     LazyColumn(
@@ -475,8 +477,12 @@ private fun ChatPaneContent(scope: ChatPaneScope, pane: ChatPane) {
                     ChangesPane(scope.workspace) { path ->
                         scope.open(ChatPaneKind.File, path, path.substringAfterLast('/'))
                     }
+                pane.kind == ChatPaneKind.Files ->
+                    FilesPane(scope.store.fileTree(pane, scope.chatId), scope.workspace.paneClient.takeIf { scope.workspace.connected }) { entry ->
+                        scope.open(ChatPaneKind.File, entry.path, entry.name)
+                    }
                 pane.kind == ChatPaneKind.File && target != null ->
-                    FileContentsPane(scope.workspace, target)
+                    FileContentsPane(scope.workspace, scope.chatId, target)
                 pane.kind == ChatPaneKind.PullRequest ->
                     PaneUnavailable(
                         pane.kind.icon,

@@ -7,7 +7,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import sh.zuse.core.*
 
-/** Every chat's opened panes, saved between launches. */
+/**
+ * Every chat's opened panes, saved between launches, plus the live pieces behind them (terminal
+ * shells and file trees) for as long as the app runs.
+ */
 class ChatPaneStore(context: Context) {
     private val preferences = context.getSharedPreferences("zuse-chat-panes", Context.MODE_PRIVATE)
 
@@ -37,7 +40,10 @@ class ChatPaneStore(context: Context) {
         return opened ?: ChatPane(kind = kind, target = target, title = title)
     }
 
-    fun close(chat: String, pane: String) = update(chat) { it.close(pane) }
+    fun close(chat: String, pane: String) {
+        fileTrees.remove(pane)
+        update(chat) { it.close(pane) }
+    }
 
     /** Follows the sessions a chat has. */
     fun sync(chat: String, sessions: List<Session>, complete: Boolean) =
@@ -52,6 +58,12 @@ class ChatPaneStore(context: Context) {
         archive = next
         preferences.edit().putString(KEY, next.encode()).apply()
     }
+
+    private val fileTrees = HashMap<String, FileTreeModel>()
+
+    /** The tree behind a Files pane, kept while you look at other pages and chats. */
+    fun fileTree(pane: ChatPane, chat: String): FileTreeModel =
+        fileTrees.getOrPut(pane.id) { FileTreeModel(chat) }
 
     private companion object {
         const val KEY = "chat-panes.v1"
