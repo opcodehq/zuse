@@ -347,6 +347,8 @@ impl EngineRpc {
         );
         let (workspace, session) = computer?;
         *started_computer = Some(workspace.clone());
+        // The app keeps the chat's own row for the new computer's chat.
+        step(MoveStage::Preparing, None, Some(&workspace));
         let capture = capture.map_err(|e| anyhow::anyhow!("{e}"))?;
         // The chat keeps its name there, and the record names where it is
         // going while it moves (the app shows one chat, not two).
