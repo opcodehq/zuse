@@ -196,6 +196,7 @@ fun ChatPaneHost(
         openedCount = deck.panes.size
     }
     Box(modifier) {
+        CompositionLocalProvider(LocalChatPanes provides scope) {
         HorizontalPager(
             state = pager,
             modifier = Modifier.fillMaxSize(),
@@ -220,6 +221,7 @@ fun ChatPaneHost(
                     ChatPanePage.Selection -> PaneSelection(scope)
                 }
             }
+        }
         }
         AnimatedVisibility(
             hint,
@@ -500,6 +502,8 @@ private fun ChatPaneContent(scope: ChatPaneScope, pane: ChatPane) {
                         scope.store.terminal(pane, scope.chatId),
                         scope.workspace.paneClient.takeIf { scope.workspace.connected },
                     )
+                pane.kind == ChatPaneKind.Subagent && target != null ->
+                    SubagentPane(target, scope.workspace.paneClient.takeIf { scope.workspace.connected })
                 pane.kind == ChatPaneKind.Files ->
                     FilesPane(scope.store.fileTree(pane, scope.chatId), scope.workspace.paneClient.takeIf { scope.workspace.connected }) { entry ->
                         scope.open(ChatPaneKind.File, entry.path, entry.name)

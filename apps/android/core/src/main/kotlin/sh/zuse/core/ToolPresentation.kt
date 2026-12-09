@@ -15,18 +15,40 @@ enum class ToolIcon {
     Other,
 }
 
-/** One line of agent activity: what kind of work, and what it touched. */
-data class ToolStep(val label: String, val detail: String, val icon: ToolIcon)
+/**
+ * One line of agent activity: what kind of work, and what it touched. [startsAgent] marks a call that
+ * starts another agent, which the chat shows as its own line.
+ */
+data class ToolStep(
+    val label: String,
+    val detail: String,
+    val icon: ToolIcon,
+    val startsAgent: Boolean = false,
+)
 
 /**
  * Names work the way the desktop does (`zuse_protocol::view`), so a turn reads the same on every
  * device. Rust hosts send a typed call; legacy hosts send a tool name and its raw input.
  */
 object ToolPresentation {
-    private fun oneLine(text: String) = text.trim().split(Regex("\\s+")).joinToString(" ")
+    /** What hosts call a script that runs several agents. */
+    const val WORKFLOW = "Workflow"
+
+    fun oneLine(text: String) = text.trim().split(Regex("\\s+")).joinToString(" ")
 
     private fun step(label: String, detail: String, icon: ToolIcon) =
         ToolStep(label, oneLine(detail), icon)
+
+    private fun agent(label: String, detail: String) =
+        ToolStep(label, oneLine(detail), ToolIcon.Agent, startsAgent = true)
+
+    /** A call that starts an agent, which hosts name "Agent" or "Agent: what it's for". */
+    private fun spawned(name: String): ToolStep? =
+        when {
+            name == "Agent" -> agent("Agent", "")
+            name.startsWith("Agent: ") -> agent("Agent", name.removePrefix("Agent: "))
+            else -> null
+        }
 
     private fun JsonElement.first(vararg keys: String): String =
         keys.firstNotNullOfOrNull { text(it) }.orEmpty()
@@ -63,14 +85,16 @@ object ToolPresentation {
                     ToolIcon.Tasks,
                 )
             }
-            "mcp" -> step("MCP", "${call.first("server")} · ${call.first("tool")}", ToolIcon.Plugin)
+            "mcp" ->
+                spawned(call.first("tool"))
+                    ?: step("MCP", "${call.first("server")} · ${call.first("tool")}", ToolIcon.Plugin)
             else -> {
                 val name = call.first("name")
-                when {
-                    name.startsWith("Agent: ") ->
-                        step("Agent", name.removePrefix("Agent: "), ToolIcon.Agent)
-                    name == "Agent" -> step("Agent", "", ToolIcon.Agent)
-                    else -> step("Tool", name, ToolIcon.Other)
+                when (name) {
+                    WORKFLOW ->
+                        agent("Workflow", call.field("input").first("workflow_name", "name"))
+                    "Wait for agents" -> step("Waited for agents", "", ToolIcon.Agent)
+                    else -> spawned(name) ?: step("Tool", name, ToolIcon.Other)
                 }
             }
         }
@@ -94,7 +118,8 @@ object ToolPresentation {
             "WebFetch" -> step("Fetch", input.first("url"), ToolIcon.Web)
             "WebSearch" -> step("Web", input.first("query"), ToolIcon.Web)
             "TodoWrite" -> step("Todo", "", ToolIcon.Tasks)
-            "Task" -> step("Agent", input.first("description"), ToolIcon.Agent)
+            "Task",
+            "Agent" -> agent("Agent", input.first("description"))
             else -> step("Tool", name, ToolIcon.Other)
         }
     }
@@ -182,6 +207,10 @@ data class TranscriptRow(val message: Message, val result: Message? = null) {
     val failed: Boolean
         get() = message.content.flag("isError") || result?.content?.flag("isError") == true
 
+    /** A call that starts another agent. */
+    val startsAgent: Boolean
+        get() = message.kind == "tool_use" && ToolPresentation.step(message).startsAgent
+
     /** Rust hosts mark a call resolved; legacy hosts send a separate result. */
     val running: Boolean
         get() =
@@ -190,8 +219,11 @@ data class TranscriptRow(val message: Message, val result: Message? = null) {
                 (message.content.field("resolved") as? JsonPrimitive)?.booleanOrNull == false
 }
 
-/** Consecutive activity is one group; narrative messages stand alone. */
-data class TranscriptGroup(val rows: List<TranscriptRow>) {
+/**
+ * Consecutive activity is one group; narrative messages stand alone. Agents started one after
+ * another share a group of their own ([agents]), apart from the other work.
+ */
+data class TranscriptGroup(val rows: List<TranscriptRow>, val agents: Boolean = false) {
     val id: String
         get() = rows.first().id
 
@@ -224,15 +256,43 @@ data class TranscriptGroup(val rows: List<TranscriptRow>) {
                 if (output.index > index && consumed.add(output.value.id))
                     paired[message.id] = output.value
             }
-            val groups = mutableListOf<MutableList<TranscriptRow>>()
+            val groups = mutableListOf<TranscriptGroup>()
+            var activity = mutableListOf<TranscriptRow>()
+            var agents = mutableListOf<TranscriptRow>()
+            fun flushAgents() {
+                if (agents.isEmpty()) return
+                groups += TranscriptGroup(agents, agents = true)
+                agents = mutableListOf()
+            }
+            fun flushActivity() {
+                if (activity.isEmpty()) return
+                groups += TranscriptGroup(activity)
+                activity = mutableListOf()
+            }
             for (message in messages) {
                 if (message.id in consumed || message.kind in hiddenKinds) continue
                 val row = TranscriptRow(message, paired[message.id])
-                if (row.isActivity && groups.lastOrNull()?.lastOrNull()?.isActivity == true)
-                    groups.last().add(row)
-                else groups.add(mutableListOf(row))
+                when {
+                    row.startsAgent -> {
+                        // Agents started one after another share a place, whatever was thought in
+                        // between.
+                        if (agents.isEmpty() || activity.any { !it.isThinking }) {
+                            flushAgents()
+                            flushActivity()
+                        }
+                        agents += row
+                    }
+                    row.isActivity -> activity += row
+                    else -> {
+                        flushAgents()
+                        flushActivity()
+                        groups += TranscriptGroup(listOf(row))
+                    }
+                }
             }
-            return groups.map { TranscriptGroup(it) }
+            flushAgents()
+            flushActivity()
+            return groups
         }
     }
 }

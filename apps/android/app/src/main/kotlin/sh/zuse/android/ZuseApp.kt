@@ -1004,8 +1004,17 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
                     items(
                         groups,
                         key = { it.id },
-                        contentType = { if (it.isActivity) "activity" else it.rows[0].message.kind },
+                        contentType = { if (it.agents) "agents" else if (it.isActivity) "activity" else it.rows[0].message.kind },
                     ) { group ->
+                        if (group.agents) {
+                            val lastUser = groups.indexOfLast { it.rows[0].message.role == "user" }
+                            AgentsView(
+                                group,
+                                live = workspace.activeTurnId != null && groups.indexOf(group) > lastUser,
+                                client = workspace.paneClient.takeIf { workspace.connected },
+                            )
+                            return@items
+                        }
                         if (group.isActivity) {
                             ToolActivityGroup(
                                 group,
@@ -1053,7 +1062,10 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
                     // A running activity line already says what's happening.
                     if (
                         workspace.activeTurnId != null &&
-                            groups.lastOrNull()?.let { it.isActivity && it.hasRunningTool } != true
+                            groups.lastOrNull()?.let {
+                                if (it.agents) SubagentGroup(it, live = true).running
+                                else it.isActivity && it.hasRunningTool
+                            } != true
                     )
                         item("working") {
                             Row(
@@ -1118,8 +1130,11 @@ private fun SessionSnapshot(workspace: WorkspaceViewModel, session: Session) {
         userScrollEnabled = false,
     ) {
         items(groups, key = { it.id }) { group ->
-            if (group.isActivity) ToolActivityGroup(group, live = false)
-            else MessageRow(group.rows[0].message)
+            when {
+                group.agents -> AgentsView(group, live = false, client = null)
+                group.isActivity -> ToolActivityGroup(group, live = false)
+                else -> MessageRow(group.rows[0].message)
+            }
         }
     }
 }

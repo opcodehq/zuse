@@ -7,7 +7,7 @@ class CanonicalTranscript {
     private var entries = linkedMapOf<String, JsonElement>()
     private var initialized = false
     private var renderedSession: String? = null
-    private val rendered = HashMap<String, Pair<JsonElement, List<Message>>>()
+    private val rendered = HashMap<String, Triple<JsonElement, String?, List<Message>>>()
 
     fun interactions(): List<JsonElement> =
         entries.values
@@ -31,10 +31,15 @@ class CanonicalTranscript {
             renderedSession = sessionId
         }
         rendered.keys.retainAll(entries.keys)
+        // The agent working in the chat, as of each entry, for the agents its tools start.
+        var agent: String? = null
         return entries.values.flatMap { entry ->
             val id = requireNotNull(entry.text("id"))
+            agent =
+                entry.array("parts").lastOrNull { it.text("kind") == "agentContext" }?.field("agent")?.text("harness")
+                    ?: agent
             val cached = rendered[id]
-            if (cached != null && cached.first === entry) return@flatMap cached.second
+            if (cached != null && cached.first === entry && cached.second == agent) return@flatMap cached.third
             val rows =
                 entry.array("parts").mapNotNull { part ->
                     val kind = part.text("kind") ?: return@mapNotNull null
@@ -87,6 +92,10 @@ class CanonicalTranscript {
                                             .json(),
                                     "resolved" to part.field("resolved"),
                                     "isError" to part.field("isError"),
+                                    "subagentStatus" to part.field("subagentStatus").takeIf { it != JsonNull },
+                                    "subagentRef" to part.field("subagentRef").takeIf { it != JsonNull },
+                                    "subagentTail" to part.field("subagentTail").takeIf { it != JsonNull },
+                                    "_agent" to agent?.json(),
                                 )
                             }
                             "error" -> obj("_tag" to "text".json(), "text" to part.field("message"))
@@ -99,7 +108,7 @@ class CanonicalTranscript {
                         content,
                     )
                 }
-            rendered[id] = entry to rows
+            rendered[id] = Triple(entry, agent, rows)
             rows
         }
     }

@@ -123,7 +123,7 @@ fun ToolActivityGroup(group: TranscriptGroup, live: Boolean) {
 }
 
 @Composable
-private fun ActivityTitle(text: String, live: Boolean, modifier: Modifier) {
+internal fun ActivityTitle(text: String, live: Boolean, modifier: Modifier) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val style =
         MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Normal, fontSize = 14.sp)
