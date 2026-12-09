@@ -123,11 +123,14 @@ mod browser {
             .iter()
             .filter_map(|v| v.as_string())
             .collect::<Vec<_>>();
+        let resolved_locale = language.resolve(&languages);
+        let eager_cjk = zuse_viewport::language_fonts::is_cjk_locale(resolved_locale)
+            || zuse_viewport::language_fonts::has_cjk_language_tag(&languages);
         if let Some(root) = browser_window
             .document()
             .and_then(|document| document.document_element())
         {
-            let _ = root.set_attribute("lang", language.resolve(&languages).code());
+            let _ = root.set_attribute("lang", resolved_locale.code());
         }
         let application = gpui_platform::application()
             .with_assets(zuse_viewport::assets::Assets)
@@ -158,6 +161,7 @@ mod browser {
                     return;
                 };
                 crate::attachments::install_paste(workspace, cx.to_async());
+                crate::lazy_fonts::init(resolved_locale, cx.to_async(), eager_cjk);
                 if let Some(boot) = web_sys::window()
                     .unwrap()
                     .document()
@@ -168,6 +172,146 @@ mod browser {
                 cx.activate(true);
             });
         APPLICATION.with(|owner| *owner.borrow_mut() = Some(application));
+    }
+}
+
+#[cfg(target_family = "wasm")]
+pub(crate) mod lazy_fonts {
+    use std::cell::RefCell;
+    use std::collections::HashSet;
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen_futures::{JsFuture, spawn_local};
+    use web_sys::Response;
+
+    struct State {
+        async_cx: Option<gpui::AsyncApp>,
+        locale: zuse_i18n::Locale,
+        queued: HashSet<&'static str>,
+        any_requested: bool,
+    }
+
+    thread_local! {
+        static STATE: RefCell<State> = RefCell::new(State {
+            async_cx: None,
+            locale: zuse_i18n::Locale::En,
+            queued: HashSet::new(),
+            any_requested: false,
+        });
+    }
+
+    pub(crate) fn init(locale: zuse_i18n::Locale, async_cx: gpui::AsyncApp, eager: bool) {
+        STATE.with(|cell| {
+            let mut state = cell.borrow_mut();
+            state.locale = locale;
+            state.async_cx = Some(async_cx);
+        });
+        if eager {
+            request_for_locale(locale);
+        }
+    }
+
+    pub(crate) fn set_locale(locale: zuse_i18n::Locale) {
+        STATE.with(|cell| {
+            cell.borrow_mut().locale = locale;
+        });
+        if zuse_viewport::language_fonts::is_cjk_locale(locale) {
+            request_for_locale(locale);
+        }
+    }
+
+    pub(crate) fn maybe_load_for_json(value: &serde_json::Value) {
+        let already = STATE.with(|cell| cell.borrow().any_requested);
+        if already || !json_contains_cjk(value) {
+            return;
+        }
+        let locale = STATE.with(|cell| cell.borrow().locale);
+        request_for_locale(locale);
+    }
+
+    fn json_contains_cjk(value: &serde_json::Value) -> bool {
+        match value {
+            serde_json::Value::String(text) => {
+                zuse_viewport::language_fonts::contains_cjk_script(text)
+            }
+            serde_json::Value::Array(items) => items.iter().any(json_contains_cjk),
+            serde_json::Value::Object(map) => map.values().any(json_contains_cjk),
+            _ => false,
+        }
+    }
+
+    fn request_for_locale(locale: zuse_i18n::Locale) {
+        let (pending, async_cx) = STATE.with(|cell| {
+            let mut state = cell.borrow_mut();
+            let Some(async_cx) = state.async_cx.clone() else {
+                return (Vec::new(), None);
+            };
+            let mut pending = Vec::new();
+            for url in zuse_viewport::language_fonts::asset_urls_for_locale(locale) {
+                if state.queued.insert(url) {
+                    pending.push(url);
+                }
+            }
+            if !pending.is_empty() {
+                state.any_requested = true;
+            }
+            (pending, Some(async_cx))
+        });
+        let Some(async_cx) = async_cx else {
+            return;
+        };
+        if pending.is_empty() {
+            return;
+        }
+        spawn_local(async move {
+            let Some(window) = web_sys::window() else {
+                STATE.with(|cell| {
+                    let mut state = cell.borrow_mut();
+                    for url in &pending {
+                        state.queued.remove(url);
+                    }
+                });
+                return;
+            };
+            let pathname = window.location().pathname().unwrap_or_default();
+            for url in pending {
+                let full_url = zuse_viewport::language_fonts::resolve_asset_url(&pathname, url);
+                let loaded = async {
+                    let val = JsFuture::from(window.fetch_with_str(&full_url))
+                        .await
+                        .ok()?;
+                    let resp: Response = val.dyn_into().ok()?;
+                    if !resp.ok() {
+                        return None;
+                    }
+                    let html = resp
+                        .headers()
+                        .get("content-type")
+                        .ok()
+                        .flatten()
+                        .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("text/html"));
+                    if html {
+                        return None;
+                    }
+                    let buf_promise = resp.array_buffer().ok()?;
+                    let buf = JsFuture::from(buf_promise).await.ok()?;
+                    let bytes = js_sys::Uint8Array::new(&buf).to_vec();
+                    zuse_viewport::language_fonts::is_valid_sfnt_font(&bytes).then_some(bytes)
+                }
+                .await;
+                let Some(bytes) = loaded else {
+                    STATE.with(|cell| {
+                        cell.borrow_mut().queued.remove(url);
+                    });
+                    continue;
+                };
+                let _ = async_cx.update(|cx| {
+                    let _ = cx
+                        .text_system()
+                        .add_fonts(vec![std::borrow::Cow::Owned(bytes)]);
+                    cx.refresh_windows();
+                });
+            }
+        });
     }
 }
 
