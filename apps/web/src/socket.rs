@@ -698,6 +698,7 @@ impl Socket {
             return Ok(false);
         }
         carried.table.borrow_mut().learn(reply.routes.clone());
+        carried.codec = session::Codec::negotiate(&reply.caps);
         let replay = carried
             .resume
             .rewind(reply.received)
@@ -916,22 +917,25 @@ impl Socket {
             }
             enum Next {
                 Frame(Result<Incoming, String>),
+                Decoded(Result<String, String>),
                 Grant(Result<zuse_protocol::managed_connection::Bootstrap, String>),
                 Tick,
             }
+            let has_pending = self.pending_text.is_some();
+            let pending_text = &mut self.pending_text;
             let account = self.account.as_mut().unwrap();
             let incoming = &mut self.incoming;
             let closed = self.closed.clone();
             let event = futures::select! {
-                frame=incoming.next().fuse()=>Next::Frame(match frame {Some(Incoming::Closed)|None=>Err("Account computer connection closed".into()),Some(frame) if !closed.get()=>Ok(frame),_=>Err("Account computer connection closed".into())}),
+                decoded=async {match pending_text.as_mut() {Some(future)=>future.await,None=>futures::future::pending().await}}.fuse()=>Next::Decoded(decoded),
+                frame=async {if has_pending {futures::future::pending().await} else {incoming.next().await}}.fuse()=>Next::Frame(match frame {Some(Incoming::Closed)|None=>Err("Account computer connection closed".into()),Some(frame) if !closed.get()=>Ok(frame),_=>Err("Account computer connection closed".into())}),
                 grant=async {match &mut account.renewal {Some(future)=>future.await,None=>futures::future::pending().await}}.fuse()=>Next::Grant(grant),
                 _=super::connection::delay(1000).fuse()=>Next::Tick,
             };
-            let decoder = self.decoder.clone();
-            let account = self.account.as_mut().unwrap();
-            match event {
+            let text = match event {
                 Next::Tick => continue,
                 Next::Grant(result) => {
+                    let account = self.account.as_mut().unwrap();
                     account.renewal = None;
                     match result {
                         Ok(grant) => {
@@ -956,59 +960,65 @@ impl Socket {
                     account.failures = account.failures.saturating_add(1);
                     account.renew_at = js_sys::Date::now()
                         + ((1u64 << account.failures.min(5)).min(30) * 1000) as f64;
+                    continue;
                 }
-                Next::Frame(result) => {
-                    let text = match result? {
-                        Incoming::Text(text) => text,
-                        Incoming::Binary(bytes) => decode_compressed_bytes(decoder, bytes).await?,
-                        Incoming::Closed => return Err("Account computer connection closed".into()),
-                    };
-                    let account = self.account.as_mut().unwrap();
-                    // Control headers are small single-line frames; batched RPC traffic carries newlines.
-                    if !text.contains('\n')
-                        && let Ok(value) = serde_json::from_str::<
-                            zuse_protocol::managed_connection::Control,
-                        >(&text)
-                    {
-                        if let Some(protocol) = value.protocol {
-                            if protocol != zuse_protocol::managed_connection::PROTOCOL {
-                                return Err("Invalid account control protocol".into());
-                            }
-                            if let Some(nonce) = value.pong {
-                                if account
-                                    .pong
-                                    .as_ref()
-                                    .is_none_or(|(expected, _)| expected != nonce)
-                                {
-                                    return Err("Invalid computer heartbeat".into());
-                                }
-                                account.pong = None;
-                                account.ping_at = js_sys::Date::now() + 20000.;
-                                continue;
-                            }
-                            let (grant, _) = account
-                                .awaiting
-                                .take()
-                                .ok_or("Unexpected account acknowledgement")?;
-                            let until = ack(&text, &grant, true)?;
-                            if until <= account.until {
-                                return Err("Account authorization did not renew".into());
-                            }
-                            account.until = until;
-                            account.failures = 0;
-                            account.renew_at = js_sys::Date::now()
-                                + zuse_protocol::managed_connection::renew_in_ms(
-                                    until,
-                                    js_sys::Date::now() as i64,
-                                )
-                                .ok_or("Account authorization expired")?
-                                    as f64;
-                            continue;
-                        }
+                Next::Decoded(decoded) => {
+                    self.pending_text = None;
+                    decoded?
+                }
+                Next::Frame(result) => match result? {
+                    Incoming::Text(text) => text,
+                    Incoming::Binary(bytes) => {
+                        let decoder = self.decoder.clone();
+                        self.pending_text =
+                            Some(decode_compressed_bytes(decoder, bytes).boxed_local());
+                        continue;
                     }
-                    return Ok(text);
+                    Incoming::Closed => return Err("Account computer connection closed".into()),
+                },
+            };
+            let account = self.account.as_mut().unwrap();
+            // Control headers are small single-line frames; batched RPC traffic carries newlines.
+            if !text.contains('\n')
+                && let Ok(value) =
+                    serde_json::from_str::<zuse_protocol::managed_connection::Control>(&text)
+            {
+                if let Some(protocol) = value.protocol {
+                    if protocol != zuse_protocol::managed_connection::PROTOCOL {
+                        return Err("Invalid account control protocol".into());
+                    }
+                    if let Some(nonce) = value.pong {
+                        if account
+                            .pong
+                            .as_ref()
+                            .is_none_or(|(expected, _)| expected != nonce)
+                        {
+                            return Err("Invalid computer heartbeat".into());
+                        }
+                        account.pong = None;
+                        account.ping_at = js_sys::Date::now() + 20000.;
+                        continue;
+                    }
+                    let (grant, _) = account
+                        .awaiting
+                        .take()
+                        .ok_or("Unexpected account acknowledgement")?;
+                    let until = ack(&text, &grant, true)?;
+                    if until <= account.until {
+                        return Err("Account authorization did not renew".into());
+                    }
+                    account.until = until;
+                    account.failures = 0;
+                    account.renew_at = js_sys::Date::now()
+                        + zuse_protocol::managed_connection::renew_in_ms(
+                            until,
+                            js_sys::Date::now() as i64,
+                        )
+                        .ok_or("Account authorization expired")? as f64;
+                    continue;
                 }
             }
+            return Ok(text);
         }
     }
 }

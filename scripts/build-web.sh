@@ -34,7 +34,11 @@ if [[ "${1:-}" != "--wasm" ]]; then
     fi
     bun run build
     if [[ "${ZUSE_WEB_PRECOMPRESS:-1}" != "0" ]]; then
-        node ../../scripts/precompress-web.mjs "$output"
+        if command -v node >/dev/null; then
+            node ../../scripts/precompress-web.mjs "$output"
+        else
+            bun ../../scripts/precompress-web.mjs "$output"
+        fi
     fi
     exit 0
 fi
