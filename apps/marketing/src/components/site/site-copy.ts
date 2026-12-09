@@ -2,7 +2,16 @@ import { isWebsiteLocale, type WebsiteLocale } from "@/i18n/registry";
 
 /** Header, footer and language UI strings. English matches the original design. */
 export interface SiteCopy {
-	nav: { product: string; pricing: string; docs: string; blog: string; changelog: string };
+	nav: {
+		product: string;
+		useCases: string;
+		resources: string;
+		pricing: string;
+		docs: string;
+		blog: string;
+		changelog: string;
+		menu: string;
+	};
 	mainNav: string;
 	language: string;
 	/** `{n}` is the star count. */
@@ -39,7 +48,7 @@ export interface SiteCopy {
 
 export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 	en: {
-		nav: { product: "Product", pricing: "Pricing", docs: "Docs", blog: "Blog", changelog: "Changelog" },
+		nav: { product: "Product", useCases: "Use cases", resources: "Resources", menu: "Menu", pricing: "Pricing", docs: "Docs", blog: "Blog", changelog: "Changelog" },
 		mainNav: "Main",
 		language: "Language",
 		githubStars: "Star Zuse on GitHub ({n} stars)",
@@ -72,7 +81,7 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 		dismissSuggestion: "Dismiss language suggestion",
 	},
 	fr: {
-		nav: { product: "Produit", pricing: "Tarifs", docs: "Docs", blog: "Blog", changelog: "Nouveautés" },
+		nav: { product: "Produit", useCases: "Cas d'usage", resources: "Ressources", menu: "Menu", pricing: "Tarifs", docs: "Docs", blog: "Blog", changelog: "Nouveautés" },
 		mainNav: "Navigation principale",
 		language: "Langue",
 		githubStars: "Mettre une étoile à Zuse sur GitHub ({n} étoiles)",
@@ -105,7 +114,7 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 		dismissSuggestion: "Ignorer la suggestion de langue",
 	},
 	de: {
-		nav: { product: "Produkt", pricing: "Preise", docs: "Docs", blog: "Blog", changelog: "Changelog" },
+		nav: { product: "Produkt", useCases: "Anwendungsfälle", resources: "Ressourcen", menu: "Menü", pricing: "Preise", docs: "Docs", blog: "Blog", changelog: "Changelog" },
 		mainNav: "Hauptnavigation",
 		language: "Sprache",
 		githubStars: "Zuse auf GitHub einen Stern geben ({n} Sterne)",
@@ -138,7 +147,7 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 		dismissSuggestion: "Sprachvorschlag schließen",
 	},
 	"zh-Hans": {
-		nav: { product: "产品", pricing: "定价", docs: "文档", blog: "博客", changelog: "更新日志" },
+		nav: { product: "产品", useCases: "使用场景", resources: "资源", menu: "菜单", pricing: "定价", docs: "文档", blog: "博客", changelog: "更新日志" },
 		mainNav: "主导航",
 		language: "语言",
 		githubStars: "在 GitHub 上为 Zuse 加星（{n} 颗星）",
@@ -171,7 +180,7 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 		dismissSuggestion: "关闭语言建议",
 	},
 	"zh-Hant": {
-		nav: { product: "產品", pricing: "定價", docs: "文件", blog: "部落格", changelog: "更新日誌" },
+		nav: { product: "產品", useCases: "使用情境", resources: "資源", menu: "選單", pricing: "定價", docs: "文件", blog: "部落格", changelog: "更新日誌" },
 		mainNav: "主導覽",
 		language: "語言",
 		githubStars: "在 GitHub 上為 Zuse 加星（{n} 顆星）",
@@ -204,7 +213,7 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 		dismissSuggestion: "關閉語言建議",
 	},
 	ja: {
-		nav: { product: "製品", pricing: "料金", docs: "ドキュメント", blog: "ブログ", changelog: "変更履歴" },
+		nav: { product: "製品", useCases: "ユースケース", resources: "リソース", menu: "メニュー", pricing: "料金", docs: "ドキュメント", blog: "ブログ", changelog: "変更履歴" },
 		mainNav: "メインナビゲーション",
 		language: "言語",
 		githubStars: "GitHub で Zuse にスターする（{n} スター）",
@@ -237,7 +246,7 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 		dismissSuggestion: "言語の提案を閉じる",
 	},
 	ko: {
-		nav: { product: "제품", pricing: "요금", docs: "문서", blog: "블로그", changelog: "변경 내역" },
+		nav: { product: "제품", useCases: "활용 사례", resources: "리소스", menu: "메뉴", pricing: "요금", docs: "문서", blog: "블로그", changelog: "변경 내역" },
 		mainNav: "기본 메뉴",
 		language: "언어",
 		githubStars: "GitHub에서 Zuse에 스타 주기 (스타 {n}개)",

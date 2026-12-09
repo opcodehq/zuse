@@ -2,11 +2,13 @@ import { useRef } from "react";
 import { Brand, type BrandName } from "./brands";
 import { Mascot } from "./Mascots";
 import { AndroidRun, IosRun } from "./PhoneDuo";
-import { progress, useLoop } from "./use-loop";
+import { useLoop } from "./use-loop";
+import "./platform.css";
 
-// Everything around the agents, as four lit tiles: an automation firing, the
-// plugins wired into Zuse, a cloud computer working while the laptop sleeps,
-// Zappers running a whole roadmap, and the run on iPhone and Android.
+// Everything around the agents, as a bento of four tiles from the shared tile
+// system (src/styles/tiles.css): an automation's trigger, run and result; the
+// connected tools with one of them sending work in; a Zapper splitting a goal
+// into threads; and the run on iPhone and Android.
 
 type Copy = { title: string; body: string };
 type TileId = "automations" | "plugins" | "zappers" | "mobile";
@@ -21,206 +23,181 @@ export default function PlatformGrid({ tiles }: { tiles: Copy[] }) {
 		mobile: <Mobile />,
 	};
 	return (
-		<div className="pg">
+		<div className="tiles tiles-bento pg">
 			{ORDER.map((id, i) => (
-				<article key={id} className="pg-cell" data-tile={id}>
-					<header className="pg-head">
-						<TileIcon id={id} />
+				<article key={id} className="tile" data-tile={id}>
+					<div className="tile-copy">
 						<h3>{tiles[i].title}</h3>
-					</header>
-					<div className="pg-stage">
-						<div className="pg-ground" />
-						{scenes[id]}
+						<p>{tiles[i].body}</p>
 					</div>
-					<p className="pg-body">{tiles[i].body}</p>
+					<div className="tile-art">{scenes[id]}</div>
 				</article>
 			))}
 		</div>
 	);
 }
 
-function TileIcon({ id }: { id: TileId }) {
-	const paths: Record<TileId, React.ReactNode> = {
-		automations: <path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z" />,
-		plugins: (
-			<>
-				<path d="M9 2v5M15 2v5" />
-				<path d="M6 7h12v4a6 6 0 0 1-12 0V7Z" />
-				<path d="M12 17v5" />
-			</>
-		),
-		zappers: (
-			<>
-				<rect x="4" y="5" width="16" height="15" rx="5" />
-				<path d="M9.5 11v2.5M14.5 11v2.5" />
-			</>
-		),
-		mobile: (
-			<>
-				<rect x="6" y="2" width="12" height="20" rx="3" />
-				<path d="M10.5 18.5h3" />
-			</>
-		),
-	};
+/** One of the bento's pictures on its own, for the product pages. */
+export function PlatformScene({ id }: { id: TileId }) {
+	const Scene = { automations: Automations, plugins: Plugins, zappers: Zappers, mobile: Mobile }[id];
 	return (
-		<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-			{paths[id]}
-		</svg>
-	);
-}
-
-function Check({ size = 11 }: { size?: number }) {
-	return (
-		<svg viewBox="0 0 16 16" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-			<path d="m3.5 8.5 3 3 6-7" />
-		</svg>
-	);
-}
-
-/* Automations: a trigger fires, the run walks down to its action, and the
-   result lands in the run log. The trigger changes every loop. */
-
-const TRIGGERS = [
-	{ icon: "clock", label: "Every weekday at 9:00 AM", run: "Quarantined 3 flaky specs", pr: 512 },
-	{ icon: "sentry", label: "New Sentry issue in checkout", run: "Fixed TypeError in cart.ts", pr: 513 },
-	{ icon: "hook", label: "POST /hooks/release-cut", run: "Drafted release notes for 2.8", pr: 514 },
-] as const;
-
-function Automations() {
-	const root = useRef<HTMLDivElement>(null);
-	const { t, loop, still } = useLoop(root, 7000);
-	const trigger = TRIGGERS[loop % TRIGGERS.length];
-	const fired = t > 700;
-	const travel = progress(t, 900, 2000);
-	const working = t > 2000 && t < 4200;
-	const done = t > 4200;
-	const logged = t > 4600;
-	const past = TRIGGERS[(loop + TRIGGERS.length - 1) % TRIGGERS.length];
-
-	return (
-		<div ref={root} className="pg-card pg-auto" data-fading={(!still && t > 6600) || undefined}>
-			<div className="pg-auto-title">
-				<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
-					<path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z" />
-				</svg>
-				Triage on autopilot
-				<span className="pg-pill ml-auto">
-					<span className="pg-live" /> Active
-				</span>
-			</div>
-			<div className="pg-label">Trigger</div>
-			<div className="pg-row" data-lit={fired || undefined}>
-				{trigger.icon === "sentry" ? (
-					<img src="/brands/sentry.svg" alt="" width="14" height="14" className="rounded-[3px]" />
-				) : trigger.icon === "clock" ? (
-					<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
-						<circle cx="8" cy="8" r="6" />
-						<path d="M8 4.5V8l2.2 1.4" />
-					</svg>
-				) : (
-					<span className="pg-mono-ico">{"{}"}</span>
-				)}
-				<span key={trigger.label} className="pg-swap">
-					{trigger.label}
-				</span>
-			</div>
-			<div className="pg-wire">
-				<span className="pg-spark" style={{ top: `${travel * 100}%`, opacity: travel > 0 && travel < 1 ? 1 : 0 }} />
-			</div>
-			<div className="pg-label">Action</div>
-			<div className="pg-row" data-lit={working || done || undefined}>
-				<Brand name="claude" size={13} />
-				<span className="truncate">{trigger.run}</span>
-				<span className="ml-auto flex items-center">
-					{working ? <span className="pg-spin" /> : done ? <span className="pg-ok"><Check /></span> : null}
-				</span>
-			</div>
-			<div className="pg-log">
-				<div className="pg-log-row" data-on={logged || undefined}>
-					<span className="pg-ok"><Check size={10} /></span>
-					<span className="truncate">Opened PR #{trigger.pr}</span>
-					<span className="pg-faint ml-auto">just now</span>
-				</div>
-				<div className="pg-log-row" data-on>
-					<span className="pg-ok"><Check size={10} /></span>
-					<span className="truncate">Opened PR #{past.pr}</span>
-					<span className="pg-faint ml-auto">2h ago</span>
-				</div>
+		<div className="pg pg-solo" data-tile={id}>
+			<div className="tile-art">
+				<Scene />
 			</div>
 		</div>
 	);
 }
 
-/* Plugins: the tools Zuse connects to, orbiting the app. Every few seconds
-   one of them sends something in and a toast says what. */
+const Check = ({ size = 10 }: { size?: number }) => (
+	<svg viewBox="0 0 16 16" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+		<path d="m3.5 8.5 3 3 6-7" />
+	</svg>
+);
 
-type Orbiter = { brand?: BrandName; img?: string; label: string };
-const INNER: Orbiter[] = [
-	{ brand: "slack", label: "Slack" },
-	{ brand: "linear", label: "Linear" },
-	{ brand: "github", label: "GitHub" },
-];
-const OUTER: Orbiter[] = [
-	{ img: "/brands/notion.png", label: "Notion" },
-	{ img: "/brands/sentry.svg", label: "Sentry" },
-	{ img: "/brands/figma.jpg", label: "Figma" },
-	{ img: "/brands/vercel.png", label: "Vercel" },
-	{ brand: "gitlab", label: "GitLab" },
-	{ img: "/brands/supabase.jpg", label: "Supabase" },
-];
-const EVENTS: { from: Orbiter; text: string }[] = [
-	{ from: INNER[0], text: "@zuse picked up a request in #feature-requests" },
-	{ from: INNER[1], text: "ENG-142 moved to In Review" },
-	{ from: OUTER[1], text: "Issue resolved by PR #418" },
-	{ from: OUTER[0], text: "Spec linked to the run as context" },
-	{ from: INNER[2], text: "Review comment addressed on #479" },
-];
+const PrIcon = ({ size = 16 }: { size?: number }) => (
+	<svg viewBox="0 0 16 16" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+		<circle cx="4.5" cy="3.5" r="1.5" />
+		<circle cx="4.5" cy="12.5" r="1.5" />
+		<circle cx="11.5" cy="12.5" r="1.5" />
+		<path d="M4.5 5v6M11.5 11V7a2 2 0 0 0-2-2H8" />
+	</svg>
+);
 
-function OrbitIcon({ o }: { o: Orbiter }) {
+/* ---------- Automations ---------- */
+
+const TRIGGERS = [
+	{ icon: "clock", label: "Every weekday at 9:00 AM", run: "Quarantined 3 flaky specs", pr: 512 },
+	{ icon: "sentry", label: "New Sentry issue in checkout", run: "Fixed the TypeError in cart.ts", pr: 513 },
+	{ icon: "hook", label: "Release branch cut", run: "Drafted release notes for 2.8", pr: 514 },
+] as const;
+
+function TriggerIcon({ icon }: { icon: (typeof TRIGGERS)[number]["icon"] }) {
+	if (icon === "sentry") return <span className="pg-sentry" style={{ width: 16, height: 16 }} />;
+	if (icon === "clock")
+		return (
+			<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+				<circle cx="8" cy="8" r="6" />
+				<path d="M8 4.5V8l2.2 1.4" />
+			</svg>
+		);
 	return (
-		<span className="pg-orb" title={o.label}>
-			{o.brand ? (
-				<Brand name={o.brand} size={20} color={o.brand === "github" ? "#0d0d0e" : undefined} />
-			) : (
-				<img src={o.img} alt="" width="40" height="40" />
-			)}
-		</span>
+		<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+			<circle cx="5" cy="4" r="1.6" />
+			<circle cx="5" cy="12" r="1.6" />
+			<circle cx="11" cy="6" r="1.6" />
+			<path d="M5 5.6v4.8M11 7.6c0 2.4-2 2.8-4.4 3.6" />
+		</svg>
 	);
+}
+
+function Automations() {
+	const root = useRef<HTMLDivElement>(null);
+	const { t, loop, still } = useLoop(root, 7600);
+	const trigger = TRIGGERS[loop % TRIGGERS.length];
+	const fired = t > 500;
+	const reached = t > 1300;
+	const done = t > 3600;
+	const opened = t > 4300;
+
+	return (
+		<div ref={root} className="pa pg-fade" data-fading={(!still && t > 7200) || undefined}>
+			<div className="pa-title">
+				<span className="pa-live" />
+				<b>Triage on autopilot</b>
+				<span>Active</span>
+			</div>
+			<ol className="pa-steps">
+				<li className="pa-step fill" data-lit={fired || undefined} style={{ "--fill": reached ? 1 : 0 } as React.CSSProperties}>
+					<span className="pa-icon">
+						<TriggerIcon icon={trigger.icon} />
+					</span>
+					<span key={trigger.label} className="pa-v pg-rise">
+						{trigger.label}
+					</span>
+					<span className="pa-k">When</span>
+				</li>
+				<li className="pa-step fill" data-lit={(reached && !done) || undefined} data-idle={!reached || undefined} style={{ "--fill": done ? 1 : 0 } as React.CSSProperties}>
+					<span className="pa-icon">
+						<Brand name="claude" size={16} />
+					</span>
+					<span className="pa-v">{reached ? trigger.run : "Claude Code is waiting"}</span>
+					<span className="pa-k">
+						{done ? (
+							<span className="pg-check">
+								<Check />
+							</span>
+						) : reached ? (
+							<span className="pg-spin" />
+						) : (
+							"Then"
+						)}
+					</span>
+				</li>
+				<li className="pa-step fill" data-idle={!opened || undefined}>
+					<span className="pa-icon">
+						<PrIcon />
+					</span>
+					<span className="pa-v">{opened ? `Opened PR #${trigger.pr}` : "Pull request"}</span>
+					<span className="pa-k">{opened ? "just now" : "Result"}</span>
+				</li>
+			</ol>
+		</div>
+	);
+}
+
+/* ---------- Plugins ---------- */
+
+type Tool = { id: string; label: string; brand?: BrandName };
+// Flat marks only (no app-icon tiles), so the row reads as one family in both
+// themes. Sentry has no Brand entry: it is drawn as a mask in the ink color.
+const TOOLS: Tool[] = [
+	{ id: "slack", label: "Slack", brand: "slack" },
+	{ id: "linear", label: "Linear", brand: "linear" },
+	{ id: "github", label: "GitHub", brand: "github" },
+	{ id: "sentry", label: "Sentry" },
+	{ id: "notion", label: "Notion", brand: "notion" },
+	{ id: "gitlab", label: "GitLab", brand: "gitlab" },
+];
+const EVENTS: { tool: string; text: string }[] = [
+	{ tool: "slack", text: "@zuse picked up a request in #bugs" },
+	{ tool: "linear", text: "ENG-142 moved to In Review" },
+	{ tool: "sentry", text: "Checkout error resolved by PR #418" },
+	{ tool: "notion", text: "Q4 spec attached as context" },
+	{ tool: "github", text: "Review comment addressed on #479" },
+];
+
+function ToolMark({ tool, size }: { tool: Tool; size: number }) {
+	if (tool.brand) return <Brand name={tool.brand} size={size} />;
+	return <span className="pg-sentry" style={{ width: size, height: size }} />;
 }
 
 function Plugins() {
 	const root = useRef<HTMLDivElement>(null);
-	const { loop } = useLoop(root, 2600);
+	const { loop } = useLoop(root, 2800);
 	const event = EVENTS[loop % EVENTS.length];
+	const from = TOOLS.find((tool) => tool.id === event.tool) ?? TOOLS[0];
 	return (
-		<div ref={root} className="pg-plugins">
-			<div className="pg-ring pg-ring-outer">
-				{OUTER.map((o, i) => (
-					<span key={o.label} className="pg-slot" style={{ "--a": `${(360 / OUTER.length) * i}deg` } as React.CSSProperties}>
-						<OrbitIcon o={o} />
+		<div ref={root} className="pp">
+			<div className="pp-grid" aria-hidden="true">
+				{TOOLS.map((tool) => (
+					<span key={tool.id} className="pp-mark raised" data-on={tool.id === event.tool || undefined} title={tool.label}>
+						<ToolMark tool={tool} size={26} />
 					</span>
 				))}
 			</div>
-			<div className="pg-ring pg-ring-inner">
-				{INNER.map((o, i) => (
-					<span key={o.label} className="pg-slot" style={{ "--a": `${(360 / INNER.length) * i + 30}deg` } as React.CSSProperties}>
-						<OrbitIcon o={o} />
-					</span>
-				))}
-			</div>
-			<div className="pg-core">
-				<Brand name="zuse" size={26} color="#0d0d0e" />
-			</div>
-			<div key={loop} className="pg-toast">
-				<OrbitIcon o={event.from} />
-				<span className="truncate">{event.text}</span>
+			<div key={loop} className="pp-event pg-rise">
+				<span className="pp-event-mark raised">
+					<ToolMark tool={from} size={14} />
+				</span>
+				<span className="pp-event-text">{event.text}</span>
+				<span className="pp-event-when">now</span>
 			</div>
 		</div>
 	);
 }
 
-/* Zappers: one goal in, a coordinator splits it into threads across agents,
-   the threads come back as pull requests, and "Merge all" lands them. */
+/* ---------- Zappers ---------- */
 
 const THREADS: { title: string; agent: BrandName; prs: number }[] = [
 	{ title: "Search filters by date range", agent: "claude", prs: 2 },
@@ -229,8 +206,8 @@ const THREADS: { title: string; agent: BrandName; prs: number }[] = [
 	{ title: "Rate limit headers on the API", agent: "opencode", prs: 2 },
 ];
 
-const MergeIcon = ({ size = 13 }: { size?: number }) => (
-	<svg viewBox="0 0 16 16" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+const MergeIcon = () => (
+	<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
 		<circle cx="4.5" cy="3.5" r="1.5" />
 		<circle cx="4.5" cy="12.5" r="1.5" />
 		<circle cx="11.5" cy="8" r="1.5" />
@@ -238,94 +215,80 @@ const MergeIcon = ({ size = 13 }: { size?: number }) => (
 	</svg>
 );
 
-const PrIcon = () => (
-	<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
-		<circle cx="4.5" cy="3.5" r="1.5" />
-		<circle cx="4.5" cy="12.5" r="1.5" />
-		<circle cx="11.5" cy="12.5" r="1.5" />
-		<path d="M4.5 5v6M11.5 11V7a2 2 0 0 0-2-2H8" />
-	</svg>
-);
-
+// Every row is on screen from the first frame, so the tile reads at a glance:
+// one goal, four threads on four agents, then their pull requests landing.
 function Zappers() {
 	const root = useRef<HTMLDivElement>(null);
-	const { t, still } = useLoop(root, 9600);
-	const shown = THREADS.filter((_, i) => t > 900 + i * 320).length;
-	const doneAt = (i: number) => 2800 + i * 950;
-	const asking = t > 3300 && t < 5000;
-	const prs = THREADS.reduce((n, th, i) => n + (t > doneAt(i) ? th.prs : 0), 0);
-	const ready = t > doneAt(THREADS.length - 1) + 300;
-	const pressed = t > 7400 && t < 7700;
-	const merged = t > 7700;
-	const state = merged ? "Shipped" : asking ? "Needs you" : ready ? "Ready" : "Delegating";
+	const { t, still } = useLoop(root, 10000);
+	const ASK = 2;
+	const doneAt = [1800, 2800, 4600, 3600];
+	const asking = t > 2200 && t < 4000;
+	const finished = THREADS.filter((_, i) => t > doneAt[i]).length;
+	const prs = THREADS.reduce((n, th, i) => n + (t > doneAt[i] ? th.prs : 0), 0);
+	const ready = finished === THREADS.length;
+	const pressed = t > 6200 && t < 6450;
+	const merged = t > 6450;
+
 	return (
-		<div ref={root} className="zz" data-fading={(!still && t > 9200) || undefined}>
-			<div className="zz-crew">
-				<Mascot kind="cube" size={58} delay={0.4} className="zz-m1" />
-				<Mascot kind="bolt" size={112} className="zz-m2" />
-				<Mascot kind="drop" size={54} delay={0.9} className="zz-m3" />
+		<div ref={root} className="pz pg-fade" data-fading={(!still && t > 9600) || undefined}>
+			<div className="pz-goal fill" data-lit>
+				<Mascot kind="bolt" size={26} bare />
+				<span className="pz-goal-copy">
+					<span className="pz-goal-who">Pebble split this goal across your agents</span>
+					<span className="pz-goal-text">Ship everything in the Q4 roadmap</span>
+				</span>
 			</div>
-			<div className="pg-card zz-card">
-				<div className="zz-head">
-					<Mascot kind="bolt" size={22} bare />
-					<span className="zz-name">Pebble</span>
-					<span className="zz-tag">Zapper</span>
-					<span className="zz-state" data-state={state}>
-						<span className="zz-dot" />
-						{state}
-					</span>
-				</div>
-				<div className="zz-ask">
-					<span className="zz-ask-avatar">
-						<Brand name="boxd" size={11} color="#f4f4f5" />
-					</span>
-					<span className="truncate">Ship everything in the Q4 roadmap</span>
-				</div>
-				<div className="zz-meta">
-					<span>Read q4-roadmap.md</span>
-					<span>·</span>
-					<span>{shown} threads</span>
-				</div>
-				<div className="zz-threads">
-					{THREADS.map((th, i) => {
-						const done = t > doneAt(i);
-						return (
-							<div key={th.title} className="zz-thread" data-on={i < shown || undefined}>
-								<span className="zz-agent">
-									<Brand name={th.agent} size={14} />
-								</span>
-								<span className="truncate">{th.title}</span>
-								<span className="zz-status">
-									{i === 2 && asking ? (
-										<span className="zz-badge">1</span>
-									) : done ? (
-										<span className="zz-prs">
-											<PrIcon />
-											{th.prs}
-										</span>
-									) : (
+			<ul className="pz-threads">
+				{THREADS.map((th, i) => {
+					const done = t > doneAt[i];
+					const state = done ? "done" : i === ASK && asking ? "ask" : "work";
+					return (
+						<li key={th.title} className="pz-thread fill" data-state={state}>
+							<span className="pz-agent">
+								<Brand name={th.agent} size={16} />
+							</span>
+							<span className="pz-title">{th.title}</span>
+							<span className="pz-status">
+								{state === "done" ? (
+									<span key="done" className="pz-prs pg-rise">
+										<PrIcon size={12} />
+										{th.prs} {th.prs === 1 ? "PR" : "PRs"}
+									</span>
+								) : state === "ask" ? (
+									<span key="ask" className="pz-ask pg-rise">
+										Needs you
+									</span>
+								) : (
+									<span key="work" className="pz-work">
 										<span className="pg-spin" />
-									)}
-								</span>
-							</div>
-						);
-					})}
-				</div>
-				<div className="zz-foot">
-					<span className="zz-count">
-						<b>{prs}</b> PRs ready
-					</span>
-					<span className="zz-merge" data-ready={ready || undefined} data-pressed={pressed || undefined} data-merged={merged || undefined}>
-						<MergeIcon />
-						{merged ? "Merged" : "Merge all"}
-					</span>
-				</div>
+										Working
+									</span>
+								)}
+							</span>
+						</li>
+					);
+				})}
+			</ul>
+			<div className="pz-foot">
+				<span>
+					{merged ? (
+						"Shipped to main"
+					) : (
+						<>
+							<b>{prs}</b> pull requests ready
+						</>
+					)}
+				</span>
+				<span className="pz-merge" data-ready={(ready && !merged) || undefined} data-pressed={pressed || undefined} data-merged={merged || undefined}>
+					{merged ? <Check size={12} /> : <MergeIcon />}
+					{merged ? "Merged" : "Merge all"}
+				</span>
 			</div>
 		</div>
 	);
 }
 
-/* Mobile: the same run on an iPhone and an Android phone, drawn from the apps. */
+/* ---------- Mobile ---------- */
 
 function Mobile() {
 	return (

@@ -1,6 +1,7 @@
 import { useRef } from "react";
 import { BRANDS, Brand, type BrandName } from "./brands";
 import { progress, useLoop } from "./use-loop";
+import "./delegate.css";
 
 // Tag @zuse, get work back: three cards on one clock. Someone mentions @zuse
 // where the work is, an agent picks it up on a cloud computer, and a pull
@@ -101,147 +102,116 @@ export default function DelegateFlow({ cards }: { cards: Copy[] }) {
 	const ready = t > 8900;
 
 	const fading = !still && (t > LOOP - 600 || t < 250);
-	const active = !sent ? 0 : !reviewing ? 1 : 2;
 
 	return (
-		<div ref={root} className="dl" data-fading={fading || undefined}>
-			{/* Assign from anywhere */}
-			<Tile copy={cards[0]} active={active === 0} beam={t > 2800 && t < 3600}>
-				<div className="dl-card">
-					<div className="dl-card-head">
-						<span className="dl-source" key={run.source}>
-							<Brand name={run.source} size={15} />
-						</span>
-						<span className="dl-mono">{run.where}</span>
-					</div>
-					<div className="dl-msg">
-						<span className="dl-avatar dl-avatar-boxd" title="boxd">
-							<Brand name="boxd" size={14} color="#f4f4f5" />
-						</span>
-						<div className="min-w-0">
-							<div className="dl-who">
-								{run.who} <span className="dl-time">2:34 PM</span>
-							</div>
-							<p className="dl-text">
-								<span className="dl-mention">@zuse</span> {typed}
-								{!sent && <span className="dl-caret" />}
-							</p>
+		<div ref={root} className="tiles tiles-3 dl" data-fading={fading || undefined}>
+			{/* Assign from anywhere: the mention, then Zuse's reply */}
+			<Tile copy={cards[0]}>
+				<div className="dl-where">
+					<span className="dl-source" key={run.source}>
+						<Brand name={run.source} size={15} />
+					</span>
+					<span>{run.where}</span>
+				</div>
+				<div className="dl-msg fill" data-lit={(sent && !replied) || undefined}>
+					<span className="dl-avatar dl-avatar-boxd" title="boxd">
+						<Brand name="boxd" size={13} color="#f4f4f5" />
+					</span>
+					<div className="min-w-0">
+						<div className="dl-who">
+							{run.who} <span className="dl-time">2:34 PM</span>
 						</div>
+						<p className="dl-text">
+							<span className="dl-mention">@zuse</span> {typed}
+							{!sent && <span className="dl-caret" />}
+						</p>
 					</div>
-					<div className="dl-reply" data-on={replied || undefined}>
-						<span className="dl-avatar dl-avatar-zuse">
-							<Brand name="zuse" size={12} />
-						</span>
-						<div className="min-w-0">
-							<div className="dl-who">
-								Zuse <span className="dl-app">APP</span>
-							</div>
-							<p className="dl-text">
-								On it. Running {BRANDS[run.agent].label} in the cloud.
-							</p>
-						</div>
+				</div>
+				<div className="dl-msg fill dl-reply" data-on={replied || undefined}>
+					<span className="dl-avatar dl-avatar-zuse">
+						<Brand name="zuse" size={12} />
+					</span>
+					<div className="min-w-0">
+						<div className="dl-who">Zuse</div>
+						<p className="dl-text">On it. Running {BRANDS[run.agent].label} in the cloud.</p>
 					</div>
 				</div>
 			</Tile>
 
-			{/* Any agent, in the cloud */}
-			<Tile copy={cards[1]} active={active === 1} beam={t > 5200 && t < 6000}>
-				<div className="dl-card">
-					<div className="dl-card-head">
-						<Brand name="zuse" size={13} />
-						<span className="dl-title">{run.title}</span>
+			{/* Any agent, in the cloud: the agent is picked, the computer boots */}
+			<Tile copy={cards[1]}>
+				<div className="dl-where">
+					<Brand name="zuse" size={13} />
+					<span className="truncate">{run.title}</span>
+				</div>
+				<div className="dl-picker">
+					<div className="dl-picker-rail" style={{ transform: `translateY(${-offset}px)` }}>
+						{PICKER.map((name, i) => (
+							<div key={name} className="dl-pick" data-on={(picking && roll === 1 && i === pick) || undefined}>
+								<Brand name={name} size={15} />
+								{BRANDS[name].label}
+							</div>
+						))}
 					</div>
-					<div className="dl-picker">
-						<div className="dl-picker-rail" style={{ transform: `translateY(${-offset}px)` }}>
-							{PICKER.map((name, i) => (
-								<div key={name} className="dl-pick" data-on={(picking && roll === 1 && i === pick) || undefined}>
-									<Brand name={name} size={15} />
-									{BRANDS[name].label}
-								</div>
-							))}
-						</div>
-						<span className="dl-picker-frame" />
-						<span className="dl-status" data-on={picking || undefined}>
-							{booted ? <span className="dl-shimmer">thinking…</span> : <span className="dl-shimmer">booting…</span>}
-						</span>
-					</div>
-					<div className="dl-vm">
-						<span className="dl-dot" data-on={picking || undefined} />
-						<span>Ubuntu 24.04 · 8 vCPU · 16 GB</span>
-						<span className="dl-clock">
-							{String(Math.floor(seconds / 60)).padStart(2, "0")}:{String(seconds % 60).padStart(2, "0")}
-						</span>
-					</div>
+					<span className="dl-picker-frame" data-on={(picking && roll === 1) || undefined} />
+				</div>
+				<div className="dl-vm fill" data-lit={booted || undefined}>
+					<span className="dl-dot" data-on={picking || undefined} />
+					<span className="truncate">{booted ? "Working on a cloud computer" : picking ? "Booting a cloud computer" : "Ubuntu 24.04 · 8 vCPU"}</span>
+					<span className="dl-clock">
+						{String(Math.floor(seconds / 60)).padStart(2, "0")}:{String(seconds % 60).padStart(2, "0")}
+					</span>
 				</div>
 			</Tile>
 
-			{/* Review what comes back */}
-			<Tile copy={cards[2]} active={active === 2}>
-				<div className="dl-card">
-					<div className="dl-card-head">
-						<Brand name={run.source === "gitlab" ? "gitlab" : "github"} size={15} />
-						<span className="dl-title">{run.title}</span>
-						<span className="dl-mono ml-auto">#{run.pr}</span>
-					</div>
-					<div className="dl-diff">
+			{/* Review what comes back: the pull request fills in and turns green */}
+			<Tile copy={cards[2]}>
+				<div className="dl-where">
+					<Brand name={run.source === "gitlab" ? "gitlab" : "github"} size={15} />
+					<span className="truncate">{run.title}</span>
+					<span className="dl-mono">#{run.pr}</span>
+				</div>
+				<div className="dl-steps">
+					{run.steps.map((label, i) => {
+						const state = !reviewing || i > stage ? "todo" : i < stage || ready ? "done" : "now";
+						return (
+							<div key={label} className="dl-step fill" data-state={state}>
+								<span className="dl-step-icon">
+									{state === "done" ? (
+										<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+											<path d="m3.5 8.5 3 3 6-7" />
+										</svg>
+									) : state === "now" ? (
+										<span className="dl-spin" />
+									) : null}
+								</span>
+								<span className="truncate">{label}</span>
+							</div>
+						);
+					})}
+				</div>
+				<div className="dl-foot">
+					<span className="dl-diff">
 						<span className="dl-add">+{Math.round(run.add * (reviewing ? count : 0))}</span>
 						<span className="dl-del">−{Math.round(run.del * (reviewing ? count : 0))}</span>
-						<span className="dl-files">{reviewing ? `${Math.max(1, Math.round(4 * count))} files` : "0 files"}</span>
-					</div>
-					<div className="dl-steps">
-						{run.steps.map((label, i) => {
-							const state = !reviewing || i > stage ? "todo" : i < stage || ready ? "done" : "now";
-							return (
-								<div key={label} className="dl-step" data-state={state}>
-									<span className="dl-step-icon">
-										{state === "done" ? (
-											<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-												<path d="m3.5 8.5 3 3 6-7" />
-											</svg>
-										) : state === "now" ? (
-											<span className="dl-spin" />
-										) : null}
-									</span>
-									{label}
-									{state === "now" && "…"}
-								</div>
-							);
-						})}
-					</div>
-					<div className="dl-merge" data-on={ready || undefined}>
-						<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
-							<circle cx="4.5" cy="3.5" r="1.5" />
-							<circle cx="4.5" cy="12.5" r="1.5" />
-							<circle cx="11.5" cy="8" r="1.5" />
-							<path d="M4.5 5v6M4.5 5c0 3 7 0 7 1.5" />
-						</svg>
+					</span>
+					<span className="dl-merge" data-on={ready || undefined}>
 						{ready ? "Ready to merge" : "Waiting for checks"}
-					</div>
+					</span>
 				</div>
 			</Tile>
 		</div>
 	);
 }
 
-function Tile({
-	copy,
-	active,
-	beam,
-	children,
-}: {
-	copy: Copy;
-	active: boolean;
-	beam?: boolean;
-	children: React.ReactNode;
-}) {
+function Tile({ copy, children }: { copy: Copy; children: React.ReactNode }) {
 	return (
-		<div className="dl-col">
-			<h3 className="text-ink text-lg font-medium tracking-[-0.02em]">{copy.title}</h3>
-			<p className="text-muted mt-1.5 max-w-[36ch] text-[15px] leading-relaxed">{copy.body}</p>
-			<div className="dl-tile" data-active={active || undefined}>
-				{children}
-				{beam !== undefined && <span className="dl-beam" data-on={beam || undefined} />}
+		<div className="tile">
+			<div className="tile-copy">
+				<h3>{copy.title}</h3>
+				<p>{copy.body}</p>
 			</div>
+			<div className="tile-art dl-art">{children}</div>
 		</div>
 	);
 }
