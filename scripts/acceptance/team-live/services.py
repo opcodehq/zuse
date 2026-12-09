@@ -105,7 +105,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def answer(self, status, data=None, kind="application/json", **headers):
-        if self.command == "HEAD" or status in (202, 204, 304):
+        if status in (202, 204, 304):
             data = b""
         elif kind == "application/json":
             data = json.dumps(data).encode()
@@ -117,7 +117,8 @@ class Handler(BaseHTTPRequestHandler):
         for name, value in headers.items():
             self.send_header(name.replace("_", "-"), value)
         self.end_headers()
-        self.wfile.write(data)
+        if self.command != "HEAD":
+            self.wfile.write(data)
 
     def do_request(self):
         server = self.server.services
