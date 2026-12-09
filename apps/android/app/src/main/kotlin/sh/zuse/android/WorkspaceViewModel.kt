@@ -67,6 +67,13 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     /** What cloud chats' next messages run on; a cloud computer refuses changes to a chat. */
     private var cloudChoices = CloudChatChoices()
     private var modelChange: Job? = null
+    /** Follow-ups waiting for the agent to finish its turn, as the chat's computer keeps them. */
+    var queue by mutableStateOf(MessageQueue())
+        private set
+    /** Queued messages being steered, sent or removed. */
+    val actingOnQueue = mutableStateListOf<String>()
+    /** Cloud chats whose runtime only takes commands through the cloud API. */
+    private val admittedWorkspaces = HashSet<String>()
     val branches = mutableStateListOf<Branch>()
     val patches = mutableStateListOf<Patch>()
     val pending = mutableStateListOf<PendingMessage>()
@@ -1360,6 +1367,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         olderSequence = null
         activeTurnId = null
         interactions = emptyList()
+        queue = MessageQueue()
+        actingOnQueue.clear()
         paging = false
         sending = false
         uploading = false
@@ -1446,6 +1455,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                                 }
                                 throw ClientException("Runtime status stream ended. Reconnecting…")
                             }
+                            launch { followQueue(client, session.id, current) }
                             val canonicalTranscript = CanonicalTranscript()
                             client
                                 .stream(
@@ -1635,7 +1645,16 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         draftRevision++
         val submittedInputs = inputsSnapshot().copy(draft = "")
         try {
-            val item = PendingMessage(uuid(), uuid(), session.id, text.trim(), attachments = refs)
+            // Written while the agent works, it waits in the chat's queue for the turn to end.
+            val item =
+                PendingMessage(
+                    uuid(),
+                    uuid(),
+                    session.id,
+                    text.trim(),
+                    attachments = refs,
+                    followUp = activeTurnId != null && rpc?.canonical != false,
+                )
             val archive =
                 vault.updateMetadata(key) {
                     it.copy(
@@ -1697,9 +1716,17 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     pending.clear()
                     pending.addAll(archive.pending)
                     try {
-                        if (client.canonical)
-                            CanonicalWorkspace(client)
-                                .send(item, cloudChoices.takeIf { source is Source.Cloud })
+                        if (client.canonical) {
+                            val workspace = CanonicalWorkspace(client)
+                            deliver(
+                                workspace.runCommand(item, cloudChoices.takeIf { source is Source.Cloud }),
+                                session.id,
+                                "send-${item.messageId}",
+                                workspace,
+                                queued = item.followUp,
+                            )
+                            if (item.followUp) refreshCloudQueue(session.id, current)
+                        }
                         else client.call("messages.send", item.payload)
                     } catch (failure: Exception) {
                         if (failure is CancellationException || RequestOutcome.uncertain(failure))
@@ -1932,11 +1959,131 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         return result
     }
 
+    /**
+     * Sends one session command. A cloud chat whose runtime only takes server-admitted commands gets
+     * it through the cloud API instead; the first refusal switches that workspace over. A [queued]
+     * run waits for the agent to finish its turn.
+     */
+    private suspend fun deliver(
+        command: JsonElement,
+        chatId: String,
+        commandId: String,
+        workspace: CanonicalWorkspace,
+        queued: Boolean = false,
+    ) {
+        val cloudWorkspace = (source as? Source.Cloud)?.chat?.workspaceId
+        if (cloudWorkspace != null && cloudWorkspace in admittedWorkspaces) {
+            admit(command, chatId, commandId, cloudWorkspace, queued)
+            return
+        }
+        try {
+            if (queued) workspace.queueMessage(chatId, command) else workspace.queue(chatId, command)
+        } catch (failure: Exception) {
+            if (failure is CancellationException || cloudWorkspace == null) throw failure
+            if (!CloudTaskCommands.requiresAdmission(failure)) throw failure
+            admittedWorkspaces.add(cloudWorkspace)
+            admit(command, chatId, commandId, cloudWorkspace, queued)
+        }
+    }
+
+    private suspend fun admit(
+        command: JsonElement,
+        chatId: String,
+        commandId: String,
+        workspaceId: String,
+        queued: Boolean,
+    ) {
+        cloud.submitTaskCommand(
+            workspaceId,
+            if (queued) CloudTaskCommands.queue(commandId, chatId, command)
+            else CloudTaskCommands.request(commandId, chatId, command),
+        )
+    }
+
+    /**
+     * Keeps [queue] up to date while the chat is open. A computer streams it; the cloud's is read
+     * again now and then, and more often while something in it can change. Never throws: a host
+     * without a queue just shows none.
+     */
+    private suspend fun followQueue(client: RpcClient, sessionId: String, current: UUID) {
+        val workspaceId = (source as? Source.Cloud)?.chat?.workspaceId
+        while (currentCoroutineContext().isActive && current == sessionGeneration) {
+            if (workspaceId != null) {
+                refreshCloudQueue(sessionId, current)
+                delay(if (activeTurnId != null || queue.rows.isNotEmpty()) 3_000 else 15_000)
+                continue
+            }
+            try {
+                client.stream("WatchQueue", obj("chatId" to sessionId.json())).collect { frame ->
+                    if (current != sessionGeneration) throw CancellationException()
+                    val fresh = MessageQueue.parse(frame)
+                    if (fresh != queue) queue = fresh
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {}
+            delay(5_000)
+        }
+    }
+
+    private suspend fun refreshCloudQueue(sessionId: String, current: UUID) {
+        val workspaceId = (source as? Source.Cloud)?.chat?.workspaceId ?: return
+        val fresh =
+            try {
+                cloud.messageQueue(workspaceId, sessionId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return
+            }
+        if (current == sessionGeneration && selectedSession?.id == sessionId && fresh != queue)
+            queue = fresh
+    }
+
+    /** Steers, sends or removes a waiting message; true once it has left the queue. */
+    suspend fun act(action: QueueAction, row: MessageQueue.Row): Boolean {
+        val client = rpc ?: return false
+        val session = selectedSession ?: return false
+        if (row.id in actingOnQueue) return false
+        val current = sessionGeneration
+        actingOnQueue.add(row.id)
+        try {
+            val workspaceId = (source as? Source.Cloud)?.chat?.workspaceId
+            if (workspaceId == null) return CanonicalWorkspace(client).act(action, row, session.id)
+            cloud.submitTaskCommand(workspaceId, CloudTaskCommands.act(action, row, uuid(), session.id))
+            if (current == sessionGeneration) queue = queue.copy(rows = queue.rows.filterNot { it.id == row.id })
+            return true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            if (current == sessionGeneration) {
+                error = failure.message ?: "The queued message could not be changed."
+                refreshCloudQueue(session.id, current)
+            }
+            return false
+        } finally {
+            if (current == sessionGeneration) actingOnQueue.remove(row.id)
+        }
+    }
+
+    fun actOnQueue(action: QueueAction, row: MessageQueue.Row) = action { act(action, row) }
+
+    /** Takes a waiting message back into the composer, ahead of anything typed since. */
+    fun rewrite(row: MessageQueue.Row) = action {
+        val current = sessionGeneration
+        if (!act(QueueAction.Remove, row) || current != sessionGeneration) return@action
+        val typed = draft.trim()
+        draft = if (typed.isEmpty()) row.text else row.text + "\n\n" + draft
+        draftRevision++
+        scheduleInputs()
+        focusComposer = true
+    }
+
     fun stop() = action {
         val session = selectedSession ?: return@action
         rpc?.takeIf { it.canonical }
             ?.let {
-                CanonicalWorkspace(it).stop(session.id)
+                deliver(CanonicalWorkspace.interruptCommand, session.id, uuid(), CanonicalWorkspace(it))
                 return@action
             }
         val turn = activeTurnId ?: return@action
@@ -2160,8 +2307,12 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 val interaction =
                     interactions.firstOrNull { it.text("id") == id }
                         ?: throw ClientException("This question is no longer pending.")
-                CanonicalWorkspace(client)
-                    .answer(session.id, id, interaction.array("questions"), answers)
+                deliver(
+                    CanonicalWorkspace.answerCommand(id, interaction.array("questions"), answers),
+                    session.id,
+                    uuid(),
+                    CanonicalWorkspace(client),
+                )
                 return@action
             }
         rpc?.call(

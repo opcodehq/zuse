@@ -140,6 +140,8 @@ data class PendingMessage(
     val attachments: List<JsonElement> = emptyList(),
     /** Why the host or this app refused the message. A refused message was certainly not sent. */
     val rejected: String? = null,
+    /** Written while the agent was working: it waits in the chat's queue for the turn to end. */
+    val followUp: Boolean = false,
 ) {
     val payload
         get() =

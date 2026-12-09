@@ -318,3 +318,108 @@ fun ModelTrigger(name: String, enabled: Boolean = true, onClick: () -> Unit) {
         )
     }
 }
+
+
+/**
+ * Above the composer: follow-ups waiting for the agent to finish. Each can go into the running turn
+ * (or be sent now when none runs), back into the composer, or away.
+ */
+@Composable
+fun QueuedMessages(workspace: WorkspaceViewModel) {
+    val rows = workspace.queue.rows
+    androidx.compose.animation.AnimatedVisibility(rows.isNotEmpty()) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier =
+                Modifier.fillMaxWidth()
+                    .padding(start = 12.dp, end = 12.dp, top = 6.dp)
+                    .border(.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(18.dp))
+                    .semantics { contentDescription = "Queued messages" },
+        ) {
+            LazyColumn(Modifier.heightIn(max = 46.dp * 3.5f)) {
+                items(rows, key = { it.id }) { row ->
+                    QueuedRow(workspace, row)
+                    if (row.id != rows.lastOrNull()?.id)
+                        HorizontalDivider(
+                            Modifier.padding(start = 40.dp),
+                            thickness = .5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .6f),
+                        )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QueuedRow(workspace: WorkspaceViewModel, row: MessageQueue.Row) {
+    val busy = row.id in workspace.actingOnQueue
+    val online = workspace.connected
+    val title =
+        row.text.trim().replace('\n', ' ').ifEmpty {
+            if (row.files == 1) "1 file" else "${row.files} files"
+        }
+    Row(
+        Modifier.fillMaxWidth().height(46.dp).padding(start = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            Modifier.weight(1f)
+                .fillMaxHeight()
+                // Its files can't come back into the composer.
+                .clickable(
+                    enabled = online && !busy && !row.editing && row.files == 0,
+                    onClickLabel = "Edit in the composer",
+                ) {
+                    workspace.rewrite(row)
+                }
+                .semantics(mergeDescendants = true) { contentDescription = "Queued: $title" },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                if (workspace.queue.paused) Icons.Outlined.Pause else Icons.Outlined.Schedule,
+                null,
+                Modifier.size(16.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (busy) {
+            Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+            }
+        } else {
+            QueueAction.promotion(row, workspace.activeTurnId != null)?.let { action ->
+                TextButton(
+                    { workspace.actOnQueue(action, row) },
+                    enabled = online,
+                    modifier = Modifier.height(32.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    colors =
+                        ButtonDefaults.textButtonColors(
+                            containerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = .08f),
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                        ),
+                ) {
+                    Text(
+                        if (action == QueueAction.Steer) "Steer" else "Send",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
+            SmallIcon(
+                Icons.Outlined.Close,
+                "Remove queued message",
+                { workspace.actOnQueue(QueueAction.Remove, row) },
+                online,
+            )
+        }
+    }
+}

@@ -1052,6 +1052,7 @@ private fun ConversationPane(
                     }
             }
             InteractionBar(workspace)
+            QueuedMessages(workspace)
             Composer(workspace)
         }
     }
@@ -1078,6 +1079,7 @@ private fun PendingRow(workspace: WorkspaceViewModel, item: PendingMessage) {
             when {
                 rejected != null -> "Not sent · $rejected"
                 item.attempted -> "Delivery unconfirmed. Check the reply before sending again."
+                item.followUp -> "Waiting to queue for after this turn"
                 else -> "Waiting to send"
             },
             Modifier.padding(top = 4.dp, end = 4.dp),

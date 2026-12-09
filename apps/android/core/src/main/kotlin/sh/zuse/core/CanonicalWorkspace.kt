@@ -206,32 +206,7 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
         questions: List<JsonElement>,
         answers: JsonArray,
     ) {
-        val encoded =
-            answers.map { answer ->
-                val index = requireNotNull(answer.long("questionIndex")).toInt()
-                val question =
-                    questions.getOrNull(index)
-                        ?: throw ClientException("The question changed. Refresh before answering.")
-                val labels =
-                    answer.array("selected").map { selected ->
-                        val option = selected.jsonPrimitive.int
-                        question.array("options").getOrNull(option)
-                            ?: throw ClientException("The answer option changed.")
-                    } + listOfNotNull(answer.text("other")?.takeIf { it.isNotBlank() }?.json())
-                obj("questionId" to question.field("id"), "labels" to JsonArray(labels))
-            }
-        rpc.call(
-            "QueueCommand",
-            obj(
-                "chatId" to chatId.json(),
-                "command" to
-                    obj(
-                        "kind" to "respondInput".json(),
-                        "requestId" to requestId.json(),
-                        "answers" to JsonArray(encoded),
-                    ),
-            ),
-        )
+        queue(chatId, answerCommand(requestId, questions, answers))
     }
 
     /**
@@ -418,6 +393,29 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
         const val PROJECTLESS = "__projectless__"
 
         val interruptCommand: JsonObject = obj("kind" to "interrupt".json())
+
+        /** The command that answers a chat's question with the chosen options and any text. */
+        fun answerCommand(requestId: String, questions: List<JsonElement>, answers: JsonArray): JsonObject {
+            val encoded =
+                answers.map { answer ->
+                    val index = requireNotNull(answer.long("questionIndex")).toInt()
+                    val question =
+                        questions.getOrNull(index)
+                            ?: throw ClientException("The question changed. Refresh before answering.")
+                    val labels =
+                        answer.array("selected").map { selected ->
+                            val option = selected.jsonPrimitive.int
+                            question.array("options").getOrNull(option)
+                                ?: throw ClientException("The answer option changed.")
+                        } + listOfNotNull(answer.text("other")?.takeIf { it.isNotBlank() }?.json())
+                    obj("questionId" to question.field("id"), "labels" to JsonArray(labels))
+                }
+            return obj(
+                "kind" to "respondInput".json(),
+                "requestId" to requestId.json(),
+                "answers" to JsonArray(encoded),
+            )
+        }
 
         /** A chat config moved to another model. Its settings stay only for the same agent. */
         fun config(config: JsonElement, harness: String, model: String): JsonElement {
