@@ -127,69 +127,136 @@ object ToolPresentation {
     private fun plural(count: Int, one: String, many: String) =
         "$count ${if (count == 1) one else many}"
 
-    /** "Ran 3 commands · edited 2 files · 1 failed", the line settled work folds behind. */
-    fun summary(rows: List<TranscriptRow>): String {
+    /** What a step is, for the line that sums up a turn's work. */
+    enum class Category {
+        Command,
+        Read,
+        Write,
+        Edit,
+        Search,
+        WebSearch,
+        Fetch,
+        Plan,
+        Agent,
+        Tool,
+    }
+
+    fun category(step: ToolStep): Category =
+        when {
+            step.startsAgent -> Category.Agent
+            else ->
+                when (step.label) {
+                    "Run" -> Category.Command
+                    "Read" -> Category.Read
+                    "Write" -> Category.Write
+                    "Edit",
+                    "Patch" -> Category.Edit
+                    "Search",
+                    "Glob" -> Category.Search
+                    "Web" -> Category.WebSearch
+                    "Fetch" -> Category.Fetch
+                    "Todo" -> Category.Plan
+                    else -> Category.Tool
+                }
+        }
+
+    /** The last part of a path, or the path when it has none. */
+    fun fileName(path: String): String = path.trimEnd('/').substringAfterLast('/').ifEmpty { path }
+
+    /** "9s", "1m 5s", "1h 0m", "1d 2h", as the desktop formats turn lengths. */
+    fun duration(milliseconds: Long): String {
+        val seconds = maxOf(milliseconds / 1000, 1)
+        return when {
+            seconds < 60 -> "${seconds}s"
+            seconds < 3600 -> "${seconds / 60}m ${seconds % 60}s"
+            seconds < 86_400 -> "${seconds / 3600}h ${seconds % 3600 / 60}m"
+            else -> "${seconds / 86_400}d ${seconds % 86_400 / 3600}h"
+        }
+    }
+
+    /** Files an edit says it changed. */
+    private fun editedPaths(row: TranscriptRow): List<String> =
+        row.message.content.array("diffStats").mapNotNull { it.text("path") }
+
+    /**
+     * "Read 2 files · edited calc.py · ran 2 commands": categories in order of first use, at most
+     * [limit] of them. A category that touched one file names it. Failures are left to [failures]
+     * so a view can colour them and keep them from truncating away.
+     */
+    fun summary(rows: List<TranscriptRow>, limit: Int = 3, failures: Boolean = true): String {
         val tools = rows.filter { it.message.kind == "tool_use" }
-        if (tools.isEmpty()) return if (rows.any { it.isThinking }) "Thought" else "Activity"
-        val edited = mutableSetOf<String>()
-        var commands = 0
-        var reads = 0
-        var searches = 0
-        var fetches = 0
-        var todos = 0
-        var other = 0
+        if (tools.isEmpty()) return if (rows.any { it.isThinking }) "Thought" else "Worked"
+        val order = mutableListOf<Category>()
+        val counts = mutableMapOf<Category, Int>()
+        val paths = mutableMapOf<Category, MutableSet<String>>()
         for (row in tools) {
             val step = step(row.message)
-            when (step.label) {
-                "Run" -> commands++
-                "Write",
-                "Edit",
-                "Patch" -> edited += step.detail
-                "Read" -> reads++
-                "Search",
-                "Glob",
-                "Web" -> searches++
-                "Fetch" -> fetches++
-                "Todo" -> todos++
-                else -> other++
+            var category = category(step)
+            // A failed write didn't change a file, so it counts as a tool call.
+            if ((category == Category.Write || category == Category.Edit) && row.failed)
+                category = Category.Tool
+            if (category !in order) order += category
+            if (
+                category in setOf(Category.Read, Category.Write, Category.Edit) &&
+                    step.detail.isNotEmpty()
+            ) {
+                val edited = editedPaths(row)
+                paths.getOrPut(category) { mutableSetOf() } += edited.ifEmpty { listOf(step.detail) }
+            } else counts[category] = (counts[category] ?: 0) + 1
+        }
+        fun count(category: Category) = (counts[category] ?: 0) + (paths[category]?.size ?: 0)
+        fun files(category: Category): String {
+            val only = paths[category]
+            return if (only != null && only.size == 1) fileName(only.first())
+            else plural(count(category), "file", "files")
+        }
+        var segments =
+            order.map { category ->
+                val n = count(category)
+                when (category) {
+                    Category.Command -> "ran ${plural(n, "command", "commands")}"
+                    // Reads stay a count; the files a turn changed are what you look for.
+                    Category.Read -> "read ${plural(n, "file", "files")}"
+                    Category.Write -> "wrote ${files(Category.Write)}"
+                    Category.Edit -> "edited ${files(Category.Edit)}"
+                    Category.Search -> if (n == 1) "searched once" else "searched $n times"
+                    Category.WebSearch ->
+                        if (n == 1) "searched the web" else "searched the web $n times"
+                    Category.Fetch -> "fetched ${plural(n, "page", "pages")}"
+                    Category.Plan -> "updated the plan"
+                    Category.Agent -> "started ${plural(n, "agent", "agents")}"
+                    Category.Tool -> "used ${plural(n, "tool", "tools")}"
+                }
             }
-        }
-        val segments = buildList {
-            if (commands > 0) add("ran ${plural(commands, "command", "commands")}")
-            if (edited.isNotEmpty()) add("edited ${plural(edited.size, "file", "files")}")
-            if (reads > 0) add("read ${plural(reads, "file", "files")}")
-            if (searches > 0) add("searched ${plural(searches, "time", "times")}")
-            if (fetches > 0) add("fetched ${plural(fetches, "page", "pages")}")
-            if (todos > 0) add("updated todos")
-            if (other > 0) add("called ${plural(other, "tool", "tools")}")
-            val failed = tools.count { it.failed }
-            if (failed > 0) add("$failed failed")
-        }
+        if (segments.size > limit) segments = segments.take(limit) + "+${segments.size - limit}"
+        val failed = tools.count { it.failed }
+        if (failures && failed > 0) segments = segments + "$failed failed"
         return segments.joinToString(" · ").replaceFirstChar(Char::uppercaseChar)
     }
 
-    /** What the agent is doing right now, for the line above work still in progress. */
+    /** What the agent is doing right now: its newest unsettled call, else what it last did. */
     fun liveTitle(rows: List<TranscriptRow>): String {
         val current = rows.lastOrNull { it.running } ?: rows.lastOrNull()
         if (current == null || current.isThinking) return "Thinking…"
         val step = step(current.message)
-        val verb =
-            when (step.label) {
-                "Run" -> "Running"
-                "Read" -> "Reading"
-                "Write" -> "Writing"
-                "Edit",
-                "Patch" -> "Editing"
-                "Search",
-                "Glob",
-                "Web" -> "Searching"
-                "Fetch" -> "Fetching"
-                "Todo" -> "Updating todos"
-                "Agent" -> "Running agent"
-                else -> "Working"
-            }
-        return if (step.label == "Todo" || step.detail.isEmpty()) "$verb…"
-        else "$verb ${step.detail}"
+        val detail = step.detail
+        return when (category(step)) {
+            Category.Command -> if (detail.isEmpty()) "Running command…" else "Running $detail"
+            Category.Read -> if (detail.isEmpty()) "Reading files…" else "Reading ${fileName(detail)}"
+            Category.Write -> if (detail.isEmpty()) "Writing files…" else "Writing ${fileName(detail)}"
+            Category.Edit -> if (detail.isEmpty()) "Editing files…" else "Editing ${fileName(detail)}"
+            Category.Search -> "Searching files…"
+            Category.WebSearch -> "Searching the web…"
+            Category.Fetch -> "Fetching page…"
+            Category.Plan -> "Updating the plan…"
+            Category.Agent -> "Running an agent…"
+            Category.Tool ->
+                when {
+                    step.icon == ToolIcon.Agent -> "${step.label}…"
+                    detail.isEmpty() -> "Working…"
+                    else -> "Using $detail…"
+                }
+        }
     }
 }
 

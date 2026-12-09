@@ -54,7 +54,10 @@ fun ToolActivityGroup(group: TranscriptGroup, live: Boolean) {
     val expanded = choice ?: false
     var showAll by rememberSaveable(group.id) { mutableStateOf(false) }
     val title =
-        if (live) ToolPresentation.liveTitle(group.rows) else ToolPresentation.summary(group.rows)
+        if (live) ToolPresentation.liveTitle(group.rows)
+        else ToolPresentation.summary(group.rows, failures = false)
+    // Failures follow the summary in red, so they never truncate away.
+    val failed = if (live) 0 else group.rows.count { it.message.kind == "tool_use" && it.failed }
     // Like desktop: a few distinct tool icons follow the summary, in order of first use.
     val icons = remember(group.rows) {
         group.rows.map { if (it.isThinking) ToolIcon.Thinking else ToolPresentation.step(it.message).icon }
@@ -87,6 +90,13 @@ fun ToolActivityGroup(group: TranscriptGroup, live: Boolean) {
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 ActivityTitle(title, live, Modifier.weight(1f, fill = false))
+                if (failed > 0)
+                    Text(
+                        "· $failed failed",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Normal, fontSize = 14.sp),
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 1,
+                    )
                 if (live && group.rows.size > 1)
                     Text(
                         "· ${group.rows.size} steps",

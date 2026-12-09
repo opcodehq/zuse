@@ -96,10 +96,27 @@ class CanonicalTranscript {
                                     "subagentRef" to part.field("subagentRef").takeIf { it != JsonNull },
                                     "subagentTail" to part.field("subagentTail").takeIf { it != JsonNull },
                                     "_agent" to agent?.json(),
+                                    "diffStats" to part.field("diffStats").takeIf { it != JsonNull },
+                                    "diff" to part.field("diff").takeIf { it != JsonNull },
+                                    "diffRef" to part.field("diffRef").takeIf { it != JsonNull },
+                                    "outputRef" to part.field("outputRef").takeIf { it != JsonNull },
+                                    "outputBytes" to part.field("outputBytes").takeIf { it != JsonNull },
                                 )
                             }
-                            "error" -> obj("_tag" to "text".json(), "text" to part.field("message"))
+                            "error" -> obj("_tag" to "error".json(), "message" to part.field("message"))
                             else -> JsonObject(part.jsonObject + ("_tag" to kind.json()))
+                        }.let { body ->
+                            // The entry's identity, status, start and length, so turns can be
+                            // rebuilt and timed.
+                            JsonObject(
+                                body.jsonObject +
+                                    listOfNotNull(
+                                        "_entryId" to id.json(),
+                                        entry.field("status").takeIf { it != JsonNull }?.let { "_entryStatus" to it },
+                                        entry.field("durationMs").takeIf { it != JsonNull }?.let { "_durationMs" to it },
+                                        entry.field("createdAt").takeIf { it != JsonNull }?.let { "_createdAt" to it },
+                                    )
+                            )
                         }
                     Message(
                         "${entry.text("id")}:${part.text("id")}",

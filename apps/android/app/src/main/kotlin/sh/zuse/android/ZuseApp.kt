@@ -28,6 +28,18 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import sh.zuse.core.*
 
@@ -954,26 +966,83 @@ private fun ConversationPane(
     }
 }
 
-/** The session in front: its live transcript, what it is waiting on, and the composer. */
+/** About five screens of prose: quick to lay out, and more than a screen ahead. */
+private const val TRANSCRIPT_PAGE = 4_000
+
+/**
+ * The session in front: its live transcript, what it is waiting on, and the composer.
+ *
+ * The list is laid out from the bottom, so a chat opens on its latest message however tall the
+ * replies are, and rows added above (earlier messages) leave what the reader sees in place. Only the
+ * newest page is projected; another is added each time the reader nears the top.
+ */
 @Composable
 private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
     var follow by remember(session.id) { mutableStateOf(true) }
-    val atBottom by remember {
+    /** The first message shown once the reader has scrolled back or asked for more. */
+    var oldest by remember(session.id) { mutableStateOf<String?>(null) }
+    val atLatest by remember {
         derivedStateOf {
-            list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ==
-                list.layoutInfo.totalItemsCount - 1
+            list.firstVisibleItemIndex == 0 &&
+                list.firstVisibleItemScrollOffset <= with(density) { 60.dp.roundToPx() }
+        }
+    }
+    val start by remember {
+        derivedStateOf {
+            val all = workspace.messages
+            oldest?.let { id -> all.indexOfFirst { it.id == id }.takeIf { it >= 0 } }
+                ?: TranscriptTimeline.pageStart(all, all.size, TRANSCRIPT_PAGE)
+        }
+    }
+    val entries by remember {
+        derivedStateOf {
+            val all = workspace.messages.toList()
+            TranscriptTimeline.project(
+                all.subList(minOf(start, all.size), all.size),
+                running = workspace.activeTurnId != null,
+            )
         }
     }
     val groups by remember {
-        derivedStateOf { TranscriptGroup.project(workspace.messages.toList()) }
+        derivedStateOf { entries.mapNotNull { (it as? TranscriptEntry.Group)?.group } }
+    }
+    val hasEarlier = start > 0 || workspace.olderSequence != null
+    fun showEarlier() {
+        val all = workspace.messages
+        if (start > 0) oldest = all[TranscriptTimeline.pageStart(all, start, TRANSCRIPT_PAGE)].id
+        else if (workspace.olderSequence != null && !workspace.paging) {
+            // What arrives waits above until it is asked for.
+            oldest = all.firstOrNull()?.id
+            workspace.loadOlder()
+        }
     }
     val dragging by list.interactionSource.collectIsDraggedAsState()
-    LaunchedEffect(dragging, atBottom) { if (dragging) follow = atBottom }
-    LaunchedEffect(session.id) {
-        if (workspace.messages.isNotEmpty())
-            list.scrollToItem(groups.lastIndex + if (workspace.olderSequence != null) 1 else 0)
+    LaunchedEffect(dragging, atLatest) {
+        if (dragging) {
+            follow = atLatest
+            // What the reader is looking at stays shown as more arrives below.
+            if (oldest == null) oldest = workspace.messages.getOrNull(start)?.id
+        }
+    }
+    // A fling that comes to rest at the end follows the chat again.
+    LaunchedEffect(list.isScrollInProgress, atLatest) {
+        if (!list.isScrollInProgress && atLatest) follow = true
+    }
+    // Near the top, the next page comes in above.
+    val nearTop by remember {
+        derivedStateOf {
+            val last = list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            list.layoutInfo.totalItemsCount > 0 && last >= list.layoutInfo.totalItemsCount - 3
+        }
+    }
+    LaunchedEffect(nearTop, follow, start, workspace.paging) {
+        if (nearTop && !follow && hasEarlier && !workspace.paging) {
+            delay(150)
+            showEarlier()
+        }
     }
     LaunchedEffect(
         workspace.messages.size,
@@ -981,88 +1050,20 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
         workspace.pending.size,
     ) {
         withFrameNanos {}
-        if (follow && list.layoutInfo.totalItemsCount > 0)
-            list.scrollToItem(list.layoutInfo.totalItemsCount - 1)
+        if (follow && list.layoutInfo.totalItemsCount > 0) list.scrollToItem(0)
     }
+    val surface = MaterialTheme.colorScheme.surface
     Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f)) {
                 LazyColumn(
                     state = list,
                     modifier =
                         Modifier.fillMaxSize().semantics { contentDescription = "Chat transcript" },
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    reverseLayout = true,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Top),
                 ) {
-                    if (workspace.olderSequence != null)
-                        item(key = "older") {
-                            TextButton(
-                                onClick = { workspace.loadOlder() },
-                                enabled = !workspace.paging,
-                            ) {
-                                Text(
-                                    if (workspace.paging) "Loading history…"
-                                    else "Load earlier messages"
-                                )
-                            }
-                        }
-                    items(
-                        groups,
-                        key = { it.id },
-                        contentType = { if (it.agents) "agents" else if (it.isActivity) "activity" else it.rows[0].message.kind },
-                    ) { group ->
-                        if (group.agents) {
-                            val lastUser = groups.indexOfLast { it.rows[0].message.role == "user" }
-                            AgentsView(
-                                group,
-                                live = workspace.activeTurnId != null && groups.indexOf(group) > lastUser,
-                                client = workspace.paneClient.takeIf { workspace.connected },
-                            )
-                            return@items
-                        }
-                        if (group.isActivity) {
-                            ToolActivityGroup(
-                                group,
-                                live =
-                                    group.hasRunningTool ||
-                                        (workspace.activeTurnId != null && group == groups.last()),
-                            )
-                            return@items
-                        }
-                        val message = group.rows[0].message
-                        MessageRow(
-                            message,
-                            onAttachment = { ref ->
-                                workspace.openAttachment(ref, message.sessionId)
-                            },
-                            responded = message.id in workspace.respondedUi,
-                            onRespond =
-                                if (workspace.source != null && workspace.inputsReady)
-                                    { text -> workspace.respondToUi(message, text) }
-                                else null,
-                            uiDraft = workspace.uiDrafts[message.id].orEmpty(),
-                            onUiDraftChange = { name, value ->
-                                workspace.updateUiDraft(message, name, value)
-                            },
-                        )
-                    }
-                    workspace.cloudLaunch
-                        ?.takeIf { it.sessionId == session.id }
-                        ?.let { launch ->
-                            // The first message went with the request; it shows until the chat has it.
-                            if (launch.prompt.isNotBlank() && workspace.messages.none { it.role == "user" })
-                                item("launch-message") { LaunchMessage(launch.prompt) }
-                            if (!launch.progress.finished)
-                                item("launch-progress") {
-                                    CloudStartupSteps(launch.progress, workspace::retryCloudStart)
-                                }
-                        }
-                    items(
-                        workspace.pending,
-                        key = { "pending:${it.id}" },
-                        contentType = { "pending" },
-                    ) { item ->
-                        PendingRow(workspace, item)
-                    }
+                    // Laid out from the bottom: the newest rows come first.
                     // A running activity line already says what's happening.
                     if (
                         workspace.activeTurnId != null &&
@@ -1089,23 +1090,289 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
                                 )
                             }
                         }
-                }
-                if (!atBottom && workspace.messages.isNotEmpty())
-                    FilledTonalIconButton(
-                        onClick = {
-                            follow = true
-                            scope.launch {
-                                list.animateScrollToItem(list.layoutInfo.totalItemsCount - 1)
+                    items(
+                        workspace.pending.asReversed(),
+                        key = { "pending:${it.id}" },
+                        contentType = { "pending" },
+                    ) { item ->
+                        PendingRow(workspace, item)
+                    }
+                    workspace.cloudLaunch
+                        ?.takeIf { it.sessionId == session.id }
+                        ?.let { launch ->
+                            if (!launch.progress.finished)
+                                item("launch-progress") {
+                                    CloudStartupSteps(launch.progress, workspace::retryCloudStart)
+                                }
+                            // The first message went with the request; it shows until the chat has it.
+                            if (launch.prompt.isNotBlank() && workspace.messages.none { it.role == "user" })
+                                item("launch-message") { LaunchMessage(launch.prompt) }
+                        }
+                    val lastGroup = groups.lastOrNull()
+                    val lastUser = groups.indexOfLast { TranscriptTimeline.startsTurn(it.rows[0].message) }
+                    items(
+                        entries.asReversed(),
+                        key = { it.id },
+                        contentType = { entry ->
+                            when (entry) {
+                                is TranscriptEntry.Footer -> "footer"
+                                is TranscriptEntry.Group ->
+                                    entry.group.let {
+                                        if (it.agents) "agents"
+                                        else if (it.isActivity) "activity"
+                                        else it.rows[0].message.kind
+                                    }
                             }
                         },
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp),
-                    ) {
-                        Icon(Icons.Outlined.ArrowDownward, "Jump to latest")
+                    ) { entry ->
+                        if (entry is TranscriptEntry.Footer) {
+                            val panes = LocalChatPanes.current
+                            TurnFooterRow(
+                                entry.footer,
+                                openChanges =
+                                    if (workspace.connected && panes != null)
+                                        { -> panes.open(ChatPaneKind.Changes, title = "Changes") }
+                                    else null,
+                            )
+                            return@items
+                        }
+                        val group = (entry as TranscriptEntry.Group).group
+                        if (group.agents) {
+                            AgentsView(
+                                group,
+                                live = workspace.activeTurnId != null && groups.indexOf(group) > lastUser,
+                                client = workspace.paneClient.takeIf { workspace.connected },
+                            )
+                            return@items
+                        }
+                        if (group.isActivity) {
+                            ToolActivityGroup(
+                                group,
+                                live =
+                                    group.hasRunningTool ||
+                                        (workspace.activeTurnId != null && group == lastGroup),
+                            )
+                            return@items
+                        }
+                        val message = group.rows[0].message
+                        MessageRow(
+                            message,
+                            onAttachment = { ref ->
+                                workspace.openAttachment(ref, message.sessionId)
+                            },
+                            responded = message.id in workspace.respondedUi,
+                            onRespond =
+                                if (workspace.source != null && workspace.inputsReady)
+                                    { text -> workspace.respondToUi(message, text) }
+                                else null,
+                            uiDraft = workspace.uiDrafts[message.id].orEmpty(),
+                            onUiDraftChange = { name, value ->
+                                workspace.updateUiDraft(message, name, value)
+                            },
+                        )
                     }
+                    if (hasEarlier)
+                        item(key = "older") {
+                            // The spinner takes the text's place, so the messages below don't move.
+                            Box(
+                                Modifier.fillMaxWidth().height(40.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (workspace.paging)
+                                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                else
+                                    TextButton(onClick = ::showEarlier) {
+                                        Text(
+                                            "Show earlier messages",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                            }
+                        }
+                }
+                // Messages dissolve into the header and toward the composer.
+                Box(
+                    Modifier.align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(24.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(surface.copy(alpha = .92f), surface.copy(alpha = .74f), surface.copy(alpha = 0f))
+                            )
+                        )
+                )
+                Box(
+                    Modifier.align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(28.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(surface.copy(alpha = 0f), surface.copy(alpha = .72f), surface.copy(alpha = .85f))
+                            )
+                        )
+                )
+                // Only once the reader has scrolled away from the latest message.
+                androidx.compose.animation.AnimatedVisibility(
+                    !follow && !atLatest && entries.isNotEmpty(),
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
+                    enter = fadeIn() + scaleIn(initialScale = .85f),
+                    exit = fadeOut() + scaleOut(targetScale = .85f),
+                ) {
+                    Surface(
+                        onClick = {
+                            follow = true
+                            scope.launch { list.animateScrollToItem(0) }
+                        },
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shadowElevation = 4.dp,
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Outlined.ArrowDownward, "Scroll to latest message", Modifier.size(18.dp))
+                        }
+                    }
+                }
             }
             InteractionBar(workspace)
             QueuedMessages(workspace)
             Composer(workspace)
+    }
+}
+
+/** How a settled turn ends: the files it changed, then quiet actions and how long it took. */
+@Composable
+private fun TurnFooterRow(footer: TurnFooter, openChanges: (() -> Unit)?) {
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (footer.changes.isNotEmpty()) TurnChangesCard(footer, openChanges)
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.offset(x = if (footer.text.isEmpty()) 0.dp else (-8).dp)) {
+            if (footer.text.isNotEmpty()) {
+                var copied by remember { mutableStateOf(false) }
+                LaunchedEffect(copied) {
+                    if (copied) {
+                        delay(1_500)
+                        copied = false
+                    }
+                }
+                IconButton(
+                    onClick = {
+                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(footer.text))
+                        copied = true
+                    },
+                    modifier = Modifier.size(30.dp),
+                ) {
+                    Icon(
+                        if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                        if (copied) "Copied" else "Copy reply",
+                        Modifier.size(13.dp),
+                        tint = muted.copy(alpha = .7f),
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        val send =
+                            android.content.Intent(android.content.Intent.ACTION_SEND)
+                                .setType("text/plain")
+                                .putExtra(android.content.Intent.EXTRA_TEXT, footer.text)
+                        context.startActivity(android.content.Intent.createChooser(send, null))
+                    },
+                    modifier = Modifier.size(30.dp),
+                ) {
+                    Icon(Icons.Outlined.Share, "Share reply", Modifier.size(13.dp), tint = muted.copy(alpha = .7f))
+                }
+            }
+            val time =
+                footer.finishedAt?.let {
+                    android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(it))
+                }
+            val meta = listOfNotNull(footer.worked, time).joinToString(" · ")
+            if (meta.isNotEmpty())
+                Text(
+                    meta,
+                    Modifier.padding(start = if (footer.text.isEmpty()) 0.dp else 4.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = muted,
+                    maxLines = 1,
+                )
+        }
+    }
+}
+
+/** "calc.py  +5 −1" or "3 files changed  +12 −4", opening the computer's changes. */
+@Composable
+private fun TurnChangesCard(footer: TurnFooter, open: (() -> Unit)?) {
+    val listLimit = 4
+    val many = footer.changes.size > 1
+    val title =
+        if (many) "${footer.changes.size} files changed"
+        else ToolPresentation.fileName(footer.changes[0].path)
+    Surface(
+        onClick = { open?.invoke() },
+        enabled = open != null,
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.onSurface.copy(alpha = .045f),
+        modifier =
+            (if (many) Modifier.widthIn(max = 420.dp).fillMaxWidth() else Modifier).semantics(mergeDescendants = true) {
+                contentDescription = "$title, ${footer.additions} lines added, ${footer.deletions} removed"
+            },
+    ) {
+        Column {
+            Row(
+                Modifier.heightIn(min = 34.dp).padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Outlined.Description, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    title,
+                    Modifier.weight(1f, fill = false),
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.MiddleEllipsis,
+                )
+                PullRequestLineCounts(footer.additions, footer.deletions)
+                if (open != null) {
+                    if (many) Spacer(Modifier.weight(1f))
+                    Icon(
+                        Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                        null,
+                        Modifier.size(14.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f),
+                    )
+                }
+            }
+            if (many) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+                    footer.changes.take(listLimit).forEach { change ->
+                        Row(Modifier.heightIn(min = 26.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                ToolPresentation.fileName(change.path),
+                                Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.MiddleEllipsis,
+                            )
+                            PullRequestLineCounts(change.additions, change.deletions, 11.5.sp)
+                        }
+                    }
+                    if (footer.changes.size > listLimit)
+                        Text(
+                            "${footer.changes.size - listLimit} more",
+                            Modifier.heightIn(min = 24.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .7f),
+                        )
+                }
+            }
+        }
     }
 }
 
@@ -1114,8 +1381,8 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
 private fun SessionSnapshot(workspace: WorkspaceViewModel, session: Session) {
     LaunchedEffect(session.id) { workspace.loadSessionPage(session.id) }
     val messages = workspace.sessionPages[session.id].orEmpty()
-    val groups = remember(messages) { TranscriptGroup.project(messages) }
-    if (groups.isEmpty()) {
+    val entries = remember(messages) { TranscriptTimeline.project(messages) }
+    if (entries.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text(
                 session.title.ifBlank { "New session" },
@@ -1125,19 +1392,25 @@ private fun SessionSnapshot(workspace: WorkspaceViewModel, session: Session) {
         }
         return
     }
-    val list = rememberLazyListState(initialFirstVisibleItemIndex = groups.lastIndex)
+    // Laid out from the bottom, so it shows the end of the conversation.
     LazyColumn(
-        state = list,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        reverseLayout = true,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Top),
         userScrollEnabled = false,
     ) {
-        items(groups, key = { it.id }) { group ->
-            when {
-                group.agents -> AgentsView(group, live = false, client = null)
-                group.isActivity -> ToolActivityGroup(group, live = false)
-                else -> MessageRow(group.rows[0].message)
+        items(entries.asReversed(), key = { it.id }) { entry ->
+            when (entry) {
+                is TranscriptEntry.Footer -> TurnFooterRow(entry.footer, openChanges = null)
+                is TranscriptEntry.Group -> {
+                    val group = entry.group
+                    when {
+                        group.agents -> AgentsView(group, live = false, client = null)
+                        group.isActivity -> ToolActivityGroup(group, live = false)
+                        else -> MessageRow(group.rows[0].message)
+                    }
+                }
             }
         }
     }

@@ -120,9 +120,6 @@ class CloudSecretTests {
     }
 }
 
-class MarkdownBlockTests {
-}
-
 class UiTreeTests {
 }
 

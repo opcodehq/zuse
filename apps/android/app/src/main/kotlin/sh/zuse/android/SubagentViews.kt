@@ -208,18 +208,25 @@ fun SubagentPane(reference: String, client: RpcClient?) {
             loading = false
         }
     }
-    val groups = remember(messages) { TranscriptGroup.project(messages) }
+    // Image notes and empty prompts draw nothing.
+    val groups = remember(messages) {
+        TranscriptTimeline.project(messages).mapNotNull { (it as? TranscriptEntry.Group)?.group }
+    }
     when {
         groups.isNotEmpty() -> {
+            // Laid out from the bottom, so it opens on, and follows, what the agent did last.
             val list = rememberLazyListState()
-            LaunchedEffect(groups.size) { list.scrollToItem(groups.lastIndex) }
+            LaunchedEffect(groups.size, groups.lastOrNull()) {
+                if (list.firstVisibleItemIndex <= 1) list.scrollToItem(0)
+            }
             LazyColumn(
                 state = list,
                 modifier = Modifier.fillMaxSize().semantics { contentDescription = "Agent transcript" },
+                reverseLayout = true,
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Top),
             ) {
-                items(groups, key = { it.id }) { group ->
+                items(groups.asReversed(), key = { it.id }) { group ->
                     when {
                         group.agents -> AgentsView(group, live = false, client = client)
                         group.isActivity -> ToolActivityGroup(group, live = group.hasRunningTool)
