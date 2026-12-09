@@ -3,6 +3,7 @@ import DownloadButton from "@/components/site/DownloadButton.astro";
 import Base from "@/layouts/Base.astro";
 import { type Page, pagePath, resolvePage, type Section, SECTIONS } from "@/lib/pages";
 import { getSEO } from "@/lib/seo";
+import { createFeaturePageStructuredData } from "@/lib/structured-data/feature-page-structured-data";
 import { DOCS_START_URL, PRICING_PATH } from "@/lib/site";
 import { PRODUCT_STORIES } from "@/lib/stories/product";
 import { USE_CASE_STORIES } from "@/lib/stories/use-cases";
@@ -26,7 +27,7 @@ const story = (section === "product" ? PRODUCT_STORIES : USE_CASE_STORIES)[page.
 const related = page.related.flatMap((ref) => resolvePage(ref) ?? []);
 ---
 
-<Base seo={seo}>
+<Base seo={seo} structuredData={[createFeaturePageStructuredData(section, page)]}>
 	<main class="fp">
 		<section class="container-page pt-12 md:pt-16">
 			<p class="fp-crumb">
