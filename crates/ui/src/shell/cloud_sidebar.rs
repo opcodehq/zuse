@@ -196,6 +196,8 @@ impl Shell {
             .iter()
             .filter_map(CloudRow::parse)
             .filter(|row| !quiet(&row.workspace))
+            // A chat moving here from this computer keeps its own row.
+            .filter(|row| !self.cloud_row_moving_in(&row.workspace, cx))
             .collect();
         let mut workspaces = if self.lists_cloud_catalog(cx) {
             listed.clone()
@@ -265,6 +267,7 @@ impl Shell {
             .cloud_sidebar_workspaces(cx)
             .iter()
             .filter_map(CloudRow::parse)
+            .filter(|row| !self.cloud_row_moving_in(&row.workspace, cx))
             .collect();
         let now = Utc::now().timestamp_millis();
         for launch in self.chat(cx).composer.read(cx).cloud_launch_summaries() {

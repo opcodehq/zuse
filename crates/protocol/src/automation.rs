@@ -70,6 +70,14 @@ pub struct AutomationConfig {
     pub action: AutomationAction,
     #[serde(default)]
     pub session_id: Option<String>,
+    /// A new-session run starts in its own git worktree instead of the
+    /// project folder. Omitted when false so older hosts still accept it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub worktree: bool,
+    /// A new-session automation starts one chat on its first run and sends
+    /// every later run to that chat. Omitted when false (see `worktree`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reuse_session: bool,
     pub prompt: String,
     #[serde(deserialize_with = "automation_agent")]
     pub agent: ChatConfig,

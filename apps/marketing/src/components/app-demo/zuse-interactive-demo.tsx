@@ -173,10 +173,10 @@ export function ZuseInteractiveDemo({
 	const [theme, setTheme] = useState<"light" | "dark">("dark");
 	const [project, setProject] = useState<string | null>("forkzero");
 	const [environment, setEnvironment] = useState<Environment>("local");
+	// Projects with chats start open, each chat on one line.
 	const [expandedProjects, setExpandedProjects] = useState(
-		() => new Set(["forkzero"]),
+		() => new Set(SEED_THREADS.flatMap((thread) => (thread.project ? [thread.project] : []))),
 	);
-	const [pinnedOpen, setPinnedOpen] = useState(true);
 	const [sidebarOpen, setSidebarOpen] = useState(true);
 	const [starVisible, setStarVisible] = useState(false);
 	const [modelId, setModelId] = useState(DEFAULT_MODEL_ID);
@@ -331,8 +331,7 @@ export function ZuseInteractiveDemo({
 		setMenu((current) => (current === name ? null : name));
 	const selectProject = (name: string | null) => {
 		setProject(name);
-		if (name) setExpandedProjects((current) => new Set(current).add(name));
-		else setSource(null);
+		if (!name) setSource(null);
 		setMenu(null);
 	};
 	const openThread = (thread: DemoThread) => {
@@ -630,7 +629,6 @@ export function ZuseInteractiveDemo({
 						selectedId={selectedId}
 						project={project}
 						expandedProjects={expandedProjects}
-						pinnedOpen={pinnedOpen}
 						starVisible={starVisible}
 						theme={theme}
 						onClose={() => {
@@ -651,7 +649,6 @@ export function ZuseInteractiveDemo({
 								return next;
 							});
 						}}
-						onTogglePinned={() => setPinnedOpen((current) => !current)}
 						onDismissStar={() => setStarVisible(false)}
 						onToggleTheme={toggleTheme}
 					/>
@@ -1070,7 +1067,6 @@ function DemoSidebar({
 	selectedId,
 	project,
 	expandedProjects,
-	pinnedOpen,
 	starVisible,
 	theme,
 	onClose,
@@ -1078,7 +1074,6 @@ function DemoSidebar({
 	onOpenThread,
 	onSelectProject,
 	onToggleProject,
-	onTogglePinned,
 	onDismissStar,
 	onToggleTheme,
 }: {
@@ -1088,7 +1083,6 @@ function DemoSidebar({
 	selectedId: string | null;
 	project: string | null;
 	expandedProjects: ReadonlySet<string>;
-	pinnedOpen: boolean;
 	starVisible: boolean;
 	theme: "light" | "dark";
 	onClose: () => void;
@@ -1096,13 +1090,11 @@ function DemoSidebar({
 	onOpenThread: (thread: DemoThread) => void;
 	onSelectProject: (name: string) => void;
 	onToggleProject: (name: string) => void;
-	onTogglePinned: () => void;
 	onDismissStar: () => void;
 	onToggleTheme: () => void;
 }) {
 	const { message: t } = useWebsiteMessages();
-	const pinned = threads.filter((thread) => thread.pinned);
-	const loose = threads.filter((thread) => !thread.project && !thread.pinned);
+	const loose = threads.filter((thread) => !thread.project);
 
 	return (
 		<aside
@@ -1157,6 +1149,22 @@ function DemoSidebar({
 			</nav>
 
 			<div className="flex items-center gap-0.5 pl-3.5 pr-2 pt-2 pb-1 text-[12px] font-medium text-muted-foreground">
+				<span className="flex-1">Zappers</span>
+				<SidebarIconButton label={t("demo:new_project")}>
+					<HugeiconsIcon icon={Add01Icon} size={14} />
+				</SidebarIconButton>
+			</div>
+			<div className="px-2 pb-1">
+				<span className="flex h-7 items-center gap-2 rounded-md px-1.5 text-[13px] text-foreground/90">
+					<span className="flex size-[18px] items-center justify-center rounded-[5px] bg-violet-500 text-white">
+						<DesktopIcon name="bolt" size={12} />
+					</span>
+					<span className="truncate">Q4 roadmap</span>
+					<span className="ml-auto text-[11.5px] tabular-nums text-muted-foreground">4 threads</span>
+				</span>
+			</div>
+
+			<div className="flex items-center gap-0.5 pl-3.5 pr-2 pt-2 pb-1 text-[12px] font-medium text-muted-foreground">
 				<span className="flex-1">{t("demo:projects")}</span>
 				<SidebarIconButton label={t("demo:project_actions")}>
 					<HugeiconsIcon icon={MoreHorizontalIcon} size={14} />
@@ -1170,34 +1178,6 @@ function DemoSidebar({
 			</div>
 
 			<div className="zuse-demo-scroll min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-				<button
-					type="button"
-					aria-expanded={pinnedOpen}
-					className="flex h-7 w-full items-center rounded-md px-1.5 text-left text-[11px] text-muted-foreground/80 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-					onClick={onTogglePinned}
-				>
-					<span className="flex-1">{t("demo:pinned")}</span>
-					<HugeiconsIcon
-						icon={ArrowDown01Icon}
-						size={12}
-						className={cn("transition-transform", !pinnedOpen && "-rotate-90")}
-					/>
-				</button>
-				{pinnedOpen ? (
-					<ul className="mb-1.5 flex flex-col gap-px">
-						{pinned.map((thread) => (
-							<li key={thread.id}>
-								<ThreadRow
-									thread={thread}
-									showProject
-									selected={thread.id === selectedId}
-									onSelect={() => onOpenThread(thread)}
-								/>
-							</li>
-						))}
-					</ul>
-				) : null}
-
 				{loose.length > 0 ? (
 					<ul className="mb-1.5 flex flex-col gap-px">
 						{loose.map((thread) => (
@@ -1216,7 +1196,7 @@ function DemoSidebar({
 					{PROJECTS.map((name) => {
 						const expanded = expandedProjects.has(name);
 						const projectThreads = threads.filter(
-							(thread) => thread.project === name && !thread.pinned,
+							(thread) => thread.project === name,
 						);
 						return (
 							<li key={name}>
@@ -1226,7 +1206,7 @@ function DemoSidebar({
 										projectThreads.length > 0 ? expanded : undefined
 									}
 									className={cn(
-										"flex h-8 w-full items-center gap-2 rounded-md px-1.5 text-left text-[13px] hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary",
+										"mt-1 flex h-8 w-full items-center gap-2 rounded-md px-1.5 text-left text-[13px] hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary",
 										name === project ? "text-foreground" : "text-foreground/85",
 									)}
 									onClick={() => {
@@ -1236,22 +1216,12 @@ function DemoSidebar({
 								>
 									<ProjectAvatar
 										name={name}
-										size={18}
+										size={20}
 										active={name === project}
 									/>
 									<span className="min-w-0 flex-1 truncate font-medium">
 										{name}
 									</span>
-									{projectThreads.length > 0 ? (
-										<HugeiconsIcon
-											icon={ArrowDown01Icon}
-											size={12}
-											className={cn(
-												"text-muted-foreground transition-transform",
-												!expanded && "-rotate-90",
-											)}
-										/>
-									) : null}
 								</button>
 								{expanded && projectThreads.length > 0 ? (
 									<ul
@@ -1326,9 +1296,13 @@ function DemoSidebar({
 	);
 }
 
+/** 1024 -> "1K", 3700 -> "3.7K", like the app's sidebar. */
+const compact = (n: number) =>
+	n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 || n % 1000 < 100 ? 0 : 1)}K` : String(n);
+
+/** One chat on one line, as in the app's compact sidebar. */
 function ThreadRow({
 	thread,
-	showProject = false,
 	selected,
 	onSelect,
 }: {
@@ -1339,75 +1313,57 @@ function ThreadRow({
 }) {
 	const { message: t } = useWebsiteMessages();
 	const { status } = thread;
+	const last = thread.turns.at(-1);
+	const diff = last?.role === "assistant" ? last.diff : undefined;
 	return (
 		<button
 			type="button"
 			aria-current={selected || undefined}
 			className={cn(
-				"flex w-full flex-col gap-0.5 rounded-md px-1.5 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary",
+				"flex h-7 w-full items-center gap-2 rounded-md px-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary",
 				selected ? "bg-foreground/[0.08]" : "hover:bg-foreground/5",
 			)}
 			onClick={onSelect}
 		>
-			<span className="flex w-full items-center gap-2">
-				<span
-					className={cn(
-						"min-w-0 flex-1 truncate text-[13px]",
-						status === "done" || selected
-							? "font-medium text-foreground"
-							: "text-foreground/90",
-					)}
-				>
-					{threadTitle(thread, t)}
-				</span>
+			<span className="flex w-[18px] shrink-0 justify-center">
 				{status === "working" ? (
-					<span className="flex shrink-0 items-center gap-1 text-[11px] text-sky-400">
-						<HugeiconsIcon
-							icon={Loading03Icon}
-							size={12}
-							className="zuse-demo-spin animate-spin"
-						/>
-						{t("demo:working")}
-					</span>
-				) : status === "done" ? (
 					<HugeiconsIcon
-						icon={CheckmarkCircle02Icon}
-						size={14}
-						aria-label={t("demo:done")}
-						className="shrink-0 text-emerald-400"
+						icon={Loading03Icon}
+						size={13}
+						aria-label={t("demo:working")}
+						className="zuse-demo-spin animate-spin text-sky-400"
 					/>
 				) : (
-					<span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
-						{status.time}
-					</span>
+					<DesktopIcon
+						name={thread.pr ? "pullRequest" : "branch"}
+						size={16}
+						className={thread.pr || status === "done" ? "text-emerald-500" : "text-muted-foreground"}
+					/>
 				)}
 			</span>
-			<span className="flex w-full items-center gap-1.5 text-[11.5px] text-muted-foreground">
-				{showProject && thread.project ? (
-					<>
-						<ProjectAvatar name={thread.project} size={14} />
-						<span className="min-w-0 flex-1 truncate">{thread.project}</span>
-					</>
-				) : (
-					<span className="min-w-0 flex-1 truncate">{thread.branch}</span>
+			<span
+				className={cn(
+					"min-w-0 flex-1 truncate text-[13px]",
+					selected ? "font-medium text-foreground" : "text-foreground/90",
 				)}
-				{thread.pr ? (
-					<span className="flex shrink-0 items-center gap-0.5 tabular-nums">
-						<DesktopIcon
-							name="pullRequest"
-							size={12}
-							className="text-emerald-400"
-						/>
-						#{thread.pr}
-					</span>
-				) : null}
-				<DesktopIcon
-					name={thread.environment === "local" ? "monitor" : "cloud"}
-					size={12}
-					className="opacity-80"
-				/>
-				<ProviderLogo provider={thread.provider} size={12} />
+			>
+				{threadTitle(thread, t)}
 			</span>
+			{thread.pr && diff ? (
+				<span className="flex shrink-0 gap-1 text-[11.5px] tabular-nums">
+					<span className="text-emerald-500">+{compact(diff.additions)}</span>
+					<span className="text-rose-500">−{compact(diff.deletions)}</span>
+				</span>
+			) : (
+				<span className="flex shrink-0 items-center gap-1.5 text-[11.5px] tabular-nums text-muted-foreground">
+					<DesktopIcon
+						name={thread.environment === "local" ? "monitor" : "cloud"}
+						size={16}
+						className="opacity-70"
+					/>
+					{typeof status === "object" ? status.time : "now"}
+				</span>
+			)}
 		</button>
 	);
 }

@@ -274,3 +274,123 @@ async fn a_new_client_still_works_with_a_host_that_predates_sessions() {
     );
     peer.abort();
 }
+
+#[tokio::test]
+async fn paired_link_negotiates_deflate_dict_and_transfers_compressed_payloads() {
+    let host = Host::new().await;
+    let listener = host.listen().await;
+    let paired = host.paired(&listener.origin);
+    let status = paired.status();
+    let channel = within(paired.connect(CancellationToken::new()))
+        .await
+        .unwrap();
+    let st = status.borrow().clone().unwrap();
+    assert!(st.resumable);
+    assert!(st.compressed);
+    let payload = json!({
+        "chatId": "chat-1",
+        "deviceId": "dev-1",
+        "workspaceId": "ws-1",
+        "status": "working",
+        "transcript": {
+            "frame": {
+                "append": [
+                    {
+                        "id": "m1",
+                        "role": "assistant",
+                        "parts": [
+                            {"kind": "text", "id": "p1", "text": "Streaming assistant response payload across paired-link session."}
+                        ]
+                    }
+                ]
+            }
+        }
+    });
+    assert_eq!(
+        within(client(channel).call("Echo", payload.clone()))
+            .await
+            .unwrap(),
+        payload
+    );
+    listener.stop().await;
+}
+
+#[tokio::test]
+async fn paired_link_falls_back_to_legacy_lz4_only_host() {
+    use zuse_remote::session::{self, AttachReply, AttachRequest};
+    let root = tempfile::tempdir().unwrap();
+    let invitation = Invitation::generate().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let secret = invitation.clone();
+    let peer = tokio::spawn(async move {
+        use futures::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let Message::Binary(first) = socket.next().await.unwrap().unwrap() else {
+            panic!("handshake")
+        };
+        let (mut channel, reply) = zuse_remote::accept(&secret.id, &secret.secret, &first).unwrap();
+        socket.send(Message::Binary(reply)).await.unwrap();
+        while let Some(Ok(Message::Binary(record))) = socket.next().await {
+            let Some(bytes) = channel.open(&record).unwrap() else {
+                continue;
+            };
+            let reply = if let Some(reply) = zuse_remote::heartbeat::response(&bytes).unwrap() {
+                reply
+            } else {
+                let decoded = session::decode_message(bytes).unwrap();
+                let frame: zuse_rpc::ClientFrame = serde_json::from_slice(&decoded).unwrap();
+                let out = match frame.method.as_deref() {
+                    Some(session::ATTACH_METHOD) => {
+                        let req: AttachRequest = serde_json::from_value(frame.params).unwrap();
+                        assert!(req.caps.iter().any(|c| c == session::CAP_LZ4));
+                        serde_json::to_vec(&json!({
+                            "id": frame.id,
+                            "ok": AttachReply {
+                                session: "lz4-only".into(),
+                                resumed: false,
+                                received: 0,
+                                caps: vec![session::CAP_LZ4.into()],
+                                engine_info: None,
+                                routes: vec![],
+                            }
+                        }))
+                        .unwrap()
+                    }
+                    Some("Echo") => {
+                        let raw = serde_json::to_vec(&json!({"id": frame.id, "ok": frame.params}))
+                            .unwrap();
+                        session::encode_message(&raw, true)
+                    }
+                    other => serde_json::to_vec(
+                        &json!({"id": frame.id, "err": format!("unexpected: {other:?}")}),
+                    )
+                    .unwrap(),
+                };
+                out
+            };
+            for record in channel.seal(&reply).unwrap() {
+                socket.send(Message::Binary(record)).await.unwrap();
+            }
+        }
+    });
+    let paired = PairedHost::new(
+        &PairedTarget::for_route(&origin, invitation).unwrap(),
+        Some(root.path()),
+    );
+    let status = paired.status();
+    let channel = within(paired.connect(CancellationToken::new()))
+        .await
+        .unwrap();
+    assert!(status.borrow().as_ref().unwrap().compressed);
+    let payload = json!({"chatId": "c1", "text": "a".repeat(300)});
+    assert_eq!(
+        within(client(channel).call("Echo", payload.clone()))
+            .await
+            .unwrap(),
+        payload
+    );
+    peer.abort();
+}

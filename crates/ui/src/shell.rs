@@ -562,6 +562,8 @@ pub enum SettingsSection {
     Appearance,
     Files,
     Notifications,
+    /// Branch naming, pull request defaults and Zuse Review.
+    PullRequests,
     Voice,
     Shortcuts,
     /// Composer and conversation behavior plus thread naming.
@@ -575,10 +577,11 @@ impl SettingsSection {
     /// Sections shown in Settings. `Agents` is a legacy Accounts route alias.
     /// App settings first, followed by plan, local agents and cloud computer.
     /// See [`Self::heading`].
-    pub const ALL: [SettingsSection; 20] = [
+    pub const ALL: [SettingsSection; 21] = [
         SettingsSection::General,
         SettingsSection::Appearance,
         SettingsSection::Notifications,
+        SettingsSection::PullRequests,
         SettingsSection::Voice,
         SettingsSection::Shortcuts,
         SettingsSection::Files,
@@ -728,6 +731,7 @@ impl SettingsSection {
             SettingsSection::Appearance => "appearance",
             SettingsSection::Files => "files",
             SettingsSection::Notifications => "notifications",
+            SettingsSection::PullRequests => "pull-requests",
             SettingsSection::Voice => "voice",
             SettingsSection::Shortcuts => "shortcuts",
             SettingsSection::General => "general",
@@ -755,6 +759,7 @@ impl SettingsSection {
             "appearance" => SettingsSection::Appearance,
             "files" => SettingsSection::Files,
             "notifications" => SettingsSection::Notifications,
+            "pull-requests" => SettingsSection::PullRequests,
             "voice" => SettingsSection::Voice,
             "shortcuts" => SettingsSection::Shortcuts,
             "general" | "conversations" => SettingsSection::General,
@@ -784,6 +789,7 @@ impl SettingsSection {
             SettingsSection::Appearance => "Appearance",
             SettingsSection::Files => "Files",
             SettingsSection::Notifications => "Notifications",
+            SettingsSection::PullRequests => "Pull requests",
             SettingsSection::Voice => "Voice",
             SettingsSection::Shortcuts => "Keyboard shortcuts",
             SettingsSection::General => "General",
@@ -2818,6 +2824,7 @@ pub struct Shell {
     appearance_page: Option<Entity<AppearancePage>>,
     files_settings_page: Option<Entity<FilesSettingsPage>>,
     notifications_page: Option<Entity<NotificationsPage>>,
+    pr_settings_page: Option<Entity<settings::pull_requests::PullRequestsPage>>,
     shortcuts_page: Option<Entity<ShortcutsPage>>,
     accounts_page: Option<Entity<AccountsPage>>,
     harnesses_page: Option<Entity<HarnessesPage>>,
@@ -3605,6 +3612,7 @@ impl Shell {
             appearance_page: None,
             files_settings_page: None,
             notifications_page: None,
+            pr_settings_page: None,
             shortcuts_page: None,
             accounts_page: None,
             harnesses_page: None,
@@ -6756,6 +6764,7 @@ impl Shell {
                     SettingsSection::Appearance => SettingsPage::Appearance,
                     SettingsSection::Files => SettingsPage::Files,
                     SettingsSection::Notifications => SettingsPage::Notifications,
+                    SettingsSection::PullRequests => SettingsPage::PullRequests,
                     SettingsSection::Voice => SettingsPage::Voice,
                     SettingsSection::Shortcuts => SettingsPage::Shortcuts,
                     SettingsSection::General => SettingsPage::General,
@@ -7260,6 +7269,10 @@ impl Shell {
                 .archived_page
                 .as_ref()
                 .is_some_and(|page| page.update(cx, |page, cx| page.dismiss_on_escape(cx))),
+            SettingsSection::PullRequests => self
+                .pr_settings_page
+                .as_ref()
+                .is_some_and(|page| page.update(cx, |page, cx| page.dismiss_on_escape(cx))),
             _ => false,
         }
     }
@@ -7651,6 +7664,38 @@ impl Shell {
                     }
                     None => Empty.into_any_element(),
                 }
+            }
+            SettingsSection::PullRequests => {
+                let page = match &self.pr_settings_page {
+                    Some(page) => page.clone(),
+                    None => {
+                        let state = self.state.clone();
+                        let current = self.settings.pull_requests.clone();
+                        let page = cx.new(|cx| {
+                            settings::pull_requests::PullRequestsPage::new(state, current, cx)
+                        });
+                        cx.subscribe(
+                            &page,
+                            |this: &mut Shell,
+                             _,
+                             event: &settings::pull_requests::PullRequestsEvent,
+                             cx| {
+                                let settings::pull_requests::PullRequestsEvent::Changed(next) =
+                                    event;
+                                this.settings.pull_requests = next.clone();
+                                this.schedule_save(cx);
+                                cx.notify();
+                            },
+                        )
+                        .detach();
+                        self.pr_settings_page = Some(page.clone());
+                        page
+                    }
+                };
+                page.update(cx, |page, cx| {
+                    page.sync_settings(&self.settings.pull_requests, cx)
+                });
+                page.into_any_element()
             }
             SettingsSection::Voice => {
                 let card = crate::dictation::card(cx);
@@ -10121,6 +10166,7 @@ impl Shell {
             SettingsSection::Appearance => icons::DITHER_PEN,
             SettingsSection::Files => icons::DITHER_FOLDER,
             SettingsSection::Notifications => icons::DITHER_BELL,
+            SettingsSection::PullRequests => icons::DITHER_BRANCH,
             SettingsSection::Voice => icons::DITHER_MIC,
             SettingsSection::Shortcuts => icons::DITHER_KEYBOARD,
             SettingsSection::General => icons::DITHER_GEAR,
@@ -15149,6 +15195,7 @@ impl ChatSurface {
                     .children(self.render_voice_composer_orb(composer_width, cx))
                     .child(status)
                     .children(self.render_machine_setup_bar(composer_width, cx))
+                    .children(self.render_handoff_seam(composer_width, cx))
                     .when(has_spaces || no_project || has_appshots, |el| {
                         let composer_opacity = self.chat.composer_dock.borrow().opacity();
                         el.child(
@@ -17312,6 +17359,9 @@ impl Render for Shell {
         };
         if let Some(chat) = local_chat {
             self.read_chat_move(&chat, cx);
+        }
+        if self.sidebar_owner.is_none() {
+            self.read_chat_moves(cx);
         }
         // Every repaint (state frame, input, or the clock firing) reschedules
         // the next clock-driven one; the sidebar and transcript follow this

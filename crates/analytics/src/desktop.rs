@@ -112,6 +112,7 @@ catalog!(SettingsPage {
     Appearance,
     Files,
     Notifications,
+    PullRequests,
     Voice,
     Shortcuts,
     General,

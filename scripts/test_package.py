@@ -155,6 +155,41 @@ class PackagingTests(unittest.TestCase):
         tools = [command[1] if command[0] == "xcrun" else command[0] for command in calls]
         self.assertEqual(tools[-5:], ["ditto", "notarytool", "stapler", "stapler", "spctl"])
 
+    def test_reviewer_ships_beside_the_helpers_without_a_launcher(self):
+        reviewer = self.source / "zuse-review"
+        reviewer.write_bytes(self.binaries[0].read_bytes())
+        package.assemble(self.destination, self.binaries, self.assets, "linux",
+                         "x86_64", "0.25.0", {"inputs": "test fixture"}, reviewer=reviewer)
+        self.assertTrue((self.destination / "libexec/zuse-review").is_file())
+        self.assertTrue(os.access(self.destination / "libexec/zuse-review", os.X_OK))
+        self.assertFalse((self.destination / "bin/zuse-review").exists())
+        manifest = (self.destination / "manifest.json").read_text()
+        self.assertIn("libexec/zuse-review", manifest)
+
+    def test_reviewer_for_another_target_is_rejected(self):
+        reviewer = self.source / "zuse-review"
+        reviewer.write_bytes(b"\x7fELF\x02\x01" + bytes(12) + struct.pack("<H", 183) + bytes(12))
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            package.assemble(self.destination, self.binaries, self.assets, "linux",
+                             "x86_64", "0.25.0", {"inputs": "test fixture"}, reviewer=reviewer)
+
+    def test_macos_signs_a_bundled_reviewer_with_the_helpers(self):
+        app = self.root / "Zuse.app"
+        (app / "Contents/MacOS").mkdir(parents=True)
+        (app / "Contents/MacOS/zuse-review").write_bytes(b"")
+        calls = []
+
+        def run(command, **options):
+            calls.append(command)
+            return subprocess.CompletedProcess(command, 0, stdout="")
+
+        with patch.dict(os.environ, {"ZUSE_MACOS_SIGN_IDENTITY": "identity"}):
+            self.assertTrue(package.sign_macos(app, run))
+        signed = [command[-1] for command in calls if command[:2] == ["codesign", "--force"]]
+        self.assertEqual(signed, [str(app / "Contents/MacOS/zuse-server"),
+                                  str(app / "Contents/MacOS/zuse-relay"),
+                                  str(app / "Contents/MacOS/zuse-review"), str(app)])
+
     def test_macos_notarization_rejection_fails_the_package(self):
         def run(command, **options):
             stdout = json.dumps({"id": "submission", "status": "Invalid"})

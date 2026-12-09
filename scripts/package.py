@@ -26,6 +26,10 @@ BINS = ("zuse", "zuse-server", "zuse-relay")
 # zuse-server is the standalone command, which cargo names zuse-cli beside the
 # desktop app's zuse. Under its old name it keeps the old interface.
 CARGO_NAMES = {"zuse-server": "zuse-cli"}
+# The proprietary reviewer behind Zuse Review, built from its private
+# repository by release jobs that can fetch it. It ships beside the helpers
+# (the engine looks there first); packages without it hide Zuse Review.
+REVIEWER = "zuse-review"
 
 
 def built(name):
@@ -163,6 +167,8 @@ def sign_macos(app, run=subprocess.run):
     for name in BINS:
         if name != "zuse":
             apple(base + [str(app / "Contents/MacOS" / name)], check=True)
+    if (app / "Contents/MacOS" / REVIEWER).is_file():
+        apple(base + [str(app / "Contents/MacOS" / REVIEWER)], check=True)
     apple(base + ["--entitlements", str(ROOT / "dist/macos/Zuse.entitlements"), str(app)], check=True)
     run(["codesign", "--verify", "--strict", "--verbose=2", str(app)], check=True)
     apple_id, password, team = (os.environ.get(key) for key in (
@@ -186,8 +192,8 @@ def sign_macos(app, run=subprocess.run):
     return True
 
 
-def assemble(destination, binaries, assets, system, arch, version, provenance):
-    for binary in binaries:
+def assemble(destination, binaries, assets, system, arch, version, provenance, reviewer=None):
+    for binary in binaries + ([reviewer] if reviewer else []):
         if binary_target(binary) != (system, arch):
             raise ValueError(f"Executable target does not match {system}/{arch}: {binary}")
     if not (assets / "index.html").is_file() or not any(assets.rglob("*.wasm")):
@@ -213,6 +219,11 @@ def assemble(destination, binaries, assets, system, arch, version, provenance):
         shutil.copyfile(source, target)
         target.chmod(0o755)
         write_executable(destination / "bin" / name, launcher(name, macos))
+    if reviewer:
+        # Internal to the engine: no launcher in bin/.
+        target = executable_dir / (REVIEWER + (".exe" if windows else ""))
+        shutil.copyfile(reviewer, target)
+        target.chmod(0o755)
     # Each layout keeps web/ where the desktop app's asset discovery looks:
     # beside the executable, or ../Resources/web inside the macOS bundle.
     copy_tree(assets, resources / "web" if macos else destination / "web" if windows else executable_dir / "web")
@@ -423,8 +434,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix=".zuse-package-", dir=args.output) as temporary:
         suffix = ".exe" if system == "windows" else ""
         executables = {binary: args.binaries / f"{built(binary)}{suffix}" for binary in BINS}
+        reviewer = args.binaries / f"{REVIEWER}{suffix}"
+        reviewer = reviewer if reviewer.is_file() else None
+        print(f"Zuse Review: {'bundled' if reviewer else 'not bundled (no ' + REVIEWER + ' build)'}")
         assemble(Path(temporary) / name, list(executables.values()), args.assets,
-                 system, arch, version, provenance)
+                 system, arch, version, provenance, reviewer=reviewer)
         assemble_cli(Path(temporary) / cli_name, executables["zuse-server"], args.assets,
                      system, arch, version, provenance)
         for base, target in ((name, archive), (cli_name, cli_archive)):

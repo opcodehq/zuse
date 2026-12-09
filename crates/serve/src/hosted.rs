@@ -2,7 +2,7 @@
 //! The factory owns account state; this transport never accepts a bearer in a URL.
 use axum::{
     Router,
-    extract::{State, WebSocketUpgrade},
+    extract::{Query, State, WebSocketUpgrade},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -268,6 +268,7 @@ async fn logout(State(server): State<HostedBrowser>, headers: HeaderMap) -> Resp
 }
 async fn socket(
     State(server): State<HostedBrowser>,
+    Query(options): Query<crate::BrowserRpcOptions>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
@@ -304,8 +305,8 @@ async fn socket(
                         }
                     }
                 },
-                crate::browser_io::Compression::None,
-                false,
+                options.compression(),
+                options.rpc_progress,
             )
             .await;
         })
@@ -316,7 +317,7 @@ async fn socket(
 impl HostedBrowser {
     pub fn router_with_assets(self, assets: std::path::PathBuf) -> anyhow::Result<Router> {
         use std::io::Read;
-        use tower_http::{services::ServeDir, set_header::SetResponseHeaderLayer};
+        use tower_http::set_header::SetResponseHeaderLayer;
         let assets = assets.canonicalize()?;
         let index = assets.join("index.html");
         anyhow::ensure!(
@@ -341,7 +342,7 @@ impl HostedBrowser {
                 "/app",
                 get(|| async { axum::response::Redirect::temporary("/app/") }),
             )
-            .nest_service("/app/", ServeDir::new(assets))
+            .nest_service("/app/", crate::assets::router(assets))
             .layer(SetResponseHeaderLayer::overriding(
                 header::X_CONTENT_TYPE_OPTIONS,
                 HeaderValue::from_static("nosniff"),

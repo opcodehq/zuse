@@ -46,24 +46,36 @@ pub(super) const SLACK_EVENTS: &[(&str, &str)] = &[
     ("reaction", "Reactions"),
 ];
 
-pub(super) const ACTIONS: &[(a::AutomationAction, &str, &str)] = &[
+/// The Action select: an action, whether it continues in one chat, its label
+/// and what it does.
+pub(super) const ACTIONS: &[(a::AutomationAction, bool, &str, &str)] = &[
     (
         a::AutomationAction::NewSession,
+        false,
         "Start new session",
         "Start a fresh session for every trigger.",
     ),
     (
+        a::AutomationAction::NewSession,
+        true,
+        "Continue one session",
+        "The first run starts a session; later runs continue it.",
+    ),
+    (
         a::AutomationAction::ExistingSession,
+        false,
         "Message existing session",
         "Send each trigger to one ongoing session.",
     ),
     (
         a::AutomationAction::AutoTriage,
+        false,
         "Auto-triage",
         "Triage incoming Slack messages and reply in thread.",
     ),
     (
         a::AutomationAction::CodeScan,
+        false,
         "Code scan",
         "Start a fresh read-only code scan for every trigger.",
     ),

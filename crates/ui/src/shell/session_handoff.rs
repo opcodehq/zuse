@@ -11,7 +11,8 @@ use super::*;
 use gpui::{Bounds, Pixels};
 use zuse_engine::rpc::handoff::same_folder;
 use zuse_protocol::handoff::{
-    LOCAL_CHAT_MOVE, LocalMove, MOVE_CHAT_TO_CLOUD, MOVE_CLOUD_CHAT, MoveProgress, MoveStage,
+    LOCAL_CHAT_MOVE, LOCAL_CHAT_MOVES, LocalMove, MOVE_CHAT_TO_CLOUD, MOVE_CLOUD_CHAT,
+    MoveProgress, MoveStage,
 };
 
 /// The card's handoff: the destinations menu, a move underway and where
@@ -29,6 +30,13 @@ pub(super) struct Handoff {
     back: bool,
     error: Option<String>,
     read: Option<Task<()>>,
+    /// Every moved chat of this computer was read once (`LocalChatMoves`),
+    /// so the sidebar lists each moved chat once, where it continues.
+    moves_read: Option<Task<()>>,
+    moves_loaded: bool,
+    /// Cloud computers a failed move started and deleted: their rows never
+    /// show while the account's list catches up.
+    discarded: std::collections::HashSet<String>,
     /// Review fixture: Cloud is offered without a signed-in account.
     #[cfg(feature = "browser-fixture")]
     fixture_cloud: bool,
@@ -385,9 +393,15 @@ impl ChatSurface {
 
     /// Read once per chat where it moved, while it or its card shows.
     pub(super) fn read_chat_move(&mut self, chat_id: &str, cx: &mut Context<Self>) {
-        if self.chat.session_handoff.read.is_some()
-            || self.state.read(cx).chat_moves.contains_key(chat_id)
-        {
+        if self.state.read(cx).chat_moves.contains_key(chat_id) {
+            return;
+        }
+        self.reread_chat_move(chat_id, cx);
+    }
+
+    /// Read where `chat_id` moved, replacing what is shown once it answers.
+    fn reread_chat_move(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+        if self.chat.session_handoff.read.is_some() {
             return;
         }
         let Some(engine) = self.state.read(cx).engine().cloned() else {
@@ -401,18 +415,166 @@ impl ChatSurface {
                 .await;
             let _ = this.update(cx, |shell, cx| {
                 shell.chat.session_handoff.read = None;
-                // Older engines don't know the method: nothing moved.
-                let entry = result
-                    .ok()
-                    .and_then(|value| serde_json::from_value::<Option<LocalMove>>(value).ok())
-                    .flatten();
                 shell.state.update(cx, |state, cx| {
-                    state.chat_moves.insert(chat_id, entry);
+                    match result {
+                        Ok(value) => {
+                            let entry = serde_json::from_value::<Option<LocalMove>>(value)
+                                .ok()
+                                .flatten();
+                            state.chat_moves.insert(chat_id, entry);
+                        }
+                        // Older engines don't know the method: nothing moved.
+                        // A lost answer keeps what is shown.
+                        Err(_) => {
+                            state.chat_moves.entry(chat_id).or_insert(None);
+                        }
+                    }
                     cx.notify();
                 });
                 cx.notify();
             });
         }));
+    }
+
+    /// Read once where every chat of this computer moved, so a moved chat
+    /// is listed once (as the chat it continues in) from the first frame.
+    pub(super) fn read_chat_moves(&mut self, cx: &mut Context<Self>) {
+        if self.chat.session_handoff.moves_loaded
+            || self.chat.session_handoff.moves_read.is_some()
+            || !matches!(self.state.read(cx).connection, ConnectionStatus::Ready)
+        {
+            return;
+        }
+        let Some(engine) = crate::computers::local_engine(cx) else {
+            return;
+        };
+        self.chat.session_handoff.moves_read = Some(cx.spawn(async move |this, cx| {
+            let result = engine
+                .client()
+                .call(LOCAL_CHAT_MOVES, serde_json::json!({}))
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.chat.session_handoff.moves_read = None;
+                // Older engines don't list moves: each chat reads its own.
+                shell.chat.session_handoff.moves_loaded = true;
+                let Ok(value) = result else {
+                    return;
+                };
+                let moves: std::collections::HashMap<String, LocalMove> =
+                    serde_json::from_value(value).unwrap_or_default();
+                shell.state.update(cx, |state, cx| {
+                    apply_chat_moves(state, moves);
+                    cx.notify();
+                });
+            });
+        }));
+    }
+
+    /// Whether the cloud chat of `workspace` is a chat of this computer
+    /// moving there (or one that failed to and is being deleted): the chat
+    /// here keeps the only row until the move is done.
+    pub(super) fn cloud_row_moving_in(&self, workspace: &str, cx: &App) -> bool {
+        let handoff = &self.chat.session_handoff;
+        let running = handoff.run.is_some()
+            && !handoff.back
+            && handoff
+                .progress
+                .as_ref()
+                .and_then(|progress| progress.workspace_id.as_deref())
+                == Some(workspace);
+        running
+            || handoff.discarded.contains(workspace)
+            || self.state.read(cx).cloud_chat_shown_here(workspace)
+    }
+
+    /// The seam above the composer while the chat in front moves, or after
+    /// its move failed: "Moving to Cloud…", else a short failure line with
+    /// Retry (the reason in its tooltip). A finished move draws its seam in
+    /// the transcript of the chat it continues in.
+    pub(super) fn render_handoff_seam(
+        &mut self,
+        composer_width: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let selected = self.state.read(cx).selected_chat.clone()?;
+        let handoff = &self.chat.session_handoff;
+        if handoff.chat.as_deref() != Some(selected.as_str()) {
+            return None;
+        }
+        let seam = seam(
+            handoff.run.is_some(),
+            handoff.back,
+            handoff.progress.as_ref(),
+            handoff.error.as_deref(),
+        )?;
+        let theme = cx.global::<Theme>().clone();
+        let label = match &seam {
+            Seam::Moving(label) => div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .debug_selector(|| "handoff-seam-moving".into())
+                .child(crate::loaders::mini_mono_spinner(
+                    "handoff-seam-spinner",
+                    2.,
+                    theme.text_muted,
+                    cx.entity_id(),
+                    cx,
+                ))
+                .child(label.clone())
+                .into_any_element(),
+            Seam::Failed { label, reason } => {
+                let chat = selected.clone();
+                let back = handoff.back;
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .id("handoff-seam-failed")
+                            .debug_selector(|| "handoff-seam-failed".into())
+                            .text_color(theme.danger)
+                            .tip(reason.clone())
+                            .child(label.clone()),
+                    )
+                    .child(
+                        div()
+                            .id("handoff-seam-retry")
+                            .debug_selector(|| "handoff-seam-retry".into())
+                            .role(gpui::Role::Button)
+                            .aria_label("Retry")
+                            .cursor_pointer()
+                            .text_color(theme.text_strong)
+                            .hover(|row| row.underline())
+                            .tip(reason.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.retry_handoff(&chat, back, cx);
+                            }))
+                            .child("Retry"),
+                    )
+                    .into_any_element()
+            }
+        };
+        Some(
+            div()
+                .w(px(composer_width))
+                .mx_auto()
+                .px(px(crate::composer::COMPOSER_OUTER_PAD + 8.))
+                .child(crate::transcript::labeled_rule(label, &theme))
+                .into_any_element(),
+        )
+    }
+
+    /// Run the failed move of `chat` again, as a new move.
+    fn retry_handoff(&mut self, chat: &str, back: bool, cx: &mut Context<Self>) {
+        self.chat.session_handoff.error = None;
+        if back {
+            self.start_move_back(chat, cx);
+        } else {
+            self.start_move_to_cloud(chat, cx);
+        }
+        cx.notify();
     }
 
     fn start_move_to_cloud(&mut self, chat_id: &str, cx: &mut Context<Self>) {
@@ -527,21 +689,57 @@ impl ChatSurface {
                 Err(error) => Some(error.to_string()),
             };
             let _ = this.update(cx, |this, cx| {
-                // Read again where the chat is now.
+                let done = last
+                    .as_ref()
+                    .filter(|done| failure.is_none() && done.stage == MoveStage::Done)
+                    .cloned();
+                // Where the chat is now, at once: the row it continues in
+                // replaces it in the same frame (no second row, no flash).
+                // Anything else is read again from the engine.
                 this.state.update(cx, |state, _| {
-                    state.chat_moves.remove(&chat_id);
+                    let previous = state.chat_moved(&chat_id).cloned();
+                    match done
+                        .as_ref()
+                        .and_then(|done| finished_move(previous, done, back))
+                    {
+                        Some(entry) => {
+                            state.chat_moves.insert(chat_id.clone(), Some(entry));
+                        }
+                        None => {
+                            state.chat_moves.remove(&chat_id);
+                        }
+                    }
                 });
+                // The engine's record (account, times) replaces it.
+                this.chat.session_handoff.read = None;
+                this.reread_chat_move(&chat_id, cx);
                 let handoff = &mut this.chat.session_handoff;
                 handoff.run = None;
                 handoff.progress = None;
+                if done.is_none()
+                    && !back
+                    && let Some(workspace) = last.as_ref().and_then(|p| p.workspace_id.clone())
+                {
+                    // The engine deletes the computer a failed move started.
+                    handoff.discarded.insert(workspace);
+                }
                 match (failure, last) {
                     (None, Some(done)) if done.stage == MoveStage::Done => {
                         this.close_session_info_overlay(cx);
                         if back {
                             if let Some(local) = done.chat_id {
+                                let (chat_id, tab) = (chat_id.clone(), local.clone());
+                                this.defer_root(cx, move |shell, cx| {
+                                    let from = shell.moved_tab_key(&chat_id, cx);
+                                    shell.replace_moved_tab(&from, tab);
+                                });
                                 this.show_front(front_conversation::Front::Local(local), cx);
                             }
                         } else if let Some(workspace) = done.workspace_id {
+                            let (chat_id, tab) = (chat_id.clone(), RowId::cloud_key(&workspace));
+                            this.defer_root(cx, move |shell, _| {
+                                shell.replace_moved_tab(&chat_id, tab)
+                            });
                             this.open_cloud_workspace(&workspace, cx);
                         }
                     }
@@ -634,6 +832,108 @@ impl ChatSurface {
     }
 }
 
+/// What the seam above the composer says.
+#[derive(Debug, PartialEq, Eq)]
+enum Seam {
+    Moving(String),
+    Failed { label: String, reason: String },
+}
+
+fn seam(
+    running: bool,
+    back: bool,
+    progress: Option<&MoveProgress>,
+    error: Option<&str>,
+) -> Option<Seam> {
+    let place = if back { "this device" } else { "Cloud" };
+    if running {
+        let stage = progress.map_or(MoveStage::Preparing, |p| p.stage);
+        let label = match stage {
+            MoveStage::Done => format!("Moved to {place}"),
+            _ if back => "Moving back to this device…".to_owned(),
+            _ => "Moving to Cloud…".to_owned(),
+        };
+        return Some(Seam::Moving(label));
+    }
+    error.map(|reason| Seam::Failed {
+        label: format!("Couldn't move to {place}"),
+        reason: reason.to_owned(),
+    })
+}
+
+/// The record of a move that just finished, from what was recorded before
+/// and its last step. `None` when it can't be told: read it again.
+fn finished_move(
+    previous: Option<LocalMove>,
+    done: &MoveProgress,
+    back: bool,
+) -> Option<LocalMove> {
+    if back {
+        let mut entry = previous?;
+        entry.returned_chat_id = Some(done.chat_id.clone()?);
+        entry.moving = false;
+        return Some(entry);
+    }
+    let base = previous.unwrap_or_else(|| LocalMove {
+        handoff_id: String::new(),
+        workspace_id: String::new(),
+        session_id: String::new(),
+        destination_name: "Cloud".into(),
+        moved_at: chrono::Utc::now().timestamp_millis(),
+        expected_account_id: String::new(),
+        expected_organization_id: None,
+        returned_chat_id: None,
+        moving: false,
+    });
+    Some(LocalMove {
+        handoff_id: done.handoff_id.clone()?,
+        workspace_id: done.workspace_id.clone()?,
+        session_id: done.chat_id.clone()?,
+        moving: false,
+        returned_chat_id: None,
+        ..base
+    })
+}
+
+/// `tabs` with `from` replaced by `to` in its place, listed once.
+fn replace_tab(tabs: &mut Vec<String>, from: &str, to: String) {
+    let Some(index) = tabs.iter().position(|tab| tab == from) else {
+        return;
+    };
+    tabs[index] = to.clone();
+    let mut seen = false;
+    tabs.retain(|tab| {
+        if *tab != to {
+            return true;
+        }
+        let first = !seen;
+        seen = true;
+        first
+    });
+}
+
+/// Fill every chat of this computer's move from `LocalChatMoves`: chats it
+/// does not list did not move.
+fn apply_chat_moves(
+    state: &mut crate::state::AppState,
+    moves: std::collections::HashMap<String, LocalMove>,
+) {
+    let local = state.local_device_id.clone();
+    let ids: Vec<String> = state
+        .chats
+        .iter()
+        .filter(|chat| local.as_deref() == Some(chat.device_id.as_str()))
+        .map(|chat| chat.id.clone())
+        .collect();
+    for id in ids {
+        let entry = moves.get(&id).cloned();
+        state.chat_moves.entry(id).or_insert(entry);
+    }
+    for (id, entry) in moves {
+        state.chat_moves.entry(id).or_insert(Some(entry));
+    }
+}
+
 /// One chat's folder holds the other's, so an agent in it can write files a
 /// checkpoint reads. The engine decides by Git worktree; this mirrors it for
 /// folders the UI can compare.
@@ -647,6 +947,33 @@ fn shares_folder(a: Option<&str>, b: Option<&str>) -> bool {
 
 /// The window's calls into its chat area (see `Shell::with_chat`).
 impl Shell {
+    /// The tab a moved chat shows in: the cloud chat it moved into, else
+    /// the chat itself.
+    fn moved_tab_key(&self, chat: &str, cx: &App) -> String {
+        self.state
+            .read(cx)
+            .chat_moved(chat)
+            .filter(|entry| !entry.workspace_id.is_empty())
+            .map(|entry| RowId::cloud_key(&entry.workspace_id))
+            .filter(|key| self.sidebar_thread_tabs.contains(key))
+            .unwrap_or_else(|| chat.to_owned())
+    }
+
+    /// The chat's open tab now shows the chat it continues in, in place.
+    fn replace_moved_tab(&mut self, from: &str, to: String) {
+        replace_tab(&mut self.sidebar_thread_tabs, from, to);
+    }
+
+    pub(super) fn read_chat_moves(&mut self, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.read_chat_moves(cx))
+    }
+
+    pub(super) fn cloud_row_moving_in(&self, workspace: &str, cx: &App) -> bool {
+        self.chat_surface
+            .read(cx)
+            .cloud_row_moving_in(workspace, cx)
+    }
+
     #[cfg(feature = "browser-fixture")]
     pub(super) fn fixture_running_handoff(&mut self, variant: &str, cx: &mut Context<Self>) {
         self.with_chat(cx, |chat, cx| chat.fixture_running_handoff(variant, cx))
@@ -720,6 +1047,119 @@ mod tests {
                 chat: "moved-1".into()
             }
         );
+    }
+
+    fn chat(id: &str, device: &str) -> zuse_protocol::Chat {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "deviceId": device, "title": "Fix login", "archived": false,
+            "cwd": "/code/app", "branch": null, "checkoutId": null, "config": null,
+            "lastMessagePreview": null, "lastMessageAt": null,
+            "createdAt": "2026-12-09T00:00:00Z"
+        }))
+        .unwrap()
+    }
+
+    fn state_with_chat() -> crate::state::AppState {
+        let mut state = crate::state::AppState::new();
+        state.local_device_id = Some("laptop".into());
+        state.chats = vec![chat("chat-a", "laptop"), chat("chat-b", "laptop")];
+        state
+    }
+
+    fn listed(state: &crate::state::AppState) -> Vec<String> {
+        state.visible_chats().map(|chat| chat.id.clone()).collect()
+    }
+
+    #[test]
+    fn a_chat_moving_to_cloud_keeps_the_only_row_and_one_row_after() {
+        let mut state = state_with_chat();
+        // Moving: the chat here stays listed; the new cloud chat waits.
+        let moving = LocalMove {
+            moving: true,
+            ..entry()
+        };
+        apply_chat_moves(
+            &mut state,
+            std::collections::HashMap::from([("chat-a".to_owned(), moving)]),
+        );
+        assert_eq!(listed(&state), ["chat-a", "chat-b"]);
+        assert!(state.cloud_chat_shown_here("ws"));
+        assert_eq!(state.chat_moves.get("chat-b"), Some(&None));
+        // Done: the cloud chat is its row now, never a second one.
+        let done = MoveProgress {
+            handoff_id: Some("handoff_a".into()),
+            workspace_id: Some("ws".into()),
+            chat_id: Some("s".into()),
+            ..MoveProgress::at(MoveStage::Done)
+        };
+        let previous = state.chat_moved("chat-a").cloned();
+        let finished = finished_move(previous, &done, false).unwrap();
+        assert!(!finished.moving);
+        assert_eq!(finished.expected_account_id, "account");
+        state.chat_moves.insert("chat-a".into(), Some(finished));
+        assert_eq!(listed(&state), ["chat-b"]);
+        assert!(!state.cloud_chat_shown_here("ws"));
+        // Moved back: the chat that came back is its row; the cloud chat
+        // and the original stay out of the list.
+        let back = MoveProgress {
+            chat_id: Some("chat-c".into()),
+            ..MoveProgress::at(MoveStage::Done)
+        };
+        let previous = state.chat_moved("chat-a").cloned();
+        let returned = finished_move(previous, &back, true).unwrap();
+        assert_eq!(returned.returned_chat_id.as_deref(), Some("chat-c"));
+        state.chat_moves.insert("chat-a".into(), Some(returned));
+        assert_eq!(listed(&state), ["chat-b"]);
+        assert!(state.cloud_chat_shown_here("ws"));
+    }
+
+    #[test]
+    fn a_failed_move_keeps_the_chat_in_place_with_retry() {
+        let mut state = state_with_chat();
+        // The engine cleared its hold; the chat is listed and takes messages.
+        state.chat_moves.insert("chat-a".into(), None);
+        assert_eq!(listed(&state), ["chat-a", "chat-b"]);
+        assert_eq!(
+            seam(
+                false,
+                false,
+                None,
+                Some("The cloud computer couldn't prepare it.")
+            ),
+            Some(Seam::Failed {
+                label: "Couldn't move to Cloud".into(),
+                reason: "The cloud computer couldn't prepare it.".into(),
+            })
+        );
+        // Nothing to say once it is retried and running, or never failed.
+        assert_eq!(
+            seam(
+                true,
+                false,
+                Some(&MoveProgress::at(MoveStage::Uploading)),
+                None
+            ),
+            Some(Seam::Moving("Moving to Cloud…".into()))
+        );
+        assert_eq!(
+            seam(true, true, None, None),
+            Some(Seam::Moving("Moving back to this device…".into()))
+        );
+        assert_eq!(seam(false, false, None, None), None);
+    }
+
+    #[test]
+    fn the_moved_chat_tab_shows_where_it_continues_in_place() {
+        let mut tabs = vec!["chat-x".to_owned(), "chat-a".into(), "chat-y".into()];
+        replace_tab(&mut tabs, "chat-a", "cloud:ws".into());
+        assert_eq!(tabs, ["chat-x", "cloud:ws", "chat-y"]);
+        // Already open elsewhere: listed once.
+        let mut tabs = vec!["cloud:ws".to_owned(), "chat-a".into()];
+        replace_tab(&mut tabs, "chat-a", "cloud:ws".into());
+        assert_eq!(tabs, ["cloud:ws"]);
+        let mut tabs = vec!["chat-x".to_owned()];
+        replace_tab(&mut tabs, "chat-a", "cloud:ws".into());
+        assert_eq!(tabs, ["chat-x"]);
     }
 
     #[test]

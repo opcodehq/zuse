@@ -1,5 +1,6 @@
-//! Durable device-local orchestration of the separately installed proprietary reviewer.
-//! Never link its crates into this workspace or give reviewed source shell access here.
+//! Durable device-local orchestration of the proprietary reviewer, which release packages
+//! ship as its own executable beside Zuse's (see `bundled_reviewer`). Never link its crates
+//! into this workspace or give reviewed source shell access here.
 //! The reviewer runs on the user's subscription and reads the PR through the device's `gh`
 //! login, then writes the verified GitHub review to a plan file instead of posting it. Zuse
 //! posts that plan through Zuse Cloud, which writes it as the Zuse GitHub App. Zuse keeps
@@ -89,10 +90,31 @@ pub fn canonical_pr(input: &str) -> Result<String> {
     ensure!(number > 0, "Invalid pull request number");
     Ok(format!("https://github.com/{repository}/pull/{number}"))
 }
+/// The reviewer release packages ship beside Zuse's own executables
+/// (`scripts/package.py`): `Zuse.app/Contents/MacOS` and Linux `libexec/` hold
+/// it next to `zuse` and `zuse-server`; on Windows `zuse.exe` sits at the top
+/// with helpers in `libexec\`.
+fn bundled_reviewer(exe: &Path) -> Option<PathBuf> {
+    let name = if cfg!(windows) {
+        "zuse-review.exe"
+    } else {
+        "zuse-review"
+    };
+    let dir = exe.parent()?;
+    [dir.join(name), dir.join("libexec").join(name)]
+        .into_iter()
+        .find(|p| p.is_file())
+}
+
 impl CodeReviews {
     pub fn new(data: &Path) -> Self {
         let executable = std::env::var_os("ZUSE_REVIEW_EXECUTABLE")
             .map(PathBuf::from)
+            .or_else(|| {
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|exe| bundled_reviewer(&exe))
+            })
             .or_else(|| {
                 std::env::var_os("HOME")
                     .map(|home| PathBuf::from(home).join(".cargo/bin/zuse-review"))
@@ -680,6 +702,27 @@ impl Drop for ProcessGroup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn finds_the_reviewer_shipped_beside_zuse() {
+        let name = if cfg!(windows) {
+            "zuse-review.exe"
+        } else {
+            "zuse-review"
+        };
+        let root = tempfile::tempdir().unwrap();
+        let exe = root.path().join("zuse");
+        assert_eq!(bundled_reviewer(&exe), None);
+        // Windows: zuse.exe at the top, helpers in libexec.
+        std::fs::create_dir(root.path().join("libexec")).unwrap();
+        std::fs::write(root.path().join("libexec").join(name), b"").unwrap();
+        assert_eq!(
+            bundled_reviewer(&exe),
+            Some(root.path().join("libexec").join(name))
+        );
+        // macOS and Linux: beside the executable, preferred.
+        std::fs::write(root.path().join(name), b"").unwrap();
+        assert_eq!(bundled_reviewer(&exe), Some(root.path().join(name)));
+    }
     fn request() -> StartReview {
         StartReview {
             request_id: uuid::Uuid::new_v4().to_string(),

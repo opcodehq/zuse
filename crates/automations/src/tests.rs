@@ -20,6 +20,8 @@ fn config(trigger: AutomationTrigger) -> AutomationConfig {
         triggers: vec![trigger],
         action: AutomationAction::NewSession,
         session_id: None,
+        worktree: false,
+        reuse_session: false,
         prompt: "Review this project".into(),
         agent: ChatConfig {
             plan: false,

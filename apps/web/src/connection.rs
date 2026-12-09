@@ -74,6 +74,9 @@ fn local_action(frame: &Value, events: &Sender) -> bool {
             {
                 let _ = root.set_attribute("lang", language);
             }
+            if let Some(locale) = zuse_i18n::Locale::from_language(language) {
+                crate::lazy_fonts::set_locale(locale);
+            }
         }
         return true;
     }
@@ -499,6 +502,7 @@ pub(super) async fn run(mut outbound: mpsc::UnboundedReceiver<Value>, events: Se
                                     || frame.get("err").is_some()
                                     || frame["done"] == true;
                                 if link.receive(epoch, id, terminal) {
+                                    crate::lazy_fonts::maybe_load_for_json(&frame);
                                     crate::history_cache::incoming(&mut frame);
                                     let _ = events.unbounded_send(frame);
                                 }
@@ -548,6 +552,7 @@ pub(super) async fn run(mut outbound: mpsc::UnboundedReceiver<Value>, events: Se
             if local_action(&frame, &events) {
                 continue;
             }
+            crate::lazy_fonts::maybe_load_for_json(&frame);
             if frame["ui"] == "pickAttachments" || frame["ui"] == "pasteAttachments" {
                 if frame["epoch"].as_u64() == Some(epoch) {
                     let cloud = crate::cloud_upload::Target::from_frame(&frame);
