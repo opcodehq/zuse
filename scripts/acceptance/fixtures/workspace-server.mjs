@@ -319,8 +319,8 @@ async function serve() {
       buffered=Buffer.concat([buffered,data]);
       while(buffered.length>=2){
         const opcode=buffered[0]&15,masked=Boolean(buffered[1]&128);let size=buffered[1]&127,offset=2;
+        if(size===127||!masked){socket.destroy();return;}
         if(size===126){if(buffered.length<4)return;size=buffered.readUInt16BE(2);offset=4;}
-        if(size===127||size>65535||!masked){socket.destroy();return;}
         if(buffered.length<offset+4+size)return;
         const mask=buffered.subarray(offset,offset+4),body=Buffer.from(buffered.subarray(offset+4,offset+4+size));
         buffered=buffered.subarray(offset+4+size);
