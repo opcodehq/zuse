@@ -426,10 +426,11 @@ fn read_current(root: &Path) -> anyhow::Result<(Saved, Migration)> {
             // Keep what could not be read before anything replaces it.
             let path = root.join(FILE);
             let kept = root.join(UNREADABLE);
-            if path.exists() && !kept.exists() {
-                if let Ok(bytes) = std::fs::read(&path) {
-                    let _ = write_private(root, UNREADABLE, &bytes);
-                }
+            if path.exists()
+                && !kept.exists()
+                && let Ok(bytes) = std::fs::read(&path)
+            {
+                let _ = write_private(root, UNREADABLE, &bytes);
             }
             return Err(error);
         }

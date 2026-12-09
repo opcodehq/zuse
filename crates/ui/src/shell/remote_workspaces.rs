@@ -615,13 +615,19 @@ impl Shell {
             });
             return;
         }
-        if target.computer == "local" {
+        // A chat saved under a key that merged into another computer (an
+        // alias) opens on that computer.
+        let computer = self
+            .computers
+            .canonical_key(&target.computer)
+            .unwrap_or_else(|| target.computer.clone());
+        if computer == "local" {
             self.open_sidebar_row(target.row, cx);
         } else if let Some(index) = self
             .computers
             .remote()
             .iter()
-            .position(|workspace| workspace.key == target.computer)
+            .position(|workspace| workspace.key == computer)
         {
             self.computers.set_focus(Some(index));
             self.computers.remote()[index]

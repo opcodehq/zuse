@@ -11,7 +11,7 @@
 //! else that key. [`Computers::get`] accepts either.
 
 use crate::shell::Shell;
-use crate::state::{AppState, ComputerRoutes, ConnectionStatus, EngineHandle, RemoteTarget};
+use crate::state::{AppState, ComputerRoutes, ConnectionStatus, EngineHandle};
 use gpui::{App, Context, Entity, Subscription, WeakEntity};
 
 pub(crate) mod run_on;
@@ -113,16 +113,11 @@ pub(crate) enum Recipe {
     /// Its routes, in the order they are tried (see [`ComputerRoutes`]).
     Routes(ComputerRoutes),
     /// A connection with nothing to reconnect from (fixtures); never saved.
+    #[cfg_attr(not(any(test, feature = "appshots-fixture")), allow(dead_code))]
     Unsaved,
 }
 
 impl Recipe {
-    pub(crate) fn from_target(target: Option<&RemoteTarget>) -> Self {
-        target
-            .and_then(RemoteTarget::routes)
-            .map_or(Self::Unsaved, Self::Routes)
-    }
-
     /// Its routes; none for this computer and unsaved connections.
     pub(crate) fn routes(&self) -> Option<&ComputerRoutes> {
         match self {

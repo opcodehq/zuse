@@ -13,11 +13,14 @@ use futures::future::BoxFuture;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+/// Opens a route's connection source.
+type Open = Box<dyn Fn() -> BoxFuture<'static, Result<Arc<dyn Source>, RpcError>> + Send + Sync>;
+
 /// One route, its connection source opened on first use.
 pub(in crate::state) struct Route {
     /// For logs only: a kind, never an address or a secret.
     kind: &'static str,
-    open: Box<dyn Fn() -> BoxFuture<'static, Result<Arc<dyn Source>, RpcError>> + Send + Sync>,
+    open: Open,
     source: tokio::sync::Mutex<Option<Arc<dyn Source>>>,
     link: Option<LinkWatch>,
     /// Ended for good (access revoked, account changed); never tried again.

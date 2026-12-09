@@ -474,7 +474,7 @@ impl HarnessesPage {
                 };
                 others.push(
                     list.iter()
-                        .map(|d| (d.id.clone(), d.installed && descriptor_enabled(d)))
+                        .map(|d| (d.id, d.installed && descriptor_enabled(d)))
                         .collect(),
                 );
             }
@@ -1189,7 +1189,7 @@ pub(crate) fn is_mixed<T: PartialEq>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{AppContext as _, TestAppContext};
+    use gpui::TestAppContext;
 
     #[test]
     fn mixed_shows_only_where_another_computer_differs() {
