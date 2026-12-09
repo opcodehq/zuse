@@ -5101,12 +5101,22 @@ impl EngineRpc {
             methods::WATCH_SIDEBAR_PREFERENCES => Ok(RpcReply::Stream(watch_stream(
                 self.workspace.watch_sidebar_preferences(),
             ))),
-            methods::WATCH_DEVICES => Ok(RpcReply::Stream(watch_stream(
-                self.workspace.watch_devices(),
-            ))),
-            methods::WATCH_SPACES => Ok(RpcReply::Stream(watch_stream(
-                self.workspace.watch_spaces(),
-            ))),
+            methods::WATCH_DEVICES => {
+                let rx = self.workspace.watch_devices();
+                if params["delta"] == true {
+                    Ok(RpcReply::TypedStream(list_watch::stream(rx, |row| &row.id)))
+                } else {
+                    Ok(RpcReply::Stream(watch_stream(rx)))
+                }
+            }
+            methods::WATCH_SPACES => {
+                let rx = self.workspace.watch_spaces();
+                if params["delta"] == true {
+                    Ok(RpcReply::TypedStream(list_watch::stream(rx, |row| &row.id)))
+                } else {
+                    Ok(RpcReply::Stream(watch_stream(rx)))
+                }
+            }
             methods::WATCH_SESSIONS => {
                 // Local live statuses merged with remote devices' workspace rows.
                 let merged = self
