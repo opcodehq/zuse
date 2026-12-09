@@ -131,7 +131,17 @@ impl CloudConversation {
     }
 
     fn handoff_scope(&self, cx: &App) -> Option<Value> {
-        let session = self.state.read(cx).selected_chat.clone()?;
+        // This view already knows the server conversation before its guest
+        // connects. Handoff itself can wake and connect to the guest.
+        let session = self
+            .state
+            .read(cx)
+            .selected_chat
+            .as_deref()
+            .unwrap_or(&self.target.initial_session);
+        if session.is_empty() {
+            return None;
+        }
         Some(json!({
             "workspaceId": self.target.workspace,
             "sessionId": session,
