@@ -560,3 +560,61 @@ fn an_interrupted_turn_continues_first_then_the_carried_messages() {
     assert_eq!(requests[1]["action"]["input"]["text"], "later");
     assert!(continuation(&serde_json::json!({}), SESSION, HANDOFF).is_empty());
 }
+
+/// A new computer adopts its conversation before the project is cloned:
+/// the chat arrives while the conversation's folder is still empty, and
+/// the checkout is swapped in a moment later.
+#[tokio::test]
+async fn a_chat_arriving_before_the_checkout_is_cloned_waits_for_it() {
+    let world = world().await;
+    let checkout = world.checkout.clone();
+    let staged = checkout.with_file_name("staged-checkout");
+    std::fs::rename(&checkout, &staged).unwrap();
+    std::fs::create_dir(&checkout).unwrap();
+    let swap = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+        std::fs::remove_dir(&checkout).unwrap();
+        std::fs::rename(&staged, &checkout).unwrap();
+    });
+    let done = run(&world).await;
+    swap.await.unwrap();
+    assert_eq!(done.stage, MoveStage::Done, "{:?}", done.error);
+    assert_eq!(git(&world.checkout, &["branch", "--show-current"]), "feature");
+    assert_eq!(
+        lines(git(&world.checkout, &["diff", "--cached", "--name-only"])),
+        ["staged.rs"]
+    );
+}
+
+/// A folder that never becomes a checkout fails the move with where and
+/// why, and the chat stays here.
+#[tokio::test]
+async fn a_folder_that_never_becomes_a_checkout_says_why() {
+    let world = world().await;
+    std::fs::remove_dir_all(&world.checkout).unwrap();
+    std::fs::create_dir(&world.checkout).unwrap();
+    let failed = run(&world).await;
+    assert_eq!(failed.stage, MoveStage::Failed);
+    let reason = failed.error.unwrap();
+    assert!(reason.contains("the folder is empty"), "{reason}");
+    assert!(reason.contains(&*world.checkout.to_string_lossy()), "{reason}");
+    assert!(world.device.sessions.chat_move("local-chat").is_none());
+}
+
+#[test]
+fn a_folder_that_is_not_a_checkout_names_the_reason() {
+    let temporary = tempfile::tempdir().unwrap();
+    let missing = temporary.path().join("missing");
+    assert_eq!(receive::not_a_checkout(&missing), "the folder doesn't exist");
+    let empty = temporary.path().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    assert_eq!(receive::not_a_checkout(&empty), "the folder is empty");
+    let plain = temporary.path().join("plain");
+    std::fs::create_dir(&plain).unwrap();
+    std::fs::write(plain.join("file"), "x").unwrap();
+    assert!(
+        receive::not_a_checkout(&plain).contains("not a git repository"),
+        "{}",
+        receive::not_a_checkout(&plain)
+    );
+}

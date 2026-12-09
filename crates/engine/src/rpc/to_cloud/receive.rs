@@ -7,6 +7,14 @@ use std::path::{Path, PathBuf};
 
 /// How long a new computer may take to set up the conversation.
 const SETUP_WAIT: Duration = Duration::from_secs(10 * 60);
+/// How long the conversation's folder may take to become a Git checkout
+/// once the conversation exists. The computer gates the import on its
+/// project preparation; this covers a checkout still being swapped in.
+const CHECKOUT_WAIT: Duration = if cfg!(test) {
+    Duration::from_secs(2)
+} else {
+    Duration::from_secs(60)
+};
 
 /// What a received chat looked like, for the computer's logs.
 #[derive(Debug, Clone)]
@@ -74,6 +82,8 @@ impl EngineRpc {
             .ok_or_else(|| anyhow::anyhow!("The conversation has no checkout."))?;
         let cwd = crate::repos::map_chat_cwd(&cwd, &self.repos.scratch_root())
             .map_err(|e| anyhow::anyhow!("{e}"))?;
+        // Before downloading anything: the checkout the work lands in.
+        let root = checkout_root(PathBuf::from(&cwd), CHECKOUT_WAIT).await?;
 
         let downloads = data.join("handoff-downloads");
         std::fs::create_dir_all(&downloads)?;
@@ -91,9 +101,6 @@ impl EngineRpc {
             let opened = zuse_handoff::v2::open(&file, &sha256, &scratch);
             let _ = std::fs::remove_file(&file);
             let opened = opened?;
-            let root = crate::cloud::checkout_sync::repo::clone_root(Path::new(&cwd)).ok_or_else(
-                || anyhow::anyhow!("The conversation's folder is not a Git checkout."),
-            )?;
             if let Some(base) = opened.manifest.base.as_deref() {
                 transfer::fetch_base(&root, base, "the Git host")?;
             }
@@ -135,6 +142,64 @@ impl EngineRpc {
             restore_ms,
         })
     }
+}
+
+/// The Git checkout holding `cwd`, waiting up to `wait` for it to appear.
+async fn checkout_root(cwd: PathBuf, wait: Duration) -> anyhow::Result<PathBuf> {
+    let started = Instant::now();
+    loop {
+        let path = cwd.clone();
+        let root = tokio::task::spawn_blocking(move || {
+            crate::cloud::checkout_sync::repo::clone_root(&path)
+        })
+        .await?;
+        if let Some(root) = root {
+            return Ok(root);
+        }
+        if started.elapsed() >= wait {
+            let path = cwd.clone();
+            let why = tokio::task::spawn_blocking(move || not_a_checkout(&path)).await?;
+            anyhow::bail!(
+                "The conversation's folder on the cloud computer ({}) isn't a Git checkout: {why}. Try the move again once the computer has finished preparing the project.",
+                cwd.display()
+            );
+        }
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+/// Why `path` is not a checkout, in a few words.
+pub(super) fn not_a_checkout(path: &Path) -> String {
+    match std::fs::read_dir(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return "the folder doesn't exist".into();
+        }
+        Err(error) => return format!("the folder can't be read ({error})"),
+        Ok(mut entries) if entries.next().is_none() => return "the folder is empty".into(),
+        Ok(_) => {}
+    }
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args(["rev-parse", "--show-toplevel"])
+        .stdin(std::process::Stdio::null())
+        .output();
+    let stderr = match output {
+        Ok(output) if output.status.success() => {
+            return "the repository has no commit checked out".into();
+        }
+        Ok(output) => String::from_utf8_lossy(&output.stderr).into_owned(),
+        Err(error) => return format!("Git couldn't run ({error})"),
+    };
+    let first = stderr
+        .lines()
+        .map(|line| line.trim().trim_start_matches("fatal:").trim())
+        .find(|line| !line.is_empty())
+        .unwrap_or("Git doesn't recognise it");
+    if first.contains("dubious ownership") {
+        return "Git refuses it because another user owns it".into();
+    }
+    first.chars().take(160).collect()
 }
 
 /// A file name for a handoff's download.

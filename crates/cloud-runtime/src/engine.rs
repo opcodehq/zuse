@@ -10,7 +10,7 @@ pub use binding::TaskContext;
 mod handoff_rpc;
 mod preparation_rpc;
 mod rpc_guard;
-pub use handoff_rpc::HandoffRpc;
+pub use handoff_rpc::{Checkout, HandoffRpc};
 pub use preparation_rpc::PreparationRpc;
 pub use rpc_guard::CanonicalTaskRpc;
 
