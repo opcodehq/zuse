@@ -189,8 +189,12 @@ class Handler(BaseHTTPRequestHandler):
                 server.objects.pop(path, None)
                 return send(204)
             return send(200, server.objects[path], "application/octet-stream") if path in server.objects else send(404, {})
-        if path == "/v1/models":
-            return send(200, {"data": [{"id": "claude-sonnet-4-6", "type": "model"}]})
+        if path == "/v1/models" and method == "GET":
+            if (self.headers.get("anthropic-version") != "2023-06-01"
+                    or not self.headers.get("x-api-key", "").startswith("team-live-")):
+                return send(401, {"type": "error", "error": {"type": "authentication_error"}})
+            return send(200, {"data": [{"type": "model", "id": "claude-sonnet-4-6",
+                                       "display_name": "Team Live model"}], "has_more": False})
         if path == "/fixture/model" and method == "POST":
             prompt = body["prompt"]
             key = body.get("connection", "")
@@ -202,12 +206,6 @@ class Handler(BaseHTTPRequestHandler):
                               "tool": body.get("tool") if "live-call-tool" in prompt else None})
         if parts[0] == "plugin" or path.startswith("/.well-known/oauth-"):
             return self.plugin(server, path, query, body)
-        if path == "/v1/models" and method == "GET":
-            if (self.headers.get("anthropic-version") != "2023-06-01"
-                    or not self.headers.get("x-api-key", "").startswith("team-live-")):
-                return send(401, {"type": "error", "error": {"type": "authentication_error"}})
-            return send(200, {"data": [{"type": "model", "id": "claude-sonnet-5",
-                                       "display_name": "Team Live model"}], "has_more": False})
         if path == "/fixture/subscriptions" and method == "POST":
             server.subscriptions[body["id"]] = body
             return send(200, {"id": body["id"]})
