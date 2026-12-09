@@ -486,7 +486,6 @@ impl EngineCore {
         doc_host.set_uploads(uploads.clone());
         let account =
             account::Account::shared(data_dir).map_err(|e| EngineError::Other(e.to_string()))?;
-        account.spawn_workspace_bootstrap();
         let preview_owner = account.status().user.map(|user| user.id);
         let preview_ownership = profile.chat_ownership();
         if preview_ownership.is_some() {

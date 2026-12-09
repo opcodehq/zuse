@@ -641,7 +641,6 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let account = Account::shared(root.path()).unwrap();
         account.fixture_install("alice");
-        account.fixture_skip_workspace_bootstrap();
         let config = EngineConfig {
             data_dir: root.path().into(),
             edge_url: "http://127.0.0.1:1".into(),

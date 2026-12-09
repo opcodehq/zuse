@@ -137,7 +137,6 @@ struct Inner {
     api_url: String,
     store: Option<PathBuf>,
     workspaces: Mutex<std::collections::BTreeMap<String, String>>,
-    bootstrap_started: std::sync::atomic::AtomicBool,
     host_owned: std::sync::atomic::AtomicBool,
     memberships:
         Mutex<std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>>,
@@ -400,7 +399,6 @@ impl Account {
             .unwrap_or_default();
         Ok(Self(
             Arc::new(Inner {
-                bootstrap_started: std::sync::atomic::AtomicBool::new(false),
                 host_owned: std::sync::atomic::AtomicBool::new(false),
                 memberships: Mutex::new(memberships),
                 http,
@@ -462,102 +460,6 @@ impl Account {
         .unwrap();
     }
 
-    #[cfg(test)]
-    pub(crate) fn fixture_skip_workspace_bootstrap(&self) {
-        self.0
-            .bootstrap_started
-            .store(true, std::sync::atomic::Ordering::Release);
-    }
-    /// Sign-in and restored sessions share the server's idempotent bootstrap.
-    /// The server creates only when there are no memberships; existing users
-    /// retain their memberships and explicit native selection is unchanged.
-    pub(crate) fn spawn_workspace_bootstrap(&self) {
-        if self
-            .0
-            .bootstrap_started
-            .swap(true, std::sync::atomic::Ordering::AcqRel)
-        {
-            return;
-        }
-        let account = self.clone();
-        let mut changes = self.watch();
-        tokio::spawn(async move {
-            let mut completed = None;
-            loop {
-                if lock(&account.0.state).retired {
-                    return;
-                }
-                let user = account.status().user.map(|user| user.id);
-                if user.is_none() {
-                    completed = None;
-                }
-                if let Some(user) = user.filter(|user| completed.as_ref() != Some(user)) {
-                    let result = account.ensure_default_workspace(&user).await;
-                    if result.is_ok() {
-                        completed = Some(user);
-                    }
-                }
-                tokio::select! {
-                    changed=changes.changed()=>{if changed.is_err(){return}},
-                    _=tokio::time::sleep(Duration::from_secs(60))=>{}
-                }
-            }
-        });
-    }
-    async fn ensure_default_workspace(&self, subject: &str) -> Result<(), AccountError> {
-        self.ensure_default_workspace_at(subject, &crate::api_origins::from_env().cloud)
-            .await
-    }
-    async fn ensure_default_workspace_at(
-        &self,
-        subject: &str,
-        origin: &str,
-    ) -> Result<(), AccountError> {
-        let credential = self.credential().await?;
-        if credential.subject != subject {
-            return Err(AccountError::Changed);
-        }
-        let origin = endpoint(origin, true)?;
-        let response = self
-            .0
-            .http
-            .post(format!(
-                "{}/v1/workspaces/default",
-                origin.trim_end_matches('/')
-            ))
-            .bearer_auth(credential.access_token)
-            .json(&json!({"idempotencyKey":format!("default-workspace:{subject}")}))
-            .send()
-            .await
-            .map_err(|_| AccountError::Unavailable)?;
-        if !response.status().is_success() {
-            return Err(AccountError::Unavailable);
-        }
-        let value = read_json(response).await?;
-        // Only an authoritative native-default receipt permits automatic
-        // selection. Ordinary existing memberships require explicit choice.
-        if self.status().user.as_ref().map(|user| user.id.as_str()) != Some(subject) {
-            return Err(AccountError::Changed);
-        }
-        if value["nativeDefault"] == true {
-            let organization = value["workspace"]["id"]
-                .as_str()
-                .filter(|id| {
-                    !id.is_empty()
-                        && id.len() <= 128
-                        && id
-                            .bytes()
-                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-                })
-                .ok_or(AccountError::InvalidResponse)?;
-            let membership = value["workspace"]["membershipId"]
-                .as_str()
-                .filter(|id| !id.is_empty() && id.len() <= 256)
-                .ok_or(AccountError::InvalidResponse)?;
-            self.publish_workspace_membership_inner(subject, organization, membership, true)?;
-        }
-        Ok(())
-    }
     pub fn selected_workspace(&self) -> Option<String> {
         if let Some((organization, _, _)) = &self.1 {
             return Some(organization.clone());
@@ -650,21 +552,9 @@ impl Account {
         organization: &str,
         membership: &str,
     ) -> Result<(), AccountError> {
-        self.publish_workspace_membership_inner(subject, organization, membership, false)
-    }
-    fn publish_workspace_membership_inner(
-        &self,
-        subject: &str,
-        organization: &str,
-        membership: &str,
-        only_if_unselected: bool,
-    ) -> Result<(), AccountError> {
         let state = lock(&self.0.state);
         if state.saved.as_ref().map(|saved| saved.user.id.as_str()) != Some(subject) {
             return Err(AccountError::Changed);
-        }
-        if only_if_unselected && lock(&self.0.workspaces).contains_key(subject) {
-            return Ok(());
         }
         let mut memberships = lock(&self.0.memberships);
         let mut next_memberships = memberships.clone();
@@ -1704,110 +1594,6 @@ mod tests {
             Some("org-a"),
             "execution still uses original scope"
         );
-    }
-
-    #[tokio::test]
-    async fn default_bootstrap_retries_the_same_identity_without_selecting_or_moving_scope() {
-        use axum::{Json, Router, routing::post};
-        use std::sync::{Arc, Mutex};
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let recorded = requests.clone();
-        let app=Router::new().route("/v1/workspaces/default",post(move |Json(body):Json<Value>| {
-            let requests=recorded.clone();
-            async move {
-                requests.lock().unwrap().push(body);
-                Json(json!({"workspace":{"id":"existing-other-workspace","membershipId":"existing-member"}}))
-            }
-        }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let root = tempfile::tempdir().unwrap();
-        let account = Account::open(root.path()).unwrap();
-        account.fixture_install("alice");
-        account
-            .publish_workspace("alice", "selected-workspace")
-            .unwrap();
-        let lifetime = account.session_cancellation();
-        account
-            .ensure_default_workspace_at("alice", &origin)
-            .await
-            .unwrap();
-        account
-            .ensure_default_workspace_at("alice", &origin)
-            .await
-            .unwrap();
-        assert_eq!(
-            account.selected_workspace().as_deref(),
-            Some("selected-workspace")
-        );
-        assert!(
-            !lifetime.is_cancelled(),
-            "bootstrap must not interrupt current execution"
-        );
-        let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 2);
-        assert_eq!(requests[0]["idempotencyKey"], requests[1]["idempotencyKey"]);
-        drop(requests);
-        account.fixture_install("bob");
-        assert!(matches!(
-            account.ensure_default_workspace_at("alice", &origin).await,
-            Err(AccountError::Changed)
-        ));
-        server.abort();
-    }
-
-    #[tokio::test]
-    async fn default_bootstrap_selects_confirmed_native_default_without_overwriting_choice() {
-        use axum::{Json, Router, routing::post};
-        let app=Router::new().route("/v1/workspaces/default",post(||async {Json(json!({"nativeDefault":true,"workspace":{"id":"org-native-default","membershipId":"membership-native-default"}}))}));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let root = tempfile::tempdir().unwrap();
-        let account = Account::fixture_signed_in(root.path(), "http://127.0.0.1:1".into(), "alice");
-        let lifetime = account.session_cancellation();
-        account
-            .ensure_default_workspace_at("alice", &origin)
-            .await
-            .unwrap();
-        assert_eq!(
-            account.selected_workspace().as_deref(),
-            Some("org-native-default")
-        );
-        assert_eq!(
-            account.selected_membership().as_deref(),
-            Some("membership-native-default")
-        );
-        assert!(
-            !lifetime.is_cancelled(),
-            "automatic first selection preserves preexisting local runs"
-        );
-        account
-            .publish_workspace_membership("alice", "org-explicit", "membership-explicit")
-            .unwrap();
-        account
-            .ensure_default_workspace_at("alice", &origin)
-            .await
-            .unwrap();
-        assert_eq!(
-            account.selected_workspace().as_deref(),
-            Some("org-explicit"),
-            "late default response never replaces an explicit choice"
-        );
-        account.fixture_install("bob");
-        assert!(
-            account
-                .publish_workspace_membership_inner(
-                    "alice",
-                    "org-native-default",
-                    "membership-native-default",
-                    true
-                )
-                .is_err()
-        );
-        assert_eq!(account.selected_workspace(), None);
-        server.abort();
     }
 
     #[tokio::test]
