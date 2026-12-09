@@ -664,14 +664,19 @@ impl Shell {
             Some(menu) if self.open_submenu_key(SubmenuHost::Chat).is_some() => {
                 Some(menu.chat_id.clone())
             }
-            _ => self.zapper_ui.menu.as_open().and_then(|(zapper_id, _)| {
-                self.state
-                    .read(cx)
-                    .zappers
-                    .iter()
-                    .find(|z| &z.id == zapper_id)
-                    .map(|z| z.coordinator_chat_id.clone())
-            }),
+            _ => self
+                .zapper_ui
+                .menu
+                .as_open()
+                .and_then(|(computer, zapper_id, _)| {
+                    self.row_computer(computer)?
+                        .state
+                        .read(cx)
+                        .zappers
+                        .iter()
+                        .find(|z| &z.id == zapper_id)
+                        .map(|z| z.coordinator_chat_id.clone())
+                }),
         };
         let picking = chat_id
             .and_then(|id| self.slack_links.links.get(&id))

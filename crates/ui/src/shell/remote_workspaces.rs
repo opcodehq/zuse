@@ -484,17 +484,9 @@ impl Shell {
                 );
             }
         }
-        sections.push(self.render_zapper_sidebar_rows(theme, cx));
-        let shells: Vec<_> = self
-            .computers
-            .remote()
-            .iter()
-            .filter(|workspace| !workspace.removed)
-            .map(|workspace| workspace.surface.clone())
-            .collect();
-        for shell in shells {
-            sections
-                .push(shell.update(cx, |shell, cx| shell.render_zapper_sidebar_rows(theme, cx)));
+        // Every computer's Zapper rows, each drawn from its own state.
+        for on in self.row_computers() {
+            sections.push(self.render_zapper_sidebar_rows(&on, theme, cx));
         }
         div()
             .flex()
@@ -2680,6 +2672,35 @@ mod tests {
         std::iter::from_fn(|| requests.try_recv().ok())
             .filter_map(|frame| serde_json::from_str(&frame).ok())
             .collect()
+    }
+
+    /// A Zapper row the root draws for another computer opens its chat on
+    /// that computer, bringing it to the front, never on this computer.
+    #[gpui::test]
+    fn zapper_rows_act_on_their_own_computer(cx: &mut TestAppContext) {
+        let (_dir, root, server, cx) = composer_menu_fixture(cx);
+        seed_server_chat(&server, cx);
+        server.update(cx, |server, cx| server.open_new_session(None, cx));
+        root.update(cx, |root, cx| {
+            root.computers.set_focus(None);
+            root.open_zapper_chat_on("server", "server-chat".into(), cx);
+        });
+        settings_redraw(cx);
+        root.read_with(cx, |root, cx| {
+            assert_eq!(root.computers.focus(), Some(1));
+            assert_eq!(
+                root.computers.remote()[1]
+                    .state
+                    .read(cx)
+                    .selected_chat
+                    .as_deref(),
+                Some("server-chat")
+            );
+            assert_ne!(
+                root.state.read(cx).selected_chat.as_deref(),
+                Some("server-chat")
+            );
+        });
     }
 
     /// Row actions (open, rename, pin, archive) and a side panel on another
