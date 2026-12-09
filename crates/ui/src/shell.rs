@@ -2850,136 +2850,14 @@ pub struct Shell {
 /// The tooltip of a setup chat's sidebar mark.
 pub(crate) const SETUP_CHAT_TIP: &str = "Setup chat — can change the machine image";
 
-impl Shell {
-    pub fn new(state: Entity<AppState>, boot: EngineBootConfig, cx: &mut Context<Self>) -> Self {
-        // Setup chats' image cards read through this app's engine and
-        // account, never a cloud chat's own (its computer sleeps on Rebuild).
-        crate::machine_setup_cards::MachineSetupCards::shared(state.clone(), cx);
-        // The first shell is this computer's; cloud work always runs through it.
-        crate::computers::claim_this_computer(&state, cx);
-        let desktop_import = cx.new(|cx| crate::desktop_import::Onboarding::new(state.clone(), cx));
-        cx.subscribe(
-            &desktop_import,
-            |this: &mut Self, _, event: &crate::desktop_import::Applied, cx| {
-                if let Some(id) = &event.open_chat {
-                    this.state.update(cx, |state, cx| {
-                        if let Some(chat) = state.chats.iter().find(|chat| &chat.id == id).cloned()
-                        {
-                            state.select_space(chat.space_id.clone(), cx);
-                            state.select_chat(Some(chat.id), cx);
-                        }
-                    });
-                }
-                this.pull_settings(cx);
-                if event.show_chats {
-                    if event.open_chat.is_some() {
-                        this.set_route(Route::Chat, cx);
-                    } else {
-                        this.open_settings(SettingsSection::Archived, cx);
-                    }
-                }
-                let pickers = this.chat.composer.read(cx).pickers().clone();
-                pickers.update(cx, |pickers, cx| {
-                    pickers.reload_defaults();
-                    cx.notify();
-                });
-            },
-        )
-        .detach();
-
-        let onboarding =
-            cx.new(|cx| crate::onboarding::Wizard::new(state.clone(), desktop_import.clone(), cx));
-        cx.subscribe(
-            &onboarding,
-            |this: &mut Self, _, event: &crate::onboarding::Finished, cx| {
-                if let Some(id) = &event.open_chat {
-                    this.pending_open_chat = Some(id.clone());
-                    this.open_pending_chat(cx);
-                } else if event.add_project {
-                    this.open_add_space(cx);
-                }
-                this.pull_settings(cx);
-                let pickers = this.chat.composer.read(cx).pickers().clone();
-                pickers.update(cx, |pickers, cx| {
-                    pickers.reload_defaults();
-                    cx.notify();
-                });
-                cx.notify();
-            },
-        )
-        .detach();
-
-        // An invitation opened from outside: confirm, then connect.
-        cx.subscribe(
-            &state,
-            |_: &mut Shell, _, link: &crate::links::PairDeepLink, cx| {
-                let target = link.0.clone();
-                let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied())
-                else {
-                    return;
-                };
-                let host = url::Url::parse(target.origin())
-                    .ok()
-                    .and_then(|url| url.host_str().map(str::to_owned))
-                    .unwrap_or_else(|| target.origin().to_owned());
-                let shell = cx.entity().downgrade();
-                let _ = window.update(cx, move |_, window, cx| {
-                    let answer = window.prompt(
-                        gpui::PromptLevel::Info,
-                        &format!("Connect to the computer at {host}?"),
-                        Some("Only connect to computers you own or trust. The link works once."),
-                        &["Connect", "Cancel"],
-                        cx,
-                    );
-                    cx.spawn(async move |cx| {
-                        if matches!(answer.await, Ok(0)) {
-                            let _ = shell.update(cx, |shell, cx| {
-                                shell.open_remote_workspace(
-                                    crate::state::RemoteTarget::Paired(target),
-                                    cx,
-                                )
-                            });
-                        }
-                    })
-                    .detach();
-                });
-            },
-        )
-        .detach();
-        let observation = cx.observe(&state, |this: &mut Shell, state, cx| {
-            this.on_state_changed(&state, cx);
-            cx.notify();
-        });
-        // A reopened window reuses AppState, so the engine may already be
-        // ready. Only show the boot splash while it is actually connecting.
-        let splash = match &state.read(cx).connection {
-            ConnectionStatus::Connecting => SplashPhase::Visible,
-            ConnectionStatus::Ready | ConnectionStatus::Failed(_) => SplashPhase::Gone,
-        };
+impl ChatArea {
+    /// A computer's chat area, built on its `state`: the conversation and
+    /// composer entities and the subscriptions that feed them.
+    fn new(state: &Entity<AppState>, cx: &mut Context<Shell>) -> Self {
         let transcript = cx.new(|cx| Transcript::new(state.clone(), cx));
         transcript.update(cx, |transcript, _| transcript.retain_for_route_exit());
         let composer = cx.new(|cx| Composer::new(state.clone(), cx));
-        let voice = cx.new(|_| crate::voice::VoiceController::default());
-        let voice_stage_orb = cx.new(|_| {
-            crate::orb::Orb::new()
-                .size(crate::orb::OrbSize::Hero)
-                .state_transition(Duration::from_millis(300))
-                .scale(VOICE_STAGE_ORB_SCALE)
-                .visible(false)
-        });
-        let voice_composer_orb = cx.new(|_| {
-            crate::orb::Orb::new()
-                .size(crate::orb::OrbSize::Avatar)
-                .state_transition(Duration::from_millis(300))
-                .visible(false)
-        });
-        let voice_observation = cx.observe(&voice, |_: &mut Shell, _, cx| cx.notify());
-        // Settings → Agents installed or toggled Codex: voice follows.
-        let voice_catalog =
-            cx.observe_global::<crate::pickers::HarnessCatalogChanged>(|this: &mut Shell, cx| {
-                this.check_voice_codex(true, cx)
-            });
-        let links = Self::session_links(None, cx);
+        let links = Shell::session_links(None, cx);
         transcript.update(cx, |transcript, _| {
             transcript.set_workspace_link_handler(links)
         });
@@ -3133,7 +3011,230 @@ impl Shell {
             }
         });
         // Spawn chips open their subagent's transcript as a right-pane tab.
-        let transcript_events = cx.subscribe(&transcript, Self::on_transcript_event);
+        let transcript_events = cx.subscribe(&transcript, Shell::on_transcript_event);
+        // Parent notifications carry presentation changes (session status,
+        // elapsed labels, menus); sibling animation/caret ticks do not.
+        let transcript_invalidation = cx.observe_self(|shell, cx| {
+            shell.chat.transcript.update(cx, |_, cx| cx.notify());
+        });
+        Self {
+            front: Default::default(),
+            machine_setup_watch: None,
+            desktop_panel: Default::default(),
+            cloud_tabs: Default::default(),
+            cloud_activity: Default::default(),
+            transcript,
+            composer,
+            // Seed with the compact composer stack's rough height so the
+            // first frame's clearance isn't zero (the measure corrects it).
+            bottom_stack: std::rc::Rc::new(std::cell::Cell::new(120.0)),
+            bottom_stack_has_composer: std::rc::Rc::new(std::cell::Cell::new(false)),
+            composer_dock: Default::default(),
+            terminal: None,
+            right_terminal: None,
+            right_plus: popover::Popup::default(),
+            right_plus_pr_picker: None,
+            open_in: open_in::OpenIn::default(),
+            branch_menu: top_bar::BranchMenu::default(),
+            cloud_info: cloud_info::CloudInfo::default(),
+            project_actions: crate::project_actions::ProjectActionsController::default(),
+            diffs: std::collections::HashMap::new(),
+            files: std::collections::HashMap::new(),
+            files_subs: std::collections::HashMap::new(),
+            file_surfaces: std::collections::HashMap::new(),
+            file_surface_paths: std::collections::HashMap::new(),
+            file_surface_keys: std::collections::HashMap::new(),
+            file_surface_subs: std::collections::HashMap::new(),
+            file_surface_seq: 0,
+            pending_file_closes: std::collections::HashSet::new(),
+            diff_subs: std::collections::HashMap::new(),
+            diff_seq: 0,
+            main_tabs: std::collections::HashMap::new(),
+            subagent_tabs: std::collections::HashMap::new(),
+            subagent_seq: 0,
+            side_chats: std::collections::HashMap::new(),
+            side_chat_seq: 0,
+            side_chat_creating: false,
+            thread_conversation_creating: false,
+            conversation_history: popover::Popup::default(),
+            browsers: std::collections::HashMap::new(),
+            browser_subs: std::collections::HashMap::new(),
+            browser_seq: 0,
+            simulators: std::collections::HashMap::new(),
+            simulator_seq: 0,
+            chat_pull_requests: std::collections::HashMap::new(),
+            chat_pull_request_seq: 0,
+            browser_context: crate::browser::BrowserContext::default(),
+            browser_profile: None,
+            right_tabs: std::collections::HashMap::new(),
+            right_tab_drag: None,
+            right_tab_scroll: gpui::ScrollHandle::new(),
+            discard_working_tree: None,
+            discard_working_tree_task: None,
+            recent_files: std::collections::HashMap::new(),
+            pending_workspace_command: None,
+            pending_panel_choice: None,
+            pending_chip_file: None,
+            panels: SessionPanels::default(),
+            panel_open_sequence: 0,
+            active_chat: String::new(),
+            active_panel_key: String::new(),
+            files_tween: None,
+            session_info_tween: None,
+            session_info_shown: false,
+            session_info_overlay: false,
+            session_info_folded: Default::default(),
+            cloud_menu: Default::default(),
+            background_stops: Default::default(),
+            summary_pr: Default::default(),
+            session_handoff: Default::default(),
+            session_info_pressed_open: None,
+            files_content_tween: None,
+            right_images_suspended: false,
+            right_tween: None,
+            right_edge_bounce: None,
+            right_resize_edge: None,
+            right_content_tween: None,
+            main_takeover_tween: None,
+            right_pane_expanded: false,
+            terminal_tween: None,
+            terminal_geometry: Default::default(),
+            terminal_tween_task: None,
+            terminal_drag_anchor: None,
+            _composer_events: composer_events,
+            _computer_picker_events: computer_picker_events,
+            _transcript_events: transcript_events,
+            _transcript_invalidation: transcript_invalidation,
+        }
+    }
+}
+
+impl Shell {
+    pub fn new(state: Entity<AppState>, boot: EngineBootConfig, cx: &mut Context<Self>) -> Self {
+        // Setup chats' image cards read through this app's engine and
+        // account, never a cloud chat's own (its computer sleeps on Rebuild).
+        crate::machine_setup_cards::MachineSetupCards::shared(state.clone(), cx);
+        // The first shell is this computer's; cloud work always runs through it.
+        crate::computers::claim_this_computer(&state, cx);
+        let desktop_import = cx.new(|cx| crate::desktop_import::Onboarding::new(state.clone(), cx));
+        cx.subscribe(
+            &desktop_import,
+            |this: &mut Self, _, event: &crate::desktop_import::Applied, cx| {
+                if let Some(id) = &event.open_chat {
+                    this.state.update(cx, |state, cx| {
+                        if let Some(chat) = state.chats.iter().find(|chat| &chat.id == id).cloned()
+                        {
+                            state.select_space(chat.space_id.clone(), cx);
+                            state.select_chat(Some(chat.id), cx);
+                        }
+                    });
+                }
+                this.pull_settings(cx);
+                if event.show_chats {
+                    if event.open_chat.is_some() {
+                        this.set_route(Route::Chat, cx);
+                    } else {
+                        this.open_settings(SettingsSection::Archived, cx);
+                    }
+                }
+                let pickers = this.chat.composer.read(cx).pickers().clone();
+                pickers.update(cx, |pickers, cx| {
+                    pickers.reload_defaults();
+                    cx.notify();
+                });
+            },
+        )
+        .detach();
+
+        let onboarding =
+            cx.new(|cx| crate::onboarding::Wizard::new(state.clone(), desktop_import.clone(), cx));
+        cx.subscribe(
+            &onboarding,
+            |this: &mut Self, _, event: &crate::onboarding::Finished, cx| {
+                if let Some(id) = &event.open_chat {
+                    this.pending_open_chat = Some(id.clone());
+                    this.open_pending_chat(cx);
+                } else if event.add_project {
+                    this.open_add_space(cx);
+                }
+                this.pull_settings(cx);
+                let pickers = this.chat.composer.read(cx).pickers().clone();
+                pickers.update(cx, |pickers, cx| {
+                    pickers.reload_defaults();
+                    cx.notify();
+                });
+                cx.notify();
+            },
+        )
+        .detach();
+
+        // An invitation opened from outside: confirm, then connect.
+        cx.subscribe(
+            &state,
+            |_: &mut Shell, _, link: &crate::links::PairDeepLink, cx| {
+                let target = link.0.clone();
+                let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied())
+                else {
+                    return;
+                };
+                let host = url::Url::parse(target.origin())
+                    .ok()
+                    .and_then(|url| url.host_str().map(str::to_owned))
+                    .unwrap_or_else(|| target.origin().to_owned());
+                let shell = cx.entity().downgrade();
+                let _ = window.update(cx, move |_, window, cx| {
+                    let answer = window.prompt(
+                        gpui::PromptLevel::Info,
+                        &format!("Connect to the computer at {host}?"),
+                        Some("Only connect to computers you own or trust. The link works once."),
+                        &["Connect", "Cancel"],
+                        cx,
+                    );
+                    cx.spawn(async move |cx| {
+                        if matches!(answer.await, Ok(0)) {
+                            let _ = shell.update(cx, |shell, cx| {
+                                shell.open_remote_workspace(
+                                    crate::state::RemoteTarget::Paired(target),
+                                    cx,
+                                )
+                            });
+                        }
+                    })
+                    .detach();
+                });
+            },
+        )
+        .detach();
+        let observation = cx.observe(&state, |this: &mut Shell, state, cx| {
+            this.on_state_changed(&state, cx);
+            cx.notify();
+        });
+        // A reopened window reuses AppState, so the engine may already be
+        // ready. Only show the boot splash while it is actually connecting.
+        let splash = match &state.read(cx).connection {
+            ConnectionStatus::Connecting => SplashPhase::Visible,
+            ConnectionStatus::Ready | ConnectionStatus::Failed(_) => SplashPhase::Gone,
+        };
+        let voice = cx.new(|_| crate::voice::VoiceController::default());
+        let voice_stage_orb = cx.new(|_| {
+            crate::orb::Orb::new()
+                .size(crate::orb::OrbSize::Hero)
+                .state_transition(Duration::from_millis(300))
+                .scale(VOICE_STAGE_ORB_SCALE)
+                .visible(false)
+        });
+        let voice_composer_orb = cx.new(|_| {
+            crate::orb::Orb::new()
+                .size(crate::orb::OrbSize::Avatar)
+                .state_transition(Duration::from_millis(300))
+                .visible(false)
+        });
+        let voice_observation = cx.observe(&voice, |_: &mut Shell, _, cx| cx.notify());
+        // Settings → Agents installed or toggled Codex: voice follows.
+        let voice_catalog =
+            cx.observe_global::<crate::pickers::HarnessCatalogChanged>(|this: &mut Shell, cx| {
+                this.check_voice_codex(true, cx)
+            });
         let data_dir = boot.data_dir.clone();
         let mut settings = settings::current(cx);
         state.update(cx, |state, cx| state.watch_clock_transitions(cx));
@@ -3209,11 +3310,7 @@ impl Shell {
             },
             Route::Settings(section) => NavEntry::Settings(section),
         });
-        // Parent notifications carry presentation changes (session status,
-        // elapsed labels, menus); sibling animation/caret ticks do not.
-        let transcript_invalidation = cx.observe_self(|shell, cx| {
-            shell.chat.transcript.update(cx, |_, cx| cx.notify());
-        });
+        let chat = ChatArea::new(&state, cx);
         let shell = cx.entity();
         let sidebar_pane = cx.new(|cx| SidebarPane {
             shell: shell.downgrade(),
@@ -3434,95 +3531,7 @@ impl Shell {
             activation_sub: None,
             clock: ClockRedraw::default(),
             _state_observation: observation,
-            chat: ChatArea {
-                front: Default::default(),
-                machine_setup_watch: None,
-                desktop_panel: Default::default(),
-                cloud_tabs: Default::default(),
-                cloud_activity: Default::default(),
-                transcript,
-                composer,
-                // Seed with the compact composer stack's rough height so the
-                // first frame's clearance isn't zero (the measure corrects it).
-                bottom_stack: std::rc::Rc::new(std::cell::Cell::new(120.0)),
-                bottom_stack_has_composer: std::rc::Rc::new(std::cell::Cell::new(false)),
-                composer_dock: Default::default(),
-                terminal: None,
-                right_terminal: None,
-                right_plus: popover::Popup::default(),
-                right_plus_pr_picker: None,
-                open_in: open_in::OpenIn::default(),
-                branch_menu: top_bar::BranchMenu::default(),
-                cloud_info: cloud_info::CloudInfo::default(),
-                project_actions: crate::project_actions::ProjectActionsController::default(),
-                diffs: std::collections::HashMap::new(),
-                files: std::collections::HashMap::new(),
-                files_subs: std::collections::HashMap::new(),
-                file_surfaces: std::collections::HashMap::new(),
-                file_surface_paths: std::collections::HashMap::new(),
-                file_surface_keys: std::collections::HashMap::new(),
-                file_surface_subs: std::collections::HashMap::new(),
-                file_surface_seq: 0,
-                pending_file_closes: std::collections::HashSet::new(),
-                diff_subs: std::collections::HashMap::new(),
-                diff_seq: 0,
-                main_tabs: std::collections::HashMap::new(),
-                subagent_tabs: std::collections::HashMap::new(),
-                subagent_seq: 0,
-                side_chats: std::collections::HashMap::new(),
-                side_chat_seq: 0,
-                side_chat_creating: false,
-                thread_conversation_creating: false,
-                conversation_history: popover::Popup::default(),
-                browsers: std::collections::HashMap::new(),
-                browser_subs: std::collections::HashMap::new(),
-                browser_seq: 0,
-                simulators: std::collections::HashMap::new(),
-                simulator_seq: 0,
-                chat_pull_requests: std::collections::HashMap::new(),
-                chat_pull_request_seq: 0,
-                browser_context: crate::browser::BrowserContext::default(),
-                browser_profile: None,
-                right_tabs: std::collections::HashMap::new(),
-                right_tab_drag: None,
-                right_tab_scroll: gpui::ScrollHandle::new(),
-                discard_working_tree: None,
-                discard_working_tree_task: None,
-                recent_files: std::collections::HashMap::new(),
-                pending_workspace_command: None,
-                pending_panel_choice: None,
-                pending_chip_file: None,
-                panels: SessionPanels::default(),
-                panel_open_sequence: 0,
-                active_chat: String::new(),
-                active_panel_key: String::new(),
-                files_tween: None,
-                session_info_tween: None,
-                session_info_shown: false,
-                session_info_overlay: false,
-                session_info_folded: Default::default(),
-                cloud_menu: Default::default(),
-                background_stops: Default::default(),
-                summary_pr: Default::default(),
-                session_handoff: Default::default(),
-                session_info_pressed_open: None,
-                files_content_tween: None,
-                right_images_suspended: false,
-                right_tween: None,
-                right_edge_bounce: None,
-                right_resize_edge: None,
-                right_content_tween: None,
-                main_takeover_tween: None,
-                right_pane_expanded: false,
-                terminal_tween: None,
-                terminal_geometry: Default::default(),
-                terminal_tween_task: None,
-                terminal_drag_anchor: None,
-                _composer_events: composer_events,
-                _computer_picker_events: computer_picker_events,
-                _transcript_events: transcript_events,
-                _transcript_invalidation: transcript_invalidation,
-            },
+            chat,
         }
     }
 
