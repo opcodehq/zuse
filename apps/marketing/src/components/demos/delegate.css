@@ -1,0 +1,290 @@
+/* "Delegate from anywhere" (DelegateFlow.tsx). Three tiles from
+   src/styles/tiles.css; this file only holds what is inside each picture. */
+
+@media (min-width: 900px) {
+	.tiles-3 {
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+	}
+}
+.dl {
+	transition: opacity 0.5s ease;
+}
+.dl[data-fading] {
+	opacity: 0.4;
+}
+.dl-art {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	height: 290px;
+	flex: none;
+	padding: 28px var(--tile-pad) var(--tile-pad);
+	color: var(--ink);
+	font-size: 13px;
+}
+
+/* Where the work lives: a quiet line above each picture */
+.dl-where {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+	height: 24px;
+	margin-bottom: 4px;
+	color: var(--muted);
+	font-size: 13px;
+}
+.dl-source {
+	display: inline-flex;
+	animation: dl-pop 0.45s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes dl-pop {
+	from {
+		transform: scale(0.4) rotate(-30deg);
+		opacity: 0;
+	}
+}
+.dl-mono {
+	margin-left: auto;
+	font-family: var(--font-mono);
+	font-size: 12px;
+}
+
+/* Messages */
+.dl-msg {
+	display: flex;
+	gap: 10px;
+	padding: 12px;
+	border-radius: 14px;
+}
+.dl-reply {
+	opacity: 0;
+	transform: translateY(8px);
+	transition:
+		opacity 0.4s ease,
+		transform 0.4s cubic-bezier(0.2, 0.8, 0.2, 1),
+		background 0.4s ease;
+}
+.dl-reply[data-on] {
+	opacity: 1;
+	transform: none;
+}
+.dl-avatar {
+	display: grid;
+	flex: none;
+	place-items: center;
+	width: 26px;
+	height: 26px;
+	border-radius: 8px;
+}
+.dl-avatar-boxd {
+	background: #18181b;
+}
+.dl-avatar-zuse {
+	background: var(--ink);
+	color: var(--bg);
+}
+.dl-who {
+	color: var(--ink);
+	font-size: 13px;
+	font-weight: 600;
+	line-height: 1.3;
+}
+.dl-time {
+	margin-left: 4px;
+	color: var(--faint);
+	font-size: 11.5px;
+	font-weight: 400;
+}
+.dl-text {
+	min-height: 1.5em;
+	margin-top: 2px;
+	color: var(--ink-2);
+	font-size: 13.5px;
+	line-height: 1.5;
+}
+.dl-mention {
+	padding: 0 3px;
+	border-radius: 4px;
+	background: var(--tile-lit);
+	color: var(--tile-lit-ink);
+	font-weight: 500;
+}
+.dl-caret {
+	display: inline-block;
+	width: 1.5px;
+	height: 1em;
+	margin-left: 1px;
+	vertical-align: -0.15em;
+	background: var(--ink);
+	animation: dl-blink 1s steps(1) infinite;
+}
+@keyframes dl-blink {
+	50% {
+		opacity: 0;
+	}
+}
+
+/* Agent picker: the agents roll past one slot until one is picked */
+.dl-picker {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+	overflow: hidden;
+	mask-image: linear-gradient(transparent, black 32%, black 68%, transparent);
+}
+.dl-picker-rail {
+	padding-top: 52px;
+	transition: transform 0.08s linear;
+}
+.dl-pick {
+	position: relative;
+	z-index: 1;
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	height: 40px;
+	padding: 0 14px;
+	color: var(--faint);
+	font-size: 14px;
+	transition: color 0.3s ease;
+}
+.dl-pick[data-on] {
+	color: var(--tile-lit-ink);
+	font-weight: 500;
+}
+.dl-picker-frame {
+	position: absolute;
+	top: 52px;
+	right: 0;
+	left: 0;
+	height: 40px;
+	border-radius: 12px;
+	background: var(--tile-fill);
+	transition: background 0.4s ease;
+	pointer-events: none;
+}
+.dl-picker-frame[data-on] {
+	background: var(--tile-lit);
+}
+.dl-vm {
+	display: flex;
+	align-items: center;
+	gap: 9px;
+	height: 44px;
+	padding: 0 14px;
+	border-radius: 12px;
+	color: var(--ink-2);
+	font-size: 13px;
+}
+.dl-clock {
+	margin-left: auto;
+	font-family: var(--font-mono);
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+}
+.dl-dot {
+	flex: none;
+	width: 6px;
+	height: 6px;
+	border-radius: 999px;
+	background: var(--faint);
+	transition: background 0.3s ease;
+}
+.dl-dot[data-on] {
+	background: var(--tile-ok);
+}
+
+/* Pull request */
+.dl-steps {
+	display: grid;
+	gap: 6px;
+}
+.dl-step {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-width: 0;
+	height: 40px;
+	padding: 0 12px;
+	border-radius: 12px;
+	color: var(--ink);
+	font-size: 13.5px;
+}
+.dl-step[data-state="todo"] {
+	color: var(--faint);
+}
+.dl-step-icon {
+	display: grid;
+	flex: none;
+	place-items: center;
+	width: 18px;
+	height: 18px;
+	border-radius: 999px;
+	background: var(--tile-fill-strong);
+	color: #fff;
+	transition: background 0.3s ease;
+}
+.dl-step[data-state="done"] .dl-step-icon {
+	background: var(--tile-ok);
+}
+.dark .dl-step[data-state="done"] .dl-step-icon {
+	color: #0b0b0c;
+}
+.dl-spin {
+	width: 10px;
+	height: 10px;
+	border-radius: 999px;
+	border: 1.5px solid var(--tile-fill-strong);
+	border-top-color: var(--ink);
+	animation: dl-spin 0.8s linear infinite;
+}
+@keyframes dl-spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+.dl-foot {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	margin-top: auto;
+}
+.dl-diff {
+	display: flex;
+	gap: 8px;
+	font-family: var(--font-mono);
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+}
+.dl-add {
+	color: var(--tile-ok);
+}
+.dl-del {
+	color: #dc2626;
+}
+.dark .dl-del {
+	color: #f87171;
+}
+.dl-merge {
+	display: inline-flex;
+	align-items: center;
+	height: 34px;
+	padding: 0 14px;
+	border-radius: 10px;
+	background: var(--tile-fill);
+	color: var(--faint);
+	font-size: 13px;
+	font-weight: 500;
+	transition:
+		background 0.4s ease,
+		color 0.4s ease;
+}
+.dl-merge[data-on] {
+	background: var(--tile-ok);
+	color: #fff;
+}
+.dark .dl-merge[data-on] {
+	color: #0b0b0c;
+}

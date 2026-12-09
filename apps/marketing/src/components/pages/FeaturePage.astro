@@ -1,0 +1,136 @@
+---
+import DownloadButton from "@/components/site/DownloadButton.astro";
+import Base from "@/layouts/Base.astro";
+import { type Page, pagePath, resolvePage, type Section, SECTIONS } from "@/lib/pages";
+import { getSEO } from "@/lib/seo";
+import { DOCS_START_URL, PRICING_PATH } from "@/lib/site";
+import { PRODUCT_STORIES } from "@/lib/stories/product";
+import { USE_CASE_STORIES } from "@/lib/stories/use-cases";
+import Icon from "./Icon.astro";
+import PageArt from "./PageArt.astro";
+import Story from "./Story.astro";
+import "./pages.css";
+
+interface Props {
+	section: Section;
+	page: Page;
+}
+
+const { section, page } = Astro.props;
+const seo = getSEO({
+	absoluteTitle: `${page.seoTitle} | Zuse`,
+	description: page.seoDescription,
+	path: pagePath(section, page.slug),
+});
+const story = (section === "product" ? PRODUCT_STORIES : USE_CASE_STORIES)[page.slug];
+const related = page.related.flatMap((ref) => resolvePage(ref) ?? []);
+---
+
+<Base seo={seo}>
+	<main class="fp">
+		<section class="container-page pt-12 md:pt-16">
+			<p class="fp-crumb">
+				<span>{SECTIONS[section].label}</span>
+				<span aria-hidden="true">/</span>
+				<span class="text-ink">{page.name}</span>
+				{page.soon && <span class="soon-chip">Soon</span>}
+			</p>
+			<h1 class="mt-5 max-w-[18ch] text-[42px] md:text-[60px]">{page.title}</h1>
+			<p class="text-ink-2 mt-5 max-w-[56ch] text-lg leading-[1.6]">{page.body}</p>
+			<div class="mt-8 flex flex-wrap items-center gap-3">
+				<DownloadButton locale="en" />
+				<a href={DOCS_START_URL} class="btn btn-secondary">Read the docs</a>
+			</div>
+		</section>
+
+		<section class="container-page mt-12 md:mt-14">
+			<PageArt art={page.art} />
+		</section>
+
+		{
+			story && (
+				<section class="container-page pt-28 md:pt-36" aria-labelledby="idea">
+					<h2 id="idea" class="fp-kicker">The idea</h2>
+					<p class="fp-lead mt-5">{story.lead}</p>
+					<div class="tiles st-grid mt-14">
+						{story.stories.map((s) => (
+							<Story story={s} />
+						))}
+					</div>
+				</section>
+			)
+		}
+
+		<section class="container-page pt-28 md:pt-36" aria-labelledby="how">
+			<h2 id="how" class="text-4xl md:text-[48px]">How it works</h2>
+			<ol class="fp-steps mt-12">
+				{
+					page.steps.map((step, i) => (
+						<li>
+							<span class="fp-step-n">{String(i + 1).padStart(2, "0")}</span>
+							<h3>{step.title}</h3>
+							<p>{step.body}</p>
+						</li>
+					))
+				}
+			</ol>
+		</section>
+
+		{
+			page.faq.length > 0 && (
+				<section class="container-page pt-28 md:pt-36" aria-labelledby="faq">
+					<div class="grid gap-10 md:grid-cols-[1fr_1.7fr]">
+						<h2 id="faq" class="text-4xl md:text-[48px]">Questions</h2>
+						<div class="border-line divide-line divide-y border-y">
+							{page.faq.map((item, i) => (
+								<details class="group" open={i === 0}>
+									<summary class="text-ink flex cursor-pointer list-none items-center justify-between gap-4 py-5 text-lg [&::-webkit-details-marker]:hidden">
+										{item.q}
+										<span aria-hidden="true" class="text-muted grid size-6 flex-none place-items-center transition-transform group-open:rotate-45">
+											<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+												<path d="M8 3v10M3 8h10" />
+											</svg>
+										</span>
+									</summary>
+									<p class="text-ink-2 max-w-[62ch] pb-6">{item.a}</p>
+								</details>
+							))}
+						</div>
+					</div>
+				</section>
+			)
+		}
+
+		{
+			related.length > 0 && (
+				<section class="container-page pt-28 md:pt-36" aria-labelledby="more">
+					<h2 id="more" class="text-4xl md:text-[48px]">Keep exploring</h2>
+					<div class="tiles fp-related mt-10">
+						{related.map(({ section: s, page: p }) => (
+							<a class="tile" href={pagePath(s, p.slug)}>
+								<Icon name={p.icon} size={32} class="fp-related-icon" />
+								<span class="fp-related-kind">{SECTIONS[s].label}</span>
+								<h3>
+									{p.name}
+									{p.soon && <span class="soon-chip">Soon</span>}
+								</h3>
+								<p>{p.blurb}</p>
+							</a>
+						))}
+					</div>
+				</section>
+			)
+		}
+
+		<section class="pt-32 pb-12 md:pt-44">
+			<div class="container-page text-center">
+				<h2 class="mx-auto max-w-[20ch] text-5xl md:text-[64px]">Your next pull request starts here.</h2>
+				<p class="text-ink-2 mx-auto mt-5 max-w-[44ch] text-lg">Free on your machine. Zuse Cloud is $1 for the first week.</p>
+				<div class="mt-8 flex flex-wrap items-center justify-center gap-3">
+					<DownloadButton locale="en" />
+					<a href={PRICING_PATH} class="btn btn-secondary">See pricing</a>
+				</div>
+			</div>
+		</section>
+	</main>
+</Base>
