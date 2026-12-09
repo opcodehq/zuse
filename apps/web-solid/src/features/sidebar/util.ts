@@ -87,12 +87,12 @@ function githubOwner(path: string) {
   return valid(owner) && !!repository && !owner.startsWith(".") ? owner : null;
 }
 
-/** The GitHub owner avatar for a project whose remote is on github.com. */
-export function githubAvatar(remotes: (string | null | undefined)[]) {
+/** The account whose avatar stands for a project whose remote is on github.com. */
+export function githubAvatarAccount(remotes: (string | null | undefined)[]) {
   for (const remote of remotes) {
     const path = remote?.startsWith("github.com/") ? remote.slice("github.com/".length) : null;
     const owner = path ? githubOwner(path) : null;
-    if (owner) return `https://github.com/${owner}.png?size=80`;
+    if (owner) return { host: "github.com", login: owner };
   }
   return null;
 }

@@ -173,6 +173,8 @@ pub const GET_BRANCH_GRAPH: &str = "GetBranchGraph";
 pub const SEARCH_GIT_HISTORY: &str = "SearchGitHistory";
 /// Resolve hosted profile images for a page of Git commit authors.
 pub const RESOLVE_GIT_AVATARS: &str = "ResolveGitAvatars";
+/// The profile image of one hosted account, as image bytes the engine fetched and cached.
+pub const RESOLVE_AVATAR: &str = "ResolveAvatar";
 /// Update remote-tracking refs without changing HEAD, the index, or files.
 pub const FETCH_ALL: &str = "FetchAll";
 pub const SWITCH_REF: &str = "SwitchRef";

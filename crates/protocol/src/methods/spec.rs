@@ -489,6 +489,8 @@ pub const METHODS: &[Method] = &[
     m(GET_BRANCH_GRAPH).device().read().deadline(60),
     m(SEARCH_GIT_HISTORY).device(),
     m(RESOLVE_GIT_AVATARS).device(),
+    // Served by the connected engine: the browser asks it for the image, whatever computer a chat runs on.
+    m(RESOLVE_AVATAR).read(),
     m(FETCH_ALL)
         .device()
         .deadline(15 * 60)
