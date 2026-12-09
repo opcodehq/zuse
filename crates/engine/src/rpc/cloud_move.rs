@@ -403,6 +403,7 @@ impl EngineRpc {
                 &repository,
                 &clones,
                 destination,
+                &request.destination_name,
             )
             .await?;
         let note = transfer::what_moved(
@@ -519,10 +520,12 @@ impl EngineRpc {
         repository: &str,
         clones: &[PathBuf],
         destination: &Destination,
+        destination_name: &str,
     ) -> anyhow::Result<String> {
         let conversation = &opened.manifest.conversation;
         let device = self.doc_host.device_id().to_owned();
-        let messages = self.import_moved_transcript(chat_id, conversation)?;
+        let messages =
+            self.import_moved_transcript(chat_id, conversation, destination_name, true)?;
 
         let spaces = self.workspace.read_spaces()?;
         let project = spaces.iter().find(|space| {
@@ -574,10 +577,14 @@ impl EngineRpc {
     /// Put a moved transcript into `chat_id` here, with the full tool
     /// results that moved saved under this chat. Messages it already has
     /// stay as they are, so a retried import adds nothing twice.
+    /// Import the moved transcript into `chat_id`, then the seam saying
+    /// where it moved (`destination`, `back` for a device), once.
     pub(crate) fn import_moved_transcript(
         &self,
         chat_id: &str,
         conversation: &serde_json::Value,
+        destination: &str,
+        back: bool,
     ) -> anyhow::Result<Vec<zuse_doc::SessionMessageEntry>> {
         let device = self.doc_host.device_id().to_owned();
         let mut messages: Vec<zuse_doc::SessionMessageEntry> =
@@ -623,6 +630,25 @@ impl EngineRpc {
                 if !existing.contains(&message.id) {
                     handle.doc().push_message(message)?;
                 }
+            }
+            // The seam: everything above ran on the computer it came from.
+            // Its own entry (system role, complete), like a fork's.
+            let seam = format!("moved:{chat_id}");
+            if !existing.contains(&seam) {
+                handle.doc().push_message(&zuse_doc::SessionMessageEntry {
+                    duration_ms: None,
+                    id: seam.clone(),
+                    role: zuse_doc::MessageRole::System,
+                    parts: vec![MessagePart::Moved {
+                        id: seam,
+                        destination: destination.to_owned(),
+                        back,
+                    }],
+                    created_at: chrono::Utc::now().timestamp_millis(),
+                    device_id: device.clone(),
+                    status: Some(zuse_doc::MessageStatus::Complete),
+                    continuation_of: None,
+                })?;
             }
             Ok(())
         })?;

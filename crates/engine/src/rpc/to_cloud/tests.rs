@@ -80,6 +80,8 @@ struct Fake {
     started: Mutex<Option<serde_json::Value>>,
     failed: Mutex<Option<String>>,
     commands: Mutex<Vec<serde_json::Value>>,
+    named: Mutex<Vec<(String, String)>>,
+    discarded: Mutex<Vec<(String, String)>>,
 }
 
 impl Fake {
@@ -199,6 +201,20 @@ impl ToCloud for Fake {
         {
             row.state = State::Failed;
         }
+        Ok(())
+    }
+    async fn name_computer(&self, workspace: &str, title: &str) -> anyhow::Result<()> {
+        self.named
+            .lock()
+            .unwrap()
+            .push((workspace.into(), title.into()));
+        Ok(())
+    }
+    async fn discard_computer(&self, workspace: &str, command: &str) -> anyhow::Result<()> {
+        self.discarded
+            .lock()
+            .unwrap()
+            .push((workspace.into(), command.into()));
         Ok(())
     }
     async fn command(&self, workspace: &str, request: commands::Request) -> anyhow::Result<()> {
@@ -345,6 +361,8 @@ async fn world() -> World {
         started: Mutex::new(None),
         failed: Mutex::new(None),
         commands: Mutex::new(Vec::new()),
+        named: Mutex::new(Vec::new()),
+        discarded: Mutex::new(Vec::new()),
     });
     World {
         _temporary: temporary,
@@ -394,6 +412,13 @@ async fn a_local_chat_moves_to_a_new_cloud_computer_with_its_history_and_changes
     assert_eq!(created["projectId"], "project-app");
     assert_eq!(created["idempotencyKey"], format!("handoff:{REQUEST}"));
     assert!(created.get("firstMessage").is_none());
+    // The cloud chat carries the moved chat's name, never a generated one,
+    // and the computer stays.
+    assert_eq!(
+        world.fake.named.lock().unwrap().as_slice(),
+        [(WORKSPACE.to_owned(), "Add b".to_owned())]
+    );
+    assert!(world.fake.discarded.lock().unwrap().is_empty());
 
     // Only metadata went to the API; the parts went to storage, and left it
     // once the computer had them.
@@ -447,7 +472,12 @@ async fn a_local_chat_moves_to_a_new_cloud_computer_with_its_history_and_changes
         .doc()
         .read_entries()
         .unwrap();
-    assert_eq!(entries.len(), 2);
+    // The two messages, then the seam the app draws as "Moved to Cloud".
+    assert_eq!(entries.len(), 3);
+    assert!(matches!(
+        &entries[2].parts[..],
+        [MessagePart::Moved { destination, back: false, .. }] if destination == "Cloud"
+    ));
     let note = world.computer.sessions.take_handoff_note(SESSION).unwrap();
     assert!(
         note.contains("moved from the user's device to a cloud computer"),
@@ -483,6 +513,21 @@ async fn a_local_chat_moves_to_a_new_cloud_computer_with_its_history_and_changes
         panic!("a value");
     };
     assert_eq!(status["sessionId"], SESSION);
+    // Listed with every other moved chat, so the app shows it once.
+    let RpcReply::Value(all) = world
+        .device
+        .rpc_service()
+        .handle(
+            zuse_protocol::handoff::LOCAL_CHAT_MOVES,
+            serde_json::json!({}),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("a value");
+    };
+    assert_eq!(all["local-chat"]["workspaceId"], WORKSPACE);
+    assert_eq!(all.as_object().unwrap().len(), 1);
     // The idle chat starts nothing on the computer on its own.
     assert!(world.fake.commands.lock().unwrap().is_empty());
 
@@ -524,6 +569,12 @@ async fn a_failed_import_leaves_the_chat_here_and_active() {
         .doc_host
         .queue_message("local-chat", "still here", Vec::new())
         .unwrap();
+    // No empty cloud chat stays behind: the computer the move started is
+    // deleted, so it neither lists nor runs.
+    assert_eq!(
+        world.fake.discarded.lock().unwrap().as_slice(),
+        [(WORKSPACE.to_owned(), format!("handoff-discard:{REQUEST}"))]
+    );
 }
 
 #[test]

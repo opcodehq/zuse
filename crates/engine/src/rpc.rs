@@ -3020,6 +3020,10 @@ impl EngineRpc {
         if method == zuse_protocol::handoff::LOCAL_CHAT_MOVE {
             return self.local_chat_move(params).await;
         }
+        #[cfg(unix)]
+        if method == zuse_protocol::handoff::LOCAL_CHAT_MOVES {
+            return RpcReply::value(&self.local_chat_moves());
+        }
         if method == zuse_protocol::handoff::MOVE_CLOUD_CHAT {
             #[cfg(unix)]
             return self.move_cloud_chat(params).await;

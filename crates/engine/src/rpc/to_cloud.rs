@@ -118,6 +118,12 @@ fn continuation(
     out
 }
 
+/// The delete command for the computer a failed move started, stable per
+/// move so a repeated delete is the same request.
+fn discard_command(request_id: &str) -> String {
+    format!("handoff-discard:{request_id}")
+}
+
 impl EngineRpc {
     pub(super) async fn move_chat_to_cloud(
         &self,
@@ -182,6 +188,18 @@ impl EngineRpc {
         RpcReply::value(&self.sessions.chat_move(&request.chat_id))
     }
 
+    /// Every chat of this computer that moved or is moving.
+    pub(super) fn local_chat_moves(&self) -> std::collections::BTreeMap<String, LocalMove> {
+        let Ok(chats) = self.workspace.read_chats() else {
+            return Default::default();
+        };
+        chats
+            .into_iter()
+            .filter(|chat| chat.device_id == self.doc_host.device_id())
+            .filter_map(|chat| Some((chat.id.clone(), self.sessions.chat_move(&chat.id)?)))
+            .collect()
+    }
+
     /// A move back finished: chats here that moved into that cloud
     /// conversation now name the chat that continues them.
     pub(crate) fn note_moved_back(&self, workspace: &str, session: &str, chat: &str) {
@@ -212,8 +230,16 @@ impl EngineRpc {
     ) -> MoveProgress {
         let mut handoff_id = None;
         let mut held = None;
+        let mut started_computer = None;
         let result = self
-            .to_cloud_steps(server, request, progress, &mut handoff_id, &mut held)
+            .to_cloud_steps(
+                server,
+                request,
+                progress,
+                &mut handoff_id,
+                &mut held,
+                &mut started_computer,
+            )
             .await;
         let last = match result {
             Ok(done) => done,
@@ -224,6 +250,15 @@ impl EngineRpc {
                     && let Err(error) = server.fail(handoff, &reason).await
                 {
                     tracing::warn!(error = %error, "Handoff failure not recorded");
+                }
+                // The computer this move started holds no chat: it goes, so
+                // no empty cloud chat stays behind and no machine runs on.
+                if let Some(workspace) = &started_computer
+                    && let Err(error) = server
+                        .discard_computer(workspace, &discard_command(&request.request_id))
+                        .await
+                {
+                    tracing::warn!(error = %error, "Unused cloud computer not deleted");
                 }
                 // The chat stays here: it takes messages again.
                 if let Some(queue_paused) = held {
@@ -252,6 +287,7 @@ impl EngineRpc {
         progress: &tokio::sync::watch::Sender<MoveProgress>,
         handoff_id: &mut Option<String>,
         held: &mut Option<bool>,
+        started_computer: &mut Option<String>,
     ) -> anyhow::Result<MoveProgress> {
         let started = Instant::now();
         let device = self.doc_host.device_id().to_owned();
@@ -309,8 +345,19 @@ impl EngineRpc {
             server.create_computer(&create),
             self.capture_chat_handoff_with(&chat.id, Default::default(), true)
         );
-        let capture = capture.map_err(|e| anyhow::anyhow!("{e}"))?;
         let (workspace, session) = computer?;
+        *started_computer = Some(workspace.clone());
+        let capture = capture.map_err(|e| anyhow::anyhow!("{e}"))?;
+        // The chat keeps its name there, and the record names where it is
+        // going while it moves (the app shows one chat, not two).
+        moved.workspace_id = workspace.clone();
+        moved.session_id = session.clone();
+        self.sessions.set_chat_move(&chat.id, Some(&moved))?;
+        if let Some(title) = chat.title.as_deref().filter(|t| !t.trim().is_empty())
+            && let Err(error) = server.name_computer(&workspace, title).await
+        {
+            tracing::warn!(error = %error, "Cloud chat not named after the moved chat");
+        }
         // Carried messages run on the computer, never here.
         self.doc_host.pause_chat_queue(&chat.id)?;
         let prepare_ms = started.elapsed().as_millis() as u64;
@@ -365,7 +412,11 @@ impl EngineRpc {
         let deadline = Instant::now() + IMPORT_WAIT;
         loop {
             match handoff.state {
-                State::Completed => break,
+                State::Completed => {
+                    // The chat is there now: the computer stays.
+                    *started_computer = None;
+                    break;
+                }
                 State::Failed => {
                     *handoff_id = None;
                     anyhow::bail!(

@@ -81,6 +81,12 @@ struct DocPartJson {
     source_chat_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_title: Option<String>,
+    /// Handoff seam (`kind: "moved"`, additive): the computer the chat moved
+    /// to, and whether it came back to a device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    destination: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    back: Option<bool>,
     /// Tool output summary (additive — absent on old rows and old writers;
     /// pre-strip writers stored up to 4KB of capped output here).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -238,6 +244,17 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             source_title: Some(source_title.clone()),
             ..Default::default()
         },
+        MessagePart::Moved {
+            id,
+            destination,
+            back,
+        } => DocPartJson {
+            id: id.clone(),
+            kind: "moved".into(),
+            destination: Some(destination.clone()),
+            back: back.then_some(true),
+            ..Default::default()
+        },
     })
 }
 
@@ -328,6 +345,11 @@ fn from_doc_part(p: DocPartJson) -> MessagePart {
             id: p.id,
             source_chat_id: p.source_chat_id.unwrap_or_default(),
             source_title: p.source_title.unwrap_or_default(),
+        },
+        "moved" => MessagePart::Moved {
+            id: p.id,
+            destination: p.destination.unwrap_or_default(),
+            back: p.back.unwrap_or(false),
         },
         _ => MessagePart::Text {
             id: p.id,

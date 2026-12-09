@@ -111,7 +111,8 @@ impl EngineRpc {
         let restore_ms = restoring.elapsed().as_millis() as u64;
 
         let conversation = &opened.manifest.conversation;
-        let messages = self.import_moved_transcript(chat_id, conversation)?;
+        let messages =
+            self.import_moved_transcript(chat_id, conversation, api::CLOUD_NAME, false)?;
         let cwd_here = restored.cwd.to_string_lossy().into_owned();
         self.finish_moved_import(
             chat_id,

@@ -256,7 +256,7 @@ async fn a_device_chat_is_restored_imported_and_completed_here() {
         .doc()
         .read_entries()
         .unwrap();
-    assert_eq!(entries.len(), 2);
+    assert_eq!(entries.len(), 3);
     assert!(entries.iter().all(|e| e.device_id == world.core.device_id));
     // A retried import (the completion was lost) changes nothing.
     import(&engine, &world.fake, &mut ready(), &request()).await.unwrap();
@@ -269,7 +269,7 @@ async fn a_device_chat_is_restored_imported_and_completed_here() {
         .doc()
         .read_entries()
         .unwrap();
-    assert_eq!(entries.len(), 2);
+    assert_eq!(entries.len(), 3);
 }
 
 #[tokio::test]

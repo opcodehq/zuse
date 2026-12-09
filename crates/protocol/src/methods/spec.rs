@@ -540,6 +540,7 @@ pub const METHODS: &[Method] = &[
         .stream()
         .guest_blocked(),
     m(handoff::LOCAL_CHAT_MOVE).device().read(),
+    m(handoff::LOCAL_CHAT_MOVES).device().read(),
     m(handoff::CLOUD_HANDOFF_STATUS).beta(),
     // The workspace file surface. The checkout lives on the target device.
     m(WORKSPACE_SYNC_SNAPSHOT).device().stream().read(),
