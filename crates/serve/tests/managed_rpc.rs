@@ -431,3 +431,124 @@ async fn renewing_as_another_subject_closes_the_existing_stream_instead_of_switc
     drop(watch);
     host.close().await;
 }
+
+#[tokio::test]
+async fn account_rpc_deflate_stream_reduces_wire_bytes_and_supports_legacy_uncompressed() {
+    let host = TestHost::new(false).await;
+    let payload = json!({
+        "transcript": {
+            "entries": (0..24).map(|i| json!({
+                "id": format!("msg-{i}"),
+                "role": "assistant",
+                "status": "completed",
+                "parts": [{"type": "text", "text": "Cloud gateway delta chunk payload with repeated protocol fields and markdown lines."}]
+            })).collect::<Vec<_>>()
+        }
+    });
+
+    // 1. Legacy client without `?rpcCompression=deflate-stream-v1` receives plain Text.
+    let mut legacy_req = format!(
+        "{}/api/account-rpc",
+        host.source.origin.replace("http://", "ws://")
+    )
+    .into_client_request()
+    .unwrap();
+    legacy_req
+        .headers_mut()
+        .insert("sec-websocket-protocol", PROTOCOL.parse().unwrap());
+    let (mut legacy_ws, _) = tokio_tungstenite::connect_async(legacy_req).await.unwrap();
+    legacy_ws
+        .send(Message::Text(
+            json!({"protocol": PROTOCOL, "connectToken": "fixture-grant"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        receive(&mut legacy_ws).await.unwrap()["authenticated"],
+        true
+    );
+    legacy_ws
+        .send(Message::Text(
+            json!({"id": 1, "method": "Echo", "params": payload})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let legacy_bytes = match tokio::time::timeout(Duration::from_secs(3), legacy_ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+    {
+        Message::Text(t) => t.len(),
+        other => panic!("expected uncompressed Text frame for legacy client, got {other:?}"),
+    };
+    drop(legacy_ws);
+
+    // 2. Compressed `zuse_rpc::managed` client negotiates `?rpcCompression=deflate-stream-v1`,
+    // receives valid decoded JSON over binary `ZD` frames, AND measures compressed wire bytes.
+    let conn = zuse_rpc::managed::connect(host.source.clone())
+        .await
+        .unwrap();
+    let reply = conn.client.call("Echo", payload.clone()).await.unwrap();
+    assert_eq!(reply, payload);
+    drop(conn);
+
+    let mut comp_req = format!(
+        "{}/api/account-rpc?rpcCompression={}",
+        host.source.origin.replace("http://", "ws://"),
+        zuse_protocol::cloud_gateway::DEFLATE_STREAM_V1
+    )
+    .into_client_request()
+    .unwrap();
+    comp_req
+        .headers_mut()
+        .insert("sec-websocket-protocol", PROTOCOL.parse().unwrap());
+    let (mut comp_ws, _) = tokio_tungstenite::connect_async(comp_req).await.unwrap();
+    comp_ws
+        .send(Message::Text(
+            json!({"protocol": PROTOCOL, "connectToken": "fixture-grant"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(receive(&mut comp_ws).await.unwrap()["authenticated"], true);
+    let mut comp_wire_bytes = 0usize;
+    let mut dec = zuse_rpc::deflate_stream::DeflateStreamDecoder::new(2 * 1024 * 1024);
+    for seq in 1..=3u64 {
+        comp_ws
+            .send(Message::Text(
+                json!({"id": seq, "method": "Echo", "params": payload})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let frame = tokio::time::timeout(Duration::from_secs(3), comp_ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let Message::Binary(bin) = frame else {
+            panic!("expected binary ZD frame on compressed managed socket");
+        };
+        assert!(bin.starts_with(b"ZD"));
+        comp_wire_bytes += bin.len();
+        let decoded = dec.decode(&bin).unwrap();
+        let parsed: Value = serde_json::from_slice(&decoded).unwrap();
+        assert_eq!(parsed["id"], seq);
+        assert_eq!(parsed["ok"], payload);
+    }
+    let raw_total = legacy_bytes * 3;
+    assert!(
+        comp_wire_bytes < raw_total / 2,
+        "expected >50% reduction: raw={raw_total} compressed={comp_wire_bytes}"
+    );
+    println!("MEASURED_PR5_ACCOUNT_RPC raw={raw_total} compressed={comp_wire_bytes}");
+    drop(comp_ws);
+    host.close().await;
+}
