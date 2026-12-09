@@ -40,7 +40,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         get() = getApplication<ZuseApplication>()
 
     /** Every chat's panes, saved between launches. */
-    val panes = ChatPaneStore(application)
+    val panes = ChatPaneStore(application, viewModelScope) { paneClient }
 
     private val vault
         get() = app.vault

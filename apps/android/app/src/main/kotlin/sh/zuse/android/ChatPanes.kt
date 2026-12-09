@@ -319,10 +319,21 @@ fun ChatPagesMenu(workspace: WorkspaceViewModel, chat: Session, expanded: Boolea
 @Composable
 private fun PaneSelection(scope: ChatPaneScope) {
     val workspace = scope.workspace
+    // Shells this chat already has, refreshed whenever the picker comes into view.
+    var terminals by remember(scope.chatId) { mutableStateOf<List<TerminalSessionInfo>>(emptyList()) }
+    val client = workspace.paneClient.takeIf { workspace.connected }
+    LaunchedEffect(client, scope.store.deck(scope.chatId).focus) {
+        if (scope.store.deck(scope.chatId).focus != ChatPaneDeck.SELECTION) return@LaunchedEffect
+        terminals =
+            client?.let { runCatching { TerminalClient(it).list(scope.chatId) }.getOrNull() } ?: emptyList()
+    }
     val tiles = buildList {
         if (workspace.connected) add(ChatPaneTile(ChatPaneKind.Changes, "Changes"))
-        // Files need the current engine protocol.
-        if (workspace.paneClient != null) add(ChatPaneTile(ChatPaneKind.Files, "Files"))
+        // Terminals and files need the current engine protocol.
+        if (client != null) {
+            add(ChatPaneTile(ChatPaneKind.Terminal, "Terminals", terminals.size.takeIf { it > 0 }))
+            add(ChatPaneTile(ChatPaneKind.Files, "Files"))
+        }
         ChatPaneProviders.tiles.forEach { addAll(it(scope)) }
     }
     LazyColumn(
@@ -349,7 +360,7 @@ private fun PaneSelection(scope: ChatPaneScope) {
             }
         }
         items(tiles, key = { "tile:${it.kind}:${it.target}" }) { tile ->
-            PaneTile(tile.kind.icon, tile.title, count = tile.count) { openTile(scope, tile) }
+            PaneTile(tile.kind.icon, tile.title, count = tile.count) { openTile(scope, tile, terminals) }
         }
         if (tiles.isEmpty() && !workspace.connected)
             item("offline") {
@@ -364,8 +375,15 @@ private fun PaneSelection(scope: ChatPaneScope) {
     }
 }
 
-private fun openTile(scope: ChatPaneScope, tile: ChatPaneTile) {
+private fun openTile(scope: ChatPaneScope, tile: ChatPaneTile, terminals: List<TerminalSessionInfo>) {
     when (tile.kind) {
+        ChatPaneKind.Terminal -> {
+            // Pick up a shell this chat already has before opening another.
+            val attached = scope.store.attachedTerminals(scope.chatId)
+            val free = terminals.firstOrNull { it.id !in attached }
+            if (free != null) scope.open(ChatPaneKind.Terminal, free.id, free.label)
+            else scope.open(ChatPaneKind.Terminal, title = "Terminal")
+        }
         ChatPaneKind.PullRequest -> scope.open(tile.kind, tile.target, tile.title)
         else -> scope.open(tile.kind, tile.target, tile.kind.defaultTitle)
     }
@@ -477,6 +495,11 @@ private fun ChatPaneContent(scope: ChatPaneScope, pane: ChatPane) {
                     ChangesPane(scope.workspace) { path ->
                         scope.open(ChatPaneKind.File, path, path.substringAfterLast('/'))
                     }
+                pane.kind == ChatPaneKind.Terminal ->
+                    TerminalPane(
+                        scope.store.terminal(pane, scope.chatId),
+                        scope.workspace.paneClient.takeIf { scope.workspace.connected },
+                    )
                 pane.kind == ChatPaneKind.Files ->
                     FilesPane(scope.store.fileTree(pane, scope.chatId), scope.workspace.paneClient.takeIf { scope.workspace.connected }) { entry ->
                         scope.open(ChatPaneKind.File, entry.path, entry.name)
