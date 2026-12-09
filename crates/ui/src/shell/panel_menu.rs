@@ -499,9 +499,14 @@ impl Shell {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .text_color(theme.text_muted)
-                            .hover(|el| el.bg(crate::theme::ink(0.06)).text_color(theme.text))
-                            .child(icon(icons::ALT_ARROW_LEFT).size(px(14.0)))
+                            .hover(|el| el.bg(crate::theme::ink(0.06)))
+                            // An svg paints its own text color; it does not
+                            // inherit the parent's, so set it on the glyph.
+                            .child(
+                                icon(icons::ALT_ARROW_LEFT)
+                                    .size(px(14.0))
+                                    .text_color(theme.text_muted),
+                            )
                             .on_click(cx.listener(|shell, _, _, cx| {
                                 shell.right_plus_pr_picker = None;
                                 cx.notify();

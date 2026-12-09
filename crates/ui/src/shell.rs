@@ -2506,6 +2506,8 @@ pub struct Shell {
     /// The tab the strip last scrolled into view; a newly active tab (one
     /// just opened, usually at the end) is revealed once.
     right_tab_revealed: Option<RightSurface>,
+    /// The tab under the pointer, which widens to show its close button.
+    right_tab_hovered: Option<RightSurface>,
     /// Chat outlet, pull request dashboard, or settings pages.
     route: Route,
     settings_focus: FocusHandle,
@@ -3321,6 +3323,7 @@ impl Shell {
             right_tab_drag: None,
             right_tab_scroll: gpui::ScrollHandle::new(),
             right_tab_revealed: None,
+            right_tab_hovered: None,
             route,
             settings_focus: cx.focus_handle(),
             settings_end_focus: cx.focus_handle(),
@@ -15531,10 +15534,20 @@ impl Shell {
             )),
             ..Default::default()
         };
+        // A resting tab ends with its title; hovered (outside a drag) or
+        // unsaved, it grows to show the close button or dot.
+        let hovered = self
+            .right_tab_hovered
+            .filter(|_| self.right_tab_drag.is_none());
         let widths: Vec<_> = rows
             .iter()
-            .map(|(_, title, ..)| {
-                crate::surface_chrome::fitted_tab_chip_width(title, font.clone(), window)
+            .map(|(surface, title, dirty, _)| {
+                crate::surface_chrome::fitted_tab_chip_width(
+                    title,
+                    font.clone(),
+                    *dirty || hovered == Some(*surface),
+                    window,
+                )
             })
             .collect();
         let drag = self
@@ -15733,6 +15746,19 @@ impl Shell {
                 cx,
             )
             .w(px(width))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                let next = if *hovered {
+                    Some(surface)
+                } else if this.right_tab_hovered == Some(surface) {
+                    None
+                } else {
+                    return;
+                };
+                if this.right_tab_hovered != next {
+                    this.right_tab_hovered = next;
+                    cx.notify();
+                }
+            }))
             .aria_label(accessible_label)
             .when_some(detail, |chip, detail| {
                 chip.anchored_tooltip(crate::tooltip::Placement::Below, move |_, cx| {

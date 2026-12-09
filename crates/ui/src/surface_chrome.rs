@@ -238,9 +238,15 @@ const TAB_CHIP_CLOSE_SIZE: f32 = 16.0;
 /// Width of the fade over tabs scrolled out of a strip.
 pub(crate) const TAB_STRIP_FADE: f32 = 36.0;
 
-/// Fit a tab to a single line of text and keep room for its close button so
-/// hovering doesn't change the width or shorten the title.
-pub(crate) fn fitted_tab_chip_width(title: &str, font: gpui::Font, window: &gpui::Window) -> f32 {
+/// Fit a tab to its icon and a single line of text. `with_close` adds the
+/// close button's slot: a hovered (or unsaved) tab grows to show it, a
+/// resting tab ends where its title does.
+pub(crate) fn fitted_tab_chip_width(
+    title: &str,
+    font: gpui::Font,
+    with_close: bool,
+    window: &gpui::Window,
+) -> f32 {
     let title = title.lines().next().unwrap_or_default();
     let run = gpui::TextRun {
         len: title.len(),
@@ -257,11 +263,14 @@ pub(crate) fn fitted_tab_chip_width(title: &str, font: gpui::Font, window: &gpui
             .layout_line(title, size, &[run], None)
             .width,
     );
+    // The collapsed close slot still takes its flex gap, so both widths
+    // count two gaps; only the slot itself comes and goes.
+    let close = if with_close { TAB_CHIP_CLOSE_SIZE } else { 0.0 };
     let chrome_width = 2.0 * TAB_CHIP_PADDING
         + TAB_CHIP_ICON_SIZE
         + 2.0 * TAB_CHIP_GAP
         + TAB_CHIP_LABEL_INSET
-        + TAB_CHIP_CLOSE_SIZE;
+        + close;
     (label_width.ceil() + chrome_width).min(TAB_CHIP_WIDTH)
 }
 

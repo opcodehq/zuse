@@ -4255,10 +4255,12 @@ impl Changes {
                 .flex_shrink(1.0)
                 .flex()
                 .items_center()
-                .font_family(theme.font_mono.clone())
-                .text_size(px(11.5))
+                // The pane's own type, like the count beside it and the tabs.
+                .font_family(theme.font_sans.clone())
+                .text_size(crate::typography::text_xs())
+                .font_weight(gpui::FontWeight::MEDIUM)
                 .line_height(px(14.0))
-                .text_color(theme.text_dim)
+                .text_color(theme.text)
                 .child(SharedString::from(history_branch.unwrap_or_default()))
                 .into_any_element()
         } else if self.scope_menu.get().is_some() {
