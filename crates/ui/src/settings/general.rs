@@ -194,6 +194,7 @@ impl ShortcutsPage {
             .child(self.language_preferences(theme, cx))
             .child(appearance)
             .child(notifications)
+            .child(pull_request_preferences(theme, preferences.pr_auto_fix, cx))
             .child(self.analytics.clone())
     }
 
@@ -363,6 +364,85 @@ fn contain_activation(event: &gpui::KeyDownEvent, _: &mut gpui::Window, cx: &mut
         cx.stop_propagation();
     }
 }
+/// Which of a chat's pull requests it follows through on by itself. Each
+/// connected computer gets the choice as its default for new watches.
+fn pull_request_preferences(
+    theme: &Theme,
+    scope: zuse_protocol::pr_watch::PrAutoFixScope,
+    cx: &mut Context<ShortcutsPage>,
+) -> gpui::Div {
+    use zuse_protocol::pr_watch::PrAutoFixScope as Scope;
+    let choices = div()
+        .flex()
+        .p(px(2.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(theme.border.opacity(0.6))
+        .bg(theme.settings_frame_bg())
+        .children(Scope::ALL.into_iter().enumerate().map(|(index, choice)| {
+            let selected = scope == choice;
+            div()
+                .id(("general-pr-auto-fix", index))
+                .debug_selector(move || format!("general-pr-auto-fix-{index}"))
+                .role(gpui::Role::Button)
+                .tab_index(0)
+                .aria_label(choice.label())
+                .aria_toggled(if selected {
+                    gpui::Toggled::True
+                } else {
+                    gpui::Toggled::False
+                })
+                .on_key_down(contain_activation)
+                .cursor_pointer()
+                .h(px(28.))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .rounded(px(6.))
+                .text_size(crate::typography::text_xs())
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(if selected {
+                    theme.text
+                } else {
+                    theme.text_muted
+                })
+                .when(selected, |view| view.bg(theme.bg))
+                .child(choice.label())
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    crate::settings::update(SavePolicy::Immediate, cx, |settings| {
+                        settings.pr_auto_fix = choice
+                    });
+                    cx.refresh_windows();
+                }))
+        }));
+    let description = match scope {
+        Scope::Off => "Chats only fix a PR when you turn auto-fix on for it.",
+        Scope::Opened => {
+            "A chat fixes failing checks, review comments and merge conflicts on PRs it opens."
+        }
+        Scope::All => {
+            "A chat fixes failing checks, review comments and merge conflicts on every PR on its branch, including ones it pushed to or you linked."
+        }
+    };
+    widgets::group(theme, "Pull requests", "").child(
+        widgets::section_card(theme).mt_0().child(
+            widgets::card_row(theme, true)
+                .flex_col()
+                .flex_nowrap()
+                .items_stretch()
+                .gap(px(10.))
+                .child(general_details(
+                    theme,
+                    "Auto-fix",
+                    &format!(
+                        "{description} Up to five fixes per PR, committed and pushed normally. Drafts wait until they're ready. You can still turn it on or off for any PR."
+                    ),
+                ))
+                .child(div().flex().child(choices)),
+        ),
+    )
+}
+
 fn general_details(theme: &Theme, title: &str, description: &str) -> gpui::Div {
     widgets::row_copy(theme, title, description)
 }

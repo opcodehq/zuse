@@ -288,6 +288,16 @@ impl PullRequestLinks {
             .await?;
         let owned: OwnedPullRequest = serde_json::from_value(value["pullRequest"].clone())?;
         self.remember(owned.clone());
+        // The host's auto-fix default decides whether the chat follows
+        // through on it; an existing watch keeps its setting.
+        if owned.state == "open"
+            && let Err(error) =
+                self.inner
+                    .pr_watches
+                    .adopt(chat, &owned.url, source == ClaimSource::Created)
+        {
+            tracing::debug!(%error, "claimed pull request not watched");
+        }
         self.inner.wake.notify_one();
         Ok(owned)
     }
