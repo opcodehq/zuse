@@ -17,7 +17,7 @@ impl Shell {
             Event::CloudSettings => this.open_settings(SettingsSection::Cloud, cx),
             Event::FullUsage => this.open_usage(None, false, cx),
             Event::Call { id, method, params } => {
-                let Some(engine) = state.read(cx).engine().map(|e| e.controller()) else {
+                let Some(engine) = crate::computers::local_engine(cx) else {
                     controls.update(cx, |controls, cx| {
                         controls.receive(
                             *id,

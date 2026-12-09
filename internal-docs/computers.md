@@ -11,11 +11,11 @@ One app holds a connection to every computer the user works on: this computer, t
 - **No silent fallback.** Settings, new chats and actions for a computer that is offline say so; they never quietly use this computer instead.
 - **Often-offline computers don't block.** Anything that waits for every computer skips one that is connecting or offline while another can answer.
 
-## Current state (2026-12-08)
+## Current state (2026-12-09)
 
 - Each computer is a whole `AppState` with one `engine`; another computer opens as a separate remote-workspace `Shell` (`crates/ui/src/shell/remote_workspaces.rs`, `open_remote_workspace`). When it is active, `Shell::render` returns that whole Shell, so the top bar, composer, tabs and settings all become the other computer's.
 - The sidebar already merges computers (`render_multi_computer_sidebar`), with per-computer status and a saved snapshot per computer (`remote_workspaces/registry.rs`).
-- `EngineHandle::controller()` falls back to the computer's own engine, so cloud chats opened while another computer was active ran through that computer.
+- Cloud work has one owner: `crate::computers::local_engine` (the engine of the state the first shell claimed, the same one `Computers::local_engine` returns). Cloud chats, the cloud sidebar, billing, usage and cloud computer create/wake all use it; `EngineHandle::controller()` is gone. Other computers' states run their account watches on it too, and only this computer's shell lists cloud rows. A view's own computer work (imports, sources, dictation, chat links, the handoff move itself) uses `crate::computers::serving_engine`: its computer's engine, or this computer's for a cloud computer's view.
 
 ## Phases
 

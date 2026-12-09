@@ -347,6 +347,68 @@ impl Computers {
     }
 }
 
+/// This computer's state, registered by the root shell so code without a
+/// [`Computers`] at hand (settings pages, pickers, `AppState` itself) reaches
+/// the same engine [`Computers::local_engine`] returns. Cloud work (cloud
+/// chats, the cloud sidebar, billing, handoff) always goes through it.
+struct ThisComputer(WeakEntity<AppState>);
+
+impl gpui::Global for ThisComputer {}
+
+fn this_computer_state(cx: &App) -> Option<Entity<AppState>> {
+    cx.try_global::<ThisComputer>()?.0.upgrade()
+}
+
+/// Make `state` this computer's, unless another live state already is. The
+/// first shell an app opens is this computer's; later shells (other
+/// computers, cloud windows) open while it is alive and never take its place.
+pub(crate) fn claim_this_computer(state: &Entity<AppState>, cx: &mut App) {
+    if this_computer_state(cx).is_none() {
+        cx.set_global(ThisComputer(state.downgrade()));
+    }
+}
+
+/// Whether the state with this id is this computer's. With none registered
+/// (a lone state in a test) every state is its own computer.
+pub(crate) fn is_this_computer(state: gpui::EntityId, cx: &App) -> bool {
+    this_computer_state(cx).is_none_or(|this| this.entity_id() == state)
+}
+
+/// This computer's engine: the one engine every cloud path uses, whichever
+/// computer's view asks. `None` while it has none; never another computer's.
+pub(crate) fn local_engine(cx: &App) -> Option<EngineHandle> {
+    this_computer_state(cx)?.read(cx).engine().cloned()
+}
+
+/// The engine that serves a view's own computer work (imports, sources,
+/// dictation, chat links): its computer's engine, except that a cloud
+/// computer's view is served by this computer, which reaches the cloud.
+pub(crate) fn serving_engine(state: &AppState, cx: &App) -> Option<EngineHandle> {
+    let engine = state.engine()?;
+    if engine.cloud_workspace().is_some() {
+        local_engine(cx)
+    } else {
+        Some(engine.clone())
+    }
+}
+
+/// This computer's engine was attached or retired. Its owner calls this so
+/// other computers' states can move their cloud watches over to it.
+pub(crate) fn note_local_engine_changed(state: gpui::EntityId, cx: &mut App) {
+    if let Some(this) = this_computer_state(cx).filter(|this| this.entity_id() == state) {
+        // Setting it again tells its observers.
+        cx.set_global(ThisComputer(this.downgrade()));
+    }
+}
+
+/// Call `f` whenever this computer's engine is attached or retired.
+pub(crate) fn observe_local_engine<T: 'static>(
+    cx: &mut Context<T>,
+    f: impl Fn(&mut T, &mut Context<T>) + 'static,
+) -> Subscription {
+    cx.observe_global::<ThisComputer>(f)
+}
+
 /// This computer's own engine, for code that cannot reach the root shell's
 /// [`Computers`] (pull request routes inside `AppState`). A thin alias of
 /// [`Computers::local_engine`]'s role, kept until those callers are handed an
@@ -639,5 +701,68 @@ mod tests {
                 assert!(follower.engine_for("asleep", cx).is_none());
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn cloud_work_always_resolves_to_this_computer(cx: &mut TestAppContext) {
+        let f = fixture(cx);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let (local, server, replacement) = (engine(), engine(), engine());
+        let same = |engine: Option<EngineHandle>, expected: &EngineHandle| {
+            engine.is_some_and(|engine| engine.same_connection(expected))
+        };
+        let server_state = f
+            .window
+            .update(cx, |_, _, cx| {
+                let mut computers = Computers::new(f.local.clone());
+                f.local
+                    .update(cx, |state, _| state.set_test_engine(local.clone()));
+                let remote = remote("server", Recipe::Unsaved, &f.boot, cx);
+                let server_state = remote.state.clone();
+                server_state.update(cx, |state, _| state.set_test_engine(server.clone()));
+                computers.add(remote);
+                computers.set_focus(Some(0));
+
+                // The first shell claimed this computer; another computer's
+                // shell opening later does not take its place.
+                assert!(is_this_computer(f.local.entity_id(), cx));
+                assert!(!is_this_computer(server_state.entity_id(), cx));
+                // Every cloud path asks for this computer's engine, with
+                // another computer in front or not.
+                assert!(same(local_engine(cx), &local));
+                assert!(same(computers.local_engine(cx), &local));
+                // The other computer's own work still runs on it.
+                assert!(same(serving_engine(server_state.read(cx), cx), &server));
+                assert!(same(serving_engine(f.local.read(cx), cx), &local));
+
+                // Its account watches (cloud chats list, plan) run on this
+                // computer's engine, never on the connection to it.
+                server_state.update(cx, |state, cx| state.start_cloud_watches(cx));
+                assert!(same(
+                    server_state.read(cx).cloud_watch_engine().cloned(),
+                    &local
+                ));
+                f.local.update(cx, |state, cx| {
+                    state.set_test_engine(replacement.clone());
+                    note_local_engine_changed(cx.entity_id(), cx);
+                });
+                server_state
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(
+                same(
+                    server_state.read(cx).cloud_watch_engine().cloned(),
+                    &replacement
+                ),
+                "they follow this computer's engine when it changes"
+            );
+            assert!(same(local_engine(cx), &replacement));
+        });
     }
 }

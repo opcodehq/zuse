@@ -487,7 +487,7 @@ impl Shell {
         cx: &mut Context<Self>,
         apply: impl FnOnce(&mut Self, Result<serde_json::Value, String>, &mut Context<Self>) + 'static,
     ) -> Task<()> {
-        let engine = self.state.read(cx).engine().map(|e| e.controller());
+        let engine = crate::computers::serving_engine(self.state.read(cx), cx);
         let unavailable = tr(cx, msg::shell::slack_link_unavailable);
         let job = engine.map(|engine| {
             Tokio::spawn(cx, async move {

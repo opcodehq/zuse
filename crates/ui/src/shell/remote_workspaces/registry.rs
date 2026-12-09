@@ -169,6 +169,12 @@ impl Shell {
                     shell
                         .computer_sources(cx)
                         .into_iter()
+                        // The account is this computer's; other computers'
+                        // states only mirror it, so their engines are not
+                        // asked which account computers exist.
+                        .filter(|source| {
+                            crate::computers::is_this_computer(source.state.entity_id(), cx)
+                        })
                         .filter_map(|source| {
                             let state = source.state.read(cx);
                             Some((

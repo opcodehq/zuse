@@ -2839,6 +2839,8 @@ impl Shell {
         // Setup chats' image cards read through this app's engine and
         // account, never a cloud chat's own (its computer sleeps on Rebuild).
         crate::machine_setup_cards::MachineSetupCards::shared(state.clone(), cx);
+        // The first shell is this computer's; cloud work always runs through it.
+        crate::computers::claim_this_computer(&state, cx);
         let desktop_import = cx.new(|cx| crate::desktop_import::Onboarding::new(state.clone(), cx));
         cx.subscribe(
             &desktop_import,
@@ -3015,11 +3017,7 @@ impl Shell {
                             cx.notify();
                         });
                     }
-                    let controller = this
-                        .state
-                        .read(cx)
-                        .engine()
-                        .map(|engine| engine.cloud_controller());
+                    let controller = crate::computers::local_engine(cx);
                     if let Some(controller) = controller {
                         let Some(id) = workspace["workspaceId"]
                             .as_str()

@@ -165,16 +165,6 @@ pub enum EngineMode {
 #[async_trait]
 trait EngineBackend: Send + Sync {
     fn client(&self) -> &RpcClient;
-    fn controller(&self) -> Option<EngineHandle> {
-        None
-    }
-    /// The engine that serves cloud account work (cloud chats, their
-    /// history and events) when it differs from [`Self::controller`]: a
-    /// computer reached through this machine's account is served by this
-    /// machine's engine, never through the other computer.
-    fn cloud_account_controller(&self) -> Option<EngineHandle> {
-        None
-    }
     fn cloud_workspace(&self) -> Option<String> {
         None
     }
@@ -723,20 +713,6 @@ impl EngineHandle {
         self.inner.connection_stopped()
     }
 
-    pub(crate) fn controller(&self) -> Self {
-        self.inner.controller().unwrap_or_else(|| self.clone())
-    }
-    /// The engine cloud chats talk to. Another computer of this account,
-    /// reached through this machine's engine, hands cloud work back to this
-    /// machine's engine: a cloud chat must keep working when that computer
-    /// closes. A paired computer (no engine of this machine behind it) keeps
-    /// serving its own.
-    pub(crate) fn cloud_controller(&self) -> Self {
-        match self.inner.cloud_account_controller() {
-            Some(engine) => engine.cloud_controller(),
-            None => self.controller(),
-        }
-    }
     pub(crate) fn cloud_workspace(&self) -> Option<String> {
         self.inner.cloud_workspace()
     }
@@ -1031,6 +1007,13 @@ pub struct AppState {
     cloud_feed: cloud_sidebar::Feed,
     /// The signed-in account's Cloud subscription; see [`Self::cloud_access`].
     cloud_plan: cloud_plan::Plan,
+    /// The account watches (status, cloud sidebar, plan) and the engine they
+    /// run on: always this computer's (`crate::computers::local_engine`),
+    /// whichever computer this state is.
+    cloud_watches: Option<(EngineHandle, Vec<Task<()>>)>,
+    /// Moves [`Self::cloud_watches`] when this computer's engine changes; set
+    /// on states that are not this computer's.
+    local_engine_observation: Option<gpui::Subscription>,
     pub devices: Vec<Device>,
     pub project_creations: HashMap<String, Vec<zuse_protocol::project_creation::ProjectCreation>>,
     project_creation_watches: HashMap<String, Task<()>>,
@@ -1316,6 +1299,8 @@ impl AppState {
             cloud_account: None,
             cloud_feed: Default::default(),
             cloud_plan: Default::default(),
+            cloud_watches: None,
+            local_engine_observation: None,
             devices: Vec::new(),
             project_creations: HashMap::new(),
             project_creation_watches: HashMap::new(),
@@ -4198,11 +4183,13 @@ impl AppState {
         if let Some(engine) = &self.engine {
             Self::retire_this_computer_engine(engine, cx);
         }
+        self.cloud_watches = None;
         self.zappers.clear();
         self.zapper_watches.clear();
         self.zappers_loaded.clear();
         self.zappers_watching_since = None;
         self.engine = None;
+        crate::computers::note_local_engine_changed(cx.entity_id(), cx);
         *self.desktop_epoch.lock().unwrap() = None;
         self.desktop_events = None;
         self.desktop_delivery = None;
@@ -4554,6 +4541,7 @@ impl AppState {
         self.engine = None;
         self.remote_reconnecting = false;
         self.watch_tasks.clear();
+        self.cloud_watches = None;
         self.transcript_task = None;
         self.change_request_tasks.clear();
         self.change_requests = ChangeRequestClientState::default();
@@ -4574,6 +4562,62 @@ impl AppState {
         self.attach_engine(handle, cx);
         self.select_chat(Some(session), cx);
         cx.notify();
+    }
+
+    /// Run the account watches on this computer's engine. This computer's
+    /// state runs them on its own engine; any other computer's state (another
+    /// desktop, a cloud computer) follows this computer's engine as it comes
+    /// and goes, so cloud work never rides on a connection to another desktop.
+    pub(crate) fn start_cloud_watches(&mut self, cx: &mut Context<Self>) {
+        let this_computer = crate::computers::is_this_computer(cx.entity_id(), cx);
+        if !this_computer && self.local_engine_observation.is_none() {
+            self.local_engine_observation =
+                Some(crate::computers::observe_local_engine(cx, |state, cx| {
+                    if state.engine.is_some() {
+                        state.start_cloud_watches(cx);
+                    }
+                }));
+        }
+        let engine = if this_computer {
+            // Read our own engine directly: this state is being updated.
+            self.engine.clone()
+        } else {
+            crate::computers::local_engine(cx)
+        };
+        let unchanged = match (&self.cloud_watches, &engine) {
+            (Some((current, _)), Some(engine)) => current.same_engine(engine),
+            (None, None) => true,
+            _ => false,
+        };
+        if unchanged {
+            return;
+        }
+        if self.cloud_watches.take().is_some() {
+            // Another engine (or none) serves the account now.
+            self.cloud_account = None;
+            self.clear_cloud_sidebar();
+            cx.notify();
+        }
+        let Some(engine) = engine else {
+            return;
+        };
+        let tasks = vec![
+            spawn_watch(
+                cx,
+                engine.clone(),
+                methods::CLOUD_ACCOUNT_STATUS,
+                AppState::apply_cloud_account,
+            ),
+            cloud_sidebar::spawn(cx, engine.clone()),
+            cloud_plan::spawn(cx, engine.clone()),
+        ];
+        self.cloud_watches = Some((engine, tasks));
+    }
+
+    /// The engine this state's account watches run on, for tests.
+    #[cfg(test)]
+    pub(crate) fn cloud_watch_engine(&self) -> Option<&EngineHandle> {
+        self.cloud_watches.as_ref().map(|(engine, _)| engine)
     }
 
     /// Wire the connected engine: mark Ready and start the standing watches.
@@ -4683,15 +4727,7 @@ impl AppState {
                 methods::AUTH_STATUS,
                 AppState::apply_auth_value,
             ),
-            spawn_watch(
-                cx,
-                handle.cloud_controller(),
-                methods::CLOUD_ACCOUNT_STATUS,
-                AppState::apply_cloud_account,
-            ),
             spawn_local_device_probe(cx, handle.clone()),
-            cloud_sidebar::spawn(cx, handle.cloud_controller()),
-            cloud_plan::spawn(cx, handle.cloud_controller()),
         ]);
         if supports_harness_updates {
             watch_tasks.push(spawn_watch(
@@ -4702,6 +4738,9 @@ impl AppState {
             ));
         }
         self.watch_tasks = watch_tasks;
+        self.cloud_watches = None;
+        self.start_cloud_watches(cx);
+        crate::computers::note_local_engine_changed(cx.entity_id(), cx);
         self.reconcile_zapper_watches(cx);
         self.reconcile_change_request_watches(cx);
         // EngineInfo is part of the attachment boundary: views must know which

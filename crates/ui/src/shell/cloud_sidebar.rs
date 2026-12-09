@@ -146,10 +146,14 @@ impl Shell {
             )
             .into_any_element()
     }
-    /// Computers signed in to one cloud account read its one catalog; one
-    /// of them lists its chats, so each chat has one row and one computer
-    /// it opens on.
+    /// Cloud chats are this computer's: they list once, from this computer's
+    /// shell, never again under each connected desktop. Another computer's
+    /// shell lists none. Shells that read one catalog otherwise (a cloud
+    /// window beside the main one) leave it to one of them.
     pub(super) fn lists_cloud_catalog(&self, cx: &App) -> bool {
+        if self.sidebar_owner.is_some() {
+            return false;
+        }
         self.state
             .read(cx)
             .cloud_catalog_lister(cx)
@@ -157,27 +161,29 @@ impl Shell {
     }
     pub(super) fn cloud_sidebar_groups(&self, cx: &App) -> Vec<CloudSidebarGroup> {
         let state = self.state.read(cx);
-        let mut workspaces: Vec<CloudRow> = if self.lists_cloud_catalog(cx) {
-            state
-                .cloud_sidebar_workspaces(cx)
-                .iter()
-                .filter_map(CloudRow::parse)
-                .collect()
-        } else {
-            Vec::new()
-        };
         // Snoozed and settled cloud workspaces leave the sidebar; they keep
         // running and stay reachable from search and links.
         let now = Utc::now();
         let quiet = |id: &str| {
             zuse_protocol::attention::cloud_workspace_quiet(state.attention_entries(), id, now)
         };
-        workspaces.retain(|row| !quiet(&row.workspace));
+        let listed: Vec<CloudRow> = state
+            .cloud_sidebar_workspaces(cx)
+            .iter()
+            .filter_map(CloudRow::parse)
+            .filter(|row| !quiet(&row.workspace))
+            .collect();
+        let mut workspaces = if self.lists_cloud_catalog(cx) {
+            listed.clone()
+        } else {
+            Vec::new()
+        };
         // New chats still being created show at once, like a local chat
-        // does, until the account's list has them.
+        // does, until the account's list has them (in whichever shell lists
+        // the catalog).
         let now = Utc::now().timestamp_millis();
         for launch in self.composer.read(cx).cloud_launch_summaries() {
-            if launch_takes_a_row(&launch, &workspaces, quiet) {
+            if launch_takes_a_row(&launch, &listed, quiet) {
                 workspaces.extend(CloudRow::parse(&pending_launch_row(&launch, now)));
             }
         }
@@ -275,7 +281,7 @@ impl Shell {
         let session = row.session.clone()?;
         let state = self.state.read(cx);
         Some(crate::state::CloudTarget {
-            controller: state.engine()?.cloud_controller(),
+            controller: crate::computers::local_engine(cx)?,
             subject: state.cloud_user_id()?.to_owned(),
             organization: state.cloud_organization_id().map(str::to_owned),
             workspace: row.workspace.clone(),

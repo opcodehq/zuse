@@ -207,7 +207,7 @@ impl CloudBillingPage {
                     this.slack_tasks.remove(id);
                 }
                 zuse_viewport::cloud_repositories::Request::Call { id, method, params } => {
-                    let Some(engine) = this.state.read(cx).engine().map(|e| e.controller()) else {
+                    let Some(engine) = crate::computers::local_engine(cx) else {
                         panel.update(cx, |p, cx| {
                             p.receive(*id, Err("Account connection unavailable.".into()), cx)
                         });
@@ -273,8 +273,7 @@ impl CloudBillingPage {
                         this.repository_tasks.remove(id);
                     }
                     Request::Call { id, method, params } => {
-                        let Some(engine) = this.state.read(cx).engine().map(|e| e.controller())
-                        else {
+                        let Some(engine) = crate::computers::local_engine(cx) else {
                             panel.update(cx, |panel, cx| {
                                 panel.receive(
                                     *id,
@@ -373,7 +372,7 @@ impl CloudBillingPage {
         let Some(owner) = self.owner.clone() else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().map(|e| e.controller()) else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             self.events_owner = None;
             return;
         };
@@ -446,12 +445,7 @@ impl CloudBillingPage {
             cx.open_url(url);
             return;
         }
-        let Some(engine) = self
-            .state
-            .read(cx)
-            .engine()
-            .map(|engine| engine.controller())
-        else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         self.account_error = None;
@@ -486,7 +480,7 @@ impl CloudBillingPage {
         let Some(owner) = active_owner(self.state.read(cx)) else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().map(|e| e.controller()) else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         if !more {
@@ -581,12 +575,7 @@ impl CloudBillingPage {
         let Some(owner) = active_owner(self.state.read(cx)).filter(|(_, org)| org.is_none()) else {
             return;
         };
-        let Some(engine) = self
-            .state
-            .read(cx)
-            .engine()
-            .map(|engine| engine.controller())
-        else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         let expected = owner.clone();
@@ -625,7 +614,7 @@ impl CloudBillingPage {
         let Some(owner) = active_owner(self.state.read(cx)) else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().map(|e| e.controller()) else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         let expected = owner.clone();
@@ -684,7 +673,7 @@ impl CloudBillingPage {
         let Some(owner) = active_owner(self.state.read(cx)) else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().map(|e| e.controller()) else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         let subscribed = offer.is_none();
@@ -770,7 +759,7 @@ impl CloudBillingPage {
         let Some(owner) = active_owner(self.state.read(cx)) else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().map(|e| e.controller()) else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         let amount = self.credit_amount;
@@ -857,7 +846,7 @@ impl CloudBillingPage {
         let Some(owner) = active_owner(self.state.read(cx)) else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().map(|e| e.controller()) else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         if !self

@@ -2032,17 +2032,17 @@ mod tests {
         })
     }
 
+    /// Cloud chats are this computer's: another desktop's shell never lists
+    /// them, whatever account or API it reports, and they list once from
+    /// this computer whichever computer fed the shared catalog.
     #[gpui::test]
-    fn cloud_catalogs_keep_accounts_organizations_and_apis_separate(cx: &mut TestAppContext) {
+    fn cloud_rows_list_once_from_this_computer(cx: &mut TestAppContext) {
         let (_dir, runtime, _, root, mut cx) = saved_computers_fixture(cx);
         let _entered = runtime.enter();
         cx.update(|window, cx| {
             window.replace_root(cx, |_, _| SidebarHost(root.clone(), false));
         });
-        let (remote, key) = root.read_with(&mut cx, |root, _| {
-            let workspace = &root.computers.remote()[0];
-            (workspace.shell.clone(), workspace.key.clone())
-        });
+        let remote = root.read_with(&mut cx, |root, _| root.computers.remote()[0].shell.clone());
         root.update(&mut cx, |root, cx| {
             seed_cloud_catalog(root, ("owner", None, "https://cloud.test"), true, cx)
         });
@@ -2055,26 +2055,25 @@ mod tests {
                 seed_cloud_catalog(remote, scope, false, cx)
             });
             settings_redraw(&mut cx);
-            assert_eq!(
-                cloud_rows(&root, "cloud:task", &mut cx),
-                [key.as_str()],
-                "a distinct cloud scope must still contribute its own chats: {scope:?}"
+            assert!(
+                cloud_rows(&root, "cloud:task", &mut cx).is_empty(),
+                "another desktop's cloud scope lists nothing: {scope:?}"
             );
         }
-        // The remote lists the account's chats when this computer is signed out.
+        // The other desktop feeding this computer's catalog lists it here.
         remote.update(&mut cx, |remote, cx| {
             seed_cloud_catalog(remote, ("owner", None, "https://cloud.test"), false, cx)
         });
         settings_redraw(&mut cx);
         assert_eq!(cloud_rows(&root, "cloud:task", &mut cx), ["local"]);
+        // Signed out here, no other desktop lists them instead.
         root.update(&mut cx, |root, cx| {
             root.state.update(cx, |state, _| {
                 state.apply_cloud_account(serde_json::json!({"user":null,"orgId":null}));
             });
         });
         settings_redraw(&mut cx);
-        assert_eq!(cloud_rows(&root, "cloud:task", &mut cx), [key.as_str()]);
-        settings_redraw(&mut cx);
+        assert!(cloud_rows(&root, "cloud:task", &mut cx).is_empty());
     }
 
     fn seed_server_chat(server: &Entity<Shell>, cx: &mut gpui::VisualTestContext) {

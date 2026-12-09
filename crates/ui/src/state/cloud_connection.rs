@@ -186,9 +186,6 @@ impl super::remote_connection::Source for Source {
     fn closed_message(&self) -> &'static str {
         "Cloud access ended. Return to the controller and select this workspace again."
     }
-    fn controller(&self) -> Option<EngineHandle> {
-        Some(self.target.controller.clone())
-    }
     /// Account methods are forwarded to the controller.
     fn signs_in_on_this_machine(&self) -> bool {
         self.target.controller.inner.signs_in_on_this_machine()

@@ -12867,11 +12867,7 @@ impl Composer {
         {
             return;
         }
-        let engine = self
-            .state
-            .read(cx)
-            .engine()
-            .map(|engine| engine.controller());
+        let engine = crate::computers::serving_engine(self.state.read(cx), cx);
         self.input
             .update(cx, |input, cx| match input.dictation.phase {
                 Phase::Requesting => {
@@ -13160,12 +13156,7 @@ impl Composer {
         if !crate::dictation::enabled(cx) || self.input.read(cx).dictation.phase.active() {
             return;
         }
-        let Some(engine) = self
-            .state
-            .read(cx)
-            .engine()
-            .map(|engine| engine.controller())
-        else {
+        let Some(engine) = crate::computers::serving_engine(self.state.read(cx), cx) else {
             return;
         };
         if !self.dictation_ready.begin(Instant::now()) {
