@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import secrets
 import shutil
 import signal
@@ -55,7 +56,7 @@ def build(build_browser):
                     "--wasm", "--dist", str(DIST)], cwd=ROOT, check=True)
 
 
-def local_environment():
+def local_environment(closure_workspaces=()):
     directory_key = STATE / "directory.pem"
     if not directory_key.exists():
         subprocess.run(["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt",
@@ -94,6 +95,9 @@ def local_environment():
     session_home = STATE / "home"
     session_home.mkdir(exist_ok=True)
     session_user = pwd.getpwuid(os.getuid()).pw_name
+    embedded_accounts = [f"organization:{org}" for org in (SOLO_WORKSPACE, *closure_workspaces)]
+    billing_writers = dict.fromkeys([f"organization:{WORKSPACE}", "user_alice", "user_bruno",
+                                    *embedded_accounts])
     return {
         "PATH": f"{harness}:{os.environ['PATH']}", "HOME": str(session_home),
         "USER": session_user, "LOGNAME": session_user,
@@ -119,8 +123,8 @@ def local_environment():
         "ZUSE_CLOUD_ACCESS_POLICY": "entitled", "ZUSE_CLOUD_RUNTIME_WRITES": "true",
         "ZUSE_CLOUD_ACCOUNT_EVENTS": "true",
         "ORGANIZATION_WORKSPACES_ENABLED": "true", "ZUSE_CLOUD_ORGANIZATION_IDS": f"{WORKSPACE},{SOLO_WORKSPACE}",
-        "ZUSE_BROKEBOY_ACCOUNTS": f"organization:{SOLO_WORKSPACE}", "BROKEBOY_ENVIRONMENT": "test",
-        "ZUSE_CLOUD_BILLING_WRITE_ACCOUNTS": f"organization:{WORKSPACE},user_alice,user_bruno",
+        "ZUSE_BROKEBOY_ACCOUNTS": ",".join(embedded_accounts), "BROKEBOY_ENVIRONMENT": "test",
+        "ZUSE_CLOUD_BILLING_WRITE_ACCOUNTS": ",".join(billing_writers),
         "ZUSE_CLOUD_GITHUB_WRITE_ACCOUNTS": f"organization:{WORKSPACE},user_alice,user_bruno",
         "ZUSE_CLOUD_AUTH_WRITE_ACCOUNTS": f"organization:{WORKSPACE},user_alice,user_bruno,user_dana",
         "ZUSE_CLOUD_PROJECT_WRITE_ACCOUNTS": f"organization:{WORKSPACE},user_alice,user_bruno",
@@ -188,8 +192,8 @@ def settle():
     subprocess.run([str(CLOUD), "billing-worker", "--once"], env=env, check=True)
 
 
-def stack(run_clients):
-    env = local_environment()
+def stack(run_clients, closure_workspaces=()):
+    env = local_environment(closure_workspaces)
     prepare_database()
     processes = {}
 
@@ -208,8 +212,9 @@ def stack(run_clients):
         wait_http(f"{DIRECTORY}/health")
         subprocess.run([str(CLOUD), "plugin-migrate"], env=env, check=True)
         base.register(env, CLOUD)
-        subprocess.run([str(CLOUD), "billing-enroll", "--owner", f"organization:{SOLO_WORKSPACE}"],
-                       env=env, check=True)
+        for organization in (SOLO_WORKSPACE, *closure_workspaces):
+            subprocess.run([str(CLOUD), "billing-enroll", "--owner", f"organization:{organization}"],
+                           env=env, check=True)
         start("api", CLOUD, "serve")
         wait_http(f"{API}/readyz")
         start("worker", CLOUD, "worker", "--poll-interval-ms", "250")
@@ -279,10 +284,15 @@ if __name__ == "__main__":
     parser.add_argument("--no-build", action="store_true")
     parser.add_argument("--api-only", action="store_true")
     parser.add_argument("--settle", action="store_true", help="Settle measured fixture time as a closed UTC day")
+    parser.add_argument("--closure-workspace", action="append", default=[], metavar="ORG_ID",
+                        help="Enroll an additional disposable loopback workspace in embedded billing")
     args = parser.parse_args()
+    if any(not re.fullmatch(r"org_[A-Za-z0-9_]+", org) or org == WORKSPACE
+           for org in args.closure_workspace):
+        parser.error("--closure-workspace must name a disposable organization")
     if args.settle:
         settle()
         sys.exit(0)
     if not args.no_build:
         build(not args.api_only)
-    stack(not args.api_only)
+    stack(not args.api_only, tuple(dict.fromkeys(args.closure_workspace)))
