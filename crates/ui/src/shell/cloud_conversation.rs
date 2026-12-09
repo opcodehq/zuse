@@ -2127,10 +2127,6 @@ impl Shell {
             chat.open_cloud_conversation(target, row, launch, cx)
         })
     }
-
-    pub(super) fn render_cloud_launch_outlet(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        self.with_chat(cx, |chat, cx| chat.render_cloud_launch_outlet(cx))
-    }
 }
 
 #[cfg(test)]

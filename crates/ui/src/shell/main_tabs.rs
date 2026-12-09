@@ -424,12 +424,4 @@ impl Shell {
     pub(super) fn open_review_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.with_chat(cx, |chat, cx| chat.open_review_tab(window, cx))
     }
-
-    pub(super) fn render_main_diff(&mut self, id: u64, cx: &mut Context<Self>) -> AnyElement {
-        self.with_chat(cx, |chat, cx| chat.render_main_diff(id, cx))
-    }
-
-    pub(super) fn render_main_file(&mut self, id: u64, cx: &mut Context<Self>) -> AnyElement {
-        self.with_chat(cx, |chat, cx| chat.render_main_file(id, cx))
-    }
 }

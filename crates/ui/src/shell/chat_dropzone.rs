@@ -100,15 +100,3 @@ impl ChatSurface {
             ))
     }
 }
-
-/// The window's calls into its chat area (see `Shell::with_chat`).
-impl Shell {
-    pub(super) fn chat_dropzone(
-        &self,
-        id: impl Into<gpui::ElementId>,
-        composer: Entity<Composer>,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        self.with_chat(cx, |chat, cx| chat.chat_dropzone(id, composer, cx))
-    }
-}

@@ -3387,20 +3387,3 @@ impl Shell {
         });
     }
 }
-
-/// The window's calls into its chat area (see `Shell::with_chat`).
-impl Shell {
-    pub(super) fn render_thread_placeholder(
-        &self,
-        placeholder: ThreadPlaceholder,
-        cx: &App,
-    ) -> AnyElement {
-        self.chat_surface
-            .read(cx)
-            .render_thread_placeholder(placeholder, cx)
-    }
-
-    pub(super) fn selected_thread_placeholder(&self, cx: &App) -> Option<ThreadPlaceholder> {
-        self.chat_surface.read(cx).selected_thread_placeholder(cx)
-    }
-}

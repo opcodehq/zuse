@@ -1571,10 +1571,11 @@ impl ChatSurface {
             }
             cx.notify();
         });
-        self.chrome
-            .settings
-            .closed_thread_conversations
-            .insert(root, vec!["thread-review".into()]);
+        self.update_settings(cx, move |settings| {
+            settings
+                .closed_thread_conversations
+                .insert(root.clone(), vec!["thread-review".into()]);
+        });
         if hover {
             // The real pointer, so the strip's own hover styling shows.
             cx.spawn(async move |_, cx| {

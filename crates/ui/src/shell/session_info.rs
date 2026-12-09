@@ -1490,29 +1490,6 @@ impl Shell {
         self.with_chat(cx, |chat, cx| chat.cloud_menu_key(event, cx))
     }
 
-    pub(super) fn render_cloud_session_info(
-        &mut self,
-        conversation: &Entity<super::cloud_conversation::CloudConversation>,
-        reveal: f32,
-        max_height: f32,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        self.with_chat(cx, |chat, cx| {
-            chat.render_cloud_session_info(conversation, reveal, max_height, cx)
-        })
-    }
-
-    pub(super) fn render_session_info(
-        &mut self,
-        reveal: f32,
-        max_height: f32,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        self.with_chat(cx, |chat, cx| {
-            chat.render_session_info(reveal, max_height, cx)
-        })
-    }
-
     pub(super) fn stop_background_task(
         &mut self,
         chat_id: &str,

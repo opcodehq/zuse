@@ -685,16 +685,6 @@ impl Shell {
 
 /// The window's calls into its chat area (see `Shell::with_chat`).
 impl Shell {
-    pub(super) fn main_content_width(&self, target: f32, cx: &App) -> f32 {
-        self.chat_surface.read(cx).main_content_width(target, cx)
-    }
-
-    pub(super) fn main_target_width(&self, right_width: f32, cx: &App) -> f32 {
-        self.chat_surface
-            .read(cx)
-            .main_target_width(right_width, cx)
-    }
-
     pub(super) fn painted_panels(&self, cx: &App) -> PaintedPanels {
         self.chat_surface.read(cx).painted_panels(cx)
     }

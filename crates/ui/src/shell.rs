@@ -2316,6 +2316,22 @@ impl Render for SidebarPane {
     }
 }
 
+/// The window's conversation tab row as its chat area draws it, inside the
+/// conversation card. The row's tabs span the window's threads and the chat's
+/// own tabs, so the window renders it.
+pub(super) struct TabRowPane {
+    shell: gpui::WeakEntity<Shell>,
+}
+
+impl Render for TabRowPane {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(shell) = self.shell.upgrade() else {
+            return div().into_any_element();
+        };
+        shell.update(cx, |shell, cx| shell.render_conversation_tab_row(cx))
+    }
+}
+
 /// A button in the "Check for Updates…" dialog.
 #[derive(Debug, Clone, Copy)]
 enum UpdatePromptButton {
@@ -2392,6 +2408,39 @@ pub(super) struct ChatChrome {
     shortcut_focus: Option<FocusHandle>,
     /// Whether the window waits on unsaved files before it closes.
     pending_exit: bool,
+    viewport_height: f32,
+    /// The sidebar's content width (it keeps it while sliding out).
+    sidebar_content_width: f32,
+    /// The orb a live call shows above this chat's composer.
+    voice_orb: Option<Entity<crate::orb::Orb>>,
+    /// How the window lays the chat area out this frame.
+    frame: ChatFrame,
+    tab_row: Option<Entity<TabRowPane>>,
+}
+
+/// How the window lays its chat area out this frame (`Shell::chat_frame`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ChatFrame {
+    /// The width of the window's own right column (the Zapper panel or the
+    /// pull request pane), or `None` when the chat area draws its right pane.
+    right_override: Option<f32>,
+    /// Whether the conversation tab row shows.
+    tab_row: bool,
+    /// The page's opacity under the voice stage.
+    under_stage: f32,
+    /// Whether dropped files attach to the chat (no gate or onboarding).
+    accepts_drops: bool,
+}
+
+impl Default for ChatFrame {
+    fn default() -> Self {
+        Self {
+            right_override: None,
+            tab_row: false,
+            under_stage: 1.0,
+            accepts_drops: false,
+        }
+    }
 }
 
 /// One computer's chat area as an entity: its `ChatArea`, bound to that
@@ -2409,6 +2458,8 @@ pub struct ChatSurface {
     fit_memo: [std::cell::Cell<Option<(FitInputs, HorizontalPanelFit)>>; 2],
     painted_columns: Option<(String, HorizontalPanelFit, [(f32, f32); 3])>,
     fit_exits: [Option<(WidthTween, f32)>; 3],
+    /// The new chat canvas's artwork as it fades in.
+    new_thread_artwork_ready: crate::new_thread_background_effects::Readiness,
 }
 
 impl ChatSurface {
@@ -2444,6 +2495,11 @@ impl ChatSurface {
             recovery: None,
             shortcut_focus: None,
             pending_exit: false,
+            viewport_height: 0.0,
+            sidebar_content_width: 0.0,
+            voice_orb: None,
+            frame: ChatFrame::default(),
+            tab_row: None,
         });
         let surface = cx.new(|cx| ChatSurface {
             chat: ChatArea::new(&state, cx),
@@ -2457,6 +2513,7 @@ impl ChatSurface {
             fit_memo: Default::default(),
             painted_columns: None,
             fit_exits: [None; 3],
+            new_thread_artwork_ready: Default::default(),
         });
         cx.observe(&surface, |_, _, cx| cx.notify()).detach();
         surface
@@ -2669,6 +2726,7 @@ pub struct Shell {
     /// A chat onboarding asked to open before its row synced in.
     pending_open_chat: Option<String>,
     sidebar_pane: Entity<SidebarPane>,
+    tab_row_pane: Entity<TabRowPane>,
     sidebar_controls: Entity<zuse_viewport::sidebar_controls::SidebarControls>,
     workspace_sidebar_focus: FocusHandle,
     sidebar_control_tasks: std::collections::HashMap<u64, Task<()>>,
@@ -2691,7 +2749,6 @@ pub struct Shell {
     _voice_catalog: gpui::Subscription,
     /// The auto-fix default follows Settings to every host.
     _pr_watch_defaults: gpui::Subscription,
-    new_thread_artwork_ready: crate::new_thread_background_effects::Readiness,
     /// The Pinned disclosure: open by default, session-transient.
     pub(super) pinned_open: bool,
     /// Ephemeral collapsed project/device sections, keyed by organization + id.
@@ -2716,6 +2773,8 @@ pub struct Shell {
     pub(super) jump_hints: bool,
     automations: automations::AutomationsUi,
     pending_exit: Option<PendingExit>,
+    /// How the chat area is laid out this frame (see `ChatFrame`).
+    chat_frame: ChatFrame,
     /// Chat outlet, pull request dashboard, or settings pages.
     route: Route,
     settings_focus: FocusHandle,
@@ -3472,6 +3531,9 @@ impl Shell {
             shell: shell.downgrade(),
             _observation: cx.observe(&shell, |_, _, cx| cx.notify()),
         });
+        let tab_row_pane = cx.new(|_| TabRowPane {
+            shell: shell.downgrade(),
+        });
         let sidebar_controls = Self::create_sidebar_controls(state.clone(), cx);
         Self {
             state: state.clone(),
@@ -3480,6 +3542,7 @@ impl Shell {
             pending_open_chat: None,
             zapper_ui: zappers::ZapperUi::default(),
             sidebar_pane,
+            tab_row_pane,
             sidebar_controls,
             workspace_sidebar_focus: cx.focus_handle().tab_stop(true),
             sidebar_control_tasks: Default::default(),
@@ -3495,7 +3558,6 @@ impl Shell {
             _voice_observation: voice_observation,
             _voice_catalog: voice_catalog,
             _pr_watch_defaults: pr_watch_defaults,
-            new_thread_artwork_ready: Default::default(),
             pinned_open: true,
             sidebar_collapsed_groups: std::collections::HashSet::new(),
             sidebar_threads_expanded: std::collections::HashSet::new(),
@@ -3506,6 +3568,7 @@ impl Shell {
             jump_hints: false,
             automations: automations::AutomationsUi::default(),
             pending_exit: None,
+            chat_frame: ChatFrame::default(),
             route,
             settings_focus: cx.focus_handle(),
             settings_end_focus: cx.focus_handle(),
@@ -14408,118 +14471,51 @@ impl Shell {
     where
         T: 'static,
     {
-        let theme = Theme::of(cx);
         let fade_key = format!("pane-resize-{id}");
-        let hover_highlight = motion::hover_blend(
-            &fade_key,
-            theme.border_strong.opacity(0.0),
-            theme.border_strong,
-        );
-        let active = self.pane_resize_active == Some(kind);
-        let constrained = self.pane_resize_dragging == Some(kind) && !active;
-        let highlight = if constrained {
-            theme.border_strong.opacity(0.0)
-        } else if active {
-            theme.border_strong
-        } else {
-            hover_highlight
-        };
-        let clear = highlight.opacity(0.0);
         let release_key = fade_key.clone();
         let release_out_key = fade_key.clone();
-        div()
-            .id(id)
-            .absolute()
-            .top(px(PANE_RESIZE_HITBOX_TOP))
-            .bottom_0()
-            .w(px(PANE_RESIZE_HITBOX_HALF_WIDTH * 2.0))
-            .flex_none()
-            .occlude()
-            .cursor_col_resize()
-            .on_hover(motion::hover_listener(fade_key))
-            // Codex-style seam feedback: the existing 1px panel border stays
-            // visible at rest; hover adds a stronger center highlight that
-            // fades back into that border toward both ends.
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(px(PANE_RESIZE_HITBOX_HALF_WIDTH))
-                    .w(px(1.0))
-                    .flex()
-                    .flex_col()
-                    .child(div().flex_1().bg(gpui::linear_gradient(
-                        180.0,
-                        gpui::linear_color_stop(clear, 0.0),
-                        gpui::linear_color_stop(highlight, 1.0),
-                    )))
-                    .child(div().flex_1().bg(gpui::linear_gradient(
-                        180.0,
-                        gpui::linear_color_stop(highlight, 0.0),
-                        gpui::linear_color_stop(clear, 1.0),
-                    ))),
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.pane_resize_dragging = Some(kind);
-                    this.pane_resize_active = Some(kind);
+        pane_resize_handle(
+            id,
+            marker,
+            (
+                self.pane_resize_active == Some(kind),
+                self.pane_resize_dragging == Some(kind),
+            ),
+            cx,
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, cx| {
+                this.pane_resize_dragging = Some(kind);
+                this.pane_resize_active = Some(kind);
+                cx.notify();
+            }),
+        )
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseUpEvent, window, cx| {
+                if event.click_count == 2 {
+                    reset(this, cx);
+                    this.schedule_save(cx);
                     cx.notify();
-                }),
-            )
-            .on_drag(marker(), |_, _point: Point<gpui::Pixels>, _, cx| {
-                cx.stop_propagation();
-                cx.new(|_| DragGhost)
-            })
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseUpEvent, window, cx| {
-                    if event.click_count == 2 {
-                        reset(this, cx);
-                        this.schedule_save(cx);
-                        cx.notify();
-                    }
-                    this.finish_pane_resize(kind, cx);
-                    motion::set_hover(&release_key, false, this.reduced_motion);
-                    window.refresh();
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(move |this, _, window, cx| {
-                    this.finish_pane_resize(kind, cx);
-                    motion::set_hover(&release_out_key, false, this.reduced_motion);
-                    window.refresh();
-                }),
-            )
+                }
+                this.finish_pane_resize(kind, cx);
+                motion::set_hover(&release_key, false, this.reduced_motion);
+                window.refresh();
+            }),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(move |this, _, window, cx| {
+                this.finish_pane_resize(kind, cx);
+                motion::set_hover(&release_out_key, false, this.reduced_motion);
+                window.refresh();
+            }),
+        )
     }
 
-    fn render_main(
-        &mut self,
-        window: &mut Window,
-        main_content_width: f32,
-        transcript_width: f32,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        // The start canvas fills the column. Conversation tabs belong to the
-        // titlebar once a chat exists, rather than a strip above the artwork.
-        self.render_main_content(window, main_content_width, transcript_width, cx)
-    }
-
-    fn render_main_content(
-        &mut self,
-        window: &mut Window,
-        main_content_width: f32,
-        transcript_width: f32,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme_owned = Theme::of(cx).clone();
-        let theme = &theme_owned;
-        let (border, text, faint) = (theme.border, theme.text, theme.text_faint);
-        // Cloud setup is offered to Cloud subscribers.
-        let cloud_subscribed = self.state.read(cx).cloud_access().subscribed();
-
+    /// The window's own page in the main column: everything but a chat.
+    fn render_route_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if matches!(self.route, Route::Zapper) {
             return self.render_zapper_page(window, cx);
         }
@@ -14586,13 +14582,32 @@ impl Shell {
                 .into_any_element();
         }
 
-        if let Some(conversation) = self.chat(cx).front.cloud().cloned() {
+        Empty.into_any_element()
+    }
+}
+
+impl ChatSurface {
+    /// The chat column: the cloud chat in front, a Zapper thread's
+    /// placeholder, or the conversation with its composer and terminal.
+    fn render_chat_main(
+        &mut self,
+        window: &mut Window,
+        main_content_width: f32,
+        transcript_width: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme_owned = Theme::of(cx).clone();
+        let theme = &theme_owned;
+        let (border, text, faint) = (theme.border, theme.text, theme.text_faint);
+        // Cloud setup is offered to Cloud subscribers.
+        let cloud_subscribed = self.state.read(cx).cloud_access().subscribed();
+        if let Some(conversation) = self.chat.front.cloud().cloned() {
             // The environment summary toggle works for cloud chats too.
-            let reveal = self.session_info_reveal(true, cx);
+            let reveal = self.session_info_reveal(true);
             let card = self.render_cloud_session_info(
                 &conversation,
                 reveal,
-                self.viewport_height - Theme::TITLEBAR_HEIGHT - 160.0,
+                self.chrome.viewport_height - Theme::TITLEBAR_HEIGHT - 160.0,
                 cx,
             );
             // Dropped files and dragged workspace paths attach to the cloud
@@ -14617,12 +14632,11 @@ impl Shell {
         let has_selection = self.state.read(cx).selected_chat.is_some();
         let has_spaces = !self.state.read(cx).spaces.is_empty()
             || !self.state.read(cx).cloud_sidebar_projects(cx).is_empty();
-        let cloud_starting =
-            !has_selection && self.chat(cx).composer.read(cx).cloud_launch_pending(cx);
-        let has_appshots = !self.chat(cx).composer.read(cx).staged_appshots().is_empty();
+        let cloud_starting = !has_selection && self.chat.composer.read(cx).cloud_launch_pending(cx);
+        let has_appshots = !self.chat.composer.read(cx).staged_appshots().is_empty();
         let no_project = self.state.read(cx).no_project;
         let transcript_geometry_ready = bottom_stack_measurement_matches(
-            self.chat(cx).bottom_stack_has_composer.get(),
+            self.chat.bottom_stack_has_composer.get(),
             (has_spaces || no_project || has_appshots) && has_selection,
         );
         let ui_settings = settings::current(cx);
@@ -14633,7 +14647,10 @@ impl Shell {
             .as_ref()
             .map(|background| background.adjustment)
             .unwrap_or_default();
-        let frame_time = self.render_time.unwrap_or_else(std::time::Instant::now);
+        let frame_time = self
+            .chrome
+            .render_time
+            .unwrap_or_else(std::time::Instant::now);
         // Prewarm even in an established thread. Decode/effect work is not
         // contingent on a hero measurement or a navigation gesture.
         let artwork = new_thread_background_setting
@@ -14655,12 +14672,12 @@ impl Shell {
                 .map(|background| std::path::Path::new(&background.path)),
             new_thread_background_adjustment,
             new_thread_background_setting.is_some(),
-            self.reduced_motion,
+            self.chrome.reduced_motion,
             frame_time,
         );
-        let dock_frame = self.chat(cx).composer_dock.borrow_mut().tick(
+        let dock_frame = self.chat.composer_dock.borrow_mut().tick(
             has_selection || cloud_starting,
-            self.reduced_motion,
+            self.chrome.reduced_motion,
             frame_time,
         );
         let sample_artwork = |raster: &Option<
@@ -14669,7 +14686,7 @@ impl Shell {
             raster.as_ref().map_or_else(Default::default, |raster| {
                 crate::new_thread_background_mask::animation_frame(
                     &raster.image,
-                    !self.reduced_motion,
+                    !self.chrome.reduced_motion,
                     frame_time,
                 )
             })
@@ -14677,9 +14694,9 @@ impl Shell {
         let previous_frame = sample_artwork(&artwork_frame.previous);
         let current_frame = sample_artwork(&artwork_frame.current);
         let hero = NewThreadHero::inside_card(
-            self.viewport_width,
-            self.viewport_height,
-            self.sidebar_now(cx),
+            self.chrome.viewport_width,
+            self.chrome.viewport_height,
+            self.sidebar_now(),
             self.workspace_gutter(),
             canvas_squircle(theme),
         );
@@ -14687,8 +14704,8 @@ impl Shell {
         // the painter, including the plain fallback and visible crossfade.
         let hero_ink = artwork_frame
             .backdrop_is_dark(
-                hero.bounds(self.sidebar_now(cx)),
-                self.chat(cx).composer.read(cx).surface_bounds().get(),
+                hero.bounds(self.sidebar_now()),
+                self.chat.composer.read(cx).surface_bounds().get(),
                 wallpaper_look,
                 theme.bg,
                 new_thread_background_opacity(theme.is_frost())
@@ -14709,25 +14726,26 @@ impl Shell {
         if dock_frame.active {
             self.motion_active.set(true);
         }
-        self.chat(cx)
+        self.chat
             .composer
             .clone()
             .update(cx, |composer, cx| composer.set_dock_frame(dock_frame, cx));
         // The session card floats over the transcript once opened.
-        let session_reveal = self.session_info_reveal(has_selection, cx);
+        let session_reveal = self.session_info_reveal(has_selection);
         // Panel open/close glides the composer width; a window resize or a
         // seam drag is direct manipulation, so the width tracks the pointer.
         // The Zapper panel leaves a narrow column; keep the composer off its edges.
         let zapper_coordinator = self.state.read(cx).selected_chat_is_zapper_coordinator();
-        let direct_width =
-            self.reduced_motion || self.viewport_resized || self.pane_resize_dragging.is_some();
-        let composer_width = self.chat(cx).composer_dock.borrow_mut().layout_width(
+        let direct_width = self.chrome.reduced_motion
+            || self.chrome.viewport_resized
+            || self.chrome.pane_resize_dragging.is_some();
+        let composer_width = self.chat.composer_dock.borrow_mut().layout_width(
             composer_target_width(
                 main_content_width
                     - if (has_selection && !zapper_coordinator) || cloud_starting {
                         0.
                     } else {
-                        2. * if self.viewport_width <= 800. {
+                        2. * if self.chrome.viewport_width <= 800. {
                             16.
                         } else {
                             24.
@@ -14743,26 +14761,28 @@ impl Shell {
             direct_width,
             frame_time,
         );
-        self.chat(cx).composer.clone().update(cx, |composer, cx| {
+        self.chat.composer.clone().update(cx, |composer, cx| {
             composer.set_available_width(composer_width, cx)
         });
         let terminal_geometry =
             std::rc::Rc::new(std::cell::Cell::new(crate::terminal::dock::Geometry::new(
-                self.eval_tween(self.chat(cx).terminal_tween, self.terminal_target(cx)),
-                self.settings.terminal_height,
-                (self.viewport_height * TERMINAL_MAX_VH).min(
-                    (self.viewport_height - Theme::TITLEBAR_HEIGHT - Theme::STATUS_STRIP_HEIGHT)
+                self.eval_tween(self.chat.terminal_tween, self.terminal_target(cx)),
+                self.chrome.settings.terminal_height,
+                (self.chrome.viewport_height * TERMINAL_MAX_VH).min(
+                    (self.chrome.viewport_height
+                        - Theme::TITLEBAR_HEIGHT
+                        - Theme::STATUS_STRIP_HEIGHT)
                         .max(0.0),
                 ),
             )));
-        let term_h = self.chat(cx).terminal_geometry.get().height;
+        let term_h = self.chat.terminal_geometry.get().height;
         let new_thread_background_layer =
             (!cloud_starting && (!has_selection || dock_frame.active)).then(|| {
                 if artwork_frame.active && wallpaper_look.opacity > 0 && dock_frame.dissolve() < 1.0
                 {
                     window.request_animation_frame();
                 }
-                let bounds = self.chat(cx).composer.read(cx).surface_bounds();
+                let bounds = self.chat.composer.read(cx).surface_bounds();
                 let opacity = new_thread_background_opacity(theme.is_frost());
                 let has_artwork = artwork_frame.current.is_some();
                 div()
@@ -14791,7 +14811,7 @@ impl Shell {
                     // Without artwork, invaders march across a dim band
                     // under the titlebar; it leaves with the canvas on send.
                     .when(
-                        !has_artwork && self.viewport_height >= NEW_THREAD_ARCADE_MIN_WINDOW,
+                        !has_artwork && self.chrome.viewport_height >= NEW_THREAD_ARCADE_MIN_WINDOW,
                         |layer| {
                             layer.child(
                                 div()
@@ -14820,7 +14840,7 @@ impl Shell {
         let departing_transcript =
             departing_transcript(has_selection, cloud_starting, dock_frame.transcript());
         if !has_selection && !departing_transcript {
-            self.chat(cx)
+            self.chat
                 .transcript
                 .clone()
                 .update(cx, |transcript, cx| transcript.finish_route_exit(cx));
@@ -14841,7 +14861,7 @@ impl Shell {
                         } else {
                             0.0
                         })
-                        .child(self.chat(cx).transcript.clone()),
+                        .child(self.chat.transcript.clone()),
                 )
                 // A departing transcript is visual history, not an active
                 // interaction surface bound to the newly blank route.
@@ -14948,7 +14968,7 @@ impl Shell {
                 .justify_center()
                 .gap(px(12.))
                 .pb(px(self
-                    .chat(cx)
+                    .chat
                     .composer
                     .read(cx)
                     .surface_bounds()
@@ -14995,7 +15015,7 @@ impl Shell {
                             .hover(move |d| d.text_color(hero_ink.map_or(theme.text, |ink| ink.0)))
                             .child(tr(cx, msg::chat::start_without_project))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                let pickers = this.chat(cx).composer.read(cx).pickers().clone();
+                                let pickers = this.chat.composer.read(cx).pickers().clone();
                                 pickers.update(cx, |pickers, cx| pickers.start_without_project(cx));
                                 this.focus_composer(cx);
                             })),
@@ -15007,18 +15027,25 @@ impl Shell {
         let status = self.render_status_strip(composer_width, cx);
         let session_card = self.render_session_info(
             session_reveal,
-            self.viewport_height - Theme::TITLEBAR_HEIGHT - self.chat(cx).bottom_stack.get() - 24.0,
+            self.chrome.viewport_height
+                - Theme::TITLEBAR_HEIGHT
+                - self.chat.bottom_stack.get()
+                - 24.0,
             cx,
         );
-        self.chat_dropzone("chat-dropzone", self.chat(cx).composer.clone(), cx)
+        self.chat_dropzone("chat-dropzone", self.chat.composer.clone(), cx)
             .debug_selector(|| "chat-dropzone".into())
-            .track_focus(&self.navigation_focus.main)
+            .track_focus(&self.chrome.navigation_focus.main)
             .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
                 this.capture_navigation_focus(false, false, window, cx);
             }))
             .on_key_down(|event, _, cx| navigation_focus::copy_transcript_selection(event, cx))
             .on_action(cx.listener(|this, _: &crate::composer::Copy, window, cx| {
-                navigation_focus::copy_transcript_action(&this.navigation_focus.main, window, cx);
+                navigation_focus::copy_transcript_action(
+                    &this.chrome.navigation_focus.main,
+                    window,
+                    cx,
+                );
             }))
             .relative()
             .flex_1()
@@ -15051,7 +15078,7 @@ impl Shell {
                     // tween the dock animates with; `stack_h` below is only
                     // the chrome that still overlaps the transcript (status
                     // strip + composer).
-                    let stack_h = (self.chat(cx).bottom_stack.get() - term_h).max(0.0);
+                    let stack_h = (self.chat.bottom_stack.get() - term_h).max(0.0);
                     // Opaque from the composer PILL's top (the reserved
                     // status strip above it is empty air), zero at the
                     // underlay's bottom edge.
@@ -15063,12 +15090,9 @@ impl Shell {
                             if has_selection || departing_transcript {
                                 // The transcript fades its scrolling content;
                                 // its find bar retains normal clipping and stacking.
-                                self.chat(cx)
-                                    .transcript
-                                    .clone()
-                                    .update(cx, |transcript, cx| {
-                                        transcript.set_chrome_fade_bottom(bottom_band, cx);
-                                    });
+                                self.chat.transcript.clone().update(cx, |transcript, cx| {
+                                    transcript.set_chrome_fade_bottom(bottom_band, cx);
+                                });
                                 div().size_full().child(outlet).into_any_element()
                             } else {
                                 crate::edge_fade::edge_faded(
@@ -15094,10 +15118,10 @@ impl Shell {
             // pointer + wheel events over it fall through to the list below.
             .child(div().flex_1().min_h_0())
             .child({
-                let measured = self.chat(cx).bottom_stack.clone();
-                let measured_has_composer = self.chat(cx).bottom_stack_has_composer.clone();
+                let measured = self.chat.bottom_stack.clone();
+                let measured_has_composer = self.chat.bottom_stack_has_composer.clone();
                 let contains_composer = (has_spaces || no_project || has_appshots) && has_selection;
-                let composer = self.chat(cx).composer.clone();
+                let composer = self.chat.composer.clone();
                 div()
                     .flex_none()
                     .relative()
@@ -15126,7 +15150,7 @@ impl Shell {
                     .child(status)
                     .children(self.render_machine_setup_bar(composer_width, cx))
                     .when(has_spaces || no_project || has_appshots, |el| {
-                        let composer_opacity = self.chat(cx).composer_dock.borrow().opacity();
+                        let composer_opacity = self.chat.composer_dock.borrow().opacity();
                         el.child(
                             crate::composer_dock::docked_composer(
                                 div()
@@ -15142,15 +15166,15 @@ impl Shell {
                                     }))
                                     .opacity(composer_opacity)
                                     .mx_auto()
-                                    .child(self.chat(cx).composer.clone())
+                                    .child(self.chat.composer.clone())
                                     .children(if has_selection {
                                         self.render_jump_to_bottom(cx)
                                     } else {
                                         None
                                     }),
-                                self.chat(cx).composer_dock.clone(),
-                                self.viewport_height - self.workspace_gutter(),
-                                self.reduced_motion,
+                                self.chat.composer_dock.clone(),
+                                self.chrome.viewport_height - self.workspace_gutter(),
+                                self.chrome.reduced_motion,
                                 frame_time,
                             )
                             .floating_clearance(16.)
@@ -17192,6 +17216,70 @@ impl MotionClock for ChatSurface {
     }
 }
 
+/// A pane's resize seam: a transparent hit target over the pane border that
+/// highlights on hover and while it drags. Its owner adds the press and
+/// release listeners.
+fn pane_resize_handle<T: 'static>(
+    id: &'static str,
+    marker: fn() -> T,
+    (active, dragging): (bool, bool),
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
+    let theme = Theme::of(cx);
+    let fade_key = format!("pane-resize-{id}");
+    let hover_highlight = motion::hover_blend(
+        &fade_key,
+        theme.border_strong.opacity(0.0),
+        theme.border_strong,
+    );
+    let constrained = dragging && !active;
+    let highlight = if constrained {
+        theme.border_strong.opacity(0.0)
+    } else if active {
+        theme.border_strong
+    } else {
+        hover_highlight
+    };
+    let clear = highlight.opacity(0.0);
+    div()
+        .id(id)
+        .absolute()
+        .top(px(PANE_RESIZE_HITBOX_TOP))
+        .bottom_0()
+        .w(px(PANE_RESIZE_HITBOX_HALF_WIDTH * 2.0))
+        .flex_none()
+        .occlude()
+        .cursor_col_resize()
+        .on_hover(motion::hover_listener(fade_key))
+        // Codex-style seam feedback: the existing 1px panel border stays
+        // visible at rest; hover adds a stronger center highlight that
+        // fades back into that border toward both ends.
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(PANE_RESIZE_HITBOX_HALF_WIDTH))
+                .w(px(1.0))
+                .flex()
+                .flex_col()
+                .child(div().flex_1().bg(gpui::linear_gradient(
+                    180.0,
+                    gpui::linear_color_stop(clear, 0.0),
+                    gpui::linear_color_stop(highlight, 1.0),
+                )))
+                .child(div().flex_1().bg(gpui::linear_gradient(
+                    180.0,
+                    gpui::linear_color_stop(highlight, 0.0),
+                    gpui::linear_color_stop(clear, 1.0),
+                ))),
+        )
+        .on_drag(marker(), |_, _point: Point<gpui::Pixels>, _, cx| {
+            cx.stop_propagation();
+            cx.new(|_| DragGhost)
+        })
+}
+
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.pull_settings(cx);
@@ -18005,67 +18093,35 @@ impl Render for Shell {
                 if on_pull_requests && let Some((url, device)) = self.pending_pull_request.take() {
                     self.show_pull_request_detail(url, device, window, cx);
                 }
-                let right_target_width = if on_chat {
-                    self.right_visible_width(cx)
-                } else if on_pull_requests {
-                    self.pull_request_pane_visible_width(cx)
-                } else {
-                    0.0
-                };
                 // The Zapper panel replaces the right pane but takes the same room.
                 let on_zapper_panel = on_chat && self.zapper_panel_on_right(cx);
-                let right_target_width = if on_zapper_panel {
-                    if self.zapper_ui.panel_hidden {
+                // The window draws the right column itself unless it is the
+                // chat's own right pane.
+                let right_override = if on_zapper_panel {
+                    Some(if self.zapper_ui.panel_hidden {
                         0.0
                     } else {
                         zappers::ZAPPER_PANEL_WIDTH
-                    }
+                    })
+                } else if on_chat {
+                    None
+                } else if on_pull_requests {
+                    Some(self.pull_request_pane_visible_width(cx))
                 } else {
-                    right_target_width
+                    Some(0.0)
                 };
-                let main_target_width = self.main_target_width(right_target_width, cx);
-                // Navigation can change either edge: Files and responsive
-                // sidebar fitting matter just as much as the right surface.
-                self.chat(cx)
-                    .composer_dock
-                    .borrow_mut()
-                    .observe_conversation(&self.panel_key(cx));
-                let panel_handoff = self.chat(cx).composer_dock.borrow_mut().observe_column(
-                    self.state.read(cx).selected_chat.is_some(),
-                    (self.sidebar_now(cx), main_target_width),
-                    on_chat && !self.reduced_motion,
-                    self.render_time.unwrap_or_else(std::time::Instant::now),
-                );
-                if panel_handoff {
-                    self.motion_active.set(true);
-                }
-                let main_takeover = self.main_takeover_active(cx);
-                let main_content_width = self.main_content_width(main_target_width, cx);
-                let transcript_width = self.chat(cx).composer_dock.borrow_mut().transcript_width(
-                    main_content_width,
-                    self.state.read(cx).selected_chat.is_some(),
-                    panel_handoff,
-                );
-                let main_width = (transcript_width - 10.0).max(0.0);
-                // Clearance excludes the terminal dock: the transcript
-                // viewport ends at the dock's top (see the underlay in
-                // `render_main`), so only the chrome above it overlaps.
-                let term_h = self.chat(cx).terminal_geometry.get().height;
-                let stack_h = (self.chat(cx).bottom_stack.get() - term_h).max(0.0);
-                let expected_has_composer = {
-                    let state = self.state.read(cx);
-                    (!state.spaces.is_empty() || state.no_project) && state.selected_chat.is_some()
+                let under_stage = self.voice_stage_underlay_opacity(cx);
+                self.chat_frame = ChatFrame {
+                    right_override,
+                    tab_row: on_chat && self.conversation_tab_row_visible(cx),
+                    under_stage,
+                    accepts_drops: on_chat
+                        && !restart_required
+                        && !self.onboarding.read(cx).visible(),
                 };
-                let bottom_stack_ready = bottom_stack_measurement_matches(
-                    self.chat(cx).bottom_stack_has_composer.get(),
-                    expected_has_composer,
-                );
-                self.chat(cx).transcript.clone().update(cx, |t, cx| {
-                    t.set_rail_enabled(rail::rail_visible(main_width), cx);
-                    if bottom_stack_ready && expected_has_composer {
-                        t.set_bottom_clearance(stack_h, cx);
-                    }
-                });
+                self.sync_voice_composer_orb(cx);
+                // The chat area lays out against this frame's chrome.
+                self.sync_chat_chrome(cx);
 
                 // A surface leaves its window's sidebar where it is.
                 let sidebar = if embedded {
@@ -18089,137 +18145,55 @@ impl Render for Shell {
                         cx,
                     )
                 });
-                // A commit-diff tab stands in for the conversation.
-                let main = match matches!(self.route, Route::Chat)
-                    .then(|| self.active_main_tab(cx))
-                    .flatten()
-                {
-                    Some(main_tabs::MainTab::Diff(id)) => self.render_main_diff(id, cx),
-                    Some(main_tabs::MainTab::File(id)) => self.render_main_file(id, cx),
-                    None => self.render_main(window, main_content_width, transcript_width, cx),
-                };
-                // The Changes pane is chat-scoped chrome: the Settings route
-                // never renders it (zuse __root.tsx `!isSettings && activeChat`
-                // around the diff column) — the per-session open flags stay
-                // intact for the return trip.
-                let right_open = on_chat && !on_zapper_panel && self.right_pane_shown(cx);
-                // Takeover mode derives its width from the viewport, so a
-                // manual drag handle would fight the expanded target.
-                let right_handle = (right_open
-                    && !panel_handoff
-                    && !self.chat(cx).right_pane_expanded
-                    && !self.tween_active(self.chat(cx).right_tween))
-                .then(|| {
-                    self.resize_handle(
-                        "right-pane-resize",
-                        PaneResizeKind::Right,
-                        || RightPaneResize,
-                        |shell, cx| shell.reset_panel_widths(PaneResizeKind::Right, cx),
-                        cx,
-                    )
-                    // A forgiving transparent hit target centered on the
-                    // seam; the panel's 1px border remains the visual divider.
-                    .left(px(-PANE_RESIZE_HITBOX_HALF_WIDTH))
-                })
-                .or_else(|| {
-                    on_pull_requests
-                        .then(|| self.pull_request_pane_handle(cx))
-                        .flatten()
-                });
-                let right: AnyElement = if on_zapper_panel && self.zapper_ui.panel_hidden {
-                    Empty.into_any_element()
-                } else if on_zapper_panel {
-                    self.render_zapper_inspector(window, cx)
-                } else if on_chat {
-                    self.render_right_pane(window, cx)
-                } else if on_pull_requests {
-                    self.render_pull_request_pane(window, cx)
+                let canvas_gutter = self.workspace_gutter();
+                // On a chat the chat area lays out its main column and right
+                // pane; the window's own pages sit in the same card. No inset
+                // cards (user request): the conversation column sits flush
+                // and unbordered, the transcript directly on the frost glass.
+                let content: AnyElement = if on_chat {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(self.chat_surface.clone())
+                        .into_any_element()
                 } else {
-                    Empty.into_any_element()
+                    // The chat's columns still follow the window while it
+                    // shows another page, so the composer never jumps back.
+                    self.with_chat(cx, |chat, cx| chat.layout_columns(cx));
+                    let main = self.render_route_page(window, cx);
+                    let card = chat_surface::conversation_card(
+                        main,
+                        None,
+                        (
+                            canvas_gutter,
+                            self.sidebar_content_width(cx),
+                            self.chat_frame,
+                        ),
+                        cx,
+                    );
+                    chat_surface::main_column(card, canvas_gutter).into_any_element()
                 };
+                let right: Option<AnyElement> = if on_zapper_panel && self.zapper_ui.panel_hidden {
+                    Some(Empty.into_any_element())
+                } else if on_zapper_panel {
+                    Some(self.render_zapper_inspector(window, cx))
+                } else if on_pull_requests {
+                    Some(self.render_pull_request_pane(window, cx))
+                } else if on_chat {
+                    None
+                } else {
+                    Some(Empty.into_any_element())
+                };
+                let right_handle = on_pull_requests
+                    .then(|| self.pull_request_pane_handle(cx))
+                    .flatten()
+                    .map(IntoElement::into_any_element);
                 let overlays = self.render_overlays(window.viewport_size(), window, cx);
                 // Full-window voice stage: above the page chrome, below dialogs.
                 let voice_stage = self.render_voice_stage(window, cx);
-                let under_stage = self.voice_stage_underlay_opacity(cx);
                 // Copied out (not held) — `render_title_bar` needs `cx` mutable.
                 let border_color = Theme::of(cx).border;
-                // No inset cards (user request): the conversation column sits
-                // flush and unbordered, the transcript directly on the frost
-                // glass; the changes pane is a flush left-bordered glass panel
-                // (built inside `render_right_pane`).
-                let main = if main_takeover {
-                    div()
-                        .h_full()
-                        .w(px(main_content_width))
-                        .flex_none()
-                        .flex()
-                        .child(main)
-                        .into_any_element()
-                } else {
-                    main
-                };
-                // The conversation tabs sit on their own row below the top
-                // bar: the column's content moves down by the row's height
-                // (its own titlebar clearance then fades the transcript out
-                // beneath the row), and the row overlays that band.
-                let tab_row = (on_chat && self.conversation_tab_row_visible(cx))
-                    .then(|| self.render_conversation_tab_row(cx));
-                // The start canvas keeps the same inset rounded card as an
-                // established chat; its artwork rounds to fit inside it.
-                let canvas_gutter = self.workspace_gutter();
-                let squircle = canvas_gutter > 0. && canvas_squircle(Theme::of(cx));
-                let card: AnyElement = div()
-                    .id("conversation-column")
-                    .debug_selector(|| "conversation-column".into())
-                    .flex_1()
-                    .min_w_0()
-                    .relative()
-                    .flex()
-                    .flex_row()
-                    .overflow_hidden()
-                    .opacity(under_stage)
-                    .when(canvas_gutter > 0. && !squircle, |view| {
-                        view.rounded(px(zuse_viewport::workspace_style::RADIUS))
-                            .bg(Theme::of(cx).panel_bg())
-                            .border_1()
-                            .border_color(crate::theme::hairline(0.05))
-                    })
-                    // Square underneath; the overlay added last carves the
-                    // corners and draws the hairline.
-                    .when(squircle, |view| view.bg(Theme::of(cx).panel_bg()))
-                    // Flush, the conversation still reads as its own panel:
-                    // the content tone against the translucent sidebar,
-                    // parted by one hairline.
-                    .when(canvas_gutter <= 0., |view| {
-                        view.bg(Theme::of(cx).panel_bg())
-                            .when(self.sidebar_content_width(cx) > 0., |view| {
-                                view.border_l_1().border_color(crate::theme::hairline(0.06))
-                            })
-                    })
-                    .when(tab_row.is_some(), |column| {
-                        column.pt(px(top_bar::CONVERSATION_TAB_ROW_HEIGHT))
-                    })
-                    .child(main)
-                    .children(tab_row)
-                    .when(
-                        on_chat && !restart_required && !self.onboarding.read(cx).visible(),
-                        |column| {
-                            column.child(Self::chat_attachment_overlay(
-                                Theme::of(cx),
-                                self.workspace_gutter() > 0.,
-                            ))
-                        },
-                    )
-                    // Last, over everything in the card, including the
-                    // artwork: the window's own tone fills past the curve.
-                    .when(squircle, |column| {
-                        column.child(crate::squircle::corners(
-                            zuse_viewport::workspace_style::RADIUS,
-                            Theme::of(cx).glass(),
-                            Some(crate::theme::hairline(0.05)),
-                        ))
-                    })
-                    .into_any_element();
                 // The whole app page is one keyed `animate-in` entrance (zuse
                 // App.tsx `<div key={phase} className="animate-in h-full">`):
                 // arriving from the splash or any gate fades the page in; the
@@ -18237,24 +18211,6 @@ impl Render for Shell {
                         sidebar_handle
                             .map(|handle| handle.left(px(-PANE_RESIZE_HITBOX_HALF_WIDTH))),
                     );
-                // Keep the right resize target outside the pane's
-                // overflow-hidden width container. This mirrors the sidebar
-                // seam and lets the target straddle both adjacent panes.
-                // Paint it after the page so page input cannot occlude the
-                // inner half. A deferred draw would capture all native input.
-                let right_seam: AnyElement = if let Some(handle) = right_handle {
-                    div()
-                        .w(px(0.0))
-                        .h_full()
-                        .flex_none()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .child(handle)
-                        .into_any_element()
-                } else {
-                    Empty.into_any_element()
-                };
                 let show_main_chrome = self.main_chrome_visible(cx);
                 let title_bar = show_main_chrome.then(|| self.render_title_bar(window, cx));
                 // Sidebar tone: a slightly lighter column behind the sidebar.
@@ -18282,30 +18238,14 @@ impl Render for Shell {
                             .flex_row()
                             .child(sidebar)
                             .child(sidebar_seam)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h_full()
-                                    .flex()
-                                    .flex_col()
-                                    .py(px(canvas_gutter))
-                                    .pr(px(canvas_gutter))
-                                    .child(card),
-                            )
+                            .child(content)
                             // The right pane is ONE container: the surface
                             // host column and the docked explorer column
                             // sit side by side under a shared titlebar
                             // strip; the resize seam straddles its left edge.
-                            .child(
-                                div()
-                                    .h_full()
-                                    .flex_none()
-                                    .relative()
-                                    .opacity(under_stage)
-                                    .child(div().h_full().flex().flex_row().child(right))
-                                    .child(right_seam),
-                            ),
+                            .children(right.map(|right| {
+                                chat_surface::right_column(right, right_handle, under_stage)
+                            })),
                     )
                     .child(
                         div()
@@ -18568,28 +18508,6 @@ impl Shell {
         self.with_chat(cx, |chat, cx| chat.release_zapper_page(page, cx))
     }
 
-    pub(super) fn render_jump_to_bottom(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.with_chat(cx, |chat, cx| chat.render_jump_to_bottom(cx))
-    }
-
-    pub(super) fn render_machine_setup_bar(
-        &mut self,
-        composer_width: f32,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        self.with_chat(cx, |chat, cx| {
-            chat.render_machine_setup_bar(composer_width, cx)
-        })
-    }
-
-    pub(super) fn render_right_pane(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        self.with_chat(cx, |chat, cx| chat.render_right_pane(window, cx))
-    }
-
     pub(super) fn render_right_tab_strip(
         &mut self,
         window: &Window,
@@ -18598,31 +18516,12 @@ impl Shell {
         self.with_chat(cx, |chat, cx| chat.render_right_tab_strip(window, cx))
     }
 
-    pub(super) fn render_status_strip(
-        &mut self,
-        composer_width: f32,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        self.with_chat(cx, |chat, cx| chat.render_status_strip(composer_width, cx))
-    }
-
     pub(super) fn render_surface_body(
         &mut self,
         surface: RightSurface,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         self.with_chat(cx, |chat, cx| chat.render_surface_body(surface, cx))
-    }
-
-    pub(super) fn render_terminal_container(
-        &mut self,
-        geometry: crate::terminal::dock::SharedGeometry,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        self.with_chat(cx, |chat, cx| {
-            chat.render_terminal_container(geometry, window, cx)
-        })
     }
 
     pub(super) fn resolved_right_active(&self, cx: &App) -> RightSurface {
@@ -18689,10 +18588,6 @@ impl Shell {
 
     pub(super) fn terminal_open(&self, cx: &App) -> bool {
         self.chat_surface.read(cx).terminal_open(cx)
-    }
-
-    pub(super) fn terminal_target(&self, cx: &App) -> f32 {
-        self.chat_surface.read(cx).terminal_target(cx)
     }
 
     pub(super) fn toggle_right_pane_expand(&mut self, cx: &mut Context<Self>) {
@@ -19040,7 +18935,9 @@ impl Shell {
             }
             "shortcuts" => self.shortcuts_panel_open = true,
             _ => self
+                .chat(cx)
                 .composer
+                .clone()
                 .update(cx, |c, cx| c.fixture_editing_visual(kind, window, cx)),
         }
         cx.notify();
@@ -19098,7 +18995,7 @@ impl ChatSurface {
         // normal collapsed-sidebar layout to keep both conversation and
         // preview readable in that real window.
         if f32::from(window.viewport_size().width) < 1200.0 {
-            self.chrome.settings.sidebar_collapsed = true;
+            self.update_settings(cx, |settings| settings.sidebar_collapsed = true);
         }
         self.add_browser_surface(url, window, cx);
         (
@@ -19111,7 +19008,9 @@ impl ChatSurface {
 #[cfg(feature = "browser-fixture")]
 impl Shell {
     pub fn fixture_select_browser(&mut self, id: u64, cx: &mut Context<Self>) {
-        self.set_right_active(RightSurface::Browser(id), cx);
+        self.with_chat(cx, |chat, cx| {
+            chat.set_right_active(RightSurface::Browser(id), cx)
+        });
     }
 
     pub fn fixture_close_browser(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
@@ -19227,14 +19126,16 @@ impl Shell {
         } else if route.ends_with("branch-menu") {
             self.fixture_open_branch_menu(cx);
         } else if route.ends_with("tabs-history-menu") {
-            self.chat(cx).conversation_history.open(());
+            self.chat_surface
+                .update(cx, |chat, _| chat.chat.conversation_history.open(()));
             cx.notify();
         } else if route.ends_with("plus-menu") {
             // The right pane's `+` menu with the Files tab open and a pull
             // request on the chat's branch.
             self.fixture_open_panel("panel/files", window, cx);
             self.fixture_seed_pull_request(cx);
-            self.chat(cx).right_plus.open(());
+            self.chat_surface
+                .update(cx, |chat, _| chat.chat.right_plus.open(()));
             cx.notify();
         } else if route.ends_with("open-in-menu") {
             if route.starts_with("file-") {
@@ -19489,6 +19390,7 @@ impl Shell {
         let url = crate::pull_request_detail::fixture_seed_cache(&self.pull_request_cache);
         self.open_chat_pull_request(url.clone(), None, window, cx);
         let page = self
+            .chat(cx)
             .chat_pull_requests
             .values()
             .find(|tab| tab.url == url)
@@ -19593,7 +19495,8 @@ impl Shell {
         if variant.starts_with("transcript") {
             self.fixture_seed_transcript(variant == "transcript-outline", cx);
             if variant.starts_with("transcript-card") {
-                self.chat(cx).session_info_overlay = true;
+                self.chat_surface
+                    .update(cx, |chat, _| chat.chat.session_info_overlay = true);
             }
             // `:transcript-card-git` runs the chat in a worktree of a Git
             // project whose branch has a pull request, so the card lists
@@ -19639,7 +19542,9 @@ impl Shell {
             // `:transcript-card-git` also runs background work, with the
             // card's Background work section unfolded.
             if variant == "transcript-card-git" {
-                self.chat(cx).session_info_folded.insert("background");
+                self.chat_surface.update(cx, |chat, _| {
+                    chat.chat.session_info_folded.insert("background");
+                });
                 let now = Utc::now();
                 let task = |id: &str,
                             description: &str,
@@ -19719,11 +19624,14 @@ impl Shell {
                     "-status" => Some(summary_pull_request::PrSubmenu::Status),
                     _ => None,
                 };
-                self.fixture_seed_summary_pull_request(
-                    "https://github.com/opcodehq/zuse/pull/412",
-                    rest != "-row",
-                    submenu,
-                );
+                let menu = rest != "-row";
+                self.chat_surface.update(cx, |chat, _| {
+                    chat.fixture_seed_summary_pull_request(
+                        "https://github.com/opcodehq/zuse/pull/412",
+                        menu,
+                        submenu,
+                    )
+                });
             }
             // `:transcript-fork` opens the Fork menu on the hovered reply.
             if variant == "transcript-fork" {

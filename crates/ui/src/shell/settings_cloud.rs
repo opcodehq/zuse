@@ -446,14 +446,6 @@ pub(crate) fn first_chat_project(
 
 /// The window's calls into its chat area (see `Shell::with_chat`).
 impl Shell {
-    pub(super) fn first_cloud_chat_guide(
-        &self,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        self.with_chat(cx, |chat, cx| chat.first_cloud_chat_guide(theme, cx))
-    }
-
     /// Opens first-run Cloud onboarding on Cloud computer → Overview,
     /// optionally at a step (`welcome`, `repositories`, `setup`, `agents`,
     /// `start`). The "Set up Cloud" button and review fixtures use it.

@@ -423,6 +423,7 @@ impl ChatSurface {
     #[cfg(feature = "browser-fixture")]
     pub(super) fn close_files_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let has_tab = self
+            .chat
             .right_tabs
             .get(&self.panel_key(cx))
             .is_some_and(|tabs| tabs.contains(&RightSurface::Files));
