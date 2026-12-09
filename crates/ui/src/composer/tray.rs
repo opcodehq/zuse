@@ -3279,6 +3279,16 @@ impl Composer {
     }
 }
 
+/// What an offline computer's tray row calls it: its own device name.
+pub(crate) fn offline_computer_name(state: &crate::state::AppState) -> String {
+    state
+        .local_device_id
+        .as_deref()
+        .and_then(|device| state.device_name(device))
+        .unwrap_or("This computer")
+        .to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3448,14 +3458,4 @@ mod tests {
             text: text.into(),
         }
     }
-}
-
-/// What an offline computer's tray row calls it: its own device name.
-pub(crate) fn offline_computer_name(state: &crate::state::AppState) -> String {
-    state
-        .local_device_id
-        .as_deref()
-        .and_then(|device| state.device_name(device))
-        .unwrap_or("This computer")
-        .to_owned()
 }

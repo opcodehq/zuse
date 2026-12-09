@@ -181,6 +181,9 @@ impl ComputerConnection {
     }
 
     /// Its verified device id, else its key.
+    // Read by tests; chat references use the key, which survives until the
+    // engine answers.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn id(&self, cx: &App) -> String {
         self.verified_device(cx)
             .map_or_else(|| self.key.clone(), str::to_owned)
