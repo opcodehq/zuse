@@ -7,6 +7,67 @@ pub const MIGRATION: &str = include_str!("../../migrations/0016_task_history.sql
 const MAX_PAGE_BYTES: usize = 1024 * 1024;
 const MAX_ENTRY_BYTES: usize = 512 * 1024;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TaskHistoryOptions {
+    pub include_workspace: bool,
+    pub projection_only: bool,
+    pub known_generation: Option<i64>,
+    pub known_epoch: Option<String>,
+    pub known_version: Option<i64>,
+}
+
+pub(crate) async fn workspace_public_view(
+    access: &Access,
+    row: &Value,
+    runtime: Option<&RuntimeControl>,
+) -> Result<Value, ApiError> {
+    let mut public = crate::store::Workspace { row: row.clone() }.public();
+    let can_edit = access.workspace_permission(&access.owner_id, &row["request_config"])?
+        == crate::access::Permission::Edit;
+    public["computerRecreationCanEdit"] = json!(can_edit);
+    public["computerRecreationAvailable"] = json!(if can_edit {
+        if let Some(runtime) = runtime {
+            runtime.recreation_available(row).await?
+        } else {
+            false
+        }
+    } else {
+        false
+    });
+    public["runtimeRepairCanEdit"] = json!(can_edit);
+    if super::task_commands::command_mode(row) {
+        public["taskCommandCanEdit"] = json!(can_edit);
+    }
+    if !can_edit {
+        if public["allocationRecovery"].is_object() {
+            public["allocationRecovery"]["retryAvailable"] = json!(false);
+        }
+        public["runtimeRepairAvailable"] = json!(false);
+    }
+    Ok(public)
+}
+
+fn known_cursor_matches(
+    options: &TaskHistoryOptions,
+    generation: i64,
+    epoch: &str,
+    version: i64,
+) -> bool {
+    match (
+        options.known_generation,
+        options.known_epoch.as_deref(),
+        options.known_version,
+    ) {
+        (Some(known_gen), Some(known_epoch), Some(known_version)) => {
+            !known_epoch.is_empty()
+                && known_gen == generation
+                && known_epoch == epoch
+                && known_version == version
+        }
+        _ => false,
+    }
+}
+
 async fn enabled(tx: &mut Transaction<'_, Postgres>) -> Result<bool, ApiError> {
     Ok(crate::db::schema::present_in(&mut **tx, "SELECT to_regclass('zuse_rust_task_admissions') IS NOT NULL AND to_regclass('zuse_rust_task_history_messages') IS NOT NULL").await?)
 }
@@ -224,10 +285,30 @@ impl RuntimeControl {
         before: Option<i64>,
         include_cache: bool,
     ) -> Result<Value, ApiError> {
+        self.task_history_with_options(
+            access,
+            id,
+            session,
+            before,
+            include_cache,
+            TaskHistoryOptions::default(),
+        )
+        .await
+    }
+
+    pub async fn task_history_with_options(
+        &self,
+        access: &Access,
+        id: &str,
+        session: &str,
+        before: Option<i64>,
+        include_cache: bool,
+        options: TaskHistoryOptions,
+    ) -> Result<Value, ApiError> {
         // Native org enrollment/sharing is checked before the read transaction;
         // legacy history retains its original membership path.
         let fresh = if access.membership.is_some() {
-            let native:bool=sqlx::query_scalar("SELECT coalesce(bool_or(request_config->>'commandDeliveryMode'='server-admitted-v2'),false) FROM api_cloud_workspaces WHERE workspace_id=$1 AND account_id=$2").bind(id).bind(&access.owner_id).fetch_one(&self.pool).await?;
+            let native: bool = sqlx::query_scalar("SELECT coalesce(bool_or(request_config->>'commandDeliveryMode'='server-admitted-v2'),false) FROM api_cloud_workspaces WHERE workspace_id=$1 AND account_id=$2").bind(id).bind(&access.owner_id).fetch_one(&self.pool).await?;
             if native {
                 self.scope_access(id, Some(&access.actor.account_id), false)
                     .await?
@@ -238,181 +319,251 @@ impl RuntimeControl {
             None
         };
         let access = fresh.as_ref().map_or(access, |(access, _)| access);
-        let mut tx = self.pool.begin().await?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            .execute(&mut *tx)
-            .await?;
-        let row: Value=sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 AND account_id=$2")
-            .bind(id).bind(&access.owner_id).fetch_optional(&mut *tx).await?.ok_or_else(||ApiError::not_found("cloud_workspace_not_found"))?;
-        access.workspace_permission(&access.owner_id, &row["request_config"])?;
-        if fresh
-            .as_ref()
-            .is_some_and(|(_, policy)| row["request_config"]["sharingPolicy"] != *policy)
-        {
-            return Err(ApiError::conflict("workspace_sharing_changed"));
-        }
-        if matches!(row["state"].as_str(), Some("deleted" | "deleting"))
-            || row["desired_state"] == "deleted"
-        {
-            return Err(ApiError::not_found("cloud_workspace_not_found"));
-        }
-        if !enabled(&mut tx).await? {
-            return Err(ApiError::unavailable("cloud_task_history_schema_not_ready"));
-        }
-        let metadata=sqlx::query("SELECT ciphertext,message_count FROM zuse_rust_task_history_sessions WHERE workspace_id=$1 AND session_id=$2")
-            .bind(id).bind(session).fetch_optional(&mut *tx).await?;
-        // A runtime may publish its genuine empty head before checkout/auth are
-        // ready. Keep the durable first user entry as a separate presentation
-        // overlay; never alter that head's cursor, baseline or certificate.
-        let mut admissions = self
-            .task_command_admissions_tx(&mut tx, &row, session)
-            .await?;
-        if !super::task_commands::command_mode(&row)
-            && before.is_none()
-            && row["initial_session_id"] == session
-            && metadata
+        let (row, admissions, conversations, queue_paused, mut result) = {
+            let mut tx = self.pool.begin().await?;
+            sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                .execute(&mut *tx)
+                .await?;
+            let row: Value = sqlx::query_scalar(
+                "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 AND account_id=$2",
+            )
+            .bind(id)
+            .bind(&access.owner_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
+            access.workspace_permission(&access.owner_id, &row["request_config"])?;
+            if fresh
                 .as_ref()
-                .is_some_and(|entry| entry.get::<i64, _>("message_count") == 0)
-        {
-            if let Some(entry)=sqlx::query("SELECT ciphertext,created_at FROM zuse_rust_task_admissions WHERE workspace_id=$1 AND session_id=$2").bind(id).bind(session).fetch_optional(&mut *tx).await? {
-                let raw=self.master.open_api(&admission_context(&access.owner_id,id),entry.get("ciphertext")).map_err(|_|invalid())?;
-                let intent:Value=serde_json::from_slice(&raw).map_err(|_|invalid())?;
-                if intent["firstMessage"].as_str().is_some_and(|s|!s.trim().is_empty()) || intent["attachments"].as_array().is_some_and(|a|!a.is_empty()) {
-                    let mid=intent["turnId"].as_str().filter(|s|!s.is_empty()).ok_or_else(invalid)?;
-                    admissions.push(json!({"commandId":intent["commandId"],"messageId":mid,"sessionId":session,"text":intent["firstMessage"].as_str().unwrap_or_default(),"attachments":intent.get("attachments").cloned().unwrap_or(json!([])),"executionState":"accepted","createdAt":entry.get::<i64,_>("created_at")}));
-                }
+                .is_some_and(|(_, policy)| row["request_config"]["sharingPolicy"] != *policy)
+            {
+                return Err(ApiError::conflict("workspace_sharing_changed"));
             }
-        }
-        let registered = self
-            .task_registered_session_tx(&mut tx, &row, session)
+            if matches!(row["state"].as_str(), Some("deleted" | "deleting"))
+                || row["desired_state"] == "deleted"
+            {
+                return Err(ApiError::not_found("cloud_workspace_not_found"));
+            }
+            if !enabled(&mut tx).await? {
+                return Err(ApiError::unavailable("cloud_task_history_schema_not_ready"));
+            }
+            let metadata = sqlx::query(
+                "SELECT ciphertext,message_count FROM zuse_rust_task_history_sessions WHERE workspace_id=$1 AND session_id=$2",
+            )
+            .bind(id)
+            .bind(session)
+            .fetch_optional(&mut *tx)
             .await?;
-        let conversations = self.task_registered_chats_tx(&mut tx, &row).await?;
-        // The computer's chat config is the one the chat was created with;
-        // the server records what every later message ran with.
-        let saved_config = self
-            .task_session_saved_config_tx(&mut tx, &row, session)
-            .await?;
-        let queue_paused = registered.as_ref().and_then(|v| v["queuePaused"].as_bool());
-        let decorate = |mut value: Value| {
-            if !admissions.is_empty() {
-                value["commandAdmissions"] = json!(admissions);
-            }
-            if super::task_commands::command_mode(&row) {
-                value["commandDeliveryMode"] = json!(zuse_protocol::cloud_task_commands::MODE);
-                value["queueRunSelectionVersion"] =
-                    json!(zuse_protocol::cloud_task_commands::QUEUE_RUN_SELECTION_VERSION);
-                value[zuse_protocol::cloud_assets::MESSAGE_LIMIT_FIELD] =
-                    json!(zuse_protocol::cloud_assets::MAX_ASSETS);
-                value["commandAdmissionVersion"] =
-                    json!(zuse_protocol::cloud_task_commands::VERSION);
-                value["taskCommandCanEdit"] = json!(
-                    access
-                        .workspace_permission(&access.owner_id, &row["request_config"])
-                        .ok()
-                        == Some(crate::access::Permission::Edit)
-                );
-                value["registeredConversations"] = json!(conversations);
-                value["queuePaused"] = json!(queue_paused);
-            }
-            value
-        };
-
-        if let Some(metadata) = metadata {
-            let total: i64 = metadata.get("message_count");
-            let before = before.unwrap_or(total + 1);
-            if before < 1 || before > total + 1 {
-                return Err(ApiError::bad_request("invalid_history_cursor"));
-            }
-            let plain = self
-                .master
-                .open_api(
-                    &history_context(&access.owner_id, id, session, None),
-                    metadata.get("ciphertext"),
+            // A runtime may publish its genuine empty head before checkout/auth are
+            // ready. Keep the durable first user entry as a separate presentation
+            // overlay; never alter that head's cursor, baseline or certificate.
+            let mut admissions = self
+                .task_command_admissions_tx(&mut tx, &row, session)
+                .await?;
+            if !super::task_commands::command_mode(&row)
+                && before.is_none()
+                && row["initial_session_id"] == session
+                && metadata
+                    .as_ref()
+                    .is_some_and(|entry| entry.get::<i64, _>("message_count") == 0)
+            {
+                if let Some(entry) = sqlx::query(
+                    "SELECT ciphertext,created_at FROM zuse_rust_task_admissions WHERE workspace_id=$1 AND session_id=$2",
                 )
-                .map_err(|_| invalid())?;
-            let mut head: Value = serde_json::from_slice(&plain).map_err(|_| invalid())?;
-            if let Some(config) = &saved_config {
-                overlay_saved_config(&mut head, session, config);
-            }
-            let cursor = format!(
-                "{}:{}:{}",
-                head["runtimeGeneration"].as_i64().ok_or_else(invalid)?,
-                head["cursor"]["epoch"].as_str().ok_or_else(invalid)?,
-                head["cursor"]["version"].as_i64().ok_or_else(invalid)?
-            );
-            let records=sqlx::query("SELECT message_sequence,ciphertext FROM zuse_rust_task_history_messages WHERE workspace_id=$1 AND session_id=$2 AND message_sequence<$3 AND projection_cursor=$4 ORDER BY message_sequence DESC LIMIT 64")
-                .bind(id).bind(session).bind(before).bind(cursor).fetch_all(&mut *tx).await?;
-            let mut next = before - 1;
-            let mut bytes = 0;
-            let mut entries = Vec::new();
-            for record in records {
-                let sequence: i64 = record.get("message_sequence");
-                if sequence != next {
-                    return Ok(
-                        json!({"source":"object-fallback","reason":"history_page_not_in_postgres"}),
-                    );
+                .bind(id)
+                .bind(session)
+                .fetch_optional(&mut *tx)
+                .await?
+                {
+                    let raw = self
+                        .master
+                        .open_api(&admission_context(&access.owner_id, id), entry.get("ciphertext"))
+                        .map_err(|_| invalid())?;
+                    let intent: Value = serde_json::from_slice(&raw).map_err(|_| invalid())?;
+                    if intent["firstMessage"]
+                        .as_str()
+                        .is_some_and(|s| !s.trim().is_empty())
+                        || intent["attachments"]
+                            .as_array()
+                            .is_some_and(|a| !a.is_empty())
+                    {
+                        let mid = intent["turnId"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .ok_or_else(invalid)?;
+                        admissions.push(json!({"commandId":intent["commandId"],"messageId":mid,"sessionId":session,"text":intent["firstMessage"].as_str().unwrap_or_default(),"attachments":intent.get("attachments").cloned().unwrap_or(json!([])),"executionState":"accepted","createdAt":entry.get::<i64,_>("created_at")}));
+                    }
                 }
-                let ciphertext: &str = record.get("ciphertext");
-                if !entries.is_empty() && bytes + ciphertext.len() > MAX_PAGE_BYTES {
-                    break;
+            }
+            let registered = self
+                .task_registered_session_tx(&mut tx, &row, session)
+                .await?;
+            let conversations = self.task_registered_chats_tx(&mut tx, &row).await?;
+            // The computer's chat config is the one the chat was created with;
+            // the server records what every later message ran with.
+            let saved_config = self
+                .task_session_saved_config_tx(&mut tx, &row, session)
+                .await?;
+            let queue_paused = registered.as_ref().and_then(|v| v["queuePaused"].as_bool());
+
+            let orig_before = before;
+            let body = if let Some(metadata) = metadata {
+                let total: i64 = metadata.get("message_count");
+                let before = orig_before.unwrap_or(total + 1);
+                if before < 1 || before > total + 1 {
+                    return Err(ApiError::bad_request("invalid_history_cursor"));
                 }
                 let plain = self
                     .master
                     .open_api(
-                        &history_context(&access.owner_id, id, session, Some(sequence)),
-                        ciphertext,
+                        &history_context(&access.owner_id, id, session, None),
+                        metadata.get("ciphertext"),
                     )
                     .map_err(|_| invalid())?;
-                entries.push(serde_json::from_slice::<Value>(&plain).map_err(|_| invalid())?);
-                bytes += ciphertext.len();
-                next -= 1;
-            }
-            if entries.is_empty() && next > 0 {
-                return Ok(
-                    json!({"source":"object-fallback","reason":"history_page_not_in_postgres"}),
-                );
-            }
-            entries.reverse();
-            let older = (next > 0).then_some(next);
-            head["transcript"]["reset"] = json!(entries);
-            head["olderMessageSequence"] = json!(older);
-            let projection_before = (before <= total).then_some(before - 1);
-            let projection = if include_cache && projection_before != Some(0) {
-                self.seal_history_cache(&row, &head, projection_before)
-                    .unwrap_or(Value::Null)
+                let mut head: Value = serde_json::from_slice(&plain).map_err(|_| invalid())?;
+                let generation = head["runtimeGeneration"].as_i64().ok_or_else(invalid)?;
+                let epoch = head["cursor"]["epoch"]
+                    .as_str()
+                    .ok_or_else(invalid)?
+                    .to_owned();
+                let version = head["cursor"]["version"].as_i64().ok_or_else(invalid)?;
+                let cursor = format!("{generation}:{epoch}:{version}");
+                // `not-modified` must describe what a full read would serve. A gap in
+                // the opening page sends that read to the object checkpoint, which can
+                // be newer than this row, so only answer from the validator when the
+                // opening page is complete. Counting key-only rows skips decryption.
+                let known_page_complete = if orig_before.is_none()
+                    && known_cursor_matches(&options, generation, &epoch, version)
+                {
+                    let expected = (before - 1).min(64);
+                    let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM zuse_rust_task_history_messages WHERE workspace_id=$1 AND session_id=$2 AND message_sequence>=$3 AND message_sequence<$4 AND projection_cursor=$5")
+                        .bind(id).bind(session).bind(before - expected).bind(before).bind(&cursor).fetch_one(&mut *tx).await?;
+                    stored == expected
+                } else {
+                    false
+                };
+                if known_page_complete {
+                    json!({
+                        "source": "not-modified",
+                        "sessionId": session,
+                        "runtimeGeneration": generation,
+                        "cursor": head["cursor"],
+                        "beforeSequence": before,
+                        "savedConfig": saved_config,
+                    })
+                } else {
+                    if let Some(config) = &saved_config {
+                        overlay_saved_config(&mut head, session, config);
+                    }
+                    let records = sqlx::query("SELECT message_sequence,ciphertext FROM zuse_rust_task_history_messages WHERE workspace_id=$1 AND session_id=$2 AND message_sequence<$3 AND projection_cursor=$4 ORDER BY message_sequence DESC LIMIT 64")
+                        .bind(id).bind(session).bind(before).bind(cursor).fetch_all(&mut *tx).await?;
+                    let mut next = before - 1;
+                    let mut bytes = 0;
+                    let mut entries = Vec::new();
+                    let mut missing_page = false;
+                    for record in records {
+                        let sequence: i64 = record.get("message_sequence");
+                        if sequence != next {
+                            missing_page = true;
+                            break;
+                        }
+                        let ciphertext: &str = record.get("ciphertext");
+                        if !entries.is_empty() && bytes + ciphertext.len() > MAX_PAGE_BYTES {
+                            break;
+                        }
+                        let plain = self
+                            .master
+                            .open_api(
+                                &history_context(&access.owner_id, id, session, Some(sequence)),
+                                ciphertext,
+                            )
+                            .map_err(|_| invalid())?;
+                        entries
+                            .push(serde_json::from_slice::<Value>(&plain).map_err(|_| invalid())?);
+                        bytes += ciphertext.len();
+                        next -= 1;
+                    }
+                    if missing_page || (entries.is_empty() && next > 0) {
+                        json!({"source":"object-fallback","reason":"history_page_not_in_postgres"})
+                    } else {
+                        entries.reverse();
+                        let older = (next > 0).then_some(next);
+                        head["transcript"]["reset"] = json!(entries);
+                        head["olderMessageSequence"] = json!(older);
+                        let projection_before = (before <= total).then_some(before - 1);
+                        let projection = if include_cache && projection_before != Some(0) {
+                            self.seal_history_cache(&row, &head, projection_before)
+                                .unwrap_or(Value::Null)
+                        } else {
+                            Value::Null
+                        };
+                        if options.projection_only && orig_before.is_none() && !projection.is_null()
+                        {
+                            json!({"source":"runtime","beforeSequence":before,"olderMessageSequence":older,"cacheProjection":projection})
+                        } else {
+                            json!({"source":"runtime","head":head,"beforeSequence":before,"olderMessageSequence":older,"cacheProjection":projection})
+                        }
+                    }
+                }
             } else {
-                Value::Null
-            };
-            return Ok(decorate(
-                json!({"source":"runtime","head":head,"beforeSequence":before,"olderMessageSequence":older,"cacheProjection":projection}),
-            ));
-        }
-        if before.is_some() {
-            return Err(ApiError::bad_request("invalid_history_cursor"));
-        }
-        let admission=sqlx::query("SELECT session_id,ciphertext,created_at FROM zuse_rust_task_admissions WHERE workspace_id=$1 AND session_id=$2")
-            .bind(id).bind(session).fetch_optional(&mut *tx).await?;
-        if let Some(admission) = admission {
-            let plain = self
-                .master
-                .open_api(
-                    &admission_context(&access.owner_id, id),
-                    admission.get("ciphertext"),
+                if orig_before.is_some() {
+                    return Err(ApiError::bad_request("invalid_history_cursor"));
+                }
+                let admission = sqlx::query(
+                    "SELECT session_id,ciphertext,created_at FROM zuse_rust_task_admissions WHERE workspace_id=$1 AND session_id=$2",
                 )
-                .map_err(|_| invalid())?;
-            let intent: Value = serde_json::from_slice(&plain).map_err(|_| invalid())?;
-            return Ok(decorate(
-                json!({"source":"admission","workspaceId":id,"sessionId":session,"acceptedAt":admission.get::<i64,_>("created_at"),"admission":intent,"session":registered}),
-            ));
+                .bind(id)
+                .bind(session)
+                .fetch_optional(&mut *tx)
+                .await?;
+                if let Some(admission) = admission {
+                    let plain = self
+                        .master
+                        .open_api(
+                            &admission_context(&access.owner_id, id),
+                            admission.get("ciphertext"),
+                        )
+                        .map_err(|_| invalid())?;
+                    let intent: Value = serde_json::from_slice(&plain).map_err(|_| invalid())?;
+                    json!({"source":"admission","workspaceId":id,"sessionId":session,"acceptedAt":admission.get::<i64,_>("created_at"),"admission":intent,"session":registered})
+                } else if let Some(registered) = registered {
+                    json!({"source":"admission","workspaceId":id,"sessionId":session,"session":registered})
+                } else {
+                    json!({"source":"object-fallback","reason":"legacy_history"})
+                }
+            };
+            tx.commit().await?;
+            (row, admissions, conversations, queue_paused, body)
+        };
+
+        let workspace_view = if options.include_workspace {
+            Some(workspace_public_view(access, &row, Some(self)).await?)
+        } else {
+            None
+        };
+        if !admissions.is_empty() {
+            result["commandAdmissions"] = json!(admissions);
         }
-        if let Some(registered) = registered {
-            return Ok(decorate(
-                json!({"source":"admission","workspaceId":id,"sessionId":session,"session":registered}),
-            ));
+        if super::task_commands::command_mode(&row) {
+            result["commandDeliveryMode"] = json!(zuse_protocol::cloud_task_commands::MODE);
+            result["queueRunSelectionVersion"] =
+                json!(zuse_protocol::cloud_task_commands::QUEUE_RUN_SELECTION_VERSION);
+            result[zuse_protocol::cloud_assets::MESSAGE_LIMIT_FIELD] =
+                json!(zuse_protocol::cloud_assets::MAX_ASSETS);
+            result["commandAdmissionVersion"] = json!(zuse_protocol::cloud_task_commands::VERSION);
+            result["taskCommandCanEdit"] = json!(
+                access
+                    .workspace_permission(&access.owner_id, &row["request_config"])
+                    .ok()
+                    == Some(crate::access::Permission::Edit)
+            );
+            result["registeredConversations"] = json!(conversations);
+            result["queuePaused"] = json!(queue_paused);
         }
-        Ok(decorate(
-            json!({"source":"object-fallback","reason":"legacy_history"}),
-        ))
+        if let Some(workspace_view) = workspace_view {
+            result["workspace"] = workspace_view;
+        }
+        Ok(result)
     }
     fn seal_history_cache(
         &self,
@@ -469,8 +620,172 @@ fn overlay_saved_config(head: &mut Value, session: &str, config: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{access::Scope, auth::Principal};
+    use crate::{
+        access::Scope,
+        auth::{Membership, MembershipRole, Principal},
+    };
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+
+    #[test]
+    fn known_cursor_matches_requires_complete_matching_tuple() {
+        let complete = TaskHistoryOptions {
+            include_workspace: true,
+            projection_only: true,
+            known_generation: Some(4),
+            known_epoch: Some("epoch-a".into()),
+            known_version: Some(12),
+        };
+        assert!(known_cursor_matches(&complete, 4, "epoch-a", 12));
+        assert!(!known_cursor_matches(&complete, 5, "epoch-a", 12));
+        assert!(!known_cursor_matches(&complete, 4, "epoch-b", 12));
+        assert!(!known_cursor_matches(&complete, 4, "epoch-a", 13));
+
+        let missing_version = TaskHistoryOptions {
+            known_version: None,
+            ..complete.clone()
+        };
+        assert!(!known_cursor_matches(&missing_version, 4, "epoch-a", 12));
+
+        let empty_epoch = TaskHistoryOptions {
+            known_epoch: Some(String::new()),
+            ..complete
+        };
+        assert!(!known_cursor_matches(&empty_epoch, 4, "", 12));
+    }
+
+    #[test]
+    fn overlay_saved_config_updates_target_session_only() {
+        let mut head = json!({
+            "chat": {"id": "sess-1", "config": {"model": "old-model"}},
+            "conversations": [
+                {"id": "sess-1", "config": {"model": "old-model"}},
+                {"id": "sess-2", "config": {"model": "other-model"}}
+            ]
+        });
+        let saved = json!({"model": "new-model", "reasoning": "high"});
+        overlay_saved_config(&mut head, "sess-1", &saved);
+        assert_eq!(head["chat"]["config"], saved);
+        assert_eq!(head["conversations"][0]["config"], saved);
+        assert_eq!(
+            head["conversations"][1]["config"],
+            json!({"model": "other-model"})
+        );
+    }
+
+    #[tokio::test]
+    async fn workspace_public_view_masks_permissions_for_viewers_and_editors() {
+        let row = |state: &str, sandbox: Value, extra: Value| {
+            let mut config = json!({
+                "commandDeliveryMode": "server-admitted-v2",
+                "rustCommandAdmissionVersion": 2,
+                "rustCommandMailboxEnabled": true,
+                "runtimeRpcProtocol": zuse_protocol::cloud_gateway::RUST_RPC,
+                "runtimeGeneration": 1,
+                "rustRuntimeStorage": {"storageIncarnationId": "inc-1"},
+                "sharingPolicy": {
+                    "audience": "organization",
+                    "permission": "view",
+                    "creatorSubject": "user-owner",
+                    "creatorMembershipId": "mem-owner",
+                    "grants": [],
+                    "revision": 1
+                }
+            });
+            for (key, value) in extra.as_object().unwrap() {
+                config[key] = value.clone();
+            }
+            json!({
+                "workspace_id": "ws-1",
+                "account_id": "organization:org-1",
+                "state": state,
+                "desired_state": "ready",
+                "provider_sandbox_id": sandbox,
+                "request_config": config
+            })
+        };
+        // A rejected first start the owner may retry.
+        let retry_row = row(
+            "provisioning",
+            Value::Null,
+            json!({
+                "rustAllocationOperationId": "op-1",
+                "rustAllocationRejection": {
+                    "version": 1,
+                    "operationId": "op-1",
+                    "generation": 1,
+                    "storageIncarnationId": "inc-1",
+                    "reason": "rejected"
+                }
+            }),
+        );
+        // A ready computer with committed storage that supports repair.
+        let repair_row = row(
+            "ready",
+            json!("machine-1"),
+            json!({
+                "gatewayEpoch": 1,
+                "runtimeBootstrapReceipt": {"workspaceId": "ws-1", "generation": 1, "gatewayEpoch": 1},
+                "rustStorageEnrollment": {
+                    "phase": "committed",
+                    "generation": 1,
+                    "sourceSandboxId": "machine-1",
+                    "storageIncarnationId": "inc-1",
+                    "credentialKeyThumbprint": "credential",
+                    "signingKeyThumbprint": "signing"
+                },
+                "runtimeCredentialKeyThumbprint": "credential",
+                "runtimeSigningKeyThumbprint": "signing",
+                "rustRuntimeRepairVersion": 1,
+                "rustRuntimeSupervisorVersion": 1
+            }),
+        );
+        let access = |subject: &str, membership: &str| Access {
+            actor: Principal {
+                account_id: subject.into(),
+            },
+            scope: Scope::Organization {
+                organization_id: "org-1".into(),
+            },
+            owner_id: "organization:org-1".into(),
+            membership: Some(Membership {
+                id: membership.into(),
+                user_id: subject.into(),
+                organization_id: "org-1".into(),
+                status: "active".into(),
+                role: MembershipRole {
+                    slug: "member".into(),
+                },
+            }),
+        };
+        let editor = access("user-owner", "mem-owner");
+        let viewer = access("user-viewer", "mem-viewer");
+
+        let editor_retry = workspace_public_view(&editor, &retry_row, None)
+            .await
+            .unwrap();
+        assert_eq!(editor_retry["allocationRecovery"]["retryAvailable"], true);
+        let editor_repair = workspace_public_view(&editor, &repair_row, None)
+            .await
+            .unwrap();
+        assert_eq!(editor_repair["computerRecreationCanEdit"], true);
+        assert_eq!(editor_repair["computerRecreationAvailable"], false);
+        assert_eq!(editor_repair["runtimeRepairCanEdit"], true);
+        assert_eq!(editor_repair["runtimeRepairAvailable"], true);
+        assert_eq!(editor_repair["taskCommandCanEdit"], true);
+
+        let viewer_retry = workspace_public_view(&viewer, &retry_row, None)
+            .await
+            .unwrap();
+        assert_eq!(viewer_retry["allocationRecovery"]["retryAvailable"], false);
+        let viewer_repair = workspace_public_view(&viewer, &repair_row, None)
+            .await
+            .unwrap();
+        assert_eq!(viewer_repair["computerRecreationCanEdit"], false);
+        assert_eq!(viewer_repair["computerRecreationAvailable"], false);
+        assert_eq!(viewer_repair["runtimeRepairCanEdit"], false);
+        assert_eq!(viewer_repair["runtimeRepairAvailable"], false);
+        assert_eq!(viewer_repair["taskCommandCanEdit"], false);
+    }
 
     #[tokio::test]
     #[ignore = "requires explicit isolated localhost PostgreSQL"]
@@ -662,6 +977,39 @@ mod tests {
             )
             .unwrap();
         assert_eq!(decoded.entries.len(), 6);
+        // A matching validator skips the message rows only while the opening
+        // page is complete; a gap must still reach the object checkpoint.
+        let known = TaskHistoryOptions {
+            known_generation: latest["head"]["runtimeGeneration"].as_i64(),
+            known_epoch: Some("real-engine-epoch".into()),
+            known_version: Some(4),
+            ..TaskHistoryOptions::default()
+        };
+        let unchanged = control
+            .task_history_with_options(&access, "computer", "session", None, false, known.clone())
+            .await
+            .unwrap();
+        assert_eq!(unchanged["source"], "not-modified");
+        let saved_cursor: String = sqlx::query_scalar(
+            "SELECT projection_cursor FROM zuse_rust_task_history_messages WHERE workspace_id='computer' AND session_id='session' AND message_sequence=40",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE zuse_rust_task_history_messages SET projection_cursor='gap' WHERE workspace_id='computer' AND session_id='session' AND message_sequence=40")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let gapped = control
+            .task_history_with_options(&access, "computer", "session", None, false, known)
+            .await
+            .unwrap();
+        assert_eq!(gapped["source"], "object-fallback");
+        sqlx::query("UPDATE zuse_rust_task_history_messages SET projection_cursor=$1 WHERE workspace_id='computer' AND session_id='session' AND message_sequence=40")
+            .bind(saved_cursor)
+            .execute(&pool)
+            .await
+            .unwrap();
         assert_eq!(
             control
                 .task_history(&access, "computer", "session", Some(999))

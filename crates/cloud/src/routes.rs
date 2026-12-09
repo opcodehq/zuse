@@ -1864,31 +1864,14 @@ async fn workspace(
 ) -> Result<Json<Value>, ApiError> {
     let access = state.access(&headers, AccessKind::Content).await?;
     let workspace = state.store.workspace(&access, &id).await?;
-    let mut public = workspace.public();
-    let can_edit = access
-        .workspace_permission(&access.owner_id, &workspace.row["request_config"])?
-        == crate::access::Permission::Edit;
-    public["computerRecreationCanEdit"] = json!(can_edit);
-    public["computerRecreationAvailable"] = json!(if can_edit {
-        if let Some(runtime) = &state.runtime {
-            runtime.recreation_available(&workspace.row).await?
-        } else {
-            false
-        }
-    } else {
-        false
-    });
-    public["runtimeRepairCanEdit"] = json!(can_edit);
-    if crate::runtime::task_commands::command_mode(&workspace.row) {
-        public["taskCommandCanEdit"] = json!(can_edit);
-    }
-    if !can_edit {
-        if public["allocationRecovery"].is_object() {
-            public["allocationRecovery"]["retryAvailable"] = json!(false);
-        }
-        public["runtimeRepairAvailable"] = json!(false);
-    }
-    Ok(Json(public))
+    Ok(Json(
+        crate::runtime::task_history::workspace_public_view(
+            &access,
+            &workspace.row,
+            state.runtime.as_deref(),
+        )
+        .await?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -1896,6 +1879,11 @@ async fn workspace(
 struct TaskHistoryQuery {
     before_sequence: Option<i64>,
     cache_projection: Option<bool>,
+    include_workspace: Option<bool>,
+    projection_only: Option<bool>,
+    known_generation: Option<i64>,
+    known_epoch: Option<String>,
+    known_version: Option<i64>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1959,12 +1947,19 @@ async fn task_history(
     let access = state.access(&headers, AccessKind::Content).await?;
     Ok(Json(
         runtime(&state)?
-            .task_history_cached(
+            .task_history_with_options(
                 &access,
                 &id,
                 &session,
                 query.before_sequence,
                 query.cache_projection == Some(true),
+                crate::runtime::task_history::TaskHistoryOptions {
+                    include_workspace: query.include_workspace == Some(true),
+                    projection_only: query.projection_only == Some(true),
+                    known_generation: query.known_generation,
+                    known_epoch: query.known_epoch,
+                    known_version: query.known_version,
+                },
             )
             .await?,
     ))
@@ -3880,6 +3875,29 @@ async fn allocation_retry(
             )
             .await?,
     ))
+}
+
+#[cfg(test)]
+mod task_history_query_tests {
+    use super::*;
+
+    #[test]
+    fn task_history_query_deserializes_1rtt_and_known_cursor_params() {
+        let axum::extract::Query(query): axum::extract::Query<TaskHistoryQuery> =
+            axum::extract::Query::try_from_uri(
+                &"/v1/cloud/workspaces/ws/sessions/s/task-history?cacheProjection=true&includeWorkspace=true&projectionOnly=true&knownGeneration=3&knownEpoch=ep-1&knownVersion=9&beforeSequence=42"
+                    .parse::<axum::http::Uri>()
+                    .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(query.cache_projection, Some(true));
+        assert_eq!(query.include_workspace, Some(true));
+        assert_eq!(query.projection_only, Some(true));
+        assert_eq!(query.known_generation, Some(3));
+        assert_eq!(query.known_epoch.as_deref(), Some("ep-1"));
+        assert_eq!(query.known_version, Some(9));
+        assert_eq!(query.before_sequence, Some(42));
+    }
 }
 
 #[cfg(test)]

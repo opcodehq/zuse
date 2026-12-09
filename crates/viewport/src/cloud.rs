@@ -258,6 +258,133 @@ mod admission_tests {
             assert_eq!(explicit["params"]["interactiveResume"],true,"Only an explicit user action can request resume");
         }).unwrap();
     }
+
+    #[gpui::test]
+    fn open_cloud_sends_known_cursor_and_receive_not_modified_updates_saved_config_or_refetches(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(initialize);
+        let (requests, mut sent) = futures::channel::mpsc::unbounded();
+        let (_events, frames) = futures::channel::mpsc::unbounded();
+        let window = cx.add_window(|window, cx| {
+            WorkspaceView::new(
+                Transport {
+                    requests,
+                    events: frames,
+                },
+                window,
+                cx,
+            )
+        });
+        window
+            .update(cx, |view, _, cx| {
+                view.cloud = Cloud::default();
+                view.cloud.namespace = Some("https://api.example".into());
+                view.cloud.account = Some("acct-1".into());
+                let cached_head: zuse_model::cloud::Head = serde_json::from_value(json!({
+                    "schemaVersion": 1,
+                    "payloadFormat": "zuse-cloud-admission-v1",
+                    "workspaceId": "ws-1",
+                    "sessionId": "sess-1",
+                    "runtimeGeneration": 4,
+                    "cursor": {"epoch": "ep-9", "version": 12},
+                    "chat": {
+                        "id": "sess-1",
+                        "deviceId": "cloud:ws-1",
+                        "archived": false,
+                        "config": {"harness": "codex", "model": "old-model", "reasoning": "medium", "sandbox": "workspace-write"},
+                        "createdAt": "2026-01-01T00:00:00Z",
+                        "threadId": "thread-1"
+                    },
+                    "conversations": [],
+                    "transcript": {"reset": []},
+                    "queue": [],
+                    "queuePaused": false
+                }))
+                .unwrap();
+                view.cloud.head = Some(cached_head);
+                view.cloud.head_verified = Some(web_time::Instant::now());
+                view.open_cloud(json!({"workspaceId": "ws-1", "initialSessionId": "sess-1", "state": "paused"}));
+
+                let mut sent_calls = Vec::new();
+                while let Ok(frame) = sent.try_recv() {
+                    sent_calls.push(frame);
+                }
+                let history_call = sent_calls
+                    .iter()
+                    .find(|f| f["method"] == methods::CLOUD_HISTORY && f["params"]["cacheOnly"] != true)
+                    .expect("expected live CLOUD_HISTORY call");
+                assert_eq!(history_call["params"]["sessionId"], "sess-1");
+                assert_eq!(
+                    history_call["params"]["knownCursor"],
+                    json!({"runtimeGeneration": 4, "epoch": "ep-9", "version": 12})
+                );
+
+                let req_id = history_call["id"].as_u64().unwrap();
+                view.cloud.history_request = Some(req_id);
+                assert!(view.receive_cloud(
+                    &json!({
+                        "id": req_id,
+                        "ok": {
+                            "accountId": "acct-1",
+                            "organizationId": null,
+                            "workspace": {"workspaceId": "ws-1", "state": "paused"},
+                            "source": "postgres",
+                            "notModified": true,
+                            "sessionId": "sess-1",
+                            "runtimeGeneration": 4,
+                            "cursor": {"epoch": "ep-9", "version": 12},
+                            "savedConfig": {"harness": "codex", "model": "new-model", "reasoning": "high", "sandbox": "workspace-write"},
+                            "commandAdmissions": [],
+                            "registeredConversations": [],
+                            "queuePaused": false
+                        }
+                    }),
+                    cx
+                ));
+                let updated = view.cloud.head.as_ref().expect("head retained on notModified");
+                assert_eq!(
+                    updated.chat.config.as_ref().and_then(|c| c.model.as_deref()),
+                    Some("new-model")
+                );
+                assert!(view.cloud.notice.is_none());
+                assert!(view.cloud.history_request.is_none(), "a matching validator completes the request");
+                assert!(!view.pending.contains_key(&req_id));
+
+                // Mismatched cursor triggers an unconditional CLOUD_HISTORY refresh without knownCursor.
+                view.cloud.history_request = Some(999);
+                view.pending.insert(999, methods::CLOUD_HISTORY.into());
+                assert!(view.receive_cloud(
+                    &json!({
+                        "id": 999,
+                        "ok": {
+                            "accountId": "acct-1",
+                            "organizationId": null,
+                            "workspace": {"workspaceId": "ws-1", "state": "paused"},
+                            "source": "postgres",
+                            "notModified": true,
+                            "sessionId": "sess-1",
+                            "runtimeGeneration": 5,
+                            "cursor": {"epoch": "ep-10", "version": 1},
+                            "savedConfig": null,
+                            "commandAdmissions": [],
+                            "registeredConversations": [],
+                            "queuePaused": false
+                        }
+                    }),
+                    cx
+                ));
+                let refetch = sent.try_recv().expect("expected fallback CLOUD_HISTORY refetch");
+                assert_eq!(refetch["method"], methods::CLOUD_HISTORY);
+                assert!(refetch["params"].get("knownCursor").is_none());
+                assert_eq!(refetch["params"]["sessionId"], "sess-1");
+                let refetch_id = refetch["id"].as_u64().unwrap();
+                assert!(!view.pending.contains_key(&999), "the finished request is retired");
+                assert_eq!(view.cloud.history_request, Some(refetch_id));
+                assert!(view.pending.contains_key(&refetch_id));
+            })
+            .unwrap();
+    }
 }
 impl WorkspaceView {
     fn open_selected_cloud_agent(&mut self, cx: &mut Context<Self>) {
@@ -658,8 +785,25 @@ impl WorkspaceView {
         self.cloud.target = Some(target);
         self.cloud.cache_request=Some(self.call(methods::CLOUD_HISTORY,json!({"workspaceId":id,"sessionId":session,"cacheOnly":true,"incremental":true,"expectedAccountId":self.cloud.account,"expectedOrganizationId":self.cloud.organization})));
         self.cloud.notice = Some("Opening saved history…".into());
-        self.cloud.history_request =
-            Some(self.call(methods::CLOUD_HISTORY, json!({"workspaceId":id,"incremental":true,"expectedAccountId":self.cloud.account,"expectedOrganizationId":self.cloud.organization})));
+        let mut history_params = json!({
+            "workspaceId": id,
+            "sessionId": session,
+            "incremental": true,
+            "expectedAccountId": self.cloud.account,
+            "expectedOrganizationId": self.cloud.organization
+        });
+        if let Some(head) = &self.cloud.head {
+            if Some(head.workspace_id.as_str()) == id.as_str()
+                && Some(head.session_id.as_str()) == session.as_str()
+            {
+                history_params["knownCursor"] = json!({
+                    "runtimeGeneration": head.runtime_generation,
+                    "epoch": head.cursor.epoch,
+                    "version": head.cursor.version,
+                });
+            }
+        }
+        self.cloud.history_request = Some(self.call(methods::CLOUD_HISTORY, history_params));
     }
     pub(super) fn submit_cloud(&mut self, cx: &mut Context<Self>) {
         if self.cloud.create.is_some() {
@@ -1306,7 +1450,7 @@ impl WorkspaceView {
                             .unbounded_send(json!({"connection":"connected","epoch":epoch}));
                     }
                 }
-                5 => {
+                5 => 'history: {
                     if value["accountId"].as_str() != self.cloud.account.as_deref()
                         || value["organizationId"].as_str() != self.cloud.organization.as_deref()
                         || value["apiOrigin"].as_str().is_some_and(|origin| {
@@ -1347,6 +1491,67 @@ impl WorkspaceView {
                             ] {
                                 target[key] = value[key].clone();
                             }
+                        }
+                    }
+                    if frame["cachedHistory"] != true
+                        && value["provisional"] != true
+                        && value["historyPage"] != true
+                        && value["notModified"] == true
+                    {
+                        let matches = self.cloud.head.as_ref().is_some_and(|head| {
+                            value["workspace"]["workspaceId"]
+                                .as_str()
+                                .is_none_or(|id| id == head.workspace_id)
+                                && value["sessionId"].as_str() == Some(head.session_id.as_str())
+                                && value["runtimeGeneration"].as_i64()
+                                    == Some(head.runtime_generation)
+                                && serde_json::from_value::<zuse_model::cloud::Cursor>(
+                                    value["cursor"].clone(),
+                                )
+                                .ok()
+                                .as_ref()
+                                    == Some(&head.cursor)
+                        });
+                        if matches {
+                            if let Some(head) = &mut self.cloud.head {
+                                if value["savedConfig"].is_object() {
+                                    let session = head.session_id.clone();
+                                    zuse_model::cloud::overlay_saved_config(
+                                        head,
+                                        &session,
+                                        &value["savedConfig"],
+                                    );
+                                }
+                            }
+                            self.cloud.retained_history_refresh = false;
+                            self.cloud.head_verified = Some(web_time::Instant::now());
+                            self.remember_cloud_head();
+                            self.cloud.notice = None;
+                            self.cloud.refresh_cached = true;
+                            self.attach_running_cloud_history(frame, value);
+                            // Fall through to the shared completion below so the
+                            // request slot clears and Load Earlier stays usable.
+                            break 'history;
+                        } else if let Some(target) = &self.cloud.target {
+                            let mut body = json!({
+                                "workspaceId": target["workspaceId"],
+                                "incremental": true,
+                                "expectedAccountId": self.cloud.account,
+                                "expectedOrganizationId": self.cloud.organization,
+                            });
+                            if let Some(session) = value["sessionId"]
+                                .as_str()
+                                .or_else(|| target["initialSessionId"].as_str())
+                            {
+                                body["sessionId"] = json!(session);
+                            }
+                            // Retire the finished request without clearing the
+                            // slot, which now belongs to the refetch.
+                            self.pending.remove(&id);
+                            self.cloud.history_request =
+                                Some(self.call(methods::CLOUD_HISTORY, body));
+                            cx.notify();
+                            return true;
                         }
                     }
                     let mut incoming: Option<zuse_model::cloud::Head> =

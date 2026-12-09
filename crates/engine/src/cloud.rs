@@ -2206,37 +2206,144 @@ impl CloudApi {
                 let id = params["workspaceId"]
                     .as_str()
                     .ok_or_else(|| anyhow::anyhow!("Select a workspace."))?;
-                let value = self
-                    .request_scoped(
-                        &token,
-                        &["v1", "cloud", "workspaces", id],
-                        None,
-                        organization.as_deref(),
-                        &[],
-                    )
-                    .await
-                    .map_err(|error| {
-                        if error
-                            .downcast_ref::<CloudHttpFailure>()
-                            .is_some_and(|failure| failure.0 == reqwest::StatusCode::NOT_FOUND)
-                        {
-                            // Only the workspace metadata lookup proves deletion. Missing
-                            // projections, older pages and unpublished tools do not revoke it.
-                            // Deletion forgets this workspace's history, not every chat's.
-                            #[cfg(not(target_arch = "wasm32"))]
-                            if !self.hosted {
-                                forget_native_workspace_history(id);
+                let before = params["beforeSequence"].as_i64();
+                ensure!(
+                    before.is_none_or(|n| n > 0 && n < 9_007_199_254_740_991),
+                    "Invalid history cursor."
+                );
+                let requested_session = params["sessionId"].as_str().filter(|s| !s.is_empty());
+
+                let (workspace_value, saved_override, history_preloaded, viewport_has_head) =
+                    if params["toolBlobRef"].as_str().is_some() || requested_session.is_none() {
+                        let value = self
+                            .fetch_workspace_for_read(&token, id, organization.as_deref())
+                            .await?;
+                        (value, None, None, false)
+                    } else {
+                        let session_param = requested_session.expect("checked Some");
+                        let history =
+                            self.scoped_history_reader(&account, organization.as_deref())?;
+                        let viewport_known = if before.is_none() {
+                            let cursor = &params["knownCursor"];
+                            match (
+                                cursor["runtimeGeneration"].as_i64(),
+                                cursor["epoch"].as_str().filter(|s| !s.is_empty()),
+                                cursor["version"].as_i64(),
+                            ) {
+                                (Some(generation), Some(epoch), Some(version)) => {
+                                    Some((generation, epoch.to_owned(), version))
+                                }
+                                _ => None,
                             }
-                            anyhow::Error::new(zuse_rpc::RpcError::Capability(
-                                "workspace_not_found".into(),
-                            ))
                         } else {
-                            error
+                            None
+                        };
+                        let (known_cursor, viewport_has_head) = if let Some(known) = viewport_known
+                        {
+                            (Some(known), true)
+                        } else {
+                            #[cfg(not(target_arch = "wasm32"))]
+                            // Only incremental callers accept a head-only reply, so a
+                            // full-history read must not send the engine's own validator.
+                            let cached = if before.is_none()
+                                && !self.hosted
+                                && params["incremental"] == true
+                            {
+                                history
+                                    .cached_head(&token, id, session_param)
+                                    .ok()
+                                    .flatten()
+                                    .or_else(|| {
+                                        history
+                                            .provisional_head(id, Some(session_param))
+                                            .ok()
+                                            .flatten()
+                                    })
+                                    .map(|h| {
+                                        (h.runtime_generation, h.cursor.epoch, h.cursor.version)
+                                    })
+                            } else {
+                                None
+                            };
+                            #[cfg(target_arch = "wasm32")]
+                            let cached = None;
+                            (cached, false)
+                        };
+                        let mut query = task_history_query(before, !cfg!(target_arch = "wasm32"));
+                        query.push(("includeWorkspace".into(), "true".into()));
+                        if before.is_none() {
+                            if let Some((generation, epoch, version)) = &known_cursor {
+                                query.push(("knownGeneration".into(), generation.to_string()));
+                                query.push(("knownEpoch".into(), epoch.clone()));
+                                query.push(("knownVersion".into(), version.to_string()));
+                            }
                         }
-                    })?;
-                let command_metadata = value.get("workspace").unwrap_or(&value).clone();
-                let workspace: Workspace = serde_json::from_value(value["workspace"].clone())
-                    .or_else(|_| serde_json::from_value(value.clone()))?;
+                        match self
+                            .request_scoped(
+                                &token,
+                                &[
+                                    "v1",
+                                    "cloud",
+                                    "workspaces",
+                                    id,
+                                    "sessions",
+                                    session_param,
+                                    "task-history",
+                                ],
+                                None,
+                                organization.as_deref(),
+                                &query,
+                            )
+                            .await
+                        {
+                            Ok(saved) => {
+                                if saved["workspace"].is_object() {
+                                    (
+                                        saved["workspace"].clone(),
+                                        Some(Ok(saved)),
+                                        Some(history),
+                                        viewport_has_head,
+                                    )
+                                } else {
+                                    let value = self
+                                        .fetch_workspace_for_read(
+                                            &token,
+                                            id,
+                                            organization.as_deref(),
+                                        )
+                                        .await?;
+                                    (value, Some(Ok(saved)), Some(history), viewport_has_head)
+                                }
+                            }
+                            Err(error) => {
+                                if error.downcast_ref::<CloudHttpFailure>().is_some_and(|f| {
+                                    f.0 == reqwest::StatusCode::NOT_FOUND
+                                        && f.1.as_deref() == Some("cloud_workspace_not_found")
+                                }) {
+                                    #[cfg(not(target_arch = "wasm32"))]
+                                    if !self.hosted {
+                                        forget_native_workspace_history(id);
+                                    }
+                                    return Err(anyhow::Error::new(
+                                        zuse_rpc::RpcError::Capability(
+                                            "workspace_not_found".into(),
+                                        ),
+                                    ));
+                                }
+                                let value = self
+                                    .fetch_workspace_for_read(&token, id, organization.as_deref())
+                                    .await?;
+                                (value, Some(Err(error)), Some(history), viewport_has_head)
+                            }
+                        }
+                    };
+                let mut command_metadata = workspace_value
+                    .get("workspace")
+                    .unwrap_or(&workspace_value)
+                    .clone();
+                let mut workspace: Workspace =
+                    serde_json::from_value(workspace_value["workspace"].clone())
+                        .or_else(|_| serde_json::from_value(workspace_value.clone()))?;
                 if let Some(reference) = params["toolBlobRef"].as_str() {
                     let offset = params["offset"]
                         .as_u64()
@@ -2256,64 +2363,145 @@ impl CloudApi {
                             &query,
                         )
                         .await?;
-                    break 'history json!({"accountId":account,"workspace":workspace,"commandDeliveryMode":command_metadata["commandDeliveryMode"],"commandAdmissionVersion":command_metadata["commandAdmissionVersion"],"queueRunSelectionVersion":command_metadata["queueRunSelectionVersion"],"messageAttachmentLimit":command_metadata["messageAttachmentLimit"],"taskCommandCanEdit":command_metadata["taskCommandCanEdit"],"toolOutput":output});
+                    let mut reply = history_base_reply(&account, &workspace, &command_metadata);
+                    reply["toolOutput"] = output;
+                    break 'history reply;
                 }
                 ensure!(
                     workspace.rpc_protocol.as_deref()
                         == Some(zuse_protocol::cloud_gateway::RUST_RPC),
                     "This workspace requires a runtime update."
                 );
-                let session = params["sessionId"]
-                    .as_str()
-                    .unwrap_or(&workspace.initial_session_id);
-                let before = params["beforeSequence"].as_i64();
-                ensure!(
-                    before.is_none_or(|n| n > 0 && n < 9_007_199_254_740_991),
-                    "Invalid history cursor."
-                );
-                let history = self.history.clone().with_scope(
-                    &organization
-                        .as_ref()
-                        .map(|org| format!("organization:{org}"))
-                        .unwrap_or_else(|| "personal".into()),
-                )?;
-                #[cfg(not(target_arch = "wasm32"))]
-                let history = {
-                    if self.hosted {
-                        history
-                    } else {
-                        native_history_cache_root()
-                            .and_then(|root| history.with_page_cache(&root, &account).ok())
-                            .unwrap_or(history)
-                    }
+                let session = requested_session
+                    .unwrap_or(&workspace.initial_session_id)
+                    .to_owned();
+                let session = session.as_str();
+                let history = match history_preloaded {
+                    Some(history) => history,
+                    None => self.scoped_history_reader(&account, organization.as_deref())?,
                 };
-                let mut query = before
-                    .map(|n| vec![("beforeSequence".into(), (n + 1).to_string())])
-                    .unwrap_or_default();
-                #[cfg(not(target_arch = "wasm32"))]
-                query.push(("cacheProjection".into(), "true".into()));
                 // This read has no provider dependency. An admitted command is
                 // explicitly different from a guest transcript/cursor.
-                if let Ok(saved) = self
-                    .request_scoped(
-                        &token,
-                        &[
-                            "v1",
-                            "cloud",
-                            "workspaces",
-                            id,
-                            "sessions",
-                            session,
-                            "task-history",
-                        ],
-                        None,
-                        organization.as_deref(),
-                        &query,
-                    )
-                    .await
-                {
+                let query = task_history_query(before, !cfg!(target_arch = "wasm32"));
+                let saved_result = match saved_override {
+                    Some(res) => res,
+                    None => {
+                        self.request_scoped(
+                            &token,
+                            &[
+                                "v1",
+                                "cloud",
+                                "workspaces",
+                                id,
+                                "sessions",
+                                session,
+                                "task-history",
+                            ],
+                            None,
+                            organization.as_deref(),
+                            &query,
+                        )
+                        .await
+                    }
+                };
+                let mut saved_result = saved_result;
+                if let Ok(saved) = &saved_result {
+                    if saved["source"] == "not-modified" {
+                        let parsed = (
+                            saved["runtimeGeneration"].as_i64(),
+                            serde_json::from_value::<zuse_cloud_projection::Cursor>(
+                                saved["cursor"].clone(),
+                            )
+                            .ok(),
+                        );
+                        let mut reauthorized = None;
+                        if let (Some(generation), Some(cursor)) = &parsed {
+                            #[cfg(not(target_arch = "wasm32"))]
+                            if !self.hosted {
+                                reauthorized = history
+                                    .reauthorize_saved_head(
+                                        &token,
+                                        id,
+                                        session,
+                                        *generation,
+                                        cursor,
+                                    )
+                                    .ok()
+                                    .flatten();
+                            }
+                        }
+                        if viewport_has_head {
+                            let mut reply =
+                                history_base_reply(&account, &workspace, &command_metadata);
+                            reply["source"] = json!("postgres");
+                            reply["notModified"] = json!(true);
+                            reply["savedConfig"] = saved["savedConfig"].clone();
+                            reply["runtimeGeneration"] = saved["runtimeGeneration"].clone();
+                            reply["cursor"] = saved["cursor"].clone();
+                            reply["sessionId"] = json!(session);
+                            reply["commandAdmissions"] = saved["commandAdmissions"].clone();
+                            reply["registeredConversations"] =
+                                saved["registeredConversations"].clone();
+                            reply["queuePaused"] = saved["queuePaused"].clone();
+                            break 'history reply;
+                        } else if let Some(mut head) = reauthorized.filter(|head| {
+                            params["incremental"] == true || head.older_message_sequence.is_none()
+                        }) {
+                            if !saved["savedConfig"].is_null() {
+                                zuse_model::cloud::overlay_saved_config(
+                                    &mut head,
+                                    session,
+                                    &saved["savedConfig"],
+                                );
+                            }
+                            let mut reply =
+                                history_base_reply(&account, &workspace, &command_metadata);
+                            reply["head"] = serde_json::to_value(head)?;
+                            reply["source"] = json!("postgres");
+                            reply["commandAdmissions"] = saved["commandAdmissions"].clone();
+                            reply["registeredConversations"] =
+                                saved["registeredConversations"].clone();
+                            reply["queuePaused"] = saved["queuePaused"].clone();
+                            reply["historyPage"] = json!(false);
+                            reply["requestedBefore"] = Value::Null;
+                            break 'history reply;
+                        } else {
+                            // Local cache entry was absent/evicted and the viewport lacks a head:
+                            // fetch once without known-cursor validators. Ask for the
+                            // workspace again so the reply reflects current permissions.
+                            let mut retry_query = query.clone();
+                            retry_query.push(("includeWorkspace".into(), "true".into()));
+                            saved_result = self
+                                .request_scoped(
+                                    &token,
+                                    &[
+                                        "v1",
+                                        "cloud",
+                                        "workspaces",
+                                        id,
+                                        "sessions",
+                                        session,
+                                        "task-history",
+                                    ],
+                                    None,
+                                    organization.as_deref(),
+                                    &retry_query,
+                                )
+                                .await;
+                            if let Ok(retry) = &saved_result {
+                                if let Ok(fresh) =
+                                    serde_json::from_value::<Workspace>(retry["workspace"].clone())
+                                {
+                                    workspace = fresh;
+                                    command_metadata = retry["workspace"].clone();
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Ok(saved) = saved_result {
                     #[cfg(not(target_arch = "wasm32"))]
-                    if saved["cacheProjection"].is_object() {
+                    if saved["cacheProjection"].is_object() && saved["source"] != "runtime" {
                         let _ = history.cache_projection(&token, &saved["cacheProjection"]);
                     }
                     if saved["source"] == "admission" {
@@ -2333,19 +2521,39 @@ impl CloudApi {
                                 saved["queuePaused"].as_bool().unwrap_or(false),
                             )?
                         };
-                        break 'history json!({"head":head,"accountId":account,"workspace":workspace,"commandDeliveryMode":command_metadata["commandDeliveryMode"],"commandAdmissionVersion":command_metadata["commandAdmissionVersion"],"queueRunSelectionVersion":command_metadata["queueRunSelectionVersion"],"messageAttachmentLimit":command_metadata["messageAttachmentLimit"],"taskCommandCanEdit":command_metadata["taskCommandCanEdit"],"source":"admission","admission":saved["admission"],"session":saved["session"],"commandAdmissions":saved["commandAdmissions"],"registeredConversations":saved["registeredConversations"],"queuePaused":saved["queuePaused"],"acceptedAt":saved["acceptedAt"]});
+                        let mut reply = history_base_reply(&account, &workspace, &command_metadata);
+                        reply["head"] = serde_json::to_value(head)?;
+                        reply["source"] = json!("admission");
+                        reply["admission"] = saved["admission"].clone();
+                        reply["session"] = saved["session"].clone();
+                        reply["commandAdmissions"] = saved["commandAdmissions"].clone();
+                        reply["registeredConversations"] = saved["registeredConversations"].clone();
+                        reply["queuePaused"] = saved["queuePaused"].clone();
+                        reply["acceptedAt"] = saved["acceptedAt"].clone();
+                        break 'history reply;
                     }
-                    if saved["source"] == "runtime"
-                        && (params["incremental"] == true
+                    if saved["source"] == "runtime" {
+                        let head = decode_runtime_head(&history, &token, before, &saved)?;
+                        if params["incremental"] == true
                             || before.is_some()
-                            || saved["head"]["olderMessageSequence"].is_null())
-                    {
-                        let head: Head = serde_json::from_value(saved["head"].clone())?;
-                        ensure!(
-                            before.is_none() || params["cursor"] == json!(head.cursor),
-                            "Saved history changed. Reopen the conversation to refresh it."
-                        );
-                        break 'history json!({"accountId":account,"workspace":workspace,"commandDeliveryMode":command_metadata["commandDeliveryMode"],"commandAdmissionVersion":command_metadata["commandAdmissionVersion"],"queueRunSelectionVersion":command_metadata["queueRunSelectionVersion"],"messageAttachmentLimit":command_metadata["messageAttachmentLimit"],"taskCommandCanEdit":command_metadata["taskCommandCanEdit"],"head":head,"source":"postgres","commandAdmissions":saved["commandAdmissions"],"registeredConversations":saved["registeredConversations"],"queuePaused":saved["queuePaused"],"historyPage":before.is_some(),"requestedBefore":before});
+                            || head.older_message_sequence.is_none()
+                        {
+                            ensure!(
+                                before.is_none() || params["cursor"] == json!(head.cursor),
+                                "Saved history changed. Reopen the conversation to refresh it."
+                            );
+                            let mut reply =
+                                history_base_reply(&account, &workspace, &command_metadata);
+                            reply["head"] = serde_json::to_value(head)?;
+                            reply["source"] = json!("postgres");
+                            reply["commandAdmissions"] = saved["commandAdmissions"].clone();
+                            reply["registeredConversations"] =
+                                saved["registeredConversations"].clone();
+                            reply["queuePaused"] = saved["queuePaused"].clone();
+                            reply["historyPage"] = json!(before.is_some());
+                            reply["requestedBefore"] = json!(before);
+                            break 'history reply;
+                        }
                     }
                 }
                 let mut head: Head = history
@@ -2367,10 +2575,16 @@ impl CloudApi {
                         reset: page.entries.into(),
                     };
                     head.older_message_sequence = page.older_message_sequence;
-                    break 'history json!({"accountId":account,"workspace":workspace,"commandDeliveryMode":command_metadata["commandDeliveryMode"],"commandAdmissionVersion":command_metadata["commandAdmissionVersion"],"queueRunSelectionVersion":command_metadata["queueRunSelectionVersion"],"messageAttachmentLimit":command_metadata["messageAttachmentLimit"],"taskCommandCanEdit":command_metadata["taskCommandCanEdit"],"head":head,"historyPage":true,"requestedBefore":before});
+                    let mut reply = history_base_reply(&account, &workspace, &command_metadata);
+                    reply["head"] = serde_json::to_value(head)?;
+                    reply["historyPage"] = json!(true);
+                    reply["requestedBefore"] = json!(before);
+                    break 'history reply;
                 }
                 if params["incremental"] == true {
-                    break 'history json!({"accountId":account,"workspace":workspace,"commandDeliveryMode":command_metadata["commandDeliveryMode"],"commandAdmissionVersion":command_metadata["commandAdmissionVersion"],"queueRunSelectionVersion":command_metadata["queueRunSelectionVersion"],"messageAttachmentLimit":command_metadata["messageAttachmentLimit"],"taskCommandCanEdit":command_metadata["taskCommandCanEdit"],"head":head});
+                    let mut reply = history_base_reply(&account, &workspace, &command_metadata);
+                    reply["head"] = serde_json::to_value(head)?;
+                    break 'history reply;
                 }
                 // Fully materialize saved pages for the existing transcript renderer, without opening an execution channel.
                 let mut entries = match &head.transcript.frame {
@@ -2399,7 +2613,9 @@ impl CloudApi {
                     reset: entries.into(),
                 };
                 head.older_message_sequence = None;
-                json!({"accountId":account,"workspace":workspace,"commandDeliveryMode":command_metadata["commandDeliveryMode"],"commandAdmissionVersion":command_metadata["commandAdmissionVersion"],"queueRunSelectionVersion":command_metadata["queueRunSelectionVersion"],"messageAttachmentLimit":command_metadata["messageAttachmentLimit"],"taskCommandCanEdit":command_metadata["taskCommandCanEdit"],"head":head})
+                let mut reply = history_base_reply(&account, &workspace, &command_metadata);
+                reply["head"] = serde_json::to_value(head)?;
+                reply
             }
             CLEANUP_MIRROR => {
                 ensure!(
@@ -2549,6 +2765,101 @@ fn pull_request_link_error(code: Option<&str>, status: u16) -> &'static str {
         _ if status == 404 => "Linking pull requests isn't available on this cloud service yet.",
         _ => "Pull request links are unavailable right now. Try again.",
     }
+}
+
+impl CloudApi {
+    fn scoped_history_reader(
+        &self,
+        account: &str,
+        organization: Option<&str>,
+    ) -> Result<zuse_cloud_projection::reader::Reader> {
+        let history = self.history.clone().with_scope(
+            &organization
+                .map(|org| format!("organization:{org}"))
+                .unwrap_or_else(|| "personal".into()),
+        )?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let history = if self.hosted {
+            history
+        } else {
+            native_history_cache_root()
+                .and_then(|root| history.with_page_cache(&root, account).ok())
+                .unwrap_or(history)
+        };
+        Ok(history)
+    }
+
+    async fn fetch_workspace_for_read(
+        &self,
+        token: &str,
+        id: &str,
+        organization: Option<&str>,
+    ) -> Result<Value> {
+        self.request_scoped(
+            token,
+            &["v1", "cloud", "workspaces", id],
+            None,
+            organization,
+            &[],
+        )
+        .await
+        .map_err(|error| {
+            if error
+                .downcast_ref::<CloudHttpFailure>()
+                .is_some_and(|failure| failure.0 == reqwest::StatusCode::NOT_FOUND)
+            {
+                #[cfg(not(target_arch = "wasm32"))]
+                if !self.hosted {
+                    forget_native_workspace_history(id);
+                }
+                anyhow::Error::new(zuse_rpc::RpcError::Capability("workspace_not_found".into()))
+            } else {
+                error
+            }
+        })
+    }
+}
+
+fn task_history_query(before: Option<i64>, include_projection: bool) -> Vec<(String, String)> {
+    let mut query = before
+        .map(|n| vec![("beforeSequence".into(), (n + 1).to_string())])
+        .unwrap_or_default();
+    if include_projection {
+        query.push(("cacheProjection".into(), "true".into()));
+        if before.is_none() {
+            query.push(("projectionOnly".into(), "true".into()));
+        }
+    }
+    query
+}
+
+fn history_base_reply(account: &str, workspace: &Workspace, command_metadata: &Value) -> Value {
+    json!({
+        "accountId": account,
+        "workspace": workspace,
+        "commandDeliveryMode": command_metadata["commandDeliveryMode"],
+        "commandAdmissionVersion": command_metadata["commandAdmissionVersion"],
+        "queueRunSelectionVersion": command_metadata["queueRunSelectionVersion"],
+        "messageAttachmentLimit": command_metadata["messageAttachmentLimit"],
+        "taskCommandCanEdit": command_metadata["taskCommandCanEdit"],
+    })
+}
+
+fn decode_runtime_head(
+    history: &zuse_cloud_projection::reader::Reader,
+    token: &str,
+    before: Option<i64>,
+    saved: &Value,
+) -> Result<Head> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if before.is_none() && saved["head"].is_null() && saved["cacheProjection"].is_object() {
+        return history.cache_and_open_head(token, &saved["cacheProjection"]);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if saved["cacheProjection"].is_object() {
+        let _ = history.cache_projection(token, &saved["cacheProjection"]);
+    }
+    Ok(serde_json::from_value(saved["head"].clone())?)
 }
 
 /// Pull request ownership requests, scoped like the account feed so its
@@ -2916,6 +3227,418 @@ mod context_failure_tests {
             Some("cloud_lifecycle_runtime_update_required".into()),
         );
         assert!(update.to_string().contains("needs an update"));
+    }
+}
+
+#[cfg(test)]
+mod history_1rtt_tests {
+    use super::*;
+    use zuse_protocol::methods;
+
+    #[test]
+    fn opens_in_1rtt_deduplicates_projection_and_revalidates_known_cursor() {
+        const CHILD: &str = "ZUSE_TEST_HISTORY_1RTT_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            let keys = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .env("ZUSE_SECURE_CACHE_DIR", keys.path())
+                .env("ZUSE_CLOUD_HISTORY_CACHE_ROOT", root.path())
+                .env(CHILD, "1")
+                .args([
+                    "--exact",
+                    "cloud::history_1rtt_tests::opens_in_1rtt_deduplicates_projection_and_revalidates_known_cursor",
+                    "--nocapture",
+                ])
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            println!("{stdout}");
+            assert!(
+                output.status.success(),
+                "stdout:\n{stdout}\nstderr:\n{stderr}"
+            );
+            return;
+        }
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(run_matrix());
+    }
+
+    async fn run_matrix() {
+        use axum::{
+            Router,
+            extract::{OriginalUri, State},
+            response::IntoResponse,
+        };
+        use base64::Engine as _;
+        use std::sync::{
+            Mutex,
+            atomic::{AtomicBool, Ordering},
+        };
+        use zuse_cloud_projection::{TranscriptKey, reader::Reader};
+
+        #[derive(Clone)]
+        struct Server {
+            requests: Arc<Mutex<Vec<(String, String)>>>,
+            wire_bytes: Arc<Mutex<usize>>,
+            omit_workspace: Arc<AtomicBool>,
+            omit_head_when_projection_only: Arc<AtomicBool>,
+            saved_config: Arc<Mutex<Option<Value>>>,
+            workspace: Value,
+            head_value: Value,
+            projection: Value,
+        }
+
+        async fn handler(
+            State(server): State<Server>,
+            OriginalUri(uri): OriginalUri,
+        ) -> impl IntoResponse {
+            let path = uri.path().to_owned();
+            let query = uri.query().unwrap_or("").to_owned();
+            server
+                .requests
+                .lock()
+                .unwrap()
+                .push((path.clone(), query.clone()));
+            let body = if path == "/v1/cloud/workspaces/ws-1" {
+                json!({"workspace": server.workspace})
+            } else if path == "/v1/cloud/workspaces/ws-1/sessions/sess-1/task-history" {
+                let params: std::collections::HashMap<String, String> =
+                    reqwest::Url::parse(&format!("http://localhost/?{query}"))
+                        .unwrap()
+                        .query_pairs()
+                        .into_owned()
+                        .collect();
+                let include_ws = params.get("includeWorkspace").is_some_and(|v| v == "true")
+                    && !server.omit_workspace.load(Ordering::SeqCst);
+                let known_match = params
+                    .get("knownGeneration")
+                    .and_then(|v| v.parse::<i64>().ok())
+                    == server.head_value["runtimeGeneration"].as_i64()
+                    && params.get("knownEpoch").map(String::as_str)
+                        == server.head_value["cursor"]["epoch"].as_str()
+                    && params
+                        .get("knownVersion")
+                        .and_then(|v| v.parse::<i64>().ok())
+                        == server.head_value["cursor"]["version"].as_i64();
+                let mut payload = if known_match {
+                    json!({
+                        "source": "not-modified",
+                        "sessionId": "sess-1",
+                        "runtimeGeneration": server.head_value["runtimeGeneration"],
+                        "cursor": server.head_value["cursor"],
+                        "beforeSequence": 2,
+                        "savedConfig": *server.saved_config.lock().unwrap(),
+                        "commandDeliveryMode": "server-admitted-v2",
+                        "commandAdmissionVersion": 2,
+                        "queueRunSelectionVersion": 1,
+                        "messageAttachmentLimit": 10,
+                        "taskCommandCanEdit": true,
+                        "registeredConversations": [],
+                        "queuePaused": false,
+                    })
+                } else {
+                    let projection_only = params.get("projectionOnly").is_some_and(|v| v == "true")
+                        && server.omit_head_when_projection_only.load(Ordering::SeqCst);
+                    if projection_only {
+                        json!({
+                            "source": "runtime",
+                            "beforeSequence": 2,
+                            "olderMessageSequence": null,
+                            "cacheProjection": server.projection,
+                            "commandDeliveryMode": "server-admitted-v2",
+                            "commandAdmissionVersion": 2,
+                            "queueRunSelectionVersion": 1,
+                            "messageAttachmentLimit": 10,
+                            "taskCommandCanEdit": true,
+                            "registeredConversations": [],
+                            "queuePaused": false,
+                        })
+                    } else {
+                        json!({
+                            "source": "runtime",
+                            "head": server.head_value,
+                            "beforeSequence": 2,
+                            "olderMessageSequence": null,
+                            "cacheProjection": server.projection,
+                            "commandDeliveryMode": "server-admitted-v2",
+                            "commandAdmissionVersion": 2,
+                            "queueRunSelectionVersion": 1,
+                            "messageAttachmentLimit": 10,
+                            "taskCommandCanEdit": true,
+                            "registeredConversations": [],
+                            "queuePaused": false,
+                        })
+                    }
+                };
+                if include_ws {
+                    payload["workspace"] = server.workspace.clone();
+                }
+                payload
+            } else {
+                return (
+                    axum::http::StatusCode::NOT_FOUND,
+                    axum::Json(json!({"error":"not_found"})),
+                );
+            };
+            let serialized = serde_json::to_vec(&body).unwrap();
+            *server.wire_bytes.lock().unwrap() = serialized.len();
+            (axum::http::StatusCode::OK, axum::Json(body))
+        }
+
+        let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([7u8; 32]);
+        let key = TranscriptKey::parse(&encoded).unwrap();
+        let workspace = json!({
+            "workspaceId": "ws-1",
+            "chatId": "sess-1",
+            "initialSessionId": "sess-1",
+            "branch": "feature/nbr",
+            "state": "paused",
+            "desiredState": "paused",
+            "statusCode": "paused",
+            "revision": 1,
+            "rpcProtocol": zuse_protocol::cloud_gateway::RUST_RPC,
+            "commandDeliveryMode": "server-admitted-v2",
+            "commandAdmissionVersion": 2,
+            "queueRunSelectionVersion": 1,
+            "messageAttachmentLimit": 10,
+            "taskCommandCanEdit": true
+        });
+        let long_text = "Detailed transcript summary ".repeat(40);
+        let transcript = zuse_model::TranscriptUpdate {
+            frame: zuse_model::TranscriptFrame::Reset {
+                reset: vec![zuse_model::SessionMessageEntry {
+                    id: "msg-1".into(),
+                    role: zuse_model::MessageRole::Assistant,
+                    parts: vec![zuse_model::MessagePart::Text {
+                        id: "p-1".into(),
+                        text: long_text,
+                    }],
+                    created_at: 1,
+                    device_id: "runtime".into(),
+                    status: None,
+                    continuation_of: None,
+                    duration_ms: None,
+                }]
+                .into(),
+            },
+            context_usage: None,
+            replay_baseline: None,
+        };
+        let head_value = json!({
+            "schemaVersion": 1,
+            "payloadFormat": zuse_cloud_projection::FORMAT,
+            "workspaceId": "ws-1",
+            "sessionId": "sess-1",
+            "runtimeGeneration": 3,
+            "cursor": {"epoch": "ep-1", "version": 5},
+            "chat": {
+                "id": "sess-1",
+                "deviceId": "runtime",
+                "title": "NBR chat",
+                "archived": false,
+                "cwd": "/repo",
+                "branch": "feature/nbr",
+                "checkoutId": null,
+                "config": zuse_protocol::ChatConfig {
+                    harness: zuse_protocol::HarnessId::Codex,
+                    model: Some("gpt-initial".into()),
+                    reasoning: Some(zuse_protocol::ReasoningLevel::Medium),
+                    model_options: Default::default(),
+                    sandbox: zuse_protocol::SandboxLevel::WorkspaceWrite,
+                    plan: false,
+                },
+                "lastMessagePreview": null,
+                "lastMessageAt": null,
+                "createdAt": "2026-10-23T00:00:00Z"
+            },
+            "conversations": [],
+            "transcript": transcript,
+            "queue": [],
+            "queuePaused": false,
+            "olderMessageSequence": null
+        });
+        let head: Head = serde_json::from_value(head_value.clone()).unwrap();
+        let upload = key
+            .seal("ws-1", "sess-1", &head.cursor, None, &head)
+            .unwrap();
+        let projection = json!({
+            "workspaceId": "ws-1",
+            "sessionId": "sess-1",
+            "cursor": head.cursor,
+            "beforeSequence": null,
+            "ciphertext": upload.ciphertext,
+            "transcriptKey": encoded
+        });
+
+        let server = Server {
+            requests: Arc::default(),
+            wire_bytes: Arc::default(),
+            omit_workspace: Arc::new(AtomicBool::new(false)),
+            omit_head_when_projection_only: Arc::new(AtomicBool::new(false)),
+            saved_config: Arc::new(Mutex::new(None)),
+            workspace,
+            head_value,
+            projection,
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().fallback(handler).with_state(server.clone());
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let api = CloudApi::new(&origin).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let account = crate::account::Account::fixture_signed_in(
+            directory.path(),
+            crate::account::API_URL.into(),
+            "acct-1",
+        );
+        let auth = Auth::new(crate::auth::AuthConfig::new(&origin, directory.path()))
+            .with_account(Some(account));
+
+        // Baseline: duplicate head + projection (omit_head_when_projection_only = false).
+        let baseline = api
+            .handle(
+                &auth,
+                methods::CLOUD_HISTORY,
+                json!({"workspaceId":"ws-1","sessionId":"sess-1","incremental":true}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(baseline["source"], "postgres");
+        let baseline_reqs = server.requests.lock().unwrap().len();
+        assert_eq!(baseline_reqs, 1, "expected 1 HTTP RTT on initial open");
+        let duplicate_bytes = *server.wire_bytes.lock().unwrap();
+
+        // Clear PageCache so the next read tests `projectionOnly=true` fresh decoding.
+        let root =
+            std::path::PathBuf::from(std::env::var_os("ZUSE_CLOUD_HISTORY_CACHE_ROOT").unwrap());
+        Reader::clear_native_cache(&root).unwrap();
+        server.requests.lock().unwrap().clear();
+        server
+            .omit_head_when_projection_only
+            .store(true, Ordering::SeqCst);
+
+        let dedup = api
+            .handle(
+                &auth,
+                methods::CLOUD_HISTORY,
+                json!({"workspaceId":"ws-1","sessionId":"sess-1","incremental":true}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dedup["source"], "postgres");
+        assert_eq!(dedup["head"]["cursor"], head_value_cursor(&head));
+        assert_eq!(server.requests.lock().unwrap().len(), 1);
+        let dedup_bytes = *server.wire_bytes.lock().unwrap();
+        assert!(
+            dedup_bytes < duplicate_bytes,
+            "dedup_bytes={dedup_bytes} duplicate_bytes={duplicate_bytes}"
+        );
+
+        // Next read (engine-cached knownCursor without viewport knownCursor) gets 304/not-modified
+        // and applies `savedConfig` onto the reauthorized local head.
+        *server.saved_config.lock().unwrap() = Some(json!({
+            "harness": "codex",
+            "model": "gpt-updated",
+            "reasoning": "high",
+            "sandbox": "workspace-write"
+        }));
+        server.requests.lock().unwrap().clear();
+        let reauthorized = api
+            .handle(
+                &auth,
+                methods::CLOUD_HISTORY,
+                json!({"workspaceId":"ws-1","sessionId":"sess-1","incremental":true}),
+            )
+            .await
+            .unwrap();
+        assert!(reauthorized["notModified"].is_null());
+        assert_eq!(
+            reauthorized["head"]["chat"]["config"]["model"],
+            "gpt-updated"
+        );
+        assert_eq!(server.requests.lock().unwrap().len(), 1);
+        let engine_not_modified_bytes = *server.wire_bytes.lock().unwrap();
+        assert!(engine_not_modified_bytes < dedup_bytes);
+
+        // A full-history read needs every page, so the engine's cached cursor
+        // must not turn it into a head-only `not-modified` reply.
+        server.requests.lock().unwrap().clear();
+        let full = api
+            .handle(
+                &auth,
+                methods::CLOUD_HISTORY,
+                json!({"workspaceId":"ws-1","sessionId":"sess-1"}),
+            )
+            .await
+            .unwrap();
+        assert!(full["notModified"].is_null());
+        assert!(
+            server
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(_, query)| !query.contains("knownGeneration")),
+            "full-history reads must not send the engine's cached validator"
+        );
+
+        // Next read with explicit viewport `knownCursor` returns `notModified: true`.
+        server.requests.lock().unwrap().clear();
+        let viewport_not_modified = api
+            .handle(
+                &auth,
+                methods::CLOUD_HISTORY,
+                json!({
+                    "workspaceId": "ws-1",
+                    "sessionId": "sess-1",
+                    "incremental": true,
+                    "knownCursor": {"runtimeGeneration": 3, "epoch": "ep-1", "version": 5}
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(viewport_not_modified["notModified"], true);
+        assert_eq!(viewport_not_modified["savedConfig"]["model"], "gpt-updated");
+        assert_eq!(server.requests.lock().unwrap().len(), 1);
+        let not_modified_wire_bytes = *server.wire_bytes.lock().unwrap();
+
+        // If native cache was cleared and viewport did NOT pass knownCursor, no stale loop occurs:
+        // even if server didn't match (not-modified won't trigger because engine has no cached cursor).
+        // Simulate race where cache disappears after query: clear before reply isn't needed if we
+        // test fallback on older server omitting `workspace` in task-history.
+        server.omit_workspace.store(true, Ordering::SeqCst);
+        server.requests.lock().unwrap().clear();
+        let fallback = api
+            .handle(
+                &auth,
+                methods::CLOUD_HISTORY,
+                json!({"workspaceId":"ws-1","sessionId":"sess-1","incremental":true}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(fallback["head"]["cursor"], head_value_cursor(&head));
+        assert_eq!(
+            server.requests.lock().unwrap().len(),
+            2,
+            "legacy server without workspace should fall back to workspace GET"
+        );
+
+        println!(
+            "MEASURED_PR4 duplicate_bytes={duplicate_bytes} dedup_bytes={dedup_bytes} not_modified_bytes={not_modified_wire_bytes} rtt_open=1"
+        );
+        task.abort();
+    }
+
+    fn head_value_cursor(head: &Head) -> Value {
+        json!(head.cursor)
     }
 }
 
