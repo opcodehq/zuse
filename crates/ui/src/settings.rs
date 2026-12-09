@@ -34,6 +34,7 @@ mod managed_access;
 pub mod notifications;
 pub mod pairing;
 pub mod plugins;
+pub mod pull_requests;
 pub mod shortcuts;
 pub(crate) mod skills;
 mod theme_community;
@@ -1228,6 +1229,8 @@ pub struct UiSettings {
     /// Which of a chat's pull requests get auto-fix without being asked;
     /// pushed to every connected host as its default for new watches.
     pub pr_auto_fix: zuse_protocol::pr_watch::PrAutoFixScope,
+    /// Settings → Pull requests.
+    pub pull_requests: zuse_protocol::pull_request_settings::PullRequestSettings,
     #[serde(default)]
     pub cloud_desktop_enabled: bool,
     pub right_pane_width: f32,
@@ -1423,6 +1426,7 @@ impl Default for UiSettings {
             files_panel_width: FILES_PANEL_DEFAULT,
             agent_update_notifications: false,
             pr_auto_fix: Default::default(),
+            pull_requests: Default::default(),
             cloud_desktop_enabled: false,
             right_pane_width: RIGHT_PANE_DEFAULT,
             pull_request_pane_width: PULL_REQUEST_PANE_DEFAULT,
@@ -2348,6 +2352,7 @@ impl UiSettings {
             files_panel_width,
             agent_update_notifications,
             pr_auto_fix,
+            pull_requests,
             cloud_desktop_enabled,
             right_pane_width,
             pull_request_pane_width,
