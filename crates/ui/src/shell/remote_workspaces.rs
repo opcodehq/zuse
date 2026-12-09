@@ -2741,6 +2741,92 @@ mod tests {
         }
     }
 
+    fn drain(requests: &mut tokio::sync::mpsc::Receiver<String>) -> Vec<serde_json::Value> {
+        std::iter::from_fn(|| requests.try_recv().ok())
+            .filter_map(|frame| serde_json::from_str(&frame).ok())
+            .collect()
+    }
+
+    /// Row actions (open, rename, pin, archive) and a side panel on another
+    /// computer's chat reach that computer's engine, never this computer's.
+    #[gpui::test]
+    fn row_and_panel_actions_reach_the_rows_own_computer(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        cx.update(gpui_tokio::init);
+        let (_dir, root, server, cx) = composer_menu_fixture(cx);
+        seed_server_chat(&server, cx);
+        let (mut on_server, _server_replies) = hold_server_engine(&server, cx);
+        let (mut on_root, _root_replies) = hold_server_engine(&root, cx);
+        settings_redraw(cx);
+        drain(&mut on_server);
+        drain(&mut on_root);
+        let mentions_chat = |frames: &[serde_json::Value]| {
+            frames
+                .iter()
+                .any(|frame| frame.to_string().contains("server-chat"))
+        };
+
+        // Open: the row's computer comes to the front at that chat.
+        cx.update(|_, cx| {
+            root.update(cx, |root, cx| {
+                root.open_computer_chat(
+                    ComputerRow {
+                        computer: "server".into(),
+                        row: RowId::Chat("server-chat".into()),
+                    },
+                    cx,
+                )
+            })
+        });
+        settings_redraw(cx);
+        root.read_with(cx, |root, cx| {
+            assert_eq!(root.computers.focus(), Some(1));
+            assert_eq!(
+                root.computers.remote()[1].state.read(cx).selected_chat.as_deref(),
+                Some("server-chat")
+            );
+            assert_ne!(
+                root.state.read(cx).selected_chat.as_deref(),
+                Some("server-chat")
+            );
+        });
+
+        // Rename, pin and archive, as the row's menu sends them.
+        server.update(cx, |server, cx| {
+            server.mutate(
+                serde_json::json!({"op": "renameChat", "chatId": "server-chat", "title": "Renamed"}),
+                cx,
+            );
+            server.set_chat_pinned("server-chat".into(), true, cx);
+            server.archive_chat("server-chat".into(), cx);
+        });
+        settings_redraw(cx);
+        let sent = drain(&mut on_server);
+        let ops: Vec<_> = sent
+            .iter()
+            .filter_map(|frame| frame["params"]["op"].as_str())
+            .collect();
+        assert!(ops.contains(&"renameChat"), "{sent:?}");
+        assert!(ops.contains(&"setChatArchived"), "{sent:?}");
+        assert!(mentions_chat(&sent));
+        assert!(
+            !mentions_chat(&drain(&mut on_root)),
+            "nothing about the other computer's chat reaches this computer"
+        );
+
+        // A side panel on that chat reads through its computer too.
+        cx.update(|window, cx| {
+            server.update(cx, |server, cx| server.toggle_files_panel(window, cx))
+        });
+        settings_redraw(cx);
+        let _ = drain(&mut on_server);
+        assert!(!mentions_chat(&drain(&mut on_root)));
+    }
+
     #[gpui::test]
     fn a_cloud_chat_draft_blocks_removing_its_computer(cx: &mut TestAppContext) {
         let (_dir, runtime, _, root, mut cx) = saved_computers_fixture(cx);
