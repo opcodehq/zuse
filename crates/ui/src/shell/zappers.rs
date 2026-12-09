@@ -453,7 +453,7 @@ impl Shell {
                 .and_then(|index| self.computers.remote().get(index))
                 .map_or_else(
                     || self.creating_zapper(),
-                    |workspace| workspace.shell.read(cx).creating_zapper(),
+                    |workspace| workspace.surface.read(cx).creating_zapper(),
                 )
     }
 

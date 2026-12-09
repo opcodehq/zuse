@@ -1463,7 +1463,7 @@ impl Shell {
         let catalog = self.sidebar_project_spaces(cx);
         if let Some(index) = self.computers.focus() {
             self.computers.remote()[index]
-                .shell
+                .surface
                 .clone()
                 .update(cx, |shell, cx| {
                     shell.sidebar_project_catalog = catalog;

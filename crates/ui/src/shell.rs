@@ -5962,7 +5962,7 @@ impl Shell {
     pub fn prepare_window_close(&mut self, cx: &mut Context<Self>) -> bool {
         for (index, workspace) in self.computers.remote().iter().enumerate() {
             if !workspace
-                .shell
+                .surface
                 .update(cx, |shell, cx| shell.prepare_window_close(cx))
             {
                 self.computers.set_focus(Some(index));
@@ -5993,7 +5993,7 @@ impl Shell {
     pub fn close_active_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(index) = self.computers.focus() {
             return self.computers.remote()[index]
-                .shell
+                .surface
                 .update(cx, |shell, cx| shell.close_active_surface(window, cx));
         }
         // The Pull requests route's pane holds pull request tabs instead.
@@ -6036,7 +6036,7 @@ impl Shell {
     pub fn prepare_quit(&mut self, cx: &mut Context<Self>) -> bool {
         for (index, workspace) in self.computers.remote().iter().enumerate() {
             if !workspace
-                .shell
+                .surface
                 .update(cx, |shell, cx| shell.prepare_quit(cx))
             {
                 self.computers.set_focus(Some(index));
@@ -7999,7 +7999,7 @@ impl Shell {
         if !self.computers.remote().is_empty() && self.computer_jump_hints != visible {
             self.computer_jump_hints = visible;
             for workspace in self.computers.remote() {
-                workspace.shell.update(cx, |shell, cx| {
+                workspace.surface.update(cx, |shell, cx| {
                     shell.jump_hints = visible;
                     cx.notify();
                 });

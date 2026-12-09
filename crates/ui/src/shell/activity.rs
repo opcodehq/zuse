@@ -405,13 +405,13 @@ impl Shell {
                 .find(|workspace| {
                     remote_chat.as_ref().is_none_or(|key| workspace.key == *key)
                         && workspace
-                            .shell
+                            .surface
                             .read(cx)
                             .active_sidebar_pin_profile_key(cx)
                             .as_deref()
                             == Some(&payload.profile_key)
                 })
-                .map(|workspace| workspace.shell.clone());
+                .map(|workspace| workspace.surface.clone());
             if let Some(owner) = owner {
                 owner.update(cx, |shell, cx| {
                     shell.drop_payload_on_activity_shelf(payload, shelf, cx)

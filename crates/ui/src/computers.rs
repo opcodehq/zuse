@@ -301,7 +301,7 @@ impl Freshness {
 /// Another computer, with the surface shell that draws its chat.
 pub(crate) struct RemoteComputer {
     connection: ComputerConnection,
-    pub(crate) shell: Entity<Shell>,
+    pub(crate) surface: Entity<Shell>,
     _observation: Subscription,
 }
 
@@ -318,7 +318,7 @@ impl RemoteComputer {
         let observation = cx.observe(&shell, |_, _, cx| cx.notify());
         Self {
             connection: ComputerConnection::new(key, label, state, recipe),
-            shell,
+            surface: shell,
             _observation: observation,
         }
     }
@@ -552,25 +552,25 @@ impl Computers {
         if let Some(local) = self.local.state.read(cx).local_device_id.clone() {
             seen.insert(local, None);
         }
-        let mut selected = self.focused().map(|remote| remote.shell.clone());
+        let mut selected = self.focused().map(|remote| remote.surface.clone());
         let previous = self.remote.len();
         self.remote.retain(|remote| {
             let Some(device) = remote.verified_device(cx).map(str::to_owned) else {
                 return true;
             };
             if let Some(existing) = seen.get(&device) {
-                if selected.as_ref() == Some(&remote.shell) {
+                if selected.as_ref() == Some(&remote.surface) {
                     selected = existing.clone();
                 }
                 return false;
             }
-            seen.insert(device, Some(remote.shell.clone()));
+            seen.insert(device, Some(remote.surface.clone()));
             true
         });
         self.focus = selected.and_then(|selected| {
             self.remote
                 .iter()
-                .position(|remote| remote.shell == selected)
+                .position(|remote| remote.surface == selected)
         });
         self.remote.len() != previous
     }
