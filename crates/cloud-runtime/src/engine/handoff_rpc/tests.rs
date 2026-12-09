@@ -225,7 +225,9 @@ fn request() -> wire::CloudImportRequest {
 async fn a_device_chat_is_restored_imported_and_completed_here() {
     let world = world("session-cloud").await;
     let engine = world.core.rpc_service();
-    let received = import(&engine, &world.fake, &mut ready(), &request()).await.unwrap();
+    let received = import(&engine, &world.fake, &mut ready(), &request())
+        .await
+        .unwrap();
     assert_eq!(received.branch.as_deref(), Some("feature"));
     assert_eq!(
         world.fake.completed.lock().unwrap().as_slice(),
@@ -259,7 +261,9 @@ async fn a_device_chat_is_restored_imported_and_completed_here() {
     assert_eq!(entries.len(), 3);
     assert!(entries.iter().all(|e| e.device_id == world.core.device_id));
     // A retried import (the completion was lost) changes nothing.
-    import(&engine, &world.fake, &mut ready(), &request()).await.unwrap();
+    import(&engine, &world.fake, &mut ready(), &request())
+        .await
+        .unwrap();
     assert_eq!(world.fake.completed.lock().unwrap().len(), 2);
     let entries = world
         .core
@@ -276,7 +280,9 @@ async fn a_device_chat_is_restored_imported_and_completed_here() {
 async fn only_the_handoff_held_for_this_conversation_is_received() {
     let world = world("another-session").await;
     let engine = world.core.rpc_service();
-    let error = import(&engine, &world.fake, &mut ready(), &request()).await.unwrap_err();
+    let error = import(&engine, &world.fake, &mut ready(), &request())
+        .await
+        .unwrap_err();
     assert_eq!(error.to_string(), "runtime_handoff_conversation_mismatch");
     assert!(world.fake.completed.lock().unwrap().is_empty());
     // Nothing was touched.
@@ -309,7 +315,10 @@ async fn a_chat_arriving_while_the_checkout_is_still_being_cloned_waits_for_it()
         .unwrap();
     preparation.await.unwrap();
     assert_eq!(received.branch.as_deref(), Some("feature"));
-    assert_eq!(git(&world.checkout, &["branch", "--show-current"]), "feature");
+    assert_eq!(
+        git(&world.checkout, &["branch", "--show-current"]),
+        "feature"
+    );
     assert_eq!(
         world.fake.completed.lock().unwrap().as_slice(),
         [(HANDOFF.to_owned(), "session-cloud".to_owned())]
@@ -326,8 +335,14 @@ async fn a_checkout_that_fails_to_prepare_fails_the_import_with_the_reason() {
         .await
         .unwrap_err()
         .to_string();
-    assert!(error.contains("couldn't prepare the project's checkout"), "{error}");
-    assert!(error.contains("runtime_repository_command_failed"), "{error}");
+    assert!(
+        error.contains("couldn't prepare the project's checkout"),
+        "{error}"
+    );
+    assert!(
+        error.contains("runtime_repository_command_failed"),
+        "{error}"
+    );
     assert!(world.fake.completed.lock().unwrap().is_empty());
     // Still preparing past the wait: a clear "try again", not a Git error.
     let (_state, mut checkout) = tokio::sync::watch::channel(Checkout::Preparing);

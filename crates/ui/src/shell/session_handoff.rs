@@ -697,7 +697,10 @@ impl Shell {
                 // Anything else is read again from the engine.
                 this.state.update(cx, |state, _| {
                     let previous = state.chat_moved(&chat_id).cloned();
-                    match done.as_ref().and_then(|done| finished_move(previous, done, back)) {
+                    match done
+                        .as_ref()
+                        .and_then(|done| finished_move(previous, done, back))
+                    {
                         Some(entry) => {
                             state.chat_moves.insert(chat_id.clone(), Some(entry));
                         }
@@ -870,7 +873,11 @@ fn seam(
 
 /// The record of a move that just finished, from what was recorded before
 /// and its last step. `None` when it can't be told: read it again.
-fn finished_move(previous: Option<LocalMove>, done: &MoveProgress, back: bool) -> Option<LocalMove> {
+fn finished_move(
+    previous: Option<LocalMove>,
+    done: &MoveProgress,
+    back: bool,
+) -> Option<LocalMove> {
     if back {
         let mut entry = previous?;
         entry.returned_chat_id = Some(done.chat_id.clone()?);
@@ -917,7 +924,10 @@ fn replace_tab(tabs: &mut Vec<String>, from: &str, to: String) {
 
 /// Fill every chat of this computer's move from `LocalChatMoves`: chats it
 /// does not list did not move.
-fn apply_chat_moves(state: &mut crate::state::AppState, moves: std::collections::HashMap<String, LocalMove>) {
+fn apply_chat_moves(
+    state: &mut crate::state::AppState,
+    moves: std::collections::HashMap<String, LocalMove>,
+) {
     let local = state.local_device_id.clone();
     let ids: Vec<String> = state
         .chats
@@ -1008,6 +1018,119 @@ mod tests {
                 chat: "moved-1".into()
             }
         );
+    }
+
+    fn chat(id: &str, device: &str) -> zuse_protocol::Chat {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "deviceId": device, "title": "Fix login", "archived": false,
+            "cwd": "/code/app", "branch": null, "checkoutId": null, "config": null,
+            "lastMessagePreview": null, "lastMessageAt": null,
+            "createdAt": "2026-12-09T00:00:00Z"
+        }))
+        .unwrap()
+    }
+
+    fn state_with_chat() -> crate::state::AppState {
+        let mut state = crate::state::AppState::new();
+        state.local_device_id = Some("laptop".into());
+        state.chats = vec![chat("chat-a", "laptop"), chat("chat-b", "laptop")];
+        state
+    }
+
+    fn listed(state: &crate::state::AppState) -> Vec<String> {
+        state.visible_chats().map(|chat| chat.id.clone()).collect()
+    }
+
+    #[test]
+    fn a_chat_moving_to_cloud_keeps_the_only_row_and_one_row_after() {
+        let mut state = state_with_chat();
+        // Moving: the chat here stays listed; the new cloud chat waits.
+        let moving = LocalMove {
+            moving: true,
+            ..entry()
+        };
+        apply_chat_moves(
+            &mut state,
+            std::collections::HashMap::from([("chat-a".to_owned(), moving)]),
+        );
+        assert_eq!(listed(&state), ["chat-a", "chat-b"]);
+        assert!(state.cloud_chat_shown_here("ws"));
+        assert_eq!(state.chat_moves.get("chat-b"), Some(&None));
+        // Done: the cloud chat is its row now, never a second one.
+        let done = MoveProgress {
+            handoff_id: Some("handoff_a".into()),
+            workspace_id: Some("ws".into()),
+            chat_id: Some("s".into()),
+            ..MoveProgress::at(MoveStage::Done)
+        };
+        let previous = state.chat_moved("chat-a").cloned();
+        let finished = finished_move(previous, &done, false).unwrap();
+        assert!(!finished.moving);
+        assert_eq!(finished.expected_account_id, "account");
+        state.chat_moves.insert("chat-a".into(), Some(finished));
+        assert_eq!(listed(&state), ["chat-b"]);
+        assert!(!state.cloud_chat_shown_here("ws"));
+        // Moved back: the chat that came back is its row; the cloud chat
+        // and the original stay out of the list.
+        let back = MoveProgress {
+            chat_id: Some("chat-c".into()),
+            ..MoveProgress::at(MoveStage::Done)
+        };
+        let previous = state.chat_moved("chat-a").cloned();
+        let returned = finished_move(previous, &back, true).unwrap();
+        assert_eq!(returned.returned_chat_id.as_deref(), Some("chat-c"));
+        state.chat_moves.insert("chat-a".into(), Some(returned));
+        assert_eq!(listed(&state), ["chat-b"]);
+        assert!(state.cloud_chat_shown_here("ws"));
+    }
+
+    #[test]
+    fn a_failed_move_keeps_the_chat_in_place_with_retry() {
+        let mut state = state_with_chat();
+        // The engine cleared its hold; the chat is listed and takes messages.
+        state.chat_moves.insert("chat-a".into(), None);
+        assert_eq!(listed(&state), ["chat-a", "chat-b"]);
+        assert_eq!(
+            seam(
+                false,
+                false,
+                None,
+                Some("The cloud computer couldn't prepare it.")
+            ),
+            Some(Seam::Failed {
+                label: "Couldn't move to Cloud".into(),
+                reason: "The cloud computer couldn't prepare it.".into(),
+            })
+        );
+        // Nothing to say once it is retried and running, or never failed.
+        assert_eq!(
+            seam(
+                true,
+                false,
+                Some(&MoveProgress::at(MoveStage::Uploading)),
+                None
+            ),
+            Some(Seam::Moving("Moving to Cloud…".into()))
+        );
+        assert_eq!(
+            seam(true, true, None, None),
+            Some(Seam::Moving("Moving back to this device…".into()))
+        );
+        assert_eq!(seam(false, false, None, None), None);
+    }
+
+    #[test]
+    fn the_moved_chat_tab_shows_where_it_continues_in_place() {
+        let mut tabs = vec!["chat-x".to_owned(), "chat-a".into(), "chat-y".into()];
+        replace_tab(&mut tabs, "chat-a", "cloud:ws".into());
+        assert_eq!(tabs, ["chat-x", "cloud:ws", "chat-y"]);
+        // Already open elsewhere: listed once.
+        let mut tabs = vec!["cloud:ws".to_owned(), "chat-a".into()];
+        replace_tab(&mut tabs, "chat-a", "cloud:ws".into());
+        assert_eq!(tabs, ["cloud:ws"]);
+        let mut tabs = vec!["chat-x".to_owned()];
+        replace_tab(&mut tabs, "chat-a", "cloud:ws".into());
+        assert_eq!(tabs, ["chat-x"]);
     }
 
     #[test]

@@ -2306,7 +2306,10 @@ pub fn rows_for_entry(
     // change when streaming flips off (chips).
     if !streaming
         && let Some(last) = rows.last_mut()
-        && !matches!(last.kind, RowKind::ForkMarker { .. } | RowKind::Moved { .. })
+        && !matches!(
+            last.kind,
+            RowKind::ForkMarker { .. } | RowKind::Moved { .. }
+        )
     {
         last.timestamp = Some(entry.created_at);
         last.copy_text = assistant_copy_text(entry);
@@ -14043,6 +14046,39 @@ mod tests {
                 .flatten()
                 .any(|tool| is_compaction_call(&tool.call));
             assert!(!folded, "{status:?} compact={compact}");
+        }
+    }
+
+    #[test]
+    fn a_moved_chat_reads_where_it_moved_as_a_divider() {
+        for (destination, back, label) in [
+            ("Cloud", false, "Moved to Cloud"),
+            ("Studio Linux", true, "Moved back to Studio Linux"),
+            ("", true, "Moved back to this device"),
+        ] {
+            let entry = SessionMessageEntry {
+                role: MessageRole::System,
+                ..assistant(
+                    "moved:chat",
+                    MessageStatus::Complete,
+                    vec![MessagePart::Moved {
+                        id: "moved:chat".into(),
+                        destination: destination.into(),
+                        back,
+                    }],
+                )
+            };
+            let rows = compaction_rows(&entry, false);
+            let labels: Vec<_> = rows
+                .iter()
+                .filter_map(|row| match &row.kind {
+                    RowKind::Moved { label } => Some(label.to_string()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(labels, [label]);
+            // A seam, not a message: no timestamp or copy strip under it.
+            assert!(rows.iter().all(|row| row.timestamp.is_none()));
         }
     }
 

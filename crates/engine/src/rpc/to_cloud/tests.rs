@@ -630,7 +630,10 @@ async fn a_chat_arriving_before_the_checkout_is_cloned_waits_for_it() {
     let done = run(&world).await;
     swap.await.unwrap();
     assert_eq!(done.stage, MoveStage::Done, "{:?}", done.error);
-    assert_eq!(git(&world.checkout, &["branch", "--show-current"]), "feature");
+    assert_eq!(
+        git(&world.checkout, &["branch", "--show-current"]),
+        "feature"
+    );
     assert_eq!(
         lines(git(&world.checkout, &["diff", "--cached", "--name-only"])),
         ["staged.rs"]
@@ -648,7 +651,10 @@ async fn a_folder_that_never_becomes_a_checkout_says_why() {
     assert_eq!(failed.stage, MoveStage::Failed);
     let reason = failed.error.unwrap();
     assert!(reason.contains("the folder is empty"), "{reason}");
-    assert!(reason.contains(&*world.checkout.to_string_lossy()), "{reason}");
+    assert!(
+        reason.contains(&*world.checkout.to_string_lossy()),
+        "{reason}"
+    );
     assert!(world.device.sessions.chat_move("local-chat").is_none());
 }
 
@@ -656,7 +662,10 @@ async fn a_folder_that_never_becomes_a_checkout_says_why() {
 fn a_folder_that_is_not_a_checkout_names_the_reason() {
     let temporary = tempfile::tempdir().unwrap();
     let missing = temporary.path().join("missing");
-    assert_eq!(receive::not_a_checkout(&missing), "the folder doesn't exist");
+    assert_eq!(
+        receive::not_a_checkout(&missing),
+        "the folder doesn't exist"
+    );
     let empty = temporary.path().join("empty");
     std::fs::create_dir(&empty).unwrap();
     assert_eq!(receive::not_a_checkout(&empty), "the folder is empty");
