@@ -326,13 +326,11 @@ const GEIST_MONO: [&[u8]; 8] = [
     include_bytes!("../assets/fonts/GeistMono-BoldItalic.ttf"),
 ];
 
-/// Font faces shared by the interface and SVG text-to-path conversion.
+/// Latin font faces shared by the interface and SVG text-to-path conversion.
+/// CJK faces come from `zuse_viewport::language_fonts::faces()`, which can grow
+/// after start-up on the web.
 pub(crate) fn bundled_font_faces() -> impl Iterator<Item = &'static [u8]> {
-    GEIST
-        .iter()
-        .chain(GEIST_MONO.iter())
-        .copied()
-        .chain(zuse_viewport::language_fonts::faces())
+    GEIST.iter().chain(GEIST_MONO.iter()).copied()
 }
 
 fn register_family(cx: &App, family: &UiFontFamily, faces: &'static [&'static [u8]]) -> bool {
