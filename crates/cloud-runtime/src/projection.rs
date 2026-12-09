@@ -2,6 +2,7 @@
 use crate::Authority;
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -15,10 +16,32 @@ use zuse_protocol::{
     usage::{CHECKPOINT_RECORD_LIMIT, CheckpointUsage, MeteredRecord},
 };
 
+const MAX_PG_ENTRY_BYTES: usize = 512 * 1024;
+
+#[derive(Clone)]
+struct PrefixSnapshot {
+    runtime_generation: i64,
+    cursor: Cursor,
+    entry_digests: Vec<Option<[u8; 32]>>,
+}
+
+fn entry_prefix_digests(entries: &[zuse_doc::SessionMessageEntry]) -> Vec<Option<[u8; 32]>> {
+    entries
+        .iter()
+        .map(|entry| {
+            serde_json::to_vec(entry).ok().and_then(|bytes| {
+                (bytes.len() <= MAX_PG_ENTRY_BYTES).then(|| Sha256::digest(&bytes).into())
+            })
+        })
+        .collect()
+}
+
 pub struct Publisher {
     database: PathBuf,
     key: TranscriptKey,
     observed: Mutex<HashMap<String, Vec<u8>>>,
+    published_prefixes: Mutex<HashMap<String, PrefixSnapshot>>,
+    pending_prefixes: Mutex<HashMap<String, PrefixSnapshot>>,
 }
 impl Publisher {
     pub fn open(database: &Path, encoded_key: &str) -> Result<Self> {
@@ -26,6 +49,8 @@ impl Publisher {
             database: database.into(),
             key: TranscriptKey::parse(encoded_key)?,
             observed: Mutex::new(HashMap::new()),
+            published_prefixes: Mutex::new(HashMap::new()),
+            pending_prefixes: Mutex::new(HashMap::new()),
         };
         publisher.connect()?.execute_batch("CREATE TABLE IF NOT EXISTS zuse_cloud_projection_outbox (session_id TEXT PRIMARY KEY,epoch TEXT NOT NULL,version INTEGER NOT NULL,fingerprint TEXT NOT NULL,uploads TEXT,next_index INTEGER NOT NULL DEFAULT 0); CREATE TABLE IF NOT EXISTS zuse_cloud_projection_usage (workspace_id TEXT NOT NULL, session_id TEXT NOT NULL, record_id TEXT NOT NULL, fingerprint TEXT NOT NULL, PRIMARY KEY(workspace_id,session_id,record_id));")?;
         Ok(publisher)
@@ -114,7 +139,20 @@ impl Publisher {
             if self.observed.lock().unwrap().get(id) == Some(&signature) {
                 continue;
             }
+            let prefix_dedup =
+                boot.extra.get("rustTaskHistoryPrefixDedup") == Some(&serde_json::json!(true));
             let entries = doc.read_entries()?;
+            let entry_digests = prefix_dedup.then(|| entry_prefix_digests(&entries));
+            let previous_prefix = if prefix_dedup {
+                self.published_prefixes
+                    .lock()
+                    .unwrap()
+                    .get(id)
+                    .filter(|snap| snap.runtime_generation == boot.runtime_generation)
+                    .cloned()
+            } else {
+                None
+            };
             let epoch = prior
                 .as_ref()
                 .map(|p| p.0.clone())
@@ -167,7 +205,22 @@ impl Publisher {
                 head.cursor.version <= 9_007_199_254_740_991,
                 "projection_cursor_exhausted"
             );
-            let uploads = zuse_cloud_projection::encode(head.clone(), &self.key)?;
+            let mut uploads = zuse_cloud_projection::encode(head.clone(), &self.key)?;
+            if let (Some(digests), Some(prev)) = (&entry_digests, &previous_prefix)
+                && let Some(older_limit) = uploads.get(1).and_then(|u| u.before_sequence)
+                && older_limit > 0
+            {
+                let limit = (older_limit as usize)
+                    .min(digests.len())
+                    .min(prev.entry_digests.len());
+                let matching = (0..limit)
+                    .take_while(|&i| digests[i].is_some() && digests[i] == prev.entry_digests[i])
+                    .count();
+                if matching > 0 && prev.cursor != head.cursor {
+                    uploads[0].preserved_prefix_cursor = Some(prev.cursor.clone());
+                    uploads[0].preserved_prefix_count = Some(matching as i64);
+                }
+            }
             tx.execute("INSERT INTO zuse_cloud_projection_outbox(session_id,epoch,version,fingerprint,uploads,next_index) VALUES(?1,?2,?3,?4,?5,0) ON CONFLICT(session_id) DO UPDATE SET version=excluded.version,fingerprint=excluded.fingerprint,uploads=excluded.uploads,next_index=0",params![id,head.cursor.epoch,head.cursor.version,fingerprint,serde_json::to_string(&uploads)?])?;
             // Metering records are durably queued in the same transaction as the
             // transcript head. A lost request leaves the original batch in the outbox.
@@ -178,6 +231,16 @@ impl Publisher {
                 }
             }
             tx.commit()?;
+            if let Some(digests) = entry_digests {
+                self.pending_prefixes.lock().unwrap().insert(
+                    id.into(),
+                    PrefixSnapshot {
+                        runtime_generation: boot.runtime_generation,
+                        cursor: head.cursor.clone(),
+                        entry_digests: digests,
+                    },
+                );
+            }
             // Tool uploads require a previously published transcript reference.
             // Journal their authorizing head first, then its chunks, so publish
             // can always drain the head before attempting those chunks.
@@ -203,7 +266,7 @@ impl Publisher {
             } else {
                 "transcript-checkpoint"
             };
-            authority
+            let response = authority
                 .post(
                     &boot.workspace_id,
                     &["runtime", suffix],
@@ -211,13 +274,62 @@ impl Publisher {
                     &serde_json::to_value(upload)?,
                 )
                 .await?;
-            let saved=self.connect()?.execute("UPDATE zuse_cloud_projection_outbox SET next_index=?2,uploads=CASE WHEN ?2=?3 THEN NULL ELSE uploads END WHERE session_id=?1 AND uploads=?4 AND next_index=?5",params![session,index+1,uploads.len() as i64,raw,index])?;
+            if index == 0 {
+                let server_preserved = response["preservedPrefixCount"]
+                    .as_i64()
+                    .unwrap_or(0)
+                    .max(0);
+                if server_preserved > 0 && uploads.len() > 1 {
+                    let mut filtered = Vec::with_capacity(uploads.len());
+                    filtered.push(uploads[0].clone());
+                    filtered.extend(
+                        uploads
+                            .iter()
+                            .skip(1)
+                            .filter(|u| u.before_sequence.is_none_or(|b| b > server_preserved))
+                            .cloned(),
+                    );
+                    if filtered.len() == 1 {
+                        let saved = self.connect()?.execute(
+                            "UPDATE zuse_cloud_projection_outbox SET next_index=?2,uploads=NULL WHERE session_id=?1 AND uploads=?3 AND next_index=?4",
+                            params![session, uploads.len() as i64, raw, index],
+                        )?;
+                        ensure!(saved == 1, "projection_journal_contended");
+                        self.promote_prefix(&session, &uploads[0].cursor);
+                        continue;
+                    }
+                    if filtered.len() < uploads.len() {
+                        let next_raw = serde_json::to_string(&filtered)?;
+                        let saved = self.connect()?.execute(
+                            "UPDATE zuse_cloud_projection_outbox SET next_index=1,uploads=?2 WHERE session_id=?1 AND uploads=?3 AND next_index=0",
+                            params![session, next_raw, raw],
+                        )?;
+                        ensure!(saved == 1, "projection_journal_contended");
+                        continue;
+                    }
+                }
+            }
+            let saved = self.connect()?.execute("UPDATE zuse_cloud_projection_outbox SET next_index=?2,uploads=CASE WHEN ?2=?3 THEN NULL ELSE uploads END WHERE session_id=?1 AND uploads=?4 AND next_index=?5", params![session, index + 1, uploads.len() as i64, raw, index])?;
             ensure!(saved == 1, "projection_journal_contended");
+            if (index + 1) as usize == uploads.len() {
+                self.promote_prefix(&session, &uploads[0].cursor);
+            }
         }
         if boot.extra.get("rustToolOutputVersion") == Some(&serde_json::json!(1)) {
             crate::tool_output::guest::publish(&self.database, authority, boot, 4).await?;
         }
         Ok(())
+    }
+    fn promote_prefix(&self, session: &str, cursor: &Cursor) {
+        let mut pending = self.pending_prefixes.lock().unwrap();
+        if pending.get(session).is_some_and(|s| &s.cursor == cursor)
+            && let Some(snapshot) = pending.remove(session)
+        {
+            self.published_prefixes
+                .lock()
+                .unwrap()
+                .insert(session.into(), snapshot);
+        }
     }
     pub async fn finish(
         &self,
