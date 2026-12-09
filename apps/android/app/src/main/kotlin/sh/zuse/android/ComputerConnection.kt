@@ -60,6 +60,10 @@ class ComputerConnection(
     var archived by mutableStateOf<List<Session>>(emptyList())
         private set
 
+    /** Sessions added to chats, oldest first; each shows inside its chat rather than in the list. */
+    var addedSessions by mutableStateOf<List<Session>>(emptyList())
+        private set
+
     /** Null until the first attempt settles; lists stay shown while it reconnects. */
     var reachable by mutableStateOf<Boolean?>(null)
         private set
@@ -458,8 +462,9 @@ class ComputerConnection(
                     CanonicalRuntime.status(row, id, now)?.let { id to it }
                 }
                 .toMap()
-        val (stored, active) =
-            rows.filter { it.text("parentChatId") == null && it.text("id") != null }.partition { it.flag("archived") }
+        val (stored, active) = CanonicalWorkspace.listed(rows).partition { it.flag("archived") }
+        val added = CanonicalWorkspace.addedSessions(rows)
+        if (added != addedSessions) addedSessions = added
         publish(
             CanonicalWorkspace.projects(spaces),
             active.map { CanonicalWorkspace.session(it).copy(status = live[it.text("id")]) },

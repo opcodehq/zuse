@@ -39,6 +39,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     private val app
         get() = getApplication<ZuseApplication>()
 
+    /** Every chat's panes, saved between launches. */
+    val panes = ChatPaneStore(application)
+
     private val vault
         get() = app.vault
 
@@ -228,6 +231,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     val conversationKey: String
         get() = "${identity()}|${selectedSession?.id.orEmpty()}"
+
+    /** The open chat and its pages: switching between its sessions keeps it. */
+    val chatKey: String
+        get() = "${identity()}|${pagerChat?.id.orEmpty()}"
 
     private fun archiveKey(session: Session) = "${identity()}|${session.id}"
 
@@ -1532,7 +1539,79 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    /** The chat that was last open on its own, so its sessions open as its pages. */
+    private var threadChat by mutableStateOf<Session?>(null)
+
+    /** Sessions added here that the computer hasn't listed yet. */
+    private val startedSessions = mutableStateListOf<Session>()
+
+    /** What each session showed last, for its page while another one is in front. */
+    val sessionPages = mutableStateMapOf<String, List<Message>>()
+
+    /** The chat whose pages are open: the selected session's own chat. */
+    val pagerChat: Session?
+        get() {
+            val open = selectedSession ?: return null
+            val thread = open.threadId ?: return open
+            return threadChat?.takeIf { it.id == thread }
+                ?: sessions.firstOrNull { it.id == thread }
+                ?: computerInboxes.values.firstNotNullOfOrNull { inbox -> inbox.chats.firstOrNull { it.id == thread } }
+                ?: open
+        }
+
+    /** The sessions added to a chat, oldest first. */
+    fun addedSessions(chat: Session): List<Session> {
+        if (source is Source.Cloud) return emptyList()
+        val known = sharedConnection()?.addedSessions.orEmpty().filter { it.threadId == chat.id && it.id != chat.id }
+        return known + startedSessions.filter { started -> started.threadId == chat.id && known.none { it.id == started.id } }
+    }
+
+    /** Whether [addedSessions] is everything the chat has, rather than what is known so far. */
+    fun knowsAllSessions(): Boolean = source !is Source.Cloud && sharedConnection()?.connected == true
+
+    /** Whether this chat can have more sessions here. */
+    val addsSessions: Boolean
+        get() = canManageChats && source !is Source.Cloud
+
+    /** Adds a session to a chat: a fresh conversation in the same checkout. */
+    suspend fun createSession(chat: Session): Session {
+        val client =
+            rpc?.takeIf { it.canonical && connected }
+                ?: throw ClientException("Reconnect before starting a session.")
+        val created = CanonicalWorkspace(client).createSession(chat.id)
+        val session =
+            created.copy(
+                projectId = chat.projectId,
+                providerId = created.providerId.ifEmpty { chat.providerId },
+                model = created.model.ifEmpty { chat.model },
+            )
+        if (startedSessions.none { it.id == session.id }) startedSessions.add(session)
+        return session
+    }
+
+    /** Fills a session's page from what this phone saved of it, when nothing is shown yet. */
+    fun loadSessionPage(id: String) {
+        if (sessionPages.containsKey(id) || id == selectedSession?.id) return
+        val key = "${identity()}|$id"
+        viewModelScope.launch {
+            val history = runCatching { vault.readHistory(key) }.getOrNull().orEmpty()
+            if (history.isNotEmpty() && !sessionPages.containsKey(id) && key == "${identity()}|$id")
+                sessionPages[id] = history
+        }
+    }
+
+    /** The canonical connection panes beside a chat read through, while it is up. */
+    val paneClient: RpcClient?
+        get() = rpc?.takeIf { it.canonical && connected }
+
     fun selectSession(chosen: Session) {
+        if (chosen.threadId == null) threadChat = chosen
+        selectedSession?.let { leaving ->
+            if (leaving.id != chosen.id && messages.isNotEmpty()) {
+                if (sessionPages.size > 8) sessionPages.clear()
+                sessionPages[leaving.id] = messages.toList()
+            }
+        }
         if (source is Source.Cloud)
             updateCloudChoices {
                 it.settle(

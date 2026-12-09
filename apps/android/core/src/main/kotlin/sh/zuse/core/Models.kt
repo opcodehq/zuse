@@ -56,6 +56,8 @@ data class Session(
     val branch: String? = null,
     /** Engine run status at list time (working, awaitingInput, errored, idle). */
     val status: String? = null,
+    /** The chat this session was added to, for a further session of a chat. */
+    val threadId: String? = null,
 )
 
 @Serializable

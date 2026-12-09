@@ -38,16 +38,14 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
     var settings by rememberSaveable { mutableStateOf(false) }
     var settingsPage by rememberSaveable { mutableStateOf("home") }
     var cloud by rememberSaveable { mutableStateOf(false) }
-    var diffs by rememberSaveable { mutableStateOf(false) }
     var computers by rememberSaveable { mutableStateOf<String?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val error = workspace.error
-    LaunchedEffect(error, settings, cloud, diffs, computers) {
+    LaunchedEffect(error, settings, cloud, computers) {
         if (
             error != null &&
                 !settings &&
                 !cloud &&
-                !diffs &&
                 computers == null &&
                 workspace.pairingLink == null
         ) {
@@ -123,7 +121,7 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
                                 onCloud = { cloud = true },
                             )
                         else
-                            key(workspace.conversationKey) {
+                            key(workspace.chatKey) {
                                 ConversationPane(
                                     workspace,
                                     onBack = { scope.launch { navigator.navigateBack() } },
@@ -131,7 +129,6 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
                                         navigator.scaffoldValue[ListDetailPaneScaffoldRole.List] ==
                                             PaneAdaptedValue.Hidden,
                                     onNewChat = startNewChat,
-                                    onDiffs = { diffs = true },
                                 )
                             }
                     }
@@ -173,7 +170,6 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
             },
         )
     if (cloud) CloudSheet(workspace, openUri, onClose = { cloud = false })
-    if (diffs) DiffSheet(workspace) { diffs = false }
     AccountDeletedAlert(workspace)
     AIConsentHost(openUri)
     LaunchedEffect(workspace.selectedSession?.id) {
@@ -194,6 +190,7 @@ fun SmallIcon(icon: ImageVector, label: String, onClick: () -> Unit, enabled: Bo
 fun PaneHeader(
     title: String,
     subtitle: String? = null,
+    below: (@Composable () -> Unit)? = null,
     leading: @Composable () -> Unit = {},
     actions: @Composable RowScope.() -> Unit = {},
 ) {
@@ -216,6 +213,7 @@ fun PaneHeader(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            below?.invoke()
         }
         Box(Modifier.align(Alignment.CenterStart)) { leading() }
         Row(
@@ -752,10 +750,11 @@ private fun ConversationPane(
     onBack: () -> Unit,
     showBack: Boolean,
     onNewChat: () -> Unit,
-    onDiffs: () -> Unit,
 ) {
     val session = workspace.selectedSession
+    val chat = workspace.pagerChat
     var actions by remember { mutableStateOf(false) }
+    var pages by remember { mutableStateOf(false) }
     var renaming by remember(session?.id) { mutableStateOf(false) }
     var archiving by remember(session?.id) { mutableStateOf(false) }
     var chatTitle by remember(session?.id) { mutableStateOf(session?.title.orEmpty()) }
@@ -812,18 +811,6 @@ private fun ConversationPane(
                 }
             },
         )
-    val list = rememberLazyListState()
-    val scope = rememberCoroutineScope()
-    var follow by remember(session?.id) { mutableStateOf(true) }
-    val atBottom by remember {
-        derivedStateOf {
-            list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ==
-                list.layoutInfo.totalItemsCount - 1
-        }
-    }
-    val groups by remember {
-        derivedStateOf { TranscriptGroup.project(workspace.messages.toList()) }
-    }
     // A finished turn may have renamed the chat; refresh the list behind it quietly.
     LaunchedEffect(workspace.activeTurnId == null) {
         if (workspace.activeTurnId == null && session != null) {
@@ -837,21 +824,6 @@ private fun ConversationPane(
     var access by remember(session?.id) { mutableStateOf<String?>(null) }
     LaunchedEffect(actions, session?.id) {
         if (actions && session != null) access = workspace.currentAccess(session)
-    }
-    val dragging by list.interactionSource.collectIsDraggedAsState()
-    LaunchedEffect(dragging, atBottom) { if (dragging) follow = atBottom }
-    LaunchedEffect(session?.id) {
-        if (workspace.messages.isNotEmpty())
-            list.scrollToItem(groups.lastIndex + if (workspace.olderSequence != null) 1 else 0)
-    }
-    LaunchedEffect(
-        workspace.messages.size,
-        workspace.messages.lastOrNull(),
-        workspace.pending.size,
-    ) {
-        withFrameNanos {}
-        if (follow && list.layoutInfo.totalItemsCount > 0)
-            list.scrollToItem(list.layoutInfo.totalItemsCount - 1)
     }
     Column(Modifier.fillMaxHeight().widthIn(max = 760.dp).fillMaxWidth()) {
         PaneHeader(
@@ -867,6 +839,16 @@ private fun ConversationPane(
                     .joinToString(" · ")
                     .ifEmpty { null }
             else null,
+            below =
+                if (chat != null) {
+                    {
+                        Box {
+                            val deck = workspace.panes.deck(chat.id)
+                            ChatPageDots(deck.pageIds.size, deck.focusIndex) { pages = true }
+                            ChatPagesMenu(workspace, chat, pages) { pages = false }
+                        }
+                    }
+                } else null,
             leading = {
                 if (showBack)
                     SmallIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back to chats", onBack)
@@ -884,12 +866,14 @@ private fun ConversationPane(
                                     (BuildConfig.DEBUG && session?.id == "preview-session"),
                             onClick = onNewChat,
                         )
-                        if (session != null)
+                        if (chat != null)
                             MenuItem(
                                 "Review changes",
                                 Icons.Outlined.Difference,
                                 enabled = workspace.connected,
-                                onClick = onDiffs,
+                                onClick = {
+                                    workspace.panes.open(chat.id, ChatPaneKind.Changes, title = "Changes")
+                                },
                             )
                         if (workspace.source != null)
                             MenuItem(
@@ -955,7 +939,48 @@ private fun ConversationPane(
                     )
                 }
             }
-        } else {
+        } else if (chat != null) {
+            ChatPaneHost(workspace, chat, Modifier.weight(1f).fillMaxWidth()) { shown, front ->
+                key(shown.id) {
+                    if (front) LiveConversation(workspace, shown)
+                    else SessionSnapshot(workspace, shown)
+                }
+            }
+        }
+    }
+}
+
+/** The session in front: its live transcript, what it is waiting on, and the composer. */
+@Composable
+private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
+    val list = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    var follow by remember(session.id) { mutableStateOf(true) }
+    val atBottom by remember {
+        derivedStateOf {
+            list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ==
+                list.layoutInfo.totalItemsCount - 1
+        }
+    }
+    val groups by remember {
+        derivedStateOf { TranscriptGroup.project(workspace.messages.toList()) }
+    }
+    val dragging by list.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(dragging, atBottom) { if (dragging) follow = atBottom }
+    LaunchedEffect(session.id) {
+        if (workspace.messages.isNotEmpty())
+            list.scrollToItem(groups.lastIndex + if (workspace.olderSequence != null) 1 else 0)
+    }
+    LaunchedEffect(
+        workspace.messages.size,
+        workspace.messages.lastOrNull(),
+        workspace.pending.size,
+    ) {
+        withFrameNanos {}
+        if (follow && list.layoutInfo.totalItemsCount > 0)
+            list.scrollToItem(list.layoutInfo.totalItemsCount - 1)
+    }
+    Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f)) {
                 LazyColumn(
                     state = list,
@@ -1065,6 +1090,36 @@ private fun ConversationPane(
             InteractionBar(workspace)
             QueuedMessages(workspace)
             Composer(workspace)
+    }
+}
+
+/** A session beside the one in front: what it showed last, until it comes to the front. */
+@Composable
+private fun SessionSnapshot(workspace: WorkspaceViewModel, session: Session) {
+    LaunchedEffect(session.id) { workspace.loadSessionPage(session.id) }
+    val messages = workspace.sessionPages[session.id].orEmpty()
+    val groups = remember(messages) { TranscriptGroup.project(messages) }
+    if (groups.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text(
+                session.title.ifBlank { "New session" },
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        return
+    }
+    val list = rememberLazyListState(initialFirstVisibleItemIndex = groups.lastIndex)
+    LazyColumn(
+        state = list,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        userScrollEnabled = false,
+    ) {
+        items(groups, key = { it.id }) { group ->
+            if (group.isActivity) ToolActivityGroup(group, live = false)
+            else MessageRow(group.rows[0].message)
         }
     }
 }

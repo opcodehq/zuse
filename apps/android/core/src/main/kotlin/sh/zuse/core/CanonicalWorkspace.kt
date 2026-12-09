@@ -14,17 +14,12 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
     suspend fun projects(): List<Project> = projects(snapshot("WatchSpaces"))
 
     suspend fun sessions(projectId: String): List<Session> =
-        snapshot("WatchChats")
-            .filter {
-                !it.flag("archived") &&
-                    it.text("parentChatId") == null &&
-                    (it.text("spaceId") ?: PROJECTLESS) == projectId
-            }
+        listed(snapshot("WatchChats"))
+            .filter { !it.flag("archived") && (it.text("spaceId") ?: PROJECTLESS) == projectId }
             .map(::session)
 
     suspend fun allSessions(): List<Session> =
-        snapshot("WatchChats")
-            .filter { !it.flag("archived") && it.text("parentChatId") == null }
+        listed(snapshot("WatchChats")).filter { !it.flag("archived") }
             .map(::session)
 
     suspend fun session(id: String): Session =
@@ -56,13 +51,12 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
     /** Active and archived top-level chats from one snapshot. */
     suspend fun sessionsWithArchived(): Pair<List<Session>, List<Session>> {
         val (archived, active) =
-            snapshot("WatchChats").filter { it.text("parentChatId") == null }.partition { it.flag("archived") }
+            listed(snapshot("WatchChats")).partition { it.flag("archived") }
         return active.map(::session) to archived.map(::session)
     }
 
     suspend fun archivedSessions(): List<Session> =
-        snapshot("WatchChats")
-            .filter { it.flag("archived") && it.text("parentChatId") == null }
+        listed(snapshot("WatchChats")).filter { it.flag("archived") }
             .map(::session)
 
     suspend fun rename(id: String, title: String) {
@@ -109,6 +103,33 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
             }
         }
         return obj("providers" to JsonObject(providers))
+    }
+
+    /** Adds a session to a chat: a fresh conversation in the same checkout, with the chat's agent. */
+    suspend fun createSession(chatId: String): Session {
+        val chat =
+            snapshot("WatchChats").firstOrNull { it.text("id") == chatId }
+                ?: throw ClientException("This chat is no longer available.")
+        val id = java.util.UUID.randomUUID().toString().lowercase()
+        val created =
+            rpc.call(
+                "CreateThreadSession",
+                obj(
+                    "chatId" to id.json(),
+                    "threadId" to chatId.json(),
+                    "targetDeviceId" to chat.field("deviceId"),
+                ),
+            )
+        // Its first message needs the row the host resolved for it.
+        val listed =
+            kotlinx.coroutines.withTimeoutOrNull(10_000) {
+                while (snapshot("WatchChats").none { it.text("id") == id }) kotlinx.coroutines.delay(250)
+                true
+            }
+        if (listed == null) throw ClientException("The new session is not visible yet. Refresh before retrying.")
+        val session = runCatching { session(created) }.getOrNull()
+        if (session?.id != id) throw ClientException("The computer didn't confirm the new session.")
+        return session.copy(threadId = session.threadId ?: chatId)
     }
 
     suspend fun diff(chatId: String, scope: String): JsonElement {
@@ -453,7 +474,33 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
                 preview = chat.text("lastMessagePreview")?.takeIf { it.isNotBlank() },
                 activityAt = chat.text("lastMessageAt") ?: chat.text("createdAt"),
                 branch = chat.text("branch")?.takeIf { it.isNotBlank() },
+                threadId = chat.text("threadId")?.takeIf { it.isNotBlank() },
             )
+        }
+
+        /**
+         * The open sessions added to chats, oldest first. `WatchChats` sends `createdAt` as ISO 8601
+         * text in UTC, so it sorts as it is.
+         */
+        fun addedSessions(chats: List<JsonElement>): List<Session> =
+            chats
+                .filter {
+                    it.text("threadId") != null &&
+                        it.text("parentChatId") == null &&
+                        it.text("id") != null &&
+                        !it.flag("archived")
+                }
+                .sortedBy { it.text("createdAt").orEmpty() }
+                .map(::session)
+
+        /**
+         * Top-level rows for the chat list: a session added to a chat shows inside that chat, so it
+         * is left out wherever its chat is listed too.
+         */
+        fun listed(chats: List<JsonElement>): List<JsonElement> {
+            val top = chats.filter { it.text("parentChatId") == null && it.text("id") != null }
+            val known = top.mapNotNull { it.text("id") }.toSet()
+            return top.filter { row -> row.text("threadId")?.let { it in known } != true }
         }
     }
 }
