@@ -98,12 +98,12 @@ impl Shell {
             return;
         }
         let computers = self.computer_choices(cx);
-        let pickers = std::iter::once(self.chat.composer.read(cx).pickers().clone())
+        let pickers = std::iter::once(self.chat(cx).composer.read(cx).pickers().clone())
             .chain(self.computers.remote().iter().map(|workspace| {
                 workspace
                     .surface
                     .read(cx)
-                    .chat
+                    .chat(cx)
                     .composer
                     .read(cx)
                     .pickers()
@@ -217,28 +217,33 @@ impl Shell {
         self.route_filtered_project(true, cx)
     }
 
-    fn route_filtered_project(&mut self, carry_draft: bool, cx: &mut Context<Self>) -> bool {
+    /// The sidebar's project filter when only another computer holds it.
+    pub(super) fn filtered_project_elsewhere(&self, cx: &App) -> Option<zuse_protocol::Space> {
         // Standalone engines already route their own synced checkouts and Cloud destinations.
         if self.sidebar_owner.is_none() && self.computers.remote().is_empty() {
-            return false;
+            return None;
         }
-        let Some(space) = self
+        let space = self
             .settings
             .space_filter
             .as_deref()
-            .and_then(|id| self.sidebar_filter_space(id, cx))
-        else {
-            return false;
-        };
+            .and_then(|id| self.sidebar_filter_space(id, cx))?;
         let key = shared_project_key(&space);
         let state = self.state.read(cx);
         if state.spaces.iter().any(|own| {
             Some(own.device_id.as_str()) == state.local_device_id.as_deref()
                 && shared_project_key(own) == key
         }) {
-            return false;
+            return None;
         }
-        let from = carry_draft.then(|| self.chat.composer.clone());
+        Some(space)
+    }
+
+    fn route_filtered_project(&mut self, carry_draft: bool, cx: &mut Context<Self>) -> bool {
+        let Some(space) = self.filtered_project_elsewhere(cx) else {
+            return false;
+        };
+        let from = carry_draft.then(|| self.chat(cx).composer.clone());
         if let Some(owner) = self.sidebar_owner.clone() {
             cx.defer(move |cx| {
                 let _ = owner.update(cx, |owner, cx| {
@@ -284,7 +289,7 @@ impl Shell {
             })
             .collect();
         let last = self
-            .chat
+            .chat(cx)
             .composer
             .read(cx)
             .pickers()
@@ -345,7 +350,7 @@ impl Shell {
         };
         // Reset the owning engine's surface, then apply the explicit computer
         // destination after restored canvas/sidebar defaults have been read.
-        let pickers = self.chat.composer.read(cx).pickers().clone();
+        let pickers = self.chat(cx).composer.read(cx).pickers().clone();
         pickers.update(cx, |pickers, cx| pickers.leave_cloud_canvas(cx));
         self.reset_new_session_canvas(space.clone(), cx);
         pickers.update(cx, |pickers, cx| pickers.select_computer_canvas(space, cx));
@@ -357,7 +362,7 @@ impl Shell {
                 && !self.onboarding.read(cx).visible()
         };
         if composer_on_screen {
-            let to = self.chat.composer.clone();
+            let to = self.chat(cx).composer.clone();
             cx.defer(move |cx| {
                 let prompt = from.update(cx, |from, cx| from.take_prompt(cx));
                 if !prompt.is_empty() {
@@ -658,7 +663,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let sidebar_width = self.sidebar_now();
+        let sidebar_width = self.sidebar_now(cx);
         surface.update(cx, |surface, _| {
             surface.surface_sidebar.set(Some(sidebar_width))
         });
@@ -1144,9 +1149,9 @@ impl Shell {
         }
         let header = self.render_computer_sidebar_header(theme, cx);
         div()
-            .w(px(
-                (self.sidebar_content_width() - self.workspace_gutter()).max(0.)
-            ))
+            .w(px((self.sidebar_content_width(cx)
+                - self.workspace_gutter())
+            .max(0.)))
             .h_full()
             .flex()
             .flex_col()
@@ -1674,9 +1679,9 @@ impl Shell {
             .child(self.render_sidebar_list_heading(theme, cx))
             .children(groups);
         div()
-            .w(px(
-                (self.sidebar_content_width() - self.workspace_gutter()).max(0.)
-            ))
+            .w(px((self.sidebar_content_width(cx)
+                - self.workspace_gutter())
+            .max(0.)))
             .h_full()
             .flex()
             .flex_col()
@@ -1780,7 +1785,7 @@ mod tests {
         window
             .update(cx, |shell, _, cx| {
                 let local_state = shell.state.clone();
-                let local_composer = shell.chat.composer.clone();
+                let local_composer = shell.chat(cx).composer.clone();
                 local_composer.update(cx, |composer, cx| {
                     composer.suggest_prompt("Keep my local draft", cx)
                 });
@@ -1799,7 +1804,7 @@ mod tests {
                 assert_eq!(shell.computers.remote().len(), 1);
                 let remote = shell.computers.remote()[0].surface.clone();
                 remote.update(cx, |shell, cx| {
-                    shell.chat.composer.update(cx, |composer, cx| {
+                    shell.chat(cx).composer.clone().update(cx, |composer, cx| {
                         composer.suggest_prompt("Keep my remote draft", cx)
                     });
                 });
@@ -1809,9 +1814,9 @@ mod tests {
                 assert_eq!(shell.computers.remote().len(), 1);
                 assert_eq!(shell.computers.remote()[0].surface, remote);
                 assert_eq!(shell.state, local_state);
-                assert_eq!(shell.chat.composer, local_composer);
+                assert_eq!(shell.chat(cx).composer, local_composer);
                 assert!(local_composer.read(cx).has_draft(cx));
-                assert!(remote.read(cx).chat.composer.read(cx).has_draft(cx));
+                assert!(remote.read(cx).chat(cx).composer.read(cx).has_draft(cx));
                 assert_eq!(cx.windows().len(), 1);
 
                 // Remote sync cannot validate a filter belonging to the owner.
@@ -1900,7 +1905,7 @@ mod tests {
     fn prompt(shell: &Entity<Shell>, cx: &mut gpui::VisualTestContext) -> String {
         shell.read_with(cx, |shell, cx| {
             shell
-                .chat
+                .chat(cx)
                 .composer
                 .read(cx)
                 .input
@@ -1912,7 +1917,13 @@ mod tests {
 
     fn focus_prompt(shell: &Entity<Shell>, cx: &mut gpui::VisualTestContext) {
         let input = shell.read_with(cx, |shell, cx| {
-            shell.chat.composer.read(cx).input.read(cx).focus_handle(cx)
+            shell
+                .chat(cx)
+                .composer
+                .read(cx)
+                .input
+                .read(cx)
+                .focus_handle(cx)
         });
         cx.update(|window, cx| window.focus(&input, cx));
     }
@@ -2403,7 +2414,7 @@ mod tests {
         let (_dir, _runtime, _, root, mut cx) = saved_computers_fixture(cx);
         let cx = &mut cx;
         let server = root.read_with(cx, |root, _| root.computers.remote()[1].surface.clone());
-        let composer = server.read_with(cx, |server, _| server.chat.composer.clone());
+        let composer = server.read_with(cx, |server, cx| server.chat(cx).composer.clone());
         seed_server_chat(&server, cx);
         set_prompt(&composer, "Follow-up", cx);
         let question = |resolved: bool| zuse_doc::SessionMessageEntry {
@@ -2460,7 +2471,7 @@ mod tests {
         let (_dir, _runtime, _, root, mut cx) = saved_computers_fixture(cx);
         let cx = &mut cx;
         let server = root.read_with(cx, |root, _| root.computers.remote()[1].surface.clone());
-        let composer = server.read_with(cx, |server, _| server.chat.composer.clone());
+        let composer = server.read_with(cx, |server, cx| server.chat(cx).composer.clone());
         seed_server_chat(&server, cx);
         server.update(cx, |server, cx| server.open_new_session(None, cx));
         settings_redraw(cx);

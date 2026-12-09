@@ -357,7 +357,9 @@ impl Shell {
         }
         true
     }
+}
 
+impl ChatSurface {
     pub(in crate::shell) fn unsent_input(&self, cx: &App) -> Option<(Entity<AppState>, String)> {
         let side_chats = self
             .chat
@@ -376,13 +378,15 @@ impl Shell {
             .chain(cloud_chats)
             .find_map(|(state, composer)| Some((state, composer.read(cx).unsent_input_key(cx)?)))
     }
+}
 
+impl Shell {
     pub(in crate::shell) fn unsent_work(&self, action: &str, cx: &App) -> Option<String> {
         if !self.all_file_edits_flushed(cx) {
             return Some(format!("Save files and clear the draft before {action}."));
         }
         let mut pull_requests = self
-            .chat
+            .chat(cx)
             .chat_pull_requests
             .values()
             .map(|tab| &tab.page)
@@ -395,7 +399,7 @@ impl Shell {
             );
         let open_form = [
             (
-                self.chat
+                self.chat(cx)
                     .diffs
                     .values()
                     .any(|diff| diff.read(cx).has_comment_draft(cx)),
@@ -577,5 +581,12 @@ impl Shell {
                 });
             }
         }));
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(in crate::shell) fn unsent_input(&self, cx: &App) -> Option<(Entity<AppState>, String)> {
+        self.chat_surface.read(cx).unsent_input(cx)
     }
 }

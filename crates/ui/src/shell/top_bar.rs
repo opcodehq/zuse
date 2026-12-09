@@ -46,7 +46,7 @@ fn format_branch_error(branch: &str, error: &str) -> String {
     }
 }
 
-impl Shell {
+impl ChatSurface {
     pub(super) fn render_session_branch(
         &mut self,
         theme: &Theme,
@@ -129,7 +129,9 @@ impl Shell {
             dirty: state.dirty_files_for_chat(chat),
         })
     }
+}
 
+impl Shell {
     /// Keep a separate tab row only when the expanded pane occupies the titlebar.
     pub(super) fn conversation_tab_row_visible(&self, cx: &App) -> bool {
         matches!(self.route, Route::Chat)
@@ -154,7 +156,7 @@ impl Shell {
             .right_0()
             .h(px(CONVERSATION_TAB_ROW_HEIGHT))
             .pl(px((self.overview_content_left(cx)
-                - self.sidebar_now()
+                - self.sidebar_now(cx)
                 - self.workspace_gutter())
             .max(Theme::SPACE_SM)))
             .pr(px(Theme::SPACE_SM))
@@ -169,7 +171,9 @@ impl Shell {
             .child(tabs)
             .into_any_element()
     }
+}
 
+impl ChatSurface {
     fn copy_branch_name(&mut self, branch: String, cx: &mut Context<Self>) {
         self.close_branch_menu(cx);
         cx.write_to_clipboard(ClipboardItem::new_string(branch));
@@ -495,7 +499,7 @@ impl Shell {
 }
 
 #[cfg(feature = "browser-fixture")]
-impl Shell {
+impl ChatSurface {
     /// Open the branch menu over a fixed branch list (no engine to ask).
     pub(super) fn fixture_open_branch_menu(&mut self, cx: &mut Context<Self>) {
         self.chat.branch_menu.branches = [
@@ -508,5 +512,18 @@ impl Shell {
         .to_vec();
         self.chat.branch_menu.menu.open(());
         cx.notify();
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn close_branch_menu(&mut self, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.close_branch_menu(cx))
+    }
+
+    #[cfg(feature = "browser-fixture")]
+    #[cfg(feature = "browser-fixture")]
+    pub(super) fn fixture_open_branch_menu(&mut self, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.fixture_open_branch_menu(cx))
     }
 }

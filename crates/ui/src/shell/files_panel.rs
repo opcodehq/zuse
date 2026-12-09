@@ -10,7 +10,7 @@ use super::*;
 /// Files kept per chat for the command palette's Recent Files.
 const RECENT_FILES_PER_CHAT: usize = 20;
 
-impl Shell {
+impl ChatSurface {
     /// Record `path` as the chat's most recently opened file.
     pub(super) fn note_recent_file(&mut self, chat_id: &str, path: &str) {
         if chat_id.is_empty() {
@@ -75,9 +75,9 @@ fn files_panel_layout(
     }
 }
 
-impl Shell {
+impl ChatSurface {
     pub(super) fn files_column_open(&self, cx: &App) -> bool {
-        matches!(self.route, Route::Chat)
+        matches!(self.chrome.route, Route::Chat)
             && !self.chat.active_chat.is_empty()
             && self.chat.panels.get(&self.panel_key(cx)).files_open
     }
@@ -85,11 +85,11 @@ impl Shell {
     fn files_layout(&self, visible: f32, cx: &App) -> FilesPanelLayout {
         let fit = self.horizontal_fit();
         files_panel_layout(
-            self.viewport_width,
+            self.chrome.viewport_width,
             self.sidebar_now(),
             if fit.files && (self.files_column_open(cx) || self.tween_active(self.chat.files_tween))
             {
-                self.settings.files_panel_width
+                self.chrome.settings.files_panel_width
             } else {
                 0.0
             },
@@ -125,7 +125,7 @@ impl Shell {
     pub(super) fn files_target(&self, cx: &App) -> f32 {
         self.files_layout(
             if self.files_column_open(cx) {
-                self.settings.files_panel_width
+                self.chrome.settings.files_panel_width
             } else {
                 0.0
             },
@@ -135,14 +135,14 @@ impl Shell {
     }
 
     pub(super) fn files_visible_width(&self, cx: &App) -> f32 {
-        if !matches!(self.route, Route::Chat) || self.chat.active_chat.is_empty() {
+        if !matches!(self.chrome.route, Route::Chat) || self.chat.active_chat.is_empty() {
             return 0.0;
         }
         if !self.horizontal_fit().files
             && let Some(exiting) = self.fit_exit_width(2)
         {
             // Exits clamp in layout order so the columns never overflow.
-            return exiting.min((self.viewport_width - self.sidebar_now()).max(0.0));
+            return exiting.min((self.chrome.viewport_width - self.sidebar_now()).max(0.0));
         }
         self.files_layout(
             self.ease_toward(self.chat.files_tween, self.files_target(cx)),
@@ -166,13 +166,13 @@ impl Shell {
     /// as the conversation and the surface host's minimums leave room.
     pub(super) fn files_width_for(&self, fit: HorizontalPanelFit, sidebar: f32, cx: &App) -> f32 {
         let preferred = if fit.files && self.files_column_open(cx) {
-            self.settings.files_panel_width
+            self.chrome.settings.files_panel_width
         } else {
             0.0
         };
         let right = fit.right && self.right_pane_open(cx);
         files_panel_layout(
-            self.viewport_width,
+            self.chrome.viewport_width,
             sidebar,
             preferred,
             preferred,
@@ -190,13 +190,15 @@ impl Shell {
     pub(super) fn right_visible_width(&self, cx: &App) -> f32 {
         if !self.horizontal_fit().right {
             let available =
-                (self.viewport_width - self.sidebar_now() - self.files_visible_width(cx)).max(0.0);
+                (self.chrome.viewport_width - self.sidebar_now() - self.files_visible_width(cx))
+                    .max(0.0);
             return self
                 .fit_exit_width(1)
                 .map_or(0.0, |width| width.min(available));
         }
         let available =
-            (self.viewport_width - self.sidebar_now() - self.files_visible_width(cx)).max(0.0);
+            (self.chrome.viewport_width - self.sidebar_now() - self.files_visible_width(cx))
+                .max(0.0);
         // Leaving takeover returns the conversation's width over the same
         // tween. Applying its settled minimum here jumps the seam by 300px
         // before that first frame (and breaks mid-flight reversals).
@@ -236,7 +238,7 @@ impl Shell {
         source: &Entity<FilesSurface>,
         cx: &App,
     ) -> bool {
-        matches!(self.route, Route::Chat)
+        matches!(self.chrome.route, Route::Chat)
             && self.panel_key(cx) == owner
             && source.read(cx).is_current_target(cx)
     }
@@ -323,7 +325,7 @@ impl Shell {
                 FilesSurface::new_explorer(
                     self.conversation_state(cx),
                     self.chat.active_chat.clone(),
-                    self.settings.files_show_all,
+                    self.chrome.settings.files_show_all,
                     cx,
                 )
             });
@@ -445,3 +447,42 @@ impl Shell {
 #[cfg(all(test, target_os = "linux"))]
 #[path = "files_panel_workspace_tests.rs"]
 mod workspace_tests;
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn add_files_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.add_files_surface(window, cx))
+    }
+
+    pub(super) fn files_reserved_width(&self, cx: &App) -> f32 {
+        self.chat_surface.read(cx).files_reserved_width(cx)
+    }
+
+    pub(super) fn files_visible_width(&self, cx: &App) -> f32 {
+        self.chat_surface.read(cx).files_visible_width(cx)
+    }
+
+    pub(super) fn prune_file_explorers(&mut self, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.prune_file_explorers(cx))
+    }
+
+    pub(super) fn right_visible_width(&self, cx: &App) -> f32 {
+        self.chat_surface.read(cx).right_visible_width(cx)
+    }
+
+    pub(super) fn surface_max_width(&self, cx: &App) -> f32 {
+        self.chat_surface.read(cx).surface_max_width(cx)
+    }
+
+    pub(super) fn toggle_files_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.toggle_files_panel(window, cx))
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    #[cfg(test)]
+    pub(super) fn files_tab_shown(&self, cx: &App) -> bool {
+        self.chat_surface.read(cx).files_tab_shown(cx)
+    }
+}

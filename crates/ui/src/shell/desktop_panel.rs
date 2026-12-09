@@ -11,7 +11,7 @@ pub(super) struct DesktopPanel {
     live: Option<(String, Entity<CloudConversation>, Subscription)>,
 }
 
-impl Shell {
+impl ChatSurface {
     pub(super) fn open_desktop_panel(&mut self, cx: &mut Context<Self>) {
         if !settings::cloud_desktop_enabled(cx) || !self.has_conversation(cx) {
             return;
@@ -99,9 +99,9 @@ impl Shell {
                     .max_w(px(320.));
                 let mut count = 0;
                 for row in self.state.read(cx).cloud_sidebar_workspaces(cx) {
-                    let Some(target) = sidebar_model::CloudRow::parse(&row)
-                        .and_then(|typed| self.cloud_row_target(&typed, cx))
-                    else {
+                    let Some(target) = sidebar_model::CloudRow::parse(&row).and_then(|typed| {
+                        cloud_sidebar::cloud_row_target(self.state.read(cx), &typed, cx)
+                    }) else {
                         continue;
                     };
                     if self.chat.desktop_panel.choices.get(&key) == Some(&target.workspace) {
@@ -430,4 +430,11 @@ pub fn fixture_state(name: &str, cx: &App) -> AnyElement {
         state.retries().then(inert),
         state.offers_settings().then(inert),
     )
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn sync_desktop_panel(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.sync_desktop_panel(visible, cx))
+    }
 }

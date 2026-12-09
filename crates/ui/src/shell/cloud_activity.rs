@@ -29,7 +29,7 @@ impl CloudActivity {
         self.busy.clear();
     }
 }
-impl Shell {
+impl ChatSurface {
     /// Report `view`'s activity now and on every change until it closes.
     pub(super) fn track_cloud_conversation(
         &mut self,
@@ -90,6 +90,7 @@ impl Shell {
         }
         self.report_cloud_activity(view, cx);
     }
+
     fn report_cloud_activity(&mut self, view: &Entity<CloudConversation>, cx: &mut Context<Self>) {
         let id = view.entity_id();
         let (workspace, report, in_scope) = {
@@ -116,7 +117,7 @@ impl Shell {
             return;
         }
         // Only a conversation on screen sees its turn end.
-        let in_front = matches!(self.route, Route::Chat)
+        let in_front = matches!(self.chrome.route, Route::Chat)
             && self
                 .chat
                 .front
@@ -129,6 +130,7 @@ impl Shell {
             }
         });
     }
+
     /// `view` came to the front: its chat's finished turn is seen.
     pub(super) fn mark_cloud_conversation_seen(
         &mut self,
@@ -142,6 +144,7 @@ impl Shell {
             }
         });
     }
+
     /// A conversation for `target` still running in the background, to
     /// bring back instead of opening a second one.
     pub(super) fn background_cloud_conversation(
@@ -162,9 +165,21 @@ impl Shell {
             })
             .cloned()
     }
+
     fn cloud_scope_matches(&self, target: &crate::state::CloudTarget, cx: &App) -> bool {
         let state = self.state.read(cx);
         state.cloud_user_id() == Some(target.subject.as_str())
             && state.cloud_organization_id() == target.organization.as_deref()
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn mark_cloud_conversation_seen(
+        &mut self,
+        view: &Entity<CloudConversation>,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_chat(cx, |chat, cx| chat.mark_cloud_conversation_seen(view, cx))
     }
 }

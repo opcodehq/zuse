@@ -140,11 +140,11 @@ impl<T: Default> WorkspaceQuery<T> {
 
 /// The focused chat's workspace connection, when it has one.
 fn palette_workspace(shell: &Shell, cx: &App) -> Option<WorkspaceFilesClient> {
-    if shell.chat.active_chat.is_empty() {
+    if shell.chat(cx).active_chat.is_empty() {
         return None;
     }
     let state = shell.state.read(cx);
-    let context = FilesRequestContext::for_chat(state, &shell.chat.active_chat)?;
+    let context = FilesRequestContext::for_chat(state, &shell.chat(cx).active_chat)?;
     Some(WorkspaceFilesClient::new(state.engine()?.clone(), context))
 }
 
@@ -706,8 +706,9 @@ impl Shell {
         let recent_files = |limit| {
             let mut seen = std::collections::HashSet::new();
             let opened = self
-                .recent_files(&self.chat.active_chat)
-                .map(|path| (path.clone(), false));
+                .recent_files(&self.chat(cx).active_chat, cx)
+                .into_iter()
+                .map(|path| (path, false));
             let changed = palette
                 .files
                 .results
@@ -776,7 +777,9 @@ impl Shell {
             .filter(|section| !section.is_empty())
             .collect()
     }
+}
 
+impl ChatSurface {
     /// Unarchived top-level chats by latest activity, the focused one aside.
     fn recent_threads(&self, limit: usize, cx: &App) -> Vec<String> {
         let state = self.state.read(cx);
@@ -860,7 +863,9 @@ impl Shell {
             .collect();
         thread_search::rank(scored, limit)
     }
+}
 
+impl Shell {
     /// Pointer motion moves the highlight, so hover and keyboard never light
     /// two rows. Motion only: rows scrolling under a resting pointer must not
     /// steal the keyboard's place.
@@ -961,7 +966,9 @@ impl Shell {
             }
         }
     }
+}
 
+impl ChatSurface {
     /// Open a workspace path of the focused chat: a file in an editor tab
     /// (at `location`, when given), a folder revealed in the files tree.
     fn open_palette_path(
@@ -994,7 +1001,9 @@ impl Shell {
         let owner = (self.chat.active_chat.clone(), self.state.clone());
         self.add_file_surface_at(owner, path, location, window, cx);
     }
+}
 
+impl Shell {
     fn command_shortcut(&self, command: &Command) -> Option<String> {
         let id = match command {
             Command::NewChat => ShortcutId::NewSession,
@@ -1853,5 +1862,29 @@ pub(super) mod cmd {
             .text_color(theme.text_muted)
             .child(keys(theme, keys_))
             .child(label)
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn open_palette_path(
+        &mut self,
+        path: String,
+        is_dir: bool,
+        location: Option<(u32, Option<FileColumn>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_chat(cx, |chat, cx| {
+            chat.open_palette_path(path, is_dir, location, window, cx)
+        })
+    }
+
+    pub(super) fn recent_threads(&self, limit: usize, cx: &App) -> Vec<String> {
+        self.chat_surface.read(cx).recent_threads(limit, cx)
+    }
+
+    pub(super) fn thread_matches(&self, query: &str, limit: usize, cx: &App) -> Vec<String> {
+        self.chat_surface.read(cx).thread_matches(query, limit, cx)
     }
 }

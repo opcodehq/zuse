@@ -139,7 +139,9 @@ impl Shell {
             cx,
         );
     }
+}
 
+impl ChatSurface {
     /// Click the reply's image link, as the transcript does.
     pub fn fixture_click_image_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(view) = self.chat.front.cloud().cloned() else {
@@ -165,7 +167,9 @@ impl Shell {
             view.update(cx, |view, cx| view.fail_wake_for_fixture(cx));
         }
     }
+}
 
+impl Shell {
     /// The computer wakes and its tools connect, serving `png`.
     pub fn fixture_wake_with_image(&mut self, png: Vec<u8>, cx: &mut Context<Self>) {
         let engine = crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(

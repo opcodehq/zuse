@@ -466,7 +466,7 @@ impl Shell {
         let state = on.state.read(cx);
         let computer = on.key.clone();
         let now = Utc::now();
-        let (label, target) = match self.chat.front.cloud() {
+        let (label, target) = match self.chat(cx).front.cloud() {
             Some(view) => {
                 let target = AttentionTarget::CloudWorkspace {
                     workspace_id: view.read(cx).target.workspace.clone(),

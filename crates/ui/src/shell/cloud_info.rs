@@ -16,7 +16,7 @@ pub(super) struct CloudInfo {
     folder: Option<Task<()>>,
     revision: u64,
 }
-impl Shell {
+impl ChatSurface {
     fn cloud_info_target(&self, cx: &App) -> Option<(String, String)> {
         let state = self.state.read(cx);
         Some((
@@ -24,6 +24,7 @@ impl Shell {
             state.engine()?.cloud_workspace()?,
         ))
     }
+
     fn close_cloud_info(&mut self, cx: &mut Context<Self>) {
         self.chat.cloud_info.poll = None;
         if self.chat.cloud_info.menu.begin_close() {
@@ -31,6 +32,7 @@ impl Shell {
         }
         cx.notify();
     }
+
     fn open_cloud_info(&mut self, cx: &mut Context<Self>) {
         let Some(target) = self.cloud_info_target(cx) else {
             return;
@@ -131,6 +133,7 @@ impl Shell {
         }));
         cx.notify();
     }
+
     fn change_cloud_sync(
         &mut self,
         method: &'static str,
@@ -175,6 +178,7 @@ impl Shell {
         }));
         cx.notify();
     }
+
     fn choose_cloud_sync_folder(&mut self, cx: &mut Context<Self>) {
         if self.chat.cloud_info.mutation.is_some() || self.chat.cloud_info.folder.is_some() {
             return;
@@ -211,6 +215,7 @@ impl Shell {
             });
         }));
     }
+
     pub(super) fn render_cloud_info(
         &mut self,
         theme: &Theme,
@@ -285,6 +290,7 @@ impl Shell {
         }
         Some(button.into_any_element())
     }
+
     fn render_cloud_info_menu(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let theme = theme.for_popup();
         let enabled = self.chat.cloud_info.status["enabled"] == true;
@@ -463,5 +469,16 @@ impl Shell {
             );
         }
         card.into_any_element()
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn render_cloud_info(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.with_chat(cx, |chat, cx| chat.render_cloud_info(theme, cx))
     }
 }

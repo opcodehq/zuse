@@ -1,6 +1,7 @@
 //! Focus boundaries shared by contextual navigation and focus recovery.
 use super::*;
 
+#[derive(Clone)]
 pub(super) struct NavigationFocus {
     pub(super) main: FocusHandle,
     pub(super) right: FocusHandle,
@@ -121,7 +122,10 @@ impl Shell {
         } else if self.voice.read(cx).stage_open {
             (self.voice_stage_focus.clone(), self.unfocused.clone())
         } else {
-            (self.chat.composer.focus_handle(cx), self.unfocused.clone())
+            (
+                self.chat(cx).composer.focus_handle(cx),
+                self.unfocused.clone(),
+            )
         }
     }
 }

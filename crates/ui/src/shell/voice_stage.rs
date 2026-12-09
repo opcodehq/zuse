@@ -75,7 +75,7 @@ impl Shell {
         let focus = if open {
             self.voice_stage_focus.clone()
         } else {
-            self.chat.composer.focus_handle(cx)
+            self.chat(cx).composer.focus_handle(cx)
         };
         if window.is_window_active() {
             window.focus(&focus, cx);
@@ -217,7 +217,7 @@ impl Shell {
         let left = if matches!(self.route, Route::Settings(_)) {
             self.settings.sidebar_width
         } else {
-            self.sidebar_now()
+            self.sidebar_now(cx)
         };
         let width = (f32::from(viewport.width) - left).max(0.0);
         let ui_settings = settings::current(cx);

@@ -14,7 +14,7 @@ pub(super) struct ZapperUi {
     pub(super) choosing_computer: bool,
     pub(super) dialog: Option<Form>,
     pub(super) panel_hidden: bool,
-    tabs: ZapperPanelTabs,
+    pub(super) tabs: ZapperPanelTabs,
     /// The Zapper `tabs` belong to; another Zapper starts on a bare Overview.
     tabs_zapper: Option<String>,
     /// The strip's `…` menu.
@@ -340,7 +340,7 @@ fn thread_dot(chat: &str, phase: ThreadPhase) -> AnyElement {
         .into_any_element()
 }
 
-impl Shell {
+impl ChatSurface {
     /// The placeholder for the selected Zapper thread, when it has no
     /// conversation yet (queued, or delegated and still starting).
     pub(super) fn selected_thread_placeholder(&self, cx: &App) -> Option<ThreadPlaceholder> {
@@ -431,21 +431,30 @@ impl Shell {
             )
             .into_any_element()
     }
+}
 
+impl Shell {
     pub(super) fn selected_zapper(&self, cx: &App) -> Option<Zapper> {
-        let state = self.state.read(cx);
-        state
-            .zappers
-            .iter()
-            .find(|z| {
-                let selected = state.selected_chat.as_ref();
-                Some(&z.coordinator_chat_id) == selected
-                    || z.previous_coordinator_chats
-                        .iter()
-                        .any(|c| Some(c) == selected)
-            })
-            .cloned()
+        selected_zapper(self.state.read(cx))
     }
+}
+
+/// The Zapper whose coordinator chat is selected, if any.
+pub(super) fn selected_zapper(state: &AppState) -> Option<Zapper> {
+    state
+        .zappers
+        .iter()
+        .find(|z| {
+            let selected = state.selected_chat.as_ref();
+            Some(&z.coordinator_chat_id) == selected
+                || z.previous_coordinator_chats
+                    .iter()
+                    .any(|c| Some(c) == selected)
+        })
+        .cloned()
+}
+
+impl Shell {
     pub(super) fn new_zapper_selected(&self, cx: &App) -> bool {
         self.zapper_ui.choosing_computer
             || self
@@ -831,6 +840,7 @@ impl Shell {
         }
         list.into_any_element()
     }
+
     /// Archived threads leave every Zapper list and live under Archived.
     fn zapper_thread_archived(&self, chat: &str, cx: &App) -> bool {
         self.zapper_thread_archived_in(self.state.read(cx), chat)
@@ -1128,6 +1138,7 @@ impl Shell {
     ) -> (ThreadPhase, Option<zuse_protocol::AwaitingInputKind>) {
         zapper_thread_phase_in(self.state.read(cx), chat)
     }
+
     /// Live run state of one thread, ignoring rows a crashed host left behind.
     fn zapper_thread_status(&self, chat: &str, cx: &App) -> Option<zuse_protocol::SessionStatus> {
         self.state
@@ -1137,6 +1148,7 @@ impl Shell {
             .find(|s| s.chat_id == chat && (chrono::Utc::now() - s.updated_at).num_seconds() < 45)
             .map(|s| s.status.clone())
     }
+
     fn zapper_history_view(&self) -> bool {
         *self.zapper_ui.tabs.active() == ZapperPage::History
     }
@@ -1186,23 +1198,6 @@ impl Shell {
         self.sync_zapper_tabs(&zapper.id, cx);
         self.zapper_ui.panel_hidden = false;
         self.show_zapper_page(page, cx);
-    }
-
-    /// The checkout review open as a Zapper panel tab, if any.
-    pub(super) fn zapper_review_page(&self, cx: &App) -> Option<u64> {
-        self.zapper_ui
-            .tabs
-            .open_tabs()
-            .iter()
-            .find_map(|page| match page {
-                ZapperPage::Diff(id) => self
-                    .chat
-                    .diffs
-                    .get(id)
-                    .filter(|changes| changes.read(cx).is_review())
-                    .map(|_| *id),
-                _ => None,
-            })
     }
 
     /// Close a tab and return to the page shown before it.
@@ -1522,7 +1517,7 @@ impl Shell {
                 glyph(icons::HISTORY),
             ),
             ZapperPage::Subagent(id) => {
-                let tab = self.chat.subagent_tabs.get(id);
+                let tab = self.chat(cx).subagent_tabs.get(id);
                 (
                     format!("subagent-{id}"),
                     tab.map_or_else(|| "Subagent".to_owned(), |t| t.title.to_string()),
@@ -2018,6 +2013,7 @@ impl Shell {
         });
         panel.into_any_element()
     }
+
     /// The Overview's header: face, name and state, the purpose, and anything
     /// waiting on the user. Open work follows from the shared issue surface.
     fn zapper_overview(
@@ -3389,5 +3385,22 @@ impl Shell {
         self.on_zapper_computer(key, cx, move |this, cx| {
             this.archive_zapper_thread(&zapper, chat_id, cx)
         });
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn render_thread_placeholder(
+        &self,
+        placeholder: ThreadPlaceholder,
+        cx: &App,
+    ) -> AnyElement {
+        self.chat_surface
+            .read(cx)
+            .render_thread_placeholder(placeholder, cx)
+    }
+
+    pub(super) fn selected_thread_placeholder(&self, cx: &App) -> Option<ThreadPlaceholder> {
+        self.chat_surface.read(cx).selected_thread_placeholder(cx)
     }
 }

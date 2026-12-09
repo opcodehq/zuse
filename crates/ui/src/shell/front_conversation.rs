@@ -49,7 +49,7 @@ pub(super) fn cloud_panel_key(target: &CloudTarget) -> String {
     )
 }
 
-impl Shell {
+impl ChatSurface {
     /// Put `front` in front of the chat area.
     ///
     /// | to | cloud view | local selection | active chat | history |
@@ -61,18 +61,26 @@ impl Shell {
     pub(super) fn show_front(&mut self, front: Front, cx: &mut Context<Self>) {
         // This computer's own chat, canvas or cloud chat takes the main pane
         // from another computer's.
-        if self.sidebar_owner.is_none() && self.computers.focus().is_some() {
-            self.computers.set_focus(None);
-        }
+        let history = match &front {
+            Front::Local(id) => Some(NavEntry::Chat(id.clone())),
+            Front::Canvas => Some(NavEntry::Chat(String::new())),
+            Front::Launch | Front::Cloud(_) => None,
+        };
+        self.defer_root(cx, move |shell, _| {
+            if shell.sidebar_owner.is_none() && shell.computers.focus().is_some() {
+                shell.computers.set_focus(None);
+            }
+            if let Some(entry) = history {
+                shell.nav.push(entry);
+            }
+        });
         let selection = match front {
             Front::Local(id) => {
                 self.chat.front = FrontConversation::default();
-                self.nav.push(NavEntry::Chat(id.clone()));
                 Some(id)
             }
             Front::Canvas => {
                 self.chat.front = FrontConversation::default();
-                self.nav.push(NavEntry::Chat(String::new()));
                 None
             }
             Front::Launch => {
@@ -205,7 +213,8 @@ impl Shell {
             .clone()
             .unwrap_or_default();
         if !selected.is_empty() {
-            self.last_appshot_chat = Some(selected.clone());
+            let selected = selected.clone();
+            self.defer_root(cx, move |shell, _| shell.last_appshot_chat = Some(selected));
         }
         if selected == self.chat.active_chat {
             return;
@@ -217,14 +226,17 @@ impl Shell {
         // zuse's `/` route redirected into the last-used chat, leaving no
         // dead Back target. Walking history lands here too, but the
         // destination already equals `current()`, so the push dedups.
-        if matches!(self.route, Route::Chat) {
-            let entry = NavEntry::Chat(self.chat.active_chat.clone());
-            if self.nav.len() == 1 && *self.nav.current() == NavEntry::Chat(String::new()) {
-                self.nav.replace(entry);
-            } else {
-                self.nav.push(entry);
+        let entry = NavEntry::Chat(self.chat.active_chat.clone());
+        self.defer_root(cx, move |shell, _| {
+            if matches!(shell.route, Route::Chat) {
+                if shell.nav.len() == 1 && *shell.nav.current() == NavEntry::Chat(String::new()) {
+                    shell.nav.replace(entry);
+                } else {
+                    shell.nav.push(entry);
+                }
             }
-        }
+            shell.fit_exits = [None; 3];
+        });
         self.clear_panel_transitions();
         self.chat.terminal_tween = None;
         self.fit_exits = [None; 3];
@@ -292,7 +304,6 @@ impl Shell {
                     text,
                     revision,
                 } => this.remember_sidebar_change(
-                    &this.own_rows(),
                     super::sidebar_undo::Change::Draft {
                         composer: view.read(cx).composer.downgrade(),
                         key: key.clone(),
@@ -338,6 +349,41 @@ impl Shell {
                 ),
             },
         ));
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn boot_select_chat(&mut self, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.boot_select_chat(cx))
+    }
+
+    pub(super) fn canvas_in_front(&self, cx: &App) -> bool {
+        self.chat_surface.read(cx).canvas_in_front(cx)
+    }
+
+    pub(super) fn conversation_composer(&self, cx: &App) -> Entity<Composer> {
+        self.chat_surface.read(cx).conversation_composer(cx)
+    }
+
+    pub(super) fn conversation_state(&self, cx: &App) -> Entity<AppState> {
+        self.chat_surface.read(cx).conversation_state(cx)
+    }
+
+    pub(super) fn follow_selection(&mut self, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.follow_selection(cx))
+    }
+
+    pub(super) fn has_conversation(&self, cx: &App) -> bool {
+        self.chat_surface.read(cx).has_conversation(cx)
+    }
+
+    pub(super) fn panel_key(&self, cx: &App) -> String {
+        self.chat_surface.read(cx).panel_key(cx)
+    }
+
+    pub(super) fn show_front(&mut self, front: Front, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.show_front(front, cx))
     }
 }
 
@@ -466,14 +512,14 @@ mod tests {
             .window
             .update(cx, |shell, _, cx| Seen {
                 cloud: shell
-                    .chat
+                    .chat(cx)
                     .front
                     .cloud()
                     .map(|view| view.read(cx).target.initial_session.clone()),
-                listening: shell.chat.front.listening(),
+                listening: shell.chat(cx).front.listening(),
                 selected: shell.state.read(cx).selected_chat.clone(),
-                active: shell.chat.active_chat.clone(),
-                panel: shell.chat.active_panel_key.clone(),
+                active: shell.chat(cx).active_chat.clone(),
+                panel: shell.chat(cx).active_panel_key.clone(),
                 history: shell.nav.current().clone(),
             })
             .unwrap()
@@ -629,7 +675,7 @@ mod tests {
                 let Some(main_tabs::MainTab::File(id)) = shell.active_main_tab(cx) else {
                     panic!("the file is in front");
                 };
-                shell.chat.file_surfaces[&id].clone()
+                shell.chat(cx).file_surfaces[&id].clone()
             })
             .unwrap();
         let (old, new) = setup

@@ -67,7 +67,7 @@ fn moved(entry: &LocalMove) -> Moved {
     }
 }
 
-impl Shell {
+impl ChatSurface {
     pub(super) fn render_session_handoff(
         &mut self,
         chat: &zuse_protocol::Chat,
@@ -643,6 +643,18 @@ fn shares_folder(a: Option<&str>, b: Option<&str>) -> bool {
     };
     let (a, b) = (std::path::Path::new(a), std::path::Path::new(b));
     a.starts_with(b) || b.starts_with(a)
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    #[cfg(feature = "browser-fixture")]
+    pub(super) fn fixture_running_handoff(&mut self, variant: &str, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.fixture_running_handoff(variant, cx))
+    }
+
+    pub(super) fn read_chat_move(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.read_chat_move(chat_id, cx))
+    }
 }
 
 #[cfg(test)]

@@ -1918,7 +1918,7 @@ impl Render for CloudConversation {
     }
 }
 
-impl Shell {
+impl ChatSurface {
     /// A new cloud chat between Send and the conversation opening. It already
     /// reads as the conversation it becomes: the prompt is the first message,
     /// with the working line under it, laid out where the transcript puts
@@ -2070,6 +2070,7 @@ impl Shell {
         self.set_route(Route::Chat, cx);
         cx.notify();
     }
+
     /// A cloud conversation view for `target`, its row enriched with the
     /// repository's name from the account's project list.
     pub(super) fn new_cloud_conversation_view(
@@ -2110,6 +2111,25 @@ impl Shell {
         view.update(cx, |view, cx| view.set_link_handler(links, cx));
         self.track_cloud_conversation(&view, cx);
         view
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn open_cloud_conversation(
+        &mut self,
+        target: CloudTarget,
+        row: Value,
+        launch: Value,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_chat(cx, |chat, cx| {
+            chat.open_cloud_conversation(target, row, launch, cx)
+        })
+    }
+
+    pub(super) fn render_cloud_launch_outlet(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.with_chat(cx, |chat, cx| chat.render_cloud_launch_outlet(cx))
     }
 }
 

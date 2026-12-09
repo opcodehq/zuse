@@ -239,9 +239,11 @@ fn cloud_menu_index(row: CloudMenuRow, has_folder: bool) -> usize {
 
 /// The cloud card as a cascading menu: its rows sit inside the card's
 /// padding, which the submenu clears.
-fn cloud_menu_level() -> popover::SubmenuLevel<Shell> {
-    popover::SubmenuLevel::root("cloud-menu", |shell: &mut Shell| &mut shell.chat.cloud_menu)
-        .parent_inset(SUMMARY_CARD_PADDING)
+fn cloud_menu_level() -> popover::SubmenuLevel<ChatSurface> {
+    popover::SubmenuLevel::root("cloud-menu", |shell: &mut ChatSurface| {
+        &mut shell.chat.cloud_menu
+    })
+    .parent_inset(SUMMARY_CARD_PADDING)
 }
 
 /// What each menu of the cloud card holds, for keyboard navigation.
@@ -353,7 +355,7 @@ fn performance_meters(
     rows
 }
 
-impl Shell {
+impl ChatSurface {
     /// Whether the card is open over the transcript.
     pub(super) fn session_info_visible(&self) -> bool {
         self.chat.session_info_overlay
@@ -721,7 +723,7 @@ impl Shell {
             .child(side_chat)
             .children(handoff.into_iter().flatten())
             .children(actions)
-            .child(self.recovery.clone());
+            .children(self.chrome.recovery.clone());
 
         let card = popover::popover_card(&theme)
             .w(px(SESSION_CARD_WIDTH))
@@ -1471,5 +1473,58 @@ impl Shell {
                 .into_any_element(),
         );
         rows
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn close_session_info_overlay(&mut self, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.close_session_info_overlay(cx))
+    }
+
+    pub(super) fn cloud_menu_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.with_chat(cx, |chat, cx| chat.cloud_menu_key(event, cx))
+    }
+
+    pub(super) fn render_cloud_session_info(
+        &mut self,
+        conversation: &Entity<super::cloud_conversation::CloudConversation>,
+        reveal: f32,
+        max_height: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.with_chat(cx, |chat, cx| {
+            chat.render_cloud_session_info(conversation, reveal, max_height, cx)
+        })
+    }
+
+    pub(super) fn render_session_info(
+        &mut self,
+        reveal: f32,
+        max_height: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.with_chat(cx, |chat, cx| {
+            chat.render_session_info(reveal, max_height, cx)
+        })
+    }
+
+    pub(super) fn stop_background_task(
+        &mut self,
+        chat_id: &str,
+        task_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_chat(cx, |chat, cx| {
+            chat.stop_background_task(chat_id, task_id, cx)
+        })
+    }
+
+    pub(super) fn toggle_session_info(&mut self, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.toggle_session_info(cx))
     }
 }

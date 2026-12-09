@@ -109,7 +109,7 @@ pub(super) struct RightPlusPrPicker {
     _subscription: Subscription,
 }
 
-impl Shell {
+impl ChatSurface {
     fn wait_for_panel_computer(&mut self, choice: PanelChoice, cx: &mut Context<Self>) -> bool {
         let Some(view) = self
             .chat
@@ -168,7 +168,7 @@ impl Shell {
             return;
         };
         if self.chat.front.cloud() != Some(&pending.view)
-            || !matches!(self.route, Route::Chat)
+            || !matches!(self.chrome.route, Route::Chat)
             || !self.right_pane_open(cx)
         {
             self.chat.pending_panel_choice = None;
@@ -194,6 +194,7 @@ impl Shell {
             );
         }
     }
+
     pub(super) fn panel_choices(&self, menu: bool, cx: &App) -> Vec<PanelChoice> {
         let key = self.panel_key(cx);
         let files_open = self
@@ -227,7 +228,9 @@ impl Shell {
 
     fn panel_choice_shortcut(&self, choice: PanelChoice) -> Option<String> {
         (choice == PanelChoice::Terminal).then(|| {
-            crate::settings::badge_combo(self.settings.keymap.get(ShortcutId::ToggleTerminal))
+            crate::settings::badge_combo(
+                self.chrome.settings.keymap.get(ShortcutId::ToggleTerminal),
+            )
         })
     }
 
@@ -422,7 +425,7 @@ impl Shell {
     }
 }
 
-impl Shell {
+impl ChatSurface {
     fn right_plus_pr_row(&self, cx: &App) -> String {
         self.chat
             .front
@@ -597,5 +600,16 @@ impl Shell {
                             }))
                     })),
             )
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn finish_pending_panel_choice(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_chat(cx, |chat, cx| chat.finish_pending_panel_choice(window, cx))
     }
 }

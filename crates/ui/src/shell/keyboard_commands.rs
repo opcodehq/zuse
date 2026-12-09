@@ -215,7 +215,7 @@ impl Shell {
             }
             Command::FocusNextPane | Command::FocusPrevPane => {
                 let mut panes = Vec::new();
-                if self.sidebar_now() > 1. {
+                if self.sidebar_now(cx) > 1. {
                     panes.push(0);
                 }
                 if matches!(self.route, Route::Chat) {
@@ -315,9 +315,9 @@ impl Shell {
             Command::EditorAnnotate => {
                 let file = self
                     .active_main_file(cx)
-                    .and_then(|id| self.chat.file_surfaces.get(&id).cloned())
+                    .and_then(|id| self.chat(cx).file_surfaces.get(&id).cloned())
                     .or_else(|| match self.resolved_right_active(cx) {
-                        RightSurface::File(id) => self.chat.file_surfaces.get(&id).cloned(),
+                        RightSurface::File(id) => self.chat(cx).file_surfaces.get(&id).cloned(),
                         _ => None,
                     });
                 if let Some(file) = file {

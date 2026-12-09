@@ -18,7 +18,7 @@ struct ProjectActionContext {
     target_device_id: Option<String>,
 }
 
-impl Shell {
+impl ChatSurface {
     pub(super) fn attach_worktree_setup(
         &mut self,
         chat_id: String,
@@ -142,7 +142,9 @@ impl Shell {
 
     fn close_project_actions_menu(&mut self, cx: &mut Context<Self>) {
         if self.chat.project_actions.menu.begin_close() {
-            popover::reap_popup(cx, |shell: &mut Shell| &mut shell.chat.project_actions.menu);
+            popover::reap_popup(cx, |shell: &mut ChatSurface| {
+                &mut shell.chat.project_actions.menu
+            });
         }
         cx.notify();
     }
@@ -175,11 +177,11 @@ impl Shell {
         command.update(cx, |input, cx| input.set_text(draft.command, cx));
         let name_events = cx.subscribe(
             &name,
-            |_: &mut Shell, _, _: &crate::composer::ComposerInputEvent, cx| cx.notify(),
+            |_: &mut ChatSurface, _, _: &crate::composer::ComposerInputEvent, cx| cx.notify(),
         );
         let command_events = cx.subscribe(
             &command,
-            |_: &mut Shell, _, _: &crate::composer::ComposerInputEvent, cx| cx.notify(),
+            |_: &mut ChatSurface, _, _: &crate::composer::ComposerInputEvent, cx| cx.notify(),
         );
         self.chat.project_actions.editor = Some(ProjectActionEditor {
             key,
@@ -369,16 +371,16 @@ impl Shell {
                             .cache
                             .insert(key.clone(), ProjectActionsStatus::Ready(snapshot));
                         if shell
+                            .chrome
                             .settings
                             .last_project_action_by_space_id
                             .get(&key.space_id)
                             == Some(&action_id)
                         {
-                            shell
-                                .settings
-                                .last_project_action_by_space_id
-                                .remove(&key.space_id);
-                            shell.schedule_save(cx);
+                            let space = key.space_id.clone();
+                            shell.update_settings(cx, move |settings| {
+                                settings.last_project_action_by_space_id.remove(&space);
+                            });
                         }
                         if shell
                             .chat
@@ -505,11 +507,11 @@ impl Shell {
                             .await;
                     }
                     this.update(cx, |shell, cx| {
-                        shell
-                            .settings
-                            .last_project_action_by_space_id
-                            .insert(key.space_id, action_id);
-                        shell.schedule_save(cx);
+                        shell.update_settings(cx, move |settings| {
+                            settings
+                                .last_project_action_by_space_id
+                                .insert(key.space_id.clone(), action_id.clone());
+                        });
                         cx.notify();
                     })
                     .ok();
@@ -768,4 +770,18 @@ fn action_field_label(theme: &Theme, label: &str) -> gpui::Div {
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(theme.text_muted)
         .child(SharedString::from(label.to_string()))
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn render_project_action_overlay(
+        &mut self,
+        viewport: gpui::Size<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.with_chat(cx, |chat, cx| {
+            chat.render_project_action_overlay(viewport, window, cx)
+        })
+    }
 }

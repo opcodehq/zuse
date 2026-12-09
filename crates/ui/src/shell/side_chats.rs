@@ -7,16 +7,16 @@ pub(super) struct SideChatTab {
     _events: Vec<Subscription>,
 }
 
-impl Shell {
+impl ChatSurface {
     /// Conversation shortcuts follow the pane that owns keyboard focus.
     pub(super) fn shortcut_conversation(
         &self,
         window: &Window,
         cx: &App,
     ) -> (Entity<AppState>, Entity<Transcript>, Entity<Composer>) {
-        if matches!(self.route, Route::Chat)
+        if matches!(self.chrome.route, Route::Chat)
             && self.right_pane_open(cx)
-            && self.navigation_focus.in_right(window, cx)
+            && self.chrome.navigation_focus.in_right(window, cx)
             && let RightSurface::SideChat(id) = self.resolved_right_active(cx)
             && let Some(side) = self.chat.side_chats.get(&id)
         {
@@ -277,7 +277,7 @@ impl Shell {
         action: &crate::pull_request_detail::StartPullRequestSession,
         cx: &App,
     ) -> bool {
-        matches!(self.route, Route::Chat)
+        matches!(self.chrome.route, Route::Chat)
             && action.own_chat.is_some()
             && self.state.read(cx).selected_chat.as_deref() == action.own_chat.as_deref()
     }
@@ -322,7 +322,7 @@ impl Shell {
             // the fit hides the surface host even when it was just opened.
             // Give the requested conversation the main column's space so
             // clicking its tab always reveals it.
-            if self.viewport_width < CHAT_PANEL_MIN + RIGHT_PANE_MIN {
+            if self.chrome.viewport_width < CHAT_PANEL_MIN + RIGHT_PANE_MIN {
                 self.chat.right_pane_expanded = true;
             }
             // Programmatic, so an already-open pane is left alone.
@@ -331,7 +331,7 @@ impl Shell {
             // Rank the pane most recent, open or fit-hidden, so a narrow
             // window shows it on the next visit.
             self.chat.panels.update(key, |p| p.changes_open = true);
-            self.record_panel_open(AuxiliaryPanel::Right, key);
+            self.record_panel_open(AuxiliaryPanel::Right, key, cx);
         }
     }
 
@@ -403,7 +403,6 @@ impl Shell {
                             text,
                             revision,
                         } => this.remember_sidebar_change(
-                            &this.own_rows(),
                             super::sidebar_undo::Change::Draft {
                                 composer: composer.downgrade(),
                                 key: key.clone(),
@@ -594,5 +593,32 @@ impl Shell {
             .child(div().flex_none().child(composer))
             .child(Self::mention_drop_overlay(Theme::of(cx)))
             .into_any_element()
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn open_side_chat_for_prompt(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Composer>> {
+        self.with_chat(cx, |chat, cx| chat.open_side_chat_for_prompt(cx))
+    }
+
+    pub(super) fn pull_request_is_selected_chats(
+        &self,
+        action: &crate::pull_request_detail::StartPullRequestSession,
+        cx: &App,
+    ) -> bool {
+        self.chat_surface
+            .read(cx)
+            .pull_request_is_selected_chats(action, cx)
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn open_child_chat_tab(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.open_child_chat_tab(chat_id, cx))
     }
 }

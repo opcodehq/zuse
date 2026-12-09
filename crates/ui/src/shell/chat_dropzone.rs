@@ -22,7 +22,9 @@ impl Shell {
                 style.opacity(1.0)
             })
     }
+}
 
+impl ChatSurface {
     /// A conversation receives drops in its own composer, including side chats.
     pub(super) fn chat_dropzone(
         &self,
@@ -96,5 +98,17 @@ impl Shell {
             .child(crate::localization::element(
                 zuse_i18n::messages::native::drop_to_mention,
             ))
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn chat_dropzone(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        composer: Entity<Composer>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        self.with_chat(cx, |chat, cx| chat.chat_dropzone(id, composer, cx))
     }
 }

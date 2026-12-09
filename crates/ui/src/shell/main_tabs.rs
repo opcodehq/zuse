@@ -31,7 +31,7 @@ pub(super) struct MainTabRow {
     pub(super) path: Option<SharedString>,
 }
 
-impl Shell {
+impl ChatSurface {
     fn main_tabs_key_for(&self, chat_id: &str, cx: &App) -> String {
         self.state
             .read(cx)
@@ -45,6 +45,7 @@ impl Shell {
     fn main_tabs_key(&self, cx: &App) -> String {
         self.main_tabs_key_for(&self.panel_key(cx), cx)
     }
+
     fn main_tab_live(&self, tab: MainTab) -> bool {
         match tab {
             MainTab::Diff(id) => self.chat.diffs.contains_key(&id),
@@ -54,7 +55,7 @@ impl Shell {
 
     /// The main-area tab standing in for the conversation, if any.
     pub(super) fn active_main_tab(&self, cx: &App) -> Option<MainTab> {
-        if !matches!(self.route, Route::Chat) || self.chat.active_chat.is_empty() {
+        if !matches!(self.chrome.route, Route::Chat) || self.chat.active_chat.is_empty() {
             return None;
         }
         self.chat
@@ -116,7 +117,9 @@ impl Shell {
             })
             .collect()
     }
+}
 
+impl ChatSurface {
     /// The current chat's review surface, if it is open in the right pane.
     pub(super) fn review_surface(&self, cx: &App) -> Option<u64> {
         if self.zapper_hosts_surfaces(cx) {
@@ -137,7 +140,9 @@ impl Shell {
                     .map(|_| *id)
             })
     }
+}
 
+impl ChatSurface {
     /// Open or focus the checkout review beside the conversation.
     pub(super) fn open_review_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.chat.active_chat.is_empty() {
@@ -391,5 +396,40 @@ impl Shell {
             .pt(px(Theme::SESSION_TITLEBAR_HEIGHT))
             .child(div().flex_1().min_h_0().child(file))
             .into_any_element()
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn activate_main_tab(&mut self, tab: Option<MainTab>, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.activate_main_tab(tab, cx))
+    }
+
+    pub(super) fn active_main_diff(&self, cx: &App) -> Option<u64> {
+        self.chat_surface.read(cx).active_main_diff(cx)
+    }
+
+    pub(super) fn active_main_file(&self, cx: &App) -> Option<u64> {
+        self.chat_surface.read(cx).active_main_file(cx)
+    }
+
+    pub(super) fn active_main_tab(&self, cx: &App) -> Option<MainTab> {
+        self.chat_surface.read(cx).active_main_tab(cx)
+    }
+
+    pub(super) fn close_main_tab(&mut self, tab: MainTab, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.close_main_tab(tab, cx))
+    }
+
+    pub(super) fn open_review_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.open_review_tab(window, cx))
+    }
+
+    pub(super) fn render_main_diff(&mut self, id: u64, cx: &mut Context<Self>) -> AnyElement {
+        self.with_chat(cx, |chat, cx| chat.render_main_diff(id, cx))
+    }
+
+    pub(super) fn render_main_file(&mut self, id: u64, cx: &mut Context<Self>) -> AnyElement {
+        self.with_chat(cx, |chat, cx| chat.render_main_file(id, cx))
     }
 }

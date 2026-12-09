@@ -13,13 +13,15 @@ pub(super) struct ChatPullRequest {
     _subscription: Subscription,
 }
 
-impl Shell {
+impl ChatSurface {
     /// Whether a pull request opens in the focused session's pane: on the
     /// chat route, with a session (not the new-session canvas) in focus.
     pub(super) fn chat_pull_requests_available(&self) -> bool {
-        matches!(self.route, Route::Chat) && !self.chat.active_chat.is_empty()
+        matches!(self.chrome.route, Route::Chat) && !self.chat.active_chat.is_empty()
     }
+}
 
+impl Shell {
     /// Open `url` as a tab in the focused session's pane, or activate the
     /// tab that already shows it there. `device` reads it from another
     /// device's engine; `None` reads it here.
@@ -30,7 +32,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.chat_pull_requests_available() {
+        if !self.chat_pull_requests_available(cx) {
             return;
         }
         // A coordinator chat's right side is its Zapper panel: the pull
@@ -41,10 +43,10 @@ impl Shell {
             return;
         }
         let key = self.panel_key(cx);
-        let existing = self.chat.right_tabs.get(&key).and_then(|tabs| {
+        let existing = self.chat(cx).right_tabs.get(&key).and_then(|tabs| {
             tabs.iter().copied().find(|surface| match surface {
                 RightSurface::PullRequest(id) => self
-                    .chat
+                    .chat(cx)
                     .chat_pull_requests
                     .get(id)
                     .is_some_and(|tab| tab.url == url),
@@ -54,8 +56,9 @@ impl Shell {
         let surface = match existing {
             Some(surface) => surface,
             None => {
-                self.chat.chat_pull_request_seq += 1;
-                let id = self.chat.chat_pull_request_seq;
+                self.chat_surface
+                    .update(cx, |chat, _| chat.chat.chat_pull_request_seq += 1);
+                let id = self.chat(cx).chat_pull_request_seq;
                 let page = cx.new(|cx| {
                     let mut page = PullRequestDetailPage::new(
                         self.conversation_state(cx),
@@ -66,27 +69,34 @@ impl Shell {
                         window,
                         cx,
                     );
-                    page.watch_in_chat(self.chat.active_chat.clone(), cx);
+                    page.watch_in_chat(self.chat(cx).active_chat.clone(), cx);
                     page
                 });
                 let subscription = cx.observe(&page, |_, _, cx| cx.notify());
-                self.chat.chat_pull_requests.insert(
-                    id,
-                    ChatPullRequest {
-                        url,
-                        chat_id: self.chat.active_chat.clone(),
-                        page,
-                        _subscription: subscription,
-                    },
-                );
+                self.chat_surface.update(cx, |chat, _| {
+                    let chat_id = chat.chat.active_chat.clone();
+                    chat.chat.chat_pull_requests.insert(
+                        id,
+                        ChatPullRequest {
+                            url,
+                            chat_id,
+                            page,
+                            _subscription: subscription,
+                        },
+                    );
+                });
                 let surface = RightSurface::PullRequest(id);
-                self.chat.right_tabs.entry(key).or_default().push(surface);
+                self.chat_surface.update(cx, |chat, _| {
+                    chat.chat.right_tabs.entry(key).or_default().push(surface)
+                });
                 surface
             }
         };
         self.show_right_surface(surface, cx);
     }
+}
 
+impl ChatSurface {
     pub(super) fn rebind_cloud_pr_tabs(
         &mut self,
         chat: &str,
@@ -160,5 +170,18 @@ impl Shell {
                 .child(div().flex_1().min_h_0().child(page))
                 .into_any_element(),
         )
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn chat_pull_request_device(
+        &self,
+        device: Option<String>,
+        cx: &App,
+    ) -> Option<String> {
+        self.chat_surface
+            .read(cx)
+            .chat_pull_request_device(device, cx)
     }
 }

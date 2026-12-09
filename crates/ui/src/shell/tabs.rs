@@ -142,13 +142,24 @@ fn panel_titlebar_widths(
     }
 }
 
+/// Give a thread's closed conversation its tab back.
+fn reopen_closed_thread_tab(settings: &mut UiSettings, key: &str, chat_id: &str) {
+    if let Some(closed) = settings.closed_thread_conversations.get_mut(key) {
+        closed.retain(|id| id != chat_id);
+        if closed.is_empty() {
+            settings.closed_thread_conversations.remove(key);
+        }
+    }
+}
+
 impl Shell {
     pub(super) fn overview_content_left(&self, cx: &App) -> f32 {
-        (self.sidebar_now() + Theme::SPACE_LG).max(
+        (self.sidebar_now(cx) + Theme::SPACE_LG).max(
             self.title_bar_content_start()
                 + TITLEBAR_ACTION_SLOT_WIDTH * self.titlebar_plus_alpha(cx),
         )
     }
+
     /// The same binding navigates the focused pane. Keep the persisted action
     /// IDs so existing user keymaps and the native browser bridge still work.
     pub(super) fn cycle_navigation(
@@ -193,31 +204,33 @@ impl Shell {
             || self.delete_space_confirm.is_some()
             || self.chat_rename.is_some()
             || self.rename_space_dialog.is_some()
-            || self.chat.discard_working_tree.is_some()
+            || self.chat(cx).discard_working_tree.is_some()
             || self.chat_menu.get().is_some()
             || self.pull_request_pane.menu.get().is_some()
             || self.space_menu.get().is_some()
             || self.user_menu.get().is_some()
             || self.spaces_menu.get().is_some()
-            || self.chat.right_plus.get().is_some()
-            || self.chat.open_in.menu.get().is_some()
-            || self.chat.conversation_history.get().is_some()
-            || !self.chat.pending_file_closes.is_empty()
+            || self.chat(cx).right_plus.get().is_some()
+            || self.chat(cx).open_in.menu.get().is_some()
+            || self.chat(cx).conversation_history.get().is_some()
+            || !self.chat(cx).pending_file_closes.is_empty()
             || self.pending_exit.is_some()
     }
+}
 
+impl ChatSurface {
     pub(super) fn activate_right_surface(
         &mut self,
         surface: RightSurface,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.navigation_focus.right_was_focused = true;
+        self.set_right_was_focused(true, cx);
         self.conversation_composer(cx)
             .update(cx, |composer, _| composer.focus_pending = false);
         // Establish a stable target before detaching the old editor. Read-only
         // surfaces keep it; editable surfaces claim their own focus below/on mount.
-        window.focus(&self.navigation_focus.right, cx);
+        window.focus(&self.chrome.navigation_focus.right, cx);
         self.set_right_active(surface, cx);
         self.focus_right_file_editor(surface, window, cx);
     }
@@ -230,7 +243,7 @@ impl Shell {
         if self.right_pane_open(cx) {
             self.activate_right_surface(self.resolved_right_active(cx), window, cx);
         } else {
-            self.navigation_focus.right_was_focused = false;
+            self.set_right_was_focused(false, cx);
             window.focus(&self.conversation_composer(cx).focus_handle(cx), cx);
         }
     }
@@ -242,7 +255,9 @@ impl Shell {
             cx.notify();
         });
     }
+}
 
+impl Shell {
     /// Ctrl+Tab / Ctrl+Shift+Tab: step through the sidebar's Sessions list in
     /// the order it is drawn. Selection is immediate (no MRU overlay held open
     /// on the modifier) — one press, one session.
@@ -267,7 +282,9 @@ impl Shell {
             self.open_sidebar_row(target, cx);
         }
     }
+}
 
+impl ChatSurface {
     /// Open a sidebar row: a local chat, a cloud chat, or a new cloud chat
     /// still being created.
     pub(super) fn open_sidebar_row(&mut self, row: RowId, cx: &mut Context<Self>) {
@@ -300,7 +317,7 @@ impl Shell {
             self.activate_main_tab(None, cx);
         }
         self.keep_thread_tab_open(&chat_id, cx);
-        self.command_palette = None;
+        self.close_command_palette(cx);
         // Opening any session steps the voice stage aside — including the one
         // already selected under it. The call keeps running in the background.
         self.set_voice_stage_open(false, cx);
@@ -323,7 +340,10 @@ impl Shell {
     /// `project` (the per-project `+` on a sidebar group header) homes the
     /// canvas on that project and wins over the sidebar filter.
     pub(super) fn open_new_session(&mut self, project: Option<String>, cx: &mut Context<Self>) {
-        if project.is_none() && self.route_filtered_new_session(cx) {
+        if project.is_none() && self.chrome.filter_elsewhere {
+            self.defer_root(cx, |shell, cx| {
+                shell.route_filtered_new_session(cx);
+            });
             return;
         }
         self.sync_cloud_tab_scope(cx);
@@ -333,7 +353,7 @@ impl Shell {
         // An unsent new chat comes back where it was headed, unless a
         // project (or the sidebar filter) asks for another.
         let unsent = self.take_unsent_canvas_destination(cx);
-        if project.is_none() && self.settings.space_filter.is_none() {
+        if project.is_none() && self.chrome.settings.space_filter.is_none() {
             match unsent {
                 Some(super::cloud_tabs::CanvasDestination::Cloud(row)) => {
                     let row = {
@@ -402,10 +422,11 @@ impl Shell {
                             .cloned()
                     });
                 let filter = self
+                    .chrome
                     .settings
                     .space_filter
                     .as_deref()
-                    .and_then(|id| self.computer_project_filter(&self.own_rows(), Some(id), cx))
+                    .and(self.chrome.project_filter.as_deref())
                     .and_then(|id| state.space_row(&id));
                 let explicit_local =
                     filter
@@ -515,7 +536,7 @@ impl Shell {
         if !self.cloud_tab_navigation_ready(cx) {
             return;
         }
-        self.command_palette = None;
+        self.close_command_palette(cx);
         self.set_voice_stage_open(false, cx);
         self.set_route(Route::Chat, cx);
         // Pre-hide before the selection flips so the state change can't
@@ -536,13 +557,7 @@ impl Shell {
         let target = {
             let state = self.state.read(cx);
             project
-                .or_else(|| {
-                    self.computer_project_filter(
-                        &self.own_rows(),
-                        self.settings.space_filter.as_deref(),
-                        cx,
-                    )
-                })
+                .or_else(|| self.chrome.project_filter.clone())
                 .filter(|id| state.space_row(id).is_some())
         };
         let defaults = crate::settings::composer::ComposerDefaults::load(&self.data_dir);
@@ -580,10 +595,12 @@ impl Shell {
         cx.notify();
         self.initialize_new_cloud_canvas(cx);
     }
+}
 
+impl Shell {
     /// The trailing titlebar strip follows the columns beneath it.
     pub(super) fn titlebar_trailing_layout(&self, on_canvas: bool, cx: &App) -> TitlebarTrailing {
-        let sidebar_now = self.sidebar_now();
+        let sidebar_now = self.sidebar_now(cx);
         let plus_inset = TITLEBAR_ACTION_SLOT_WIDTH * self.titlebar_plus_alpha(cx);
 
         // Keep the tabs one small space inside the card, and slide them toward
@@ -601,13 +618,14 @@ impl Shell {
         // the pane itself would sit under the drag region and never see a
         // click. Closed, it is just the stable open/close toggle. Hidden on
         // the new-session canvas (user request) — nothing to diff yet.
-        let fit = self.horizontal_fit();
+        let fit = self.horizontal_fit(cx);
         let right_pane_visible = !on_canvas
             && ((fit.right
-                && (self.right_pane_open(cx) || self.tween_active(self.chat.right_tween)))
-                || self.fit_exit_width(1).is_some());
+                && (self.right_pane_open(cx) || self.tween_active(self.chat(cx).right_tween)))
+                || self.chat_surface.read(cx).fit_exit_width(1).is_some());
         let takeover = right_pane_visible
-            && (self.chat.right_pane_expanded || self.tween_active(self.chat.main_takeover_tween));
+            && (self.chat(cx).right_pane_expanded
+                || self.tween_active(self.chat(cx).main_takeover_tween));
         // In takeover the title hides and the strip owns the whole band, so
         // the row's left inset pulls back to the sidebar seam — the title
         // inset would push the scope dropdown off the pane's own left gutter
@@ -651,7 +669,7 @@ impl Shell {
         // the scroller on every masked frame clamps its scroll offset and
         // makes the tabs jump when the close is reversed.
         let content_width = panel_titlebar_widths(
-            self.right_content_width(self.right_target(cx)),
+            self.right_content_width(self.right_target(cx), cx),
             files_width,
             self.viewport_width - row_left - right_pad - gap_budget,
             right_pad,
@@ -669,7 +687,9 @@ impl Shell {
             content_width,
         }
     }
+}
 
+impl ChatSurface {
     /// The strip's `+`: a new conversation in the selected thread, sharing
     /// its checkout, opened as the active tab.
     pub(super) fn add_thread_conversation(&mut self, cx: &mut Context<Self>) {
@@ -738,7 +758,7 @@ impl Shell {
         if self.state.read(cx).runtime_generation != runtime_generation {
             return;
         }
-        let still_selected = matches!(self.route, Route::Chat)
+        let still_selected = matches!(self.chrome.route, Route::Chat)
             && self.chat.front.cloud().is_none()
             && self.state.read(cx).selected_chat.as_deref() == Some(origin);
         match result {
@@ -780,6 +800,7 @@ impl Shell {
             .collect();
         rows.sort_by(|a, b| (a.id != root, a.created_at).cmp(&(b.id != root, b.created_at)));
         let closed = self
+            .chrome
             .settings
             .closed_thread_conversations
             .get(&self.thread_tabs_key(&root))
@@ -807,15 +828,16 @@ impl Shell {
     /// thread, listed in the history menu.
     pub(super) fn close_thread_tab(&mut self, root: &str, chat_id: &str, cx: &mut Context<Self>) {
         let key = self.thread_tabs_key(root);
-        let closed = self
-            .settings
-            .closed_thread_conversations
-            .entry(key)
-            .or_default();
-        if !closed.iter().any(|id| id == chat_id) {
-            closed.push(chat_id.to_owned());
-        }
-        self.schedule_save(cx);
+        let chat_id = chat_id.to_owned();
+        self.update_settings(cx, move |settings| {
+            let closed = settings
+                .closed_thread_conversations
+                .entry(key.clone())
+                .or_default();
+            if !closed.iter().any(|id| *id == chat_id) {
+                closed.push(chat_id.clone());
+            }
+        });
     }
 
     /// A conversation opened in front has a tab again, so it keeps it when
@@ -833,17 +855,16 @@ impl Shell {
             return;
         };
         let key = self.thread_tabs_key(&root);
-        let Some(closed) = self.settings.closed_thread_conversations.get_mut(&key) else {
+        let Some(closed) = self.chrome.settings.closed_thread_conversations.get(&key) else {
             return;
         };
         if !closed.iter().any(|id| id == chat_id) {
             return;
         }
-        closed.retain(|id| id != chat_id);
-        if closed.is_empty() {
-            self.settings.closed_thread_conversations.remove(&key);
-        }
-        self.schedule_save(cx);
+        let chat_id = chat_id.to_owned();
+        self.update_settings(cx, move |settings| {
+            reopen_closed_thread_tab(settings, &key, &chat_id);
+        });
     }
 
     /// Reopen a closed conversation of the thread as the tab in front.
@@ -854,15 +875,20 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let key = self.thread_tabs_key(root);
-        if let Some(closed) = self.settings.closed_thread_conversations.get_mut(&key) {
-            closed.retain(|id| *id != chat_id);
-            if closed.is_empty() {
-                self.settings.closed_thread_conversations.remove(&key);
-            }
-            self.schedule_save(cx);
+        if self
+            .chrome
+            .settings
+            .closed_thread_conversations
+            .contains_key(&key)
+        {
+            let chat_id = chat_id.clone();
+            self.update_settings(cx, move |settings| {
+                reopen_closed_thread_tab(settings, &key, &chat_id);
+            });
         }
         self.open_chat(chat_id, cx);
     }
+
     /// The open chat's file and commit-diff tabs as titlebar chips. Local and
     /// cloud conversation strips both end with them, so a file opened from
     /// the Files panel always gets a tab beside the chat it belongs to.
@@ -1032,7 +1058,9 @@ impl Shell {
             && tabs.iter().all(|tab| !tab.working)
             && self.review_surface(cx).is_none()
     }
+}
 
+impl Shell {
     /// Side chats of the open conversation list after its siblings; they
     /// open in the right pane, beside the conversation they branch from.
     pub(super) fn render_side_chat_chips(
@@ -1150,7 +1178,9 @@ impl Shell {
             })
             .collect()
     }
+}
 
+impl Shell {
     pub(super) fn render_session_title_bar(
         &mut self,
         window: &Window,
@@ -1241,8 +1271,10 @@ impl Shell {
                                         )
                                         .child(header_icon_button(
                                             "expand-changes",
-                                            right_pane_expand_icon(self.chat.right_pane_expanded),
-                                            if self.chat.right_pane_expanded {
+                                            right_pane_expand_icon(
+                                                self.chat(cx).right_pane_expanded,
+                                            ),
+                                            if self.chat(cx).right_pane_expanded {
                                                 "Collapse panel"
                                             } else {
                                                 "Expand panel"
@@ -1316,7 +1348,7 @@ impl Shell {
         let no_checkout =
             zapper_coordinator || self.state.read(cx).selected_chat_awaits_zapper_worktree();
         let session_info_toggle = (!takeover && !on_canvas && !no_checkout).then(|| {
-            let open = self.session_info_visible();
+            let open = self.session_info_visible(cx);
             header_icon_button(
                 "toggle-session-info",
                 icons::LIST,
@@ -1330,7 +1362,7 @@ impl Shell {
             .flex_none()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| this.note_session_info_press()),
+                cx.listener(|this, _, _, cx| this.note_session_info_press(cx)),
             )
             .when(open, |button| button.bg(theme.text.opacity(0.10)))
         });
@@ -1340,8 +1372,8 @@ impl Shell {
             None
         };
         let terminal_toggle =
-            (!takeover && !on_canvas && !no_checkout && self.chat.front.cloud().is_none()).then(
-                || {
+            (!takeover && !on_canvas && !no_checkout && self.chat(cx).front.cloud().is_none())
+                .then(|| {
                     let open = self.terminal_open(cx);
                     header_icon_button(
                         "toggle-bottom-terminal",
@@ -1355,8 +1387,7 @@ impl Shell {
                     .aria_selected(open)
                     .flex_none()
                     .when(open, |button| button.bg(theme.text.opacity(0.10)))
-                },
-            );
+                });
         let identity = (!takeover).then(|| {
             div()
                 .debug_selector(|| "titlebar-conversation-tabs".into())
@@ -1490,7 +1521,7 @@ pub(super) fn strip_button(
 }
 
 #[cfg(feature = "browser-fixture")]
-impl Shell {
+impl ChatSurface {
     /// Three conversations in the selected thread, the oldest sibling closed
     /// into the history menu. `hover` moves the pointer over the second tab
     /// so captures show its ×.
@@ -1540,7 +1571,8 @@ impl Shell {
             }
             cx.notify();
         });
-        self.settings
+        self.chrome
+            .settings
             .closed_thread_conversations
             .insert(root, vec!["thread-review".into()]);
         if hover {
@@ -1570,5 +1602,89 @@ impl Shell {
             .detach();
         }
         cx.notify();
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn activate_right_surface(
+        &mut self,
+        surface: RightSurface,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_chat(cx, |chat, cx| {
+            chat.activate_right_surface(surface, window, cx)
+        })
+    }
+
+    #[cfg(feature = "browser-fixture")]
+    #[cfg(feature = "browser-fixture")]
+    pub(super) fn fixture_seed_thread_conversations(
+        &mut self,
+        hover: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_chat(cx, |chat, cx| {
+            chat.fixture_seed_thread_conversations(hover, cx)
+        })
+    }
+
+    pub(super) fn focus_composer(&mut self, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.focus_composer(cx))
+    }
+
+    pub(crate) fn open_chat(&mut self, chat_id: String, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.open_chat(chat_id, cx))
+    }
+
+    pub(super) fn open_new_chat_in_project(
+        &mut self,
+        cloud_project: Option<serde_json::Value>,
+        space: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_chat(cx, |chat, cx| {
+            chat.open_new_chat_in_project(cloud_project, space, cx)
+        })
+    }
+
+    pub(super) fn open_new_session(&mut self, project: Option<String>, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.open_new_session(project, cx))
+    }
+
+    pub(super) fn open_sidebar_row(&mut self, row: RowId, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.open_sidebar_row(row, cx))
+    }
+
+    pub(super) fn render_main_tab_chips(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        self.with_chat(cx, |chat, cx| chat.render_main_tab_chips(cx))
+    }
+
+    pub(super) fn reset_new_session_canvas(
+        &mut self,
+        project: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_chat(cx, |chat, cx| chat.reset_new_session_canvas(project, cx))
+    }
+
+    pub(super) fn thread_strip_tabs(
+        &self,
+        open: &[String],
+        cx: &App,
+    ) -> Vec<super::conversation_strip::StripTab> {
+        self.chat_surface.read(cx).thread_strip_tabs(open, cx)
+    }
+
+    pub(super) fn thread_strip_waits(
+        &self,
+        strip: &super::conversation_strip::Strip,
+        tabs: &[super::conversation_strip::StripTab],
+        cx: &App,
+    ) -> bool {
+        self.chat_surface
+            .read(cx)
+            .thread_strip_waits(strip, tabs, cx)
     }
 }

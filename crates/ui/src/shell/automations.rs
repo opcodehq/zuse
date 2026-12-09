@@ -723,7 +723,9 @@ impl Shell {
         }
         cx.notify();
     }
+}
 
+impl ChatSurface {
     // ── Agent dialog ────────────────────────────────────────────────────
 
     /// Describe and Suggest open an ordinary chat in the project. The Zuse
@@ -740,8 +742,10 @@ impl Shell {
             window.focus(&self.chat.composer.focus_handle(cx), cx);
         }
     }
+}
 
-    fn start_automation_chat(&mut self, intent: AgentIntent, cx: &mut Context<Self>) {
+impl Shell {
+    pub(super) fn start_automation_chat(&mut self, intent: AgentIntent, cx: &mut Context<Self>) {
         self.close_automation_menus(cx);
         let Some(project) = self.automations.project.as_ref().map(|(p, _)| p.clone()) else {
             return;
@@ -750,8 +754,10 @@ impl Shell {
         // The canvas swaps its own saved draft in once the selection change
         // settles; seed after that so it isn't overwritten.
         cx.spawn(async move |this, cx| {
-            let _ = this.update(cx, |this, cx| {
-                this.chat.composer.update(cx, |composer, cx| match intent {
+            let _ =
+                this.update(cx, |this, cx| {
+                    this.chat(cx).composer.clone().update(cx, |composer, cx| {
+                        match intent {
                     AgentIntent::Generate => {
                         composer.seed_draft("Create an automation that ".into(), cx)
                     }
@@ -761,8 +767,9 @@ impl Shell {
                             .into(),
                         cx,
                     ),
-                })
-            });
+                }
+                    })
+                });
         })
         .detach();
         cx.notify();
@@ -2089,5 +2096,19 @@ impl Shell {
             _ => {}
         }
         cx.notify();
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn open_automation_agent(
+        &mut self,
+        intent: AgentIntent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_chat(cx, |chat, cx| {
+            chat.open_automation_agent(intent, window, cx)
+        })
     }
 }

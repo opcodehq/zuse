@@ -529,7 +529,7 @@ pub(super) fn app_icon(
     }
 }
 
-impl Shell {
+impl ChatSurface {
     /// The selected chat's workspace path, and whether it is on this
     /// computer (only then can a local app open it).
     pub(super) fn open_in_path(&self, cx: &App) -> Option<(String, bool)> {
@@ -896,7 +896,7 @@ pub(crate) fn fixture_targets() -> Vec<OpenTarget> {
 }
 
 #[cfg(feature = "browser-fixture")]
-impl Shell {
+impl ChatSurface {
     /// A fixed target list for review captures (no detection, no icons).
     pub(super) fn fixture_open_in_menu(&mut self, cx: &mut Context<Self>) {
         self.chat.open_in.targets = fixture_targets();
@@ -904,5 +904,34 @@ impl Shell {
         self.chat.open_in.loading = false;
         self.chat.open_in.menu.open(());
         cx.notify();
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn close_open_in(&mut self, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.close_open_in(cx))
+    }
+
+    #[cfg(feature = "browser-fixture")]
+    #[cfg(feature = "browser-fixture")]
+    pub(super) fn fixture_open_in_menu(&mut self, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.fixture_open_in_menu(cx))
+    }
+
+    pub(super) fn open_in_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.with_chat(cx, |chat, cx| chat.open_in_key(event, cx))
+    }
+
+    pub(super) fn render_open_in(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.with_chat(cx, |chat, cx| chat.render_open_in(theme, cx))
     }
 }

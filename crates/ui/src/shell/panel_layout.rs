@@ -127,7 +127,7 @@ pub(super) fn horizontal_panel_fit(
     }
 }
 
-impl Shell {
+impl ChatSurface {
     /// Navigation and direct window resizing discard the departing allocation.
     pub(super) fn clear_panel_transitions(&mut self) {
         self.chat.files_tween = None;
@@ -147,7 +147,7 @@ impl Shell {
     /// in it.
     pub(super) fn settled_fit(&self) -> (HorizontalPanelFit, f32) {
         let fit = self.fit(false);
-        let sidebar = if fit.sidebar && !self.settings.sidebar_collapsed {
+        let sidebar = if fit.sidebar && !self.chrome.settings.sidebar_collapsed {
             fit.sidebar_limit
         } else {
             0.0
@@ -157,38 +157,30 @@ impl Shell {
 
     /// `closing: false` is the fit once every running close has landed.
     fn fit(&self, closing: bool) -> HorizontalPanelFit {
-        if !matches!(self.route, Route::Chat) {
+        if !matches!(self.chrome.route, Route::Chat) {
             return HorizontalPanelFit {
-                sidebar: !self.settings.sidebar_collapsed,
+                sidebar: !self.chrome.settings.sidebar_collapsed,
                 right: false,
                 files: false,
-                sidebar_limit: self.settings.sidebar_width,
+                sidebar_limit: self.chrome.settings.sidebar_width,
             };
         }
-        let panels = self.chat.panels.get(&self.chat.active_panel_key);
-        let on_chat = !self.chat.active_chat.is_empty();
         // A closing column keeps its slot while it still paints: one the fit
         // had already hidden closes from zero and claims nothing.
-        let present = |open: bool, tween: Option<WidthTween>| {
-            open || (closing
-                && tween.is_some_and(|tween| self.tween_active(Some(tween)) && tween.from > 0.5))
-        };
+        let (right, files, expanded) = self.column_fit_inputs(closing);
+        let sidebar_present = !self.chrome.settings.sidebar_collapsed
+            || (closing
+                && self
+                    .chrome
+                    .sidebar_tween
+                    .is_some_and(|tween| self.tween_active(Some(tween)) && tween.from > 0.5));
         let inputs: FitInputs = (
-            self.viewport_width,
-            self.settings.sidebar_width,
-            (
-                present(!self.settings.sidebar_collapsed, self.sidebar_tween),
-                self.sidebar_opened_at,
-            ),
-            (
-                on_chat && present(panels.changes_open, self.chat.right_tween),
-                panels.changes_opened_at,
-            ),
-            (
-                on_chat && present(panels.files_open, self.chat.files_tween),
-                panels.files_opened_at,
-            ),
-            self.chat.right_pane_expanded,
+            self.chrome.viewport_width,
+            self.chrome.settings.sidebar_width,
+            (sidebar_present, self.chrome.sidebar_opened_at),
+            right,
+            files,
+            expanded,
         );
         let memo = &self.fit_memo[usize::from(closing)];
         if let Some((memo, fit)) = memo.get()
@@ -206,10 +198,11 @@ impl Shell {
     /// hides eases out from the width it last painted, and one it brings
     /// back returns from zero. Closing columns keep their own tween and fit
     /// slot until their mask is gone, so a returning neighbour never jumps
-    /// into their space mid-close.
+    /// into their space mid-close. The window follows the sidebar's column
+    /// (`Shell::track_sidebar_fit`); this follows the right pane and Files.
     pub(super) fn track_horizontal_fit(&mut self, cx: &App) {
         self.chat.active_panel_key = self.panel_key(cx);
-        if !matches!(self.route, Route::Chat) {
+        if !matches!(self.chrome.route, Route::Chat) {
             self.painted_columns = None;
             return;
         }
@@ -220,30 +213,23 @@ impl Shell {
             .filter(|(chat, ..)| *chat == self.chat.active_chat)
             .map(|(_, fit, columns)| (*fit, *columns));
         // A live window resize or divider drag is direct manipulation: a
-        // column the fit hides or brings back, and the sidebar's allowance,
-        // follow the window edge or the pointer at once instead of easing
-        // behind it.
-        let direct = self.viewport_resized || self.pane_resize_dragging.is_some();
+        // column the fit hides or brings back follows the window edge or the
+        // pointer at once instead of easing behind it.
+        let direct = self.chrome.viewport_resized || self.chrome.pane_resize_dragging.is_some();
         if direct {
             self.fit_exits = [None; 3];
-            if self
-                .sidebar_tween
-                .is_some_and(|tween| tween.from > 0.5 && tween.to > 0.5)
-            {
-                self.sidebar_tween = None;
-            }
         }
         if let Some((previous, painted)) = previous.filter(|_| !direct) {
             // Closing columns count too: the fit may hide one mid-close.
             let panels = self.chat.panels.get(&self.chat.active_panel_key);
             let open = [
-                !self.settings.sidebar_collapsed || self.tween_active(self.sidebar_tween),
+                false,
                 panels.changes_open || self.tween_active(self.chat.right_tween),
                 panels.files_open || self.tween_active(self.chat.files_tween),
             ];
             let was = [previous.sidebar, previous.right, previous.files];
             let now = [fit.sidebar, fit.right, fit.files];
-            for column in 0..3 {
+            for column in 1..3 {
                 if now[column] {
                     self.fit_exits[column] = None;
                 } else if was[column] && open[column] && painted[column].0 > 0.5 {
@@ -255,41 +241,16 @@ impl Shell {
             // frame, toward its live target: its own tween, if any, was
             // heading for a target the fit had just zeroed. One the user just
             // opened already runs its own open tween; keep it.
-            let opening = [
-                self.sidebar_tween,
-                self.chat.right_tween,
-                self.chat.files_tween,
-            ]
-            .map(|tween| {
+            let opening = [self.chat.right_tween, self.chat.files_tween].map(|tween| {
                 tween.is_some_and(|tween| self.tween_active(Some(tween)) && tween.to > 0.5)
             });
-            if fit.sidebar && !previous.sidebar && !self.settings.sidebar_collapsed && !opening[0] {
-                self.sidebar_tween = Some(self.panel_tween(painted[0].0, fit.sidebar_limit));
-            }
-            // A neighbour opening or closing can squeeze or release an open
-            // sidebar. Ease it between the two limits alongside that panel.
-            let sidebar_closing = self
-                .sidebar_tween
-                .is_some_and(|tween| self.tween_active(Some(tween)) && tween.to <= 0.0);
-            if fit.sidebar
-                && previous.sidebar
-                && !self.settings.sidebar_collapsed
-                && !sidebar_closing
-                && (fit.sidebar_limit - previous.sidebar_limit).abs() > 0.5
-            {
-                // Retarget from the painted width, including mid-flight.
-                let from = self
-                    .eval_tween(self.sidebar_tween, previous.sidebar_limit)
-                    .min(self.sidebar_tween_limit(previous.sidebar_limit));
-                self.sidebar_tween = Some(self.panel_tween(from, fit.sidebar_limit));
-            }
-            if fit.right && !previous.right && panels.changes_open && !opening[1] {
+            if fit.right && !previous.right && panels.changes_open && !opening[0] {
                 let tween = self.panel_tween(painted[1].0, self.right_settled_target(cx));
                 let (from, to) = panel_content_tween(painted[1].1, tween.from, tween.to);
                 self.chat.right_tween = Some(tween);
                 self.chat.right_content_tween = Some(WidthTween { from, to, ..tween });
             }
-            if fit.files && !previous.files && panels.files_open && !opening[2] {
+            if fit.files && !previous.files && panels.files_open && !opening[1] {
                 let (width, content) = painted[2];
                 self.transition_files(width, content, self.files_settled_width(cx));
             }
@@ -298,10 +259,7 @@ impl Shell {
         // that actually paint this frame.
         let animating = self.motion_active.get();
         let columns = [
-            (
-                self.sidebar_now(),
-                self.fit_exit_content(0).unwrap_or(fit.sidebar_limit),
-            ),
+            (self.sidebar_now(), fit.sidebar_limit),
             (
                 self.right_visible_width(cx),
                 self.right_content_width(self.right_target(cx)),
@@ -330,15 +288,91 @@ impl Shell {
             .filter(|(exit, _)| self.tween_active(Some(*exit)))
             .map(|(_, content)| content)
     }
+}
 
+impl Shell {
     /// The width the sidebar lays its content out at: the fit's allowance,
     /// or what it had while the fit slides it out. Below the saved width
     /// when the window squeezes it.
-    pub(super) fn sidebar_content_width(&self) -> f32 {
-        self.fit_exit_content(0)
-            .unwrap_or(self.horizontal_fit().sidebar_limit)
+    pub(super) fn sidebar_content_width(&self, cx: &App) -> f32 {
+        self.sidebar_exit_content()
+            .unwrap_or(self.horizontal_fit(cx).sidebar_limit)
     }
 
+    /// Follow the sidebar's column in the window fit from frame to frame,
+    /// as `ChatSurface::track_horizontal_fit` follows the chat area's.
+    pub(super) fn track_sidebar_fit(&mut self, cx: &App) {
+        if !matches!(self.route, Route::Chat) {
+            self.painted_columns = None;
+            return;
+        }
+        let fit = self.horizontal_fit(cx);
+        let active_chat = self.chat(cx).active_chat.clone();
+        let previous = self
+            .painted_columns
+            .as_ref()
+            .filter(|(chat, ..)| *chat == active_chat)
+            .map(|(_, fit, columns)| (*fit, columns[0]));
+        // A live window resize or divider drag is direct manipulation: the
+        // sidebar's allowance follows the window edge or the pointer.
+        let direct = self.viewport_resized || self.pane_resize_dragging.is_some();
+        if direct {
+            self.fit_exits = [None; 3];
+            if self
+                .sidebar_tween
+                .is_some_and(|tween| tween.from > 0.5 && tween.to > 0.5)
+            {
+                self.sidebar_tween = None;
+            }
+        }
+        if let Some((previous, painted)) = previous.filter(|_| !direct) {
+            let open = !self.settings.sidebar_collapsed || self.tween_active(self.sidebar_tween);
+            if fit.sidebar {
+                self.fit_exits[0] = None;
+            } else if previous.sidebar && open && painted.0 > 0.5 {
+                self.fit_exits[0] = Some((self.panel_tween(painted.0, 0.0), painted.1));
+            }
+            let opening = self
+                .sidebar_tween
+                .is_some_and(|tween| self.tween_active(Some(tween)) && tween.to > 0.5);
+            if fit.sidebar && !previous.sidebar && !self.settings.sidebar_collapsed && !opening {
+                self.sidebar_tween = Some(self.panel_tween(painted.0, fit.sidebar_limit));
+            }
+            // A neighbour opening or closing can squeeze or release an open
+            // sidebar. Ease it between the two limits alongside that panel.
+            let sidebar_closing = self
+                .sidebar_tween
+                .is_some_and(|tween| self.tween_active(Some(tween)) && tween.to <= 0.0);
+            if fit.sidebar
+                && previous.sidebar
+                && !self.settings.sidebar_collapsed
+                && !sidebar_closing
+                && (fit.sidebar_limit - previous.sidebar_limit).abs() > 0.5
+            {
+                // Retarget from the painted width, including mid-flight.
+                let from = self
+                    .eval_tween(self.sidebar_tween, previous.sidebar_limit)
+                    .min(self.sidebar_tween_limit(previous.sidebar_limit));
+                self.sidebar_tween = Some(self.panel_tween(from, fit.sidebar_limit));
+            }
+        }
+        let animating = self.motion_active.get();
+        let column = (
+            self.sidebar_now(cx),
+            self.sidebar_exit_content().unwrap_or(fit.sidebar_limit),
+        );
+        self.motion_active.set(animating);
+        match &mut self.painted_columns {
+            Some((chat, painted_fit, painted)) if *chat == active_chat => {
+                *painted_fit = fit;
+                painted[0] = column;
+            }
+            slot => *slot = Some((active_chat, fit, [column, (0.0, 0.0), (0.0, 0.0)])),
+        }
+    }
+}
+
+impl ChatSurface {
     pub(super) fn painted_panels(&self, cx: &App) -> PaintedPanels {
         let right = self.right_visible_width(cx);
         PaintedPanels {
@@ -404,7 +438,9 @@ impl Shell {
             self.chat.main_takeover_tween = Some(tween);
         }
     }
+}
 
+impl Shell {
     /// Double-clicking a seam restores the default layout, easing from what
     /// is on screen: the sidebar's or Files' seam brings that tool back to
     /// its default width, and the surface host returns to its default width.
@@ -412,18 +448,21 @@ impl Shell {
         let before = self.painted_panels(cx);
         match seam {
             PaneResizeKind::Sidebar => {
-                let from = self.sidebar_now();
+                let from = self.sidebar_now(cx);
                 self.settings.sidebar_width = SIDEBAR_DEFAULT;
                 self.sidebar_edge_bounce = None;
-                self.sidebar_tween = Some(self.panel_tween(from, self.sidebar_target()));
+                self.sidebar_tween = Some(self.panel_tween(from, self.sidebar_target(cx)));
             }
             PaneResizeKind::Right | PaneResizeKind::Terminal | PaneResizeKind::PullRequests => {}
         }
         self.settings.right_pane_width = crate::settings::RIGHT_PANE_DEFAULT;
-        self.chat.right_edge_bounce = None;
+        self.chat_surface
+            .update(cx, |chat, _| chat.chat.right_edge_bounce = None);
         self.resplit_panels(before, None, cx);
     }
+}
 
+impl ChatSurface {
     /// A panel the window fit hides is open but off screen. Asking for it
     /// again ranks it most recent; when that brings it back, the next frame
     /// returns it from what it paints (see
@@ -447,11 +486,11 @@ impl Shell {
             self.chat.panel_open_sequence,
             self.panel_opened_at(panel, &key),
         );
-        self.record_panel_open(panel, &key);
+        self.record_panel_open(panel, &key, cx);
         if !shown(self.horizontal_fit()) {
             // Still hidden: the caller closes it instead, so keep its rank.
             self.chat.panel_open_sequence = rank.0;
-            self.set_panel_opened_at(panel, &key, rank.1);
+            self.set_panel_opened_at(panel, &key, rank.1, cx);
             return false;
         }
         self.resplit_panels(before, Some(panel), cx);
@@ -459,23 +498,41 @@ impl Shell {
         true
     }
 
-    pub(super) fn record_panel_open(&mut self, panel: AuxiliaryPanel, key: &str) {
+    pub(super) fn record_panel_open(
+        &mut self,
+        panel: AuxiliaryPanel,
+        key: &str,
+        cx: &mut Context<Self>,
+    ) {
         self.chat.panel_open_sequence += 1;
-        self.set_panel_opened_at(panel, key, self.chat.panel_open_sequence);
+        self.set_panel_opened_at(panel, key, self.chat.panel_open_sequence, cx);
     }
 
     fn panel_opened_at(&self, panel: AuxiliaryPanel, key: &str) -> u64 {
         let panels = self.chat.panels.get(key);
         match panel {
-            AuxiliaryPanel::Sidebar => self.sidebar_opened_at,
+            AuxiliaryPanel::Sidebar => self.chrome.sidebar_opened_at,
             AuxiliaryPanel::Right => panels.changes_opened_at,
             AuxiliaryPanel::Files => panels.files_opened_at,
         }
     }
+}
 
-    fn set_panel_opened_at(&mut self, panel: AuxiliaryPanel, key: &str, opened_at: u64) {
+impl ChatSurface {
+    /// The sidebar's rank is the window's: it changes here at once and on
+    /// the window when this update ends.
+    fn set_panel_opened_at(
+        &mut self,
+        panel: AuxiliaryPanel,
+        key: &str,
+        opened_at: u64,
+        cx: &mut Context<Self>,
+    ) {
         match panel {
-            AuxiliaryPanel::Sidebar => self.sidebar_opened_at = opened_at,
+            AuxiliaryPanel::Sidebar => {
+                std::rc::Rc::make_mut(&mut self.chrome).sidebar_opened_at = opened_at;
+                self.defer_root(cx, move |shell, _| shell.sidebar_opened_at = opened_at);
+            }
             AuxiliaryPanel::Right => self
                 .chat
                 .panels
@@ -486,7 +543,9 @@ impl Shell {
                 .update(key, |panels| panels.files_opened_at = opened_at),
         }
     }
+}
 
+impl Shell {
     /// A running sidebar tween may start above a limit that just dropped; it
     /// eases down to that limit rather than being cut on its first frame.
     pub(super) fn sidebar_tween_limit(&self, limit: f32) -> f32 {
@@ -496,13 +555,17 @@ impl Shell {
                 limit.max(tween.from.min(self.settings.sidebar_width))
             })
     }
+}
 
+impl ChatSurface {
     pub(super) fn main_target_width(&self, right_width: f32, cx: &App) -> f32 {
         // The flex column follows the visible sidebar, not its destination.
         // Sizing the composer from sidebar_target() made it overflow that
         // column while the sidebar closed beside an open right pane.
         conversation_width(
-            self.viewport_width - self.files_reserved_width(cx) - 2. * self.workspace_gutter(),
+            self.chrome.viewport_width
+                - self.files_reserved_width(cx)
+                - 2. * self.workspace_gutter(),
             self.sidebar_now(),
             right_width,
         )
@@ -517,7 +580,7 @@ impl Shell {
     /// the mask, including after expansion settles and during reversals.
     pub(super) fn main_content_width(&self, target: f32, cx: &App) -> f32 {
         if self.main_takeover_active() {
-            let available = (self.viewport_width
+            let available = (self.chrome.viewport_width
                 - self.files_reserved_width(cx)
                 - self.sidebar_now()
                 - 2. * self.workspace_gutter())
@@ -533,7 +596,7 @@ impl Shell {
                         // conversation will rest, which a panel opening or
                         // closing meanwhile may have moved.
                         let settled = conversation_width(
-                            self.viewport_width
+                            self.chrome.viewport_width
                                 - self.files_settled_width(cx)
                                 - 2. * self.workspace_gutter(),
                             self.sidebar_target(),
@@ -546,6 +609,7 @@ impl Shell {
                     // Returning to an expanded chat or resizing clears the tween.
                     // Reconstruct its ordinary conversation geometry, never zero.
                     let right = self
+                        .chrome
                         .settings
                         .right_pane_width
                         .min((available - CHAT_PANEL_MIN).max(0.0));
@@ -604,15 +668,42 @@ impl Shell {
             });
         right_panel_content_width(target, self.active_tween_endpoints(mask), moving)
     }
+}
 
+impl Shell {
     /// Record this frame's window width. A change is direct manipulation:
     /// it drops width tweens so nothing lags the window edge. Preferred
     /// widths remain intact and are constrained by the available space.
-    pub(super) fn observe_viewport_width(&mut self, viewport: f32, _cx: &App) {
+    pub(super) fn observe_viewport_width(&mut self, viewport: f32, cx: &mut App) {
         self.viewport_resized = (self.viewport_width - viewport).abs() > 1.0;
         if self.viewport_resized {
-            self.clear_panel_transitions();
+            self.clear_panel_transitions(cx);
         }
         self.viewport_width = viewport;
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn main_content_width(&self, target: f32, cx: &App) -> f32 {
+        self.chat_surface.read(cx).main_content_width(target, cx)
+    }
+
+    pub(super) fn main_target_width(&self, right_width: f32, cx: &App) -> f32 {
+        self.chat_surface
+            .read(cx)
+            .main_target_width(right_width, cx)
+    }
+
+    pub(super) fn painted_panels(&self, cx: &App) -> PaintedPanels {
+        self.chat_surface.read(cx).painted_panels(cx)
+    }
+
+    pub(super) fn promote_hidden_panel(
+        &mut self,
+        panel: AuxiliaryPanel,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.with_chat(cx, |chat, cx| chat.promote_hidden_panel(panel, cx))
     }
 }

@@ -102,8 +102,8 @@ fn status_label(detail: &ChangeRequestDetail) -> &'static str {
 
 /// Paints nothing; reports the element's bounds each frame.
 fn bounds_probe(
-    record: impl Fn(&mut Shell, Bounds<Pixels>) + 'static,
-    entity: WeakEntity<Shell>,
+    record: impl Fn(&mut ChatSurface, Bounds<Pixels>) + 'static,
+    entity: WeakEntity<ChatSurface>,
 ) -> impl IntoElement {
     canvas(
         move |bounds, _, cx| {
@@ -115,7 +115,7 @@ fn bounds_probe(
     .inset_0()
 }
 
-impl Shell {
+impl ChatSurface {
     /// Track the card's pull request: a new one resets the menu and loads
     /// its details on the device the chat runs on.
     fn sync_summary_pull_request(
@@ -853,7 +853,7 @@ fn summary_state(summary: &ChangeRequestSummary) -> String {
 }
 
 #[cfg(feature = "browser-fixture")]
-impl Shell {
+impl ChatSurface {
     /// Review fixtures: the card's pull request with details (a failing
     /// check, open feedback), its menu open at `submenu` when asked.
     pub(super) fn fixture_seed_summary_pull_request(

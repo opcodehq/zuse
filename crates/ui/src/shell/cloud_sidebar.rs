@@ -11,6 +11,27 @@ pub(super) struct CloudSidebarGroup {
     pub project: Value,
     pub rows: Vec<CloudRow>,
 }
+
+/// Where a cloud sidebar row opens: its session in a workspace of the
+/// signed-in account, through this computer's engine.
+pub(super) fn cloud_row_target(
+    state: &AppState,
+    row: &CloudRow,
+    cx: &App,
+) -> Option<crate::state::CloudTarget> {
+    if row.launch().is_some() || row.workspace.is_empty() {
+        return None;
+    }
+    let session = row.session.clone()?;
+    Some(crate::state::CloudTarget {
+        controller: crate::computers::local_engine(cx)?,
+        subject: state.cloud_user_id()?.to_owned(),
+        organization: state.cloud_organization_id().map(str::to_owned),
+        workspace: row.workspace.clone(),
+        initial_session: session,
+    })
+}
+
 impl Shell {
     pub(super) fn has_offline_cloud_navigation(&self, cx: &App) -> bool {
         let state = self.state.read(cx);
@@ -18,6 +39,7 @@ impl Shell {
             && state.engine().is_some()
             && !state.cloud_sidebar_projects(cx).is_empty()
     }
+
     /// Account navigation stays available while the local execution lane fails.
     /// This never changes its connection state or installs a local composer.
     pub(super) fn render_offline_cloud_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -146,6 +168,7 @@ impl Shell {
             )
             .into_any_element()
     }
+
     /// Cloud chats are this computer's: they list once, from this computer's
     /// shell, never again under each connected desktop. Another computer's
     /// shell lists none. Shells that read one catalog otherwise (a cloud
@@ -159,6 +182,7 @@ impl Shell {
             .cloud_catalog_lister(cx)
             .is_none_or(|lister| lister == self.state.entity_id())
     }
+
     pub(super) fn cloud_sidebar_groups(&self, cx: &App) -> Vec<CloudSidebarGroup> {
         let state = self.state.read(cx);
         // Snoozed and settled cloud workspaces leave the sidebar; they keep
@@ -182,7 +206,7 @@ impl Shell {
         // does, until the account's list has them (in whichever shell lists
         // the catalog).
         let now = Utc::now().timestamp_millis();
-        for launch in self.chat.composer.read(cx).cloud_launch_summaries() {
+        for launch in self.chat(cx).composer.read(cx).cloud_launch_summaries() {
             if launch_takes_a_row(&launch, &listed, quiet) {
                 workspaces.extend(CloudRow::parse(&pending_launch_row(&launch, now)));
             }
@@ -232,6 +256,7 @@ impl Shell {
             })
             .collect()
     }
+
     /// Activity lists active, snoozed and settled cloud chats, plus pending cloud launches.
     pub(super) fn cloud_activity_rows(&self, cx: &App) -> Vec<CloudRow> {
         let mut rows: Vec<CloudRow> = self
@@ -242,7 +267,7 @@ impl Shell {
             .filter_map(CloudRow::parse)
             .collect();
         let now = Utc::now().timestamp_millis();
-        for launch in self.chat.composer.read(cx).cloud_launch_summaries() {
+        for launch in self.chat(cx).composer.read(cx).cloud_launch_summaries() {
             if launch_takes_a_row(&launch, &rows, |_| false) {
                 rows.extend(CloudRow::parse(&pending_launch_row(&launch, now)));
             }
@@ -275,27 +300,18 @@ impl Shell {
         row: &CloudRow,
         cx: &App,
     ) -> Option<crate::state::CloudTarget> {
-        if row.launch().is_some() || row.workspace.is_empty() {
-            return None;
-        }
-        let session = row.session.clone()?;
-        let state = self.state.read(cx);
-        Some(crate::state::CloudTarget {
-            controller: crate::computers::local_engine(cx)?,
-            subject: state.cloud_user_id()?.to_owned(),
-            organization: state.cloud_organization_id().map(str::to_owned),
-            workspace: row.workspace.clone(),
-            initial_session: session,
-        })
+        cloud_row_target(self.state.read(cx), row, cx)
     }
+
     /// The listed cloud chat of `workspace`.
     pub(super) fn cloud_sidebar_row(&self, workspace: &str, cx: &App) -> Option<CloudRow> {
         CloudRow::parse(self.state.read(cx).cloud_sidebar_workspace(workspace, cx)?)
     }
+
     /// Open a cloud chat from its sidebar row, a link or a jump.
     pub(super) fn open_cloud_workspace(&mut self, workspace: &str, cx: &mut Context<Self>) {
         self.sync_cloud_tab_scope(cx);
-        if let Some(view) = self.chat.cloud_tabs.reopen_tab(workspace, cx) {
+        if let Some(view) = self.chat(cx).cloud_tabs.reopen_tab(workspace, cx) {
             self.select_cloud_view(view, cx);
             return;
         }
@@ -306,6 +322,7 @@ impl Shell {
             self.open_cloud_conversation(target, row.raw, serde_json::json!({}), cx);
         }
     }
+
     /// Archive the cloud task behind a `cloud:<workspace>` row. Its computer
     /// sleeps now and is deleted after the archive retention; the chat stays
     /// in Settings → Archived, where restoring it brings a computer back.
@@ -383,6 +400,9 @@ impl Shell {
         .detach();
         cx.notify();
     }
+}
+
+impl ChatSurface {
     /// A cloud task drawn exactly like a local chat row: the project's
     /// avatar, its title and age, and the same activity corner. Only the
     /// click target differs.
@@ -407,7 +427,9 @@ impl Shell {
             }
         }
     }
+}
 
+impl Shell {
     pub(super) fn render_cloud_sidebar_row(
         &self,
         row: &CloudRow,
@@ -433,7 +455,7 @@ impl Shell {
             .settings
             .sidebar_show_harness
             .then(|| {
-                self.chat
+                self.chat(cx)
                     .front
                     .cloud()
                     .map(|view| view.read(cx))
@@ -486,6 +508,7 @@ impl Shell {
         );
         Some((id, height, element))
     }
+
     /// A cloud chat row's status: [`CloudRow::status`] from the chat's
     /// live activity across the app.
     pub(super) fn cloud_row_status(
@@ -500,6 +523,7 @@ impl Shell {
             .unwrap_or_default();
         row.status(&activity)
     }
+
     /// Background work a cloud chat's agent left running, as its open
     /// conversations (in front, in a tab, or kept running in the background)
     /// report it. A chat no conversation here has open reports none: the
@@ -516,6 +540,7 @@ impl Shell {
             .flatten()
             .map_or(0, |live| live.background)
     }
+
     pub(super) fn cloud_row_project_name(&self, row: &CloudRow, cx: &App) -> String {
         let state = self.state.read(cx);
         let catalog = state.cloud_sidebar_projects(cx);
@@ -613,5 +638,12 @@ impl Shell {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn cloud_row_selected(&self, row: &CloudRow, cx: &App) -> bool {
+        self.chat_surface.read(cx).cloud_row_selected(row, cx)
     }
 }

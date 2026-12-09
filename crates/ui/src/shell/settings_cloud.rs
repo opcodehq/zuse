@@ -211,7 +211,9 @@ impl Shell {
         self.cloud_first_chat = None;
         self.start_cloud_canvas(project, None, cx);
     }
+}
 
+impl ChatSurface {
     /// The empty first cloud chat's guide: what happens when you send, a
     /// line about the image while it builds, and prompts to start from.
     /// Shown for the chat onboarding opened, and for any new chat on Cloud
@@ -227,6 +229,7 @@ impl Shell {
             return Some(self.machine_setup_guide(theme, cx));
         }
         let opened = self
+            .chrome
             .cloud_first_chat
             .as_ref()
             .filter(|guide| project["projectId"] == guide.project_id.as_str());
@@ -295,21 +298,9 @@ impl Shell {
                 .into_any_element(),
         )
     }
+}
 
-    /// Opens first-run Cloud onboarding on Cloud computer → Overview,
-    /// optionally at a step (`welcome`, `repositories`, `setup`, `agents`,
-    /// `start`). The "Set up Cloud" button and review fixtures use it.
-    pub fn open_cloud_onboarding(
-        &mut self,
-        step: Option<&str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let page = self.ensure_cloud_page(window, cx);
-        page.update(cx, |page, cx| page.open_onboarding(step, cx));
-        self.open_settings(SettingsSection::Cloud, cx);
-    }
-
+impl Shell {
     /// Subscribing, or a subscription ending, applies at once: the Settings
     /// menu re-renders from [`AppState::cloud_access`], and a page that is no
     /// longer offered gives way to Billing (Cloud pages) or General. Waits
@@ -347,7 +338,7 @@ const SETUP_CHAT_PROMPTS: [&str; 3] = [
     "Add a repository to my image",
 ];
 
-impl Shell {
+impl ChatSurface {
     /// Above a setup chat's composer: what this chat is for.
     fn machine_setup_guide(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let line = |text: &'static str| {
@@ -451,4 +442,29 @@ pub(crate) fn first_chat_project(
     projects
         .into_iter()
         .find(|project| project["canCreate"] != false)
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn first_cloud_chat_guide(
+        &self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.with_chat(cx, |chat, cx| chat.first_cloud_chat_guide(theme, cx))
+    }
+
+    /// Opens first-run Cloud onboarding on Cloud computer → Overview,
+    /// optionally at a step (`welcome`, `repositories`, `setup`, `agents`,
+    /// `start`). The "Set up Cloud" button and review fixtures use it.
+    pub fn open_cloud_onboarding(
+        &mut self,
+        step: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let page = self.ensure_cloud_page(window, cx);
+        page.update(cx, |page, cx| page.open_onboarding(step, cx));
+        self.open_settings(SettingsSection::Cloud, cx);
+    }
 }

@@ -278,7 +278,7 @@ fn tab_mark(
         .into_any_element()
 }
 
-impl Shell {
+impl ChatSurface {
     /// The strip of the conversation in front: its cloud computer's, else
     /// the selected local thread's. `None` on the new-chat canvas.
     pub(super) fn front_strip(&self, cx: &App) -> Option<FrontStrip> {
@@ -319,7 +319,9 @@ impl Shell {
             self.show_strip_tab(&front.owner, id, cx);
         }
     }
+}
 
+impl Shell {
     /// Close a tab of the strip in front. Its conversation stays with its
     /// owner and the history menu lists it.
     pub(super) fn close_strip_tab(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -354,7 +356,9 @@ impl Shell {
         }
         cx.notify();
     }
+}
 
+impl ChatSurface {
     fn forget_strip_tab(&mut self, owner: &Owner, id: &str, cx: &mut Context<Self>) {
         match owner {
             Owner::Thread(root) => self.close_thread_tab(root, id, cx),
@@ -390,7 +394,9 @@ impl Shell {
             popover::reap_popup(cx, |shell: &mut Self| &mut shell.chat.conversation_history);
         }
     }
+}
 
+impl Shell {
     /// The strip in front: the sidebar's thread tabs, the conversation tabs,
     /// a thread's side chats, plus, the chat's file and diff tabs, and the
     /// history clock.
@@ -561,7 +567,9 @@ impl Shell {
                 .into_any_element(),
         )
     }
+}
 
+impl ChatSurface {
     /// The strip's history clock and its menu of `closed` conversations.
     fn render_conversation_history_button(
         &self,
@@ -679,6 +687,48 @@ impl Shell {
             })
             .children(rows)
             .into_any_element()
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn add_strip_tab(&mut self, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.add_strip_tab(cx))
+    }
+
+    pub(super) fn close_conversation_history(&mut self, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.close_conversation_history(cx))
+    }
+
+    pub(super) fn forget_strip_tab(&mut self, owner: &Owner, id: &str, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.forget_strip_tab(owner, id, cx))
+    }
+
+    pub(super) fn front_strip(&self, cx: &App) -> Option<FrontStrip> {
+        self.chat_surface.read(cx).front_strip(cx)
+    }
+
+    pub(super) fn render_conversation_history_button(
+        &self,
+        closed: &[zuse_protocol::Chat],
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.with_chat(cx, |chat, cx| {
+            chat.render_conversation_history_button(closed, theme, cx)
+        })
+    }
+
+    pub(super) fn select_strip_tab(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.select_strip_tab(id, cx))
+    }
+
+    pub(super) fn show_strip_tab(&mut self, owner: &Owner, id: &str, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.show_strip_tab(owner, id, cx))
+    }
+
+    pub(super) fn strip_ready(&mut self, owner: &Owner, cx: &mut Context<Self>) -> bool {
+        self.with_chat(cx, |chat, cx| chat.strip_ready(owner, cx))
     }
 }
 

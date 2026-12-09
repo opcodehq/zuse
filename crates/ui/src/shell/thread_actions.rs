@@ -292,7 +292,9 @@ impl Shell {
         }
         rows
     }
+}
 
+impl ChatSurface {
     pub(super) fn current_sidebar_thread(&self, cx: &App) -> Option<String> {
         if let Some(view) = self.chat.front.cloud() {
             return Some(RowId::cloud_key(&view.read(cx).target.workspace));
@@ -302,7 +304,9 @@ impl Shell {
             .selected_chat_row()
             .map(|chat| chat.thread_id().to_owned())
     }
+}
 
+impl Shell {
     fn select_sidebar_thread(&mut self, id: String, cx: &mut Context<Self>) {
         if let Some(workspace) = RowId::parse(&id).workspace() {
             // Preserve an already open conversation when returning to a tab.
@@ -614,7 +618,7 @@ impl Shell {
                                 cx.notify();
                             }
                         });
-                        if shell.chat.front.cloud().is_some_and(|view| {
+                        if shell.chat(cx).front.cloud().is_some_and(|view| {
                             let view = view.read(cx);
                             view.target.workspace == target.workspace
                                 && view.target.subject == target.subject
@@ -635,5 +639,12 @@ impl Shell {
         })
         .detach();
         cx.notify();
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn current_sidebar_thread(&self, cx: &App) -> Option<String> {
+        self.chat_surface.read(cx).current_sidebar_thread(cx)
     }
 }
