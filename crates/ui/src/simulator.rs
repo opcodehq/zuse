@@ -328,14 +328,90 @@ impl SimulatorPane {
             self.send_input(Input::Text { text }, cx);
         }
     }
+    /// The setup card's shape, pulsing, while the chat's host reports what
+    /// it has: device glyph, title and blurb, the requirement rows, then
+    /// the action.
+    fn render_skeleton(theme: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        use crate::pull_request_skeleton::bar;
+        let view = cx.entity_id();
+        let mut rows = div()
+            .w_full()
+            .rounded(px(8.))
+            .bg(theme.muted_fill())
+            .px(px(12.))
+            .py(px(6.))
+            .flex()
+            .flex_col();
+        for (index, width) in [96.0, 48.0, 120.0].into_iter().enumerate() {
+            rows = rows.child(
+                div()
+                    .h(px(30.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(bar(px(14.), 14., index + 3, view, theme, cx))
+                    .child(bar(px(width), 10., index + 3, view, theme, cx))
+                    .child(div().flex_1())
+                    .child(bar(px(56.), 10., index + 3, view, theme, cx)),
+            );
+        }
+        let card = div()
+            .flex_none()
+            .w_full()
+            .max_w(px(320.))
+            .mx_auto()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(20.))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .size(px(40.))
+                            .rounded(px(10.))
+                            .bg(theme.ink(0.07))
+                            .opacity(0.6),
+                    )
+                    .child(bar(px(132.), 12., 0, view, theme, cx))
+                    .child(bar(gpui::relative(0.9), 9., 1, view, theme, cx))
+                    .child(bar(gpui::relative(0.6), 9., 2, view, theme, cx)),
+            )
+            .child(rows)
+            .child(
+                div()
+                    .w_full()
+                    .h(px(32.))
+                    .rounded(px(8.))
+                    .bg(theme.ink(0.07))
+                    .opacity(0.6),
+            );
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .px(px(20.))
+            .py(px(32.))
+            .child(div().flex_1().min_h(px(10.)))
+            .child(card)
+            .child(div().flex_1().min_h(px(10.)))
+            .into_any_element()
+    }
+
     fn render_setup(
         &self,
         setup: &Setup,
         enabled: bool,
         agents: bool,
-        cx: &Context<Self>,
+        cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let theme = Theme::of(cx);
+        let theme = Theme::of(cx).clone();
         let failed = matches!(setup.status, SetupStatus::Error | SetupStatus::Unavailable)
             || setup.agent_status == AgentStatus::Error;
         let agents = if enabled {
@@ -362,12 +438,42 @@ impl SimulatorPane {
                 .flex_col()
                 .gap(px(4.));
             if checking {
-                list = list.child(
-                    div()
-                        .py(px(8.))
-                        .text_color(theme.text_muted)
-                        .child(tr(cx, msg::native::checking_this_host)),
-                );
+                // The requirement rows' shape while the host answers.
+                let view = cx.entity_id();
+                for (index, width) in [96.0, 48.0, 120.0].into_iter().enumerate() {
+                    list = list.child(
+                        div()
+                            .h(px(26.))
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(crate::pull_request_skeleton::bar(
+                                px(14.),
+                                14.,
+                                index,
+                                view,
+                                &theme,
+                                cx,
+                            ))
+                            .child(crate::pull_request_skeleton::bar(
+                                px(width),
+                                10.,
+                                index,
+                                view,
+                                &theme,
+                                cx,
+                            ))
+                            .child(div().flex_1())
+                            .child(crate::pull_request_skeleton::bar(
+                                px(56.),
+                                10.,
+                                index,
+                                view,
+                                &theme,
+                                cx,
+                            )),
+                    );
+                }
             }
             for requirement in &setup.requirements {
                 list = list.child(
@@ -929,10 +1035,7 @@ impl Render for SimulatorPane {
         }
         let Some(state) = self.state.as_ref() else {
             return body
-                .child(div().p(px(20.0)).child(tr(
-                    cx,
-                    msg::native::checking_simulator_tools_on_the_chat_s_host,
-                )))
+                .child(Self::render_skeleton(&theme, cx))
                 .into_any_element();
         };
         if !enabled {

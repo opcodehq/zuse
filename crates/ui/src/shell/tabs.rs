@@ -1103,7 +1103,11 @@ impl Shell {
             .collect()
     }
 
-    pub(super) fn render_session_title_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_session_title_bar(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = Theme::of(cx).clone();
         // The canvas titles as NOTHING (user request — a "New session"
         // header over the empty canvas was noise); the bar keeps its height,
@@ -1185,7 +1189,7 @@ impl Shell {
                                                 .min_w_0()
                                                 .h_full()
                                                 .overflow_hidden()
-                                                .child(self.render_right_tab_strip(cx)),
+                                                .child(self.render_right_tab_strip(window, cx)),
                                         )
                                         .child(header_icon_button(
                                             "expand-changes",

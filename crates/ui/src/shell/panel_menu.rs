@@ -469,39 +469,59 @@ impl Shell {
         let device = self.chat_pull_request_device(None, cx);
         let no_matches = rows.is_empty();
         popover::popover_card(&theme)
-            .w(px(380.0))
+            .w(px(260.0))
+            .flex()
+            .flex_col()
             .on_mouse_down_out(cx.listener(|shell, _, _, cx| shell.close_right_plus(cx)))
             .child(
-                popover::menu_row(&theme, false, "right-plus-pr-back")
-                    .id("right-plus-pr-back")
-                    .gap(px(8.0))
-                    .child(icon(icons::ARROW_LEFT).size(px(14.0)))
-                    .child("Pull requests")
-                    .on_click(cx.listener(|shell, _, _, cx| {
-                        shell.right_plus_pr_picker = None;
-                        cx.notify();
-                    })),
-            )
-            .child(
+                // The shared search row, with a back control in place of
+                // the magnifier: the picker is one step below the `+` menu.
                 div()
-                    .px(px(10.0))
-                    .py(px(8.0))
-                    .border_t_1()
+                    .flex_none()
+                    .h(px(popover::SEARCH_ROW_HEIGHT))
+                    .mx(px(-popover::CARD_INSET))
+                    .mt(px(-popover::CARD_INSET))
+                    .mb(px(popover::CARD_INSET))
+                    .pl(px(6.0))
+                    .pr(px(10.0))
                     .border_b_1()
-                    .border_color(theme.border)
-                    .child(input),
+                    .border_color(crate::theme::hairline(0.08))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .id("right-plus-pr-back")
+                            .flex_none()
+                            .size(px(22.0))
+                            .rounded(px(6.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .text_color(theme.text_muted)
+                            .hover(|el| el.bg(crate::theme::ink(0.06)).text_color(theme.text))
+                            .child(icon(icons::ALT_ARROW_LEFT).size(px(14.0)))
+                            .on_click(cx.listener(|shell, _, _, cx| {
+                                shell.right_plus_pr_picker = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().flex_1().min_w_0().child(input)),
             )
             .child(
                 div()
                     .id("right-plus-pr-list")
-                    .max_h(px(360.0))
+                    .max_h(px(280.0))
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
+                    .gap(px(popover::MENU_GAP))
                     .when(no_matches, |el| {
                         el.child(
                             div()
-                                .p(px(10.0))
+                                .px(px(8.0))
+                                .py(px(6.0))
                                 .text_color(theme.text_muted)
                                 .child(if empty {
                                     "No linked pull requests"
@@ -526,10 +546,9 @@ impl Shell {
                                     .is_some_and(|tab| tab.url == pr.url),
                                 _ => false,
                             });
-                        popover::menu_row(&theme, false, format!("right-plus-pr-{ix}"))
+                        popover::picker_row(&theme, selected, false, format!("right-plus-pr-{ix}"))
                             .id(("right-plus-pr", ix))
                             .role(gpui::Role::MenuItem)
-                            .gap(px(8.0))
                             .child(icon(glyph).size(px(14.0)).flex_none().text_color(color))
                             .child(
                                 div()
@@ -541,13 +560,9 @@ impl Shell {
                             .child(
                                 div()
                                     .flex_none()
+                                    .text_size(crate::typography::text_xs())
                                     .text_color(theme.text_muted)
                                     .child(format!("#{}", pr.number)),
-                            )
-                            .child(
-                                div()
-                                    .w(px(14.0))
-                                    .children(selected.then(|| icon(icons::CHECK).size(px(14.0)))),
                             )
                             .on_click(cx.listener(move |shell, _, window, cx| {
                                 shell.close_right_plus(cx);

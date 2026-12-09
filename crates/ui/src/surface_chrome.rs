@@ -227,14 +227,43 @@ pub(crate) fn group_button(
 const TAB_RADIUS: f32 = 9.0;
 const TAB_SQUIRCLE: f32 = 7.0;
 
-/// Fixed pane tab width. Drag reordering (drop-index quantisation and slide
-/// offsets) assumes uniform chips.
+/// Default pane tab width, also the cap for tabs sized to their label.
 pub(crate) const TAB_CHIP_WIDTH: f32 = 132.0;
 pub(crate) const TAB_CHIP_HEIGHT: f32 = 30.0;
-/// A chip plus the strip's own gap.
-pub(crate) const TAB_CHIP_SLOT: f32 = TAB_CHIP_WIDTH + CONTROL_GAP;
+const TAB_CHIP_PADDING: f32 = 10.0;
+const TAB_CHIP_ICON_SIZE: f32 = 14.0;
+const TAB_CHIP_GAP: f32 = 6.0;
+const TAB_CHIP_LABEL_INSET: f32 = 2.0;
+const TAB_CHIP_CLOSE_SIZE: f32 = 16.0;
 /// Width of the fade over tabs scrolled out of a strip.
 pub(crate) const TAB_STRIP_FADE: f32 = 36.0;
+
+/// Fit a tab to a single line of text and keep room for its close button so
+/// hovering doesn't change the width or shorten the title.
+pub(crate) fn fitted_tab_chip_width(title: &str, font: gpui::Font, window: &gpui::Window) -> f32 {
+    let title = title.lines().next().unwrap_or_default();
+    let run = gpui::TextRun {
+        len: title.len(),
+        font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let size = crate::typography::text_xs().to_pixels(window.rem_size());
+    let label_width = f32::from(
+        window
+            .text_system()
+            .layout_line(title, size, &[run], None)
+            .width,
+    );
+    let chrome_width = 2.0 * TAB_CHIP_PADDING
+        + TAB_CHIP_ICON_SIZE
+        + 2.0 * TAB_CHIP_GAP
+        + TAB_CHIP_LABEL_INSET
+        + TAB_CHIP_CLOSE_SIZE;
+    (label_width.ceil() + chrome_width).min(TAB_CHIP_WIDTH)
+}
 
 /// One pane tab chip, as drawn in the titlebar band above a side pane.
 pub(crate) struct TabChip {
@@ -303,12 +332,12 @@ pub(crate) fn tab_chip(
         .h(px(TAB_CHIP_HEIGHT))
         .w(px(TAB_CHIP_WIDTH))
         .flex_none()
-        .px(px(10.0))
+        .px(px(TAB_CHIP_PADDING))
         .rounded(px(TAB_RADIUS))
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(TAB_CHIP_GAP))
         .cursor_pointer()
         .role(gpui::Role::Button)
         // The old session-tab strip's solved carve-out: NOT `.occlude()` — a
@@ -324,7 +353,7 @@ pub(crate) fn tab_chip(
             chip.child(
                 div()
                     .flex_none()
-                    .size(px(14.0))
+                    .size(px(TAB_CHIP_ICON_SIZE))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -333,7 +362,7 @@ pub(crate) fn tab_chip(
         })
         .child(
             div()
-                .ml(px(2.0))
+                .ml(px(TAB_CHIP_LABEL_INSET))
                 // Bounded either way: a number fits the chip (its caller
                 // sizes chips to the longest), while a long title elides
                 // rather than pushing the close button out of the chip.
@@ -365,10 +394,14 @@ pub(crate) fn tab_chip(
                 .debug_selector(move || format!("{close_id}-{ix}"))
                 .flex_none()
                 .when(leading_yields_on_hover, |slot| slot.ml_auto())
-                .h(px(16.0))
-                .w(px(if dirty || yielded { 16.0 } else { 0.0 }))
+                .h(px(TAB_CHIP_CLOSE_SIZE))
+                .w(px(if dirty || yielded {
+                    TAB_CHIP_CLOSE_SIZE
+                } else {
+                    0.0
+                }))
                 .overflow_hidden()
-                .group_hover(group.clone(), |s| s.w(px(16.0)))
+                .group_hover(group.clone(), |s| s.w(px(TAB_CHIP_CLOSE_SIZE)))
                 .rounded(px(4.0))
                 .relative()
                 .role(gpui::Role::Button)

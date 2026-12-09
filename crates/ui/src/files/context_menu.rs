@@ -10,6 +10,9 @@ pub(super) struct TreeContextMenu {
     pub origin: WorkspaceInteractionOrigin,
     pub position: Point<Pixels>,
     pub active: usize,
+    /// The keyboard has moved the cursor; until then no row is highlighted,
+    /// so a pointer-opened menu shows only the hovered row.
+    pub keyed: bool,
 }
 
 fn absolute_workspace_path(root: &str, relative: &str) -> String {
@@ -81,6 +84,7 @@ impl FilesSurface {
             origin,
             position,
             active: 0,
+            keyed: false,
         });
         cx.notify();
     }
@@ -146,7 +150,9 @@ impl FilesSurface {
                             break;
                         }
                     }
-                    self.tree_context_menu.open_mut().unwrap().active = next;
+                    let menu = self.tree_context_menu.open_mut().unwrap();
+                    menu.active = next;
+                    menu.keyed = true;
                     cx.notify();
                 }
             }
@@ -234,7 +240,7 @@ impl FilesSurface {
             "Delete…".into()
         };
         let mut card = popover::popover_card(&theme)
-            .w(px(210.0))
+            .w(px(188.0))
             .flex()
             .flex_col()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_tree_context_menu(cx)))
@@ -271,40 +277,48 @@ impl FilesSurface {
             }
             let enabled = self.tree_menu_enabled(&menu.paths, index, cx);
             card = card.child(
-                popover::menu_row(&theme, menu.active == index, format!("tree-menu-{index}"))
-                    .id(gpui::SharedString::from(format!("tree-menu-{index}")))
-                    .role(gpui::Role::MenuItem)
-                    .aria_label(label.clone())
-                    .when(index == 3, |row| row.text_color(theme.danger))
-                    .when(index == 1, |row| {
-                        row.anchored_tooltip(crate::tooltip::Placement::Below, move |_, cx| {
-                            cx.new(|_| preview::FileEditorTooltip {
-                                text: if count > 1 {
-                                    "Copy full paths, one per line"
-                                } else {
-                                    "Copy full path"
-                                }
-                                .into(),
-                            })
-                            .into()
-                        })
-                    })
-                    .when(!enabled, |el| el.opacity(0.38).cursor_default())
-                    .when(enabled, |el| {
-                        el.on_click(cx.listener(move |this, _, window, cx| {
-                            this.dispatch_tree_menu(index, window, cx)
-                        }))
-                    })
-                    .child(
-                        icons::icon(icon_path)
-                            .size(px(16.0))
-                            .text_color(if index == 3 {
-                                theme.danger
+                popover::menu_row_nav(
+                    &theme,
+                    false,
+                    menu.keyed && menu.active == index,
+                    format!("tree-menu-{index}"),
+                )
+                .id(gpui::SharedString::from(format!("tree-menu-{index}")))
+                .gap(px(8.0))
+                .py(px(5.0))
+                .role(gpui::Role::MenuItem)
+                .aria_label(label.clone())
+                .when(index == 3, |row| row.text_color(theme.danger))
+                .when(index == 1, |row| {
+                    row.anchored_tooltip(crate::tooltip::Placement::Below, move |_, cx| {
+                        cx.new(|_| preview::FileEditorTooltip {
+                            text: if count > 1 {
+                                "Copy full paths, one per line"
                             } else {
-                                theme.text_muted
-                            }),
-                    )
-                    .child(label),
+                                "Copy full path"
+                            }
+                            .into(),
+                        })
+                        .into()
+                    })
+                })
+                .when(!enabled, |el| el.opacity(0.38).cursor_default())
+                .when(enabled, |el| {
+                    el.on_click(cx.listener(move |this, _, window, cx| {
+                        this.dispatch_tree_menu(index, window, cx)
+                    }))
+                })
+                .child(
+                    icons::icon(icon_path)
+                        .size(px(14.0))
+                        .flex_none()
+                        .text_color(if index == 3 {
+                            theme.danger
+                        } else {
+                            theme.text_muted
+                        }),
+                )
+                .child(label),
             );
         }
         Some(popover::menu_at(

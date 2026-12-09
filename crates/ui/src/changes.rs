@@ -2346,6 +2346,8 @@ impl Changes {
         }
         let history = self.history_pane(cx);
         let control = cx.new(|cx| GitHistorySearchControl::new(history, cx));
+        // The toolbar makes room for the open field (see the header).
+        cx.observe(&control, |_, _, cx| cx.notify()).detach();
         self.history_search_control = Some(control.clone());
         control
     }
@@ -4144,17 +4146,36 @@ impl Changes {
             (scope == DiffScope::History).then(|| self.history_fetch_button(cx));
         let history_view_button =
             (scope == DiffScope::History).then(|| self.history_view_button(cx));
+        // An open search takes the count's room and folds "Fetch all" to its
+        // icon, so the field never runs over the branch and count.
+        let history_search_open = history_search_control
+            .as_ref()
+            .is_some_and(|control| control.read(cx).is_open());
+        if let Some(button) = &history_fetch_button {
+            button.update(cx, |button, cx| button.set_compact(history_search_open, cx));
+        }
+        let history_count = history_count.filter(|_| !history_search_open);
         let stats = self
             .parsed
             .as_ref()
             .map(|parsed| (parsed.file_count, parsed.additions, parsed.deletions));
-        let scope_trigger = crate::surface_chrome::control_group(&theme)
+        // A plain toolbar button, the height and corners of its neighbors:
+        // the full pill stood taller than the row and crowded the edge.
+        let scope_open = self.scope_menu.is_open();
+        let scope_trigger = div()
             .id("changes-scope-trigger")
-            .pl(px(8.0))
-            .pr(px(6.0))
+            .flex_none()
+            .h(px(crate::surface_chrome::CONTROL_SIZE))
+            .flex()
+            .flex_row()
+            .items_center()
+            .pl(px(6.0))
+            .pr(px(4.0))
             .gap(px(6.0))
+            .rounded(px(crate::surface_chrome::CONTROL_RADIUS))
             .cursor_pointer()
-            .hover(|s| s.bg(theme.glass_hover()))
+            .when(scope_open, |el| el.bg(crate::theme::wash(0.11)))
+            .hover(|s| s.bg(crate::theme::wash(0.11)))
             .occlude()
             .on_mouse_down(
                 gpui::MouseButton::Left,
@@ -4188,10 +4209,10 @@ impl Changes {
                 el.child(
                     div()
                         .px(px(5.0))
-                        .h(px(16.0))
+                        .h(px(15.0))
                         .flex()
                         .items_center()
-                        .rounded_full()
+                        .rounded(px(4.0))
                         .bg(theme.ink(0.07))
                         .text_size(px(10.5))
                         .font_weight(gpui::FontWeight::MEDIUM)
@@ -4260,6 +4281,7 @@ impl Changes {
             div()
                 .min_w_0()
                 .flex_shrink(1.0)
+                .overflow_hidden()
                 .flex()
                 .items_center()
                 .gap(px(crate::surface_chrome::CONTROL_GAP))
@@ -4363,6 +4385,10 @@ impl Changes {
                     &theme,
                 )))
             })
+            .when(
+                scope == DiffScope::History && history_search_open,
+                |element| element.child(div().flex_1().min_w_0()),
+            )
             .when_some(history_count, |element, count| {
                 element.child(
                     div()
@@ -4387,16 +4413,16 @@ impl Changes {
         let theme = &theme.for_popup();
         let current = self.scope;
         popover::popover_card(theme)
-            .w(px(200.0))
+            .w(px(176.0))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_scope_menu(cx)))
-            .child(div().flex().flex_col().gap(px(1.0)).children(
+            .child(div().flex().flex_col().gap(px(popover::MENU_GAP)).children(
                 DiffScope::ALL.into_iter().enumerate().map(|(ix, scope)| {
-                    popover::menu_row(theme, scope == current, format!("changes-scope-row-{ix}"))
+                    popover::menu_row(theme, false, format!("changes-scope-row-{ix}"))
                         .id(("changes-scope-row", ix))
                         .debug_selector(move || format!("changes-scope-row-{ix}"))
                         .role(gpui::Role::MenuItem)
                         .tab_index(0)
-                        .h(px(28.0))
+                        .h(px(26.0))
                         .py(px(0.0))
                         .gap(px(8.0))
                         .text_size(crate::typography::text_sm())

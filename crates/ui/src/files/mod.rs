@@ -450,7 +450,15 @@ impl FilesSurface {
                 Some(DirectoryLoadState::Unloaded | DirectoryLoadState::Loading { .. })
             )
         {
-            div().flex_1().into_any_element()
+            // The tree's rows, pulsing, until the first listing lands.
+            let view = cx.entity_id();
+            div()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .pt(px(4.0))
+                .child(crate::pull_request_skeleton::tree(view, theme, cx))
+                .into_any_element()
         } else {
             self.render_tree(cx)
         };
