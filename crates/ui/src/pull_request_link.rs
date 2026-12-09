@@ -57,7 +57,7 @@ const GROUPS: [(&str, &[PullRequestEventKind]); 5] = [
     ),
     ("Merge conflicts", &[PullRequestEventKind::Conflict]),
     (
-        "Merged or closed",
+        "Merged, closed, reopened",
         &[
             PullRequestEventKind::Merged,
             PullRequestEventKind::Closed,

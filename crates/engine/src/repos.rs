@@ -1270,7 +1270,9 @@ impl Repos {
             .await
             .ok();
         let Some((owner, repo)) = remote.as_deref().and_then(parse_github_remote) else {
-            return self.email_avatar_paths("", authors).await;
+            // Outside GitHub only noreply addresses resolve: they name a
+            // GitHub account already. Other emails never leave the machine.
+            return self.email_avatar_paths("", authors, false).await;
         };
         let repo_key = format!("{owner}/{repo}").to_ascii_lowercase();
         let per_page = limit.clamp(1, 100);
@@ -1376,7 +1378,7 @@ impl Repos {
         // The repository listing covers only the default branch's recent
         // commits, and fails for private repositories without a token; the
         // rest are looked up by their email, as GitHub's own commit list does.
-        found.extend(self.email_avatar_paths(&repo_key, &missing).await);
+        found.extend(self.email_avatar_paths(&repo_key, &missing, true).await);
         found
     }
 
@@ -1387,12 +1389,14 @@ impl Repos {
         &self,
         repo_key: &str,
         authors: &[(String, String)],
+        github_hosted: bool,
     ) -> HashMap<String, String> {
         const MAX_LOOKUPS: usize = 32;
         let mut emails: Vec<String> = authors
             .iter()
             .map(|(_, email)| email.trim().to_ascii_lowercase())
             .filter(|email| !email.is_empty() && email.contains('@'))
+            .filter(|email| github_hosted || is_github_noreply(email))
             .collect();
         emails.sort();
         emails.dedup();
@@ -2823,6 +2827,13 @@ struct GitHubCommitAuthor {
     email: String,
 }
 
+fn is_github_noreply(email: &str) -> bool {
+    email
+        .trim()
+        .to_ascii_lowercase()
+        .ends_with("@users.noreply.github.com")
+}
+
 /// Where GitHub serves the avatar for a commit author's `email`: the
 /// account itself for a noreply address, otherwise GitHub's email lookup.
 fn email_avatar_url(email: &str) -> Option<String> {
@@ -3051,6 +3062,8 @@ mod tests {
             email_avatar_url(" Me+tag@Example.com ").as_deref(),
             Some("https://avatars.githubusercontent.com/u/e?email=me%2Btag%40example.com&s=40")
         );
+        assert!(is_github_noreply("123+Octo@users.noreply.github.com"));
+        assert!(!is_github_noreply("employee@internal.example"));
     }
 
     #[tokio::test]

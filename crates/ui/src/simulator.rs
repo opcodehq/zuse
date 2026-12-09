@@ -392,6 +392,12 @@ impl SimulatorPane {
                     .opacity(0.6),
             );
         div()
+            .id("simulator-skeleton")
+            .role(gpui::Role::ProgressIndicator)
+            .aria_label(tr(
+                cx,
+                msg::native::checking_simulator_tools_on_the_chat_s_host,
+            ))
             .flex_1()
             .min_h_0()
             .flex()
@@ -440,8 +446,15 @@ impl SimulatorPane {
             if checking {
                 // The requirement rows' shape while the host answers.
                 let view = cx.entity_id();
+                let mut rows = div()
+                    .id("simulator-setup-skeleton")
+                    .role(gpui::Role::ProgressIndicator)
+                    .aria_label(tr(cx, msg::native::checking_this_host))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.));
                 for (index, width) in [96.0, 48.0, 120.0].into_iter().enumerate() {
-                    list = list.child(
+                    rows = rows.child(
                         div()
                             .h(px(26.))
                             .flex()
@@ -474,6 +487,7 @@ impl SimulatorPane {
                             )),
                     );
                 }
+                list = list.child(rows);
             }
             for requirement in &setup.requirements {
                 list = list.child(

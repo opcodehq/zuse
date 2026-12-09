@@ -181,6 +181,8 @@ impl FilesSurface {
                     Ok(()) => {
                         this.refresh(cx);
                         this.tree_focus.focus(window, cx);
+                        // Search results would hide the new entry.
+                        this.search.update(cx, |search, cx| search.set_text("", cx));
                         // Expand down to the new entry and select it.
                         this.reveal_path(
                             relative.clone(),

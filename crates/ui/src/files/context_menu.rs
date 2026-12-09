@@ -63,6 +63,10 @@ impl FilesSurface {
         &mut self,
         path: String,
         position: Point<Pixels>,
+        // Opened from the keyboard: the first row starts highlighted, as
+        // Enter acts on it. A pointer opening highlights nothing until hover
+        // or the arrow keys.
+        keyed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -84,7 +88,7 @@ impl FilesSurface {
             origin,
             position,
             active: 0,
-            keyed: false,
+            keyed,
         });
         cx.notify();
     }

@@ -380,6 +380,7 @@ impl FilesSurface {
                             this.open_tree_context_menu(
                                 menu_path.clone(),
                                 event.position,
+                                false,
                                 window,
                                 cx,
                             );
@@ -576,6 +577,7 @@ impl FilesSurface {
                 self.open_tree_context_menu(
                     path,
                     self.tree_list.viewport_bounds().origin,
+                    true,
                     window,
                     cx,
                 );
