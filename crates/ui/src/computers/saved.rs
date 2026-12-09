@@ -63,7 +63,13 @@ impl SavedRecipe {
         match self {
             Self::Paired { link } => zuse_remote::PairedTarget::parse_link(link).map_or_else(
                 |_| format!("paired-link:{:x}", Sha256::digest(link.as_bytes())),
-                |target| format!("paired:{}:{}", target.origin(), target.invitation().id.as_str()),
+                |target| {
+                    format!(
+                        "paired:{}:{}",
+                        target.origin(),
+                        target.invitation().id.as_str()
+                    )
+                },
             ),
             Self::Account {
                 subject,
@@ -756,7 +762,12 @@ mod tests {
         write(root, &bytes).unwrap();
     }
 
-    fn paired_entry(key: &str, link: &str, device: Option<&str>, seen: Option<&str>) -> serde_json::Value {
+    fn paired_entry(
+        key: &str,
+        link: &str,
+        device: Option<&str>,
+        seen: Option<&str>,
+    ) -> serde_json::Value {
         let mut entry = serde_json::json!({"key": key, "label": "Desk", "recipe": {"kind": "paired", "link": link}, "snapshot": {"device": device, "spaces": [], "chats": [], "selected": "chat-p"}});
         if let Some(seen) = seen {
             entry["snapshot"]["seenAt"] = seen.into();
@@ -764,7 +775,12 @@ mod tests {
         entry
     }
 
-    fn account_entry(key: &str, environment: &str, device: Option<&str>, seen: Option<&str>) -> serde_json::Value {
+    fn account_entry(
+        key: &str,
+        environment: &str,
+        device: Option<&str>,
+        seen: Option<&str>,
+    ) -> serde_json::Value {
         let mut entry = serde_json::json!({"key": key, "label": "Desk", "recipe": {"kind": "account", "subject": "s", "environment": environment, "label": "Desk", "controller": "local"}, "snapshot": {"device": device, "spaces": [], "chats": [], "selected": "chat-a"}});
         if let Some(seen) = seen {
             entry["snapshot"]["seenAt"] = seen.into();
@@ -776,7 +792,12 @@ mod tests {
     fn an_old_file_with_only_paired_links_gains_routes_and_keeps_a_backup() {
         let root = tempfile::tempdir().unwrap();
         let link = link(root.path(), "http://127.0.0.1:1");
-        old_file(root.path(), "p", None, &[paired_entry("p", &link, Some("desk"), None)]);
+        old_file(
+            root.path(),
+            "p",
+            None,
+            &[paired_entry("p", &link, Some("desk"), None)],
+        );
         let before = std::fs::read(root.path().join(FILE)).unwrap();
 
         let (saved, migration) = read_current(root.path()).unwrap();
@@ -794,7 +815,10 @@ mod tests {
         let written: serde_json::Value =
             serde_json::from_slice(&std::fs::read(root.path().join(FILE)).unwrap()).unwrap();
         assert_eq!(written["computers"][0]["routes"][0]["kind"], "paired");
-        assert_eq!(written["computers"][0]["recipe"]["kind"], "paired", "older builds still read it");
+        assert_eq!(
+            written["computers"][0]["recipe"]["kind"], "paired",
+            "older builds still read it"
+        );
         let (_, again) = read_current(root.path()).unwrap();
         assert!(!again.changed);
         assert_eq!(std::fs::read(root.path().join(BACKUP)).unwrap(), before);
@@ -803,12 +827,20 @@ mod tests {
     #[test]
     fn an_old_file_with_only_an_account_computer_gains_its_route() {
         let root = tempfile::tempdir().unwrap();
-        old_file(root.path(), "account:s:e", None, &[account_entry("account:s:e", "e", Some("e"), None)]);
+        old_file(
+            root.path(),
+            "account:s:e",
+            None,
+            &[account_entry("account:s:e", "e", Some("e"), None)],
+        );
         let (saved, migration) = read_current(root.path()).unwrap();
         assert!(migration.changed);
         assert_eq!(saved.computers.len(), 1);
         assert_eq!(saved.computers[0].key, "account:s:e");
-        assert!(matches!(saved.computers[0].routes[..], [SavedRecipe::Account { .. }]));
+        assert!(matches!(
+            saved.computers[0].routes[..],
+            [SavedRecipe::Account { .. }]
+        ));
         assert_eq!(saved.active.as_deref(), Some("account:s:e"));
     }
 
@@ -828,24 +860,44 @@ mod tests {
             ],
         );
         // Each entry cached its chat.
-        let cached = |chat: &str| CachedChat { chat: chat.into(), entries: vec![] };
+        let cached = |chat: &str| CachedChat {
+            chat: chat.into(),
+            entries: vec![],
+        };
         write_transcript(root.path(), "account:s:desk", &cached("chat-a")).unwrap();
         write_transcript(root.path(), "p", &cached("chat-p")).unwrap();
 
         let (saved, migration) = read_current(root.path()).unwrap();
         let keys: Vec<_> = saved.computers.iter().map(|c| c.key.as_str()).collect();
-        assert_eq!(keys, ["account:s:desk", "account:s:other"], "one computer per device");
+        assert_eq!(
+            keys,
+            ["account:s:desk", "account:s:other"],
+            "one computer per device"
+        );
         let desk = &saved.computers[0];
         assert!(
-            matches!(desk.routes[..], [SavedRecipe::Paired { .. }, SavedRecipe::Account { .. }]),
+            matches!(
+                desk.routes[..],
+                [SavedRecipe::Paired { .. }, SavedRecipe::Account { .. }]
+            ),
             "the paired link first, the account route last"
         );
         assert!(matches!(desk.recipe, SavedRecipe::Paired { .. }));
         assert_eq!(desk.aliases, ["p"]);
-        assert_eq!(desk.snapshot.selected.as_deref(), Some("chat-a"), "the fresher snapshot");
+        assert_eq!(
+            desk.snapshot.selected.as_deref(),
+            Some("chat-a"),
+            "the fresher snapshot"
+        );
         assert_eq!(desk.snapshot.device.as_deref(), Some("desk"));
-        assert_eq!(migration.aliases, [("p".to_owned(), "account:s:desk".to_owned())]);
-        assert_eq!(saved.front(), Some(ChatRef::new("account:s:desk", "chat-a")));
+        assert_eq!(
+            migration.aliases,
+            [("p".to_owned(), "account:s:desk".to_owned())]
+        );
+        assert_eq!(
+            saved.front(),
+            Some(ChatRef::new("account:s:desk", "chat-a"))
+        );
         assert_eq!(
             read_transcript(root.path(), "account:s:desk").unwrap().chat,
             "chat-a",
@@ -876,7 +928,16 @@ mod tests {
         let link = link(root.path(), "http://127.0.0.1:1");
         let future = serde_json::json!({"key": "x", "label": "Later", "recipe": {"kind": "somethingNew", "where": "?"}, "snapshot": {"device": null, "spaces": [], "chats": [], "selected": null}});
         let broken = paired_entry("broken", "not a link", Some("b"), None);
-        old_file(root.path(), "p", None, &[future.clone(), paired_entry("p", &link, None, None), broken.clone()]);
+        old_file(
+            root.path(),
+            "p",
+            None,
+            &[
+                future.clone(),
+                paired_entry("p", &link, None, None),
+                broken.clone(),
+            ],
+        );
         let (saved, _) = read_current(root.path()).unwrap();
         assert_eq!(saved.computers.len(), 1);
         assert_eq!(saved.computers[0].key, "p");
@@ -884,7 +945,10 @@ mod tests {
         let written: serde_json::Value =
             serde_json::from_slice(&std::fs::read(root.path().join(FILE)).unwrap()).unwrap();
         let kept = written["computers"].as_array().unwrap();
-        assert!(kept.contains(&future) && kept.contains(&broken), "written back as they were");
+        assert!(
+            kept.contains(&future) && kept.contains(&broken),
+            "written back as they were"
+        );
 
         // A file that is not JSON at all still fails to load, and is kept
         // aside before anything replaces it.
@@ -892,10 +956,17 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(root.path().join(FILE), std::fs::Permissions::from_mode(0o600)).unwrap();
+            std::fs::set_permissions(
+                root.path().join(FILE),
+                std::fs::Permissions::from_mode(0o600),
+            )
+            .unwrap();
         }
         assert!(read_current(root.path()).is_err());
-        assert_eq!(std::fs::read(root.path().join(UNREADABLE)).unwrap(), b"garbled");
+        assert_eq!(
+            std::fs::read(root.path().join(UNREADABLE)).unwrap(),
+            b"garbled"
+        );
     }
 
     #[test]

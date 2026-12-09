@@ -152,12 +152,12 @@ impl RemoteTarget {
     /// The routes of a computer target; `None` for a cloud computer.
     pub fn routes(&self) -> Option<ComputerRoutes> {
         match self {
-            Self::Paired(target) => Some(ComputerRoutes::single(RouteTarget::Paired(
-                target.clone(),
-            ))),
-            Self::Account(target) => Some(ComputerRoutes::single(RouteTarget::Account(
-                target.clone(),
-            ))),
+            Self::Paired(target) => {
+                Some(ComputerRoutes::single(RouteTarget::Paired(target.clone())))
+            }
+            Self::Account(target) => {
+                Some(ComputerRoutes::single(RouteTarget::Account(target.clone())))
+            }
             Self::Routes(routes) => Some(routes.clone()),
             Self::Cloud(_) => None,
         }

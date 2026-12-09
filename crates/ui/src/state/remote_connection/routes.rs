@@ -41,10 +41,7 @@ impl Route {
 
     pub(in crate::state) fn lazy(
         kind: &'static str,
-        open: impl Fn() -> BoxFuture<'static, Result<Arc<dyn Source>, RpcError>>
-        + Send
-        + Sync
-        + 'static,
+        open: impl Fn() -> BoxFuture<'static, Result<Arc<dyn Source>, RpcError>> + Send + Sync + 'static,
     ) -> Self {
         Self {
             kind,
@@ -117,7 +114,10 @@ impl Routes {
             return;
         }
         tracing::info!(route = self.routes[index].kind, "computer route ended");
-        *self.closed_message.lock().unwrap_or_else(|e| e.into_inner()) = message;
+        *self
+            .closed_message
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = message;
         if self
             .routes
             .iter()
@@ -281,7 +281,10 @@ impl Routes {
         }
         for index in 0..in_use {
             if let Ok(Some((channel, origin))) = self.try_route(index).await {
-                tracing::info!(route = self.routes[index].kind, "moving back to a higher route");
+                tracing::info!(
+                    route = self.routes[index].kind,
+                    "moving back to a higher route"
+                );
                 *self.standby.lock().unwrap_or_else(|e| e.into_inner()) =
                     Some((channel, origin, index));
                 if let Some(current) = self
@@ -304,7 +307,10 @@ impl Source for Routes {
         self.closed.clone()
     }
     fn closed_message(&self) -> &'static str {
-        *self.closed_message.lock().unwrap_or_else(|e| e.into_inner())
+        *self
+            .closed_message
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
     fn blocked_error(&self, _: &RpcError) -> bool {
         self.closed.is_cancelled()
@@ -605,6 +611,10 @@ mod tests {
         account.closed.cancel();
         account.set_up(false);
         eventually(|| engine.connection_stopped()).await;
-        assert_eq!(direct.dials.load(Ordering::SeqCst), dials, "an ended route is not retried");
+        assert_eq!(
+            direct.dials.load(Ordering::SeqCst),
+            dials,
+            "an ended route is not retried"
+        );
     }
 }

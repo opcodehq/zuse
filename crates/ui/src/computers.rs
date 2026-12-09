@@ -499,7 +499,8 @@ impl Computers {
         if key == LOCAL {
             return Some(LOCAL.into());
         }
-        self.position(key).map(|index| self.remote[index].key.clone())
+        self.position(key)
+            .map(|index| self.remote[index].key.clone())
     }
 
     /// The computer with this key or verified device id.
@@ -902,7 +903,10 @@ mod tests {
                 );
                 // Chats saved with the dropped key still reach the kept one.
                 assert_eq!(computers.get("paired-b", cx).unwrap().key, "paired-a");
-                assert_eq!(computers.canonical_key("paired-b").as_deref(), Some("paired-a"));
+                assert_eq!(
+                    computers.canonical_key("paired-b").as_deref(),
+                    Some("paired-a")
+                );
                 assert_eq!(computers.canonical_key("gone"), None);
                 assert!(!computers.reconcile_identities(cx));
             })

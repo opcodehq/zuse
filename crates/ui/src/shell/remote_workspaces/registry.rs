@@ -127,16 +127,14 @@ impl Shell {
                     .as_ref()
                     .and_then(|account| account["user"]["id"].as_str())
                 {
-                    Some(account) if account == subject => {
-                        SavedRoute::Ready(crate::state::RouteTarget::Account(
-                            crate::state::AccountTarget {
-                                controller: engine.clone(),
-                                subject: subject.clone(),
-                                environment: environment.clone(),
-                                label: label.clone(),
-                            },
-                        ))
-                    }
+                    Some(account) if account == subject => SavedRoute::Ready(
+                        crate::state::RouteTarget::Account(crate::state::AccountTarget {
+                            controller: engine.clone(),
+                            subject: subject.clone(),
+                            environment: environment.clone(),
+                            label: label.clone(),
+                        }),
+                    ),
                     Some(_) => SavedRoute::Unusable,
                     // Still loading unless it is known to be signed out.
                     None if matches!(state.auth, Some(zuse_protocol::AuthState::SignedOut)) => {
@@ -309,20 +307,26 @@ impl Shell {
                                 }
                                 _ => None,
                             })
-                            .chain(shell.computers.saved.pending.iter().flat_map(|computer| computer.routes().iter()).filter_map(|recipe| {
-                                match recipe {
-                                    SavedRecipe::Account {
-                                        subject: account,
-                                        environment,
-                                        ..
-                                    } if account == &subject
-                                        && !environments.contains(environment) =>
-                                    {
-                                        Some(environment.clone())
-                                    }
-                                    _ => None,
-                                }
-                            }))
+                            .chain(
+                                shell
+                                    .computers
+                                    .saved
+                                    .pending
+                                    .iter()
+                                    .flat_map(|computer| computer.routes().iter())
+                                    .filter_map(|recipe| match recipe {
+                                        SavedRecipe::Account {
+                                            subject: account,
+                                            environment,
+                                            ..
+                                        } if account == &subject
+                                            && !environments.contains(environment) =>
+                                        {
+                                            Some(environment.clone())
+                                        }
+                                        _ => None,
+                                    }),
+                            )
                             .collect();
                         for environment in removed {
                             shell.account_computer_removed(&environment, &subject, cx);

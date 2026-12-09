@@ -489,7 +489,10 @@ impl HarnessesPage {
     /// With "All computers", whether another connected computer has this
     /// provider set differently.
     pub(super) fn mixed(&self, harness: &HarnessId, enabled: bool) -> bool {
-        is_mixed(enabled, self.others.iter().map(|other| other.get(harness).copied()))
+        is_mixed(
+            enabled,
+            self.others.iter().map(|other| other.get(harness).copied()),
+        )
     }
 
     /// Make the same change on every other connected computer. One that has
@@ -1176,11 +1179,11 @@ impl Render for HarnessesPage {
 
 /// A value shows "Mixed" when another computer that has it set holds a
 /// different one. Computers without the setting (`None`) do not count.
-pub(crate) fn is_mixed<T: PartialEq>(shown: T, others: impl IntoIterator<Item = Option<T>>) -> bool {
-    others
-        .into_iter()
-        .flatten()
-        .any(|other| other != shown)
+pub(crate) fn is_mixed<T: PartialEq>(
+    shown: T,
+    others: impl IntoIterator<Item = Option<T>>,
+) -> bool {
+    others.into_iter().flatten().any(|other| other != shown)
 }
 
 #[cfg(test)]

@@ -162,9 +162,10 @@ impl Shell {
         self.computer_choices(cx)
             .into_iter()
             .filter(|computer| {
-                self.computers.remote().iter().any(|workspace| {
-                    workspace.key == computer.key && workspace.recipe.paired()
-                })
+                self.computers
+                    .remote()
+                    .iter()
+                    .any(|workspace| workspace.key == computer.key && workspace.recipe.paired())
             })
             .collect()
     }
@@ -2786,7 +2787,11 @@ mod tests {
         root.read_with(cx, |root, cx| {
             assert_eq!(root.computers.focus(), Some(1));
             assert_eq!(
-                root.computers.remote()[1].state.read(cx).selected_chat.as_deref(),
+                root.computers.remote()[1]
+                    .state
+                    .read(cx)
+                    .selected_chat
+                    .as_deref(),
                 Some("server-chat")
             );
             assert_ne!(
