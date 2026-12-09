@@ -299,6 +299,7 @@ impl Shell {
         if same_thread {
             self.activate_main_tab(None, cx);
         }
+        self.keep_thread_tab_open(&chat_id, cx);
         self.command_palette = None;
         // Opening any session steps the voice stage aside — including the one
         // already selected under it. The call keeps running in the background.
@@ -803,6 +804,34 @@ impl Shell {
             .or_default();
         if !closed.iter().any(|id| id == chat_id) {
             closed.push(chat_id.to_owned());
+        }
+        self.schedule_save(cx);
+    }
+
+    /// A conversation opened in front has a tab again, so it keeps it when
+    /// another tab comes forward. Without this a conversation closed earlier
+    /// and opened from the sidebar would vanish the moment `+` added a tab.
+    fn keep_thread_tab_open(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+        let Some(root) = self
+            .state
+            .read(cx)
+            .chats
+            .iter()
+            .find(|chat| chat.id == chat_id)
+            .map(|chat| chat.thread_id().to_owned())
+        else {
+            return;
+        };
+        let key = self.thread_tabs_key(&root);
+        let Some(closed) = self.settings.closed_thread_conversations.get_mut(&key) else {
+            return;
+        };
+        if !closed.iter().any(|id| id == chat_id) {
+            return;
+        }
+        closed.retain(|id| id != chat_id);
+        if closed.is_empty() {
+            self.settings.closed_thread_conversations.remove(&key);
         }
         self.schedule_save(cx);
     }
