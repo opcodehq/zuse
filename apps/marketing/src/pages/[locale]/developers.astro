@@ -1,0 +1,12 @@
+---
+import Developers from "@/components/developers/Developers.astro";
+import { TRANSLATED_LOCALES } from "@/lib/localized-pages";
+
+export function getStaticPaths() {
+	return TRANSLATED_LOCALES.map((locale) => ({ params: { locale }, props: { locale } }));
+}
+
+const { locale } = Astro.props;
+---
+
+<Developers locale={locale} />

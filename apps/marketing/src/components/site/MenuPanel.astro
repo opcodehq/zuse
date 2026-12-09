@@ -1,5 +1,6 @@
 ---
 import Icon from "@/components/pages/Icon.astro";
+import { marketingCopy } from "@/lib/copy/marketing-copy";
 import { localizedHref } from "@/lib/localized-pages";
 import type { WebsiteLocale } from "@/i18n/registry";
 import type { Menu } from "./menu";
@@ -11,6 +12,7 @@ interface Props {
 
 const { menu, locale } = Astro.props;
 const href = (path: string) => localizedHref(path, locale);
+const soonLabel = marketingCopy(locale).ui.soonLabel;
 ---
 
 <div class="menu-panel" id={`menu-${menu.id}`} data-menu-panel={menu.id} hidden>
@@ -31,7 +33,7 @@ const href = (path: string) => localizedHref(path, locale);
 									<span>
 										<span class="menu-title">
 											{item.title}
-											{item.soon && <span class="soon-chip">Soon</span>}
+											{item.soon && <span class="soon-chip">{soonLabel}</span>}
 										</span>
 										<span class="menu-blurb">{item.blurb}</span>
 									</span>

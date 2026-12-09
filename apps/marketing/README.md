@@ -43,6 +43,18 @@ bun run preview  # build, then serve the Worker locally with Wrangler
   draws the rest). Show them at 16 or 32px only so the pixels stay sharp.
 - `src/components/site/menu.ts`: the header's Product, Use cases and Resources
   menus (Product and Use cases are built from `lib/pages.ts`).
+- Languages: the home page, pricing, the agents directory, `/developers` and
+  every product and use-case page ship in all seven website locales, under
+  `/<locale>/...` (`src/pages/[locale]/`). `lib/localized-pages.ts` lists which
+  paths have translations; hreflang, the sitemap and in-page links all read it.
+  Text for the product and use-case pages, their stories, the menus and
+  `/developers` is translated in `src/i18n/locales/<locale>/marketing/pages.json`
+  (see `lib/copy/marketing-copy.ts`). After changing English text there, run
+  `bun run copy:marketing` to refresh the English source file, then update each
+  locale; `marketing-copy.test.ts` fails until every locale has every string.
+  Pricing, directory and directory-table copy live in `src/lib/copy/*.<locale>.json`.
+  Blog posts (four have Chinese versions), the changelog and legal pages stay
+  in English, as do the product mockups inside the demos.
 - `src/layouts/Base.astro`: document head, header and footer.
 - `src/components/site/`: header, footer, theme toggle and download button.
   These are plain Astro with small inline scripts, so they ship no framework code.

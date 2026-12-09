@@ -1,0 +1,105 @@
+{
+	"all": "전체",
+	"categories": {
+		"Cloud agent": "클라우드 에이전트",
+		"Agent workspace": "에이전트 워크스페이스",
+		"Terminal agent": "터미널 에이전트",
+		"IDE agent": "IDE 에이전트",
+		"App builder": "앱 빌더",
+		"Code review": "코드 리뷰",
+		"Task runner": "작업 실행기",
+		"Multi-agent swarm": "멀티 에이전트 스웜"
+	},
+	"features": {
+		"cloud": {
+			"short": "클라우드",
+			"long": "호스팅 클라우드 에이전트",
+			"filter": "호스팅 클라우드 에이전트"
+		},
+		"remote": {
+			"short": "원격",
+			"long": "SSH나 셀프 호스팅으로 내 원격 머신에서 실행",
+			"filter": "내 원격 머신에서 실행"
+		},
+		"orchestration": {
+			"short": "병렬",
+			"long": "멀티 에이전트 또는 병렬 에이전트",
+			"filter": "멀티 에이전트 또는 병렬 에이전트"
+		},
+		"byo": {
+			"short": "BYO",
+			"long": "내 구독이나 API 키 사용",
+			"filter": "내 구독이나 API 키 사용"
+		},
+		"mcp": {
+			"short": "MCP",
+			"long": "Model Context Protocol 지원",
+			"filter": "Model Context Protocol 지원"
+		},
+		"plugins": {
+			"short": "플러그인",
+			"long": "플러그인 또는 확장 기능",
+			"filter": "플러그인 또는 확장 기능"
+		}
+	},
+	"web": "웹",
+	"sort": {
+		"default": "카테고리",
+		"reputation": "평판",
+		"name": "이름",
+		"agents": "지원 에이전트 수",
+		"since": "최신순"
+	},
+	"yes": "예",
+	"no": "아니요",
+	"notVerified": "확인되지 않음",
+	"openSourceFilter": "오픈 소스",
+	"freeCloudTier": "무료 클라우드 요금제",
+	"handTitle": "제품 공식 사이트 기준 가격과 기능",
+	"hand": "공식 자료 기준",
+	"anyAcpSuffix": ", 모든 ACP 에이전트",
+	"anyAcp": "모든 ACP 에이전트",
+	"details": "상세 정보",
+	"integrations": "명시된 연동:",
+	"githubStars": "GitHub 스타",
+	"hnStories": "Hacker News 게시물",
+	"lastPush": "마지막 푸시",
+	"sinceNote": "출시:",
+	"sources": "출처:",
+	"searchLabel": "제품 검색",
+	"searchPlaceholder": "이름, 에이전트, 설명으로 검색",
+	"sortLabel": "정렬",
+	"column": "열",
+	"hideStale": "보관됨, 비활성, 서비스 종료 숨기기",
+	"showing": "{total}개 중 {shown}개 표시",
+	"categoriesAria": "카테고리",
+	"tableAria": "비교 표, 가로로 스크롤됩니다",
+	"headers": {
+		"product": "제품",
+		"category": "카테고리",
+		"agents": "에이전트",
+		"agentsTitle": "제품 문서에 명시된 에이전트 또는 하네스",
+		"license": "오픈 소스",
+		"licenseTitle": "오픈 소스 라이선스",
+		"price": "가격",
+		"freeCloud": "무료 클라우드",
+		"freeCloudTitle": "호스팅 클라우드 에이전트를 $0로 실행할 수 있나요?",
+		"reputation": "평판",
+		"reputationTitle": "0–100, 아래 산정 방식 참고",
+		"since": "출시",
+		"notes": "비고"
+	},
+	"period": ".",
+	"featuresGroup": "기능",
+	"platformsGroup": "플랫폼",
+	"resetAll": "모두 초기화",
+	"clearSearch": "검색 지우기",
+	"emptyTitle": "일치하는 제품이 없습니다",
+	"emptyBody": "필터를 줄이거나 검색어를 짧게 해 보세요.",
+	"stats": {
+		"tools": "비교한 도구",
+		"hand": "공식 자료 기준",
+		"categories": "카테고리",
+		"checked": "업데이트"
+	}
+}

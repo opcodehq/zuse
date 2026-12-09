@@ -3,12 +3,13 @@ import ZuseMark from "./ZuseMark.astro";
 import { catalog } from "@/i18n/catalog";
 import { isWebsiteLocale, languageNames, websiteLocales } from "@/i18n/registry";
 import { getGitHubStars } from "@/lib/github";
-import { localizedHref, splitLocalizedPath } from "@/lib/localized-pages";
+import { localizedHref, splitLocalizedPath, cleanPathname } from "@/lib/localized-pages";
 import { DISCORD_URL, GITHUB_URL, PRICING_PATH } from "@/lib/site";
 import DownloadButton from "./DownloadButton.astro";
 import { SHORT_LANGUAGE_NAMES, SITE_COPY, siteLocale } from "./site-copy";
 import ThemeToggle from "./ThemeToggle.astro";
-import { MENUS } from "./menu";
+import { marketingCopy } from "@/lib/copy/marketing-copy";
+import { menus } from "./menu";
 import MenuPanel from "./MenuPanel.astro";
 import "./menu.css";
 
@@ -25,8 +26,10 @@ const starCount = stars?.toLocaleString(locale);
 // Internal links go to the translated page when one exists, as on the previous site.
 const menuLabels = { product: t.nav.product, "use-cases": t.nav.useCases, resources: t.nav.resources } as const;
 const pricingHref = localizedHref(PRICING_PATH, locale);
+const MENUS = menus(locale);
+const soonLabel = marketingCopy(locale).ui.soonLabel;
 // The same page in each language when it exists, otherwise that page in English.
-const { path } = splitLocalizedPath(Astro.url.pathname);
+const { path } = splitLocalizedPath(cleanPathname(Astro.url.pathname));
 const languages = websiteLocales.map((value) => ({
 	value,
 	name: languageNames[value],
@@ -141,7 +144,7 @@ const languages = websiteLocales.map((value) => ({
 								<li>
 									<a href={localizedHref(item.href, locale)} {...(item.external ? { target: "_blank", rel: "noopener noreferrer" } : {})}>
 										{item.title}
-										{item.soon && <span class="soon-chip">Soon</span>}
+										{item.soon && <span class="soon-chip">{soonLabel}</span>}
 									</a>
 								</li>
 							))}

@@ -4,6 +4,10 @@ import {
 	websiteLocales,
 } from "@/i18n/registry";
 import { CHINESE_LOCALES } from "./chinese-locales";
+import { ALL_PAGE_PATHS } from "./pages";
+
+/** Every website locale except English, which lives at the unprefixed paths. */
+export const TRANSLATED_LOCALES = websiteLocales.filter((locale) => locale !== "en");
 
 /** Journal posts translated into Chinese (content/blog-zh-Hans, content/blog-zh-Hant). */
 export const CHINESE_BLOG_SLUGS = [
@@ -21,8 +25,10 @@ export const CHINESE_BLOG_SLUGS = [
  */
 const LOCALIZED_PAGES: Readonly<Record<string, readonly WebsiteLocale[]>> = {
 	"/": websiteLocales,
-	"/pricing": CHINESE_LOCALES,
-	"/cloud-coding-agents": CHINESE_LOCALES,
+	"/pricing": TRANSLATED_LOCALES,
+	"/cloud-coding-agents": TRANSLATED_LOCALES,
+	"/developers": TRANSLATED_LOCALES,
+	...Object.fromEntries(ALL_PAGE_PATHS.map((path) => [path, TRANSLATED_LOCALES])),
 	...Object.fromEntries(
 		CHINESE_BLOG_SLUGS.map((slug) => [`/blog/${slug}`, CHINESE_LOCALES]),
 	),
@@ -66,6 +72,9 @@ export function localizedHref(href: string, locale: WebsiteLocale): string {
 		? localizedPath(path, locale) + rest
 		: href;
 }
+
+/** `/zh-Hans/pricing.html` or `/fr/index.html` (static build URLs) -> `/zh-Hans/pricing`, `/fr`. */
+export const cleanPathname = (pathname: string) => pathname.replace(/(?:\/index)?\.html$/, "") || "/";
 
 /** Splits `/zh-Hans/pricing` into `{ locale: "zh-Hans", path: "/pricing" }`. */
 export function splitLocalizedPath(pathname: string): {

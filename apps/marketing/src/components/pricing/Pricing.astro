@@ -3,7 +3,7 @@ import MinutesCalculator from "@/components/demos/MinutesCalculator";
 import DownloadButton from "@/components/site/DownloadButton.astro";
 import GlassArt from "@/components/site/GlassArt.astro";
 import Base from "@/layouts/Base.astro";
-import type { ChineseLocale } from "@/lib/chinese-locales";
+import type { WebsiteLocale } from "@/i18n/registry";
 import { PRICING_COPY } from "@/lib/pricing-copy";
 import { getSEO } from "@/lib/seo";
 import { createPricingStructuredData } from "@/lib/structured-data/pricing-structured-data";
@@ -11,7 +11,7 @@ import { openGraphLocale } from "@/lib/website-localization";
 
 /** /pricing and its translations: one design, the copy picked by locale. */
 interface Props {
-	locale: "en" | ChineseLocale;
+	locale: WebsiteLocale;
 }
 
 const { locale } = Astro.props;

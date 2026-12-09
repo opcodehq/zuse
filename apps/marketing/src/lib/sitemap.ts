@@ -46,10 +46,11 @@ function localized(path: string, lastModified?: Date | string | null): SitemapEn
 export function sitemapEntries(posts: readonly SitemapPost[], releases: readonly SitemapRelease[]): SitemapEntry[] {
 	return [
 		...localized("/"),
-		...["/tools/dither", "/demo/guided-review", "/developers"].map((path) => ({ url: url(path) })),
+		...["/tools/dither", "/demo/guided-review"].map((path) => ({ url: url(path) })),
+		...localized("/developers"),
 		dated("/changelog", releases[0]?.date),
 		...localized("/pricing"),
-		...ALL_PAGE_PATHS.map((path) => ({ url: url(path) })),
+		...ALL_PAGE_PATHS.flatMap((path) => localized(path)),
 		{ url: url("/blog") },
 		...localized("/cloud-coding-agents", CHECKED_ON),
 		...posts

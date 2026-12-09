@@ -1,0 +1,2080 @@
+{
+	"ui": {
+		"soonLabel": "即將推出",
+		"readDocs": "閱讀文件",
+		"idea": "核心概念",
+		"how": "運作方式",
+		"questions": "常見問題",
+		"more": "繼續探索",
+		"ctaTitle": "你的下一個 PR 從這裡開始。",
+		"ctaBody": "在你自己的電腦上免費使用。Zuse Cloud 首週只要 $1。",
+		"seePricing": "查看定價",
+		"sections": {
+			"product": "產品",
+			"use-cases": "使用情境"
+		}
+	},
+	"groups": {
+		"product": [
+			{
+				"label": "執行代理"
+			},
+			{
+				"label": "開發與交付"
+			}
+		],
+		"use-cases": [
+			{
+				"label": "依任務"
+			},
+			{
+				"label": "依工作流程"
+			}
+		]
+	},
+	"pages": {
+		"product": {
+			"parallel-agents": {
+				"name": "並行代理",
+				"blurb": "Claude Code、Codex 等，同時執行。",
+				"seoTitle": "並行執行程式開發代理",
+				"seoDescription": "在同一個儲存庫中並排執行 Claude Code、Codex、Gemini 和 OpenCode。每個任務都有自己的分支和 Git worktree。",
+				"title": "多個代理，一個儲存庫，互不衝突。",
+				"body": "每個任務都有自己的分支和 Git worktree，因此 Claude Code、Codex、Gemini 和 OpenCode 可以同時處理同一個儲存庫，不會動到彼此的檔案。",
+				"steps": [
+					{
+						"title": "開始一個任務",
+						"body": "寫下你想做的事。Zuse 會為它建立分支和 worktree。"
+					},
+					{
+						"title": "再開一個",
+						"body": "選擇任何你有方案的代理。每個代理都拿到一份自己的儲存庫副本。"
+					},
+					{
+						"title": "合併好的部分",
+						"body": "逐一審查每份 diff，每個任務各開一個 PR。"
+					}
+				],
+				"faq": [
+					{
+						"q": "需要 API 金鑰嗎？",
+						"a": "不需要。Zuse 使用你的 Claude、ChatGPT 或 Gemini 方案登入，從不轉售 Token。也可以使用 API 金鑰。"
+					},
+					{
+						"q": "可以同時執行幾個代理？",
+						"a": "看你的電腦和方案能負荷多少。在 Zuse Cloud 上，每個任務都有自己的電腦。"
+					}
+				]
+			},
+			"cloud": {
+				"name": "Zuse Cloud",
+				"blurb": "闔上筆電，工作照樣進行。",
+				"seoTitle": "Zuse Cloud：每個代理一台電腦",
+				"seoDescription": "每個任務都在全新的 Linux 電腦上執行 Claude Code、Codex、Gemini 或 OpenCode。可從 Slack、Linear、GitHub 或手機指派工作。",
+				"title": "每個任務都有一台全新電腦。",
+				"body": "把任務送到雲端，它會在一台專屬的 Linux 電腦上執行，帶著你的儲存庫、環境設定和密鑰。闔上筆電也沒關係，PR 會等著你。",
+				"steps": [
+					{
+						"title": "指派任務",
+						"body": "從 App、Slack、Linear、GitHub、GitLab 或手機都可以。"
+					},
+					{
+						"title": "在專屬電腦上執行",
+						"body": "複製你的儲存庫、執行環境設定，代理就開始工作。"
+					},
+					{
+						"title": "審查 PR",
+						"body": "合併、留言，或附上意見退回修改。"
+					}
+				],
+				"faq": [
+					{
+						"q": "費用是多少？",
+						"a": "首週 $1，之後是含機器分鐘額度的月費方案。模型用量仍走你自己的方案。"
+					},
+					{
+						"q": "我的程式碼會被保留嗎？",
+						"a": "每台電腦都是為該任務建立的。程式碼和密鑰的處理方式請見安全性頁面。"
+					}
+				]
+			},
+			"automations": {
+				"name": "自動化",
+				"blurb": "不等你開口就開始工作的代理。",
+				"seoTitle": "自動化：排程執行程式開發代理",
+				"seoDescription": "依排程、webhook、Slack 訊息或 GitHub 事件執行程式開發代理。Zuse 會準備好工作區、完成工作並回報結果。",
+				"title": "不等你開口就開始工作的代理。",
+				"body": "任務存一次，就能在每個工作日、收到 webhook、Slack 有新訊息或發生 GitHub 事件時自動執行。Zuse 會準備好工作區、完成工作，再告訴你結果。",
+				"steps": [
+					{
+						"title": "寫下任務",
+						"body": "就是你平常給代理的指示，連同代理和專案一起儲存。"
+					},
+					{
+						"title": "選擇觸發條件",
+						"body": "排程、webhook、Slack 分流或 GitHub 事件。"
+					},
+					{
+						"title": "取得結果",
+						"body": "每次執行都會連同輸出保存下來，完成時通知你。"
+					}
+				],
+				"faq": [
+					{
+						"q": "電腦關機時自動化還會執行嗎？",
+						"a": "在 Zuse Cloud 上會。本機自動化則在你電腦上的 App 開著時執行。"
+					},
+					{
+						"q": "可以手動執行嗎？",
+						"a": "可以。每個自動化都有「立即執行」按鈕，也可以從 CLI 啟動。"
+					}
+				]
+			},
+			"zappers": {
+				"name": "Zappers",
+				"blurb": "把大目標分給多個代理。",
+				"seoTitle": "Zappers：編排多個程式開發代理",
+				"seoDescription": "Zappers 把一個目標拆成多個子任務分給你的程式開發代理，推動進度，只在需要你決定時才來問你。",
+				"title": "一個目標進去，多個 PR 出來。",
+				"body": "Zapper 接下一個大目標，拆成多個子任務，把每個交給一個代理並持續推進。只有需要你做決定時才會來問你。",
+				"steps": [
+					{
+						"title": "給它一個目標",
+						"body": "一個路線圖項目、一次遷移，或一串 issue。"
+					},
+					{
+						"title": "它規劃子任務",
+						"body": "每個子任務交給最適合的代理。"
+					},
+					{
+						"title": "需要時回覆",
+						"body": "需要你的子任務集中在同一處，其他的繼續進行。"
+					}
+				],
+				"faq": [
+					{
+						"q": "Zapper 和自動化有什麼不同？",
+						"a": "自動化執行一個已儲存的任務。Zapper 則是朝一個目標規劃並執行多個子任務。"
+					}
+				]
+			},
+			"mobile": {
+				"name": "iOS 與 Android",
+				"blurb": "在手機上掌握每次執行。",
+				"seoTitle": "Zuse iPhone 與 Android 版",
+				"seoDescription": "在手機上掌握每個程式開發代理的執行狀況。完成時收到通知，核准需要你處理的事，隨時隨地合併。",
+				"title": "代理，就在你的口袋裡。",
+				"body": "在手機上掌握每次執行。完成時收到通知，代理有問題時直接回覆，人在哪裡都能合併 PR。",
+				"steps": [
+					{
+						"title": "配對手機",
+						"body": "在桌面 App 掃描代碼，或登入以使用雲端對話。"
+					},
+					{
+						"title": "開始或跟進對話",
+						"body": "和桌面上的對話相同，即時同步。"
+					},
+					{
+						"title": "核准並合併",
+						"body": "不用打開筆電，就能回覆權限請求並合併。"
+					}
+				],
+				"faq": [
+					{
+						"q": "行動 App 免費嗎？",
+						"a": "免費。它可以搭配免費的桌面 App 和 Zuse Cloud 使用。"
+					}
+				]
+			},
+			"teams": {
+				"name": "團隊",
+				"blurb": "共用對話、環境設定和分鐘數。",
+				"seoTitle": "Zuse 團隊版",
+				"seoDescription": "為程式開發代理打造的團隊工作區：角色權限、共用對話、同一個雲端分鐘額度，以及共用的環境設定、密鑰和外掛。",
+				"title": "整個團隊，一個工作區。",
+				"body": "邀請團隊加入共用工作區。需要有人幫忙看時就分享對話，雲端電腦只要設定一次，大家共用同一個分鐘額度。",
+				"steps": [
+					{
+						"title": "建立工作區",
+						"body": "從工作區切換器建立，用電子郵件邀請成員。"
+					},
+					{
+						"title": "設定一次就好",
+						"body": "機器設定、密鑰、外掛和指示，所有人共用。"
+					},
+					{
+						"title": "一起工作",
+						"body": "以檢視或編輯權限分享對話。每則訊息都以發送者的身分執行。"
+					}
+				],
+				"faq": [
+					{
+						"q": "會按人頭收費嗎？",
+						"a": "不會。標準方案共用同一個分鐘額度，不收席位費。"
+					}
+				]
+			},
+			"review": {
+				"name": "審查與合併",
+				"blurb": "每份 diff 上線前都經過檢查。",
+				"seoTitle": "在同一處審查代理的 PR",
+				"seoDescription": "查看每個變更的檔案，選擇要放進 commit 的內容，推送並開啟 PR。Zuse Review 會把審查結果發到 GitHub。",
+				"title": "每項變更上線前都經過檢查。",
+				"body": "在同一處查看每個變更的檔案和 diff，選擇要放進 commit 的內容，推送並開啟 PR。Zuse Review 會讀過變更，把審查結果發到 GitHub。",
+				"steps": [
+					{
+						"title": "閱讀 diff",
+						"body": "逐個檔案檢視，旁邊附上代理的摘要。"
+					},
+					{
+						"title": "執行審查",
+						"body": "Zuse Review 使用你自己的 Codex 或 Claude 方案檢查變更。"
+					},
+					{
+						"title": "修正並合併",
+						"body": "把審查結果交回給代理，檢查通過後再合併。"
+					}
+				],
+				"faq": [
+					{
+						"q": "審查會用到我的 Token 嗎？",
+						"a": "會。審查在你的裝置上執行，使用你的 Codex 或 Claude 方案。"
+					}
+				]
+			},
+			"handoff": {
+				"name": "在代理之間交接",
+				"blurb": "換代理也不會丟失計畫。",
+				"seoTitle": "任務中途切換程式開發代理",
+				"seoDescription": "用量到達上限，或想聽聽其他意見？換到另一個程式開發代理繼續，計畫、對話紀錄和變更的檔案都會一起帶過去。",
+				"title": "中途換代理，脈絡不中斷。",
+				"body": "用量到達上限，或想聽聽其他意見？換到另一個代理繼續，計畫、對話紀錄和變更的檔案都已附上。",
+				"steps": [
+					{
+						"title": "選另一個代理",
+						"body": "在同一個對話中，一鍵切換。"
+					},
+					{
+						"title": "脈絡一起帶過去",
+						"body": "計畫、對話紀錄和變更的檔案。"
+					},
+					{
+						"title": "繼續工作",
+						"body": "新的代理從上一個停下的地方接手。"
+					}
+				],
+				"faq": []
+			},
+			"plugins": {
+				"name": "外掛",
+				"blurb": "Slack、Linear、GitHub、Sentry 等。",
+				"seoTitle": "程式開發代理的外掛",
+				"seoDescription": "連接 Slack、Linear、GitHub、GitLab、Notion、Sentry 等工具。代理開工前會先讀過工單、討論串和錯誤。",
+				"title": "先讀工單再動手的代理。",
+				"body": "連接 Slack、Linear、GitHub、GitLab、Notion、Sentry 等工具。代理開工前會先讀過工單、討論串和錯誤，完成後再回報到工作的來源處。",
+				"steps": [
+					{
+						"title": "連接工具",
+						"body": "登入一次就好。Zuse 從不在對話中要求密碼。"
+					},
+					{
+						"title": "在任務中提及",
+						"body": "附上 issue、討論串或錯誤的連結。"
+					},
+					{
+						"title": "在原處收到進度",
+						"body": "結果會回到 issue 或討論串。"
+					}
+				],
+				"faq": []
+			},
+			"computer-use": {
+				"name": "電腦操作",
+				"blurb": "能點擊操作你的 App 的代理。",
+				"seoTitle": "程式開發代理的電腦操作",
+				"seoDescription": "讓程式開發代理操作你 Mac 上的 App 來測試成果，提供即時預覽與核准，回合結束時自動關閉存取權限。",
+				"title": "能點擊操作你的 App 的代理。",
+				"body": "針對單則訊息或整個對話開啟電腦操作，代理就能開啟 App、點擊和輸入來檢查自己的成果。你可以即時觀看，隨時停止。",
+				"steps": [
+					{
+						"title": "設定一次就好",
+						"body": "設定會檢查 Mac 的權限，把一切準備就緒。"
+					},
+					{
+						"title": "在對話中允許",
+						"body": "只限下一則訊息，或整個對話。"
+					},
+					{
+						"title": "看它工作",
+						"body": "浮動預覽視窗會顯示它正在使用的視窗。"
+					}
+				],
+				"faq": []
+			},
+			"simulators": {
+				"name": "模擬器與手機",
+				"blurb": "在 iOS 與 Android 裝置上測試 App。",
+				"seoTitle": "代理專用 iOS 與 Android 模擬器",
+				"seoDescription": "代理在本機模擬器或 Revyl 雲端手機上安裝、點按並截圖你的 iOS 和 Android App。",
+				"title": "在真實裝置上測試的代理。",
+				"body": "代理會在本機模擬器或 Revyl 雲端手機上開啟你的 App，逐一點按、截圖，在你看到之前先檢查自己的成果。",
+				"steps": [
+					{
+						"title": "選擇裝置",
+						"body": "任何本機模擬器，或 Revyl 雲端上任何 iPhone 或 Android 機型。"
+					},
+					{
+						"title": "安裝建置版本",
+						"body": "代理安裝你的建置版本並啟動。"
+					},
+					{
+						"title": "逐一點按",
+						"body": "它會點按、輸入和截圖，再讓你看它看到的畫面。"
+					}
+				],
+				"faq": []
+			}
+		},
+		"use-cases": {
+			"bug-fixing": {
+				"name": "修正錯誤",
+				"blurb": "從 Sentry 錯誤到 PR。",
+				"seoTitle": "用程式開發代理修正錯誤",
+				"seoDescription": "把 Sentry 錯誤和 Linear issue 變成 PR。Zuse 會讀取錯誤、重現問題，並開啟修正等你審查。",
+				"title": "從錯誤到修正，在你睡覺時完成。",
+				"body": "把 Sentry 錯誤或 Linear issue 交給 Zuse。代理會讀取堆疊追蹤、找出原因、寫好修正和測試，再開一個 PR 等你審查。",
+				"steps": [
+					{
+						"title": "收到錯誤",
+						"body": "來自 Sentry、Linear issue 或 Slack 訊息。"
+					},
+					{
+						"title": "代理接手",
+						"body": "在專屬分支上進行，錯誤和工單都已附上。"
+					},
+					{
+						"title": "修正等你審查",
+						"body": "一個附測試和原因摘要的 PR。"
+					}
+				],
+				"faq": []
+			},
+			"code-review": {
+				"name": "程式碼審查",
+				"blurb": "每個 PR 都經過審查和修正。",
+				"seoTitle": "用程式開發代理自動審查程式碼",
+				"seoDescription": "用 Zuse Review 審查每個 PR，再把留言和失敗的檢查交回給代理修正。",
+				"title": "每個 PR 都經過審查和修正。",
+				"body": "用你自己的 Codex 或 Claude 方案，對任何 PR 執行 Zuse Review。審查結果會標在 GitHub 上對應的程式碼行，代理可以在有人看之前先修好。",
+				"steps": [
+					{
+						"title": "開啟 PR",
+						"body": "你的、隊友的，或代理寫的都可以。"
+					},
+					{
+						"title": "審查",
+						"body": "附上嚴重程度、檔案和行號的審查結果，發到 GitHub。"
+					},
+					{
+						"title": "修正",
+						"body": "把審查結果和失敗的檢查交回給代理。"
+					}
+				],
+				"faq": []
+			},
+			"migrations": {
+				"name": "遷移",
+				"blurb": "大型重構，分給多個代理。",
+				"seoTitle": "用程式開發代理執行大型遷移",
+				"seoDescription": "把框架升級或大型重構拆成多個子任務並行執行，一次審查一個 PR。",
+				"title": "大型遷移，拆成小 PR。",
+				"body": "把遷移交給 Zapper。它會依套件或資料夾拆分工作，每部分在各自的代理和 worktree 上執行，交給你小到能好好審查的 PR。",
+				"steps": [
+					{
+						"title": "描述遷移內容",
+						"body": "要升級什麼、規則是什麼，以及怎樣算完成。"
+					},
+					{
+						"title": "拆成子任務",
+						"body": "每個套件、資料夾或路由一個，各在自己的分支上。"
+					},
+					{
+						"title": "逐一審查",
+						"body": "每個 PR 的檢查通過後就合併。"
+					}
+				],
+				"faq": []
+			},
+			"maintenance": {
+				"name": "儲存庫維護",
+				"blurb": "依排程處理升級和不穩定的測試。",
+				"seoTitle": "用程式開發代理自動維護儲存庫",
+				"seoDescription": "相依套件升級、不穩定的測試、lint 修正和文件，由代理依排程完成並開成 PR。",
+				"title": "雜事自己就做完了。",
+				"body": "相依套件升級、不穩定的測試、lint 警告和過時的文件。排好時程，早上配咖啡審查 PR 就好。",
+				"steps": [
+					{
+						"title": "儲存雜事",
+						"body": "寫一次，存成自動化。"
+					},
+					{
+						"title": "選擇排程",
+						"body": "每個工作日、每週一，或每小時。"
+					},
+					{
+						"title": "審查結果",
+						"body": "一個 PR，或一則「沒有需要處理的事」的說明。"
+					}
+				],
+				"faq": []
+			},
+			"mobile-qa": {
+				"name": "行動 App QA",
+				"blurb": "會點按測試你的 App 的代理。",
+				"seoTitle": "用程式開發代理做行動 App QA",
+				"seoDescription": "代理建置你的 iOS 或 Android App，安裝到模擬器或雲端手機，點按測試變更並附上截圖。",
+				"title": "不只測程式碼，也測 App 的代理。",
+				"body": "改完之後，代理會把你的建置版本安裝到模擬器或 Revyl 雲端手機，點按測試它改過的畫面，並把截圖附到對話中。",
+				"steps": [
+					{
+						"title": "完成變更",
+						"body": "任何代理，在各自的 worktree 中。"
+					},
+					{
+						"title": "安裝並點按",
+						"body": "在本機模擬器，或雲端的 iPhone 或 Android 上。"
+					},
+					{
+						"title": "查看截圖",
+						"body": "在你開啟 PR 之前。"
+					}
+				],
+				"faq": []
+			},
+			"ship-from-anywhere": {
+				"name": "隨處交付",
+				"blurb": "筆電、雲端到手機，同一個對話。",
+				"seoTitle": "用程式開發代理隨處交付程式",
+				"seoDescription": "在筆電上開始任務，移到 Zuse Cloud，再從手機核准並合併。",
+				"title": "在辦公桌開始，在火車上合併。",
+				"body": "在筆電上開始任務，離開時移到 Zuse Cloud。用手機跟進進度，代理有問題時回覆，完成後直接合併。",
+				"steps": [
+					{
+						"title": "在筆電上開始",
+						"body": "任何代理，任何儲存庫。"
+					},
+					{
+						"title": "移到雲端",
+						"body": "對話和變更會移到一台雲端電腦。"
+					},
+					{
+						"title": "在手機上收尾",
+						"body": "在 iPhone 或 Android 上核准、留言和合併。"
+					}
+				],
+				"faq": []
+			}
+		}
+	},
+	"stories": {
+		"product": {
+			"parallel-agents": {
+				"lead": "一次只跑一個代理，每個任務都得等。在同一個工作目錄裡跑好幾個，它們又會互相覆蓋檔案。Zuse 讓每個任務都有自己的分支和 worktree，上一個還在思考時，你就能開始下一個。",
+				"stories": [
+					{
+						"title": "不用等，直接開始下一個任務",
+						"body": "每個任務都有自己的分支和 worktree，三個代理可以同時處理同一個儲存庫。",
+						"scene": {
+							"title": "acme/web",
+							"meta": "3 個執行中",
+							"rows": [
+								{
+									"label": "修正登入重新導向迴圈",
+									"detail": "zuse/fix-login",
+									"value": "進行中"
+								},
+								{
+									"label": "帳務改用 v2 API",
+									"detail": "zuse/billing-v2",
+									"value": "進行中"
+								},
+								{
+									"label": "深色模式 token",
+									"detail": "zuse/dark-tokens",
+									"value": "就緒"
+								}
+							]
+						}
+					},
+					{
+						"title": "代理之間不會動到彼此的檔案",
+						"body": "worktree 讓每項變更彼此隔開，直到你決定要合併什麼。",
+						"scene": {
+							"title": "變更的檔案",
+							"meta": "zuse/billing-v2",
+							"rows": [
+								{
+									"label": "billing/client.ts",
+									"value": "+142 −96"
+								},
+								{
+									"label": "billing/invoices.ts",
+									"value": "+88 −61"
+								},
+								{
+									"label": "webhooks/stripe.ts",
+									"value": "+31 −12"
+								}
+							],
+							"foot": "合併前 main 完全不受影響。"
+						}
+					},
+					{
+						"title": "每項工作選對代理",
+						"body": "這個任務用 Claude Code，下一個用 Codex，用你已經付費的方案登入。",
+						"scene": {
+							"title": "新任務",
+							"messages": [
+								{
+									"text": "API 遷移用 Codex，UI 用 Claude。"
+								},
+								{
+									"text": "收到。先整理 14 個呼叫點。"
+								},
+								{
+									"text": "開始處理設定畫面。"
+								}
+							]
+						}
+					},
+					{
+						"title": "逐一審查",
+						"body": "每個任務最後都是自己的 diff 和 PR，小到讀得完。",
+						"scene": {
+							"title": "待審查",
+							"rows": [
+								{
+									"label": "深色模式 token",
+									"detail": "#481 · 6 個檔案",
+									"value": "檢查通過"
+								},
+								{
+									"label": "修正登入重新導向迴圈",
+									"detail": "#482 · 3 個檔案",
+									"value": "檢查通過"
+								},
+								{
+									"label": "帳務改用 v2 API",
+									"detail": "測試執行中",
+									"value": "進行中"
+								}
+							]
+						}
+					}
+				]
+			},
+			"cloud": {
+				"lead": "代理一跑就是好幾個小時，但筆電會被闔上、會休眠，也會斷 Wi-Fi。Zuse Cloud 為每個任務提供一台帶著你的儲存庫和環境設定的 Linux 電腦，你不在時工作照常進行，回來時 PR 已經在等你。",
+				"stories": [
+					{
+						"title": "在工作所在的地方指派",
+						"body": "在 Slack 或 Linear 標記 @zuse，就會有一台雲端電腦接手任務。",
+						"scene": {
+							"title": "#eng-web",
+							"meta": "Slack",
+							"messages": [
+								{
+									"text": "@zuse 上傳超過 10 MB 會回 500，可以修一下嗎？"
+								},
+								{
+									"text": "已在雲端電腦上用 Claude Code 開始處理。"
+								},
+								{
+									"text": "已開 #482。改成串流處理 body，測試通過。",
+									"tag": "PR 就緒"
+								}
+							]
+						}
+					},
+					{
+						"title": "每個任務都有一台全新電腦",
+						"body": "複製儲存庫、執行環境設定、載入密鑰。任務之間不共用任何東西。",
+						"scene": {
+							"title": "雲端電腦",
+							"meta": "fix-uploads",
+							"rows": [
+								{
+									"label": "已複製 acme/web",
+									"value": "完成"
+								},
+								{
+									"label": "已執行環境設定",
+									"detail": "pnpm install · db migrate",
+									"value": "完成"
+								},
+								{
+									"label": "Claude Code 工作中",
+									"value": "12 分鐘"
+								}
+							]
+						}
+					},
+					{
+						"title": "闔上筆電，繼續進行",
+						"body": "任務進行到一半，也能把對話從你的電腦移到雲端。變更和對話紀錄會一起帶過去。",
+						"scene": {
+							"title": "升級到 React 19",
+							"meta": "這台 Mac → 雲端",
+							"messages": [
+								{
+									"text": "我要出門了，把這個移到雲端。"
+								},
+								{
+									"text": "已連同 3 個變更檔案移過去，仍在執行。"
+								},
+								{
+									"text": "建置和測試都通過。已開 #490。"
+								}
+							]
+						}
+					},
+					{
+						"title": "合併前先看它跑起來",
+						"body": "從代理的電腦開啟即時預覽，親自點點看這次的變更。",
+						"scene": {
+							"title": "預覽",
+							"rows": [
+								{
+									"label": "web",
+									"detail": "pr-482 · port 3000",
+									"value": "運作中"
+								},
+								{
+									"label": "storybook",
+									"detail": "pr-482 · port 6006",
+									"value": "運作中"
+								},
+								{
+									"label": "api",
+									"detail": "休眠中",
+									"value": "喚醒"
+								}
+							]
+						}
+					}
+				]
+			},
+			"automations": {
+				"lead": "很多工程工作都是定時重複的任務：分流昨晚的錯誤、升級相依套件、回答 Slack 上同樣的問題。把它存成自動化，Zuse 就會依排程或事件執行，再告訴你發生了什麼。",
+				"stories": [
+					{
+						"title": "每個工作日站會前",
+						"body": "排定任務後，代理會在全新的工作區中執行，不管你在不在電腦前。",
+						"scene": {
+							"title": "分流夜間錯誤",
+							"meta": "每個工作日 · 9:00",
+							"rows": [
+								{
+									"label": "週一 9:00",
+									"detail": "修好 2 個，1 個待你處理",
+									"value": "完成"
+								},
+								{
+									"label": "週二 9:00",
+									"detail": "沒有新錯誤",
+									"value": "完成"
+								},
+								{
+									"label": "週三 9:00",
+									"detail": "正在讀取 4 個新錯誤",
+									"value": "執行中"
+								}
+							]
+						}
+					},
+					{
+						"title": "Slack 提問變成一次執行",
+						"body": "把自動化指向一個頻道。新訊息會啟動一次執行，答案回到原討論串。",
+						"scene": {
+							"title": "#support-eng",
+							"messages": [
+								{
+									"text": "客戶說 CSV 匯出會少最後一列。"
+								},
+								{
+									"text": "已重現。分頁器有差一錯誤。"
+								},
+								{
+									"text": "修正和測試在 #503。",
+									"tag": "PR 就緒"
+								}
+							]
+						}
+					},
+					{
+						"title": "從你自己的系統啟動執行",
+						"body": "每個自動化都可以有專屬的私密 webhook，部署、警報或腳本都能觸發它。",
+						"scene": {
+							"title": "觸發條件",
+							"rows": [
+								{
+									"label": "排程",
+									"detail": "每個工作日 9:00",
+									"value": "開啟"
+								},
+								{
+									"label": "Webhook",
+									"detail": "POST /hooks/…/triage",
+									"value": "開啟"
+								},
+								{
+									"label": "GitHub 事件",
+									"detail": "Issue 被標上 bug",
+									"value": "開啟"
+								}
+							]
+						}
+					},
+					{
+						"title": "每次執行都有紀錄",
+						"body": "查看每次執行做了什麼、花了多少、改了什麼。隨時可以取消。",
+						"scene": {
+							"title": "執行紀錄",
+							"meta": "相依套件升級",
+							"rows": [
+								{
+									"label": "升級了 6 個套件",
+									"detail": "已開 #511",
+									"value": "完成"
+								},
+								{
+									"label": "沒有需要更新的",
+									"detail": "無變更",
+									"value": "完成"
+								},
+								{
+									"label": "Vite 7 弄壞 2 個測試",
+									"detail": "已修正，已開 #498",
+									"value": "完成"
+								}
+							]
+						}
+					}
+				]
+			},
+			"zappers": {
+				"lead": "大目標塞不進一個對話。最後你只好手動拆分工作、盯著五個代理，還搞不清楚誰卡住了。Zapper 負責拆分和盯進度，只在某個子任務需要決定時才找你。",
+				"stories": [
+					{
+						"title": "一個目標，拆成多個子任務",
+						"body": "把目標交給 Zapper。它會規劃子任務，並把每個交給一個代理。",
+						"scene": {
+							"title": "完成 Q4 路線圖",
+							"meta": "4 個子任務",
+							"rows": [
+								{
+									"label": "搜尋可依日期範圍篩選",
+									"value": "2 個 PR"
+								},
+								{
+									"label": "iOS App 離線模式",
+									"value": "進行中"
+								},
+								{
+									"label": "新手引導中邀請隊友",
+									"value": "待你處理"
+								},
+								{
+									"label": "API 速率限制標頭",
+									"value": "進行中"
+								}
+							]
+						}
+					},
+					{
+						"title": "不確定就問，不亂猜",
+						"body": "子任務遇到真正需要決定的事，會等你回覆。其他一切照常進行。",
+						"scene": {
+							"title": "新手引導中邀請隊友",
+							"messages": [
+								{
+									"text": "邀請要設期限嗎？規格沒寫。",
+									"tag": "待你處理"
+								},
+								{
+									"text": "要，7 天後失效。管理員可以重新寄送。"
+								},
+								{
+									"text": "了解。加上期限和重新寄送按鈕。"
+								}
+							]
+						}
+					},
+					{
+						"title": "記得你的規則和備註",
+						"body": "為每個 Zapper 設定專屬規則，讓每個子任務都照你們團隊的方式進行。",
+						"scene": {
+							"title": "Zapper 規則",
+							"rows": [
+								{
+									"label": "每個子任務一個 PR"
+								},
+								{
+									"label": "開 PR 前先執行 pnpm test"
+								},
+								{
+									"label": "變更資料庫結構前先詢問"
+								}
+							]
+						}
+					},
+					{
+						"title": "是一個個 PR，不是一團混亂",
+						"body": "每個子任務最後都是一個能單獨審查和合併的 PR。",
+						"scene": {
+							"title": "完成 Q4 路線圖",
+							"meta": "已合併 6/9",
+							"rows": [
+								{
+									"label": "日期範圍篩選",
+									"detail": "#471",
+									"value": "已合併"
+								},
+								{
+									"label": "已儲存的搜尋",
+									"detail": "#476",
+									"value": "已合併"
+								},
+								{
+									"label": "速率限制標頭",
+									"detail": "#488",
+									"value": "審查中"
+								}
+							]
+						}
+					}
+				]
+			},
+			"mobile": {
+				"lead": "代理完成的時間總是很不湊巧，常常就在你剛離開之後。iPhone 和 Android 上的 Zuse App 會在執行完成或卡住時通知你，讓你在任何地方都能回覆、審查和合併。",
+				"stories": [
+					{
+						"title": "完成的那一刻就知道",
+						"body": "只在執行完成或代理需要你時收到通知，不會有多餘打擾。",
+						"scene": {
+							"title": "通知",
+							"rows": [
+								{
+									"label": "修正超過 10 MB 的上傳",
+									"detail": "已開 #482",
+									"value": "就緒"
+								},
+								{
+									"label": "帳務 v2",
+									"detail": "想執行一次遷移",
+									"value": "待你處理"
+								}
+							]
+						}
+					},
+					{
+						"title": "在哪裡都能回覆",
+						"body": "在你從電腦上開始的同一個對話裡，核准指令或回答問題。",
+						"scene": {
+							"title": "帳務 v2",
+							"meta": "iPhone",
+							"messages": [
+								{
+									"text": "要在 staging 上執行發票遷移嗎？",
+									"tag": "待你處理"
+								},
+								{
+									"text": "好，只限 staging。"
+								},
+								{
+									"text": "完成。已遷移 1,204 列，沒有錯誤。"
+								}
+							]
+						}
+					},
+					{
+						"title": "看它工作",
+						"body": "即時跟進對話紀錄，每個指令、diff 和檔案都看得到。",
+						"scene": {
+							"title": "修正超過 10 MB 的上傳",
+							"meta": "即時",
+							"rows": [
+								{
+									"label": "讀取了 12 個檔案",
+									"value": "完成"
+								},
+								{
+									"label": "改成串流處理請求 body",
+									"value": "完成"
+								},
+								{
+									"label": "正在執行測試",
+									"value": "進行中"
+								}
+							]
+						}
+					},
+					{
+						"title": "不用筆電也能合併",
+						"body": "在手機上看摘要、檢查 diff，然後合併 PR。",
+						"scene": {
+							"title": "#482 修正超過 10 MB 的上傳",
+							"rows": [
+								{
+									"label": "測試",
+									"value": "通過"
+								},
+								{
+									"label": "CI",
+									"value": "通過"
+								},
+								{
+									"label": "Squash 並合併",
+									"value": "已合併"
+								}
+							]
+						}
+					}
+				]
+			},
+			"teams": {
+				"lead": "代理在某個人的筆電上執行時，團隊其他人看不到工作進度，也無法幫忙引導或接手。團隊工作區把對話、環境設定和雲端分鐘數集中在一個共用的地方，而每個對話在你分享之前都是私人的。",
+				"stories": [
+					{
+						"title": "分享對話，一起引導",
+						"body": "以檢視或編輯權限分享對話。執行期間，隊友可以觀看、留言和引導方向。",
+						"scene": {
+							"title": "修正大型上傳的 500 錯誤",
+							"meta": "已分享",
+							"messages": [
+								{
+									"text": "上傳超過 10 MB 會回 500。"
+								},
+								{
+									"text": "正在改成串流處理 body，接著跑測試。"
+								},
+								{
+									"text": "0 位元組的檔案也要處理。",
+									"tag": "已引導"
+								}
+							]
+						}
+					},
+					{
+						"title": "接手隊友留下的工作",
+						"body": "你下線了，代理在雲端電腦上繼續工作，接下來誰在線上就由誰回覆。",
+						"scene": {
+							"title": "修正大型上傳的 500 錯誤",
+							"meta": "執行中 · 14 小時",
+							"messages": [
+								{
+									"text": "我先下線了，測試繼續跑。"
+								},
+								{
+									"text": "214 個測試全部通過。已開 #482。"
+								},
+								{
+									"text": "早，#482 接下來我來處理。"
+								}
+							]
+						}
+					},
+					{
+						"title": "設定一次，所有人共用",
+						"body": "機器設定、密鑰、外掛和指示都存在工作區，而不是某個人的筆電上。",
+						"scene": {
+							"title": "Acme 工作區",
+							"meta": "共用設定",
+							"rows": [
+								{
+									"label": "機器配方",
+									"detail": "Node 22 · Postgres 16",
+									"value": "v4"
+								},
+								{
+									"label": "外掛",
+									"detail": "GitHub、Linear、Sentry",
+									"value": "已共用"
+								},
+								{
+									"label": "密鑰",
+									"detail": "6 個共用，2 個個人",
+									"value": "已設定"
+								}
+							]
+						}
+					},
+					{
+						"title": "同一個分鐘額度",
+						"body": "雲端用量依每則訊息的發送者分攤，也可以為每個人設定每月上限。",
+						"scene": {
+							"title": "本月分鐘數",
+							"meta": "不收席位費",
+							"rows": [
+								{
+									"label": "Maya",
+									"detail": "擁有者",
+									"value": "38%"
+								},
+								{
+									"label": "Jun",
+									"detail": "開發者",
+									"value": "24%"
+								},
+								{
+									"label": "Ana",
+									"detail": "成員 · 上限 10,000",
+									"value": "12%"
+								}
+							]
+						}
+					}
+				]
+			},
+			"review": {
+				"lead": "代理能很快寫出大量程式碼，讀完它們反而成了最慢的一步。Zuse 把 diff、審查和修正放在同一處，讓你只把時間花在重要的部分。",
+				"stories": [
+					{
+						"title": "看變更，不看雜訊",
+						"body": "每個變更的檔案旁邊都附上代理的摘要。由你挑選要放進 commit 的內容。",
+						"scene": {
+							"title": "修正登入重新導向迴圈",
+							"meta": "3 個檔案",
+							"rows": [
+								{
+									"label": "auth/session.ts",
+									"value": "+24 −9"
+								},
+								{
+									"label": "routes/login.tsx",
+									"value": "+11 −4"
+								},
+								{
+									"label": "auth/session.test.ts",
+									"value": "+38"
+								}
+							]
+						}
+					},
+					{
+						"title": "每項變更都有第二意見",
+						"body": "Zuse Review 使用你自己的 Codex 或 Claude 方案檢查 PR。",
+						"scene": {
+							"title": "Zuse Review",
+							"meta": "#482",
+							"rows": [
+								{
+									"label": "Cookie 在檢查重新導向前就已設定",
+									"detail": "auth/session.ts:41",
+									"value": "高"
+								},
+								{
+									"label": "缺少過期 token 的測試",
+									"detail": "auth/session.test.ts",
+									"value": "中"
+								},
+								{
+									"label": "未使用的 import",
+									"detail": "routes/login.tsx:3",
+									"value": "低"
+								}
+							]
+						}
+					},
+					{
+						"title": "發到團隊審查的地方",
+						"body": "Zuse GitHub App 會把審查結果標在對應的程式碼行上，讓所有人都看得到。",
+						"scene": {
+							"title": "acme/web #482",
+							"meta": "GitHub",
+							"messages": [
+								{
+									"text": "1 個高、1 個中嚴重度問題，詳見行內留言。"
+								},
+								{
+									"text": "Cookie 順序這點抓得好。"
+								}
+							]
+						}
+					},
+					{
+						"title": "審查結果交回給代理",
+						"body": "把審查留言和失敗的檢查交回給代理，全部通過後再合併。",
+						"scene": {
+							"title": "修正登入重新導向迴圈",
+							"messages": [
+								{
+									"text": "修正審查發現的問題。"
+								},
+								{
+									"text": "已調整重新導向檢查的位置，並補上測試。"
+								},
+								{
+									"text": "檢查通過，可以合併。",
+									"tag": "全部通過"
+								}
+							]
+						}
+					}
+				]
+			},
+			"handoff": {
+				"lead": "每個代理都有極限：方案的訊息額度用完、模型卡住，或你想聽聽其他意見。切換通常代表要手動把脈絡貼到新對話裡。在 Zuse 中，你只要選另一個代理，計畫、對話紀錄和變更的檔案就會一起帶過去。",
+				"stories": [
+					{
+						"title": "訊息額度用完？繼續就好",
+						"body": "某個方案到達上限時，換到另一個代理繼續。什麼都不會遺失。",
+						"scene": {
+							"title": "帳務遷移到 v2",
+							"messages": [
+								{
+									"text": "你已達到用量上限，18:00 後恢復。",
+									"tag": "已達上限"
+								},
+								{
+									"text": "改用 Codex 繼續。"
+								},
+								{
+									"text": "已接手計畫。從 6 個步驟中的第 4 步開始。"
+								}
+							]
+						}
+					},
+					{
+						"title": "脈絡一起帶過去",
+						"body": "計畫、對話紀錄和變更的檔案都會附給下一個代理。",
+						"scene": {
+							"title": "交接給 Codex",
+							"rows": [
+								{
+									"label": "計畫",
+									"detail": "6 個步驟，已完成 3 個",
+									"value": "已附上"
+								},
+								{
+									"label": "對話紀錄",
+									"detail": "42 則訊息",
+									"value": "已附上"
+								},
+								{
+									"label": "變更的檔案",
+									"detail": "5 個檔案",
+									"value": "已附上"
+								}
+							]
+						}
+					},
+					{
+						"title": "請另一個模型檢查",
+						"body": "合併前，讓另一個代理讀過這些成果。",
+						"scene": {
+							"title": "第二意見",
+							"messages": [
+								{
+									"text": "Gemini，審查一下 Codex 改了什麼。"
+								},
+								{
+									"text": "退款流程跳過了新的 webhook 簽章檢查。"
+								},
+								{
+									"text": "已修正，並補上測試。"
+								}
+							]
+						}
+					},
+					{
+						"title": "同一個分支，同一批檔案",
+						"body": "下一個代理在同一個 worktree 中工作，代理之間不需要合併任何東西。",
+						"scene": {
+							"title": "zuse/billing-v2",
+							"rows": [
+								{
+									"label": "步驟 1 到 3",
+									"value": "完成"
+								},
+								{
+									"label": "步驟 4 到 6",
+									"value": "進行中"
+								}
+							]
+						}
+					}
+				]
+			},
+			"plugins": {
+				"lead": "代理需要的資訊散落在各種工具裡：bug 在 Linear，討論在 Slack，堆疊追蹤在 Sentry。外掛讓代理在開工前把這些全部讀過，完成後再回報到原處。",
+				"stories": [
+					{
+						"title": "在 issue 上標記 @zuse",
+						"body": "從 Linear issue 或 Slack 討論串指派工作。代理會先讀過內容。",
+						"scene": {
+							"title": "ENG-412 結帳總額未套用折扣",
+							"meta": "Linear",
+							"messages": [
+								{
+									"text": "@zuse 這個可以交給你嗎？"
+								},
+								{
+									"text": "已讀過 issue 和 3 則留言，現在開始。"
+								},
+								{
+									"text": "修正在 #507，issue 已移到 In Review。"
+								}
+							]
+						}
+					},
+					{
+						"title": "匯集每個工具的脈絡",
+						"body": "在寫下第一行程式碼之前，工單、討論串和錯誤都已經在代理的脈絡中。",
+						"scene": {
+							"title": "脈絡",
+							"rows": [
+								{
+									"label": "ENG-412",
+									"detail": "結帳總額未套用折扣",
+									"value": "已讀取"
+								},
+								{
+									"label": "#checkout 討論串",
+									"detail": "8 則訊息",
+									"value": "已讀取"
+								},
+								{
+									"label": "cart.ts 最近 5 個 commit",
+									"value": "已讀取"
+								}
+							]
+						}
+					},
+					{
+						"title": "帶上你自己的工具",
+						"body": "新增 MCP 伺服器和技能，可以分享給團隊，也可以只供自己使用。",
+						"scene": {
+							"title": "外掛",
+							"rows": [
+								{
+									"label": "GitHub",
+									"value": "已連接"
+								},
+								{
+									"label": "Notion",
+									"value": "已連接"
+								},
+								{
+									"label": "internal-docs",
+									"detail": "MCP 伺服器",
+									"value": "已連接"
+								}
+							]
+						}
+					},
+					{
+						"title": "登入一次就好",
+						"body": "在設定中連接每個工具。Zuse 從不在對話中要求密碼。",
+						"scene": {
+							"title": "連接 Linear",
+							"rows": [
+								{
+									"label": "Linear",
+									"detail": "讀取 issue、更新狀態",
+									"value": "登入"
+								}
+							],
+							"foot": "會在瀏覽器中開啟 Linear。"
+						}
+					}
+				]
+			},
+			"computer-use": {
+				"lead": "有些變更沒辦法在終端裡檢查：按鈕點了沒反應、對話框顯示錯誤。有了電腦操作，代理會在你的 Mac 上開啟 App 檢查自己的成果，你在一旁觀看，主導權始終在你手上。",
+				"stories": [
+					{
+						"title": "在真正的 App 裡檢查變更",
+						"body": "代理開啟 App、點過一遍這次的變更，再告訴你它看到了什麼。",
+						"scene": {
+							"title": "修正折扣總額",
+							"meta": "電腦操作已開啟",
+							"messages": [
+								{
+									"text": "已在 Safari 開啟結帳頁，套用 SPRING。"
+								},
+								{
+									"text": "總額顯示 $38.40，與折扣相符。",
+									"tag": "已驗證"
+								}
+							]
+						}
+					},
+					{
+						"title": "你開啟之前一律關閉",
+						"body": "可允許下一則訊息或整個對話使用。回合結束時會自動關閉。",
+						"scene": {
+							"title": "電腦操作",
+							"rows": [
+								{
+									"label": "關閉",
+									"detail": "無法存取你的螢幕"
+								},
+								{
+									"label": "下一則訊息",
+									"detail": "本回合結束時關閉",
+									"value": "已選取"
+								},
+								{
+									"label": "在此對話中保持開啟",
+									"detail": "直到你關閉為止"
+								}
+							]
+						}
+					},
+					{
+						"title": "由你核准它的動作",
+						"body": "逐一核准每個動作，或讓審查者幫你核准例行的點擊。",
+						"scene": {
+							"title": "核准",
+							"messages": [
+								{
+									"text": "要開啟「系統設定 › 通知」嗎？",
+									"tag": "待你處理"
+								},
+								{
+									"text": "已核准。"
+								}
+							]
+						}
+					},
+					{
+						"title": "即時觀看，隨時停止",
+						"body": "浮動預覽視窗會顯示它正在使用的視窗。按 Esc 即可停止。",
+						"scene": {
+							"title": "預覽",
+							"meta": "Safari · 結帳",
+							"rows": [
+								{
+									"label": "點了「套用折扣碼」",
+									"value": "完成"
+								},
+								{
+									"label": "輸入了 SPRING",
+									"value": "完成"
+								},
+								{
+									"label": "正在點「支付 $38.40」",
+									"value": "進行中"
+								}
+							]
+						}
+					}
+				]
+			},
+			"simulators": {
+				"lead": "行動 App 的變更要在裝置上能用才算完成，而準備模擬器和測試機很花時間。Zuse 中的代理會把你的建置版本安裝到本機模擬器或 Revyl 雲端手機，逐一點按，再給你看截圖。",
+				"stories": [
+					{
+						"title": "任何手機，本機或雲端",
+						"body": "選擇你 Mac 上的模擬器，或 Revyl 雲端上任何 iPhone 和 Android 機型。",
+						"scene": {
+							"title": "裝置",
+							"rows": [
+								{
+									"label": "iPhone 16",
+									"detail": "iOS 26.2",
+									"value": "Revyl 雲端"
+								},
+								{
+									"label": "Pixel 9",
+									"detail": "Android 15",
+									"value": "Revyl 雲端"
+								},
+								{
+									"label": "iPhone 16 Pro",
+									"detail": "iOS 26.2",
+									"value": "這台 Mac"
+								}
+							]
+						}
+					},
+					{
+						"title": "自動安裝並點按測試",
+						"body": "代理安裝建置版本、啟動 App，並點按測試它改過的畫面。",
+						"scene": {
+							"title": "測試新的登入流程",
+							"meta": "iPhone 16",
+							"rows": [
+								{
+									"label": "已安裝建置 482",
+									"value": "完成"
+								},
+								{
+									"label": "已輸入電子郵件和密碼",
+									"value": "完成"
+								},
+								{
+									"label": "已點按「登入」",
+									"value": "完成"
+								}
+							]
+						}
+					},
+					{
+						"title": "截圖就在對話裡",
+						"body": "在開啟 PR 之前，就能在變更旁看到代理看到的畫面。",
+						"scene": {
+							"title": "測試新的登入流程",
+							"messages": [
+								{
+									"text": "登入正常。錯誤狀態會和鍵盤重疊。"
+								},
+								{
+									"text": "已修正間距，附上截圖。",
+									"tag": "已驗證"
+								}
+							]
+						}
+					},
+					{
+						"title": "閒置的手機不計費",
+						"body": "雲端手機只屬於一個對話，對話關閉時就會停止。",
+						"scene": {
+							"title": "雲端手機",
+							"rows": [
+								{
+									"label": "iPhone 16",
+									"detail": "測試新的登入流程",
+									"value": "執行中"
+								},
+								{
+									"label": "Pixel 9",
+									"detail": "對話已關閉",
+									"value": "已停止"
+								}
+							]
+						}
+					}
+				]
+			}
+		},
+		"use-cases": {
+			"bug-fixing": {
+				"lead": "大多數 bug 都卡在佇列裡，因為總得有人放下手邊的事，去讀堆疊追蹤、找出那一行。有了 Zuse，錯誤一出現就有代理接手，在專屬分支上找出原因，再交給你一個附測試的修正。你只需要審查。",
+				"stories": [
+					{
+						"title": "錯誤先送到代理手上",
+						"body": "新的 Sentry 錯誤會啟動一次執行，堆疊追蹤和 Linear issue 都已附上。",
+						"scene": {
+							"title": "結帳總額出現 TypeError",
+							"meta": "Sentry · 214 個事件",
+							"rows": [
+								{
+									"label": "收到錯誤",
+									"detail": "cart.ts:88 · total 為 undefined",
+									"value": "09:02"
+								},
+								{
+									"label": "關聯的 issue",
+									"detail": "ENG-1432 · 結帳顯示 NaN",
+									"value": "已連結"
+								},
+								{
+									"label": "已開始執行",
+									"detail": "zuse/fix-checkout-totals",
+									"value": "執行中"
+								}
+							]
+						}
+					},
+					{
+						"title": "找出原因，而不只是那一行",
+						"body": "代理會讀過當機處周圍的程式碼，在寫修正之前先說明問題發生的原因。",
+						"scene": {
+							"title": "修正結帳總額",
+							"meta": "執行中 · 6 分鐘",
+							"messages": [
+								{
+									"text": "購物車為空時，折扣會把 total 設成 undefined。"
+								},
+								{
+									"text": "已處理空購物車的情況，並加上迴歸測試。"
+								}
+							]
+						}
+					},
+					{
+						"title": "你看到之前就已測試過",
+						"body": "你的測試套件會在該分支上執行，所以 PR 出現時一定是全部通過，否則根本不會出現。",
+						"scene": {
+							"title": "zuse/fix-checkout-totals",
+							"meta": "+18 −3",
+							"rows": [
+								{
+									"label": "迴歸測試",
+									"detail": "空購物車加折扣",
+									"value": "已新增"
+								},
+								{
+									"label": "單元測試",
+									"value": "通過"
+								},
+								{
+									"label": "型別檢查",
+									"value": "通過"
+								},
+								{
+									"label": "PR",
+									"detail": "#618 · 修正空購物車總額為 NaN",
+									"value": "已開啟"
+								}
+							]
+						}
+					},
+					{
+						"title": "答案回到問題的源頭",
+						"body": "回報 bug 的討論串會收到修正的消息，沒有人需要四處去找。",
+						"scene": {
+							"title": "#support",
+							"messages": [
+								{
+									"text": "客戶購物車為空時，結帳頁會顯示 NaN。"
+								},
+								{
+									"text": "已在 #618 修正並附上測試，等待審查。"
+								},
+								{
+									"text": "已合併，謝謝。",
+									"tag": "已合併"
+								}
+							]
+						}
+					}
+				]
+			},
+			"code-review": {
+				"lead": "PR 在等審查者，而審查者的時間卻花在細心讀第二遍就能發現的問題上。Zuse 用你自己的方案執行審查，把結果標在 GitHub 上對應的程式碼行，還能直接交回給代理。人只需要審查真正需要人看的部分。",
+				"stories": [
+					{
+						"title": "每個 PR 都先仔細過一遍",
+						"body": "按下「審查」，Zuse 會讀過整份變更，列出每個問題的嚴重程度、檔案和行號。",
+						"scene": {
+							"title": "審查 #482 · 串流處理大型上傳",
+							"meta": "3 個問題",
+							"rows": [
+								{
+									"label": "發生錯誤時未關閉上傳串流",
+									"detail": "upload.ts · 第 41–58 行",
+									"value": "高"
+								},
+								{
+									"label": "0 位元組檔案跳過驗證",
+									"detail": "validate.ts · 第 12 行",
+									"value": "中"
+								},
+								{
+									"label": "未使用的 import",
+									"detail": "routes.ts · 第 3 行",
+									"value": "低"
+								}
+							]
+						}
+					},
+					{
+						"title": "結果出現在團隊本來就會看的地方",
+						"body": "Zuse GitHub App 會把審查發在 PR 上，讓留言緊鄰相關的程式碼。",
+						"scene": {
+							"title": "#482 · 串流處理大型上傳",
+							"messages": [
+								{
+									"text": "upload.ts:41 · 寫入失敗時要關閉串流。"
+								},
+								{
+									"text": "抓得好，不然會洩漏檔案控制代碼。"
+								}
+							]
+						}
+					},
+					{
+						"title": "由另一個模型檢查成果",
+						"body": "讓沒有寫這份變更的代理來審查，同樣的盲點就不會漏掉兩次。",
+						"scene": {
+							"title": "分工",
+							"rows": [
+								{
+									"label": "撰寫變更",
+									"detail": "zuse/stream-uploads",
+									"value": "Claude Code"
+								},
+								{
+									"label": "審查",
+									"detail": "3 個問題",
+									"value": "Codex"
+								},
+								{
+									"label": "最終核准",
+									"value": "Maya"
+								}
+							]
+						}
+					},
+					{
+						"title": "留言交回去修正",
+						"body": "把審查結果和失敗的檢查交回給代理，而不是留在佇列裡等明天。",
+						"scene": {
+							"title": "串流處理大型上傳",
+							"meta": "正在修正 2 個問題",
+							"messages": [
+								{
+									"text": "修正兩個審查問題，import 那個先不用。",
+									"tag": "已退回"
+								},
+								{
+									"text": "兩個都修好了。測試通過，已推送到 #482。"
+								}
+							]
+						}
+					}
+				]
+			},
+			"migrations": {
+				"lead": "大型遷移很少是難，只是很長。它會動到上百個檔案、卡住其他工作好幾週，最後變成一個沒人審得完的 PR。Zuse 把它拆成小的子任務，在各自的 worktree 中並行執行，交給你真正讀得完的 PR。",
+				"stories": [
+					{
+						"title": "一個目標，拆成小塊",
+						"body": "Zapper 依套件或資料夾把遷移拆成多個子任務，各自在自己的分支上。",
+						"scene": {
+							"title": "遷移到 React 19",
+							"meta": "5 個子任務",
+							"rows": [
+								{
+									"label": "packages/ui",
+									"detail": "zuse/react19-ui",
+									"value": "完成"
+								},
+								{
+									"label": "packages/forms",
+									"detail": "zuse/react19-forms",
+									"value": "進行中"
+								},
+								{
+									"label": "apps/web",
+									"detail": "zuse/react19-web",
+									"value": "進行中"
+								},
+								{
+									"label": "apps/admin",
+									"detail": "zuse/react19-admin",
+									"value": "待你處理"
+								}
+							]
+						}
+					},
+					{
+						"title": "模稜兩可的情況交給你",
+						"body": "正確答案需要判斷時，子任務會先問你，而不是在程式碼裡亂猜。",
+						"scene": {
+							"title": "apps/admin",
+							"meta": "等你回覆",
+							"messages": [
+								{
+									"text": "舊的圖表函式庫沒有 React 19 版本。",
+									"tag": "待你處理"
+								},
+								{
+									"text": "要換掉，還是這一頁先用包裝層？"
+								},
+								{
+									"text": "換掉。配色和現在一致。"
+								}
+							]
+						}
+					},
+					{
+						"title": "小到審得完的 PR",
+						"body": "每個子任務最後都有自己的 PR，讓你一塊一塊地合併遷移。",
+						"scene": {
+							"title": "PR",
+							"rows": [
+								{
+									"label": "#701 · packages/ui 遷移到 React 19",
+									"value": "已合併"
+								},
+								{
+									"label": "#702 · packages/forms 遷移到 React 19",
+									"value": "檢查中"
+								},
+								{
+									"label": "#703 · apps/web 遷移到 React 19",
+									"value": "就緒"
+								}
+							],
+							"foot": "每個只有幾百行，而不是幾千行。"
+						}
+					},
+					{
+						"title": "子任務多到筆電跑不動也沒關係",
+						"body": "把子任務送到 Zuse Cloud，每個都有自己的電腦，你則繼續做自己的事。",
+						"scene": {
+							"title": "遷移到 React 19",
+							"meta": "雲端",
+							"messages": [
+								{
+									"text": "出門前把剩下的移到雲端。"
+								},
+								{
+									"text": "5 個子任務完成 4 個，1 個在等 Sam 回覆。"
+								}
+							]
+						}
+					}
+				]
+			},
+			"maintenance": {
+				"lead": "相依套件升級、不穩定的測試、過時的文件，從來都不覺得急，於是一路堆到真的變急。用 Zuse，每件雜事只要寫一次存成自動化、排好時程，早上配咖啡審查結果就好。",
+				"stories": [
+					{
+						"title": "雜事排程處理",
+						"body": "每件雜事都是一個已儲存的任務，包含代理、專案和執行時間。",
+						"scene": {
+							"title": "自動化",
+							"rows": [
+								{
+									"label": "升級相依套件",
+									"detail": "每週一 8:00",
+									"value": "啟用中"
+								},
+								{
+									"label": "找出不穩定的測試",
+									"detail": "每個工作日 7:00",
+									"value": "啟用中"
+								},
+								{
+									"label": "合併後更新文件",
+									"detail": "推送到 main 時",
+									"value": "啟用中"
+								}
+							]
+						}
+					},
+					{
+						"title": "會自己說明原因的升級",
+						"body": "代理升級版本、修好壞掉的地方，並告訴你每項變更為什麼必要。",
+						"scene": {
+							"title": "升級相依套件",
+							"meta": "週一 08:00",
+							"messages": [
+								{
+									"text": "升級了 9 個套件。router 有一個破壞性變更。"
+								},
+								{
+									"text": "已依新 API 更新 4 個路由檔案，測試通過。"
+								}
+							]
+						}
+					},
+					{
+						"title": "找出原因，而不是再重試一次",
+						"body": "不穩定的測試會得到真正的修正，而不是用重試把問題再藏一個月。",
+						"scene": {
+							"title": "找出不穩定的測試",
+							"messages": [
+								{
+									"text": "auth.spec 每 20 次失敗 1 次：兩個測試共用同一個使用者。"
+								},
+								{
+									"text": "讓每個測試使用自己的使用者。跑了 200 次，0 次失敗。"
+								},
+								{
+									"text": "終於。合併了。",
+									"tag": "已核准"
+								}
+							]
+						}
+					},
+					{
+						"title": "每次執行都有紀錄",
+						"body": "查看每次執行做了什麼、花了多少和輸出內容，或取消跑太久的執行。",
+						"scene": {
+							"title": "執行紀錄",
+							"meta": "升級相依套件",
+							"rows": [
+								{
+									"label": "12 月 7 日（週一）",
+									"detail": "已開 #688",
+									"value": "完成"
+								},
+								{
+									"label": "11 月 30 日（週一）",
+									"detail": "沒有需要升級的",
+									"value": "完成"
+								},
+								{
+									"label": "11 月 23 日（週一）",
+									"detail": "已開 #651",
+									"value": "完成"
+								}
+							]
+						}
+					}
+				]
+			},
+			"mobile-qa": {
+				"lead": "行動 App 的變更不是編譯過就算完成，還是得有人安裝建置版本、實際點過畫面。Zuse 讓代理自己做這件事，在本機模擬器或 Revyl 雲端手機上測試，並在你開啟 PR 之前附上它看到的畫面截圖。",
+				"stories": [
+					{
+						"title": "任選一支手機",
+						"body": "使用你 Mac 上的模擬器，或 Revyl 雲端上任何 iPhone 或 Android 機型。",
+						"scene": {
+							"title": "裝置",
+							"rows": [
+								{
+									"label": "iPhone 16",
+									"detail": "iOS 26.2",
+									"value": "Revyl 雲端"
+								},
+								{
+									"label": "Pixel 9",
+									"detail": "Android 15",
+									"value": "Revyl 雲端"
+								},
+								{
+									"label": "iPhone 16 Pro",
+									"detail": "iOS 26.2",
+									"value": "這台 Mac"
+								}
+							]
+						}
+					},
+					{
+						"title": "代理自己安裝、點按測試",
+						"body": "改完之後，代理會安裝你的建置版本，開啟它改過的畫面實際試用。",
+						"scene": {
+							"title": "修正小螢幕手機上的登入按鈕",
+							"meta": "iPhone 16",
+							"messages": [
+								{
+									"text": "已安裝建置版本並開啟登入畫面。"
+								},
+								{
+									"text": "在鍵盤開啟時點按「登入」，現在正常了。"
+								}
+							]
+						}
+					},
+					{
+						"title": "證據就在對話裡",
+						"body": "變更畫面的截圖會出現在 diff 旁邊，修正效果一目了然。",
+						"scene": {
+							"title": "代理檢查了什麼",
+							"rows": [
+								{
+									"label": "登入，鍵盤開啟",
+									"detail": "iPhone 16 · 截圖",
+									"value": "通過"
+								},
+								{
+									"label": "登入，深色模式",
+									"detail": "iPhone 16 · 截圖",
+									"value": "通過"
+								},
+								{
+									"label": "登入，Android",
+									"detail": "Pixel 9 · 截圖",
+									"value": "通過"
+								}
+							]
+						}
+					},
+					{
+						"title": "不用維護裝置實驗室",
+						"body": "雲端手機隨對話啟動，對話結束就停止，不會有閒置的裝置。",
+						"scene": {
+							"title": "修正小螢幕手機上的登入按鈕",
+							"messages": [
+								{
+									"text": "兩邊看起來都沒問題，上線吧。"
+								},
+								{
+									"text": "對話已關閉，雲端手機已停止。",
+									"tag": "已停止"
+								}
+							]
+						}
+					}
+				]
+			},
+			"ship-from-anywhere": {
+				"lead": "代理在背景工作，但多數工具仍需要你坐在電腦前查看進度、回答問題或合併。有了 Zuse，你離開時任務會從筆電移到雲端，需要你的時刻則交給手機。",
+				"stories": [
+					{
+						"title": "在辦公桌開始",
+						"body": "像平常一樣，在筆電上用任何代理開始任務。",
+						"scene": {
+							"title": "為報表新增 CSV 匯出",
+							"meta": "這台 Mac",
+							"messages": [
+								{
+									"text": "在報表頁新增 CSV 匯出，附上測試。"
+								},
+								{
+									"text": "正在規劃，先從匯出端點開始。"
+								}
+							]
+						}
+					},
+					{
+						"title": "離開時移到雲端",
+						"body": "對話和變更會移到一台雲端電腦，闔上筆電也不會中斷工作。",
+						"scene": {
+							"title": "為報表新增 CSV 匯出",
+							"rows": [
+								{
+									"label": "已打包對話和變更",
+									"value": "完成"
+								},
+								{
+									"label": "已啟動雲端電腦",
+									"value": "完成"
+								},
+								{
+									"label": "Codex 繼續工作",
+									"detail": "zuse/csv-export",
+									"value": "執行中"
+								}
+							]
+						}
+					},
+					{
+						"title": "問題送到你的手機",
+						"body": "代理需要你決定時，你會收到通知，在哪裡都能回覆。",
+						"scene": {
+							"title": "為報表新增 CSV 匯出",
+							"meta": "雲端",
+							"messages": [
+								{
+									"text": "匯出要包含已封存的報表嗎？",
+									"tag": "待你處理"
+								},
+								{
+									"text": "不用，只要啟用中的。"
+								}
+							]
+						}
+					},
+					{
+						"title": "在火車上合併",
+						"body": "在手機上看摘要和檢查結果，不用打開筆電就能合併。",
+						"scene": {
+							"title": "#714 · 為報表新增 CSV 匯出",
+							"meta": "+164 −12",
+							"rows": [
+								{
+									"label": "測試",
+									"value": "通過"
+								},
+								{
+									"label": "型別檢查",
+									"value": "通過"
+								},
+								{
+									"label": "從 iPhone 合併",
+									"detail": "Maya · 19:05",
+									"value": "已合併"
+								}
+							]
+						}
+					}
+				]
+			}
+		}
+	},
+	"resources": {
+		"columns": [
+			{
+				"label": "學習",
+				"items": [
+					{
+						"title": "文件",
+						"blurb": "設定 Zuse 和你的代理。"
+					},
+					{
+						"title": "部落格",
+						"blurb": "我們怎麼打造產品，以及學到了什麼。"
+					},
+					{
+						"title": "更新日誌",
+						"blurb": "每個版本的所有新功能。"
+					},
+					{
+						"title": "比較代理",
+						"blurb": "雲端程式開發代理，並排比較。"
+					}
+				]
+			},
+			{
+				"label": "開發",
+				"items": [
+					{
+						"title": "開發者",
+						"blurb": "Zuse API 和 CLI。"
+					},
+					{
+						"title": "GitHub",
+						"blurb": "以 AGPL-3.0 授權開源。"
+					},
+					{
+						"title": "Discord",
+						"blurb": "和團隊及其他使用者交流。"
+					}
+				]
+			}
+		]
+	},
+	"developers": {
+		"metaTitle": "開發者資源",
+		"metaDescription": "Zuse 開發者文件、OpenAPI 規格、代理指示、API 開放狀況，以及本機 MCP 整合說明。",
+		"eyebrow": "給開發者和代理",
+		"title": "用 Zuse 打造。",
+		"intro": "使用這個開源代理工作區所需的文件、契約和工具。",
+		"resourcesLabel": "資源",
+		"notesLabel": "API 開放狀況",
+		"resources": [
+			{
+				"title": "文件",
+				"description": "設定 Zuse、設定儲存庫，並了解本機工作區的運作方式。",
+				"label": "閱讀 Zuse 文件"
+			},
+			{
+				"title": "OpenAPI 規格",
+				"description": "查看公開 Zuse 網站 API 完整且具型別的契約。",
+				"label": "開啟 openapi.json"
+			},
+			{
+				"title": "代理指示",
+				"description": "了解代理何時該使用 Zuse、如何探索資源，以及目前的產品範圍。",
+				"label": "開啟 llms.txt"
+			},
+			{
+				"title": "原始碼",
+				"description": "瀏覽 Zuse 的原始碼和整合文件。",
+				"label": "查看原始碼"
+			}
+		],
+		"notes": [
+			{
+				"title": "公開 API",
+				"body": "公開的 Web API 目前只有一個用於登記 Zuse Cloud 意願的端點，不會公開儲存庫或工作階段。"
+			},
+			{
+				"title": "驗證",
+				"body": "候補名單端點不需要驗證。代理供應商的憑證保留在每位開發者的本機工具中，不屬於公開 Web API 的一部分。"
+			},
+			{
+				"title": "Webhook",
+				"body": "Zuse 目前未提供 webhook API。未來若有 webhook 契約，會先加入 OpenAPI 規格。"
+			}
+		]
+	}
+}
