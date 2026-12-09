@@ -51,7 +51,7 @@ sha2.workspace = true
 subtle.workspace = true
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "json"] }
 tokio.workspace = true
-tower-http = { workspace = true, features = ["cors"] }
+tower-http = { workspace = true, features = ["cors", "compression-gzip"] }
 uuid.workspace = true
 zuse-protocol = { workspace = true, features = ["asset-cipher"] }
 zuse-usage.workspace = true
