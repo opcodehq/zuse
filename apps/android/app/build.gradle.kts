@@ -19,8 +19,9 @@ android {
         applicationId = "sh.zuse.android"
         minSdk = 28
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        // Each Play upload needs a higher versionCode: pass -PversionCode=N.
+        versionCode = providers.gradleProperty("versionCode").orElse("1").get().toInt()
+        versionName = providers.gradleProperty("versionName").orElse("0.1.0").get()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     defaultConfig {
@@ -45,8 +46,21 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    // Play upload key: read from ~/.gradle/gradle.properties (ZUSE_UPLOAD_*), never committed.
+    val uploadStore = providers.gradleProperty("ZUSE_UPLOAD_STORE_FILE").orNull
+    signingConfigs {
+        if (uploadStore != null) {
+            create("upload") {
+                storeFile = file(uploadStore)
+                storePassword = providers.gradleProperty("ZUSE_UPLOAD_STORE_PASSWORD").get()
+                keyAlias = providers.gradleProperty("ZUSE_UPLOAD_KEY_ALIAS").get()
+                keyPassword = providers.gradleProperty("ZUSE_UPLOAD_KEY_PASSWORD").get()
+            }
+        }
+    }
     buildTypes {
         release {
+            if (uploadStore != null) signingConfig = signingConfigs.getByName("upload")
             isMinifyEnabled = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
