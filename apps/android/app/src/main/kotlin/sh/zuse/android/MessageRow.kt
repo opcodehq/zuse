@@ -43,7 +43,7 @@ private val equationExecutor =
     }
 
 @Composable
-private fun Markdown(text: String) {
+internal fun Markdown(text: String) {
     val blocks = remember(text) { MarkdownBlock.parse(text) }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         blocks.forEach { block ->
@@ -110,6 +110,8 @@ private fun NativeMarkdown(text: String) {
     val card = MaterialTheme.colorScheme.surfaceContainer.toArgb()
     val muted = MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
     val hairline = MaterialTheme.colorScheme.outlineVariant.toArgb()
+    // Pull request links open in the app where something handles them; others open as usual.
+    val openPullRequest by rememberUpdatedState(LocalPullRequestOpener.current)
     val renderer =
         remember(
             context,
@@ -125,6 +127,17 @@ private fun NativeMarkdown(text: String) {
             Markwon.builder(context)
                 .usePlugin(
                     object : AbstractMarkwonPlugin() {
+                        override fun configureConfiguration(
+                            builder: io.noties.markwon.MarkwonConfiguration.Builder
+                        ) {
+                            builder.linkResolver { view, link ->
+                                val pull = PullRequestLink.parse(link)
+                                val open = openPullRequest
+                                if (pull != null && open != null) open(pull)
+                                else io.noties.markwon.LinkResolverDef().resolve(view, link)
+                            }
+                        }
+
                         override fun configureTheme(builder: MarkwonTheme.Builder) {
                             builder
                                 .headingTextSizeMultipliers(

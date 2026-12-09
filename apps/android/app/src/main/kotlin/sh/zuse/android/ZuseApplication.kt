@@ -8,6 +8,7 @@ class ZuseApplication : Application() {
         ru.noties.jlatexmath.JLatexMathAndroid.init(this)
         AIConsent.init(this)
         NewChatMemory.init(this)
+        registerPullRequestPanes()
         sh.zuse.core.PairedNetwork.routesDirectory = filesDir.resolve("paired-routes").path
     }
 

@@ -196,7 +196,14 @@ fun ChatPaneHost(
         openedCount = deck.panes.size
     }
     Box(modifier) {
-        CompositionLocalProvider(LocalChatPanes provides scope) {
+        val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+        // Pull requests linked from the chat open beside it, as their own pane.
+        val openPullRequest: (PullRequestLink) -> Unit = { link ->
+            if (workspace.pullRequests.available)
+                scope.open(ChatPaneKind.PullRequest, link.url, "Pull request #${link.number}")
+            else runCatching { uriHandler.openUri(link.url) }
+        }
+        CompositionLocalProvider(LocalChatPanes provides scope, LocalPullRequestOpener provides openPullRequest) {
         HorizontalPager(
             state = pager,
             modifier = Modifier.fillMaxSize(),

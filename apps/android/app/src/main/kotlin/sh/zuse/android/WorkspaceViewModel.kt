@@ -9,7 +9,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.util.UUID
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
@@ -200,6 +203,16 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             ?: throw ClientException("Connect a computer to browse its workspace.")
         return client.call(method, payload)
     }
+
+    /** A live read on the active connection, with a payload; collectors cancel it by leaving. */
+    fun browseStream(method: String, payload: JsonObject = obj()): Flow<JsonElement> = flow {
+        val client = rpc?.takeIf { it.canonical }
+            ?: throw ClientException("Connect a computer to browse its workspace.")
+        emitAll(client.stream(method, payload))
+    }
+
+    /** The open computer's pull requests, read through its own GitHub CLI. */
+    val pullRequests = PullRequestStore(this)
 
     private var connectionJob: Job? = null
     private var timelineJob: Job? = null

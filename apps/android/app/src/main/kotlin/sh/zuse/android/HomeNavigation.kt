@@ -45,6 +45,9 @@ internal fun HomePane(
 ) {
     var tab by rememberSaveable { mutableStateOf(HomeTab.Chats) }
     var search by rememberSaveable { mutableStateOf("") }
+    /** How deep the tab's own stack is; a pushed page owns the screen and hides the tab bar. */
+    var depth by remember { mutableIntStateOf(0) }
+    LaunchedEffect(tab) { depth = 0 }
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f)) {
             when (tab) {
@@ -114,14 +117,7 @@ internal fun HomePane(
                         onOpen = onOpen,
                         onPair = onPair,
                     )
-                HomeTab.PRs ->
-                    WorkspaceBrowse(
-                        workspace,
-                        zappers = false,
-                        openUri = openUri,
-                        onOpen = onOpen,
-                        onPair = onPair,
-                    )
+                HomeTab.PRs -> PullRequestsTab(workspace, onPair) { depth = it }
             }
         }
         if (tab == HomeTab.Chats && !workspace.unconfigured) {
@@ -150,7 +146,7 @@ internal fun HomePane(
                 }
             }
         }
-        NativeTabBar(tab) { tab = it }
+        if (depth == 0) NativeTabBar(tab) { tab = it }
     }
 }
 

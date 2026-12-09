@@ -78,6 +78,8 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
         }
     }
     BackHandler(navigator.canNavigateBack()) { back() }
+    // Pull request links tapped outside a chat's panes open over the app.
+    CompositionLocalProvider(LocalPullRequestOpener provides { workspace.pullRequests.linked = it }) {
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         containerColor = MaterialTheme.colorScheme.background,
@@ -136,6 +138,8 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
             },
         )
     }
+    }
+    PullRequestLinkedHost(workspace)
     if (settings)
         SettingsSheet(
             workspace,
