@@ -308,6 +308,11 @@ impl Automations {
                 next_run_at: cursors.iter().flatten().copied().min(),
             };
             state.cursors.insert(id.clone(), cursors);
+            // Turning "continue in one chat" off forgets the chat, so turning
+            // it back on starts a new one.
+            if !automation.config.reuse_session {
+                state.reused_sessions.remove(&id);
+            }
             state.definitions.insert(id, automation.clone());
             Ok(automation)
         })?;
@@ -331,6 +336,7 @@ impl Automations {
             }
             state.definitions.remove(id).ok_or("Automation not found")?;
             state.cursors.remove(id);
+            state.reused_sessions.remove(id);
             for r in &mut state.runs {
                 if r.view.automation_id == id && !r.view.status.terminal() {
                     finish(r, AutomationRunStatus::Cancelled, None);
@@ -626,8 +632,41 @@ impl Automations {
         if !std::path::Path::new(&project.path).is_dir() {
             return Err("Project directory is unavailable".into());
         }
+        // A reused chat that still exists continues; an archived one is
+        // replaced by a new chat that later runs continue instead.
+        let mut fresh = r.config.action != AutomationAction::ExistingSession;
+        if fresh && r.config.reuse_session && r.command.is_none() {
+            match self
+                .inner
+                .workspace
+                .chat(&r.view.chat_id)
+                .map_err(|e| e.to_string())?
+            {
+                Some(chat) if !chat.archived => fresh = false,
+                Some(_) => {
+                    let chat_id = crate::new_id();
+                    r.view.chat_id = chat_id.clone();
+                    self.inner.store.update(|state| {
+                        state
+                            .reused_sessions
+                            .insert(r.view.automation_id.clone(), chat_id.clone());
+                        state
+                            .runs
+                            .iter_mut()
+                            .find(|v| v.view.id == r.view.id)
+                            .ok_or("Run not found")?
+                            .view
+                            .chat_id = chat_id.clone();
+                        Ok(())
+                    })?;
+                }
+                None => {}
+            }
+        }
         if r.config.action == AutomationAction::ExistingSession {
             self.validate(&r.config)?;
+        } else if !fresh {
+            // Continue in the chat the first run started.
         } else {
             let mut agent = r.config.agent.clone();
             if r.config.action == AutomationAction::CodeScan {
@@ -719,7 +758,11 @@ impl Automations {
                             && agent.sandbox == SandboxLevel::DangerFullAccess,
                         resume: None,
                         attachments: vec![],
-                        worktree: (r.config.action == AutomationAction::AutoTriage).then(|| {
+                        // Only a new chat gets a checkout; a continued chat
+                        // keeps the one its first run made.
+                        worktree: (r.config.action == AutomationAction::AutoTriage
+                            || (r.config.worktree && fresh))
+                            .then(|| {
                             zuse_protocol::WorktreeSpec {
                                 repo_path: project.path.clone(),
                                 base: "HEAD".into(),
@@ -916,6 +959,13 @@ fn admit(state: &mut State, event: AutomationDispatch, scheduled: bool) -> Resul
                 .session_id
                 .clone()
                 .ok_or("Choose an existing session")?
+        } else if a.config.reuse_session && skip.is_none() {
+            // The first run picks the chat; later runs continue in it.
+            state
+                .reused_sessions
+                .entry(a.id.clone())
+                .or_insert_with(crate::new_id)
+                .clone()
         } else {
             crate::new_id()
         },

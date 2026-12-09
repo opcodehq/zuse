@@ -10,6 +10,7 @@ use zuse_protocol::automation as a;
 mod controls;
 mod editor;
 mod format;
+mod hosts;
 use controls::{NoticeTone, Variant};
 use editor::Editor;
 
@@ -169,6 +170,25 @@ impl Shell {
         }
     }
 
+    /// Each other computer holding the project, with its engine: their
+    /// automations are listed beside this computer's.
+    fn remote_automation_lists(
+        &self,
+        cx: &App,
+    ) -> Vec<(crate::state::EngineHandle, String, String)> {
+        self.automation_hosts(cx)
+            .into_iter()
+            .skip(1)
+            .filter_map(|host| {
+                Some((
+                    self.automation_engine(&host.key, cx)?,
+                    host.device,
+                    host.project,
+                ))
+            })
+            .collect()
+    }
+
     fn load_all_automations(&mut self, cx: &mut Context<Self>) {
         let Some((_, device)) = self.automations.project.clone() else {
             return;
@@ -177,10 +197,12 @@ impl Shell {
             self.automations.load_error = Some("Zuse isn't connected to its engine yet.".into());
             return;
         };
+        let remotes = self.remote_automation_lists(cx);
         self.automations.load_generation = self.automations.load_generation.wrapping_add(1);
         let generation = self.automations.load_generation;
         let target = self.automations.project.clone();
         self.automations.load_task = Some(cx.spawn(async move |this, cx| {
+            let remote_rows = list_remote_automations(remotes).await;
             let result = futures::try_join!(
                 engine.client().call_as::<Vec<a::Automation>>(
                     a::LIST,
@@ -201,8 +223,9 @@ impl Shell {
                     return;
                 }
                 match result {
-                    Ok((rows, templates, capabilities)) => {
+                    Ok((mut rows, templates, capabilities)) => {
                         if shell.automations.load_generation == generation {
+                            rows.extend(remote_rows);
                             shell.automations.rows = Some(rows);
                         }
                         shell.automations.templates = templates;
@@ -223,11 +246,13 @@ impl Shell {
         let Some(engine) = self.state.read(cx).engine().cloned() else {
             return;
         };
+        let remotes = self.remote_automation_lists(cx);
         self.automations.load_generation = self.automations.load_generation.wrapping_add(1);
         let generation = self.automations.load_generation;
         self.automations.tasks.insert(
             "reload".into(),
             cx.spawn(async move |this, cx| {
+                let remote_rows = list_remote_automations(remotes).await;
                 let result = engine
                     .client()
                     .call_as::<Vec<a::Automation>>(
@@ -237,9 +262,10 @@ impl Shell {
                     .await;
                 let _ = this.update(cx, |shell, cx| {
                     // Keep the last good list; the next poll or an action retries.
-                    if let Ok(rows) = result
+                    if let Ok(mut rows) = result
                         && shell.automations.load_generation == generation
                     {
+                        rows.extend(remote_rows);
                         shell.automations.rows = Some(rows);
                         shell.automations.load_error = None;
                         cx.notify();
@@ -296,22 +322,25 @@ impl Shell {
         }
     }
 
+    /// Call the engine of the computer that owns `project`'s automations.
     fn automation_call(
         &mut self,
         key: String,
+        project: &str,
         method: &'static str,
         mut params: serde_json::Value,
         cx: &mut Context<Self>,
         done: impl FnOnce(&mut Shell, anyhow::Result<serde_json::Value>, &mut Context<Shell>) + 'static,
     ) {
-        let Some((_, device)) = self.automations.project.clone() else {
+        if self.automations.project.is_none() {
+            return;
+        }
+        let host = self.automation_host(project, cx);
+        let Some(engine) = self.automation_engine(&host.key, cx) else {
+            crate::toast::error(cx, format!("Connect to {} to manage this automation.", host.label));
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
-            crate::toast::error(cx, "Zuse isn't connected to its engine yet.");
-            return;
-        };
-        params["targetDeviceId"] = serde_json::json!(device);
+        params["targetDeviceId"] = serde_json::json!(host.device);
         self.automations.tasks.insert(
             key.clone(),
             cx.spawn(async move |this, cx| {
@@ -347,6 +376,7 @@ impl Shell {
         let id = record.id.clone();
         self.automation_call(
             format!("open:{id}"),
+            &record.config.project_id,
             a::GET,
             serde_json::json!({"id": id}),
             cx,
@@ -376,6 +406,7 @@ impl Shell {
         let id = record.id.clone();
         self.automation_call(
             format!("toggle:{id}"),
+            &record.config.project_id,
             a::SAVE,
             serde_json::json!({"id": record.id, "expectedRevision": record.revision, "config": config}),
             cx,
@@ -414,6 +445,7 @@ impl Shell {
         let name = record.config.name.clone();
         self.automation_call(
             format!("run:{id}"),
+            &record.config.project_id,
             a::RUN,
             serde_json::json!({"id": record.id, "requestId": request}),
             cx,
@@ -451,6 +483,7 @@ impl Shell {
         let name = record.config.name.clone();
         self.automation_call(
             format!("delete:{id}"),
+            &record.config.project_id,
             a::DELETE,
             serde_json::json!({"id": id}),
             cx,
@@ -591,16 +624,17 @@ impl Shell {
     }
 
     fn load_automation_runs(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self
-            .automations
-            .history
-            .as_ref()
-            .map(|h| h.automation.id.clone())
-        else {
+        let Some((id, project)) = self.automations.history.as_ref().map(|h| {
+            (
+                h.automation.id.clone(),
+                h.automation.config.project_id.clone(),
+            )
+        }) else {
             return;
         };
         self.automation_call(
             format!("runs:{id}"),
+            &project,
             a::RUNS,
             serde_json::json!({"id": id, "limit": 50}),
             cx,
@@ -678,8 +712,17 @@ impl Shell {
             history.cancelling.insert(run.clone());
         }
         let key = run.clone();
+        let Some(project) = self
+            .automations
+            .history
+            .as_ref()
+            .map(|h| h.automation.config.project_id.clone())
+        else {
+            return;
+        };
         self.automation_call(
             format!("cancel:{run}"),
+            &project,
             a::CANCEL,
             serde_json::json!({"runId": run}),
             cx,
@@ -718,8 +761,14 @@ impl Shell {
                 );
             }
         } else if !run.chat_id.is_empty() {
+            let project = self
+                .automations
+                .history
+                .as_ref()
+                .map(|h| h.automation.config.project_id.clone())
+                .unwrap_or_default();
             self.automations.history = None;
-            self.open_chat(run.chat_id.clone(), cx);
+            self.open_automation_chat(&project, run.chat_id.clone(), cx);
         }
         cx.notify();
     }
@@ -2090,4 +2139,30 @@ impl Shell {
         }
         cx.notify();
     }
+}
+
+/// The automations other computers hold for the project. A computer that
+/// doesn't answer only leaves its rows out; this computer's list still loads.
+async fn list_remote_automations(
+    remotes: Vec<(crate::state::EngineHandle, String, String)>,
+) -> Vec<a::Automation> {
+    let lists = futures::future::join_all(remotes.into_iter().map(
+        |(engine, device, project)| async move {
+            engine
+                .client()
+                .call_as::<Vec<a::Automation>>(
+                    a::LIST,
+                    serde_json::json!({"targetDeviceId": device}),
+                )
+                .await
+                .map(|rows| {
+                    rows.into_iter()
+                        .filter(|row| row.config.project_id == project)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        },
+    ))
+    .await;
+    lists.into_iter().flatten().collect()
 }
