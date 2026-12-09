@@ -23,7 +23,6 @@ import { ContextRow } from "./Targets";
 import { CloudAccess, CloudModel, cloudProject, cloudProjectName, cloudSendBlocked, cloudTarget, CloudTray, sendCloud } from "./cloud";
 import { activateFirstQueued, TrayPill, TrayRows } from "./Tray";
 
-const NARROW = 440;
 const ATTACHMENT_TRAILER = /\n\nAttached images \(local files[^\n]*\):\n[\s\S]*$/;
 
 /** Text of each prompt this chat has sent, oldest first, for Up/Down recall. */
@@ -84,8 +83,6 @@ function Landing() {
 function Live() {
   let editor: EditorApi | undefined;
   let fileInput: HTMLInputElement | undefined;
-  let card: HTMLDivElement | undefined;
-  const [narrow, setNarrow] = createSignal(false);
   const [dragging, setDragging] = createSignal(false);
   const key = () => draftKey();
   const r = createMemo(resolve);
@@ -211,11 +208,6 @@ function Live() {
       registerShortcut({ keys: "alt+o", label: "Toggle fast mode", inInputs: true, run: toggleFastMode }),
     ];
     cleanups.push(() => disposers.forEach((dispose) => dispose()));
-    if (card) {
-      const observer = new ResizeObserver(([entry]) => setNarrow((entry?.contentRect.width ?? NARROW) < NARROW));
-      observer.observe(card);
-      cleanups.push(() => observer.disconnect());
-    }
 
     return () => cleanups.forEach(cleanup => cleanup());
   });
@@ -295,7 +287,6 @@ function Live() {
             </div>
           </Show>
           <div
-            ref={card}
             class="cmp-card"
             data-drop={(dragging()) ? "true" : "false"}
             data-drop-label="Drop files to attach"
@@ -322,8 +313,8 @@ function Live() {
               <div class="cmp-toolbar-lead">
                 <Show when={!cloudTarget()} fallback={<CloudAccess />}>
                   <AddMenu onAttach={() => fileInput?.click()} />
-                  <AccessPicker narrow={narrow()} />
-                  <PlanChip narrow={narrow()} />
+                  <AccessPicker />
+                  <PlanChip />
                   <PluginsButton />
                 </Show>
               </div>

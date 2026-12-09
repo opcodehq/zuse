@@ -1270,12 +1270,21 @@ fn follow_up_prompt(
 
 /// The pull request the latest turn opened with `gh pr create`, read from its
 /// resolved tool output.
+/// The pull request the latest turn opened last, if it opened any.
 pub(crate) fn opened_pull_request(entries: &[zuse_model::SessionMessageEntry]) -> Option<String> {
+    opened_pull_requests(entries).pop()
+}
+
+/// Every pull request the latest turn opened, each once, ordered by when it
+/// was last reported (a repeated `gh pr create` reports an existing one).
+/// A turn can open several (one per stacked branch); each is its own link.
+pub(crate) fn opened_pull_requests(entries: &[zuse_model::SessionMessageEntry]) -> Vec<String> {
     let turn = entries
         .iter()
         .rposition(|entry| entry.role == zuse_model::MessageRole::User)
         .map_or(0, |index| index + 1);
-    entries[turn..]
+    let mut urls: Vec<String> = Vec::new();
+    for url in entries[turn..]
         .iter()
         .flat_map(|entry| &entry.parts)
         .filter_map(|part| match part {
@@ -1288,7 +1297,11 @@ pub(crate) fn opened_pull_request(entries: &[zuse_model::SessionMessageEntry]) -
             } if runs_pr_create(command) => pull_request_url(output),
             _ => None,
         })
-        .next_back()
+    {
+        urls.retain(|seen| *seen != url);
+        urls.push(url);
+    }
+    urls
 }
 
 fn runs_pr_create(command: &str) -> bool {
@@ -1338,6 +1351,68 @@ mod tests {
             auto_fix_pending: false,
         }
     }
+    #[test]
+    fn every_pull_request_a_turn_opened_is_found() {
+        let exec = |id: &str, command: &str, output: &str| zuse_model::MessagePart::Tool {
+            id: id.into(),
+            call: zuse_protocol::ToolCall::Exec {
+                command: command.into(),
+            },
+            is_error: false,
+            resolved: true,
+            output: Some(output.into()),
+            diff: None,
+            output_ref: None,
+            output_bytes: None,
+            diff_ref: None,
+            diff_stats: None,
+            subagent_ref: None,
+            subagent_status: None,
+            subagent_tail: None,
+        };
+        let entry = |role, parts| zuse_model::SessionMessageEntry {
+            id: "e".into(),
+            role,
+            parts,
+            created_at: 0,
+            device_id: "d".into(),
+            status: None,
+            continuation_of: None,
+            duration_ms: None,
+        };
+        let entries = vec![
+            entry(
+                zuse_model::MessageRole::Assistant,
+                vec![exec("0", "gh pr create", "https://github.com/o/r/pull/1")],
+            ),
+            entry(zuse_model::MessageRole::User, vec![]),
+            entry(
+                zuse_model::MessageRole::Assistant,
+                vec![
+                    exec("1", "gh pr create --fill", "https://github.com/o/r/pull/2"),
+                    exec("2", "cargo test", "https://github.com/o/r/pull/9"),
+                    exec(
+                        "3",
+                        "git push && gh pr create",
+                        "https://github.com/o/r/pull/3\n",
+                    ),
+                    exec("4", "gh pr create", "https://github.com/o/r/pull/2"),
+                ],
+            ),
+        ];
+        assert_eq!(
+            opened_pull_requests(&entries),
+            vec![
+                "https://github.com/o/r/pull/3".to_owned(),
+                "https://github.com/o/r/pull/2".to_owned(),
+            ]
+        );
+        assert_eq!(
+            opened_pull_request(&entries).as_deref(),
+            Some("https://github.com/o/r/pull/2")
+        );
+    }
+
     #[test]
     fn repair_budget_and_handled_failures_survive_serialization() {
         let mut record = record();
