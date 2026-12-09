@@ -103,8 +103,7 @@ impl EventConfig {
         Self {
             secret: Zeroizing::new(secret.into()),
             offers: HashMap::from([
-                (price.into(), "cloud-workspace-standard-v1".into()),
-                (format!("{price}_cloud"), plans::CLOUD_OFFER.into()),
+                (price.into(), plans::CLOUD_OFFER.into()),
                 (format!("{price}_max"), plans::CLOUD_MAX_OFFER.into()),
             ]),
         }
@@ -117,20 +116,11 @@ impl EventConfig {
         }
         let mut offers = HashMap::new();
         for (suffix, offer) in [
-            ("CLOUD_WORKSPACE_STANDARD_V1", "cloud-workspace-standard-v1"),
             ("PERSISTENT_STANDARD_V1", "persistent-standard-v1"),
             ("CLOUD_STARTER_V1", plans::CLOUD_OFFER),
             ("CLOUD_PRO_V1", plans::CLOUD_MAX_OFFER),
         ] {
-            let configured = std::env::var(format!("{prefix}_{kind}_{suffix}"))
-                .ok()
-                .or_else(|| {
-                    if prefix == "POLAR" && suffix == "CLOUD_WORKSPACE_STANDARD_V1" {
-                        std::env::var("POLAR_PRODUCT_SANDBOX_STANDARD_V1").ok()
-                    } else {
-                        None
-                    }
-                });
+            let configured = std::env::var(format!("{prefix}_{kind}_{suffix}")).ok();
             if let Some(id) = configured {
                 if !id.trim().is_empty() {
                     anyhow::ensure!(
@@ -526,17 +516,21 @@ impl BillingControl {
             _ => "active",
         };
         let period = format!("cloud:{}:{}", sub.owner, sub.period_start);
-        let mut plan = PlanId::for_offer(&sub.offer, sub.trialing)
-            .ok_or_else(|| ApiError::unavailable("billing_machine_processing_unavailable"))?;
-        if plan == PlanId::Cloud && sub.status == "ended" {
+        let mut plan = PlanId::for_offer(&sub.offer, sub.trialing);
+        if plan.is_none() && deduplicate {
+            return Err(ApiError::unavailable(
+                "billing_machine_processing_unavailable",
+            ));
+        }
+        if plan == Some(PlanId::Cloud) && sub.status == "ended" {
             // Cancelled during the trial: no paid period, the trial just ends.
             let trialing: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM api_cloud_trials WHERE subscription_id=$1 AND state IN ('active','rejected'))").bind(&sub.id).fetch_one(&mut **tx).await?;
             if trialing {
-                plan = PlanId::CloudTrial;
+                plan = Some(PlanId::CloudTrial);
                 sqlx::query("UPDATE api_cloud_trials SET state='ended',updated_at=$2 WHERE subscription_id=$1 AND state='active'").bind(&sub.id).bind(now).execute(&mut **tx).await?;
             }
         }
-        if plan == PlanId::CloudTrial && sub.trialing {
+        if plan == Some(PlanId::CloudTrial) && sub.trialing {
             record_trial(tx, sub, now).await?;
         } else if let Some(ended) = trial_outcome(sub) {
             sqlx::query("UPDATE api_cloud_trials SET state=$2,updated_at=$3 WHERE subscription_id=$1 AND state='active'").bind(&sub.id).bind(ended).bind(now).execute(&mut **tx).await?;
@@ -545,19 +539,26 @@ impl BillingControl {
         // of the same subscription ends where the new one starts, so periods
         // never overlap.
         sqlx::query("UPDATE api_cloud_billing_periods SET period_end=$3,updated_at=$4 WHERE account_id=$1 AND provider_subscription_id=$2 AND period_start<$3 AND period_end>$3").bind(&sub.owner).bind(&sub.id).bind(sub.period_start).bind(now).execute(&mut **tx).await?;
-        let (base, included, markup) = crate::billing::plans::terms(plan);
+        let (base, included, markup) = plan.map_or((0, 0, 500), crate::billing::plans::terms);
+        let price_catalog = if plan.is_some() {
+            crate::billing::plans::CATALOG_VERSION
+        } else {
+            "provider-compute-v1"
+        };
         // New periods get machine-minute terms. A plan change within a period
         // (Cloud to Cloud Max) updates machine-minute terms in place; periods
         // on original terms keep them until they renew.
         let written:Option<String>=sqlx::query_scalar("INSERT INTO api_cloud_billing_periods(period_id,account_id,provider_subscription_id,billing_provider,status,currency,period_start,period_end,base_price_micros,included_provider_cost_micros,markup_basis_points,price_catalog_version,overage_cap_micros,created_at,updated_at,plan_id) VALUES($1,$2,$3,$4,$5,'USD',$6,$7,$9,$10,$11,$12,CASE WHEN $14=0 THEN 0 ELSE COALESCE((SELECT overage_cap_micros FROM api_cloud_billing_periods WHERE account_id=$2 AND period_start<$6 AND plan_id IS DISTINCT FROM 'cloud-trial' ORDER BY period_start DESC LIMIT 1),$14) END,$8,$8,$13) ON CONFLICT(account_id,period_start) DO UPDATE SET status=EXCLUDED.status,period_end=EXCLUDED.period_end,provider_subscription_id=EXCLUDED.provider_subscription_id,updated_at=EXCLUDED.updated_at,plan_id=CASE WHEN api_cloud_billing_periods.price_catalog_version=EXCLUDED.price_catalog_version THEN EXCLUDED.plan_id ELSE api_cloud_billing_periods.plan_id END,base_price_micros=CASE WHEN api_cloud_billing_periods.price_catalog_version=EXCLUDED.price_catalog_version THEN EXCLUDED.base_price_micros ELSE api_cloud_billing_periods.base_price_micros END,included_provider_cost_micros=CASE WHEN api_cloud_billing_periods.price_catalog_version=EXCLUDED.price_catalog_version THEN EXCLUDED.included_provider_cost_micros ELSE api_cloud_billing_periods.included_provider_cost_micros END WHERE api_cloud_billing_periods.billing_provider=EXCLUDED.billing_provider AND (api_cloud_billing_periods.provider_subscription_id IS NULL OR api_cloud_billing_periods.provider_subscription_id=EXCLUDED.provider_subscription_id) RETURNING period_id")
             .bind(period).bind(&sub.owner).bind(&sub.id).bind(id).bind(period_status).bind(sub.period_start).bind(sub.paid_through).bind(now)
-            .bind(base).bind(included).bind(markup).bind(crate::billing::plans::CATALOG_VERSION).bind(plan.as_str())
-            .bind(if plan.plan().pay_as_you_go { crate::billing::plans::DEFAULT_CAP_MICROS } else { 0 })
+            .bind(base).bind(included).bind(markup).bind(price_catalog).bind(plan.map(PlanId::as_str))
+            .bind(if plan.is_none_or(|plan| plan.plan().pay_as_you_go) { crate::billing::plans::DEFAULT_CAP_MICROS } else { 0 })
             .fetch_optional(&mut **tx).await?;
         let Some(period) = written else {
             return Err(ApiError::conflict("billing_period_owner_conflict"));
         };
-        crate::billing::plans::refresh_hold(tx, &period).await?;
+        if plan.is_some() {
+            crate::billing::plans::refresh_hold(tx, &period).await?;
+        }
         Ok(json!({"ok":true,"duplicate":false,"provisioningQueued":false}))
     }
 }

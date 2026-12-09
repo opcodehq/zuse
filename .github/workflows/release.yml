@@ -102,6 +102,7 @@ jobs:
       target: x86_64-unknown-linux-gnu
     secrets:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
+      ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
   package-linux-x64:
     needs: [verify, web, build-linux-x64]
@@ -130,6 +131,7 @@ jobs:
       target: aarch64-unknown-linux-gnu
     secrets:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
+      ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
   package-linux-arm64:
     needs: [verify, web, build-linux-arm64]
@@ -158,6 +160,7 @@ jobs:
       target: aarch64-apple-darwin
     secrets:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
+      ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
   package-macos-arm64:
     needs: [verify, web, build-macos-arm64]
@@ -192,6 +195,7 @@ jobs:
       target: x86_64-apple-darwin
     secrets:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
+      ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
   package-macos-x64:
     needs: [verify, web, build-macos-x64]
@@ -226,6 +230,7 @@ jobs:
       target: x86_64-pc-windows-msvc
     secrets:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
+      ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
   package-windows-x64:
     needs: [verify, web, build-windows-x64]

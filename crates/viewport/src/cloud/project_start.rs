@@ -35,8 +35,12 @@ impl WorkspaceView {
         true
     }
     // Account authority belongs to the controller, never to the task guest.
-    pub(crate) fn seed_cloud_child_authority(&self, view: &mut Self) {
+    pub(crate) fn seed_cloud_child_authority(&self, view: &mut Self, cx: &mut Context<Self>) {
         view.cloud_account = self.cloud_account.clone();
+        let workspace_card = self.sidebar_controls.read(cx).workspace_switcher_card();
+        view.sidebar_controls.update(cx, |controls, cx| {
+            controls.set_workspace_switcher(workspace_card, cx);
+        });
         view.cloud.account = self.cloud.account.clone();
         view.cloud.organization = self.cloud.organization.clone();
         view.cloud.namespace = self.cloud.namespace.clone();
@@ -77,8 +81,8 @@ impl WorkspaceView {
                 ))
             });
     }
-    pub(crate) fn initialize_live_cloud_child(&self, view: &mut Self) {
-        self.seed_cloud_child_authority(view);
+    pub(crate) fn initialize_live_cloud_child(&self, view: &mut Self, cx: &mut Context<Self>) {
+        self.seed_cloud_child_authority(view, cx);
         view.cloud.guest = true;
         view.cloud.guest_status = self.cloud_guest_status();
         view.cloud.guest_workspace = self
@@ -139,7 +143,7 @@ impl WorkspaceView {
     pub(crate) fn sync_cloud_navigation_catalog(&self, cx: &mut Context<Self>) {
         if let Some(child) = &self.cloud.child {
             child.update(cx, |view, cx| {
-                self.seed_cloud_child_authority(view);
+                self.seed_cloud_child_authority(view, cx);
                 cx.notify();
             });
         }
@@ -363,7 +367,9 @@ mod tests {
             let (requests, _sent)=futures::channel::mpsc::unbounded();
             let (_events, events)=futures::channel::mpsc::unbounded();
             let child=cx.new(|cx| WorkspaceView::new(Transport {requests,events},window,cx));
-            child.update(cx, |child, _| view.initialize_live_cloud_child(child));
+            child.update(cx, |child, cx| view.initialize_live_cloud_child(child, cx));
+            let child_switcher = child.read(cx).sidebar_controls.read(cx).workspace_switcher_card().unwrap();
+            assert_eq!(child_switcher.entity_id(), view.team_card.entity_id());
             let rows=json!([{"id":"root","title":"Existing conversation"},{"id":"followup","threadId":"root"}]);
             assert_eq!(child.read(cx).receive_cloud_conversations(&rows),rows.as_array().unwrap().clone());
             view.cloud.metadata_thread=Some("root".into());

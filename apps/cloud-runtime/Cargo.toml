@@ -9,6 +9,9 @@ publish.workspace = true
 name = "zuse-cloud-runtime"
 path = "src/main.rs"
 
+[features]
+local-acceptance = ["zuse-cloud-runtime/local-acceptance"]
+
 [dependencies]
 anyhow.workspace = true
 zuse-doc.workspace = true

@@ -11,6 +11,8 @@ pub(super) struct Pending {
     request: RunRequest,
     message_id: Option<String>,
     resets_at: Option<i64>,
+    #[serde(default)]
+    connection: Option<(String, i64)>,
     enabled: bool,
 }
 
@@ -19,6 +21,15 @@ pub(super) struct Pending {
 struct Saved {
     enabled: bool,
     pending: HashMap<String, Pending>,
+}
+
+impl Pending {
+    fn same_turn(&self, other: &Self) -> bool {
+        self.harness == other.harness
+            && self.message_id == other.message_id
+            && self.connection == other.connection
+            && self.resets_at == other.resets_at
+    }
 }
 
 pub(super) struct Store {
@@ -113,6 +124,9 @@ pub(super) fn is_usage_limit(message: &str) -> bool {
 }
 
 impl SessionsEngine {
+    pub fn set_usage_resume_connection(&self, connection: UsageResumeConnection) {
+        let _ = self.inner.usage_resume_connection.set(connection);
+    }
     pub fn usage_resume_status(&self, chat: Option<&str>) -> serde_json::Value {
         let store = lock(&self.inner.usage_resume);
         let pending = chat.and_then(|id| store.saved.pending.get(id));
@@ -170,9 +184,11 @@ impl SessionsEngine {
         request: RunRequest,
         message_id: Option<String>,
         resets_at: Option<i64>,
+        connection: Option<(String, i64)>,
     ) -> Result<(), EngineError> {
         let mut store = lock(&self.inner.usage_resume);
-        let enabled = store.saved.enabled;
+        let enabled = store.saved.enabled
+            && (self.inner.usage_resume_connection.get().is_none() || connection.is_some());
         store.record(
             chat,
             run_id,
@@ -182,6 +198,7 @@ impl SessionsEngine {
                 message_id,
                 // A stale timestamp must not cause an immediate retry loop.
                 resets_at: resets_at.filter(|time| *time > now_ms()),
+                connection,
                 enabled,
             },
         )?;
@@ -226,8 +243,8 @@ impl SessionsEngine {
         } else {
             None
         };
-        let pending = {
-            let mut store = lock(&self.inner.usage_resume);
+        let candidate = {
+            let store = lock(&self.inner.usage_resume);
             if scheduled
                 && !store
                     .saved
@@ -237,9 +254,37 @@ impl SessionsEngine {
             {
                 return Ok(());
             }
-            let pending = store.saved.pending.get(chat).cloned().ok_or_else(|| {
+            store.saved.pending.get(chat).cloned().ok_or_else(|| {
                 EngineError::Other("There is no usage-limit continuation to resume.".into())
-            })?;
+            })?
+        };
+        let authorization = async {
+            if let Some(resolve) = self.inner.usage_resume_connection.get() {
+                let message = candidate.message_id.clone().ok_or_else(|| {
+                    EngineError::Other("Send a new message to continue this chat.".into())
+                })?;
+                let connection = resolve(candidate.harness, Some((chat.to_owned(), message))).await?;
+                if candidate.connection.is_none() || candidate.connection != connection {
+                    return Err(EngineError::Other(
+                        "The connection used for this turn changed. Send a new message to continue.".into(),
+                    ));
+                }
+            }
+            Ok::<_, EngineError>(())
+        }.await;
+        let pending = {
+            let mut store = lock(&self.inner.usage_resume);
+            let Some(pending) = store
+                .saved
+                .pending
+                .get(chat)
+                .filter(|pending| pending.same_turn(&candidate) && (!scheduled || pending.enabled))
+                .cloned()
+            else {
+                // Stop or a new turn won while checking the provider.
+                return Ok(());
+            };
+            authorization?;
             if cwd.as_deref().is_some_and(|cwd| cwd != pending.request.cwd) {
                 return Err(EngineError::Other(
                     "The chat's working directory changed. Send a new message to continue there."
@@ -341,6 +386,7 @@ mod tests {
             .unwrap(),
             message_id: Some("message".into()),
             resets_at: Some(now_ms() + 60_000),
+            connection: None,
             enabled: true,
         };
         // Stop can arrive before the errored turn persists its continuation.
@@ -381,6 +427,7 @@ mod tests {
             .unwrap(),
             message_id: Some(message.into()),
             resets_at: Some(now_ms() + 60_000),
+            connection: None,
             enabled: true,
         };
         store.begin_turn("chat", "first").unwrap();

@@ -551,7 +551,7 @@ impl RuntimeControl {
         if current_generation != generation
             || super::mailbox::destruction_fence(&current) != fence
             || current["account_id"] != row["account_id"]
-            || current["request_config"]["sharingPolicy"] != row["request_config"]["sharingPolicy"]
+            || !crate::access::WorkspaceChat::from_row(&row)?.same_revision(&current)?
         {
             return Err(ApiError::conflict("cloud_asset_workspace_fenced"));
         }

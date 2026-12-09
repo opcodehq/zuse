@@ -170,14 +170,17 @@ fn composer_stop_cancels_running_and_approved_computer_commands_without_a_tray(
             Run {
                 id: "accepted".into(),
                 state: "approved".into(),
+                device_id: String::new(),
             },
             Run {
                 id: "finished".into(),
                 state: "finished".into(),
+                device_id: String::new(),
             },
             Run {
                 id: "unknown".into(),
                 state: "unknown".into(),
+                device_id: String::new(),
             },
         ]);
         assert!(!c.run_live(cx), "the commands can outlive the agent");
@@ -329,27 +332,51 @@ fn only_this_accounts_hints_for_this_computer_refetch() {
     assert!(requests_changed(
         &frame("owner", Value::Null, hint.clone()),
         "owner",
+        None,
         "task"
     ));
     assert!(!requests_changed(
         &frame("owner", Value::Null, hint.clone()),
         "owner",
+        None,
         "other"
     ));
     assert!(!requests_changed(
         &frame("someone", Value::Null, hint.clone()),
         "owner",
+        None,
         "task"
     ));
     assert!(!requests_changed(
-        &frame("owner", json!("org"), hint),
+        &frame("owner", json!("org"), hint.clone()),
         "owner",
+        None,
+        "task"
+    ));
+    // A workspace chat takes its workspace's feed, and only that one.
+    assert!(requests_changed(
+        &frame("owner", json!("org"), hint.clone()),
+        "owner",
+        Some("org"),
+        "task"
+    ));
+    assert!(!requests_changed(
+        &frame("owner", Value::Null, hint.clone()),
+        "owner",
+        Some("org"),
+        "task"
+    ));
+    assert!(!requests_changed(
+        &frame("owner", json!("other-org"), hint),
+        "owner",
+        Some("org"),
         "task"
     ));
     let other = json!({"type":"events","events":[{"kind":"billing","workspaceId":"task"}]});
     assert!(!requests_changed(
         &frame("owner", Value::Null, other),
         "owner",
+        None,
         "task"
     ));
     // Hints may have been missed: read again.
@@ -357,6 +384,7 @@ fn only_this_accounts_hints_for_this_computer_refetch() {
         assert!(requests_changed(
             &frame("owner", Value::Null, json!({"type":kind})),
             "owner",
+            None,
             "task"
         ));
     }

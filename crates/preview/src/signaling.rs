@@ -19,6 +19,8 @@ pub struct Config {
     pub edge_url: String,
     pub org_id: String,
     pub tokens: Arc<dyn TokenSource>,
+    /// Personal callback signaling may continue without publishing workspace projects.
+    pub private_projects: bool,
 }
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -84,7 +86,11 @@ async fn connect(
     .await??;
     let (mut write, mut read) = socket.split();
     let mut changes = catalog.subscribe();
-    let mut advertised = catalog.local_services();
+    let mut advertised = if config.private_projects {
+        vec![]
+    } else {
+        catalog.local_services()
+    };
     write
         .send(Message::Text(
             serde_json::json!({"type":"catalog", "services":advertised}).to_string(),
@@ -101,7 +107,7 @@ async fn connect(
                 write.send(Message::Text("ping".into())).await?;
             }
             _ = changes.changed() => {
-                let next = catalog.local_services();
+                let next = if config.private_projects {vec![]}else{catalog.local_services()};
                 if next != advertised { write.send(Message::Text(serde_json::json!({"type":"catalog", "services":next}).to_string())).await?; advertised = next; }
             }
             Some(message) = outgoing.recv() => {
@@ -116,7 +122,7 @@ async fn connect(
                     Message::Text(text) => {
                         anyhow::ensure!(text.len() <= 1024*1024, "oversized preview coordinator message");
                         match serde_json::from_str::<Incoming>(&text)? {
-                            Incoming::Catalog { device, services } => catalog.set_remote(&device, services)?,
+                            Incoming::Catalog { device, services } => {if !config.private_projects {catalog.set_remote(&device, services)?;}},
                             Incoming::Gone { device } => { catalog.remove_remote(&device); peers.remove(&device).await; }
                             Incoming::Signal { from, signal } => {
                                 anyhow::ensure!(negotiations.len() < 16, "too many concurrent preview negotiations");

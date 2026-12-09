@@ -1,5 +1,6 @@
 import { CHECKED_ON } from "@/lib/cloud-agents";
 import { LEGAL_PAGES } from "@/lib/legal";
+import { ALL_PAGE_PATHS } from "@/lib/pages";
 import { languageAlternates, localesFor, localizedPath } from "@/lib/localized-pages";
 import { siteConfig } from "@/lib/seo";
 
@@ -45,9 +46,11 @@ function localized(path: string, lastModified?: Date | string | null): SitemapEn
 export function sitemapEntries(posts: readonly SitemapPost[], releases: readonly SitemapRelease[]): SitemapEntry[] {
 	return [
 		...localized("/"),
-		...["/tools/dither", "/demo/guided-review", "/developers"].map((path) => ({ url: url(path) })),
+		...["/tools/dither", "/demo/guided-review"].map((path) => ({ url: url(path) })),
+		...localized("/developers"),
 		dated("/changelog", releases[0]?.date),
 		...localized("/pricing"),
+		...ALL_PAGE_PATHS.flatMap((path) => localized(path)),
 		{ url: url("/blog") },
 		...localized("/cloud-coding-agents", CHECKED_ON),
 		...posts

@@ -165,6 +165,7 @@ impl RuntimeControl {
                 payload,
                 based_on: None,
                 expires_at: None,
+                author: None,
                 runtime_binding: Some(wire::RuntimeBinding {
                     version: wire::VERSION,
                     policy_revision: 1,
@@ -203,6 +204,9 @@ impl RuntimeControl {
                 ciphertext: String::new(),
                 dependencies: vec![],
                 actor: authorized_actor(access),
+                author: row["request_config"]["automationAuthor"]
+                    .as_str()
+                    .map(|name| json!({"name":name})),
             };
             let (iv, ciphertext) = key
                 .encrypt(&envelope, &bytes)

@@ -250,6 +250,7 @@ impl Composer {
             pickers.bind_cloud_task(
                 target.clone(),
                 config["providerId"].as_str().unwrap_or("boxd").to_owned(),
+                config["agentConnectionId"].as_str().map(str::to_owned),
                 seed,
                 cx,
             )
@@ -974,12 +975,14 @@ impl Composer {
             .unwrap_or_default();
         let primary = self.primary_claim(&request, cx);
         self.failure = None;
+        let profile_epoch = self.profile_epoch;
+        let chat = self.current_key.clone();
         self.cloud.task = Some(cx.spawn(async move |this, cx| {
             if !staged.is_empty() && !send_upload::delivered(&request, staged.len()) {
                 // Straight to its computer while it is connected; server
                 // storage when it isn't, or when that fails or stalls. The
                 // message goes to the server once its files are available.
-                match send_upload::deliver(&this, cx, &target, &mut request, &staged).await {
+                match send_upload::deliver(&this, cx, &target, &mut request, &staged, profile_epoch, &chat).await {
                     Ok(()) => {}
                     Err(send_upload::Failed::Gone) => return,
                     Err(send_upload::Failed::Unavailable(error)) => {
@@ -987,6 +990,7 @@ impl Composer {
                         // Retried with the message, under its same ids, until
                         // the outbox shows it as not sent.
                         let _ = this.update(cx, |this, cx| {
+                            if this.profile_epoch != profile_epoch { return; }
                             this.cloud.task = None;
                             this.cloud_send_unreachable(cx);
                         });
@@ -995,10 +999,14 @@ impl Composer {
                 }
                 // Retain where the files went so a retry doesn't upload again.
                 let _ = this.update(cx, |this, cx| {
+                    if this.profile_epoch != profile_epoch { return; }
                     this.cloud.pending_native = Some(request.clone());
                     this.finish_send_upload();
                     cx.notify();
                 });
+            }
+            if !this.read_with(cx, |this, _| this.profile_epoch == profile_epoch).unwrap_or(false) {
+                return;
             }
             // A message that has to wait for its computer (runtime update,
             // Update computer) is queued on the server, not refused.
@@ -1033,6 +1041,7 @@ impl Composer {
                 .detach();
             }
             let _ = this.update(cx, |this, cx| {
+                if this.profile_epoch != profile_epoch { return; }
                 this.cloud.task = None;
                 if !matches!(&result, Err(error) if outbox::unreachable(error)) {
                     // The server answered: this message's delivery is settled.
@@ -1619,12 +1628,16 @@ impl Composer {
         let request = json!({"workspaceId":target.workspace,"expectedAccountId":target.subject,"expectedOrganizationId":target.organization,"commandId":command});
         let handle = window.window_handle();
         self.cloud.pause_error = None;
+        let profile_epoch = self.profile_epoch;
         self.cloud.pause_task = Some(cx.spawn(async move |this, cx| {
             let result = root
                 .client()
                 .call_scoped(methods::CLOUD_PAUSE, request)
                 .await;
             let _ = this.update(cx, |this, cx| {
+                if this.profile_epoch != profile_epoch {
+                    return;
+                }
                 this.cloud.pause_task = None;
                 match result {
                     Ok(_) => {
@@ -1811,6 +1824,10 @@ impl Composer {
                 self.cloud.request.as_mut().unwrap()["purpose"] =
                     json!(zuse_protocol::machine_setup::PURPOSE);
             }
+            if staged.iter().any(|file| file.workspace_handoff) {
+                self.cloud.request.as_mut().unwrap()["purpose"] =
+                    json!(zuse_protocol::handoff::WORKSPACE_PURPOSE);
+            }
             let provider = project["providerId"].as_str().unwrap_or("boxd");
             if self.pickers.read(cx).cloud_v2_available(provider) {
                 self.cloud.request.as_mut().unwrap()["initialMessageDelivery"] =
@@ -1853,6 +1870,7 @@ impl Composer {
         // The launch belongs to this tab's draft: progress and the outcome land
         // on it even after the user moves to another tab or chat.
         let key = self.current_key.clone();
+        let profile_epoch = self.profile_epoch;
         self.cloud.task = Some(cx.spawn(async move |this, cx| {
             let mut request = request;
             let mut staged = staged;
@@ -1893,7 +1911,7 @@ impl Composer {
                     .await
                     {
                         let _ = this.update(cx, |this, cx| {
-                            this.on_launch(&key, cx, |this, cx| this.cloud_failure(error, cx))
+                            this.on_profile_launch(profile_epoch, &key, cx, |this, cx| this.cloud_failure(error, cx))
                         });
                         return;
                     }
@@ -1933,7 +1951,7 @@ impl Composer {
                         }
                     };
                     let _ = this.update(cx, |this, cx| {
-                        this.on_launch(&key, cx, |this, cx| this.cloud_create_failure(message, cx))
+                        this.on_profile_launch(profile_epoch, &key, cx, |this, cx| this.cloud_create_failure(message, cx))
                     });
                     return;
                 }
@@ -1948,7 +1966,7 @@ impl Composer {
                 .to_owned();
             if id.is_empty() || initial.is_empty() {
                 let _ = this.update(cx, |this, cx| {
-                    this.on_launch(&key, cx, |this, cx| {
+                    this.on_profile_launch(profile_epoch, &key, cx, |this, cx| {
                         this.cloud_failure("Invalid cloud launch response".into(), cx)
                     })
                 });
@@ -2029,7 +2047,7 @@ impl Composer {
                     return;
                 }
                 let _ = this.update(cx, |this, cx| {
-                    this.on_launch(&key, cx, |this, cx| {
+                    this.on_profile_launch(profile_epoch, &key, cx, |this, cx| {
                         this.finish_admitted_launch(workspace, subject, organization, cx)
                     })
                 });
@@ -2037,7 +2055,7 @@ impl Composer {
             }
             if this
                 .update(cx, |this, cx| {
-                    this.on_launch(&key, cx, |this, cx| {
+                    this.on_profile_launch(profile_epoch, &key, cx, |this, cx| {
                         this.cloud.accepted = Some(workspace);
                         this.cloud.message = Some("Starting computer".into());
                         cx.emit(ComposerEvent::CloudLaunchChanged);
@@ -2064,7 +2082,7 @@ impl Composer {
                 Ok(Ok(updates)) => updates,
                 _ => {
                     let _ = this.update(cx, |this, cx| {
-                        this.on_launch(&key, cx, |this, cx| {
+                        this.on_profile_launch(profile_epoch, &key, cx, |this, cx| {
                             this.cloud_failure(
                                 "Cloud connection interrupted. Retry to reopen the accepted workspace."
                                     .into(),
@@ -2089,7 +2107,7 @@ impl Composer {
                     futures::future::Either::Left((None, _)) => break,
                     futures::future::Either::Right(_) => {
                         let _ = this.update(cx, |this, cx| {
-                            this.on_launch(&key, cx, |this, cx| {
+                            this.on_profile_launch(profile_epoch, &key, cx, |this, cx| {
                                 this.cloud_failure(CLOUD_READY_TIMEOUT.into(), cx)
                             })
                         });
@@ -2098,7 +2116,7 @@ impl Composer {
                 };
                 if value["state"] == "ready" {
                     let _ = this.update(cx, |this, cx| {
-                        this.on_launch(&key, cx, |this, cx| {
+                        this.on_profile_launch(profile_epoch, &key, cx, |this, cx| {
                             let workspace = this.cloud.accepted.clone().unwrap_or_default();
                             this.finish_admitted_launch(workspace, subject, organization, cx)
                         })
@@ -2107,7 +2125,7 @@ impl Composer {
                 }
                 if matches!(value["state"].as_str(), Some("blocked" | "failed")) {
                     let _ = this.update(cx, |this, cx| {
-                        this.on_launch(&key, cx, |this, cx| {
+                        this.on_profile_launch(profile_epoch, &key, cx, |this, cx| {
                             this.cloud_failure(
                                 value["message"]
                                     .as_str()
@@ -2121,7 +2139,7 @@ impl Composer {
                 }
                 if this
                     .update(cx, |this, cx| {
-                        this.on_launch(&key, cx, |this, cx| {
+                        this.on_profile_launch(profile_epoch, &key, cx, |this, cx| {
                             this.cloud.message = value["message"].as_str().map(str::to_owned);
                             cx.notify();
                         })
@@ -2132,7 +2150,7 @@ impl Composer {
                 }
             }
             let _ = this.update(cx, |this, cx| {
-                this.on_launch(&key, cx, |this, cx| {
+                this.on_profile_launch(profile_epoch, &key, cx, |this, cx| {
                     this.cloud_failure(
                         "Cloud startup connection closed. Retry to reopen the accepted workspace."
                             .into(),
@@ -2179,6 +2197,20 @@ impl Composer {
     /// is in front this is the composer's own launch; otherwise the parked
     /// launch is swapped in for the update and parked again after, so the
     /// tab in front keeps its own draft, pickers and errors.
+    /// [`Self::on_launch`] for a launch started in one workspace profile: after
+    /// a workspace switch its late progress and outcome are dropped.
+    pub(super) fn on_profile_launch(
+        &mut self,
+        profile_epoch: u64,
+        key: &str,
+        cx: &mut Context<Self>,
+        update: impl FnOnce(&mut Self, &mut Context<Self>),
+    ) {
+        if self.profile_epoch != profile_epoch {
+            return;
+        }
+        self.on_launch(key, cx, update);
+    }
     pub(super) fn on_launch(
         &mut self,
         key: &str,
@@ -2512,15 +2544,21 @@ pub(crate) const COMPUTER_TIMEOUT: &str =
 /// instead of server storage.
 pub(crate) async fn computer_engine(
     this: &gpui::WeakEntity<Composer>,
+    profile_epoch: u64,
+    chat: &str,
     cx: &mut gpui::AsyncApp,
 ) -> Result<crate::state::EngineHandle, ComputerWait> {
     let ready = |cx: &mut gpui::AsyncApp| {
         this.read_with(cx, |this, cx| {
+            if this.profile_epoch != profile_epoch || this.current_key != chat {
+                return Err(ComputerWait::Gone);
+            }
             let state = this.state.read(cx);
-            (state.connection == crate::state::ConnectionStatus::Ready)
+            Ok((state.connection == crate::state::ConnectionStatus::Ready)
                 .then(|| state.engine().cloned())
-                .flatten()
+                .flatten())
         })
+        .map_err(|_| ComputerWait::Gone)?
     };
     match ready(cx) {
         Ok(Some(engine)) => return Ok(engine),

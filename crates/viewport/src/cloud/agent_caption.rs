@@ -7,7 +7,7 @@ pub(super) fn selected_label(label: Option<&str>, scope: Option<&str>, agent: &s
             format!(
                 "{} · {agent}",
                 if scope == Some("organization") {
-                    "Organization"
+                    "Workspace"
                 } else {
                     "Personal"
                 }

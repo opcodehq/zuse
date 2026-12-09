@@ -790,9 +790,10 @@ async fn run_repair_fixture(real: bool, stage: &str) {
         bridge.lock().await.verify_and_close().await;
     }
     // Delayed repair is an execution operation: current membership is required
-    // for both the immutable task author and the actor requesting repair.
+    // for both the immutable task author and the actor requesting repair. Admins
+    // have no implicit chat access, so the repairing admin holds an edit share.
     sqlx::raw_sql("CREATE TABLE api_github_enrollments(organization_id text,account_id text,installation_id bigint,data jsonb);CREATE TABLE api_github_join_policies(organization_id text,installation_id bigint,data jsonb)").execute(&pool).await.unwrap();
-    sqlx::query("UPDATE api_cloud_workspaces SET account_id='organization:repair-team',desired_state='paused',request_config=(request_config-'managedCandidateSha256'-'managedCandidateArtifactId'-'managedBaseReadiness')||$1 WHERE workspace_id='ws-bob'").bind(json!({"rustActorId":"creator","rustOrganizationExecutionVersion":1,"providerAuthMode":"broker-v1","managedReleaseId":"release","agentConnectionId":"connection","agentConnectionOwnerId":"creator","sharingPolicy":{"audience":"private","permission":"view","creatorSubject":"creator","creatorMembershipId":"membership-creator","grants":[]},"rustRuntimeRepair":{"operationId":operation,"phase":"stopping","updatedAt":now+10000}})).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE api_cloud_workspaces SET account_id='organization:repair-team',desired_state='paused',request_config=(request_config-'managedCandidateSha256'-'managedCandidateArtifactId'-'managedBaseReadiness')||$1 WHERE workspace_id='ws-bob'").bind(json!({"rustActorId":"creator","rustOrganizationExecutionVersion":1,"providerAuthMode":"broker-v1","managedReleaseId":"release","agentConnectionId":"connection","agentConnectionOwnerId":"creator","sharingPolicy":{"audience":"private","permission":"view","creatorSubject":"creator","creatorMembershipId":"membership-creator","grants":[{"membershipId":"membership-user-bob","permission":"edit"}]},"rustRuntimeRepair":{"operationId":operation,"phase":"stopping","updatedAt":now+10000}})).execute(&pool).await.unwrap();
     sqlx::query("UPDATE zuse_rust_runtime_repairs SET phase='stopping' WHERE operation_id=$1")
         .bind(operation)
         .execute(&pool)

@@ -1,0 +1,30 @@
+---
+import type { IconName } from "@/lib/pages";
+import { PIXEL_ICONS } from "./pixel-icons";
+
+interface Props {
+	name: IconName;
+	/** Drawn at 16 or 32px only, so every pixel of the dither stays sharp. */
+	size?: 16 | 32;
+	class?: string;
+}
+
+const { name, size = 16, class: className } = Astro.props;
+---
+
+<span
+	aria-hidden="true"
+	class:list={["pixel-icon", className]}
+	style={`width:${size}px;height:${size}px`}
+	set:html={PIXEL_ICONS[name]}
+/>
+
+<style>
+	.pixel-icon {
+		display: inline-flex;
+		flex: none;
+	}
+	.pixel-icon :global(svg) {
+		display: block;
+	}
+</style>

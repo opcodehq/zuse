@@ -83,6 +83,26 @@ impl WorkspaceView {
             .find(|m| m.id == id)
             .or_else(|| (id == "default").then(|| models.first()).flatten())
     }
+    /// What a picker row runs on, from the model namespace or the chosen cloud connection.
+    pub(super) fn model_runs_on(
+        &self,
+        provider: &str,
+        model: &str,
+        cx: &App,
+    ) -> Option<crate::model_runs_on::RunsOn> {
+        let workspace = self.team_card.read(cx).selected_workspace_name();
+        if self.cloud_models_active() && !self.picker_in_settings() {
+            return self.cloud_connection_runs_on(provider, workspace.as_deref());
+        }
+        crate::model_runs_on::harness(provider, model, workspace.as_deref())
+    }
+    /// Tooltip for the composer's selected-model chip.
+    pub(super) fn selected_model_runs_on(&self, cx: &App) -> Option<SharedString> {
+        let provider = self.composer_providers().get(self.provider_index)?["id"].as_str()?;
+        let model = self.selected_model()?;
+        self.model_runs_on(provider, &model.id, cx)
+            .map(|runs_on| runs_on.tooltip.into())
+    }
     pub(super) fn picker_label(&self) -> String {
         self.selected_model()
             .map(|m| m.label.clone())

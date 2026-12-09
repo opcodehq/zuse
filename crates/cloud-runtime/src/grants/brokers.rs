@@ -17,6 +17,46 @@ impl ProviderBrokers {
     pub fn new(brokers: Vec<Arc<ProviderBroker>>) -> Self {
         Self { brokers }
     }
+    pub fn bind_usage_resume(&self, sessions: &zuse_engine::sessions::SessionsEngine) {
+        let brokers = self.brokers.clone();
+        sessions.set_usage_resume_connection(Arc::new(move |harness, source| {
+            let broker = provider(harness)
+                .and_then(|provider| brokers.iter().find(|broker| broker.provider == provider))
+                .cloned();
+            Box::pin(async move {
+                let Some(broker) = broker else {
+                    return Ok(None);
+                };
+                if let Some((session, message)) = source {
+                    let boot = broker.bootstrap.borrow().clone();
+                    if boot.zuse_account_id.starts_with("organization:") {
+                        broker
+                            .authority
+                            .post(
+                                &boot.workspace_id,
+                                &["runtime", "commands", "usage-resume"],
+                                &boot.runtime_credential,
+                                &serde_json::json!({"sessionId": session, "messageId": message}),
+                            )
+                            .await
+                            .map_err(|_| {
+                                zuse_engine::EngineError::Other(
+                                    "The sender can no longer resume this turn.".into(),
+                                )
+                            })?;
+                    }
+                    broker.resume_credential().await.map_err(|_| {
+                        zuse_engine::EngineError::Other(
+                            "Reconnect the account used for this turn.".into(),
+                        )
+                    })?;
+                }
+                let state = broker.state.lock().await;
+                let binding = state.cached.as_ref().and(state.connection.clone());
+                Ok(binding)
+            })
+        }));
+    }
     pub fn codex(&self) -> Option<&ProviderBroker> {
         self.brokers
             .iter()

@@ -56,6 +56,7 @@ pub struct AccountUsage {
     state: Entity<AppState>,
     /// `None` = this device, as in [`AccountsSnapshotCache`].
     target: Option<String>,
+    owner: Option<String>,
     harness: Option<HarnessId>,
     /// Once any list has been asked for the current target.
     loaded: bool,
@@ -93,10 +94,24 @@ impl AccountUsage {
                 }
             }
         });
+        let owner = state.read(cx).cloud_user_id().map(str::to_owned);
         Self {
-            _state: cx.observe(&state, |_, _, cx| cx.notify()),
+            _state: cx.observe(&state, |usage: &mut Self, state, cx| {
+                let owner = state.read(cx).cloud_user_id().map(str::to_owned);
+                if owner != usage.owner {
+                    usage.owner = owner;
+                    usage.loaded = false;
+                    usage.last_forced = None;
+                    usage.error = None;
+                    usage.load_task = None;
+                    usage.action_task = None;
+                    usage.popup = Default::default();
+                }
+                cx.notify();
+            }),
             state,
             target: None,
+            owner,
             harness: None,
             loaded: false,
             last_forced: None,
@@ -151,7 +166,7 @@ impl AccountUsage {
     fn snapshot<'a>(&self, cx: &'a gpui::App) -> Option<&'a AgentAccountsSnapshot> {
         cx.try_global::<AccountsSnapshotCache>()?
             .0
-            .get(&self.target)
+            .get(&(self.target.clone(), self.owner.clone()))
     }
 
     fn params(&self, mut value: serde_json::Value) -> serde_json::Value {
@@ -176,7 +191,7 @@ impl AccountUsage {
         let Some(engine) = self.state.read(cx).engine().cloned() else {
             return;
         };
-        let key = self.target.clone();
+        let key = (self.target.clone(), self.owner.clone());
         let paint_first = force_usage && self.snapshot(cx).is_none();
         let plain = self.params(serde_json::json!({ "forceUsage": false }));
         let params = self.params(serde_json::json!({ "forceUsage": force_usage }));
@@ -196,7 +211,10 @@ impl AccountUsage {
             };
             let store = |snapshot: AgentAccountsSnapshot, cx: &mut gpui::AsyncApp| {
                 let key = key.clone();
-                this.update(cx, |_, cx| {
+                this.update(cx, |usage, cx| {
+                    if (usage.target.clone(), usage.owner.clone()) != key {
+                        return;
+                    }
                     cx.default_global::<AccountsSnapshotCache>()
                         .0
                         .insert(key, snapshot);
@@ -218,7 +236,7 @@ impl AccountUsage {
         let Some(engine) = self.state.read(cx).engine().cloned() else {
             return;
         };
-        let key = self.target.clone();
+        let key = (self.target.clone(), self.owner.clone());
         let cache = &mut cx.default_global::<AccountsSnapshotCache>().0;
         let previous = cache.get(&key).cloned();
         if let Some(snapshot) = cache.get_mut(&key) {
@@ -238,6 +256,9 @@ impl AccountUsage {
                 .call(methods::ACTIVATE_AGENT_ACCOUNT, params)
                 .await;
             this.update(cx, |usage, cx| {
+                if (usage.target.clone(), usage.owner.clone()) != key {
+                    return;
+                }
                 match result.map(serde_json::from_value::<AgentAccountsSnapshot>) {
                     Ok(Ok(snapshot)) => {
                         cx.default_global::<AccountsSnapshotCache>()
@@ -360,7 +381,7 @@ impl AccountUsage {
         };
         cx.default_global::<AccountsSnapshotCache>()
             .0
-            .insert(self.target.clone(), snapshot);
+            .insert((self.target.clone(), self.owner.clone()), snapshot);
         cx.notify();
     }
 

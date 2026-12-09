@@ -1448,10 +1448,7 @@ impl Render for BrowserSurface {
                 .as_deref()
                 .and_then(|s| url::Url::parse(s).ok())
                 .is_some_and(|u| {
-                    super::model::loopback(&u)
-                        && !(u.port() == Some(zuse_protocol::PREVIEW_PROXY_PORT)
-                            && u.host_str()
-                                .is_some_and(|host| host.ends_with(".localhost")))
+                    super::model::loopback(&u) && !super::model::trusted_preview(&self.previews, &u)
                 });
         div().id("browser-surface").size_full().flex().flex_col().track_focus(&self.focus)
             .key_context("Browser").on_key_down(cx.listener(Self::key_down))

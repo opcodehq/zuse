@@ -268,7 +268,7 @@ impl WorkspaceView {
                     format!(
                         "{} · {}",
                         if connection["connectionScope"] == "organization" {
-                            "Organization"
+                            "Workspace"
                         } else {
                             "Personal"
                         },
@@ -856,5 +856,46 @@ mod destination_tests {
                 );
             })
             .unwrap();
+    }
+}
+
+impl WorkspaceView {
+    /// What the chosen cloud connection runs a cloud model on, for the picker badge.
+    pub(crate) fn cloud_connection_runs_on(
+        &self,
+        provider: &str,
+        workspace: Option<&str>,
+    ) -> Option<crate::model_runs_on::RunsOn> {
+        let agent = if provider == "claude-code" {
+            "claude"
+        } else {
+            provider
+        };
+        // Same rule as `cloud_selected_connection`, for any agent in the picker:
+        // the remembered choice for this agent, else its only connected account.
+        let remembered = self.cloud.connection.as_deref().and_then(|id| {
+            self.cloud
+                .connections
+                .iter()
+                .find(|row| row["connectionId"].as_str() == Some(id) && row["agent"] == agent)
+        });
+        let connection = match remembered {
+            Some(row) => (row["state"] == "connected").then_some(row)?,
+            None => {
+                let mut eligible = self
+                    .cloud
+                    .connections
+                    .iter()
+                    .filter(|row| row["agent"] == agent && row["state"] == "connected");
+                let only = eligible.next()?;
+                eligible.next().is_none().then_some(only)?
+            }
+        };
+        Some(crate::model_runs_on::cloud_connection(
+            agent,
+            connection["method"].as_str(),
+            connection["connectionScope"].as_str(),
+            workspace,
+        ))
     }
 }

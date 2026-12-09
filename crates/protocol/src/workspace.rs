@@ -19,6 +19,9 @@ pub mod capabilities {
     pub const CUSTOM_ACP_AGENTS_V1: &str = "custom-acp-agents-v1";
     pub const CHECKOUT_ARCHIVES_V1: &str = "checkout-archives-v1";
     pub const PR_WATCH_V1: &str = "pr-watch-v1";
+    /// `GetPrWatchDefaults`/`SetPrWatchDefaults`, and drafts hold auto-fix
+    /// rather than turning it off.
+    pub const PR_WATCH_DEFAULTS_V1: &str = "pr-watch-defaults-v1";
     pub const HARNESS_UPDATES_V1: &str = "harness-updates-v1";
     /// The host creates a projectless chat's scratch folder
     /// (`crate::projectless`) when it runs; older hosts only know `~`.
@@ -41,6 +44,7 @@ pub mod capabilities {
         MESSAGE_QUEUE_EDIT_LEASE_V1,
         HARNESS_UPDATES_V1,
         PR_WATCH_V1,
+        PR_WATCH_DEFAULTS_V1,
         CHECKOUT_ARCHIVES_V1,
         CUSTOM_ACP_AGENTS_V1,
         PROJECTLESS_SCRATCH_V1,
@@ -71,6 +75,9 @@ pub enum WorkspaceScope {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineInfo {
+    /// Opaque membership-qualified native profile identity, stable across switches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
     pub device_id: String,
     pub workspace_scope: WorkspaceScope,
     /// SDK selected by the owning engine, absent on older versions.

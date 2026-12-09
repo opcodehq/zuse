@@ -157,6 +157,7 @@ impl HarnessesPage {
                 }
             },
         );
+        self.load_account_labels(cx);
     }
 
     /// Pick the provider shown on the right (never collapses). CLIProxyAPI

@@ -171,7 +171,9 @@ impl Shell {
             .cloud_sidebar_workspaces(cx)
             .iter()
             .filter_map(CloudRow::parse)
-            .filter(|row| !quiet(&row.workspace))
+            .filter(|row| !row.attention(state.attention_entries(), now).quiet())
+            // A chat moving here from this computer keeps its own row.
+            .filter(|row| !self.cloud_row_moving_in(&row.workspace, cx))
             .collect();
         let mut workspaces = if self.lists_cloud_catalog(cx) {
             listed.clone()
@@ -240,6 +242,7 @@ impl Shell {
             .cloud_sidebar_workspaces(cx)
             .iter()
             .filter_map(CloudRow::parse)
+            .filter(|row| !self.cloud_row_moving_in(&row.workspace, cx))
             .collect();
         let now = Utc::now().timestamp_millis();
         for launch in self.composer.read(cx).cloud_launch_summaries() {
@@ -568,7 +571,12 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let state = self.state.read(cx);
-        if state.cloud_user_id().is_none() {
+        if state.cloud_user_id().is_none()
+            || self
+                .workspace_card
+                .as_ref()
+                .is_some_and(|card| card.read(cx).selected_workspace_role() == Some("billing"))
+        {
             return None;
         }
         // Background refreshes stay silent: the rows are already on screen

@@ -513,6 +513,7 @@ async fn personal_computer_discovery_is_account_scoped_and_excludes_host_secrets
             tunnel_id: "test-tunnel".into(),
             dns_record_id: "test-dns".into(),
             connector_token: zeroize::Zeroizing::new("test-connector".into()),
+            access: None,
         };
         let next = store
             .finish_native_host_link_with_tunnel(
@@ -843,6 +844,15 @@ async fn catalog_authorization_archive_reads_and_durable_job_recovery() {
             .0,
         StatusCode::FORBIDDEN
     );
+    let subscription = "/v1/billing/entitlements?subscription_status_only=true";
+    assert_eq!(
+        request(&app, subscription, "member", org).await,
+        (StatusCode::OK, json!({"subscribed": true}))
+    );
+    assert_eq!(
+        request(&app, subscription, "bob", org).await.0,
+        StatusCode::FORBIDDEN
+    );
     assert_eq!(
         request(&app, "/v1/billing/entitlements", "billing", org)
             .await
@@ -850,8 +860,19 @@ async fn catalog_authorization_archive_reads_and_durable_job_recovery() {
         StatusCode::OK
     );
     let (_, member_rows) = request(&app, "/v1/cloud/workspaces", "member", org).await;
-    assert_eq!(member_rows["workspaces"].as_array().unwrap().len(), 1);
-    assert_eq!(member_rows["workspaces"][0]["workspaceId"], "ws-org-shared");
+    // A chat shared with the workspace is readable by members; a private one
+    // stays with its creator.
+    let ids: Vec<&str> = member_rows["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["workspaceId"].as_str())
+        .collect();
+    assert_eq!(ids, vec!["ws-org-shared"]);
+    assert_eq!(
+        member_rows["workspaces"][0]["sharing"]["yourPermission"],
+        "view"
+    );
     assert_eq!(
         request(&app, "/v1/cloud/workspaces/ws-org-private", "member", org)
             .await
@@ -6162,6 +6183,43 @@ async fn cloud_billing_summary_usage_and_owned_cap_workflow() {
     assert_eq!(next["items"][0]["entryId"], "reservation:workspace:active");
     assert_eq!(next["items"][0]["status"], "provisional");
     assert!(next.get("nextCursor").is_none());
+    // Billing can attribute another member's resource without seeing private content.
+    sqlx::raw_sql("INSERT INTO api_cloud_billing_usage VALUES('team-entry','p-team','workspace','ws-org-private','boxd','execution-team',10,20,2,4096,5000,'confirmed',50)").execute(&pool).await.unwrap();
+    let (status, team_usage) = request(
+        &app,
+        "/v1/cloud/billing/usage",
+        "billing",
+        Some("organization:org-team"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{team_usage}");
+    assert_eq!(team_usage["items"][0]["workspaceId"], "org-team");
+    assert_eq!(team_usage["items"][0]["creatorUserId"], "user-admin");
+    assert_eq!(
+        team_usage["items"][0]["creatorMembershipId"],
+        "member-admin"
+    );
+    assert_eq!(team_usage["items"][0]["resourceId"], "ws-org-private");
+    assert!(team_usage["items"][0].get("title").is_none());
+    assert!(team_usage["items"][0].get("requestConfig").is_none());
+    assert!(team_usage["items"][0].get("transcript").is_none());
+    let (status, resources) = request(
+        &app,
+        "/v1/workspace/resources",
+        "admin",
+        Some("organization:org-team"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{resources}");
+    let resource = resources["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["resourceId"] == "ws-org-private")
+        .unwrap();
+    assert_eq!(resource["providerCostMicros"], 5000);
+    assert!(resource.get("title").is_none());
+    assert!(resource.get("requestConfig").is_none());
     let cap = "/v1/cloud/billing/cap";
     let body = json!({"overageCapMicros":6000000,"idempotencyKey":"first"});
     assert_eq!(
@@ -6416,7 +6474,7 @@ async fn billing_portal_preserves_provider_customer_and_owner() {
         runtime_post(&app, path, "alice", &json!({})).await.1["error"],
         "cloud_billing_owner_not_rust"
     );
-    sqlx::raw_sql("UPDATE zuse_rust_control_owners SET backend='rust' WHERE resource_id='user-alice'; INSERT INTO api_entitlements VALUES('conflict','user-alice','cloud-workspace','cloud-workspace-standard-v1','polar','sub-other','active',9999999999999,NULL,100,100)").execute(&pool).await.unwrap();
+    sqlx::raw_sql("UPDATE zuse_rust_control_owners SET backend='rust' WHERE resource_id='user-alice'; INSERT INTO api_entitlements VALUES('conflict','user-alice','cloud-workspace','cloud-starter-v1','polar','sub-other','active',9999999999999,NULL,100,100)").execute(&pool).await.unwrap();
     assert_eq!(
         runtime_post(&app, path, "alice", &json!({})).await.1["error"],
         "billing_provider_ambiguous"

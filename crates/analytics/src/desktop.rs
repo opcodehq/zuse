@@ -96,6 +96,7 @@ catalog!(Screen {
     Settings
 });
 catalog!(SettingsPage {
+    Workspace,
     Cloud,
     CloudRepositories,
     CloudEnvironments,
@@ -112,6 +113,7 @@ catalog!(SettingsPage {
     Appearance,
     Files,
     Notifications,
+    PullRequests,
     Voice,
     Shortcuts,
     General,

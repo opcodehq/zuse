@@ -1,7 +1,7 @@
 ---
 import ZuseMark from "./ZuseMark.astro";
 import { languageNames } from "@/i18n/registry";
-import { localesFor, localizedHref, localizedPath, splitLocalizedPath } from "@/lib/localized-pages";
+import { localesFor, localizedHref, localizedPath, splitLocalizedPath, cleanPathname } from "@/lib/localized-pages";
 import {
 	BLOG_PATH,
 	CHANGELOG_PATH,
@@ -77,7 +77,7 @@ const columns = [
 
 // Plain, crawlable links to every shipped version of this page; the header
 // menu covers the rest.
-const { path } = splitLocalizedPath(Astro.url.pathname);
+const { path } = splitLocalizedPath(cleanPathname(Astro.url.pathname));
 const versions = localesFor(path).map((value) => ({ value, href: localizedPath(path, value) }));
 const suggestions = Object.fromEntries(
 	Object.entries(SITE_COPY).map(([value, copy]) => [value, { label: copy.language, text: copy.suggestion, dismiss: copy.dismissSuggestion }]),

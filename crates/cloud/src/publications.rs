@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Row, Transaction};
 use std::{collections::HashSet, sync::Arc};
 use zuse_protocol::publications::*;
-pub const MIGRATION: &str = include_str!("../migrations/0070_publications.sql");
+pub const MIGRATION: &str = include_str!("../migrations/0085_publications.sql");
 pub struct Config {
     pub(crate) objects: Arc<dyn Objects>,
     domain: String,

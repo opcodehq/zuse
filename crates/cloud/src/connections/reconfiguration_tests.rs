@@ -65,6 +65,7 @@ async fn seed(pool: &PgPool, id: &str, agent: AgentId, method: ConnectionMethod)
 }
 fn request(id: &str, agent: AgentId, method: ConnectionMethod, key: &str) -> ConfigureConnection {
     ConfigureConnection {
+        connection_scope: None,
         connection_id: Some(id.into()),
         agent,
         method,

@@ -1,0 +1,2080 @@
+{
+	"ui": {
+		"soonLabel": "Soon",
+		"readDocs": "Read the docs",
+		"idea": "The idea",
+		"how": "How it works",
+		"questions": "Questions",
+		"more": "Keep exploring",
+		"ctaTitle": "Your next pull request starts here.",
+		"ctaBody": "Free on your machine. Zuse Cloud is $1 for the first week.",
+		"seePricing": "See pricing",
+		"sections": {
+			"product": "Product",
+			"use-cases": "Use cases"
+		}
+	},
+	"groups": {
+		"product": [
+			{
+				"label": "Run agents"
+			},
+			{
+				"label": "Build and ship"
+			}
+		],
+		"use-cases": [
+			{
+				"label": "By task"
+			},
+			{
+				"label": "By workflow"
+			}
+		]
+	},
+	"pages": {
+		"product": {
+			"parallel-agents": {
+				"name": "Parallel agents",
+				"blurb": "Claude Code, Codex and more, at once.",
+				"seoTitle": "Run coding agents in parallel",
+				"seoDescription": "Run Claude Code, Codex, Gemini and OpenCode side by side on one repository. Every task gets its own branch and Git worktree.",
+				"title": "Many agents, one repo, no collisions.",
+				"body": "Every task gets its own branch and Git worktree, so Claude Code, Codex, Gemini and OpenCode can work on the same repository at once without touching each other's files.",
+				"steps": [
+					{
+						"title": "Start a task",
+						"body": "Write what you want. Zuse makes a branch and a worktree for it."
+					},
+					{
+						"title": "Start another",
+						"body": "Pick any agent you have a plan for. Each one gets its own copy of the repo."
+					},
+					{
+						"title": "Merge what's good",
+						"body": "Review each diff on its own and open one pull request per task."
+					}
+				],
+				"faq": [
+					{
+						"q": "Do I need API keys?",
+						"a": "No. Zuse signs in with your Claude, ChatGPT or Gemini plan and never resells tokens. API keys work too."
+					},
+					{
+						"q": "How many agents can run at once?",
+						"a": "As many as your machine and plans allow. On Zuse Cloud each task gets its own computer."
+					}
+				]
+			},
+			"cloud": {
+				"name": "Zuse Cloud",
+				"blurb": "Keeps working with your laptop closed.",
+				"seoTitle": "Zuse Cloud: coding agents on their own computers",
+				"seoDescription": "Run Claude Code, Codex, Gemini or OpenCode on a fresh Linux computer for each task. Assign work from Slack, Linear, GitHub or your phone.",
+				"title": "A fresh computer for every task.",
+				"body": "Send a task to the cloud and it runs on its own Linux computer with your repo, setup and secrets. Close the laptop; the pull request will be waiting.",
+				"steps": [
+					{
+						"title": "Assign it",
+						"body": "From the app, Slack, Linear, GitHub, GitLab or your phone."
+					},
+					{
+						"title": "It runs on its own computer",
+						"body": "Your repo is cloned, setup runs, and the agent gets to work."
+					},
+					{
+						"title": "Review the pull request",
+						"body": "Merge it, comment, or send it back with notes."
+					}
+				],
+				"faq": [
+					{
+						"q": "What does it cost?",
+						"a": "$1 for the first week, then a monthly plan with a pool of computer minutes. Model usage stays on your own plans."
+					},
+					{
+						"q": "Is my code kept?",
+						"a": "Each computer is created for its task. See the security page for how code and secrets are handled."
+					}
+				]
+			},
+			"automations": {
+				"name": "Automations",
+				"blurb": "Agents that start before you ask.",
+				"seoTitle": "Automations: coding agents on a schedule",
+				"seoDescription": "Run coding agents on a schedule, a webhook, a Slack message or a GitHub event. Zuse sets up the workspace, does the work and reports back.",
+				"title": "Agents that start before you ask.",
+				"body": "Save a task once and let it run every weekday, on a webhook, on a new Slack message or a GitHub event. Zuse sets up the workspace, does the work and tells you how it went.",
+				"steps": [
+					{
+						"title": "Write the task",
+						"body": "The same instructions you'd give an agent, saved with an agent and a project."
+					},
+					{
+						"title": "Pick a trigger",
+						"body": "A schedule, a webhook, Slack triage or a GitHub event."
+					},
+					{
+						"title": "Get the result",
+						"body": "Every run is kept with its output, and you're notified when it's done."
+					}
+				],
+				"faq": [
+					{
+						"q": "Do automations run when my computer is off?",
+						"a": "Yes, on Zuse Cloud. Local automations run while the app is open on your machine."
+					},
+					{
+						"q": "Can I run one by hand?",
+						"a": "Yes. Every automation has a Run now button, and runs can be started from the CLI too."
+					}
+				]
+			},
+			"zappers": {
+				"name": "Zappers",
+				"blurb": "Split a big goal across your agents.",
+				"seoTitle": "Zappers: orchestrate many coding agents",
+				"seoDescription": "Zappers split a goal into threads across your coding agents, keep them moving and ask you only when they need a decision.",
+				"title": "One goal in, many pull requests out.",
+				"body": "A Zapper takes a big goal, splits it into threads, hands each one to an agent and keeps them moving. It only asks you when it needs a decision.",
+				"steps": [
+					{
+						"title": "Give it a goal",
+						"body": "A roadmap item, a migration, or a list of issues."
+					},
+					{
+						"title": "It plans the threads",
+						"body": "Each thread goes to the agent best suited for it."
+					},
+					{
+						"title": "Answer when asked",
+						"body": "Threads that need you show up in one place. The rest keep going."
+					}
+				],
+				"faq": [
+					{
+						"q": "How is a Zapper different from an automation?",
+						"a": "An automation runs one saved task. A Zapper plans and runs many threads toward one goal."
+					}
+				]
+			},
+			"mobile": {
+				"name": "iOS and Android",
+				"blurb": "Follow every run from your phone.",
+				"seoTitle": "Zuse for iPhone and Android",
+				"seoDescription": "Follow every coding agent run from your phone. Get notified when it's ready, approve what needs you and merge from anywhere.",
+				"title": "Your agents, in your pocket.",
+				"body": "Follow every run from your phone. Get a notification when it's ready, answer when an agent asks, and merge the pull request from wherever you are.",
+				"steps": [
+					{
+						"title": "Pair your phone",
+						"body": "Scan a code from the desktop app, or sign in for cloud chats."
+					},
+					{
+						"title": "Start or follow a chat",
+						"body": "The same chats as your desktop, live."
+					},
+					{
+						"title": "Approve and merge",
+						"body": "Answer permission requests and merge without opening a laptop."
+					}
+				],
+				"faq": [
+					{
+						"q": "Is the mobile app free?",
+						"a": "Yes. It works with the free desktop app and with Zuse Cloud."
+					}
+				]
+			},
+			"teams": {
+				"name": "Teams",
+				"blurb": "Shared chats, setup and minutes.",
+				"seoTitle": "Zuse for teams",
+				"seoDescription": "Team workspaces for coding agents: roles, shared chats, one pool of cloud minutes, and shared setup, secrets and plugins.",
+				"title": "Your whole team, one workspace.",
+				"body": "Invite your team to a shared workspace. Share chats when you want a second pair of eyes, set up the cloud computer once, and draw from one pool of minutes.",
+				"steps": [
+					{
+						"title": "Create a workspace",
+						"body": "From the workspace switcher. Invite people by email."
+					},
+					{
+						"title": "Set it up once",
+						"body": "Machine setup, secrets, plugins and instructions, shared with everyone."
+					},
+					{
+						"title": "Work together",
+						"body": "Share a chat as view or edit. Every message runs as the person who sent it."
+					}
+				],
+				"faq": [
+					{
+						"q": "Is there a per-seat charge?",
+						"a": "No. Standard plans share one pool of minutes with no seat charge."
+					}
+				]
+			},
+			"review": {
+				"name": "Review and merge",
+				"blurb": "Every diff checked before it ships.",
+				"seoTitle": "Review agent pull requests in one place",
+				"seoDescription": "See every changed file, choose what goes in the commit, push and open the pull request. Zuse Review posts findings to GitHub.",
+				"title": "Every change checked before it ships.",
+				"body": "See every changed file and diff, choose what goes into the commit, push and open the pull request from one place. Zuse Review reads the change and posts findings to GitHub.",
+				"steps": [
+					{
+						"title": "Read the diff",
+						"body": "File by file, with the agent's summary next to it."
+					},
+					{
+						"title": "Run a review",
+						"body": "Zuse Review checks the change with your own Codex or Claude plan."
+					},
+					{
+						"title": "Fix and merge",
+						"body": "Send findings back to the agent, then merge when checks pass."
+					}
+				],
+				"faq": [
+					{
+						"q": "Does the review use my tokens?",
+						"a": "Yes. Reviews run on your device with your Codex or Claude plan."
+					}
+				]
+			},
+			"handoff": {
+				"name": "Hand off between agents",
+				"blurb": "Switch agents without losing the plan.",
+				"seoTitle": "Switch coding agents mid-task",
+				"seoDescription": "Hit a usage limit or want a second opinion? Continue in another coding agent with the plan, transcript and changed files attached.",
+				"title": "Switch agents mid-task, keep the context.",
+				"body": "Hit a usage limit or want a second opinion? Continue in another agent with the plan, the transcript and the changed files already attached.",
+				"steps": [
+					{
+						"title": "Pick another agent",
+						"body": "From the same chat, in one click."
+					},
+					{
+						"title": "Context comes along",
+						"body": "The plan, the transcript and the changed files."
+					},
+					{
+						"title": "Keep going",
+						"body": "The new agent picks up where the last one stopped."
+					}
+				],
+				"faq": []
+			},
+			"plugins": {
+				"name": "Plugins",
+				"blurb": "Slack, Linear, GitHub, Sentry and more.",
+				"seoTitle": "Plugins for coding agents",
+				"seoDescription": "Connect Slack, Linear, GitHub, GitLab, Notion, Sentry and more. Agents read the ticket, the thread and the error before they start.",
+				"title": "Agents that read the ticket first.",
+				"body": "Connect Slack, Linear, GitHub, GitLab, Notion, Sentry and more. Agents read the ticket, the thread and the error before they start, and report back where the work came from.",
+				"steps": [
+					{
+						"title": "Connect a tool",
+						"body": "Sign in once. Zuse never asks for passwords in chat."
+					},
+					{
+						"title": "Mention it in a task",
+						"body": "Link an issue, a thread or an error."
+					},
+					{
+						"title": "Get updates there",
+						"body": "Results go back to the issue or the thread."
+					}
+				],
+				"faq": []
+			},
+			"computer-use": {
+				"name": "Computer use",
+				"blurb": "Agents that click through your apps.",
+				"seoTitle": "Computer use for coding agents",
+				"seoDescription": "Let your coding agent use your Mac's apps to test its work, with a live preview, approvals, and access that switches off when the turn ends.",
+				"title": "Agents that click through your apps.",
+				"body": "Turn on computer use for one message or a whole chat and the agent can open apps, click and type to check its own work. You watch it live and can stop it at any time.",
+				"steps": [
+					{
+						"title": "Set it up once",
+						"body": "Settings checks your Mac's permissions and gets everything ready."
+					},
+					{
+						"title": "Allow it in a chat",
+						"body": "For the next message only, or for the whole chat."
+					},
+					{
+						"title": "Watch it work",
+						"body": "A floating preview shows the window it's using."
+					}
+				],
+				"faq": []
+			},
+			"simulators": {
+				"name": "Simulators and phones",
+				"blurb": "Test apps on iOS and Android devices.",
+				"seoTitle": "iOS and Android simulators for coding agents",
+				"seoDescription": "Agents install, tap through and screenshot your iOS and Android apps on local simulators or Revyl cloud phones.",
+				"title": "Agents that test on real devices.",
+				"body": "Agents open your app on a local simulator or a Revyl cloud phone, tap through it, take screenshots and check their own work before you see it.",
+				"steps": [
+					{
+						"title": "Pick a device",
+						"body": "Any local simulator, or any iPhone or Android model from Revyl's cloud."
+					},
+					{
+						"title": "Install the build",
+						"body": "The agent installs your build and launches it."
+					},
+					{
+						"title": "Tap through it",
+						"body": "It taps, types and screenshots, and shows you what it saw."
+					}
+				],
+				"faq": []
+			}
+		},
+		"use-cases": {
+			"bug-fixing": {
+				"name": "Bug fixing",
+				"blurb": "From a Sentry error to a pull request.",
+				"seoTitle": "Fix bugs with coding agents",
+				"seoDescription": "Turn Sentry errors and Linear issues into pull requests. Zuse reads the error, reproduces it and opens a fix for review.",
+				"title": "From an error to a fix, while you sleep.",
+				"body": "Point Zuse at a Sentry error or a Linear issue. An agent reads the stack trace, finds the cause, writes the fix with a test, and opens a pull request for you to review.",
+				"steps": [
+					{
+						"title": "An error comes in",
+						"body": "From Sentry, a Linear issue or a Slack message."
+					},
+					{
+						"title": "An agent picks it up",
+						"body": "On its own branch, with the error and the ticket attached."
+					},
+					{
+						"title": "A fix waits for you",
+						"body": "A pull request with a test and a summary of the cause."
+					}
+				],
+				"faq": []
+			},
+			"code-review": {
+				"name": "Code review",
+				"blurb": "Every pull request reviewed and fixed.",
+				"seoTitle": "Automated code review with coding agents",
+				"seoDescription": "Review every pull request with Zuse Review, then send comments and failing checks back to an agent to fix.",
+				"title": "Every pull request, reviewed and fixed.",
+				"body": "Run Zuse Review on any pull request with your own Codex or Claude plan. Findings land on the right lines in GitHub, and an agent can fix them before a person looks.",
+				"steps": [
+					{
+						"title": "Open the pull request",
+						"body": "Yours, a teammate's, or one an agent wrote."
+					},
+					{
+						"title": "Review it",
+						"body": "Findings with severity, file and lines, posted to GitHub."
+					},
+					{
+						"title": "Fix it",
+						"body": "Send findings and red checks back to the agent."
+					}
+				],
+				"faq": []
+			},
+			"migrations": {
+				"name": "Migrations",
+				"blurb": "Big refactors split across agents.",
+				"seoTitle": "Run large code migrations with coding agents",
+				"seoDescription": "Split a framework upgrade or a large refactor into threads, run them in parallel, and review one pull request at a time.",
+				"title": "Big migrations, in small pull requests.",
+				"body": "Give a Zapper the migration. It splits the work by package or folder, runs each part on its own agent and worktree, and hands you pull requests small enough to review.",
+				"steps": [
+					{
+						"title": "Describe the migration",
+						"body": "The upgrade, the rules, and what done looks like."
+					},
+					{
+						"title": "It's split into threads",
+						"body": "One per package, folder or route, each on its own branch."
+					},
+					{
+						"title": "Review piece by piece",
+						"body": "Merge each pull request when its checks pass."
+					}
+				],
+				"faq": []
+			},
+			"maintenance": {
+				"name": "Repo maintenance",
+				"blurb": "Upgrades and flaky tests on a schedule.",
+				"seoTitle": "Automate repo maintenance with coding agents",
+				"seoDescription": "Dependency upgrades, flaky tests, lint fixes and docs, done by agents on a schedule and opened as pull requests.",
+				"title": "The chores get done on their own.",
+				"body": "Dependency upgrades, flaky tests, lint warnings and stale docs. Put them on a schedule and review the pull requests with your morning coffee.",
+				"steps": [
+					{
+						"title": "Save the chore",
+						"body": "Write it once as an automation."
+					},
+					{
+						"title": "Pick a schedule",
+						"body": "Every weekday, every Monday, or every hour."
+					},
+					{
+						"title": "Review the result",
+						"body": "A pull request, or a note that nothing needed doing."
+					}
+				],
+				"faq": []
+			},
+			"mobile-qa": {
+				"name": "Mobile app QA",
+				"blurb": "Agents that tap through your app.",
+				"seoTitle": "Mobile app QA with coding agents",
+				"seoDescription": "Agents build your iOS or Android app, install it on a simulator or cloud phone, tap through the change and attach screenshots.",
+				"title": "Agents that test the app, not just the code.",
+				"body": "After a change, the agent installs your build on a simulator or a Revyl cloud phone, taps through the screen it changed, and attaches screenshots to the chat.",
+				"steps": [
+					{
+						"title": "Make the change",
+						"body": "Any agent, in its own worktree."
+					},
+					{
+						"title": "Install and tap",
+						"body": "On a local simulator or a cloud iPhone or Android."
+					},
+					{
+						"title": "See the screenshots",
+						"body": "Before you open the pull request."
+					}
+				],
+				"faq": []
+			},
+			"ship-from-anywhere": {
+				"name": "Ship from anywhere",
+				"blurb": "Laptop to cloud to phone, one chat.",
+				"seoTitle": "Ship code from anywhere with coding agents",
+				"seoDescription": "Start a task on your laptop, move it to Zuse Cloud, and approve and merge from your phone.",
+				"title": "Start at your desk, merge from the train.",
+				"body": "Start a task on your laptop and move it to Zuse Cloud when you leave. Follow along on your phone, answer when an agent asks, and merge when it's ready.",
+				"steps": [
+					{
+						"title": "Start on your laptop",
+						"body": "Any agent, any repo."
+					},
+					{
+						"title": "Move it to the cloud",
+						"body": "The chat and its changes move to a cloud computer."
+					},
+					{
+						"title": "Finish on your phone",
+						"body": "Approve, comment and merge from iPhone or Android."
+					}
+				],
+				"faq": []
+			}
+		}
+	},
+	"stories": {
+		"product": {
+			"parallel-agents": {
+				"lead": "One agent at a time means you wait on every task. Run several in the same checkout and they overwrite each other's files. Zuse gives every task its own branch and worktree, so you can start the next one while the last one is still thinking.",
+				"stories": [
+					{
+						"title": "Start the next task without waiting",
+						"body": "Each task gets its own branch and worktree, so three agents can work on one repo at the same time.",
+						"scene": {
+							"title": "acme/web",
+							"meta": "3 running",
+							"rows": [
+								{
+									"label": "Fix the login redirect loop",
+									"detail": "zuse/fix-login",
+									"value": "Working"
+								},
+								{
+									"label": "Move billing to the v2 API",
+									"detail": "zuse/billing-v2",
+									"value": "Working"
+								},
+								{
+									"label": "Dark mode tokens",
+									"detail": "zuse/dark-tokens",
+									"value": "Ready"
+								}
+							]
+						}
+					},
+					{
+						"title": "No agent touches another's files",
+						"body": "Worktrees keep every change apart until you decide what to merge.",
+						"scene": {
+							"title": "Changed files",
+							"meta": "zuse/billing-v2",
+							"rows": [
+								{
+									"label": "billing/client.ts",
+									"value": "+142 −96"
+								},
+								{
+									"label": "billing/invoices.ts",
+									"value": "+88 −61"
+								},
+								{
+									"label": "webhooks/stripe.ts",
+									"value": "+31 −12"
+								}
+							],
+							"foot": "main is untouched until you merge."
+						}
+					},
+					{
+						"title": "Pick the right agent for each job",
+						"body": "Use Claude Code for one task and Codex for the next, signed in with plans you already pay for.",
+						"scene": {
+							"title": "New task",
+							"messages": [
+								{
+									"text": "Codex for the API move, Claude for the UI."
+								},
+								{
+									"text": "On it. Mapping the 14 call sites first."
+								},
+								{
+									"text": "Starting on the settings screen."
+								}
+							]
+						}
+					},
+					{
+						"title": "Review each one on its own",
+						"body": "Every task ends in its own diff and its own pull request, small enough to read.",
+						"scene": {
+							"title": "Ready for review",
+							"rows": [
+								{
+									"label": "Dark mode tokens",
+									"detail": "#481 · 6 files",
+									"value": "Checks pass"
+								},
+								{
+									"label": "Fix the login redirect loop",
+									"detail": "#482 · 3 files",
+									"value": "Checks pass"
+								},
+								{
+									"label": "Move billing to the v2 API",
+									"detail": "Tests running",
+									"value": "Working"
+								}
+							]
+						}
+					}
+				]
+			},
+			"cloud": {
+				"lead": "Agents run for hours, and a laptop closes, sleeps or loses Wi-Fi. Zuse Cloud gives each task its own Linux computer with your repo and setup, so work carries on without you and the pull request is waiting when you're back.",
+				"stories": [
+					{
+						"title": "Assign it where the work already is",
+						"body": "Tag @zuse in Slack or Linear and a cloud computer picks the task up.",
+						"scene": {
+							"title": "#eng-web",
+							"meta": "Slack",
+							"messages": [
+								{
+									"text": "@zuse uploads over 10 MB return a 500, can you fix it?"
+								},
+								{
+									"text": "Started on a cloud computer with Claude Code."
+								},
+								{
+									"text": "Opened #482. Streams the body now, tests pass.",
+									"tag": "PR ready"
+								}
+							]
+						}
+					},
+					{
+						"title": "A fresh computer for every task",
+						"body": "Your repo is cloned, setup runs and secrets are loaded. Nothing is shared between tasks.",
+						"scene": {
+							"title": "Cloud computer",
+							"meta": "fix-uploads",
+							"rows": [
+								{
+									"label": "Cloned acme/web",
+									"value": "Done"
+								},
+								{
+									"label": "Ran setup",
+									"detail": "pnpm install · db migrate",
+									"value": "Done"
+								},
+								{
+									"label": "Claude Code is working",
+									"value": "12 min"
+								}
+							]
+						}
+					},
+					{
+						"title": "Close the laptop, keep going",
+						"body": "Move a chat from your machine to the cloud mid-task. The changes and transcript come along.",
+						"scene": {
+							"title": "Upgrade to React 19",
+							"meta": "This Mac → Cloud",
+							"messages": [
+								{
+									"text": "Heading out. Move this to the cloud."
+								},
+								{
+									"text": "Moved with 3 changed files. Still running."
+								},
+								{
+									"text": "Build and tests pass. Opened #490."
+								}
+							]
+						}
+					},
+					{
+						"title": "See it running before you merge",
+						"body": "Open a live preview from the agent's computer and click through the change yourself.",
+						"scene": {
+							"title": "Previews",
+							"rows": [
+								{
+									"label": "web",
+									"detail": "pr-482 · port 3000",
+									"value": "Live"
+								},
+								{
+									"label": "storybook",
+									"detail": "pr-482 · port 6006",
+									"value": "Live"
+								},
+								{
+									"label": "api",
+									"detail": "Sleeping",
+									"value": "Wake"
+								}
+							]
+						}
+					}
+				]
+			},
+			"automations": {
+				"lead": "A lot of engineering work is the same task on a timer: triage last night's errors, bump dependencies, answer the same Slack question. Save it once as an automation and Zuse runs it on a schedule or an event, then tells you what happened.",
+				"stories": [
+					{
+						"title": "Every weekday before standup",
+						"body": "Schedule a task and an agent runs it in a fresh workspace, whether or not you're at your desk.",
+						"scene": {
+							"title": "Triage overnight errors",
+							"meta": "Every weekday · 9:00",
+							"rows": [
+								{
+									"label": "Mon 9:00",
+									"detail": "2 issues fixed, 1 needs you",
+									"value": "Done"
+								},
+								{
+									"label": "Tue 9:00",
+									"detail": "Nothing new",
+									"value": "Done"
+								},
+								{
+									"label": "Wed 9:00",
+									"detail": "Reading 4 new errors",
+									"value": "Running"
+								}
+							]
+						}
+					},
+					{
+						"title": "Slack questions become runs",
+						"body": "Point an automation at a channel. New messages start a run, and the answer goes back to the thread.",
+						"scene": {
+							"title": "#support-eng",
+							"messages": [
+								{
+									"text": "Customer says CSV export drops the last row."
+								},
+								{
+									"text": "Reproduced it. Off-by-one in the paginator."
+								},
+								{
+									"text": "Fix and test in #503.",
+									"tag": "PR ready"
+								}
+							]
+						}
+					},
+					{
+						"title": "Start runs from your own systems",
+						"body": "Each automation can have a private webhook, so a deploy, an alert or a script can kick it off.",
+						"scene": {
+							"title": "Triggers",
+							"rows": [
+								{
+									"label": "Schedule",
+									"detail": "Every weekday at 9:00",
+									"value": "On"
+								},
+								{
+									"label": "Webhook",
+									"detail": "POST /hooks/…/triage",
+									"value": "On"
+								},
+								{
+									"label": "GitHub event",
+									"detail": "Issue labeled bug",
+									"value": "On"
+								}
+							]
+						}
+					},
+					{
+						"title": "Every run, kept",
+						"body": "See what each run did, what it cost and what it changed. Cancel one any time.",
+						"scene": {
+							"title": "Run history",
+							"meta": "Dependency upgrades",
+							"rows": [
+								{
+									"label": "Bumped 6 packages",
+									"detail": "Opened #511",
+									"value": "Done"
+								},
+								{
+									"label": "Nothing to update",
+									"detail": "No changes",
+									"value": "Done"
+								},
+								{
+									"label": "Vite 7 broke 2 tests",
+									"detail": "Fixed, opened #498",
+									"value": "Done"
+								}
+							]
+						}
+					}
+				]
+			},
+			"zappers": {
+				"lead": "Big goals don't fit in one chat. You end up splitting the work by hand, babysitting five agents and losing track of who's stuck. A Zapper does the splitting and the babysitting, and only pulls you in when a thread needs a decision.",
+				"stories": [
+					{
+						"title": "One goal, split into threads",
+						"body": "Give a Zapper the goal. It plans the threads and hands each one to an agent.",
+						"scene": {
+							"title": "Ship the Q4 roadmap",
+							"meta": "4 threads",
+							"rows": [
+								{
+									"label": "Search filters by date range",
+									"value": "2 PRs"
+								},
+								{
+									"label": "Offline mode in the iOS app",
+									"value": "Working"
+								},
+								{
+									"label": "Invite teammates in onboarding",
+									"value": "Needs you"
+								},
+								{
+									"label": "Rate limit headers on the API",
+									"value": "Working"
+								}
+							]
+						}
+					},
+					{
+						"title": "It asks instead of guessing",
+						"body": "When a thread hits a real decision, it waits for you. Everything else keeps moving.",
+						"scene": {
+							"title": "Invite teammates in onboarding",
+							"messages": [
+								{
+									"text": "Should invites expire? The spec doesn't say.",
+									"tag": "Needs you"
+								},
+								{
+									"text": "Yes, after 7 days. Admins can resend."
+								},
+								{
+									"text": "Got it. Adding expiry and a resend button."
+								}
+							]
+						}
+					},
+					{
+						"title": "Rules and notes it remembers",
+						"body": "Give each Zapper its own rules, so every thread follows how your team works.",
+						"scene": {
+							"title": "Zapper rules",
+							"rows": [
+								{
+									"label": "One pull request per thread"
+								},
+								{
+									"label": "Run pnpm test before opening a PR"
+								},
+								{
+									"label": "Ask before changing the database schema"
+								}
+							]
+						}
+					},
+					{
+						"title": "Pull requests, not a pile",
+						"body": "Each thread ends in a pull request you can review and merge on its own.",
+						"scene": {
+							"title": "Ship the Q4 roadmap",
+							"meta": "6 of 9 merged",
+							"rows": [
+								{
+									"label": "Date range filter",
+									"detail": "#471",
+									"value": "Merged"
+								},
+								{
+									"label": "Saved searches",
+									"detail": "#476",
+									"value": "Merged"
+								},
+								{
+									"label": "Rate limit headers",
+									"detail": "#488",
+									"value": "In review"
+								}
+							]
+						}
+					}
+				]
+			},
+			"mobile": {
+				"lead": "Agents finish at odd times, often right after you've walked away. The Zuse app on iPhone and Android tells you when a run is done or stuck, so you can answer, review and merge from wherever you are.",
+				"stories": [
+					{
+						"title": "Know the moment it's ready",
+						"body": "Get a notification when a run finishes or an agent needs you, and nothing else.",
+						"scene": {
+							"title": "Notifications",
+							"rows": [
+								{
+									"label": "Fix uploads over 10 MB",
+									"detail": "Opened #482",
+									"value": "Ready"
+								},
+								{
+									"label": "Billing v2",
+									"detail": "Wants to run a migration",
+									"value": "Needs you"
+								}
+							]
+						}
+					},
+					{
+						"title": "Answer from anywhere",
+						"body": "Approve a command or answer a question in the same chat you started on your desk.",
+						"scene": {
+							"title": "Billing v2",
+							"meta": "iPhone",
+							"messages": [
+								{
+									"text": "Run the invoices migration on staging?",
+									"tag": "Needs you"
+								},
+								{
+									"text": "Yes, staging only."
+								},
+								{
+									"text": "Done. 1,204 rows migrated, no errors."
+								}
+							]
+						}
+					},
+					{
+						"title": "Watch it work",
+						"body": "Follow the live transcript with every command, diff and file.",
+						"scene": {
+							"title": "Fix uploads over 10 MB",
+							"meta": "Live",
+							"rows": [
+								{
+									"label": "Read 12 files",
+									"value": "Done"
+								},
+								{
+									"label": "Streamed the request body",
+									"value": "Done"
+								},
+								{
+									"label": "Running tests",
+									"value": "Working"
+								}
+							]
+						}
+					},
+					{
+						"title": "Merge without a laptop",
+						"body": "Read the summary, check the diff and merge the pull request from your phone.",
+						"scene": {
+							"title": "#482 Fix uploads over 10 MB",
+							"rows": [
+								{
+									"label": "Tests",
+									"value": "Passed"
+								},
+								{
+									"label": "CI",
+									"value": "Passed"
+								},
+								{
+									"label": "Squash and merge",
+									"value": "Merged"
+								}
+							]
+						}
+					}
+				]
+			},
+			"teams": {
+				"lead": "When agents run on one person's laptop, the rest of the team can't see the work, help steer it or pick it up. A team workspace puts chats, setup and cloud minutes in one shared place, while each chat stays private until you share it.",
+				"stories": [
+					{
+						"title": "Share a chat, steer it together",
+						"body": "Share a chat as view or edit. Teammates can watch, comment and steer while it runs.",
+						"scene": {
+							"title": "Fix 500 on large uploads",
+							"meta": "Shared",
+							"messages": [
+								{
+									"text": "Uploads over 10 MB return a 500."
+								},
+								{
+									"text": "Streaming the body now. Tests next."
+								},
+								{
+									"text": "Cover zero-byte files too.",
+									"tag": "Steered"
+								}
+							]
+						}
+					},
+					{
+						"title": "Pick up where a teammate left off",
+						"body": "You sign off, the agent keeps working on a cloud computer, and whoever is around next replies.",
+						"scene": {
+							"title": "Fix 500 on large uploads",
+							"meta": "Running · 14h",
+							"messages": [
+								{
+									"text": "Signing off. Keep going on the tests."
+								},
+								{
+									"text": "All 214 tests pass. Opened #482."
+								},
+								{
+									"text": "Morning, I'll take #482 from here."
+								}
+							]
+						}
+					},
+					{
+						"title": "Set it up once for everyone",
+						"body": "Machine setup, secrets, plugins and instructions live in the workspace, not on someone's laptop.",
+						"scene": {
+							"title": "Acme workspace",
+							"meta": "Shared setup",
+							"rows": [
+								{
+									"label": "Machine recipe",
+									"detail": "Node 22 · Postgres 16",
+									"value": "v4"
+								},
+								{
+									"label": "Plugins",
+									"detail": "GitHub, Linear, Sentry",
+									"value": "Shared"
+								},
+								{
+									"label": "Secrets",
+									"detail": "6 shared, 2 personal",
+									"value": "Set"
+								}
+							]
+						}
+					},
+					{
+						"title": "One pool of minutes",
+						"body": "Cloud usage is split by who sent each message, with an optional monthly limit per person.",
+						"scene": {
+							"title": "Minutes this month",
+							"meta": "No seat charge",
+							"rows": [
+								{
+									"label": "Maya",
+									"detail": "Owner",
+									"value": "38%"
+								},
+								{
+									"label": "Jun",
+									"detail": "Developer",
+									"value": "24%"
+								},
+								{
+									"label": "Ana",
+									"detail": "Member · limit 10,000",
+									"value": "12%"
+								}
+							]
+						}
+					}
+				]
+			},
+			"review": {
+				"lead": "An agent can write a lot of code quickly, and reading it all becomes the slow part. Zuse puts the diff, a review and the fixes in one place, so you only spend time on the parts that matter.",
+				"stories": [
+					{
+						"title": "Read the change, not the noise",
+						"body": "Every changed file with the agent's summary next to it. Pick what goes in the commit.",
+						"scene": {
+							"title": "Fix the login redirect loop",
+							"meta": "3 files",
+							"rows": [
+								{
+									"label": "auth/session.ts",
+									"value": "+24 −9"
+								},
+								{
+									"label": "routes/login.tsx",
+									"value": "+11 −4"
+								},
+								{
+									"label": "auth/session.test.ts",
+									"value": "+38"
+								}
+							]
+						}
+					},
+					{
+						"title": "A second opinion on every change",
+						"body": "Zuse Review checks the pull request with your own Codex or Claude plan.",
+						"scene": {
+							"title": "Zuse Review",
+							"meta": "#482",
+							"rows": [
+								{
+									"label": "Cookie is set before redirect check",
+									"detail": "auth/session.ts:41",
+									"value": "High"
+								},
+								{
+									"label": "Missing test for expired tokens",
+									"detail": "auth/session.test.ts",
+									"value": "Medium"
+								},
+								{
+									"label": "Unused import",
+									"detail": "routes/login.tsx:3",
+									"value": "Low"
+								}
+							]
+						}
+					},
+					{
+						"title": "Posted where your team reviews",
+						"body": "The Zuse GitHub App posts findings on the right lines, so everyone sees them.",
+						"scene": {
+							"title": "acme/web #482",
+							"meta": "GitHub",
+							"messages": [
+								{
+									"text": "1 high, 1 medium finding. See inline comments."
+								},
+								{
+									"text": "Good catch on the cookie order."
+								}
+							]
+						}
+					},
+					{
+						"title": "Findings go back to the agent",
+						"body": "Send review comments and red checks back to the agent, then merge when it's green.",
+						"scene": {
+							"title": "Fix the login redirect loop",
+							"messages": [
+								{
+									"text": "Fix the review findings."
+								},
+								{
+									"text": "Moved the redirect check and added the test."
+								},
+								{
+									"text": "Checks pass. Ready to merge.",
+									"tag": "Green"
+								}
+							]
+						}
+					}
+				]
+			},
+			"handoff": {
+				"lead": "Every agent has limits: a plan runs out of messages, a model gets stuck, or you want another opinion. Switching usually means pasting context into a new chat by hand. In Zuse you pick another agent and the plan, transcript and changed files come with it.",
+				"stories": [
+					{
+						"title": "Out of messages? Keep going",
+						"body": "Continue in another agent when one plan hits its limit. Nothing is lost.",
+						"scene": {
+							"title": "Migrate billing to v2",
+							"messages": [
+								{
+									"text": "You've reached your usage limit until 18:00.",
+									"tag": "Limit"
+								},
+								{
+									"text": "Continue in Codex."
+								},
+								{
+									"text": "Picked up the plan. Starting on step 4 of 6."
+								}
+							]
+						}
+					},
+					{
+						"title": "The context comes along",
+						"body": "The plan, the transcript and the changed files are attached for the next agent.",
+						"scene": {
+							"title": "Handing off to Codex",
+							"rows": [
+								{
+									"label": "Plan",
+									"detail": "6 steps, 3 done",
+									"value": "Attached"
+								},
+								{
+									"label": "Transcript",
+									"detail": "42 messages",
+									"value": "Attached"
+								},
+								{
+									"label": "Changed files",
+									"detail": "5 files",
+									"value": "Attached"
+								}
+							]
+						}
+					},
+					{
+						"title": "Ask another model to check",
+						"body": "Have a different agent read the work before you merge it.",
+						"scene": {
+							"title": "Second opinion",
+							"messages": [
+								{
+									"text": "Gemini, review what Codex changed."
+								},
+								{
+									"text": "Refunds skip the new webhook signature check."
+								},
+								{
+									"text": "Fixed and covered with a test."
+								}
+							]
+						}
+					},
+					{
+						"title": "Same branch, same files",
+						"body": "The next agent works in the same worktree, so there's nothing to merge between them.",
+						"scene": {
+							"title": "zuse/billing-v2",
+							"rows": [
+								{
+									"label": "Steps 1 to 3",
+									"value": "Done"
+								},
+								{
+									"label": "Steps 4 to 6",
+									"value": "Working"
+								}
+							]
+						}
+					}
+				]
+			},
+			"plugins": {
+				"lead": "The information an agent needs is spread across tools: the bug is in Linear, the discussion is in Slack, the stack trace is in Sentry. Plugins let agents read all of it before they start and report back in the same place.",
+				"stories": [
+					{
+						"title": "Tag @zuse on the issue",
+						"body": "Assign work from a Linear issue or a Slack thread. The agent reads it first.",
+						"scene": {
+							"title": "ENG-412 Checkout total ignores discount",
+							"meta": "Linear",
+							"messages": [
+								{
+									"text": "@zuse can you take this one?"
+								},
+								{
+									"text": "Read the issue and 3 comments. Starting now."
+								},
+								{
+									"text": "Fix in #507, moved the issue to In Review."
+								}
+							]
+						}
+					},
+					{
+						"title": "Context from every tool",
+						"body": "The ticket, the thread and the error are all in the agent's context before it writes a line.",
+						"scene": {
+							"title": "Context",
+							"rows": [
+								{
+									"label": "ENG-412",
+									"detail": "Checkout total ignores discount",
+									"value": "Read"
+								},
+								{
+									"label": "#checkout thread",
+									"detail": "8 messages",
+									"value": "Read"
+								},
+								{
+									"label": "Last 5 commits to cart.ts",
+									"value": "Read"
+								}
+							]
+						}
+					},
+					{
+						"title": "Bring your own tools",
+						"body": "Add MCP servers and skills, and share them with your team or keep them personal.",
+						"scene": {
+							"title": "Plugins",
+							"rows": [
+								{
+									"label": "GitHub",
+									"value": "Connected"
+								},
+								{
+									"label": "Notion",
+									"value": "Connected"
+								},
+								{
+									"label": "internal-docs",
+									"detail": "MCP server",
+									"value": "Connected"
+								}
+							]
+						}
+					},
+					{
+						"title": "Signed in once",
+						"body": "Connect each tool in settings. Zuse never asks for a password in chat.",
+						"scene": {
+							"title": "Connect Linear",
+							"rows": [
+								{
+									"label": "Linear",
+									"detail": "Read issues, update status",
+									"value": "Sign in"
+								}
+							],
+							"foot": "Opens Linear in your browser."
+						}
+					}
+				]
+			},
+			"computer-use": {
+				"lead": "Some changes can't be checked from the terminal: a button that doesn't respond, a dialog that renders wrong. With computer use, the agent opens the app on your Mac and checks its own work, while you watch and stay in control.",
+				"stories": [
+					{
+						"title": "Check the change in the real app",
+						"body": "The agent opens the app, clicks through the change and tells you what it saw.",
+						"scene": {
+							"title": "Fix the discount total",
+							"meta": "Computer use on",
+							"messages": [
+								{
+									"text": "Opened checkout in Safari, applied SPRING."
+								},
+								{
+									"text": "Total shows $38.40, matches the discount.",
+									"tag": "Checked"
+								}
+							]
+						}
+					},
+					{
+						"title": "Off until you turn it on",
+						"body": "Allow it for the next message or the whole chat. It switches off when the turn ends.",
+						"scene": {
+							"title": "Computer use",
+							"rows": [
+								{
+									"label": "Off",
+									"detail": "No access to your screen"
+								},
+								{
+									"label": "Next message",
+									"detail": "Ends when this turn ends",
+									"value": "Selected"
+								},
+								{
+									"label": "Keep on in this chat",
+									"detail": "Until you turn it off"
+								}
+							]
+						}
+					},
+					{
+						"title": "You approve what it does",
+						"body": "Approve actions one by one, or let a reviewer approve routine clicks for you.",
+						"scene": {
+							"title": "Approval",
+							"messages": [
+								{
+									"text": "Open System Settings › Notifications?",
+									"tag": "Needs you"
+								},
+								{
+									"text": "Approved."
+								}
+							]
+						}
+					},
+					{
+						"title": "Watch it live, stop it any time",
+						"body": "A floating preview shows the window it's using. Press Escape to stop.",
+						"scene": {
+							"title": "Preview",
+							"meta": "Safari · checkout",
+							"rows": [
+								{
+									"label": "Clicked “Apply code”",
+									"value": "Done"
+								},
+								{
+									"label": "Typed SPRING",
+									"value": "Done"
+								},
+								{
+									"label": "Clicking “Pay $38.40”",
+									"value": "Now"
+								}
+							]
+						}
+					}
+				]
+			},
+			"simulators": {
+				"lead": "Mobile changes are only done when they work on a device, and setting up simulators and test phones takes time. Agents in Zuse install your build on a local simulator or a Revyl cloud phone, tap through it and show you screenshots.",
+				"stories": [
+					{
+						"title": "Any phone, local or in the cloud",
+						"body": "Pick a simulator on your Mac or any iPhone and Android model from Revyl's cloud.",
+						"scene": {
+							"title": "Device",
+							"rows": [
+								{
+									"label": "iPhone 16",
+									"detail": "iOS 26.2",
+									"value": "Revyl cloud"
+								},
+								{
+									"label": "Pixel 9",
+									"detail": "Android 15",
+									"value": "Revyl cloud"
+								},
+								{
+									"label": "iPhone 16 Pro",
+									"detail": "iOS 26.2",
+									"value": "This Mac"
+								}
+							]
+						}
+					},
+					{
+						"title": "It installs and taps through",
+						"body": "The agent installs the build, launches it and taps through the screen it changed.",
+						"scene": {
+							"title": "Test the new sign-in",
+							"meta": "iPhone 16",
+							"rows": [
+								{
+									"label": "Installed build 482",
+									"value": "Done"
+								},
+								{
+									"label": "Typed email and password",
+									"value": "Done"
+								},
+								{
+									"label": "Tapped Sign in",
+									"value": "Done"
+								}
+							]
+						}
+					},
+					{
+						"title": "Screenshots in the chat",
+						"body": "See what the agent saw next to the change, before you open the pull request.",
+						"scene": {
+							"title": "Test the new sign-in",
+							"messages": [
+								{
+									"text": "Sign-in works. The error state overlaps the keyboard."
+								},
+								{
+									"text": "Fixed the inset. Screenshot attached.",
+									"tag": "Checked"
+								}
+							]
+						}
+					},
+					{
+						"title": "No idle phones on the bill",
+						"body": "Cloud phones belong to one chat and stop when it closes.",
+						"scene": {
+							"title": "Cloud phones",
+							"rows": [
+								{
+									"label": "iPhone 16",
+									"detail": "Test the new sign-in",
+									"value": "Running"
+								},
+								{
+									"label": "Pixel 9",
+									"detail": "Chat closed",
+									"value": "Stopped"
+								}
+							]
+						}
+					}
+				]
+			}
+		},
+		"use-cases": {
+			"bug-fixing": {
+				"lead": "Most bugs sit in a queue because someone has to stop what they're doing, read the stack trace and find the line. With Zuse, an agent picks up the error the moment it comes in, works out the cause on its own branch, and hands you a fix with a test. Your job is to review it.",
+				"stories": [
+					{
+						"title": "The error reaches an agent first",
+						"body": "A new Sentry error starts a run, with the stack trace and the Linear issue already attached.",
+						"scene": {
+							"title": "TypeError in checkout totals",
+							"meta": "Sentry · 214 events",
+							"rows": [
+								{
+									"label": "Error received",
+									"detail": "cart.ts:88 · total is undefined",
+									"value": "09:02"
+								},
+								{
+									"label": "Linked issue",
+									"detail": "ENG-1432 · Checkout shows NaN",
+									"value": "Linked"
+								},
+								{
+									"label": "Run started",
+									"detail": "zuse/fix-checkout-totals",
+									"value": "Running"
+								}
+							]
+						}
+					},
+					{
+						"title": "It finds the cause, not just the line",
+						"body": "The agent reads the code around the crash and explains why it happens before it writes the fix.",
+						"scene": {
+							"title": "Fix checkout totals",
+							"meta": "Running · 6m",
+							"messages": [
+								{
+									"text": "Discounts set total to undefined when the cart is empty."
+								},
+								{
+									"text": "Guarded the empty cart and added a regression test."
+								}
+							]
+						}
+					},
+					{
+						"title": "Tested before you see it",
+						"body": "Your test suite runs on the branch, so the pull request shows up green or doesn't show up at all.",
+						"scene": {
+							"title": "zuse/fix-checkout-totals",
+							"meta": "+18 −3",
+							"rows": [
+								{
+									"label": "Regression test",
+									"detail": "empty cart with a discount",
+									"value": "Added"
+								},
+								{
+									"label": "Unit tests",
+									"value": "Passed"
+								},
+								{
+									"label": "Type check",
+									"value": "Passed"
+								},
+								{
+									"label": "Pull request",
+									"detail": "#618 · Fix NaN total on empty carts",
+									"value": "Opened"
+								}
+							]
+						}
+					},
+					{
+						"title": "The answer goes back where it started",
+						"body": "The thread that reported the bug hears about the fix, so nobody has to go looking for it.",
+						"scene": {
+							"title": "#support",
+							"messages": [
+								{
+									"text": "Customers see NaN at checkout with an empty cart."
+								},
+								{
+									"text": "Fixed in #618, with a test. Ready for review."
+								},
+								{
+									"text": "Merged, thanks.",
+									"tag": "Merged"
+								}
+							]
+						}
+					}
+				]
+			},
+			"code-review": {
+				"lead": "Pull requests wait for reviewers, and reviewers spend their time on things a careful second read would have caught. Zuse runs a review on your own plan, posts the findings on the right lines in GitHub, and can hand them straight back to an agent. People get to review the parts that need a person.",
+				"stories": [
+					{
+						"title": "A careful first pass on every pull request",
+						"body": "Press Review and Zuse reads the whole change, then lists findings with their severity, file and lines.",
+						"scene": {
+							"title": "Review #482 · Stream large uploads",
+							"meta": "3 findings",
+							"rows": [
+								{
+									"label": "Upload stream isn't closed on error",
+									"detail": "upload.ts · lines 41–58",
+									"value": "High"
+								},
+								{
+									"label": "Zero-byte files skip validation",
+									"detail": "validate.ts · line 12",
+									"value": "Medium"
+								},
+								{
+									"label": "Unused import",
+									"detail": "routes.ts · line 3",
+									"value": "Low"
+								}
+							]
+						}
+					},
+					{
+						"title": "Findings where your team already looks",
+						"body": "The Zuse GitHub App posts the review on the pull request, so comments sit next to the code they're about.",
+						"scene": {
+							"title": "#482 · Stream large uploads",
+							"messages": [
+								{
+									"text": "upload.ts:41 · close the stream when the write fails."
+								},
+								{
+									"text": "Good catch, that would leak file handles."
+								}
+							]
+						}
+					},
+					{
+						"title": "A different model checks the work",
+						"body": "Have the agent that didn't write the change review it, so the same blind spot doesn't pass twice.",
+						"scene": {
+							"title": "Who did what",
+							"rows": [
+								{
+									"label": "Wrote the change",
+									"detail": "zuse/stream-uploads",
+									"value": "Claude Code"
+								},
+								{
+									"label": "Reviewed it",
+									"detail": "3 findings",
+									"value": "Codex"
+								},
+								{
+									"label": "Final approval",
+									"value": "Maya"
+								}
+							]
+						}
+					},
+					{
+						"title": "Comments go back to be fixed",
+						"body": "Send findings and red checks back to the agent instead of leaving them in a queue for tomorrow.",
+						"scene": {
+							"title": "Stream large uploads",
+							"meta": "Fixing 2 findings",
+							"messages": [
+								{
+									"text": "Fix the two review findings, skip the import.",
+									"tag": "Sent back"
+								},
+								{
+									"text": "Both fixed. Tests pass, pushed to #482."
+								}
+							]
+						}
+					}
+				]
+			},
+			"migrations": {
+				"lead": "A big migration is rarely hard, just long. It touches hundreds of files, blocks other work for weeks and ends in a pull request nobody can review. Zuse splits it into small threads, runs them side by side in separate worktrees, and gives you pull requests you can actually read.",
+				"stories": [
+					{
+						"title": "One goal, split into pieces",
+						"body": "A Zapper turns the migration into threads by package or folder, each on its own branch.",
+						"scene": {
+							"title": "Move to React 19",
+							"meta": "5 threads",
+							"rows": [
+								{
+									"label": "packages/ui",
+									"detail": "zuse/react19-ui",
+									"value": "Done"
+								},
+								{
+									"label": "packages/forms",
+									"detail": "zuse/react19-forms",
+									"value": "Working"
+								},
+								{
+									"label": "apps/web",
+									"detail": "zuse/react19-web",
+									"value": "Working"
+								},
+								{
+									"label": "apps/admin",
+									"detail": "zuse/react19-admin",
+									"value": "Needs you"
+								}
+							]
+						}
+					},
+					{
+						"title": "Ambiguous cases come to you",
+						"body": "When the right answer is a judgment call, the thread asks instead of guessing in the code.",
+						"scene": {
+							"title": "apps/admin",
+							"meta": "Waiting on you",
+							"messages": [
+								{
+									"text": "The old chart library has no React 19 build.",
+									"tag": "Needs you"
+								},
+								{
+									"text": "Replace it, or keep this page on a wrapper?"
+								},
+								{
+									"text": "Replace it. Match the current colors."
+								}
+							]
+						}
+					},
+					{
+						"title": "Pull requests small enough to review",
+						"body": "Each thread ends in its own pull request, so you merge the migration piece by piece.",
+						"scene": {
+							"title": "Pull requests",
+							"rows": [
+								{
+									"label": "#701 · Move packages/ui to React 19",
+									"value": "Merged"
+								},
+								{
+									"label": "#702 · Move packages/forms to React 19",
+									"value": "Checks running"
+								},
+								{
+									"label": "#703 · Move apps/web to React 19",
+									"value": "Ready"
+								}
+							],
+							"foot": "Each one is a few hundred lines, not a few thousand."
+						}
+					},
+					{
+						"title": "More threads than your laptop could run",
+						"body": "Send the threads to Zuse Cloud and each one gets its own computer while you keep working.",
+						"scene": {
+							"title": "Move to React 19",
+							"meta": "Cloud",
+							"messages": [
+								{
+									"text": "Moving the rest to the cloud before I head out."
+								},
+								{
+									"text": "4 of 5 threads done. 1 waiting on Sam's answer."
+								}
+							]
+						}
+					}
+				]
+			},
+			"maintenance": {
+				"lead": "Dependency bumps, flaky tests and stale docs never feel urgent, so they pile up until they are. With Zuse you write each chore once as an automation, put it on a schedule, and review the result with your morning coffee.",
+				"stories": [
+					{
+						"title": "Chores on a schedule",
+						"body": "Each chore is a saved task with an agent, a project and a time to run.",
+						"scene": {
+							"title": "Automations",
+							"rows": [
+								{
+									"label": "Upgrade dependencies",
+									"detail": "Every Monday at 8:00",
+									"value": "Active"
+								},
+								{
+									"label": "Find flaky tests",
+									"detail": "Every weekday at 7:00",
+									"value": "Active"
+								},
+								{
+									"label": "Update docs after merges",
+									"detail": "On push to main",
+									"value": "Active"
+								}
+							]
+						}
+					},
+					{
+						"title": "Upgrades that explain themselves",
+						"body": "The agent bumps versions, fixes what breaks and tells you why each change was needed.",
+						"scene": {
+							"title": "Upgrade dependencies",
+							"meta": "Monday 08:00",
+							"messages": [
+								{
+									"text": "Bumped 9 packages. One breaking change in the router."
+								},
+								{
+									"text": "Updated 4 route files for the new API. Tests pass."
+								}
+							]
+						}
+					},
+					{
+						"title": "The cause, not another retry",
+						"body": "Flaky tests get a real fix instead of a retry that hides the problem for another month.",
+						"scene": {
+							"title": "Find flaky tests",
+							"messages": [
+								{
+									"text": "auth.spec fails 1 in 20: two tests share one user."
+								},
+								{
+									"text": "Gave each test its own user. 200 runs, 0 failures."
+								},
+								{
+									"text": "Finally. Merging.",
+									"tag": "Approved"
+								}
+							]
+						}
+					},
+					{
+						"title": "Every run is kept",
+						"body": "See what each run did, what it cost and its output, or cancel one that's taking too long.",
+						"scene": {
+							"title": "Run history",
+							"meta": "Upgrade dependencies",
+							"rows": [
+								{
+									"label": "Monday, Dec 7",
+									"detail": "Opened #688",
+									"value": "Done"
+								},
+								{
+									"label": "Monday, Nov 30",
+									"detail": "Nothing needed upgrading",
+									"value": "Done"
+								},
+								{
+									"label": "Monday, Nov 23",
+									"detail": "Opened #651",
+									"value": "Done"
+								}
+							]
+						}
+					}
+				]
+			},
+			"mobile-qa": {
+				"lead": "A mobile change isn't done when the code compiles; someone still has to install the build and tap through the screen. Zuse lets the agent do that itself, on a local simulator or a Revyl cloud phone, and attach screenshots of what it saw before you open the pull request.",
+				"stories": [
+					{
+						"title": "Pick any phone",
+						"body": "Use a simulator on your Mac, or any iPhone or Android model from Revyl's cloud.",
+						"scene": {
+							"title": "Devices",
+							"rows": [
+								{
+									"label": "iPhone 16",
+									"detail": "iOS 26.2",
+									"value": "Revyl cloud"
+								},
+								{
+									"label": "Pixel 9",
+									"detail": "Android 15",
+									"value": "Revyl cloud"
+								},
+								{
+									"label": "iPhone 16 Pro",
+									"detail": "iOS 26.2",
+									"value": "This Mac"
+								}
+							]
+						}
+					},
+					{
+						"title": "The agent installs and taps through",
+						"body": "After the change, the agent installs your build, opens the screen it touched and tries it.",
+						"scene": {
+							"title": "Fix the sign-in button on small phones",
+							"meta": "iPhone 16",
+							"messages": [
+								{
+									"text": "Installed the build and opened Sign in."
+								},
+								{
+									"text": "Tapped Sign in with the keyboard open. It works now."
+								}
+							]
+						}
+					},
+					{
+						"title": "Proof in the chat",
+						"body": "Screenshots of the screen that changed land next to the diff, so you can see the fix.",
+						"scene": {
+							"title": "What the agent checked",
+							"rows": [
+								{
+									"label": "Sign in, keyboard open",
+									"detail": "iPhone 16 · screenshot",
+									"value": "Passed"
+								},
+								{
+									"label": "Sign in, dark mode",
+									"detail": "iPhone 16 · screenshot",
+									"value": "Passed"
+								},
+								{
+									"label": "Sign in, Android",
+									"detail": "Pixel 9 · screenshot",
+									"value": "Passed"
+								}
+							]
+						}
+					},
+					{
+						"title": "No device lab to look after",
+						"body": "Cloud phones start for the chat and stop when it ends, so nothing sits idle.",
+						"scene": {
+							"title": "Fix the sign-in button on small phones",
+							"messages": [
+								{
+									"text": "Looks right on both. Ship it."
+								},
+								{
+									"text": "Chat closed. Cloud phones stopped.",
+									"tag": "Stopped"
+								}
+							]
+						}
+					}
+				]
+			},
+			"ship-from-anywhere": {
+				"lead": "Agents work in the background, but most tools still need you at your desk to check in, answer a question or merge. With Zuse a task moves from your laptop to the cloud when you leave, and your phone gets the moments that need you.",
+				"stories": [
+					{
+						"title": "Start at your desk",
+						"body": "Kick off a task on your laptop with any agent, the same way you always do.",
+						"scene": {
+							"title": "Add CSV export to reports",
+							"meta": "This Mac",
+							"messages": [
+								{
+									"text": "Add CSV export to the reports page, with tests."
+								},
+								{
+									"text": "Planning it. Starting with the export endpoint."
+								}
+							]
+						}
+					},
+					{
+						"title": "Move it to the cloud when you leave",
+						"body": "The chat and its changes move to a cloud computer, so closing the laptop doesn't stop the work.",
+						"scene": {
+							"title": "Add CSV export to reports",
+							"rows": [
+								{
+									"label": "Packed the chat and its changes",
+									"value": "Done"
+								},
+								{
+									"label": "Started a cloud computer",
+									"value": "Done"
+								},
+								{
+									"label": "Codex keeps working",
+									"detail": "zuse/csv-export",
+									"value": "Running"
+								}
+							]
+						}
+					},
+					{
+						"title": "Your phone gets the questions",
+						"body": "When the agent needs a decision, you get a notification and answer it from wherever you are.",
+						"scene": {
+							"title": "Add CSV export to reports",
+							"meta": "Cloud",
+							"messages": [
+								{
+									"text": "Include archived reports in the export?",
+									"tag": "Needs you"
+								},
+								{
+									"text": "No, only active ones."
+								}
+							]
+						}
+					},
+					{
+						"title": "Merge from the train",
+						"body": "Review the summary and the checks on your phone, then merge without opening a laptop.",
+						"scene": {
+							"title": "#714 · Add CSV export to reports",
+							"meta": "+164 −12",
+							"rows": [
+								{
+									"label": "Tests",
+									"value": "Passed"
+								},
+								{
+									"label": "Type check",
+									"value": "Passed"
+								},
+								{
+									"label": "Merged from iPhone",
+									"detail": "Maya · 19:05",
+									"value": "Merged"
+								}
+							]
+						}
+					}
+				]
+			}
+		}
+	},
+	"resources": {
+		"columns": [
+			{
+				"label": "Learn",
+				"items": [
+					{
+						"title": "Docs",
+						"blurb": "Set up Zuse and your agents."
+					},
+					{
+						"title": "Blog",
+						"blurb": "How we build, and what we learn."
+					},
+					{
+						"title": "Changelog",
+						"blurb": "Everything new, every release."
+					},
+					{
+						"title": "Compare agents",
+						"blurb": "Cloud coding agents, side by side."
+					}
+				]
+			},
+			{
+				"label": "Build",
+				"items": [
+					{
+						"title": "Developers",
+						"blurb": "The Zuse API and CLI."
+					},
+					{
+						"title": "GitHub",
+						"blurb": "Open source under AGPL-3.0."
+					},
+					{
+						"title": "Discord",
+						"blurb": "Talk to the team and other users."
+					}
+				]
+			}
+		]
+	},
+	"developers": {
+		"metaTitle": "Developer Resources",
+		"metaDescription": "Zuse developer documentation, OpenAPI specification, agent instructions, API availability, and local MCP integration details.",
+		"eyebrow": "For developers and agents",
+		"title": "Build with Zuse.",
+		"intro": "Documentation, contracts, and tools for working with the open-source agent workspace.",
+		"resourcesLabel": "Resources",
+		"notesLabel": "API availability",
+		"resources": [
+			{
+				"title": "Documentation",
+				"description": "Set up Zuse, configure repositories, and understand local workspace behavior.",
+				"label": "Read Zuse documentation"
+			},
+			{
+				"title": "OpenAPI specification",
+				"description": "Inspect the complete, typed contract for the public Zuse website API.",
+				"label": "Open openapi.json"
+			},
+			{
+				"title": "Agent instructions",
+				"description": "Read when an agent should use Zuse, how to discover resources, and current product boundaries.",
+				"label": "Open llms.txt"
+			},
+			{
+				"title": "Source code",
+				"description": "Explore Zuse’s source code and integration documentation.",
+				"label": "View source code"
+			}
+		],
+		"notes": [
+			{
+				"title": "Public API",
+				"body": "The public web API currently contains one endpoint for registering Zuse Cloud interest. It does not expose repositories or sessions."
+			},
+			{
+				"title": "Authentication",
+				"body": "The waitlist endpoint requires no authentication. Agent-provider credentials remain in each developer's local tools and are not part of the public web API."
+			},
+			{
+				"title": "Webhooks",
+				"body": "Zuse does not currently publish a webhook API. Any future webhook contract will be added to the OpenAPI specification first."
+			}
+		]
+	}
+}

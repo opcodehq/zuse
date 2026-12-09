@@ -1,0 +1,348 @@
+/* Tiles: the one card system for the landing page.
+ *
+ * Every feature card on the page is built from these pieces, so they all share
+ * one look: a soft filled surface on the page, no outlines, no shadows, and
+ * separation that comes from the gap between tiles.
+ *
+ *   .tiles          A grid of tiles with the standard gap. Add a layout class
+ *                   (.tiles-4 for four across, .tiles-bento for the 3/2 split).
+ *   .tile           One card: a single filled surface, one radius, one padding.
+ *   .tile-copy      The words, always at the top: a title and one sentence.
+ *   .tile-art       The picture under the copy. Fills the rest of the tile and
+ *                   may bleed off the tile's bottom and sides; never boxed in.
+ *
+ * Inside a picture, structure comes from fills, never from borders:
+ *
+ *   .fill           A quiet inset fill (a row, a node, a code block).
+ *   .fill[data-lit] The lit state: the accent tint, for what the story is about.
+ *   .raised         An opaque surface, for small objects like app marks.
+ *
+ * Tokens live on :root so demos can use them directly (var(--tile-fill)).
+ */
+
+:root {
+	--tile: #e9e9e4;
+	--tile-fill: rgb(13 13 14 / 0.05);
+	--tile-fill-strong: rgb(13 13 14 / 0.08);
+	--tile-raised: #ffffff;
+	--tile-lit: rgb(132 204 22 / 0.18);
+	--tile-lit-ink: #3f6212;
+	--tile-ok: #16a34a;
+	--tile-wait: #b45309;
+	--tile-radius: 24px;
+	--tile-pad: 28px;
+	--tile-gap: 12px;
+}
+.dark {
+	--tile: #131413;
+	--tile-fill: rgb(255 255 255 / 0.05);
+	--tile-fill-strong: rgb(255 255 255 / 0.08);
+	--tile-raised: #1f201f;
+	--tile-lit: rgb(163 230 53 / 0.14);
+	--tile-lit-ink: #d9f99d;
+	--tile-ok: #4ade80;
+	--tile-wait: #fbbf24;
+}
+
+/* ---------- The grid ---------- */
+.tiles {
+	display: grid;
+	gap: var(--tile-gap);
+}
+@media (min-width: 640px) {
+	.tiles-4 {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+}
+@media (min-width: 1024px) {
+	.tiles-4 {
+		grid-template-columns: repeat(4, minmax(0, 1fr));
+	}
+}
+/* Two rows that alternate a wide and a narrow tile: 3/5 + 2/5, then 2/5 + 3/5 */
+@media (min-width: 900px) {
+	.tiles-bento {
+		grid-template-columns: repeat(5, minmax(0, 1fr));
+	}
+	.tiles-bento > :nth-child(4n + 1),
+	.tiles-bento > :nth-child(4n + 4) {
+		grid-column: span 3;
+	}
+	.tiles-bento > :nth-child(4n + 2),
+	.tiles-bento > :nth-child(4n + 3) {
+		grid-column: span 2;
+	}
+}
+
+/* ---------- One tile ---------- */
+.tile {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	overflow: hidden;
+	border-radius: var(--tile-radius);
+	background: var(--tile);
+	color: var(--ink-2);
+}
+.tile-copy {
+	padding: var(--tile-pad) var(--tile-pad) 0;
+}
+.tile-copy h3 {
+	color: var(--ink);
+	font-size: 19px;
+	font-weight: 500;
+	letter-spacing: -0.02em;
+	line-height: 1.3;
+}
+.tile-copy p {
+	max-width: 46ch;
+	margin-top: 6px;
+	color: var(--muted);
+	font-size: 15px;
+	line-height: 1.55;
+}
+.tile-art {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+}
+@media (max-width: 520px) {
+	:root {
+		--tile-pad: 22px;
+	}
+}
+
+/* ---------- Pieces inside a picture ---------- */
+.fill {
+	background: var(--tile-fill);
+	transition:
+		background 0.4s ease,
+		color 0.4s ease;
+}
+.fill[data-lit] {
+	background: var(--tile-lit);
+	color: var(--tile-lit-ink);
+}
+.raised {
+	background: var(--tile-raised);
+}
+
+/* ---------- Product tour (FeatureTabs.tsx) ----------
+   Tabs on the left as quiet rows; the chosen one sits on a fill with its body
+   and a progress bar for the time left. The demo crossfades on the right. */
+.tour {
+	display: grid;
+	gap: 32px;
+}
+@media (min-width: 1024px) {
+	.tour {
+		grid-template-columns: 340px minmax(0, 1fr);
+		align-items: start;
+		gap: 48px;
+	}
+}
+.tour-tabs {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+.tour-tab {
+	position: relative;
+	display: block;
+	overflow: hidden;
+	padding: 16px 20px;
+	border-radius: 16px;
+	color: var(--muted);
+	text-align: left;
+	transition:
+		background 0.3s ease,
+		color 0.2s ease;
+}
+.tour-tab:hover {
+	color: var(--ink);
+}
+.tour-tab[data-selected] {
+	background: var(--tile);
+	color: var(--ink);
+}
+.tour-title {
+	display: block;
+	font-size: 17px;
+	letter-spacing: -0.01em;
+}
+.tour-body {
+	display: grid;
+	grid-template-rows: 0fr;
+	opacity: 0;
+	transition:
+		grid-template-rows 0.35s cubic-bezier(0.2, 0.8, 0.2, 1),
+		opacity 0.25s ease;
+}
+.tour-body > span {
+	overflow: hidden;
+	color: var(--muted);
+	font-size: 15px;
+	line-height: 1.55;
+}
+.tour-tab[data-selected] .tour-body {
+	grid-template-rows: 1fr;
+	opacity: 1;
+}
+.tour-tab[data-selected] .tour-body > span {
+	padding-top: 6px;
+}
+.tour-track {
+	display: block;
+	height: 2px;
+	margin-top: 16px;
+	overflow: hidden;
+	border-radius: 2px;
+	background: var(--tile-fill-strong);
+}
+.tour-progress {
+	display: block;
+	height: 100%;
+	background: var(--ink);
+	transform-origin: left;
+	animation: tour-progress linear forwards;
+}
+@keyframes tour-progress {
+	from {
+		transform: scaleX(0);
+	}
+	to {
+		transform: scaleX(1);
+	}
+}
+.tour-panel {
+	overflow: hidden;
+	border-radius: var(--tile-radius);
+	background: var(--tile);
+}
+.tour-scene {
+	animation: tour-scene 0.45s ease both;
+}
+@keyframes tour-scene {
+	from {
+		opacity: 0;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.tour-track {
+		display: none;
+	}
+	.tour-scene {
+		animation: none;
+	}
+}
+
+/* ---------- "Yours, end to end" (Landing.astro) ----------
+   Four tiles from the grid above; each picture is a few filled rows. */
+.pillar-art {
+	display: flex;
+	align-items: flex-end;
+	min-height: 180px;
+	padding: 24px var(--tile-pad) var(--tile-pad);
+	font-size: 13px;
+}
+.pa-term {
+	display: grid;
+	gap: 2px;
+	width: 100%;
+	padding: 14px 16px;
+	border-radius: 14px;
+	color: var(--ink);
+	font-family: var(--font-mono);
+	font-size: 12px;
+	line-height: 1.6;
+}
+.pa-term > span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.pa-term b {
+	color: var(--accent-text);
+	font-weight: 500;
+}
+.pa-dim {
+	color: var(--faint);
+}
+.pa-ok {
+	color: var(--tile-ok);
+}
+.pa-receipt,
+.pa-tree {
+	display: grid;
+	gap: 6px;
+	width: 100%;
+}
+.pa-receipt > span,
+.pa-tree > span {
+	display: flex;
+	align-items: center;
+	gap: 9px;
+	min-width: 0;
+	height: 36px;
+	padding: 0 12px;
+	border-radius: 10px;
+	color: var(--ink);
+	white-space: nowrap;
+}
+.pa-receipt em,
+.pa-tree em {
+	margin-left: auto;
+	color: var(--faint);
+	font-size: 12px;
+	font-style: normal;
+}
+.pa-receipt [data-lit] em,
+.pa-tree [data-lit] em {
+	color: inherit;
+	font-weight: 500;
+}
+.pa-tree > span {
+	font-family: var(--font-mono);
+	font-size: 12px;
+}
+.pa-tree .pa-root {
+	height: 22px;
+	padding: 0 2px;
+	color: var(--muted);
+}
+.pa-platforms {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: 6px;
+	width: 100%;
+}
+.pa-platforms > span {
+	display: grid;
+	place-items: center;
+	height: 38px;
+	border-radius: 10px;
+	color: var(--ink);
+	font-weight: 500;
+}
+
+/* A tile that leads its set (the recommended plan): the lit tint over the tile */
+.tile-featured {
+	background: linear-gradient(var(--tile-lit), var(--tile-lit)), var(--tile);
+}
+
+/* "Soon" next to a feature that hasn't shipped (menus, product pages). */
+.soon-chip {
+	display: inline-flex;
+	align-items: center;
+	height: 20px;
+	margin-left: 8px;
+	padding: 0 7px;
+	border-radius: 6px;
+	background: var(--tile-lit);
+	color: var(--tile-lit-ink);
+	font-size: 11.5px;
+	font-weight: 500;
+	letter-spacing: 0;
+	vertical-align: middle;
+}

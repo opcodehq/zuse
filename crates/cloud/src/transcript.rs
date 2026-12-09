@@ -4,6 +4,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use sqlx::Row as _;
 use std::sync::Arc;
 
 pub const HEAD_LIMIT: usize = 1024 * 1024;
@@ -119,6 +120,26 @@ pub fn validate_upload(upload: &Upload, page: bool) -> Result<(), ApiError> {
     {
         return Err(ApiError::bad_request("unsupported_transcript_format"));
     }
+    match (
+        &upload.preserved_prefix_cursor,
+        upload.preserved_prefix_count,
+    ) {
+        (None, None) => {}
+        (Some(prev), Some(count))
+            if !page
+                && !prev.epoch.is_empty()
+                && prev.epoch.len() <= 512
+                && !prev.epoch.chars().any(char::is_control)
+                && safe(prev.version)
+                && (1..=1_000_000).contains(&count) => {}
+        _ => {
+            return Err(ApiError::bad_request(if page {
+                "invalid_transcript_message_page"
+            } else {
+                "invalid_transcript_checkpoint"
+            }));
+        }
+    }
     Ok(())
 }
 
@@ -219,21 +240,39 @@ impl Store {
             Some(value) => Some(value.as_bytes().to_vec()),
             None => reader.objects.get(&key).await?,
         };
-        let Some(bytes) = bytes else {
+        let synthesized = if bytes.is_none() && page && native {
+            self.synthesize_native_page_payload(
+                &access.owner_id,
+                id,
+                session,
+                generation,
+                &cursor,
+                before.expect("page query validated above"),
+                reader,
+            )
+            .await?
+        } else {
+            None
+        };
+        if let Some(bytes) = &bytes {
+            if (!page
+                && (metadata["ciphertext_sha256"] != digest(bytes)
+                    || metadata["ciphertext_bytes"].as_u64() != Some(bytes.len() as u64)))
+                || bytes.len() > if page { PAGE_LIMIT } else { HEAD_LIMIT }
+            {
+                return Err(ApiError::unavailable("cloud_transcript_integrity_failed"));
+            }
+        } else if synthesized.is_none() {
             return if page {
                 Ok(empty)
             } else {
                 Err(ApiError::unavailable("cloud_transcript_checkpoint_missing"))
             };
-        };
-        if (!page
-            && (metadata["ciphertext_sha256"] != digest(&bytes)
-                || metadata["ciphertext_bytes"].as_u64() != Some(bytes.len() as u64)))
-            || bytes.len() > if page { PAGE_LIMIT } else { HEAD_LIMIT }
-        {
-            return Err(ApiError::unavailable("cloud_transcript_integrity_failed"));
         }
-        let ciphertext = String::from_utf8(bytes).map_err(|_| invalid())?;
+        let stored_ciphertext = bytes
+            .map(String::from_utf8)
+            .transpose()
+            .map_err(|_| invalid())?;
         // Recheck sharing/deletion after object I/O before disclosing the transcript key.
         let current = self.workspace(access, id).await?;
         if matches!(current.row["state"].as_str(), Some("deleted" | "deleting"))
@@ -249,6 +288,17 @@ impl Store {
             .master
             .open_transcript_key(&access.owner_id, id, wrapped)
             .map_err(|_| ApiError::unavailable("cloud_transcript_key_unavailable"))?;
+        let ciphertext = match (stored_ciphertext, synthesized) {
+            (Some(c), _) => c,
+            (None, Some(payload)) => {
+                zuse_cloud_projection::TranscriptKey::parse(transcript_key.as_str())
+                    .map_err(|_| invalid())?
+                    .seal(id, session, &cursor, before, &payload)
+                    .map_err(|_| invalid())?
+                    .ciphertext
+            }
+            (None, None) => unreachable!("checked above"),
+        };
         let mut result = if page {
             json!({"page":{"cursor":cursor,"beforeSequence":before,"ciphertextSha256":digest(ciphertext.as_bytes()),"ciphertext":ciphertext,"transcriptKey":transcript_key.as_str()}})
         } else {
@@ -267,4 +317,152 @@ impl Store {
 }
 fn invalid() -> ApiError {
     ApiError::unavailable("cloud_transcript_metadata_invalid")
+}
+
+impl Store {
+    /// Synthesize a missing older R2 transcript page on-demand from PostgreSQL
+    /// when a runtime head deduplicated unchanged prefix pages.
+    async fn synthesize_native_page_payload(
+        &self,
+        owner: &str,
+        id: &str,
+        session: &str,
+        generation: i64,
+        cursor: &Cursor,
+        before: i64,
+        reader: &Reader,
+    ) -> Result<Option<Value>, ApiError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *tx)
+            .await?;
+        let table_present: bool = crate::db::schema::present_in(
+            &mut *tx,
+            "SELECT to_regclass('zuse_rust_task_history_messages') IS NOT NULL",
+        )
+        .await?;
+        if !table_present {
+            return Ok(None);
+        }
+        let cursor_str = format!("{generation}:{}:{}", cursor.epoch, cursor.version);
+        let records = sqlx::query(
+            "SELECT message_sequence,ciphertext FROM zuse_rust_task_history_messages WHERE workspace_id=$1 AND session_id=$2 AND message_sequence<=$3 AND projection_cursor=$4 ORDER BY message_sequence DESC LIMIT 64",
+        )
+        .bind(id)
+        .bind(session)
+        .bind(before)
+        .bind(&cursor_str)
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut next = before;
+        let mut bytes = 0usize;
+        let mut entries = Vec::new();
+        for record in records {
+            let sequence: i64 = record.get("message_sequence");
+            if sequence != next {
+                return Ok(None);
+            }
+            let ciphertext: &str = record.get("ciphertext");
+            if !entries.is_empty() && bytes + ciphertext.len() > 1024 * 1024 {
+                break;
+            }
+            let plain = reader
+                .master
+                .open_api(
+                    &crate::runtime::task_history::history_context(
+                        owner,
+                        id,
+                        session,
+                        Some(sequence),
+                    ),
+                    ciphertext,
+                )
+                .map_err(|_| invalid())?;
+            entries.push(serde_json::from_slice::<Value>(&plain).map_err(|_| invalid())?);
+            bytes += ciphertext.len();
+            next -= 1;
+        }
+        if entries.is_empty() {
+            return Ok(None);
+        }
+        entries.reverse();
+        let older = (next > 0).then_some(next);
+        Ok(Some(json!({
+            "schemaVersion": 1,
+            "payloadFormat": zuse_cloud_projection::FORMAT,
+            "workspaceId": id,
+            "sessionId": session,
+            "runtimeGeneration": generation,
+            "cursor": cursor,
+            "beforeSequence": before,
+            "entries": entries,
+            "olderMessageSequence": older,
+        })))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_head_upload() -> Upload {
+        let cipher = "eyJ2ZXJzaW9uIjoxfQ==".to_string();
+        Upload {
+            session_id: "sess-1".into(),
+            cursor: Cursor {
+                epoch: "ep-1".into(),
+                version: 2,
+            },
+            ciphertext_sha256: digest(cipher.as_bytes()),
+            ciphertext: cipher,
+            before_sequence: None,
+            payload_format: Some(zuse_cloud_projection::FORMAT.into()),
+            preserved_prefix_cursor: None,
+            preserved_prefix_count: None,
+        }
+    }
+
+    #[test]
+    fn validate_upload_checks_prefix_dedup_fields() {
+        let mut valid = sample_head_upload();
+        valid.preserved_prefix_cursor = Some(Cursor {
+            epoch: "ep-1".into(),
+            version: 1,
+        });
+        valid.preserved_prefix_count = Some(64);
+        assert!(validate_upload(&valid, false).is_ok());
+
+        // Reject partial prefix metadata.
+        let mut half = sample_head_upload();
+        half.preserved_prefix_count = Some(64);
+        assert_eq!(
+            validate_upload(&half, false).unwrap_err().code,
+            "invalid_transcript_checkpoint"
+        );
+
+        // Reject out-of-range counts and invalid epoch.
+        let mut zero = valid.clone();
+        zero.preserved_prefix_count = Some(0);
+        assert_eq!(
+            validate_upload(&zero, false).unwrap_err().code,
+            "invalid_transcript_checkpoint"
+        );
+        let mut bad_epoch = valid.clone();
+        bad_epoch.preserved_prefix_cursor = Some(Cursor {
+            epoch: "bad\nepoch".into(),
+            version: 1,
+        });
+        assert_eq!(
+            validate_upload(&bad_epoch, false).unwrap_err().code,
+            "invalid_transcript_checkpoint"
+        );
+
+        // Reject prefix metadata on page uploads.
+        let mut page = valid;
+        page.before_sequence = Some(64);
+        assert_eq!(
+            validate_upload(&page, true).unwrap_err().code,
+            "invalid_transcript_message_page"
+        );
+    }
 }

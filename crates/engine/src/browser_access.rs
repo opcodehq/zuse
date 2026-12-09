@@ -53,6 +53,8 @@ struct Shared {
     closed: CancellationToken,
     managed: Option<Arc<dyn zuse_serve::managed::Authority>>,
     state: Mutex<State>,
+    public_service: std::sync::RwLock<Option<Arc<dyn zuse_rpc::RpcService>>>,
+    gateway_service: std::sync::RwLock<Option<Arc<dyn zuse_rpc::RpcService>>>,
 }
 #[derive(Clone)]
 pub struct BrowserAccess(Arc<Shared>);
@@ -79,6 +81,8 @@ impl Owner {
             closed: CancellationToken::new(),
             managed: None,
             state: Mutex::new(State::default()),
+            public_service: std::sync::RwLock::new(None),
+            gateway_service: std::sync::RwLock::new(None),
         })))
     }
     pub fn control(&self) -> BrowserAccess {
@@ -102,6 +106,21 @@ impl Owner {
     }
 }
 impl BrowserAccess {
+    pub(crate) fn set_gateway_service(&self, service: Arc<dyn zuse_rpc::RpcService>) {
+        *self
+            .0
+            .gateway_service
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(service);
+    }
+    pub(crate) fn set_public_service(&self, service: Arc<dyn zuse_rpc::RpcService>) {
+        *self
+            .0
+            .public_service
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(service);
+    }
+
     pub fn pairing_slots(&self) -> Arc<tokio::sync::Semaphore> {
         self.0.slots.clone()
     }
@@ -191,12 +210,28 @@ impl BrowserAccess {
         );
         let token = BrowserServer::load_or_create_token(&self.0.profile)?;
         let shutdown = self.0.closed.child_token();
-        let mut browser = BrowserServer::new(service, token, options.public_origin.clone())?
+        let public = self
+            .0
+            .public_service
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .unwrap_or(service);
+        let mut browser = BrowserServer::new(public, token, options.public_origin.clone())?
             .with_pairings(self.0.pairings.clone(), self.0.device_id.clone())
             .with_pairing_slots(self.0.slots.clone())
             .with_paired_sessions(self.0.sessions.clone())
             .with_advertised_routes(self.0.advertised.subscribe())
             .with_shutdown_token(shutdown.clone());
+        if let Some(gateway) = self
+            .0
+            .gateway_service
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
+            browser = browser.with_gateway_service(gateway);
+        }
         if let Some(authority) = &self.0.managed {
             browser = browser.with_managed_authority(authority.clone());
         }

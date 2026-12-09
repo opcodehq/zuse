@@ -1078,6 +1078,7 @@ async fn archive_never_retires_a_computer_whose_storage_committed_after_the_chec
             Some("archive-raced"),
             clock_ms(),
             super::super::deletion::Retire::Archive,
+            false,
         )
         .await
         .err()

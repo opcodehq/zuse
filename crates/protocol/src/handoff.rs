@@ -3,6 +3,10 @@ use serde::{Deserialize, Serialize};
 
 pub const EXPORT: &str = "ExportTaskCheckpoint";
 pub const STAGE: &str = "StageTaskCheckpoint";
+/// A new workspace chat carrying an exported local checkpoint.
+pub const WORKSPACE_PURPOSE: &str = "private-workspace-handoff";
+/// A private workspace destination that will import a checkpoint through object storage.
+pub const WORKSPACE_MOVE_PURPOSE: &str = "private-workspace-move";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -61,6 +65,10 @@ pub const MOVE_CHAT_TO_CLOUD: &str = "MoveChatToCloud";
 /// This computer's engine: where a chat of this computer moved
 /// ([`LocalMove`] or null).
 pub const LOCAL_CHAT_MOVE: &str = "LocalChatMove";
+/// This computer's engine: every chat of this computer that moved or is
+/// moving, as `{ chatId: LocalMove }`, so the app lists each moved chat
+/// once (where it is now).
+pub const LOCAL_CHAT_MOVES: &str = "LocalChatMoves";
 
 /// `ImportHandoffCheckpoint` parameters.
 #[derive(Debug, Clone, Serialize, Deserialize)]

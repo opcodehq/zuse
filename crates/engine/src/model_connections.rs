@@ -13,7 +13,7 @@ use std::{
     },
     time::Duration,
 };
-use tokio::sync::{Mutex, OnceCell, RwLock};
+use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 use zuse_model_accounts::{
     Connection, Credential, Error, ModelAccounts, Provider, SignInEvent,
@@ -25,7 +25,7 @@ pub struct ModelConnections(Arc<Inner>);
 struct Inner {
     root: PathBuf,
     identity: Account,
-    local: OnceCell<ModelAccounts>,
+    local: Mutex<Option<(Option<String>, ModelAccounts)>>,
     account: Mutex<Option<(String, ModelAccounts)>>,
     retired: AtomicBool,
     lifecycle: RwLock<()>,
@@ -52,27 +52,58 @@ fn provider(id: &str) -> Provider {
     }
 }
 impl ModelConnections {
+    pub(crate) fn workspace_models(&self) -> Option<crate::workspace_models::WorkspaceModels> {
+        crate::workspace_models::WorkspaceModels::new(self.0.identity.clone())
+    }
     pub fn new(root: PathBuf, identity: Account) -> Self {
         Self(Arc::new(Inner {
             root,
             identity,
-            local: OnceCell::new(),
+            local: Mutex::new(None),
             account: Mutex::new(None),
             retired: AtomicBool::new(false),
             lifecycle: RwLock::new(()),
         }))
     }
     async fn local(&self) -> Result<ModelAccounts, Error> {
+        if !self.0.identity.actor_binding_current() {
+            return Err(Error::Changed);
+        }
         if self.0.retired.load(Ordering::Acquire) {
             return Err(Error::Cancelled);
         }
-        self.0
-            .local
-            .get_or_try_init(|| async { ModelAccounts::new(Vault::local(&self.0.root)?) })
-            .await
-            .cloned()
+        let subject = self.0.identity.status().user.map(|user| user.id);
+        let mut slot = self.0.local.lock().await;
+        if slot.as_ref().map(|(owner, _)| owner) != Some(&subject) {
+            if let Some((_, manager)) = slot.take() {
+                manager.retire();
+            }
+        }
+        if let Some((_, manager)) = &*slot {
+            return Ok(manager.clone());
+        }
+        let adopted = std::fs::read_to_string(self.0.root.join("legacy-agent-account-owner.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<String>(&s).ok());
+        let root = match &subject {
+            Some(owner) if adopted.as_ref() != Some(owner) => {
+                use sha2::{Digest, Sha256};
+                self.0
+                    .root
+                    .join("users")
+                    .join(format!("{:x}", Sha256::digest(owner.as_bytes())))
+                    .join("model-credentials")
+            }
+            _ => self.0.root.clone(),
+        };
+        let manager = ModelAccounts::new(Vault::local(&root)?)?;
+        *slot = Some((subject, manager.clone()));
+        Ok(manager)
     }
     async fn account(&self) -> Result<Option<(String, ModelAccounts)>, Error> {
+        if !self.0.identity.actor_binding_current() {
+            return Err(Error::Changed);
+        }
         if self.0.retired.load(Ordering::Acquire) {
             return Err(Error::Cancelled);
         }
@@ -175,7 +206,7 @@ impl ModelConnections {
     /// Shared-account model calls inherit the identity session that admitted
     /// them; local model accounts remain independent of Zuse cloud sign-in.
     pub fn lifetime(&self, id: &str) -> CancellationToken {
-        let token = if id.starts_with("account:") {
+        let token = if id.starts_with("account:") || self.0.identity.status().user.is_some() {
             self.0.identity.session_cancellation()
         } else {
             CancellationToken::new()
@@ -185,7 +216,21 @@ impl ModelConnections {
         }
         token
     }
+    pub(crate) fn device_credentials_allowed(&self) -> bool {
+        if !self.0.identity.actor_binding_current() {
+            return false;
+        }
+        let Some(user) = self.0.identity.status().user else {
+            return true;
+        };
+        std::fs::read_to_string(self.0.root.join("legacy-agent-account-owner.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<String>(&s).ok())
+            .as_deref()
+            == Some(user.id.as_str())
+    }
     pub async fn credential(&self, id: &str) -> Result<Credential, Error> {
+        let admitted = self.0.identity.status().user.map(|u| u.id);
         let _operation = self.0.lifecycle.read().await;
         if self.0.retired.load(Ordering::Acquire) {
             return Err(Error::Cancelled);
@@ -193,6 +238,9 @@ impl ModelConnections {
 
         let (manager, raw, subject) = self.owner(id).await?;
         let mut credential = manager.credential(provider(&raw), &raw).await?;
+        if self.0.identity.status().user.map(|u| u.id) != admitted {
+            return Err(Error::Changed);
+        }
         if self.0.retired.load(Ordering::Acquire) {
             return Err(Error::Cancelled);
         }
@@ -321,7 +369,7 @@ impl ModelConnections {
     pub async fn retire(&self) {
         self.0.retired.store(true, Ordering::Release);
         let _closing = self.0.lifecycle.write().await;
-        if let Some(local) = self.0.local.get() {
+        if let Some((_, local)) = self.0.local.lock().await.take() {
             local.shutdown().await;
         }
         let mut account = self.0.account.lock().await;
@@ -395,5 +443,85 @@ impl AccountTransport for AccountStore {
         }
         let value: Value = serde_json::from_slice(&bytes).map_err(|_| Error::Storage)?;
         value.get("value").cloned().ok_or(Error::Storage)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn active_general_accounts_receive_distinct_local_model_vaults() {
+        let root = tempfile::tempdir().unwrap();
+        let identity =
+            Account::fixture_signed_in(root.path(), "http://127.0.0.1:1".into(), "alice");
+        let service = ModelConnections::new(root.path().to_path_buf(), identity.clone());
+        let alice = service.local().await.unwrap().vault().host_id().to_owned();
+        assert!(!service.device_credentials_allowed());
+        identity.fixture_install("bob");
+        let bob = service.local().await.unwrap().vault().host_id().to_owned();
+        assert_ne!(alice, bob);
+        identity.fixture_install("alice");
+        assert_eq!(service.local().await.unwrap().vault().host_id(), alice);
+        identity.sign_out().unwrap();
+        assert!(service.device_credentials_allowed());
+        let local = service.local().await.unwrap().vault().host_id().to_owned();
+        assert_ne!(alice, local);
+    }
+    #[tokio::test]
+    async fn retirement_waits_for_admitted_local_initialization_and_retires_its_manager() {
+        let directory = tempfile::tempdir().unwrap();
+        let identity = Account::open(directory.path()).unwrap();
+        let service = ModelConnections::new(directory.path().to_path_buf(), identity);
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let source = service.clone();
+        let entered = started.clone();
+        let resume = release.clone();
+        let root = directory.path().to_path_buf();
+        let initializer = tokio::spawn(async move {
+            let _operation = source.0.lifecycle.read().await;
+            let mut slot = source.0.local.lock().await;
+            entered.notify_one();
+            resume.notified().await;
+            let manager = ModelAccounts::new(Vault::local(&root)?)?;
+            *slot = Some((None, manager.clone()));
+            Ok::<_, Error>(manager)
+        });
+        started.notified().await;
+        let source = service.clone();
+        let retirement = tokio::spawn(async move { source.retire().await });
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !service.0.retired.load(Ordering::Acquire) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!retirement.is_finished());
+        release.notify_one();
+        let manager = initializer.await.unwrap().unwrap();
+        retirement.await.unwrap();
+        assert!(matches!(
+            manager.credential(Provider::Chatgpt, "fixture").await,
+            Err(Error::Cancelled)
+        ));
+        assert!(!service.status().await.available);
+    }
+    #[tokio::test]
+    async fn retired_entry_points_do_not_open_a_new_credential_store() {
+        let directory = tempfile::tempdir().unwrap();
+        let identity = Account::open(directory.path()).unwrap();
+        let service = ModelConnections::new(directory.path().to_path_buf(), identity);
+        service.retire().await;
+        assert!(!service.status().await.available);
+        assert!(matches!(
+            service.credential("fixture").await,
+            Err(Error::Cancelled)
+        ));
+        assert!(matches!(
+            service.connect(None, Provider::Chatgpt, "local").await,
+            Err(Error::Cancelled)
+        ));
+        assert!(!directory.path().join("model-accounts").exists());
     }
 }

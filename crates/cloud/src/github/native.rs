@@ -18,6 +18,7 @@ pub(crate) const GITHUB_WEBHOOK_BODY_LIMIT: usize = 25 * 1024 * 1024;
 
 mod browser;
 mod confirmation;
+pub(crate) mod cutover;
 mod enrollment;
 mod fork_push;
 mod installations;
@@ -139,7 +140,7 @@ fn can_manage(access: &Access) -> bool {
     access
         .membership
         .as_ref()
-        .is_none_or(|member| member.role.slug == "admin")
+        .is_none_or(|member| matches!(member.role.slug.as_str(), "owner" | "admin"))
 }
 impl NativeGithub {
     /// Empty rollout is a no-op; credentials are not read until explicitly enabled.
@@ -166,8 +167,11 @@ impl NativeGithub {
             Ok(value)
         }
         let origin = reqwest::Url::parse(&required("ZUSE_CLOUD_GITHUB_ORIGIN")?)?;
+        let secure = origin.scheme() == "https";
+        #[cfg(feature = "local-acceptance")]
+        let secure = secure || crate::local_acceptance::loopback_http(&origin);
         anyhow::ensure!(
-            origin.scheme() == "https"
+            secure
                 && origin.host_str().is_some()
                 && origin.username().is_empty()
                 && origin.password().is_none()
@@ -175,6 +179,17 @@ impl NativeGithub {
                 && origin.fragment().is_none()
                 && origin.path() == "/",
             "GitHub origin must be an HTTPS origin"
+        );
+        #[cfg(feature = "local-acceptance")]
+        let (origin, api_origin, oauth_origin) = (
+            reqwest::Url::parse(&required("API_ISSUER")?)?,
+            origin.clone(),
+            origin,
+        );
+        #[cfg(not(feature = "local-acceptance"))]
+        let (api_origin, oauth_origin) = (
+            reqwest::Url::parse("https://api.github.com/")?,
+            reqwest::Url::parse("https://github.com/")?,
         );
         let key = if let Ok(path) = std::env::var("GITHUB_APP_PRIVATE_KEY_FILE") {
             anyhow::ensure!(
@@ -221,8 +236,8 @@ impl NativeGithub {
                 client_secret: Zeroizing::new(required("GITHUB_APP_CLIENT_SECRET")?),
                 signing_key,
                 webhook_secret: Zeroizing::new(required("GITHUB_WEBHOOK_SECRET")?),
-                api_origin: reqwest::Url::parse("https://api.github.com/")?,
-                oauth_origin: reqwest::Url::parse("https://github.com/")?,
+                api_origin,
+                oauth_origin,
             },
             http: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())

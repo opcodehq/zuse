@@ -161,7 +161,14 @@ fn badge_name(repository: Option<&str>, path: &str) -> String {
 const FOLDER_PATH_CHARS: usize = 32;
 
 impl CloudConversation {
+    fn checkout_sync_available(&self) -> bool {
+        self.target.organization.is_none() && self.availability.owner()
+    }
+
     fn checkout_body(&self, cx: &App) -> Option<Value> {
+        if !self.checkout_sync_available() {
+            return None;
+        }
         let chat = self.state.read(cx).selected_chat.clone()?;
         Some(json!({"expectedAccountId":self.target.subject,
             "workspaceId":self.target.workspace,"chatId":chat}))
@@ -229,16 +236,13 @@ impl CloudConversation {
     /// Keep the status current: often while synced or while the menu shows
     /// it, rarely otherwise.
     pub(super) fn watch_checkout(&mut self, cx: &mut Context<Self>) {
-        if self.computer.checkout.poll.is_some() || !self.availability.owner() {
+        if self.computer.checkout.poll.is_some() || !self.checkout_sync_available() {
             return;
         }
         let target = self.target.clone();
         self.computer.checkout.poll = Some(cx.spawn(async move |this, cx| {
             loop {
                 let Ok(Some((body, idle, often, revision))) = this.update(cx, |this, cx| {
-                    if !this.availability.owner() {
-                        return None;
-                    }
                     let body = this.checkout_body(cx)?;
                     let checkout = &this.computer.checkout;
                     let often = this.computer.open || checkout.status["enabled"] == true;
@@ -282,7 +286,7 @@ impl CloudConversation {
     /// Call `method` with the chat's scope plus `extra`, and show the status
     /// it answers with.
     fn change_checkout(&mut self, method: &'static str, extra: Value, cx: &mut Context<Self>) {
-        if self.computer.checkout.change.is_some() || !self.availability.owner() {
+        if self.computer.checkout.change.is_some() {
             return;
         }
         let Some(mut body) = self.checkout_body(cx) else {
@@ -336,6 +340,9 @@ impl CloudConversation {
     /// The small status beside the header's cloud icon while this chat is
     /// synced into its folder here.
     pub(super) fn render_checkout_badge(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.checkout_sync_available() {
+            return None;
+        }
         self.watch_checkout(cx);
         let status = &self.computer.checkout.status;
         if status["enabled"] != true && status["state"] != "restoring" {
@@ -451,6 +458,9 @@ impl CloudConversation {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        if !self.checkout_sync_available() {
+            return Vec::new();
+        }
         self.watch_checkout(cx);
         let checkout = &self.computer.checkout;
         let status = checkout.status.clone();

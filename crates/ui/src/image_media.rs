@@ -190,23 +190,45 @@ impl gpui::RenderOnce for MediaPreview {
 }
 
 pub(crate) fn svg_options() -> usvg::Options<'static> {
-    static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
-    let fonts = FONTS
-        .get_or_init(|| {
-            let mut db = usvg::fontdb::Database::new();
-            db.load_system_fonts();
-            for face in crate::typography::bundled_font_faces() {
-                db.load_font_data(face.to_vec());
-            }
-            db.set_sans_serif_family("Geist");
-            db.set_monospace_family("Geist Mono");
-            // usvg appends generic serif when a requested family is unavailable
-            // (including GPUI's virtual .SystemUIFont). Its default may refer to
-            // an uninstalled font, silently deleting text during outlining.
-            db.set_serif_family("Geist");
-            Arc::new(db)
+    struct SvgFonts {
+        db: Arc<usvg::fontdb::Database>,
+        language_faces: usize,
+    }
+    static FONTS: OnceLock<std::sync::Mutex<SvgFonts>> = OnceLock::new();
+    let fonts = FONTS.get_or_init(|| {
+        let mut db = usvg::fontdb::Database::new();
+        db.load_system_fonts();
+        for face in crate::typography::bundled_font_faces() {
+            db.load_font_data(face.to_vec());
+        }
+        db.set_sans_serif_family("Geist");
+        db.set_monospace_family("Geist Mono");
+        // usvg appends generic serif when a requested family is unavailable
+        // (including GPUI's virtual .SystemUIFont). Its default may refer to
+        // an uninstalled font, silently deleting text during outlining.
+        db.set_serif_family("Geist");
+        std::sync::Mutex::new(SvgFonts {
+            db: Arc::new(db),
+            language_faces: 0,
         })
-        .clone();
+    });
+    let fonts = {
+        let mut fonts = fonts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // The web build downloads CJK faces after start-up; the list only
+        // grows, so load whatever arrived since the last call.
+        let language: Vec<_> = zuse_viewport::language_fonts::faces().collect();
+        if language.len() > fonts.language_faces {
+            let start = fonts.language_faces;
+            let db = Arc::make_mut(&mut fonts.db);
+            for face in &language[start..] {
+                db.load_font_source(usvg::fontdb::Source::Binary(Arc::new(*face)));
+            }
+            fonts.language_faces = language.len();
+        }
+        fonts.db.clone()
+    };
     usvg::Options {
         fontdb: fonts,
         image_href_resolver: usvg::ImageHrefResolver {
@@ -405,5 +427,30 @@ mod tests {
             assert!(!sanitized.contains(forbidden), "{forbidden}");
         }
         assert!(sanitized.contains("#ff0000"));
+    }
+
+    #[test]
+    fn svg_cjk_text_is_outlined_with_the_language_faces() {
+        let options = svg_options();
+        let cjk_faces = options
+            .fontdb
+            .faces()
+            .filter(|face| {
+                face.families.iter().any(|(name, _)| {
+                    name.starts_with("Zuse CJK") || name.starts_with("Zuse Korean")
+                })
+            })
+            .count();
+        assert_eq!(
+            cjk_faces,
+            zuse_viewport::language_fonts::faces().count(),
+            "each language face is loaded exactly once"
+        );
+        let source = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="50">
+          <text x="0" y="40" font-family="sans-serif" font-size="32">中文かな한글</text>
+        </svg>"#;
+        let media = decode_image("image/svg+xml", source.as_bytes().to_vec()).unwrap();
+        let sanitized = media.svg.unwrap();
+        assert!(sanitized.contains("<path"), "{sanitized}");
     }
 }

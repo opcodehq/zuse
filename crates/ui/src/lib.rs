@@ -689,6 +689,14 @@ fn current_appshot_identity(cx: &mut App) -> shell::AppshotDeliveryIdentity {
         .map(|reopen| {
             let state = reopen.state.read(cx);
             shell::AppshotDeliveryIdentity {
+                profile_binding: state.engine().and_then(|engine| {
+                    engine
+                        .engine_info()
+                        .capabilities
+                        .iter()
+                        .find(|cap| cap.starts_with("workspace-runtime-binding:"))
+                        .cloned()
+                }),
                 account: state.cloud_user_id().map(str::to_owned),
                 organization: state.cloud_organization_id().map(str::to_owned),
                 canvas: None,

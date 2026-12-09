@@ -3,6 +3,13 @@ use super::cloud_computers::AgentId;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConnectionScope {
+    Personal,
+    Workspace,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ConnectionMethod {
     ApiKey,
@@ -47,6 +54,8 @@ pub enum ConnectionState {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentConnection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_scope: Option<ConnectionScope>,
     pub connection_id: String,
     pub agent: AgentId,
     pub method: ConnectionMethod,
@@ -65,6 +74,8 @@ pub struct AgentConnection {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ConfigureConnection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_scope: Option<ConnectionScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection_id: Option<String>,
     pub agent: AgentId,
     pub method: ConnectionMethod,
@@ -75,6 +86,8 @@ pub struct ConfigureConnection {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StartConnectionLogin {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_scope: Option<ConnectionScope>,
     pub agent: AgentId,
     pub connection_id: Option<String>,
     pub idempotency_key: String,

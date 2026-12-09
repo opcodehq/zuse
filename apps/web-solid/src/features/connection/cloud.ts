@@ -41,6 +41,7 @@ export class CloudTransport implements Transport {
     this.socket.onClose = reason => { this.lose(reason); };
     this.controller.attach(this.socket);
     try {
+      await this.controller.bindWorkspaceProfile();
       let accountReady = false;
       await new Promise<void>((resolve, reject) => {
         this.account = this.controller.subscribe<{ user?: { id: string }; orgId?: string | null }>(M.CLOUD_ACCOUNT_STATUS, {}, value => {

@@ -229,6 +229,7 @@ pub fn model_row(
     is_selected: bool,
     active: bool,
     shortcut: Option<usize>,
+    badge: Option<AnyElement>,
     star: impl IntoElement,
 ) -> Stateful<Div> {
     div()
@@ -288,6 +289,7 @@ pub fn model_row(
                     )
                 }),
         )
+        .children(badge)
         .when(is_selected, |v| {
             v.child(
                 icon("check")
@@ -318,4 +320,50 @@ pub fn model_row(
             )
         })
         .child(star)
+}
+
+struct RunsOnTip(SharedString);
+impl Render for RunsOnTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(s::card_border())
+            .bg(s::card_bg())
+            .text_color(palette::rgb(TEXT))
+            .text_size(px(11.))
+            .line_height(px(15.))
+            .shadow_sm()
+            .child(self.0.clone())
+    }
+}
+
+/// Small trailing mark naming what a model runs on: the subscription's logo, a key,
+/// or nothing (Zuse credits). The glyph comes from each host's own icon loader.
+pub fn runs_on_badge(
+    id: impl Into<ElementId>,
+    glyph: Svg,
+    tooltip: impl Into<SharedString>,
+) -> AnyElement {
+    let tooltip = tooltip.into();
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(18.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .text_color(palette::rgb(MUTED))
+        .aria_label(tooltip.clone())
+        .child(glyph.size(px(12.)).flex_none())
+        .tooltip(move |_, cx| runs_on_tooltip(tooltip.clone(), cx))
+        .into_any_element()
+}
+
+/// Tooltip view for a runs-on label, shared by picker badges and the selected-model chip.
+pub fn runs_on_tooltip(text: SharedString, cx: &mut App) -> AnyView {
+    cx.new(|_| RunsOnTip(text)).into()
 }

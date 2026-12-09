@@ -1,0 +1,48 @@
+---
+import Icon from "@/components/pages/Icon.astro";
+import { marketingCopy } from "@/lib/copy/marketing-copy";
+import { localizedHref } from "@/lib/localized-pages";
+import type { WebsiteLocale } from "@/i18n/registry";
+import type { Menu } from "./menu";
+
+interface Props {
+	menu: Menu;
+	locale: WebsiteLocale;
+}
+
+const { menu, locale } = Astro.props;
+const href = (path: string) => localizedHref(path, locale);
+const soonLabel = marketingCopy(locale).ui.soonLabel;
+---
+
+<div class="menu-panel" id={`menu-${menu.id}`} data-menu-panel={menu.id} hidden>
+	<div class="menu-pop" style={`--cols:${menu.columns.length}`}>
+		{
+			menu.columns.map((column) => (
+				<div class="menu-col">
+					<p class="menu-label">{column.label}</p>
+					<ul>
+						{column.items.map((item) => (
+							<li>
+								<a
+									class="menu-item"
+									href={href(item.href)}
+									{...(item.external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
+								>
+									<span class="menu-icon"><Icon name={item.icon} size={16} /></span>
+									<span>
+										<span class="menu-title">
+											{item.title}
+											{item.soon && <span class="soon-chip">{soonLabel}</span>}
+										</span>
+										<span class="menu-blurb">{item.blurb}</span>
+									</span>
+								</a>
+							</li>
+						))}
+					</ul>
+				</div>
+			))
+		}
+	</div>
+</div>

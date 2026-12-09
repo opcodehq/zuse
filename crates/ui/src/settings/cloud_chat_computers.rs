@@ -114,6 +114,9 @@ impl CloudChatComputers {
             return;
         };
         let account = state.cloud_user_id().map(str::to_owned);
+        // Computers are the person's in every scope; the engine checks the
+        // scope it signed in to.
+        let organization = state.cloud_organization_id().map(str::to_owned);
         let action = action.to_owned();
         let user_action = action != "refresh";
         let name = self.new_name.take();
@@ -144,7 +147,8 @@ impl CloudChatComputers {
                 _ => client
                     .call(
                         "CloudComputerControl",
-                        serde_json::json!({"expectedAccountId":account,"action":action,
+                        serde_json::json!({"expectedAccountId":account,
+                            "expectedOrganizationId":organization,"action":action,
                             "deviceId":id,"name":name}),
                     )
                     .await
@@ -161,7 +165,8 @@ impl CloudChatComputers {
                     client
                         .call(
                             "CloudComputerControl",
-                            serde_json::json!({"expectedAccountId":account,"action":"list"}),
+                            serde_json::json!({"expectedAccountId":account,
+                                "expectedOrganizationId":organization,"action":"list"}),
                         )
                         .await,
                 ),
@@ -511,9 +516,15 @@ impl CloudChatComputers {
             trailing.push(self.row_menu(id, &name, always, true, cx));
         }
         trailing.push(switch);
+        let description = if self.state.read(cx).cloud_organization_id().is_some() {
+            // A workspace: computers stay personal.
+            "In this workspace, your computers only run commands from messages you send. Approve each command in the chat or set a standing approval."
+        } else {
+            "Cloud chats can run commands here while this is on. Each command asks you first in the chat, unless you allowed that chat or this computer."
+        };
         kit::section(
             "This computer",
-            "Cloud chats can run commands here while this is on. Each command asks you first in the chat, unless you allowed that chat or this computer.",
+            description,
             None,
             Self::computer_row(
                 true,

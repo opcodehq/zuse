@@ -78,8 +78,11 @@ impl R2 {
     pub fn new(endpoint: &str, bucket: &str, access: &str, secret: &str) -> anyhow::Result<Self> {
         let url =
             reqwest::Url::parse(endpoint).map_err(|_| anyhow::anyhow!("Invalid R2 endpoint"))?;
+        let secure = url.scheme() == "https";
+        #[cfg(feature = "local-acceptance")]
+        let secure = secure || crate::local_acceptance::loopback_http(&url);
         anyhow::ensure!(
-            url.scheme() == "https"
+            secure
                 && url.path() == "/"
                 && url.query().is_none()
                 && url.fragment().is_none()

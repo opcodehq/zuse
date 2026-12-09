@@ -81,6 +81,12 @@ struct DocPartJson {
     source_chat_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_title: Option<String>,
+    /// Handoff seam (`kind: "moved"`, additive): the computer the chat moved
+    /// to, and whether it came back to a device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    destination: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    back: Option<bool>,
     /// Tool output summary (additive — absent on old rows and old writers;
     /// pre-strip writers stored up to 4KB of capped output here).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -94,6 +100,8 @@ struct DocPartJson {
     /// Full-output byte length (additive).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     output_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    computer_label: Option<String>,
     /// Sidecar key of the full diff JSON (additive).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     diff_ref: Option<String>,
@@ -179,6 +187,7 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             diff,
             output_ref,
             output_bytes,
+            computer_label,
             diff_ref,
             diff_stats,
             subagent_ref,
@@ -195,6 +204,7 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             diff: diff.as_ref().map(serde_json::to_value).transpose()?,
             output_ref: output_ref.clone(),
             output_bytes: *output_bytes,
+            computer_label: computer_label.clone(),
             diff_ref: diff_ref.clone(),
             diff_stats: diff_stats.as_ref().map(serde_json::to_value).transpose()?,
             subagent_ref: subagent_ref.clone(),
@@ -236,6 +246,17 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             kind: "fork".into(),
             source_chat_id: Some(source_chat_id.clone()),
             source_title: Some(source_title.clone()),
+            ..Default::default()
+        },
+        MessagePart::Moved {
+            id,
+            destination,
+            back,
+        } => DocPartJson {
+            id: id.clone(),
+            kind: "moved".into(),
+            destination: Some(destination.clone()),
+            back: back.then_some(true),
             ..Default::default()
         },
     })
@@ -291,6 +312,7 @@ fn from_doc_part(p: DocPartJson) -> MessagePart {
                 diff: p.diff.and_then(|d| serde_json::from_value(d).ok()),
                 output_ref: p.output_ref,
                 output_bytes: p.output_bytes,
+                computer_label: p.computer_label,
                 diff_ref: p.diff_ref,
                 diff_stats: p.diff_stats.and_then(|s| serde_json::from_value(s).ok()),
                 subagent_ref: p.subagent_ref,
@@ -328,6 +350,11 @@ fn from_doc_part(p: DocPartJson) -> MessagePart {
             id: p.id,
             source_chat_id: p.source_chat_id.unwrap_or_default(),
             source_title: p.source_title.unwrap_or_default(),
+        },
+        "moved" => MessagePart::Moved {
+            id: p.id,
+            destination: p.destination.unwrap_or_default(),
+            back: p.back.unwrap_or(false),
         },
         _ => MessagePart::Text {
             id: p.id,
@@ -1081,10 +1108,14 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
     for (key, value) in [
         ("sourceChatId", &doc_part.source_chat_id),
         ("sourceTitle", &doc_part.source_title),
+        ("destination", &doc_part.destination),
     ] {
         if let Some(value) = value {
             map.insert(key, value.as_str())?;
         }
+    }
+    if let Some(back) = doc_part.back {
+        map.insert("back", back)?;
     }
     if let Some(output) = &doc_part.output {
         map.insert("output", output.as_str())?;
@@ -1097,6 +1128,9 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
     }
     if let Some(output_bytes) = doc_part.output_bytes {
         map.insert("outputBytes", output_bytes as i64)?;
+    }
+    if let Some(label) = &doc_part.computer_label {
+        map.insert("computerLabel", label.as_str())?;
     }
     if let Some(diff_ref) = &doc_part.diff_ref {
         map.insert("diffRef", diff_ref.as_str())?;
@@ -1272,6 +1306,7 @@ fn salvage_part(part: &serde_json::Value, entry_id: &str, ix: usize) -> Option<M
             diff: None,
             output_ref: None,
             output_bytes: None,
+            computer_label: None,
             diff_ref: None,
             diff_stats: None,
             subagent_ref: None,
@@ -1551,6 +1586,9 @@ fn update_part_fields(map: &LoroMap, part: &MessagePart) -> Result<(), DocError>
     if let Some(output_bytes) = doc_part.output_bytes {
         map.insert("outputBytes", output_bytes as i64)?;
     }
+    if let Some(label) = &doc_part.computer_label {
+        map.insert("computerLabel", label.as_str())?;
+    }
     if let Some(diff_ref) = &doc_part.diff_ref {
         map.insert("diffRef", diff_ref.as_str())?;
     }
@@ -1651,6 +1689,49 @@ mod tests {
     }
 
     #[test]
+    fn a_handoff_seam_round_trips_through_the_doc() {
+        let doc = SessionDoc::init("chat-1").unwrap();
+        for (id, destination, back) in [("m1", "Cloud", false), ("m2", "Studio Linux", true)] {
+            doc.push_message(&SessionMessageEntry {
+                id: id.into(),
+                role: MessageRole::System,
+                parts: vec![MessagePart::Moved {
+                    id: id.into(),
+                    destination: destination.into(),
+                    back,
+                }],
+                created_at: 1,
+                device_id: "dev".into(),
+                status: Some(MessageStatus::Complete),
+                continuation_of: None,
+                duration_ms: None,
+            })
+            .unwrap();
+        }
+        let parts: Vec<_> = doc
+            .read_entries()
+            .unwrap()
+            .into_iter()
+            .flat_map(|entry| entry.parts)
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                MessagePart::Moved {
+                    id: "m1".into(),
+                    destination: "Cloud".into(),
+                    back: false
+                },
+                MessagePart::Moved {
+                    id: "m2".into(),
+                    destination: "Studio Linux".into(),
+                    back: true
+                },
+            ]
+        );
+    }
+
+    #[test]
     fn segment_writer_streams_text_incrementally() {
         let doc = SessionDoc::init("chat-1").unwrap();
         let mut writer = SegmentWriter::begin(&doc, "a1", "dev-a", 5).unwrap();
@@ -1728,6 +1809,7 @@ mod tests {
                 }),
                 output_ref: None,
                 output_bytes: None,
+                computer_label: None,
                 diff_ref: None,
                 diff_stats: None,
                 subagent_ref: None,

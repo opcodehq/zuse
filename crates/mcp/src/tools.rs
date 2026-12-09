@@ -427,13 +427,13 @@ fn catalog() -> Vec<ToolDef> {
     for (name, description, properties, required) in [
         (
             "list_attached_computers",
-            "List the user's own computers (their laptop or desktop) this chat can run commands on: role is primary for the computer the user is typing on (the default target) and secondary for their other computers. Includes deviceId, name (refer to computers by this name), platform, whether it is online, shell, OS user and default working directory (cwd). When the user syncs this chat into their local checkout of the repository on a computer, syncedCheckout is that folder and is its default working directory: it holds this chat's tracked files (one way, updated as you edit), so commands there (dev servers, containers, builds, tests) run against your changes. Edit files in this chat's own workspace, not in syncedCheckout. Not needed before run_on_computer, which takes a computer's name.",
+            "List the user's own computers (their laptop or desktop) this chat can run commands on: role is primary for the computer the user is typing on (the default target) and secondary for their other computers. In a shared workspace chat these are the computers of the member who sent the message you are answering, never anyone else's, and each has owner (their name): call it by their name, like \"Bruno's MacBook\". Includes deviceId, name (refer to computers by this name), platform, whether it is online, shell, OS user and default working directory (cwd). When the user syncs this chat into their local checkout of the repository on a computer, syncedCheckout is that folder and is its default working directory: it holds this chat's tracked files (one way, updated as you edit), so commands there (dev servers, containers, builds, tests) run against your changes. Edit files in this chat's own workspace, not in syncedCheckout. Not needed before run_on_computer, which takes a computer's name.",
             json!({}),
             json!([]),
         ),
         (
             "run_on_computer",
-            "Run a command on the user's computer and wait for it, like a normal shell command. Omit computer to use the primary computer (the one the user is typing on). When the user names one of their computers (\"my Mac\", \"the build box\"), pass that name as computer; no need to list them first. Use another computer only when the user asked for it or the task can only be done there; never as a default or fallback. Without cwd, the command starts in the computer's default working directory: the chat's synced checkout when there is one (see list_attached_computers), else the user's home. The owner approves each command unless they already allowed this chat or that computer: this call waits for their decision and for the command to finish, then returns its output and exit status (or that it was denied or stopped). Long builds and tests can ask for up to 3600 seconds (default 600). If it returns while still waiting, call computer_task_results with its request_id. Never resubmit a request whose outcome is unknown.",
+            "Run a command on the user's computer and wait for it, like a normal shell command. Omit computer to use the primary computer (the one the user is typing on). In a shared workspace chat \"the user\" is the member who sent the message you are answering: it runs only on their computers. When the user names one of their computers (\"my Mac\", \"the build box\"), pass that name as computer; no need to list them first. Use another computer only when the user asked for it or the task can only be done there; never as a default or fallback. Without cwd, the command starts in the computer's default working directory: the chat's synced checkout when there is one (see list_attached_computers), else the user's home. The owner approves each command unless they already allowed this chat or that computer: this call waits for their decision and for the command to finish, then returns its output and exit status (or that it was denied or stopped). Long builds and tests can ask for up to 3600 seconds (default 600). If it returns while still waiting, call computer_task_results with its request_id. Never resubmit a request whose outcome is unknown.",
             json!({"computer":{"type":"string","description":"The computer's name as the user calls it (or as list_attached_computers shows it)"},
                 "device_id":{"type":"string","description":"A deviceId from list_attached_computers, instead of computer"},
                 "command":{"type":"string"},"cwd":{"type":"string"},
@@ -1537,7 +1537,19 @@ impl Tools {
         }
         let request =
             computer_request(name, &args, uuid::Uuid::new_v4()).map_err(|e| anyhow::anyhow!(e))?;
-        let created = call(request).await?;
+        let created = match call(request).await {
+            Ok(created) => created,
+            // Nothing could take it: in a shared chat, say whose computer
+            // it needs (the sender's), from their computers' list.
+            Err(error) if format!("{error:#}").starts_with(computer_wait::NOT_CONNECTED) => {
+                let owner = call(json!({"action":"computers"}))
+                    .await
+                    .ok()
+                    .and_then(|computers| computer_wait::owner_of(&computers));
+                return Err(computer_wait::explain_for(error, owner.as_deref()));
+            }
+            Err(error) => return Err(error),
+        };
         match name {
             "run_on_computer" | "run_computer_task" => {
                 let id = created["id"]
@@ -1557,7 +1569,10 @@ impl Tools {
                     .as_array()
                     .is_some_and(|computers| !computers.iter().any(|c| c["online"] == true)) =>
             {
-                Ok(json!({"computers":created,"note":computer_wait::NOT_CONNECTED}))
+                let owner = computer_wait::owner_of(&created);
+                Ok(
+                    json!({"computers":created,"note":computer_wait::not_connected(owner.as_deref())}),
+                )
             }
             _ => Ok(created),
         }
@@ -1646,7 +1661,7 @@ impl Tools {
                 });
             return Ok(
                 json!({"projectId":space.id,"automations":rows,"capabilities":capabilities,"templates":templates,
-                "configExample":a::AutomationConfig {project_id:space.id,name:"Daily review".into(),description:String::new(),enabled:false,triggers:vec![a::AutomationTrigger::Schedule {cron:"0 9 * * MON-FRI".into(),timezone:"UTC".into(),once_at:None}],action:a::AutomationAction::CodeScan,session_id:None,prompt:"Review recent commits for bugs. Report findings without changing files.".into(),agent,queue:Default::default(),rate_limit:Default::default(),notifications:vec![],cloud_machine:None}}),
+                "configExample":a::AutomationConfig {project_id:space.id,name:"Daily review".into(),description:String::new(),enabled:false,triggers:vec![a::AutomationTrigger::Schedule {cron:"0 9 * * MON-FRI".into(),timezone:"UTC".into(),once_at:None}],action:a::AutomationAction::CodeScan,session_id:None,worktree:false,reuse_session:false,prompt:"Review recent commits for bugs. Report findings without changing files.".into(),agent,queue:Default::default(),rate_limit:Default::default(),notifications:vec![],cloud_machine:None}}),
             );
         }
         let id = args["id"].as_str();

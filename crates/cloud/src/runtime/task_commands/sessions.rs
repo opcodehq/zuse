@@ -111,7 +111,7 @@ impl RuntimeControl {
             return Err(ApiError::bad_request("cloud_task_session_cursor_invalid"));
         }
         let fresh = self
-            .scope_access(id, Some(&access.actor.account_id), false)
+            .scope_chat_actor(id, access, crate::access::ChatOperation::Read)
             .await?;
         let authorized = fresh.as_ref().map_or(access, |(access, _)| access);
         let mut tx = self.pool.begin().await?;
@@ -121,7 +121,7 @@ impl RuntimeControl {
         let row = self.task_read_workspace_tx(&mut tx, id, authorized).await?;
         if fresh
             .as_ref()
-            .is_some_and(|(_, policy)| row["request_config"]["sharingPolicy"] != *policy)
+            .is_some_and(|(_, policy)| !policy.matches(&row))
         {
             return Err(ApiError::conflict("workspace_sharing_changed"));
         }

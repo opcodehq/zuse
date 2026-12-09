@@ -1,0 +1,82 @@
+"""Prepare and sign the acceptance base using its installed runtime and CLI."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+
+from services import run
+
+
+def quote(path):
+    return "'" + str(path).replace("'", "'\\''") + "'"
+
+
+def write_json(path, value):
+    path.write_text(json.dumps(value, sort_keys=True, separators=(",", ":")))
+
+
+def prepare_cli(root, guest):
+    source = os.environ.get("ZUSE_LOCAL_GH_BINARY") or os.environ.get("CONDUCTOR_REAL_GH_PATH") or shutil.which("gh")
+    if not source:
+        raise RuntimeError("Set ZUSE_LOCAL_GH_BINARY to the installed GitHub CLI executable")
+    for name in ("libexec", "bin"):
+        (root / name).mkdir(parents=True, exist_ok=True)
+    binary = root / "libexec/gh"
+    staged = binary.with_suffix(".tmp")
+    shutil.copyfile(source, staged)
+    staged.chmod(0o500)
+    staged.replace(binary)
+    wrapper = root / "bin/gh"
+    wrapper.write_text(f'#!/bin/sh\nexec {quote(guest)} github-from-profile "$@"\n')
+    wrapper.chmod(0o700)
+    profile = root / "profile.sh"
+    profile.write_text(f'export PATH={quote(root / "bin")}:"$PATH"\n')
+    profile.chmod(0o644)
+
+
+def register(env, cloud):
+    root = Path(env["ZUSE_LOCAL_GH_ROOT"])
+    guest = Path(env["ZUSE_LOCAL_GUEST_BINARY"])
+    prepare_cli(root, guest)
+    runtime = json.loads(run(str(guest), "runtime-capabilities", env=env))
+    github_cli = json.loads(run(str(guest), "local-github-cli-receipt", env=env))
+    digest = run("sha256sum", env["ZUSE_AUTH_CLAUDE_BINARY"]).decode().split()[0]
+    catalog = json.loads(run(str(cloud), "print-claude-base-catalog", env=env))
+    identity = hashlib.sha256(json.dumps([runtime, github_cli, digest, catalog], sort_keys=True).encode()).hexdigest()
+    release_id = "team-live-v2-" + identity[:16]
+    release = {
+        "provider": "boxd", "releaseId": release_id, "artifactId": "team-live",
+        "architecture": "x86_64",
+        "capabilities": {"id": "boxd", "configured": True, "managedBaseReady": True,
+                         "commandAdmissionVersion": runtime["commandAdmissionVersion"],
+                         "preservesDisk": True, "preservesMemory": False, "supportsSnapshots": False,
+                         "supportsDocker": False, "sizes": [{"id": "default", "label": "Standard",
+                            "vcpus": 2, "memoryMib": 2048, "diskGib": 20}]},
+        "harnesses": [{"agent": "claude", "version": "2.1.228", "sha256": digest, "catalog": catalog}],
+        "manifest": {"managedBase": True, "version": 1, "buildId": release_id,
+                     "templateVersion": "fixture-v2", "configurationDigest": "team-live", "planDigest": identity,
+                     "runtimeRpcProtocol": "zuse-rpc-v1", "rustRuntimeStorageFormat": "zuse-rust-engine-v1",
+                     "rustRuntimeSupervisorVersion": 1, "rustSessionCommandVersion": 1,
+                     "rustRepositoryFetchVersion": 1, "rustEnvironmentRecipeVersion": 1,
+                     "rustLaunchModelConfigVersion": 1, "rustLaunchAssetsVersion": 1,
+                     "rustGithubCredentialsVersion": 1, "rustOrganizationExecutionVersion": 1,
+                     "rustGithubCliVersion": 1, "githubCli": github_cli,
+                     "rustCommandAdmissionVersion": runtime["commandAdmissionVersion"], "commandAdmission": runtime,
+                     "rustWorkloadSecretsVersion": 1, "credentialsRemoved": True, "repositories": []},
+    }
+    report = Path(env["ZUSE_LOCAL_BASE_REPORT"])
+    key = report.with_name("local-base-signing.pem")
+    if not key.exists():
+        subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", str(key)], check=True)
+    public = run("openssl", "pkey", "-in", str(key), "-pubout", "-outform", "DER")
+    Path(env["ZUSE_LOCAL_BASE_PUBLIC_KEY"]).write_bytes(public[-32:])
+    write_json(report, {"schema": 1, "release": release})
+    subprocess.run(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", str(key),
+                    "-in", str(report), "-out", env["ZUSE_LOCAL_BASE_SIGNATURE"]], check=True)
+    release["certificationReportSha256"] = hashlib.sha256(report.read_bytes()).hexdigest()
+    manifest = report.with_name("local-base-v2.json")
+    write_json(manifest, release)
+    subprocess.run([str(cloud), "register-managed-base", "--release", str(manifest)], env=env, check=True)

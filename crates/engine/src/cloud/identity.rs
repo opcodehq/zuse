@@ -39,6 +39,15 @@ impl CloudIdentity {
         identity.hosted_scope = Some(scope);
         identity
     }
+    pub async fn select_workspace(&self, organization: &str) -> anyhow::Result<bool> {
+        match &self.account {
+            Some(account) => {
+                account.select_workspace(organization).await?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
     pub fn workos_enabled(&self) -> bool {
         self.account.is_some()
     }
@@ -55,7 +64,9 @@ impl CloudIdentity {
                                 None
                             }
                         }
-                        None => organization(&self.workspace.state(), &user.id),
+                        None => account
+                            .selected_workspace()
+                            .or_else(|| organization(&self.workspace.state(), &user.id)),
                     };
                     AuthState::SignedIn {
                         user: AuthUser {

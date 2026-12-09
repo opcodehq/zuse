@@ -76,19 +76,23 @@
 .cmp-truncate { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* One tray row: icon, medium title, muted subtitle, trailing actions. */
-.cmp-pill { min-height: 32px; display: flex; align-items: center; gap: 8px; padding: 4px 12px; font-size: var(--text-sm); line-height: 16px; color: var(--text); min-width: 0; }
-.cmp-pill-icon { width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; color: var(--text-muted); }
+.cmp-pill { min-height: 32px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 12px; font-size: var(--text-sm); line-height: 16px; color: var(--text); min-width: 0; }
+.cmp-pill-icon { width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; align-self: center; flex-shrink: 0; color: var(--text-muted); }
 .cmp-pill[data-tone="warning"] .cmp-pill-icon { color: var(--warning); }
 .cmp-pill[data-tone="danger"] .cmp-pill-icon { color: var(--danger); }
 .cmp-pill[data-tone="accent"] .cmp-pill-icon { color: var(--accent); }
 .cmp-pill-body {
-  flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; border: 0; background: none; padding: 0; text-align: left; color: inherit;
+  flex: 1 1 10rem; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; border: 0; background: none; padding: 0; text-align: left; color: inherit;
 }
 button.cmp-pill-body { cursor: pointer; }
-.cmp-pill-title { font-weight: 500; white-space: nowrap; }
+.cmp-pill-title { font-weight: 500; flex-shrink: 0; max-width: 100%; }
 .cmp-pill[data-tone="warning"] .cmp-pill-title { color: color-mix(in srgb, var(--warning) 85%, var(--text)); }
-.cmp-pill-sub { color: var(--text-muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cmp-pill-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.cmp-pill-sub {
+  color: var(--text-muted); min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere;
+  /* A long message shows a short preview, so the tray cannot push the editor out of the chat pane. */
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden;
+}
+.cmp-pill-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; margin-left: auto; }
 .cmp-pill-details {
   max-height: 160px; overflow: auto; padding: 8px 12px; border-top: 0;
   font-size: var(--text-xs); line-height: 18px; color: var(--text-muted); white-space: pre-wrap; word-break: break-word;
@@ -175,7 +179,7 @@ button.cmp-pill-body { cursor: pointer; }
 .cmp-card {
   position: relative; border-radius: var(--cmp-radius); border: 1px solid var(--composer-border); background: var(--cmp-card);
   backdrop-filter: blur(16px);
-  display: flex; flex-direction: column; min-width: 0; cursor: text;
+  display: flex; flex-direction: column; min-width: 0; cursor: text; container: cmp-card / inline-size;
 }
 .cmp-card[data-drop="true"]::after {
   content: attr(data-drop-label); position: absolute; inset: 4px; border-radius: 15px; border: 1px dashed var(--border-strong);
@@ -184,6 +188,8 @@ button.cmp-pill-body { cursor: pointer; }
 }
 /* Desktop: 12px editor inset plus the input's 7px content pad above, 15px below. */
 .cmp-editor { position: relative; padding: 19px 16px 15px; }
+/* A phone-width screen trims the editor padding so the card is not tall for no reason. */
+@media (max-width: 620px) { .cmp-editor { padding: 12px 16px 6px; } }
 .cmp-input {
   display: block; width: 100%; min-height: 30px; max-height: 226px; resize: none; border: 0; outline: none; padding: 0; margin: 0;
   background: transparent; color: var(--text); font: 400 12px / 18px var(--font-sans); overflow-y: auto;
@@ -217,7 +223,6 @@ button.cmp-pill-body { cursor: pointer; }
 .cmp-chip[data-tone="warning"], .cmp-chip[data-tone="warning"]:hover { color: var(--warning); }
 .cmp-chip[data-tone="accent"] { color: var(--accent); padding: 0 9px; background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .cmp-chip[data-tone="accent"]:hover:not(:disabled) { color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, transparent); }
-.cmp-chip[data-narrow="true"] { padding: 0 7px; }
 .cmp-chip .cmp-chevron { opacity: 0.6; }
 
 .cmp-model {
@@ -465,6 +470,13 @@ button.cmp-pill-body { cursor: pointer; }
 .cmp-flash { height: 28px; padding: 0 12px; border-radius: 999px; display: inline-flex; align-items: center; gap: 4px; font-size: var(--text-sm); color: var(--text); }
 .cmp-stash { width: auto; padding: 0 6px; gap: 4px; font-size: var(--text-sm); margin-right: 8px; }
 .cmp-stash[data-open="true"] { background: color-mix(in srgb, var(--cmp-muted) 60%, transparent); color: var(--text); }
+/* A card under 440px wide, such as a phone in portrait, keeps the toolbar to icons so the keys do not overlap. */
+@container cmp-card (width < 440px) {
+  .cmp-chip-text, .cmp-model-suffix, .cmp-model:has(.cmp-account-mark) .cmp-model-label { display: none; }
+  .cmp-chip[data-tone="accent"] { padding: 0 7px; }
+  .cmp-model:has(.cmp-account-mark) { gap: 4px; padding: 0 8px; flex-shrink: 0; }
+  .cmp-stash { margin-right: 2px; }
+}
 .cmp-emoji { max-width: 320px; }
 .cmp-emoji .cmp-popup-list { padding: 6px; }
 .cmp-emoji-glyph { width: 20px; flex-shrink: 0; font-size: 15px; text-align: center; }

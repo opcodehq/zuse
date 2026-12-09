@@ -549,6 +549,7 @@ pub const METHODS: &[Method] = &[
         .stream()
         .guest_blocked(),
     m(handoff::LOCAL_CHAT_MOVE).device().read(),
+    m(handoff::LOCAL_CHAT_MOVES).device().read(),
     m(handoff::CLOUD_HANDOFF_STATUS).beta(),
     // The workspace file surface. The checkout lives on the target device.
     m(WORKSPACE_SYNC_SNAPSHOT).device().stream().read(),
@@ -714,6 +715,39 @@ pub const METHODS: &[Method] = &[
         .beta()
         .by_params(passive_attachment),
     m(CLOUD_RPC).route(Cloud).hosted().beta(),
+    m(CLOUD_WORKSPACE_TEAM).route(Cloud).read().hosted(),
+    m(CLOUD_WORKSPACE_INVITATIONS_RECEIVED)
+        .route(Cloud)
+        .read()
+        .hosted(),
+    m(CLOUD_WORKSPACE_INVITATION_ACCEPT).route(Cloud).hosted(),
+    m(CLOUD_WORKSPACE_INVITATION_DECLINE).route(Cloud).hosted(),
+    m(CLOUD_MODEL_POLICY).route(Cloud).read(),
+    m(CLOUD_MODEL_POLICY_UPDATE).route(Cloud),
+    m(CLOUD_MODEL_PREFERENCES).route(Cloud).read(),
+    m(CLOUD_MODEL_PREFERENCES_UPDATE).route(Cloud),
+    m(CLOUD_WORKSPACE_NAME_UPDATE).route(Cloud),
+    m(CLOUD_WORKSPACE_DEFAULTS_UPDATE).route(Cloud),
+    m(CLOUD_WORKSPACE_DELETION).route(Cloud).read(),
+    m(CLOUD_WORKSPACE_DELETION_REQUEST).route(Cloud),
+    m(CLOUD_WORKSPACE_AUTOMATIONS).route(Cloud).read(),
+    m(CLOUD_WORKSPACE_AUTOMATION_SAVE).route(Cloud),
+    m(CLOUD_WORKSPACE_AUTOMATION_TRIGGER).route(Cloud),
+    m(CLOUD_WORKSPACE_AUTOMATION_RUNS).route(Cloud).read(),
+    m(CLOUD_WORKSPACE_MEMBER_UPDATE).route(Cloud).hosted(),
+    m(CLOUD_WORKSPACE_INVITE).route(Cloud).hosted(),
+    m(CLOUD_WORKSPACE_INVITE_RESEND).route(Cloud).hosted(),
+    m(CLOUD_WORKSPACE_INVITE_REVOKE).route(Cloud).hosted(),
+    m(CLOUD_WORKSPACE_CLEANUP).route(Cloud).hosted(),
+    m(CLOUD_WORKSPACE_LIST).route(Cloud).read().hosted(),
+    m(CLOUD_WORKSPACE_CREATE).route(Cloud).hosted(),
+    m(CLOUD_WORKSPACE_DEFAULT).route(Cloud).hosted(),
+    m(CLOUD_WORKSPACE_AGREEMENT).route(Cloud).read().hosted(),
+    m(CLOUD_CHAT_SHARING).route(Cloud).read().hosted(),
+    m(CLOUD_CHAT_SHARING_UPDATE).route(Cloud).hosted(),
+    m(CLOUD_BILLING_MEMBER_LIMITS).route(Cloud).read().hosted(),
+    m(CLOUD_BILLING_MEMBER_LIMITS_UPDATE).route(Cloud).hosted(),
+    m(WATCH_WORKSPACE_CONTENT_ACCESS).stream().read(),
     m(CLOUD_WORKSPACES).route(Cloud).read().hosted().beta(),
     m(CLOUD_LIST_PUBLICATIONS)
         .route(Cloud)
@@ -924,6 +958,8 @@ pub const METHODS: &[Method] = &[
         .device()
         .feature("pull request watch changed"),
     m(WATCH_PR_WATCHES).device().stream(),
+    m(GET_PR_WATCH_DEFAULTS).device().read(),
+    m(SET_PR_WATCH_DEFAULTS).device(),
     m(WATCH_PULL_REQUEST_LINKS).device().stream().read(),
     m(CLAIM_PULL_REQUEST).device(),
     m(RELEASE_PULL_REQUEST).device(),
