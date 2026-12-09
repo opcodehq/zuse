@@ -83,6 +83,7 @@ pub(super) struct Cloud {
     project_id: Option<String>,
     context: Option<u64>,
     list: Option<u64>,
+    workspace_patch: Option<(u64, String)>,
     create: Option<u64>,
     pause: Option<u64>,
     pause_command: Option<String>,
@@ -328,15 +329,74 @@ impl WorkspaceView {
         }));
     }
     pub(super) fn refresh_cloud(&mut self) {
+        self.refresh_cloud_context();
+        self.refresh_cloud_list();
+    }
+    pub(super) fn refresh_cloud_context(&mut self) {
         if !crate::cloud_gate::enabled() {
             return;
         }
         if self.cloud.context.is_none() {
             self.cloud.context = Some(self.call(methods::CLOUD_CONTEXT, json!({})));
         }
+    }
+    pub(super) fn refresh_cloud_list(&mut self) {
+        if !crate::cloud_gate::enabled() {
+            return;
+        }
         if self.cloud.list.is_none() {
             self.cloud.list = Some(self.call(methods::CLOUD_WORKSPACES, json!({})));
         }
+    }
+    pub(super) fn remove_cloud_workspace(&mut self, workspace_id: &str, cx: &mut Context<Self>) {
+        let before = self.cloud.workspaces.len();
+        self.cloud
+            .workspaces
+            .retain(|row| row["workspaceId"].as_str() != Some(workspace_id));
+        if self.cloud.workspaces.len() != before {
+            self.sync_cloud_navigation_catalog(cx);
+        }
+    }
+    pub(super) fn upsert_cloud_workspace(&mut self, row: &Value, cx: &mut Context<Self>) {
+        let Some(workspace_id) = row["workspaceId"].as_str().filter(|id| !id.is_empty()) else {
+            return;
+        };
+        let hidden = row["desiredState"] == "archived"
+            || row["desiredState"] == "deleted"
+            || row["state"] == "deleted"
+            || row["state"] == "archived";
+        let supported = row["rpcProtocol"].as_str() == Some("zuse-rpc-v1");
+        if hidden || !supported {
+            self.remove_cloud_workspace(workspace_id, cx);
+            return;
+        }
+        if let Some(existing) = self
+            .cloud
+            .workspaces
+            .iter_mut()
+            .find(|candidate| candidate["workspaceId"].as_str() == Some(workspace_id))
+        {
+            *existing = row.clone();
+        } else {
+            self.cloud.workspaces.insert(0, row.clone());
+        }
+        if let Some(target) = &mut self.cloud.target {
+            if target["workspaceId"] == workspace_id {
+                let mut merged = row.clone();
+                for key in [
+                    "commandDeliveryMode",
+                    "commandAdmissionVersion",
+                    "queueRunSelectionVersion",
+                    "taskCommandCanEdit",
+                ] {
+                    if merged[key].is_null() && !target[key].is_null() {
+                        merged[key] = target[key].clone();
+                    }
+                }
+                *target = merged;
+            }
+        }
+        self.sync_cloud_navigation_catalog(cx);
     }
     fn connect_cloud(&mut self) {
         self.connect_cloud_with_intent(true);
@@ -836,7 +896,7 @@ impl WorkspaceView {
         if self.receive_cloud_repair(frame, cx) {
             return true;
         }
-        if self.receive_cloud_sync(frame) {
+        if self.receive_cloud_sync(frame, cx) {
             self.flush_cloud_preparation_logs(cx);
             let status = self.cloud_guest_status();
             if let Some(child) = &self.cloud.child {
@@ -933,6 +993,13 @@ impl WorkspaceView {
             6
         } else if self.cloud.metadata == Some(id) {
             7
+        } else if self
+            .cloud
+            .workspace_patch
+            .as_ref()
+            .is_some_and(|(req, _)| *req == id)
+        {
+            8
         } else {
             return false;
         };
@@ -968,13 +1035,27 @@ impl WorkspaceView {
                     self.cloud.poll = None;
                 }
             }
-            self.cloud.notice = Some(
-                error
+            if kind == 8 {
+                let text = error
                     .as_str()
                     .or_else(|| error["message"].as_str())
-                    .unwrap_or("Cloud request failed. Retry to check its current state.")
-                    .into(),
-            );
+                    .unwrap_or_default();
+                if text.contains("workspace_not_found") || text.contains("no longer available") {
+                    if let Some((_, workspace_id)) = &self.cloud.workspace_patch {
+                        let workspace_id = workspace_id.clone();
+                        self.remove_cloud_workspace(&workspace_id, cx);
+                    }
+                }
+            }
+            if kind != 8 {
+                self.cloud.notice = Some(
+                    error
+                        .as_str()
+                        .or_else(|| error["message"].as_str())
+                        .unwrap_or("Cloud request failed. Retry to check its current state.")
+                        .into(),
+                );
+            }
         }
         if let Some(value) = frame.get("ok").or_else(|| frame.get("item")) {
             match kind {
@@ -1025,10 +1106,18 @@ impl WorkspaceView {
                         self.close_cloud();
                         self.cloud.heads.clear();
                         self.cloud.connection = None;
+                        if let Some((req, _)) = self.cloud.workspace_patch.take() {
+                            self.cancel(req);
+                            self.pending.remove(&req);
+                        }
                     }
                     if change.origin {
                         self.close_cloud();
                         self.cloud.heads.clear();
+                        if let Some((req, _)) = self.cloud.workspace_patch.take() {
+                            self.cancel(req);
+                            self.pending.remove(&req);
+                        }
                     }
                     if change.account {
                         self.close_cloud();
@@ -1036,6 +1125,10 @@ impl WorkspaceView {
                         self.cloud.connection = None;
                         self.cloud.connections.clear();
                         self.cloud.heads.clear();
+                        if let Some((req, _)) = self.cloud.workspace_patch.take() {
+                            self.cancel(req);
+                            self.pending.remove(&req);
+                        }
                     }
                     self.cloud.account = account;
                     self.cloud.organization = organization;
@@ -1370,6 +1463,7 @@ impl WorkspaceView {
                 7 => {
                     self.cloud.metadata_failures = 0;
                     self.cloud.target = Some(value["workspace"].clone());
+                    self.upsert_cloud_workspace(&value["workspace"], cx);
                     self.sync_cloud_repair_metadata();
                     self.sync_cloud_recreation_metadata();
                     self.cloud.notice = Some(
@@ -1385,6 +1479,13 @@ impl WorkspaceView {
                         }
                         .into(),
                     );
+                }
+                8 => {
+                    if value["accountId"].as_str() == self.cloud.account.as_deref()
+                        && value["organizationId"].as_str() == self.cloud.organization.as_deref()
+                    {
+                        self.upsert_cloud_workspace(&value["workspace"], cx);
+                    }
                 }
                 _ => {}
             }
@@ -1411,6 +1512,7 @@ impl WorkspaceView {
                 5 => self.cloud.history_request = None,
                 6 => self.cloud.pause = None,
                 7 => self.cloud.metadata = None,
+                8 => self.cloud.workspace_patch = None,
                 _ => {}
             }
         }

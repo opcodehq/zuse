@@ -2150,7 +2150,7 @@ impl CloudApi {
                         && params["expectedOrganizationId"].as_str() == organization.as_deref(),
                     "The account changed. Select the workspace again."
                 );
-                let value = self
+                let value = match self
                     .request_scoped(
                         &token,
                         &["v1", "cloud", "workspaces", id],
@@ -2158,7 +2158,26 @@ impl CloudApi {
                         organization.as_deref(),
                         &[],
                     )
-                    .await?;
+                    .await
+                {
+                    Ok(value) => value,
+                    Err(error) => {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if !self.hosted
+                            && error
+                                .downcast_ref::<CloudHttpFailure>()
+                                .is_some_and(|failure| failure.0 == reqwest::StatusCode::NOT_FOUND)
+                        {
+                            sidebar_cache::remove_workspace(
+                                self.origin.as_str(),
+                                &account,
+                                organization.as_deref(),
+                                id,
+                            );
+                        }
+                        return Err(error);
+                    }
+                };
                 let logs = if params["includePreparationLogs"] == true {
                     self.request_scoped(
                         &token,
@@ -2171,7 +2190,17 @@ impl CloudApi {
                 } else {
                     Value::Null
                 };
-                json!({"accountId":account,"organizationId":organization,"workspace":value.get("workspace").unwrap_or(&value),"preparationLogs":logs})
+                let workspace_row = value.get("workspace").unwrap_or(&value);
+                #[cfg(not(target_arch = "wasm32"))]
+                if !self.hosted {
+                    sidebar_cache::upsert_workspace(
+                        self.origin.as_str(),
+                        &account,
+                        organization.as_deref(),
+                        workspace_row,
+                    );
+                }
+                json!({"accountId":account,"organizationId":organization,"workspace":workspace_row,"preparationLogs":logs})
             }
             READ => 'history: {
                 let id = params["workspaceId"]
