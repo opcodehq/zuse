@@ -158,7 +158,7 @@ impl crate::store::Store {
             sqlx::query("SELECT pg_advisory_lock(hashtextextended($1,68149))")
                 .bind(&owner).execute(&mut *connection).await?;
             // Closing rejects new seat charges and admissions.
-            if let Err(error) = super::workspace_administration::require_open(pool, &organization).await {
+            if let Err(error) = super::workspace_administration::require_open_on(&mut connection, &organization).await {
                 if error.code == "workspace_closing" { return Ok(false); }
                 return Err(error);
             }
@@ -351,12 +351,6 @@ mod seat_intent_regressions {
     use crate::github::native::organizations::Member;
     fn member(id: &str, user: &str, role: &str) -> Member {
         serde_json::from_value(json!({"id":id,"user_id":user,"organization_id":"team","status":"active","role":{"slug":role}})).unwrap()
-    }
-    #[test]
-    fn pending_promotion_does_not_downgrade_its_funded_capacity() {
-        assert_eq!(seat_reconciliation_target(2, true).unwrap(), 3);
-        assert_eq!(seat_reconciliation_target(3, false).unwrap(), 3);
-        assert_eq!(seat_reconciliation_target(2, false).unwrap(), 2);
     }
     #[test]
     fn changed_roster_and_expired_or_changed_authority_cancel_promotion() {

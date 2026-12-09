@@ -63,20 +63,10 @@ impl MachineView {
             )
         });
         let instructions = cx.new(|cx| {
-            TextInput::script(
-                "Add instructions for every repository",
-                window,
-                cx,
-            )
-            .proportional()
+            TextInput::script("Add instructions for every repository", window, cx).proportional()
         });
         let personal_instructions = cx.new(|cx| {
-            TextInput::script(
-                "Add instructions for chats you start",
-                window,
-                cx,
-            )
-            .proportional()
+            TextInput::script("Add instructions for chats you start", window, cx).proportional()
         });
         let skill_name = cx.new(|cx| TextInput::new("skill-name", window, cx));
         let skill_content = cx.new(|cx| {
@@ -377,9 +367,9 @@ impl RepositoryPanel {
                 self.schedule_machine_poll(cx);
                 self.schedule_image_check(cx);
                 if let Some(draft) = self.machine.personal_draft.take() {
-                    self.machine.personal_instructions.update(cx, |input, cx| {
-                        input.set_value(draft, cx)
-                    });
+                    self.machine
+                        .personal_instructions
+                        .update(cx, |input, cx| input.set_value(draft, cx));
                     self.save_personal_machine(cx);
                 }
             }
@@ -772,7 +762,11 @@ impl RepositoryPanel {
         for (index, entry) in version.history.iter().enumerate() {
             let current = entry.revision == version.revision;
             let mut detail = vec![day(entry.created_at)];
-            detail.push(if entry.by_you { "by you".into() } else { "by a teammate".into() });
+            detail.push(if entry.by_you {
+                "by you".into()
+            } else {
+                "by a teammate".into()
+            });
             if let Some(from) = entry.restored_from {
                 detail.push(format!("restored version {from}"));
             }

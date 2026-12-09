@@ -204,7 +204,9 @@ impl RuntimeControl {
                 ciphertext: String::new(),
                 dependencies: vec![],
                 actor: authorized_actor(access),
-                author: row["request_config"]["automationAuthor"].as_str().map(|name| json!({"name":name})),
+                author: row["request_config"]["automationAuthor"]
+                    .as_str()
+                    .map(|name| json!({"name":name})),
             };
             let (iv, ciphertext) = key
                 .encrypt(&envelope, &bytes)

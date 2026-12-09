@@ -208,8 +208,7 @@ impl WorkspaceView {
         self.plugin_setup
             .as_ref()
             .is_some_and(|form| !form.read(cx).is_inline())
-            || (self.cloud_account["user"].is_object()
-                && !self.plugin_state.can_add())
+            || (self.cloud_account["user"].is_object() && !self.plugin_state.can_add())
             || self.plugin_state.notice.is_some()
             || self.cloud_account["error"].is_string()
             || self.cloud_account["login"]["url"].is_string()
@@ -510,24 +509,41 @@ impl WorkspaceView {
                 let workspace_row = connection["owner"] == "organization";
                 let can_manage = !busy && self.plugin_state.can_manage_row(&id);
                 let tenant = self.plugin_state.row_tenant(&id).map(str::to_owned);
-                let badge = self.plugin_state.is_workspace().then(|| crate::plugin_share::owner_pill(connection));
+                let badge = self
+                    .plugin_state
+                    .is_workspace()
+                    .then(|| crate::plugin_share::owner_pill(connection));
                 let status = crate::plugin_share::status_pill(connection);
-                let detail = crate::plugin_share::row_detail(connection).map(str::to_owned).unwrap_or(description);
-                let actions = crate::plugin_share::row_actions(connection, &self.plugin_state.snapshot);
+                let detail = crate::plugin_share::row_detail(connection)
+                    .map(str::to_owned)
+                    .unwrap_or(description);
+                let actions =
+                    crate::plugin_share::row_actions(connection, &self.plugin_state.snapshot);
                 let connect = actions.contains(&crate::plugin_share::RowAction::Connect);
                 // Everything else lives in the row's ⋯ menu.
-                let mut entries: Vec<(&'static str, &'static str, &'static str, bool, Option<crate::plugin_share::RowAction>)> =
-                    crate::plugin_share::menu_actions(connection, &self.plugin_state.snapshot)
-                        .into_iter()
-                        .map(|action| {
-                            let glyph = match action {
-                                crate::plugin_share::RowAction::Share => "tool-agent",
-                                crate::plugin_share::RowAction::MakePersonal => "login",
-                                _ => "link-broken",
-                            };
-                            (action.key(), glyph, action.title(), action.danger(), Some(action))
-                        })
-                        .collect();
+                let mut entries: Vec<(
+                    &'static str,
+                    &'static str,
+                    &'static str,
+                    bool,
+                    Option<crate::plugin_share::RowAction>,
+                )> = crate::plugin_share::menu_actions(connection, &self.plugin_state.snapshot)
+                    .into_iter()
+                    .map(|action| {
+                        let glyph = match action {
+                            crate::plugin_share::RowAction::Share => "tool-agent",
+                            crate::plugin_share::RowAction::MakePersonal => "login",
+                            _ => "link-broken",
+                        };
+                        (
+                            action.key(),
+                            glyph,
+                            action.title(),
+                            action.danger(),
+                            Some(action),
+                        )
+                    })
+                    .collect();
                 if !workspace_row && can_manage {
                     entries.push(("disconnect", "link-broken", "Disconnect", true, None));
                 }

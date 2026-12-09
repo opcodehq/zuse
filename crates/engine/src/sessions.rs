@@ -441,7 +441,11 @@ pub type ExecutionAdmission = Arc<
 >;
 pub type ProviderContext = Arc<dyn Fn(&mut RunRequest) -> Result<(), EngineError> + Send + Sync>;
 pub type UsageResumeConnection = Arc<
-    dyn Fn(HarnessId, Option<(String, String)>) -> futures::future::BoxFuture<'static, Result<Option<(String, i64)>, EngineError>>
+    dyn Fn(
+            HarnessId,
+            Option<(String, String)>,
+        )
+            -> futures::future::BoxFuture<'static, Result<Option<(String, i64)>, EngineError>>
         + Send
         + Sync,
 >;

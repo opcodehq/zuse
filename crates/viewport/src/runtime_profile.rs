@@ -42,7 +42,7 @@ impl WorkspaceView {
                     "Chat access was revoked. Open workspace settings to review your access."
                         .into(),
                 );
-                self.status = "Workspace content access revoked".into();
+                self.status = "No access to this workspace".into();
                 // Refetch permitted administration/billing. No old cost or
                 // membership payload is retained after a confirmed denial.
                 self.call(methods::CLOUD_ACCOUNT_STATUS, json!({}));

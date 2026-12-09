@@ -345,7 +345,12 @@ async fn idle_deadline_respects_recent_work_busy_states_scope_and_durable_pause(
         .as_str()
         .unwrap()
         .to_owned();
-    progress(&mut row["request_config"], &operation, Action::Pause, "paused");
+    progress(
+        &mut row["request_config"],
+        &operation,
+        Action::Pause,
+        "paused",
+    );
     row["state"] = serde_json::json!("paused");
     let view = crate::store::Workspace { row }.public();
     assert_eq!(view["pauseReason"], "member-limit");

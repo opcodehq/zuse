@@ -70,23 +70,6 @@ pub(super) fn member_label(
     }
 }
 
-pub fn slices(
-    items: &[BillingUsageItem],
-    scope: Scope,
-    split: Split,
-    viewer: Option<&str>,
-    members: &[(String, String)],
-) -> Vec<Slice> {
-    measured_slices(
-        items,
-        scope,
-        split,
-        viewer,
-        members,
-        super::pages::entry_minutes,
-    )
-}
-
 pub(super) fn measured_slices(
     items: &[BillingUsageItem],
     scope: Scope,
@@ -281,9 +264,15 @@ pub(super) fn rows(
                                 .gap(px(8.))
                                 .min_w_0()
                                 .child(s::title_text(slice.label.clone()).truncate())
-                                .when(paused, |v| v.child(kit::pill("Paused", kit::Tone::Attention))),
+                                .when(paused, |v| {
+                                    v.child(kit::pill("Paused", kit::Tone::Attention))
+                                }),
                         )
-                        .child(kit::meter_colored(fraction.max(if slice.amount > 0 { 0.01 } else { 0. }), 4., meter_color)),
+                        .child(kit::meter_colored(
+                            fraction.max(if slice.amount > 0 { 0.01 } else { 0. }),
+                            4.,
+                            meter_color,
+                        )),
                 )
                 .child(
                     div()
@@ -315,52 +304,4 @@ pub(super) fn rows(
         );
     }
     body
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Kind, Scope, Split, slices};
-    use zuse_protocol::cloud_billing::BillingUsageItem;
-    fn item(member: &str, user: &str, kind: &str, minutes: i64) -> BillingUsageItem {
-        BillingUsageItem {
-            awake_ms: None,
-            machine_rate: None,
-            machine_minutes: Some(minutes),
-            workspace_id: None,
-            creator_user_id: Some(user.into()),
-            creator_membership_id: Some(member.into()),
-            entry_id: format!("{member}-{kind}-{minutes}"),
-            resource_kind: kind.into(),
-            usage_kind: None,
-            resource_id: "r".into(),
-            provider: "boxd".into(),
-            provider_execution_id: None,
-            started_at: 0,
-            ended_at: 1,
-            vcpu_count: 2,
-            memory_mib: 4096,
-            provider_cost_micros: minutes * 595,
-            status: "confirmed".into(),
-        }
-    }
-    #[test]
-    fn cloud_billing_team_usage_splits_machine_minutes_by_member_and_kind() {
-        let items = [
-            item("owner", "alice", "workspace", 300),
-            item("owner", "alice", "build", 200),
-            item("admin", "bruno", "workspace", 700),
-            item("1a2b3c4d", "chen", "build", 50),
-        ];
-        let members = [("admin".to_owned(), "Bruno Silva".to_owned())];
-        let team = slices(&items, Scope::Team, Split::Member, Some("alice"), &members);
-        assert_eq!(team[0].label, "Bruno Silva");
-        assert_eq!((team[1].label.as_str(), team[1].amount), ("You", 500));
-        assert!(team[1].you);
-        assert_eq!(team[2].label, "Member 1a2b");
-        let mine = slices(&items, Scope::You, Split::Kind, Some("alice"), &members);
-        assert_eq!(mine.len(), 2);
-        assert_eq!(mine[0].kind, Some(Kind::Tasks));
-        assert_eq!(mine[1].kind, Some(Kind::Builds));
-        assert!(slices(&items, Scope::You, Split::Kind, None, &[]).is_empty());
-    }
 }

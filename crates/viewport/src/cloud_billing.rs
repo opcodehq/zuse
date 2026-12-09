@@ -190,7 +190,9 @@ impl WorkspaceView {
     }
     /// Machine minutes typed in a limit field: blank is "no limit".
     fn limit_input(&self, index: usize, cx: &App) -> Result<Option<i64>, ()> {
-        crate::cloud_billing_view::parse_minutes(&self.billing_limit_inputs[index].read(cx).value(cx))
+        crate::cloud_billing_view::parse_minutes(
+            &self.billing_limit_inputs[index].read(cx).value(cx),
+        )
     }
     /// Send the limits with `change` applied to the current ones.
     fn save_member_limits(
@@ -230,9 +232,8 @@ impl WorkspaceView {
         cx.notify();
     }
     fn invalid_limit(&mut self, cx: &mut Context<Self>) {
-        self.billing.error = Some(
-            "Enter a whole number of machine minutes, or leave it blank for no limit.".into(),
-        );
+        self.billing.error =
+            Some("Enter a whole number of machine minutes, or leave it blank for no limit.".into());
         cx.notify();
     }
     fn limit_action(&mut self, action: crate::cloud_billing_view::Action, cx: &mut Context<Self>) {
@@ -368,9 +369,7 @@ impl WorkspaceView {
                     for input in &self.billing_limit_inputs {
                         input.update(cx, |input, cx| input.set_value(String::new(), cx));
                     }
-                    if self.settings_section == crate::settings_view::Section::Cloud
-                        && self.billing.owner.is_some()
-                    {
+                    if self.settings_section.shows_billing() && self.billing.owner.is_some() {
                         self.refresh_billing(false);
                     }
                 }
@@ -596,11 +595,7 @@ impl WorkspaceView {
             members,
             scope: self.billing.scope,
             split: self.billing.split,
-            limits: self
-                .billing
-                .member_limits
-                .as_ref()
-                .filter(|_| !personal),
+            limits: self.billing.member_limits.as_ref().filter(|_| !personal),
             limit_member: self.billing.limit_member.as_deref(),
             limit_menu: self.billing.limit_menu,
             limits_dirty,

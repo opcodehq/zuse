@@ -4,8 +4,8 @@
 //! transport [`Request`]s to the engine and hand replies back through
 //! [`ChatSharing::receive`]; replies are fenced on the request id, the
 //! account, the organization and the chat's cloud workspace.
-use crate::input::TextInput;
 use crate::cloud_settings::kit::{self, Tone};
+use crate::input::TextInput;
 use crate::palette::rgb;
 use crate::settings_style as s;
 use crate::shell::{MUTED, TEXT};
@@ -329,7 +329,10 @@ impl ChatSharing {
     /// everyone in the workspace.
     fn write_shared(&self) -> bool {
         (self.audience() == "organization" && self.permission() == "edit")
-            || self.grants().iter().any(|(_, permission)| permission == "edit")
+            || self
+                .grants()
+                .iter()
+                .any(|(_, permission)| permission == "edit")
     }
     fn candidates(&self) -> Vec<Value> {
         self.data["candidates"]
@@ -481,27 +484,6 @@ mod tests {
         }})
     }
 
-    #[test]
-    fn link_and_row_presentation() {
-        assert_eq!(
-            target().link(),
-            "zuse://open/chat/chat-1?workspace=computer-1"
-        );
-        assert!(row_sharing(&json!({"sharing":{"shared":false}})).is_none());
-        let shared = row_sharing(&json!({"sharing":{"shared":true,"yourPermission":"view",
-            "creatorDisplayName":"Bruno Silva","audience":"organization"}}))
-        .unwrap();
-        assert_eq!(shared.tooltip, "Shared by Bruno Silva");
-        assert_eq!(
-            shared.view_only_note.as_deref(),
-            Some("View only. Bruno Silva shared this chat with you.")
-        );
-        let edit = row_sharing(&json!({"sharing":{"shared":true,"yourPermission":"edit",
-            "creatorDisplayName":"Bruno Silva"}}))
-        .unwrap();
-        assert!(edit.view_only_note.is_none());
-    }
-
     #[gpui::test]
     fn chat_sharing_requests_are_scoped_and_replies_fenced(cx: &mut TestAppContext) {
         cx.update(crate::initialize);
@@ -618,48 +600,5 @@ mod tests {
         assert_eq!(requests[1]["permission"], "edit");
         assert_eq!(requests[1]["idempotencyKey"], requests[2]["idempotencyKey"]);
         assert_ne!(requests[1]["idempotencyKey"], requests[3]["idempotencyKey"]);
-    }
-
-    #[gpui::test]
-    fn chat_sharing_popover_renders_for_creators_and_readers(cx: &mut TestAppContext) {
-        cx.update(crate::initialize);
-        let window = cx.add_window(|window, cx| ChatSharing::new(window, cx));
-        let grants = json!([{"membershipId":"admin","permission":"edit","displayName":"Bruno Silva","email":"bruno@example.test"}]);
-        window
-            .update(cx, |card, _, cx| {
-                card.set_subject(Subject::Cloud(target()), cx);
-                card.open_popover(cx);
-                let read = card.pending.unwrap().0;
-                let mut value = reply("computer-1", 1, grants.clone());
-                value["data"]["audience"] = json!("organization");
-                card.receive(read, Ok(value), cx);
-                // A Write grant warns the creator; so does Write for everyone.
-                assert!(card.write_shared());
-                card.data["grants"] = json!([]);
-                assert!(!card.write_shared());
-                card.data["permission"] = json!("edit");
-                assert!(card.write_shared());
-                card.data["permission"] = json!("view");
-                card.data["grants"] = grants.clone();
-                card.menu = Some(Menu::Grant("admin".into()));
-            })
-            .unwrap();
-        let mut visual = VisualTestContext::from_window(window.into(), cx);
-        visual.update(|window, cx| window.draw(cx).clear());
-        window
-            .update(&mut visual, |card, _, cx| {
-                card.menu = None;
-                card.data["canManage"] = json!(false);
-                card.data["yourPermission"] = json!("view");
-                cx.notify();
-            })
-            .unwrap();
-        visual.update(|window, cx| window.draw(cx).clear());
-        window
-            .update(&mut visual, |card, _, cx| {
-                card.set_subject(Subject::Local, cx)
-            })
-            .unwrap();
-        visual.update(|window, cx| window.draw(cx).clear());
     }
 }

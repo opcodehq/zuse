@@ -71,7 +71,7 @@ fn attributed(zapper: &Zapper, name: &str, body: &str, activity: bool) -> String
         name: name.to_owned(),
         avatar: zapper.config.avatar.clone(),
         activity,
-            person: None,
+        person: None,
     };
     format!(
         "{PREFIX}{}]\n\n{body}",

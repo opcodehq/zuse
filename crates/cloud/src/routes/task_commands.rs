@@ -143,10 +143,15 @@ pub(super) async fn resume_usage(
     Path(id): Path<String>,
     Json(source): Json<ResumeUsage>,
 ) -> Result<Json<Value>, ApiError> {
-    runtime(&state)?.authorize_usage_resume(
-        &id, runtime_bearer(&headers)?, &source.session_id, &source.message_id,
-        chrono::Utc::now().timestamp_millis(),
-    ).await?;
+    runtime(&state)?
+        .authorize_usage_resume(
+            &id,
+            runtime_bearer(&headers)?,
+            &source.session_id,
+            &source.message_id,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await?;
     Ok(Json(json!({"authorized":true})))
 }
 pub(super) async fn asset_chunk(

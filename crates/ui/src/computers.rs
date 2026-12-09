@@ -584,7 +584,7 @@ struct ThisComputer(WeakEntity<AppState>);
 
 impl gpui::Global for ThisComputer {}
 
-fn this_computer_state(cx: &App) -> Option<Entity<AppState>> {
+pub(crate) fn this_computer_state(cx: &App) -> Option<Entity<AppState>> {
     cx.try_global::<ThisComputer>()?.0.upgrade()
 }
 

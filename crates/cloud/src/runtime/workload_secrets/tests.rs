@@ -290,13 +290,19 @@ impl crate::auth::Identity for Members {
     async fn verify(&self, _: &str) -> Result<Principal, ApiError> {
         unreachable!()
     }
-    async fn membership(&self, actor: &str, org: &str) -> Result<crate::auth::Membership, ApiError> {
+    async fn membership(
+        &self,
+        actor: &str,
+        org: &str,
+    ) -> Result<crate::auth::Membership, ApiError> {
         Ok(crate::auth::Membership {
             id: format!("membership-{actor}"),
             user_id: actor.into(),
             organization_id: org.into(),
             status: "active".into(),
-            role: crate::auth::MembershipRole { slug: "member".into() },
+            role: crate::auth::MembershipRole {
+                slug: "member".into(),
+            },
         })
     }
 }
@@ -374,27 +380,47 @@ async fn personal_secrets_reach_only_their_creators_chats_and_win_over_shared_on
     // Members cannot change shared secrets; developers can.
     assert_eq!(
         control
-            .save_workload_secret(&member, "repo", save("NPM_TOKEN", "shared-value", SecretScope::Shared), 10)
+            .save_workload_secret(
+                &member,
+                "repo",
+                save("NPM_TOKEN", "shared-value", SecretScope::Shared),
+                10
+            )
             .await
             .unwrap_err()
             .code,
         "workspace_environment_editor_required"
     );
     let shared = control
-        .save_workload_secret(&developer, "repo", save("NPM_TOKEN", "shared-value", SecretScope::Shared), 10)
+        .save_workload_secret(
+            &developer,
+            "repo",
+            save("NPM_TOKEN", "shared-value", SecretScope::Shared),
+            10,
+        )
         .await
         .unwrap();
     let shared_id = shared["secretId"].as_str().unwrap().to_owned();
     // Anyone who runs chats keeps personal secrets of their own.
     let mine = control
-        .save_workload_secret(&member, "repo", save("NPM_TOKEN", "bob-value", SecretScope::Personal), 11)
+        .save_workload_secret(
+            &member,
+            "repo",
+            save("NPM_TOKEN", "bob-value", SecretScope::Personal),
+            11,
+        )
         .await
         .unwrap();
     assert_eq!(mine["scope"], "personal");
     let mine_id = mine["secretId"].as_str().unwrap().to_owned();
     assert!(mine_id.starts_with("psecret_"));
     let extra = control
-        .save_workload_secret(&member, "repo", save("BOB_ONLY", "bob-extra", SecretScope::Personal), 12)
+        .save_workload_secret(
+            &member,
+            "repo",
+            save("BOB_ONLY", "bob-extra", SecretScope::Personal),
+            12,
+        )
         .await
         .unwrap();
     let extra_id = extra["secretId"].as_str().unwrap().to_owned();
@@ -467,27 +493,48 @@ async fn personal_secrets_reach_only_their_creators_chats_and_win_over_shared_on
     // Alice's chat gets the shared value and never Bob's personal one.
     assert_eq!(
         control
-            .workload_grant("alice-chat", "runtime-token", request(vec![shared_id.clone(), extra_id.clone()]), 100)
+            .workload_grant(
+                "alice-chat",
+                "runtime-token",
+                request(vec![shared_id.clone(), extra_id.clone()]),
+                100
+            )
             .await
             .unwrap_err()
             .code,
         "workload_secret_revoked"
     );
     let grant = control
-        .workload_grant("alice-chat", "runtime-token", request(vec![shared_id.clone()]), 100)
+        .workload_grant(
+            "alice-chat",
+            "runtime-token",
+            request(vec![shared_id.clone()]),
+            100,
+        )
         .await
         .unwrap();
-    assert_eq!(open_grant(&key, &grant)["environment"]["NPM_TOKEN"], "shared-value");
+    assert_eq!(
+        open_grant(&key, &grant)["environment"]["NPM_TOKEN"],
+        "shared-value"
+    );
     // Removing the personal value falls back to the shared one.
     control
         .revoke_workload_secret(&member, "repo", &mine_id, 1, 200)
         .await
         .unwrap();
     let grant = control
-        .workload_grant("bob-chat", "runtime-token", request(vec![shared_id.clone()]), 201)
+        .workload_grant(
+            "bob-chat",
+            "runtime-token",
+            request(vec![shared_id.clone()]),
+            201,
+        )
         .await
         .unwrap();
-    assert_eq!(open_grant(&key, &grant)["environment"]["NPM_TOKEN"], "shared-value");
+    assert_eq!(
+        open_grant(&key, &grant)["environment"]["NPM_TOKEN"],
+        "shared-value"
+    );
     pool.close().await;
     sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
         .execute(&admin)

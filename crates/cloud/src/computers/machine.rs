@@ -30,7 +30,10 @@ pub(crate) async fn delivery(
     };
     let merged = merge_personal_delivery(workspace.clone(), &personal);
     if let Some(Err(code)) = merged.as_ref().map(MachineDelivery::validate) {
-        tracing::warn!(code, "Personal machine settings not deliverable; workspace only");
+        tracing::warn!(
+            code,
+            "Personal machine settings not deliverable; workspace only"
+        );
         return Ok(workspace);
     }
     Ok(merged)
@@ -383,17 +386,17 @@ impl Store {
         .await?;
         version.history = rows
             .into_iter()
-            .map(|(revision, actor, metadata, recipe, created_at)| MachineHistoryEntry {
-                revision,
-                created_at,
-                by_you: actor == access.actor.account_id,
-                restored_from: metadata
-                    .as_ref()
-                    .and_then(|m| m["restoredFrom"].as_i64()),
-                summary: serde_json::from_value::<MachineRecipe>(recipe)
-                    .map(|r| r.summary())
-                    .unwrap_or_default(),
-            })
+            .map(
+                |(revision, actor, metadata, recipe, created_at)| MachineHistoryEntry {
+                    revision,
+                    created_at,
+                    by_you: actor == access.actor.account_id,
+                    restored_from: metadata.as_ref().and_then(|m| m["restoredFrom"].as_i64()),
+                    summary: serde_json::from_value::<MachineRecipe>(recipe)
+                        .map(|r| r.summary())
+                        .unwrap_or_default(),
+                },
+            )
             .collect();
         if let Some(member) = access.personal_membership().ok().flatten() {
             let mut connection = self.pool.acquire().await?;

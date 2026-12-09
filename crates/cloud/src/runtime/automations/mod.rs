@@ -37,8 +37,7 @@ impl Settings {
         #[cfg(feature = "local-acceptance")]
         let secure = secure || crate::local_acceptance::loopback_http(&url);
         anyhow::ensure!(
-            secure
-                && url.origin().ascii_serialization() == origin.trim_end_matches('/'),
+            secure && url.origin().ascii_serialization() == origin.trim_end_matches('/'),
             "Automation origin must be an HTTPS origin"
         );
         let secret = |key: &str| {
@@ -284,16 +283,22 @@ impl RuntimeControl {
             &serde_json::to_string(&(event.source.as_str(), event.event_id.as_str()))
                 .map_err(|_| invalid())?,
         );
-        let (_, inserted) = self.record_event(tx, NewEvent {
-            id: uuid::Uuid::new_v4().to_string(),
-            workspace: id,
-            automation: &registration.id,
-            owner,
-            revision: registration.revision as i64,
-            key,
-            payload: serde_json::to_string(event).map_err(|_| invalid())?,
-            digest: None,
-        }, time).await?;
+        let (_, inserted) = self
+            .record_event(
+                tx,
+                NewEvent {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    workspace: id,
+                    automation: &registration.id,
+                    owner,
+                    revision: registration.revision as i64,
+                    key,
+                    payload: serde_json::to_string(event).map_err(|_| invalid())?,
+                    digest: None,
+                },
+                time,
+            )
+            .await?;
         Ok(inserted)
     }
 
@@ -305,23 +310,30 @@ impl RuntimeControl {
     ) -> Result<(String, bool), ApiError> {
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
             .bind(format!("automation-owner:{}", event.owner))
-            .execute(&mut **tx).await?;
+            .execute(&mut **tx)
+            .await?;
         let existing: Option<(String, Option<String>)> = sqlx::query_as(
             "SELECT id,result_digest FROM zuse_rust_automation_events
              WHERE workspace_id=$1 AND automation_id=$2 AND event_key=$3",
         )
-        .bind(event.workspace).bind(event.automation).bind(&event.key)
-        .fetch_optional(&mut **tx).await?;
+        .bind(event.workspace)
+        .bind(event.automation)
+        .bind(&event.key)
+        .fetch_optional(&mut **tx)
+        .await?;
         if let Some((id, digest)) = existing {
             if event.digest.is_some() && event.digest != digest {
                 return Err(ApiError::conflict("automation_event_fingerprint_mismatch"));
             }
             return Ok((id, false));
         }
-        let sealed = self.master.seal_api(
-            &format!("rust-automation-event:{}:{}", event.workspace, event.id),
-            &event.payload,
-        ).map_err(|_| unavailable())?;
+        let sealed = self
+            .master
+            .seal_api(
+                &format!("rust-automation-event:{}:{}", event.workspace, event.id),
+                &event.payload,
+            )
+            .map_err(|_| unavailable())?;
         capacity(tx, event.owner, time, sealed.len(), false).await?;
         sqlx::query("INSERT INTO zuse_rust_automation_events(id,workspace_id,automation_id,account_id,revision,event_key,
                 sealed,state,result_digest,created_at,expires_at,next_attempt_at)
@@ -330,7 +342,9 @@ impl RuntimeControl {
             .bind(event.key).bind(sealed).bind(event.digest).bind(time).bind(time+RETENTION)
             .execute(&mut **tx).await?;
         sqlx::query("SELECT pg_notify('zuse_automation_work',$1)")
-            .bind(event.workspace).execute(&mut **tx).await?;
+            .bind(event.workspace)
+            .execute(&mut **tx)
+            .await?;
         Ok((event.id, true))
     }
 }

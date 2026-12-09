@@ -86,15 +86,28 @@ impl TeamCard {
         .into_any_element()
     }
     fn automation_body(&self, cx: &mut Context<Self>) -> Div {
-        let mut panel=div().flex().flex_col().gap(px(10.)).p(px(12.)).text_size(px(12.)).line_height(px(17.)).text_color(crate::palette::rgb(crate::shell::MUTED))
-            .child(button("automation-load","Load automations").on_click(cx.listener(|view,_,_,cx|view.admin_request(methods::CLOUD_CONTEXT,json!({}),cx))));
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .p(px(12.))
+            .text_size(px(12.))
+            .line_height(px(17.))
+            .text_color(crate::palette::rgb(crate::shell::MUTED))
+            .child(
+                button("automation-load", "Load automations").on_click(cx.listener(
+                    |view, _, _, cx| view.admin_request(methods::CLOUD_CONTEXT, json!({}), cx),
+                )),
+            );
         let catalog = self.administration.get(methods::CLOUD_CONTEXT);
         if let Some(data) = self
             .administration
             .get(methods::CLOUD_WORKSPACE_AUTOMATIONS)
         {
             if data["workerEnabled"] == false {
-                panel=panel.child("Automation worker is disabled on this deployment. Definitions can be saved disabled; runs are unavailable.");
+                panel = panel.child(
+                    "Automations can't run on this server. You can still save one turned off.",
+                );
             }
             for (i, row) in data["automations"]
                 .as_array()
@@ -105,8 +118,16 @@ impl TeamCard {
                 let id = row["automationId"].as_str().unwrap_or("").to_owned();
                 if row["canEdit"] == false {
                     let revision = row["revision"].as_i64().unwrap_or_default();
-                    let mut controls = div().flex().gap(px(8.)).items_center()
-                        .child(if row["enabled"] == true { "Workspace automation" } else { "Disabled automation" });
+                    let mut controls =
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .items_center()
+                            .child(if row["enabled"] == true {
+                                "Workspace automation"
+                            } else {
+                                "Disabled automation"
+                            });
                     if row["canDisable"] == true {
                         controls = controls.child(crate::cloud_settings::kit::primary_button(
                             ("automation-admin-disable", i), "Disable", self.pending.is_none(),
@@ -166,9 +187,35 @@ impl TeamCard {
                     },
                 )),
             )
-            .child(s::field().border_color(s::card_border()).flex_none().w_full().child(div().flex_1().min_w_0().child(self.automation.name.clone())))
-            .child(div().min_h(px(72.)).p(px(8.)).rounded(px(7.)).border_1().border_color(crate::palette::rgb(crate::shell::BORDER)).bg(s::card_bg()).child(self.automation.message.clone()))
-            .child(s::field().border_color(s::card_border()).flex_none().w_full().child(div().flex_1().min_w_0().child(self.automation.branch.clone())))
+            .child(
+                s::field()
+                    .border_color(s::card_border())
+                    .flex_none()
+                    .w_full()
+                    .child(div().flex_1().min_w_0().child(self.automation.name.clone())),
+            )
+            .child(
+                div()
+                    .min_h(px(72.))
+                    .p(px(8.))
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(crate::palette::rgb(crate::shell::BORDER))
+                    .bg(s::card_bg())
+                    .child(self.automation.message.clone()),
+            )
+            .child(
+                s::field()
+                    .border_color(s::card_border())
+                    .flex_none()
+                    .w_full()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.automation.branch.clone()),
+                    ),
+            )
             .child("Project");
         for (i, project) in catalog["projects"]
             .as_array()
@@ -324,7 +371,7 @@ impl TeamCard {
                 }
             }
         }
-        panel = panel.child("Model connection (usage remains subject to connection authority)");
+        panel = panel.child("Model connection");
         for (i, connection) in catalog["agentConnections"]
             .as_array()
             .into_iter()
@@ -361,9 +408,8 @@ impl TeamCard {
                 })),
             );
         }
-        panel = panel.child(
-            "Runs under your membership. Removing or demoting that membership blocks future runs.",
-        );
+        panel =
+            panel.child("Runs as you. It stops running if you leave the workspace or lose access.");
         panel = panel.child("Trigger");
         for kind in ["on-demand", "cron", "event", "linear"] {
             panel = panel.child(
@@ -386,13 +432,48 @@ impl TeamCard {
             );
         }
         if self.automation.trigger == "cron" {
-            panel = panel.child(s::field().border_color(s::card_border()).flex_none().w_full().child(div().flex_1().min_w_0().child(self.automation.schedule.clone())));
+            panel = panel.child(
+                s::field()
+                    .border_color(s::card_border())
+                    .flex_none()
+                    .w_full()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.automation.schedule.clone()),
+                    ),
+            );
         }
         if matches!(self.automation.trigger, "event" | "linear") {
-            panel = panel.child(s::field().border_color(s::card_border()).flex_none().w_full().child(div().flex_1().min_w_0().child(self.automation.external.clone())));
+            panel = panel.child(
+                s::field()
+                    .border_color(s::card_border())
+                    .flex_none()
+                    .w_full()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.automation.external.clone()),
+                    ),
+            );
         }
         if self.automation.trigger == "linear" {
-            panel=panel.child(s::field().border_color(s::card_border()).flex_none().w_full().child(div().flex_1().min_w_0().child(self.automation.channel.clone()))).child("An operator must configure a signed webhook and link the external workspace. Zuse only receives events.");
+            panel = panel
+                .child(
+                    s::field()
+                        .border_color(s::card_border())
+                        .flex_none()
+                        .w_full()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(self.automation.channel.clone()),
+                        ),
+                )
+                .child("Your server admin has to set up a signed webhook for this source first.");
         }
         panel
             .child(

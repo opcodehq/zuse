@@ -2082,15 +2082,18 @@ impl Composer {
             // Renewal keeps the row out of delivery while the files travel.
             let renewal = renewal;
             let result: Result<serde_json::Value, String> = async {
-                let engine = match crate::composer::cloud::computer_engine(&this, profile_epoch, &chat, cx).await {
-                    Ok(engine) => engine,
-                    Err(crate::composer::cloud::ComputerWait::Gone) => {
-                        return Err(String::new());
-                    }
-                    Err(crate::composer::cloud::ComputerWait::TimedOut) => {
-                        return Err(crate::composer::cloud::COMPUTER_TIMEOUT.into());
-                    }
-                };
+                let engine =
+                    match crate::composer::cloud::computer_engine(&this, profile_epoch, &chat, cx)
+                        .await
+                    {
+                        Ok(engine) => engine,
+                        Err(crate::composer::cloud::ComputerWait::Gone) => {
+                            return Err(String::new());
+                        }
+                        Err(crate::composer::cloud::ComputerWait::TimedOut) => {
+                            return Err(crate::composer::cloud::COMPUTER_TIMEOUT.into());
+                        }
+                    };
                 let paths = crate::composer::cloud::upload_to_computer(
                     &engine,
                     cx.background_executor(),

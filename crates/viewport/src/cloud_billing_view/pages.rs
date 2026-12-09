@@ -672,17 +672,22 @@ pub fn compute<T: 'static>(
             entry_minutes,
         );
         if let Some(limits) = limits.filter(|_| data.split == Split::Member) {
-            slices = limits.usage.iter().map(|row| team::Slice {
-                key: row.membership_id.clone(),
-                label: team::member_label(Some(&row.membership_id), None, None, data.members)
-                    .unwrap_or_else(|| "Member".into()),
-                amount: row.used_machine_minutes,
-                you: data.usage.iter().any(|item| {
-                    item.creator_membership_id.as_deref() == Some(&row.membership_id)
-                        && data.viewer.is_some() && item.creator_user_id.as_deref() == data.viewer
-                }),
-                kind: None,
-            }).collect();
+            slices = limits
+                .usage
+                .iter()
+                .map(|row| team::Slice {
+                    key: row.membership_id.clone(),
+                    label: team::member_label(Some(&row.membership_id), None, None, data.members)
+                        .unwrap_or_else(|| "Member".into()),
+                    amount: row.used_machine_minutes,
+                    you: data.usage.iter().any(|item| {
+                        item.creator_membership_id.as_deref() == Some(&row.membership_id)
+                            && data.viewer.is_some()
+                            && item.creator_user_id.as_deref() == data.viewer
+                    }),
+                    kind: None,
+                })
+                .collect();
         }
         // Saved images use no machine minutes; leave them out of the split.
         let slices: Vec<_> = slices
@@ -1106,15 +1111,24 @@ pub fn billing<T: 'static>(
             "Buy more minutes",
             "",
             Some(credits_header(data, cx, act)),
-            credits_body(data, focus, false, cx, act).when(!data.personal && data.manage_limits, |body| {
-                body.child(kit::row_item(
-                    false,
-                    None,
-                    "Automatic top-up",
-                    "Unavailable for workspace minute plans",
-                    Some(kit::info_tip("Automatic top-up", "You can buy more minutes when needed.").into_any_element()),
-                ))
-            }),
+            credits_body(data, focus, false, cx, act).when(
+                !data.personal && data.manage_limits,
+                |body| {
+                    body.child(kit::row_item(
+                        false,
+                        None,
+                        "Automatic top-up",
+                        "Unavailable for workspace minute plans",
+                        Some(
+                            kit::info_tip(
+                                "Automatic top-up",
+                                "You can buy more minutes when needed.",
+                            )
+                            .into_any_element(),
+                        ),
+                    ))
+                },
+            ),
         ));
     }
     if let Some(limits) = limits {

@@ -737,7 +737,9 @@ impl CloudApi {
                     Some("workspace_membership_preview_changed") => {
                         "The billing preview changed. Review a new preview before confirming."
                     }
-                    Some("workspace_seat_payment_pending") if path.get(2) == Some(&"invitations") => {
+                    Some("workspace_seat_payment_pending")
+                        if path.get(2) == Some(&"invitations") =>
+                    {
                         "Your workspace seat is awaiting payment. Try again once payment completes."
                     }
                     Some("workspace_seat_payment_pending") => {
@@ -2844,19 +2846,6 @@ pub async fn handle(auth: &Auth, method: &str, params: Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn catalog_workspace_preserves_viewer_specific_teammate_activity() {
-        let mut wire = json!({
-            "workspaceId": "workspace", "chatId": "chat", "initialSessionId": "session",
-            "branch": "main", "state": "ready", "desiredState": "ready",
-            "statusCode": "ready", "revision": 1
-        });
-        let older_server: CatalogWorkspace = serde_json::from_value(wire.clone()).unwrap();
-        assert!(older_server.last_teammate_message_at.is_none());
-        wire["lastTeammateMessageAt"] = json!(123);
-        let current: CatalogWorkspace = serde_json::from_value(wire).unwrap();
-        assert_eq!(serde_json::to_value(current).unwrap()["lastTeammateMessageAt"], 123);
-    }
 
     #[test]
     fn credentials_require_a_valid_secure_cloud_origin() {

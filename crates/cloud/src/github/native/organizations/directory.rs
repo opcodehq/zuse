@@ -90,13 +90,21 @@ impl WorkosDirectory {
             .map_err(|_| ApiError::unavailable("organizations_invalid_response"))
     }
     pub(crate) async fn user(&self, id: &str) -> Result<Value, ApiError> {
-        self.request(Method::GET, self.endpoint(&["user_management", "users", id]), None)
-            .await
+        self.request(
+            Method::GET,
+            self.endpoint(&["user_management", "users", id]),
+            None,
+        )
+        .await
     }
 
     pub(crate) async fn invitation(&self, id: &str) -> Result<Value, ApiError> {
-        self.request(Method::GET, self.endpoint(&["user_management", "invitations", id]), None)
-            .await
+        self.request(
+            Method::GET,
+            self.endpoint(&["user_management", "invitations", id]),
+            None,
+        )
+        .await
     }
 
     pub(crate) async fn invitation_action(

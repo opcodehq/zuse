@@ -46,7 +46,7 @@ fn headers(user: &str) -> HeaderMap {
 }
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn default_workspace_recovers_registration_after_lost_local_commit() {
+async fn create_recovers_registration_after_lost_local_commit() {
     let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").unwrap();
     assert!(matches!(
         reqwest::Url::parse(&url).unwrap().host_str(),
@@ -92,7 +92,7 @@ async fn default_workspace_recovers_registration_after_lost_local_commit() {
                 use sha2::{Digest, Sha256};
                 assert_eq!(
                     external,
-                    format!("zuse-{:x}", Sha256::digest(b"alice:default-workspace-v1"))
+                    format!("zuse-{:x}", Sha256::digest(b"alice:client-retry"))
                 );
                 Json(json!({"id":"org-recovered","name":"My workspace"}))
             }),
@@ -116,33 +116,23 @@ async fn default_workspace_recovers_registration_after_lost_local_commit() {
             .await
             .unwrap()
     );
-    let Json(result) = default_workspace(
-        State(state.clone()),
-        headers("alice"),
-        Json(Create {
-            name: None,
-            idempotency_key: "client-retry".into(),
-        }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(result["recovered"], true);
+    let retry = || {
+        create_workspace(
+            State(state.clone()),
+            headers("alice"),
+            Json(Create {
+                name: None,
+                idempotency_key: "client-retry".into(),
+            }),
+        )
+    };
+    let Json(result) = retry().await.unwrap();
     assert_eq!(result["workspace"]["id"], "org-recovered");
-    assert_eq!(result["nativeDefault"], true);
     let Json(list) = list_workspaces(State(state.clone()), headers("alice"))
         .await
         .unwrap();
     assert_eq!(list["workspaces"].as_array().unwrap().len(), 1);
-    default_workspace(
-        State(state.clone()),
-        headers("alice"),
-        Json(Create {
-            name: None,
-            idempotency_key: "different-client-retry".into(),
-        }),
-    )
-    .await
-    .unwrap();
+    let _ = retry().await.unwrap();
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM zuse_workspace_provisioning")
         .fetch_one(&pool)
         .await
@@ -391,10 +381,24 @@ async fn owner_changes_are_serialized_and_cross_workspace_targets_are_rejected()
         update(State(state.clone()), headers("alice"), leave("one")),
         update(State(state.clone()), headers("bob"), leave("two")),
     );
+    let refused: Vec<_> = [a, b]
+        .into_iter()
+        .filter_map(Result::err)
+        .map(|error| error.code)
+        .collect();
+    // One leave is refused as the last owner. The other is applied; the
+    // fixture directory may drop its acknowledgement, which recovery replays.
+    assert_eq!(
+        refused
+            .iter()
+            .filter(|code| **code == "workspace_last_owner")
+            .count(),
+        1
+    );
     assert!(
-        [a, b]
-            .into_iter()
-            .any(|result| result.unwrap_err().code == "workspace_last_owner")
+        refused
+            .iter()
+            .all(|code| matches!(*code, "workspace_last_owner" | "organizations_unavailable"))
     );
     assert_eq!(
         roster

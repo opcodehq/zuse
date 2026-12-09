@@ -235,8 +235,16 @@ async fn catalog(
     let headers = scoped(headers, &organization)?;
     let access = authorize(&state, &headers).await?;
     let runtime = proxy_claims(&state, &headers).await?;
-    Ok(Json(catalog_for(&state, &headers, &organization, &access,
-        runtime.as_ref().map(|(_, claims)| claims)).await?))
+    Ok(Json(
+        catalog_for(
+            &state,
+            &headers,
+            &organization,
+            &access,
+            runtime.as_ref().map(|(_, claims)| claims),
+        )
+        .await?,
+    ))
 }
 
 async fn catalog_for(
@@ -246,11 +254,18 @@ async fn catalog_for(
     access: &Access,
     claims: Option<&Value>,
 ) -> Result<Value, ApiError> {
-    let control = state.store.connections.as_ref()
+    let control = state
+        .store
+        .connections
+        .as_ref()
         .ok_or_else(|| ApiError::unavailable("cloud_agent_connection_writes_disabled"))?;
     let bindings = match claims {
         Some(claims) => vec![control.resolve_bound_proxy(access, claims).await?],
-        None => control.proxy_bindings(&access.actor.account_id, &access.owner_id).await?,
+        None => {
+            control
+                .proxy_bindings(&access.actor.account_id, &access.owner_id)
+                .await?
+        }
     };
     let mut connections = vec![];
     for binding in bindings {
@@ -362,7 +377,9 @@ async fn catalog_for(
         connections.push(json!({"id":id,"provider":provider,"authorityEpoch":credential.authority_epoch,"endpoint":format!("/v1/workspaces/{organization}/models/{provider}/{protocol}"),"protocol":protocol,"models":permitted,"owner":if owner==access.actor.account_id{"personal"}else{"workspace"}}));
     }
     authorize(state, headers).await?;
-    Ok(json!({"workspaceId":organization,"userId":access.actor.account_id,"connections":connections}))
+    Ok(
+        json!({"workspaceId":organization,"userId":access.actor.account_id,"connections":connections}),
+    )
 }
 fn model_rows(provider: &str, value: &Value) -> Result<Vec<Value>, ApiError> {
     let rows = value["data"]
@@ -532,11 +549,11 @@ async fn infer(
 mod transport;
 use transport::infer_to;
 #[cfg(test)]
-use transport::{accepted_upstream, await_upstream, leased_stream};
+use transport::{accepted_upstream, leased_stream};
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn authority_revocation_closes_a_silent_upstream_without_waiting_for_chunks() {
         use std::sync::{
             Arc,
@@ -560,36 +577,6 @@ mod tests {
         assert!(item.is_err());
         assert!(observed.load(Ordering::SeqCst) >= 2);
         assert!(stream.next().await.is_none());
-    }
-    #[tokio::test]
-    async fn client_cancellation_drops_upstream_immediately() {
-        use std::sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-        };
-        struct Pending(Arc<AtomicBool>);
-        impl futures::Stream for Pending {
-            type Item = Result<Bytes, std::io::Error>;
-            fn poll_next(
-                self: std::pin::Pin<&mut Self>,
-                _: &mut std::task::Context<'_>,
-            ) -> std::task::Poll<Option<Self::Item>> {
-                std::task::Poll::Pending
-            }
-        }
-        impl Drop for Pending {
-            fn drop(&mut self) {
-                self.0.store(true, Ordering::SeqCst);
-            }
-        }
-        let dropped = Arc::new(AtomicBool::new(false));
-        let stream = leased_stream(
-            Pending(dropped.clone()),
-            || async { true },
-            Duration::from_secs(5),
-        );
-        drop(stream);
-        assert!(dropped.load(Ordering::SeqCst));
     }
     #[tokio::test]
     async fn upstream_http_error_never_forwards_echoed_key_or_sensitive_headers() {

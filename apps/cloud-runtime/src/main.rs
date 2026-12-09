@@ -106,9 +106,17 @@ enum Command {
 }
 fn main() -> Result<()> {
     #[cfg(all(unix, feature = "local-acceptance"))]
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("local-github-cli-receipt")) {
-        anyhow::ensure!(std::env::var_os("ZUSE_LOCAL_GH_ROOT").is_some(), "Local managed CLI root is required");
-        println!("{}", serde_json::to_string(&zuse_cloud_runtime::github::managed_cli_receipt()?)?);
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("local-github-cli-receipt"))
+    {
+        anyhow::ensure!(
+            std::env::var_os("ZUSE_LOCAL_GH_ROOT").is_some(),
+            "Local managed CLI root is required"
+        );
+        println!(
+            "{}",
+            serde_json::to_string(&zuse_cloud_runtime::github::managed_cli_receipt()?)?
+        );
         return Ok(());
     }
     if std::env::args_os().count() == 2

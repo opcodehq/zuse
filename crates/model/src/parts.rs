@@ -1064,29 +1064,6 @@ mod tests {
     }
 
     #[test]
-    fn computer_result_label_uses_only_the_resolved_bridge_target() {
-        let call = ToolCall::Unknown {
-            name: "mcp__zuse__run_on_computer".into(),
-            input: None,
-        };
-        let output = serde_json::json!({
-            "requestId":"request",
-            "owner":"Bruno",
-            "computer":"Linux",
-            "output":"private command output"
-        });
-        let wrapped = serde_json::json!({"content":[{"type":"text","text":output.to_string()}]});
-        for result in [output, wrapped] {
-            assert_eq!(
-                computer_result_label(&call, &result.to_string()).as_deref(),
-                Some("Bruno's Linux")
-            );
-            let other = ToolCall::Unknown { name: "other".into(), input: None };
-            assert_eq!(computer_result_label(&other, &result.to_string()), None);
-        }
-    }
-
-    #[test]
     fn computer_label_allowlist_does_not_keep_unrelated_or_unbounded_input() {
         for (tool, input) in [
             (

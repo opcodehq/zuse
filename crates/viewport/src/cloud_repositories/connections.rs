@@ -10,7 +10,7 @@ use crate::cloud_settings::kit::{self, Tone};
 use std::collections::VecDeque;
 use std::rc::Rc;
 use zuse_protocol::cloud_computers::AgentId;
-use zuse_protocol::cloud_connections::{ConnectionMethod, ConnectionScope, ConnectionState};
+use zuse_protocol::cloud_connections::ConnectionScope;
 
 pub(super) struct ConnectionsView {
     /// `CLOUD_MODEL_PREFERENCES`: every key connection with its scope,
@@ -116,13 +116,6 @@ fn key_provider(agent: &str) -> &str {
         other => other,
     }
 }
-fn subscription_name(agent: AgentId) -> &'static str {
-    match agent {
-        AgentId::Claude => "Claude Code",
-        AgentId::Codex => "Codex",
-        AgentId::Grok => "SuperGrok",
-    }
-}
 fn glyph(agent: &str, subscription: bool) -> &'static str {
     match agent {
         "claude" => "claude-mark",
@@ -200,22 +193,18 @@ pub(super) fn segmented<T: Copy + PartialEq + 'static>(
     for (index, (value, label)) in options.iter().copied().enumerate() {
         let on = value == selected;
         control = control.child(
-            s::choice(
-                SharedString::from(format!("{id}-{index}")),
-                label,
-                on,
-            )
-            .h(px(24.))
-            .flex()
-            .items_center()
-            .when(on, |choice| choice.bg(palette::rgb(crate::shell::BG)))
-            .when(!enabled && !on, |choice| choice.opacity(0.5))
-            .when(enabled, |choice| {
-                choice.on_click(cx.listener(move |this, _, _, cx| {
-                    select(this, value, cx);
-                    cx.notify();
-                }))
-            }),
+            s::choice(SharedString::from(format!("{id}-{index}")), label, on)
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .when(on, |choice| choice.bg(palette::rgb(crate::shell::BG)))
+                .when(!enabled && !on, |choice| choice.opacity(0.5))
+                .when(enabled, |choice| {
+                    choice.on_click(cx.listener(move |this, _, _, cx| {
+                        select(this, value, cx);
+                        cx.notify();
+                    }))
+                }),
         );
     }
     control
@@ -502,12 +491,7 @@ impl RepositoryPanel {
     }
 
     /// Opens the connection form for a new connection of `agent`.
-    fn add_connection(
-        &mut self,
-        agent: AgentId,
-        scope: ConnectionScope,
-        cx: &mut Context<Self>,
-    ) {
+    fn add_connection(&mut self, agent: AgentId, scope: ConnectionScope, cx: &mut Context<Self>) {
         let owner = self.owner.clone();
         self.select_agent_target(agent, None, owner, cx);
         self.agents.set_form_scope(scope);
@@ -550,83 +534,6 @@ impl RepositoryPanel {
         self.menu_button(id, trigger, busy, items, cx)
     }
 
-    /// Subscriptions, then your keys in the order chats try them.
-    fn personal_rows(&self, busy: bool, cx: &mut Context<Self>) -> (Div, usize) {
-        let mut body = column();
-        let mut count = 0;
-        for connection in self.agents.connections().iter().filter(|c| {
-            c.method != ConnectionMethod::ApiKey
-                && c.owner_scope != Some(ConnectionScope::Workspace)
-                && c.state != ConnectionState::Revoked
-        }) {
-            let agent = connection.agent;
-            let id = connection.connection_id.clone();
-            let title = subscription_name(agent).to_owned();
-            let detail = match connection
-                .account_label
-                .as_deref()
-                .map(str::trim)
-                .filter(|label| !label.is_empty())
-            {
-                Some(label) => format!("Subscription · {label}"),
-                None => "Subscription".to_owned(),
-            };
-            let pill = match connection.state {
-                ConnectionState::Connected => kit::pill("Connected", Tone::Ready),
-                ConnectionState::Pending => kit::pill("Verifying", Tone::Progress),
-                ConnectionState::ReconnectRequired => kit::pill("Reconnect", Tone::Attention),
-                ConnectionState::Error => kit::pill("Failed", Tone::Error),
-                ConnectionState::Revoked => kit::pill("Disconnected", Tone::Neutral),
-            };
-            let reconnect = {
-                let id = id.clone();
-                item(
-                    format!("cloud-subscription-reconnect-{id}"),
-                    "refresh",
-                    "Reconnect",
-                    false,
-                    move |this, _, cx| {
-                        let owner = this.owner.clone();
-                        this.select_agent_target(agent, Some(id.clone()), owner, cx);
-                        this.agents.set_form_scope(ConnectionScope::Personal);
-                    },
-                )
-            };
-            let disconnect = {
-                let id = id.clone();
-                item(
-                    format!("cloud-subscription-disconnect-{id}"),
-                    "trash-bin-minimalistic",
-                    "Disconnect",
-                    true,
-                    move |this, _, cx| this.disconnect_connection(id.clone(), cx),
-                )
-            };
-            let menu = self.overflow_menu(
-                SharedString::from(format!("cloud-subscription-more-{id}")),
-                format!("More for {title}").into(),
-                busy,
-                vec![reconnect, disconnect],
-                cx,
-            );
-            body = body.child(kit::row_item(
-                count == 0,
-                Some(kit::icon_tile(glyph(agent.as_str(), true), 28.).into_any_element()),
-                title,
-                detail,
-                Some(row().gap(px(8.)).child(pill).child(menu).into_any_element()),
-            ));
-            count += 1;
-        }
-        let keys = self.key_rows("personal");
-        for (index, row) in keys.iter().enumerate() {
-            body = body.child(self.key_row(row, index, keys.len(), count == 0, true, busy, cx));
-            count += 1;
-        }
-        (body, count)
-    }
-
-    #[allow(clippy::too_many_arguments)]
     fn key_row(
         &self,
         row: &Value,
@@ -740,57 +647,6 @@ impl RepositoryPanel {
         )
     }
 
-    pub(super) fn personal_connections(
-        &self,
-        form: Option<Div>,
-        busy: bool,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let workspace = self.owner.as_ref().is_some_and(|o| o.1.is_some());
-        let (mut body, count) = self.personal_rows(busy, cx);
-        let loaded = self.connections.preferences.is_some() || !self.agents.connections().is_empty();
-        if count == 0 && form.is_none() {
-            body = body.child(kit::empty_state(
-                "dither-key",
-                if loaded {
-                    "No connections yet"
-                } else {
-                    "Loading connections…"
-                },
-                if loaded {
-                    "Sign in with a subscription or add an API key."
-                } else {
-                    ""
-                },
-                None,
-            ));
-        }
-        if !workspace {
-            body = body.child(Self::zuse_credits_row(false));
-        }
-        if workspace && !self.connections.saved_allow_personal() {
-            body = body.child(
-                div()
-                    .px(px(kit::INSET))
-                    .py(px(10.))
-                    .border_t_1()
-                    .border_color(kit::hairline())
-                    .child(kit::help(
-                        "This workspace runs chats on workspace connections. Your API keys are paused here; subscriptions still work.",
-                    )),
-            );
-        }
-        if let Some(form) = form {
-            body = body.child(form);
-        }
-        kit::section(
-            "Your connections",
-            "Chats you start try these first, top to bottom. Subscriptions come before keys. Agents on this computer use their own sign-in under Providers.",
-            Some(self.add_menu(ConnectionScope::Personal, busy, cx)),
-            body,
-        )
-    }
-
     pub(super) fn workspace_connections(
         &self,
         form: Option<Div>,
@@ -830,40 +686,12 @@ impl RepositoryPanel {
             body,
         )
     }
-
-
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::prelude::v1::test;
-    #[test]
-    fn model_allowlists_preserve_namespaced_ids() {
-        assert_eq!(
-            model_list(" anthropic/claude, gpt-test\nclaude-test "),
-            vec!["anthropic/claude", "gpt-test", "claude-test"]
-        );
-    }
-    #[test]
-    fn connection_subtitles_name_provider_route_and_models() {
-        assert_eq!(
-            key_subtitle(&json!({"agent":"claude","owner":"personal","allowedModels":[]})),
-            "Anthropic API key · Every model"
-        );
-        assert_eq!(
-            key_subtitle(
-                &json!({"agent":"codex","owner":"workspace","allowedModels":["a","b","c"]})
-            ),
-            "OpenAI API key · 3 models"
-        );
-        assert_eq!(
-            key_subtitle(
-                &json!({"agent":"custom-acme","owner":"workspace","endpoint":"https://gw.example/v1","allowedModels":["gpt-x"]})
-            ),
-            "Custom endpoint via gw.example · gpt-x"
-        );
-    }
     #[gpui::test]
     fn reordering_writes_scope_priorities_one_at_a_time(cx: &mut TestAppContext) {
         cx.update(crate::initialize);

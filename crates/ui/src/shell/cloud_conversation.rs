@@ -1874,67 +1874,68 @@ impl Render for CloudConversation {
             .flex_col()
             .pt(px(Theme::SESSION_TITLEBAR_HEIGHT))
             .child(div().flex_1().min_h_0().child(self.transcript.clone()))
-            .when(show_tray || composer_visible || view_only.is_some(), |view| {
-                view.child(
-                    div()
-                        .w_full()
-                        .max_w(px(composer_width))
-                        .mx_auto()
-                        .pb(px(12.))
-                        .when(show_tray, |stack| {
-                            stack.child(
-                                div()
-                                    .id("native-cloud-queue-tray")
-                                    .debug_selector(|| "native-cloud-queue-tray".into())
-                                    .mx(px(24.))
-                                    .rounded_t(px(14.))
-                                    .border_1()
-                                    .border_b_0()
-                                    .border_color(theme.border)
-                                    .bg(theme.bg)
-                                    .overflow_hidden()
-                                    .when_some(notice, |tray, text| {
-                                        tray.child(
-                                            div()
-                                                .id("native-cloud-conversation-notice")
-                                                .px(px(12.))
-                                                .py(px(8.))
-                                                .text_size(px(12.))
-                                                .text_color(theme.text_muted)
-                                                .child(text),
-                                        )
-                                    })
-                                    .when(tools_offline, |tray| {
-                                        tray.child(self.render_tools_offline(
-                                            &theme,
-                                            reconnecting,
-                                            cx,
-                                        ))
-                                    }),
-                            )
-                        })
-                        .when_some(setup_bar, |stack, bar| {
-                            stack.child(div().mx(px(24.)).mb(px(8.)).child(bar))
-                        })
-                        .when(composer_visible, |stack| {
-                            stack.child(self.composer.clone())
-                        })
-                        .when_some(view_only, |stack, note| {
-                            stack.child(
-                                div()
-                                    .id("native-cloud-view-only")
-                                    .role(gpui::Role::Status)
-                                    .w_full()
-                                    .py(px(10.))
-                                    .flex()
-                                    .justify_center()
-                                    .text_size(px(12.))
-                                    .text_color(theme.text_muted)
-                                    .child(note),
-                            )
-                        }),
-                )
-            })
+            .when(
+                show_tray || composer_visible || view_only.is_some(),
+                |view| {
+                    view.child(
+                        div()
+                            .w_full()
+                            .max_w(px(composer_width))
+                            .mx_auto()
+                            .pb(px(12.))
+                            .when(show_tray, |stack| {
+                                stack.child(
+                                    div()
+                                        .id("native-cloud-queue-tray")
+                                        .debug_selector(|| "native-cloud-queue-tray".into())
+                                        .mx(px(24.))
+                                        .rounded_t(px(14.))
+                                        .border_1()
+                                        .border_b_0()
+                                        .border_color(theme.border)
+                                        .bg(theme.bg)
+                                        .overflow_hidden()
+                                        .when_some(notice, |tray, text| {
+                                            tray.child(
+                                                div()
+                                                    .id("native-cloud-conversation-notice")
+                                                    .px(px(12.))
+                                                    .py(px(8.))
+                                                    .text_size(px(12.))
+                                                    .text_color(theme.text_muted)
+                                                    .child(text),
+                                            )
+                                        })
+                                        .when(tools_offline, |tray| {
+                                            tray.child(self.render_tools_offline(
+                                                &theme,
+                                                reconnecting,
+                                                cx,
+                                            ))
+                                        }),
+                                )
+                            })
+                            .when_some(setup_bar, |stack, bar| {
+                                stack.child(div().mx(px(24.)).mb(px(8.)).child(bar))
+                            })
+                            .when(composer_visible, |stack| stack.child(self.composer.clone()))
+                            .when_some(view_only, |stack, note| {
+                                stack.child(
+                                    div()
+                                        .id("native-cloud-view-only")
+                                        .role(gpui::Role::Status)
+                                        .w_full()
+                                        .py(px(10.))
+                                        .flex()
+                                        .justify_center()
+                                        .text_size(px(12.))
+                                        .text_color(theme.text_muted)
+                                        .child(note),
+                                )
+                            }),
+                    )
+                },
+            )
     }
 }
 

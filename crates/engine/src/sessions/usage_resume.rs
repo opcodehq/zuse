@@ -274,9 +274,13 @@ impl SessionsEngine {
         }.await;
         let pending = {
             let mut store = lock(&self.inner.usage_resume);
-            let Some(pending) = store.saved.pending.get(chat).filter(|pending| {
-                pending.same_turn(&candidate) && (!scheduled || pending.enabled)
-            }).cloned() else {
+            let Some(pending) = store
+                .saved
+                .pending
+                .get(chat)
+                .filter(|pending| pending.same_turn(&candidate) && (!scheduled || pending.enabled))
+                .cloned()
+            else {
                 // Stop or a new turn won while checking the provider.
                 return Ok(());
             };
@@ -298,7 +302,13 @@ impl SessionsEngine {
         request.resume = None; // Resolve the provider session using normal dispatch.
         lock(&self.inner.continuing_turns).insert(chat.to_owned());
         if let Err(error) = host
-            .dispatch_with_source_context(self, chat, pending.harness, request, pending.message_id.clone())
+            .dispatch_with_source_context(
+                self,
+                chat,
+                pending.harness,
+                request,
+                pending.message_id.clone(),
+            )
             .await
         {
             lock(&self.inner.continuing_turns).remove(chat);

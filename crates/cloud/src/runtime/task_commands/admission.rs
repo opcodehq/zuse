@@ -236,7 +236,14 @@ impl RuntimeControl {
             return Err(ApiError::not_found("cloud_workspace_not_found"));
         }
         use crate::access::{ChatOperation, WorkspaceChat};
-        WorkspaceChat::from_row(row)?.authorize(access, if edit { ChatOperation::Write } else { ChatOperation::Read })?;
+        WorkspaceChat::from_row(row)?.authorize(
+            access,
+            if edit {
+                ChatOperation::Write
+            } else {
+                ChatOperation::Read
+            },
+        )?;
         if !command_mode(row) {
             return Err(error("server_command_admission_update_required"));
         }
@@ -314,19 +321,38 @@ impl RuntimeControl {
         // A run that only has to wait for its computer is queued instead of
         // refused when the client shows server-queued messages.
         if human_message(&request.action) {
-            crate::billing::require_member_capacity(tx, owner, access.membership.as_ref().map(|m| m.id.as_str()), now).await?;
+            crate::billing::require_member_capacity(
+                tx,
+                owner,
+                access.membership.as_ref().map(|m| m.id.as_str()),
+                now,
+            )
+            .await?;
         }
-        if let wire::Action::Queue { input, message_id, .. } = &request.action
-            && crate::access::WorkspaceChat::from_row(row)?.revision()?
+        if let wire::Action::Queue {
+            input, message_id, ..
+        } = &request.action
+            && crate::access::WorkspaceChat::from_row(row)?
+                .revision()?
                 .is_some_and(|policy| policy.has_other_editors())
-            && let SessionCommandPayload::Run { request: queued, .. } = self
-                .queued_run_tx(tx, row, &request.session_id, message_id, input).await?
+            && let SessionCommandPayload::Run {
+                request: queued, ..
+            } = self
+                .queued_run_tx(tx, row, &request.session_id, message_id, input)
+                .await?
         {
             // A missing connection is a refusal to this sender. Avoid
             // admitting a queue item that will advertise a shared failure.
-            let missing = || ApiError::conflict("workspace_model_connection_required_for_shared_edit");
-            let agent = queued.harness.as_ref().and_then(agents::agent).ok_or_else(missing)?;
-            self.bind_task_agent_tx(tx, row, agent).await?.ok_or_else(missing)?;
+            let missing =
+                || ApiError::conflict("workspace_model_connection_required_for_shared_edit");
+            let agent = queued
+                .harness
+                .as_ref()
+                .and_then(agents::agent)
+                .ok_or_else(missing)?;
+            self.bind_task_agent_tx(tx, row, agent)
+                .await?
+                .ok_or_else(missing)?;
         }
         let waiting_run = options.queue_while_waiting
             && matches!(
@@ -676,7 +702,10 @@ impl RuntimeControl {
             return Err(ApiError::conflict(code));
         }
         let shared_edit = crate::access::WorkspaceChat::from_row(row)?
-            .revision().ok().flatten().is_some_and(|revision| revision.has_other_editors());
+            .revision()
+            .ok()
+            .flatten()
+            .is_some_and(|revision| revision.has_other_editors());
         let (policy, revision) = self.task_policy_tx(tx, row).await?;
         let run = matches!(payload, SessionCommandPayload::Run { .. });
         if let SessionCommandPayload::Run { request, .. } = payload {
@@ -780,7 +809,9 @@ impl RuntimeControl {
             if requested != initial || shared_edit {
                 let binding = self.bind_task_agent_tx(tx, row, requested).await?;
                 if shared_edit && binding.is_none() {
-                    return Err(ApiError::forbidden("workspace_model_connection_required_for_shared_edit"));
+                    return Err(ApiError::forbidden(
+                        "workspace_model_connection_required_for_shared_edit",
+                    ));
                 }
             }
         } else if !assets.is_empty() {
@@ -939,11 +970,19 @@ impl RuntimeControl {
             SessionCommandPayload::Steer { prompt, .. } => {
                 let selected = self.active_task_run_selection_tx(tx, row, session).await?;
                 if shared_edit {
-                    let missing = || ApiError::forbidden("workspace_model_connection_required_for_shared_edit");
-                    let agent = selected.as_ref().and_then(|selection| agents::agent(&selection.harness))
+                    let missing = || {
+                        ApiError::forbidden("workspace_model_connection_required_for_shared_edit")
+                    };
+                    let agent = selected
+                        .as_ref()
+                        .and_then(|selection| agents::agent(&selection.harness))
                         .ok_or_else(missing)?;
-                    let binding = super::super::grants::agents::selected(&row["request_config"], agent, owner)?
-                        .ok_or_else(missing)?;
+                    let binding = super::super::grants::agents::selected(
+                        &row["request_config"],
+                        agent,
+                        owner,
+                    )?
+                    .ok_or_else(missing)?;
                     self.require_shared_model_tx(tx, row, &binding).await?;
                 }
                 json!({"messageId":message,"text":prompt,"runSelection":selected})

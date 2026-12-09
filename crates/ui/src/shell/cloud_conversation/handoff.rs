@@ -210,7 +210,11 @@ impl CloudConversation {
 
     pub(super) fn start_handoff(&mut self, destination: Destination, cx: &mut Context<Self>) {
         let handoff = &self.computer.handoff;
-        if self.handoff_restricted() || handoff.run.is_some() || !destination.online || !destination.supported {
+        if self.handoff_restricted()
+            || handoff.run.is_some()
+            || !destination.online
+            || !destination.supported
+        {
             return;
         }
         let Some(mut params) = self.handoff_scope(cx) else {
@@ -310,7 +314,11 @@ impl CloudConversation {
                     .gap(px(8.))
                     .text_size(crate::typography::text_xs())
                     .text_color(theme.text_muted)
-                    .child(icon(icons::LAPTOP).size(px(14.)).text_color(theme.text_muted))
+                    .child(
+                        icon(icons::LAPTOP)
+                            .size(px(14.))
+                            .text_color(theme.text_muted),
+                    )
                     .child("Hand off")
                     .tip("Only the chat creator can hand it off.")
                     .into_any_element(),

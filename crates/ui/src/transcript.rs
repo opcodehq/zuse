@@ -12868,10 +12868,12 @@ fn activity_rail(
         theme,
     )
     .child(
-        match (computer_icon, (tool.kind == ToolItemKind::Call)
-            .then(|| plugin_tool_logo(&tool.call))
-            .flatten())
-        {
+        match (
+            computer_icon,
+            (tool.kind == ToolItemKind::Call)
+                .then(|| plugin_tool_logo(&tool.call))
+                .flatten(),
+        ) {
             // A plugin call shows its plugin's logo in place of the glyph.
             (None, Some(logo)) => gpui::img(logo)
                 .absolute()
@@ -12881,18 +12883,20 @@ fn activity_rail(
                 .rounded(px(3.0))
                 .opacity(branch_reveal)
                 .into_any_element(),
-            (computer_icon, _) => crate::icons::icon(computer_icon.unwrap_or_else(|| match tool.kind {
-                ToolItemKind::Thought => crate::icons::BRAIN,
-                ToolItemKind::Note => crate::icons::PEN,
-                ToolItemKind::Call => tool_icon_path(&tool.call),
-            }))
-            .absolute()
-            .left(px(ACTIVITY_ICON_LEFT))
-            .top(px(row_height / 2.0 - ACTIVITY_ICON_SIZE / 2.0))
-            .size(px(ACTIVITY_ICON_SIZE))
-            .opacity(branch_reveal)
-            .text_color(tint)
-            .into_any_element(),
+            (computer_icon, _) => {
+                crate::icons::icon(computer_icon.unwrap_or_else(|| match tool.kind {
+                    ToolItemKind::Thought => crate::icons::BRAIN,
+                    ToolItemKind::Note => crate::icons::PEN,
+                    ToolItemKind::Call => tool_icon_path(&tool.call),
+                }))
+                .absolute()
+                .left(px(ACTIVITY_ICON_LEFT))
+                .top(px(row_height / 2.0 - ACTIVITY_ICON_SIZE / 2.0))
+                .size(px(ACTIVITY_ICON_SIZE))
+                .opacity(branch_reveal)
+                .text_color(tint)
+                .into_any_element()
+            }
         },
     )
 }
@@ -12946,7 +12950,9 @@ fn computer_request_id(output: &str) -> Option<String> {
     let decoded = result["content"][0]["text"]
         .as_str()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
-    decoded.as_ref().unwrap_or(&result)["requestId"].as_str().map(str::to_owned)
+    decoded.as_ref().unwrap_or(&result)["requestId"]
+        .as_str()
+        .map(str::to_owned)
 }
 
 /// The task tree's trunk and rounded elbow for one row, `width` wide; the

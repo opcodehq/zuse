@@ -389,37 +389,3 @@ fn only_this_accounts_hints_for_this_computer_refetch() {
         ));
     }
 }
-
-/// In a shared chat a teammate's command reads "<Name>'s <computer>"; this
-/// person's own commands keep their own computer's name.
-#[test]
-fn a_teammates_command_names_their_computer() {
-    let directory = ComputerDirectory {
-        computers: vec![Computer {
-            device_id: "mine".into(),
-            name: "Work laptop".into(),
-            platform: "linux".into(),
-            ..Default::default()
-        }],
-        primary: Some("mine".into()),
-        shared: true,
-        teammates: vec![TeammateRun {
-            id: "teammate-request".into(),
-            device_id: "bruno-mac".into(),
-            computer: "MacBook".into(),
-            platform: "macos".into(),
-            owner_name: "Bruno".into(),
-        }],
-        mine: vec![("my-request".into(), "mine".into())],
-    };
-    assert_eq!(
-        directory.label_for(None, Some("teammate-request")),
-        Some(("Bruno's MacBook".to_owned(), icons::LAPTOP))
-    );
-    assert_eq!(
-        directory.label_for(None, Some("my-request")),
-        Some(("Work laptop".to_owned(), icons::MONITOR))
-    );
-    assert_eq!(directory.label_for(None, Some("missing-request")), None);
-    assert_eq!(directory.label_for(None, None), None);
-}

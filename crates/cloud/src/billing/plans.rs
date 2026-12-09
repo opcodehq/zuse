@@ -246,7 +246,10 @@ mod tests {
     #[test]
     fn agreements_stop_at_their_included_minutes() {
         let agreement = PlanId::Agreement;
-        assert_eq!(hold(agreement, 30_000_000, 25_000_000, 29_999_999, false), None);
+        assert_eq!(
+            hold(agreement, 30_000_000, 25_000_000, 29_999_999, false),
+            None
+        );
         assert_eq!(
             hold(agreement, 30_000_000, 25_000_000, 30_000_000, false),
             Some(HoldReason::AllowanceUsed)

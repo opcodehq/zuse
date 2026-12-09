@@ -217,18 +217,4 @@ impl ConnectionControl {
         }
         self.execution_credential(owner, id, agent, record)
     }
-    pub(crate) async fn native_api_connection(
-        &self,
-        actor: &str,
-        workspace: &str,
-        agent: &str,
-    ) -> Result<Option<(String, String)>, ApiError> {
-        let owners: Vec<String> = [actor, workspace]
-            .into_iter()
-            .filter(|owner| self.accounts.contains(*owner))
-            .map(str::to_owned)
-            .collect();
-        sqlx::query_as("SELECT owner_id,connection_id FROM cloud_agent_connections WHERE owner_id=ANY($1) AND agent=$2 AND method='api-key' AND state='connected' AND credential_ciphertext IS NOT NULL AND (expires_at IS NULL OR expires_at>$3) ORDER BY (owner_id=$4) DESC,created_at,connection_id LIMIT 1")
-            .bind(owners).bind(agent).bind(chrono::Utc::now().timestamp_millis()).bind(actor).fetch_optional(&self.pool).await.map_err(Into::into)
-    }
 }

@@ -878,7 +878,12 @@ mod machine_recipe_tests {
         assert!(merged.instructions.trim_end().ends_with("Answer briefly."));
         assert_eq!(merged.skills.len(), 2);
         assert_eq!(
-            merged.skills.iter().find(|s| s.name == "review").unwrap().content,
+            merged
+                .skills
+                .iter()
+                .find(|s| s.name == "review")
+                .unwrap()
+                .content,
             "mine"
         );
         assert_eq!(merged.files, workspace.files);

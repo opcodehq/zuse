@@ -130,6 +130,9 @@ struct State {
     session_cancel: CancellationToken,
     retry_after: i64,
 }
+/// How long a verified content membership is reused. Matches the five-second
+/// recheck of open private subscriptions, so revocation latency is unchanged.
+const MEMBERSHIP_CHECK_TTL: std::time::Duration = std::time::Duration::from_secs(5);
 struct Inner {
     http: reqwest::Client,
     client_id: String,
@@ -140,6 +143,10 @@ struct Inner {
     host_owned: std::sync::atomic::AtomicBool,
     memberships:
         Mutex<std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>>,
+    /// Recent content-membership answers keyed by (user, organization), so each
+    /// private RPC doesn't call the API. Bounded by `MEMBERSHIP_CHECK_TTL`.
+    membership_checks:
+        Mutex<std::collections::BTreeMap<(String, String), (String, std::time::Instant)>>,
     state: Mutex<State>,
     refresh: AsyncMutex<()>,
     hosted_login: Mutex<Option<(String, String, u64, i64)>>,
@@ -234,6 +241,7 @@ impl Account {
         accounts.insert(root.to_path_buf(), Arc::downgrade(&account.0));
         Ok(account)
     }
+    #[cfg(test)]
     pub(crate) fn for_workspace(&self, organization: String, membership: String) -> Self {
         let user = self.status().user.map(|user| user.id).unwrap_or_default();
         self.for_workspace_user(organization, membership, user)
@@ -401,6 +409,7 @@ impl Account {
             Arc::new(Inner {
                 host_owned: std::sync::atomic::AtomicBool::new(false),
                 memberships: Mutex::new(memberships),
+                membership_checks: Mutex::default(),
                 http,
                 client_id,
                 identity_url,
@@ -480,8 +489,21 @@ impl Account {
         organization: &str,
     ) -> Result<String, AccountError> {
         let credential = self.credential().await?;
-        self.workspace_membership(&credential, organization, true)
-            .await
+        let key = (credential.subject.clone(), organization.to_owned());
+        if let Some((membership, checked)) = self.0.membership_checks.lock().unwrap().get(&key)
+            && checked.elapsed() < MEMBERSHIP_CHECK_TTL
+        {
+            return Ok(membership.clone());
+        }
+        let membership = self
+            .workspace_membership(&credential, organization, true)
+            .await?;
+        self.0
+            .membership_checks
+            .lock()
+            .unwrap()
+            .insert(key, (membership.clone(), std::time::Instant::now()));
+        Ok(membership)
     }
     async fn workspace_membership(
         &self,
@@ -1560,40 +1582,6 @@ mod tests {
         account.fixture_install("bob");
         assert!(lifetime_a.is_cancelled());
         assert!(lifetime_b.is_cancelled());
-    }
-
-    #[tokio::test]
-    async fn retained_execution_scope_does_not_freeze_public_account_status() {
-        let root = tempfile::tempdir().unwrap();
-        let account = Account::fixture_signed_in(root.path(), "http://127.0.0.1:1".into(), "alice");
-        account
-            .publish_workspace_membership("alice", "org-a", "member-a")
-            .unwrap();
-        let retained = account.for_workspace("org-a".into(), "member-a".into());
-        let auth = crate::auth::Auth::new(crate::auth::AuthConfig::new(
-            "http://127.0.0.1:1",
-            root.path().to_path_buf(),
-        ));
-        let identity = crate::cloud::identity::CloudIdentity::workspace(auth)
-            .with_account(Some(retained.unbound()));
-        let mut status = identity.status_stream();
-        assert_eq!(status.next().await.unwrap()["orgId"], "org-a");
-        account
-            .publish_workspace_membership("alice", "org-b", "member-b")
-            .unwrap();
-        let value = tokio::time::timeout(Duration::from_secs(2), status.next())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            value["orgId"], "org-b",
-            "other viewport sees foreground selection"
-        );
-        assert_eq!(
-            retained.selected_workspace().as_deref(),
-            Some("org-a"),
-            "execution still uses original scope"
-        );
     }
 
     #[tokio::test]

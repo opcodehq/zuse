@@ -441,6 +441,14 @@ impl Joining {
                 if member.role.slug == "owner" {
                     return Err(ApiError::forbidden("workspace_owner_change_required"));
                 }
+                crate::routes::workspace_members::queue_removal(
+                    &mut tx,
+                    org,
+                    member,
+                    &access.actor.account_id,
+                    false,
+                )
+                .await?;
                 self.directory.remove(&member.id).await?;
             }
         }

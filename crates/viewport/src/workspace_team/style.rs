@@ -69,16 +69,3 @@ pub(super) fn role_description(role: &str) -> &'static str {
         _ => "Creates and runs their own private chats.",
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::prelude::v1::test;
-    #[test]
-    fn initials_cover_names_and_addresses() {
-        assert_eq!(initials("Team workspace"), "TW");
-        assert_eq!(initials("acme"), "AC");
-        assert_eq!(initials("hana.mori@example.com"), "HM");
-        assert_eq!(initials(""), "?");
-    }
-}

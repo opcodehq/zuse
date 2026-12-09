@@ -720,9 +720,9 @@ fn local_environment() -> BTreeMap<String, String> {
 }
 
 mod bindings;
-use bindings::{bind, bind_workspace_with_legacy, open_bindings, selected};
 #[cfg(test)]
 use bindings::bind_workspace;
+use bindings::{bind, bind_workspace_with_legacy, open_bindings, selected};
 struct BoundAccount {
     account: Account,
     subject: String,

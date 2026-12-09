@@ -117,7 +117,9 @@ impl PluginState {
     pub fn can_manage_row(&self, id: &str) -> bool {
         self.snapshot["canManage"] != false
             || self.row(id).is_some_and(|row| {
-                row["tenantId"].as_str().is_some_and(|t| Some(t) != self.tenant())
+                row["tenantId"]
+                    .as_str()
+                    .is_some_and(|t| Some(t) != self.tenant())
                     || row["memberConnectionId"] == id
             })
     }
@@ -413,14 +415,11 @@ impl PluginState {
             Removal::Connection => ("connections", "id"),
             Removal::Server => ("catalog", "id"),
         };
-        self.snapshot[key]
-            .as_array()?
-            .iter()
-            .find(|row| {
-                (row[id_field] == id
-                    || (kind == Removal::Connection && row["memberConnectionId"] == id))
-                    && (kind != Removal::Server || row["custom"] == true)
-            })
+        self.snapshot[key].as_array()?.iter().find(|row| {
+            (row[id_field] == id
+                || (kind == Removal::Connection && row["memberConnectionId"] == id))
+                && (kind != Removal::Server || row["custom"] == true)
+        })
     }
     pub fn ask_removal(&mut self, kind: Removal, id: &str) -> Result<(), &'static str> {
         if self.pending.is_some() || self.active_attempt() {
@@ -495,6 +494,7 @@ impl PluginState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
     fn workspace_snapshots_manage_personal_rows_in_their_own_tenant_and_reconcile_the_workspace() {
         let mut state = PluginState::default();
         state
@@ -527,19 +527,25 @@ mod tests {
         );
         state.apply(&response).ok();
         // Personal writes go to Personal and still refresh the workspace view.
-        state.begin(json!({"action":"disconnect","tenantId":"personal:me","connectionId":"mine"})).unwrap();
+        state
+            .begin(json!({"action":"disconnect","tenantId":"personal:me","connectionId":"mine"}))
+            .unwrap();
         assert_eq!(
             state.apply(&json!({"kind":"ok"})).unwrap(),
             Some(json!({"action":"list","tenantId":"organization:team"}))
         );
-        state.begin(json!({"action":"list","tenantId":"organization:team"})).unwrap();
+        state
+            .begin(json!({"action":"list","tenantId":"organization:team"}))
+            .unwrap();
         state.apply(&response).unwrap();
         // Signing in for a workspace plugin, and removing your own sign-in.
         state.begin(json!({"action":"connect","tenantId":"organization:team","pluginId":"catalog","label":"","requestId":"r","workspacePluginId":"shared"})).unwrap();
         state.apply(&attempt("r", "pending")).unwrap();
         assert!(state.active_attempt());
         assert_eq!(state.attempt_tenant(), Some("organization:team"));
-        state.begin(json!({"action":"cancel","tenantId":"organization:team","attemptId":"r"})).unwrap();
+        state
+            .begin(json!({"action":"cancel","tenantId":"organization:team","attemptId":"r"}))
+            .unwrap();
         state.apply(&json!({"kind":"ok"})).unwrap();
         state.ask_removal(Removal::Connection, "own").unwrap();
         assert_eq!(
@@ -547,7 +553,13 @@ mod tests {
             json!({"action":"disconnect","tenantId":"organization:team","connectionId":"own"})
         );
         // Another tenant stays out of reach.
-        assert!(state.begin(json!({"action":"disconnect","tenantId":"personal:other","connectionId":"mine"})).is_err());
+        assert!(
+            state
+                .begin(
+                    json!({"action":"disconnect","tenantId":"personal:other","connectionId":"mine"})
+                )
+                .is_err()
+        );
     }
     fn snapshot(tenant: &str) -> Value {
         json!({"kind":"snapshot","canManage":true,"tenants":[{"id":tenant,"kind":"organization","name":"Team"}],"tenantId":tenant,"endpoint":"https://fixture.invalid","catalog":[{"id":"custom","name":"Custom tools","description":"Fixture","custom":true},{"id":"catalog","name":"Catalog tools","description":"Fixture"}],"connections":[{"id":"connection","pluginId":"custom","label":"Shared tools","owner":"owner","state":"connected","createdAt":0,"enabled":true}]})

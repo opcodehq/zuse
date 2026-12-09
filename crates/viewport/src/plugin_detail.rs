@@ -79,7 +79,10 @@ pub enum Action {
     AccountClose,
     AccountDismiss,
     Connect,
-    Toggle { id: String, enabled: bool },
+    Toggle {
+        id: String,
+        enabled: bool,
+    },
     Disconnect(String),
     RemoveServer,
     /// A sharing action on the row with this id.
@@ -224,7 +227,12 @@ pub fn render<T: 'static>(
                 },
             ));
             if !workspace_row {
-                entries.push(("disconnect".into(), "Disconnect".into(), true, Action::Disconnect(id.clone())));
+                entries.push((
+                    "disconnect".into(),
+                    "Disconnect".into(),
+                    true,
+                    Action::Disconnect(id.clone()),
+                ));
             }
         }
         let connect = sharing.contains(&crate::plugin_share::RowAction::Connect);

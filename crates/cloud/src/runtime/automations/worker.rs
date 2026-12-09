@@ -47,7 +47,11 @@ impl RuntimeControl {
         self.automation_once_at(time, workspace::enabled()).await
     }
 
-    pub(super) async fn automation_once_at(&self, time: i64, include_workspace: bool) -> Result<Value, ApiError> {
+    pub(super) async fn automation_once_at(
+        &self,
+        time: i64,
+        include_workspace: bool,
+    ) -> Result<Value, ApiError> {
         self.automation_settings()?;
         for table in [
             "zuse_rust_automation_events",
@@ -191,7 +195,9 @@ impl RuntimeControl {
         time: i64,
     ) -> Result<usize, ApiError> {
         if workspace::definition_scope(workspace, workspace) {
-            return self.advance_workspace_schedule(workspace, automation, time).await;
+            return self
+                .advance_workspace_schedule(workspace, automation, time)
+                .await;
         }
         let mut tx = self.pool.begin().await?;
         let (row, _, _) = locked_workspace(&mut tx, workspace).await?;

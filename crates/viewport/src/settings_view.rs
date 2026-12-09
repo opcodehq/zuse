@@ -28,6 +28,10 @@ pub(super) enum Section {
     Archived,
 }
 impl Section {
+    /// Pages that show billing data and refresh it on billing changes.
+    pub(super) fn shows_billing(self) -> bool {
+        matches!(self, Self::Cloud | Self::Billing | Self::Usage)
+    }
     /// Grouped like the desktop settings: workspace, agents on this computer,
     /// the cloud computer, what it all costs, then the app. See [`Self::heading`].
     const NAV: [Self; 15] = [
@@ -183,7 +187,8 @@ impl WorkspaceView {
         self.plugins_add_menu = false;
         self.settings_section = section;
         if section == Section::Workspace {
-            self.team_card.update(cx, |card, cx| card.refresh_workspace_settings(cx));
+            self.team_card
+                .update(cx, |card, cx| card.refresh_workspace_settings(cx));
         }
         self.completion_preset_menu = false;
         self.default_permission_menu = false;

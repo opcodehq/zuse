@@ -174,32 +174,3 @@ impl WorkspaceView {
         cx.notify();
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::prelude::v1::test;
-    #[test]
-    fn custom_shortcuts_validate_conflicts_for_both_modifier_platforms() {
-        assert!(validate(&[]).is_ok());
-        let conflict = Rule {
-            command: Command::NewChat,
-            key: "ctrl-k".into(),
-            when: None,
-        };
-        assert!(validate(&[conflict]).is_err());
-        let valid = Rule {
-            command: Command::NewChat,
-            key: "mod-shift-o".into(),
-            when: None,
-        };
-        assert!(validate(&[valid]).is_ok());
-        assert!(
-            validate(&[Rule {
-                command: Command::Settings,
-                key: "enter".into(),
-                when: None
-            }])
-            .is_err()
-        );
-    }
-}

@@ -10073,7 +10073,12 @@ impl Composer {
     }
 
     fn state_profile_scope(state: &AppState) -> String {
-        if state.workspace_content_revoked{return format!("content-revoked:{:?}",state.engine().and_then(|engine|engine.profile_id()));}
+        if state.workspace_content_revoked {
+            return format!(
+                "content-revoked:{:?}",
+                state.engine().and_then(|engine| engine.profile_id())
+            );
+        }
         if let Some(profile) = state.engine().and_then(|engine| engine.profile_id()) {
             return format!("profile:{profile}");
         }
@@ -15100,10 +15105,7 @@ mod tests {
                     .input
                     .update(cx, |input, cx| input.set_text("b private", cx));
                 composer.switch_profile_scope("membership-a".into(), cx);
-                assert_eq!(
-                    composer.drafts.text("same-chat"),
-                    "a private"
-                );
+                assert_eq!(composer.drafts.text("same-chat"), "a private");
                 assert_eq!(composer.input.read(cx).text(), "a canvas");
                 composer.switch_profile_scope("membership-a-reinvited".into(), cx);
                 assert!(composer.drafts.keys().next().is_none());

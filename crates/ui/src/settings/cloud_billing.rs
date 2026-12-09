@@ -1074,15 +1074,14 @@ impl Render for CloudBillingPage {
             use zuse_viewport::cloud_settings::kit;
             return body
                 .child(kit::section(
-                    if billing { "Workspace billing" } else { "Cloud compute" },
+                    if billing {
+                        "Workspace billing"
+                    } else {
+                        "Cloud compute"
+                    },
                     "Owners, admins and billing members have access.",
                     None,
-                    kit::empty_state(
-                        "lock",
-                        "Restricted by your workspace role",
-                        "",
-                        None,
-                    ),
+                    kit::empty_state("lock", "Restricted by your workspace role", "", None),
                 ))
                 .into_any_element();
         }

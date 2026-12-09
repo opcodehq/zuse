@@ -22,14 +22,24 @@ impl Identity for Member {
             "test-observer-token" => "observer",
             _ => return Err(ApiError::unauthorized("test_token_rejected")),
         };
-        Ok(Principal { account_id: account.into() })
+        Ok(Principal {
+            account_id: account.into(),
+        })
     }
     async fn membership(&self, actor: &str, org: &str) -> Result<Membership, ApiError> {
-        if !self.active.load(Ordering::SeqCst) || !matches!(actor, "actor" | "observer") || org != "team" {
+        if !self.active.load(Ordering::SeqCst)
+            || !matches!(actor, "actor" | "observer")
+            || org != "team"
+        {
             return Err(ApiError::forbidden("test_member_departed"));
         }
         Ok(Membership {
-            id: if actor == "actor" { "member" } else { "observer-member" }.into(),
+            id: if actor == "actor" {
+                "member"
+            } else {
+                "observer-member"
+            }
+            .into(),
             user_id: actor.into(),
             organization_id: org.into(),
             status: "active".into(),
@@ -151,15 +161,29 @@ async fn real_account_socket_replays_scoped_events_and_revokes_private_history_w
         .unwrap();
     let generic_hint = include_str!("../../migrations/0049_change_hints.sql")
         .split_once("CREATE OR REPLACE FUNCTION zuse_rust_change_hint_outbox()")
-        .unwrap().1
+        .unwrap()
+        .1
         .split_once("-- Machine image builds")
-        .unwrap().0;
-    sqlx::raw_sql(&format!("CREATE OR REPLACE FUNCTION zuse_rust_change_hint_outbox(){generic_hint}"))
-        .execute(&pool).await.unwrap();
-    sqlx::raw_sql(include_str!("../../migrations/0059_pull_request_owners.sql"))
-        .execute(&pool).await.unwrap();
-    sqlx::raw_sql(include_str!("../../migrations/0082_scope_pull_request_hints.sql"))
-        .execute(&pool).await.unwrap();
+        .unwrap()
+        .0;
+    sqlx::raw_sql(&format!(
+        "CREATE OR REPLACE FUNCTION zuse_rust_change_hint_outbox(){generic_hint}"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../../migrations/0059_pull_request_owners.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../../migrations/0082_scope_pull_request_hints.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
     for (id, creator) in [("visible", "actor"), ("hidden", "someone-else")] {
         let mut sharing = policy(creator);
         if id == "visible" {
@@ -268,16 +292,37 @@ async fn real_account_socket_replays_scoped_events_and_revokes_private_history_w
         "fresh device must not replay old status batches"
     );
     let _ = fresh.close(None).await;
-    let observer_ticket = ticket_for(&http, &origin, uuid::Uuid::new_v4(), None, "test-observer-token").await;
-    let (mut observer, _) = tokio_tungstenite::connect_async(socket_request(&origin, &observer_ticket)).await.unwrap();
+    let observer_ticket = ticket_for(
+        &http,
+        &origin,
+        uuid::Uuid::new_v4(),
+        None,
+        "test-observer-token",
+    )
+    .await;
+    let (mut observer, _) =
+        tokio_tungstenite::connect_async(socket_request(&origin, &observer_ticket))
+            .await
+            .unwrap();
     let ready = observer.next().await.unwrap().unwrap().into_text().unwrap();
     let ready: Value = serde_json::from_str(&ready).unwrap();
-    observer.send(ClientMessage::Text(json!({"type":"ack","cursor":ready["cursor"]}).to_string().into())).await.unwrap();
+    observer
+        .send(ClientMessage::Text(
+            json!({"type":"ack","cursor":ready["cursor"]})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
 
     let mut owners = pool.begin().await.unwrap();
-    sqlx::query("INSERT INTO zuse_rust_account_event_outbox(owner_id,kind,resource_id,payload,created_at)
-                 VALUES('organization:team','pull-request','chat:legacy','{}'::jsonb,1)")
-        .execute(&mut *owners).await.unwrap();
+    sqlx::query(
+        "INSERT INTO zuse_rust_account_event_outbox(owner_id,kind,resource_id,payload,created_at)
+                 VALUES('organization:team','pull-request','chat:legacy','{}'::jsonb,1)",
+    )
+    .execute(&mut *owners)
+    .await
+    .unwrap();
     sqlx::raw_sql("INSERT INTO zuse_rust_pull_request_owners
         (account_id,repository_id,number,installation_id,repository,actor_id,chat_key,claimed_by,claimed_at,url,state,workspace_id,updated_at)
         VALUES
@@ -289,18 +334,33 @@ async fn real_account_socket_replays_scoped_events_and_revokes_private_history_w
     for client in [&mut socket, &mut observer] {
         let owners = frame(client).await;
         // A workspace update may be coalesced into the creator's batch.
-        let events: Vec<_> = owners["events"].as_array().unwrap().iter()
-            .filter(|event| event["kind"] == "pull-request").collect();
+        let events: Vec<_> = owners["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["kind"] == "pull-request")
+            .collect();
         assert_eq!(events.len(), 1, "{owners}");
         assert_eq!(events[0]["workspaceId"], "visible", "{owners}");
-        client.send(ClientMessage::Text(json!({"type":"ack","cursor":owners["cursor"]}).to_string().into())).await.unwrap();
+        client
+            .send(ClientMessage::Text(
+                json!({"type":"ack","cursor":owners["cursor"]})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
     }
 
-    sqlx::raw_sql("INSERT INTO zuse_rust_pull_request_inbox
+    sqlx::raw_sql(
+        "INSERT INTO zuse_rust_pull_request_inbox
         (account_id,repository_id,number,event_id,payload,created_at)
         VALUES ('organization:team',123,1,'visible-event','sealed',2),
-               ('organization:team',123,2,'private-event','sealed',2)")
-        .execute(&pool).await.unwrap();
+               ('organization:team',123,2,'private-event','sealed',2)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     hub.wake();
     for client in [&mut socket, &mut observer] {
         let events = frame(client).await;
@@ -308,7 +368,14 @@ async fn real_account_socket_replays_scoped_events_and_revokes_private_history_w
         assert_eq!(events["events"][0]["kind"], "pull-request");
         assert_eq!(events["events"][0]["workspaceId"], "visible");
         assert_eq!(events["events"][0]["payload"], json!({}));
-        client.send(ClientMessage::Text(json!({"type":"ack","cursor":events["cursor"]}).to_string().into())).await.unwrap();
+        client
+            .send(ClientMessage::Text(
+                json!({"type":"ack","cursor":events["cursor"]})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
     }
     let _ = observer.close(None).await;
     let mut personal_tx = pool.begin().await.unwrap();

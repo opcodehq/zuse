@@ -22,7 +22,10 @@ fn config(secret: &str, price: &str) -> EventConfig {
     EventConfig {
         secret: Zeroizing::new(secret.into()),
         offers: HashMap::from([
-            (price.into(), zuse_protocol::cloud_billing::plans::CLOUD_OFFER.into()),
+            (
+                price.into(),
+                zuse_protocol::cloud_billing::plans::CLOUD_OFFER.into(),
+            ),
             ("price_machine".into(), "persistent-standard-v1".into()),
         ]),
     }

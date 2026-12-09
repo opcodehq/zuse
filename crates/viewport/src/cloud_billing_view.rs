@@ -18,7 +18,7 @@ mod team;
 pub use member_limits::{LimitRow, default_dirty, limit_rows, parse_minutes};
 pub use pages::Machine;
 
-pub use team::{Scope, Slice, Split, slices};
+pub use team::{Scope, Slice, Split};
 use zuse_protocol::cloud_billing::{
     BillingStatus, BillingSummary, BillingUsageItem, MemberLimits, PrepaidBalance,
 };
@@ -688,7 +688,10 @@ pub(crate) fn credit_picker<T: 'static>(
     for (i, amount) in [1000, 2500, 5000, 10000].into_iter().enumerate() {
         let handles = focus.clone();
         let selected = data.credit_amount == amount;
-        let minutes = Some(format!("{} minutes", kit::thousands(credit_minutes(amount))));
+        let minutes = Some(format!(
+            "{} minutes",
+            kit::thousands(credit_minutes(amount))
+        ));
         let price = format!("${}", amount / 100);
         let label = minutes
             .as_ref()
@@ -793,18 +796,13 @@ pub(crate) fn credit_picker<T: 'static>(
                     .child("Credit rolls over and applies to future Zuse invoices."),
             )
             .child(
-                button(
-                    "buy-prepaid-credits",
-                    "Buy minutes",
-                    true,
-                    !enabled,
-                    busy,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if enabled {
-                        act(this, Action::BuyCredits, window, cx)
-                    }
-                })),
+                button("buy-prepaid-credits", "Buy minutes", true, !enabled, busy).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        if enabled {
+                            act(this, Action::BuyCredits, window, cx)
+                        }
+                    }),
+                ),
             ),
     )
 }

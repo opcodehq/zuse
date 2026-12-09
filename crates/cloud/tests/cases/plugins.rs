@@ -702,7 +702,14 @@ async fn native_plugins_share_with_workspace_and_merge_personal_first() {
     let list = |actor: &'static str| {
         let app = app.clone();
         async move {
-            let (status, snapshot) = send(&app, org_path, actor, org, json!({"action":"list","tenantId":org})).await;
+            let (status, snapshot) = send(
+                &app,
+                org_path,
+                actor,
+                org,
+                json!({"action":"list","tenantId":org}),
+            )
+            .await;
             assert_eq!(status, StatusCode::OK, "{snapshot}");
             snapshot
         }
@@ -725,7 +732,13 @@ async fn native_plugins_share_with_workspace_and_merge_personal_first() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .map(|tool| format!("{}:{}", tool["label"].as_str().unwrap(), tool["owner"].as_str().unwrap()))
+                .map(|tool| {
+                    format!(
+                        "{}:{}",
+                        tool["label"].as_str().unwrap(),
+                        tool["owner"].as_str().unwrap()
+                    )
+                })
                 .collect::<Vec<_>>()
         }
     };
@@ -745,18 +758,57 @@ async fn native_plugins_share_with_workspace_and_merge_personal_first() {
 
     // Names must be clear and unique in the workspace.
     let share = |label: &str, sign_in: &str, id: &str| json!({"action":"share","tenantId":org,"connectionId":id,"label":label,"signIn":sign_in});
-    for (label, code) in [("MCP", "plugin_name_generic"), ("  ", "plugin_name_required"), ("team TOOLS", "plugin_name_taken")] {
-        let (status, body) = send(&app, org_path, "member", org, share(label, "shared", &mine)).await;
+    for (label, code) in [
+        ("MCP", "plugin_name_generic"),
+        ("  ", "plugin_name_required"),
+        ("team TOOLS", "plugin_name_taken"),
+    ] {
+        let (status, body) =
+            send(&app, org_path, "member", org, share(label, "shared", &mine)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert_eq!(body["error"], code);
     }
     // Only your own personal plugins can be shared.
-    assert_ne!(send(&app, org_path, "admin", org, share("Stolen", "shared", &mine)).await.0, StatusCode::OK);
-    let sealed_before: String = sqlx::query_scalar("SELECT executor_ref FROM zuse_plugin_connections WHERE connection_id=$1").bind(&mine).fetch_one(&pool).await.unwrap();
-    assert_eq!(send(&app, org_path, "member", org, share("Fixture tools", "shared", &mine)).await.0, StatusCode::OK);
+    assert_ne!(
+        send(
+            &app,
+            org_path,
+            "admin",
+            org,
+            share("Stolen", "shared", &mine)
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let sealed_before: String = sqlx::query_scalar(
+        "SELECT executor_ref FROM zuse_plugin_connections WHERE connection_id=$1",
+    )
+    .bind(&mine)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        send(
+            &app,
+            org_path,
+            "member",
+            org,
+            share("Fixture tools", "shared", &mine)
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
     let (tenant, credential, shared_by, sealed): (String, String, String, String) = sqlx::query_as("SELECT tenant_id,credential_tenant,shared_by,executor_ref FROM zuse_plugin_connections WHERE connection_id=$1").bind(&mine).fetch_one(&pool).await.unwrap();
-    assert_eq!((tenant.as_str(), credential.as_str(), shared_by.as_str()), (org, "personal:user-member", "member-member"));
-    assert_eq!(sealed, sealed_before, "the sign-in moves without re-encryption or exposure");
+    assert_eq!(
+        (tenant.as_str(), credential.as_str(), shared_by.as_str()),
+        (org, "personal:user-member", "member-member")
+    );
+    assert_eq!(
+        sealed, sealed_before,
+        "the sign-in moves without re-encryption or exposure"
+    );
     assert!(row(&list("member").await, "Fixture").is_null());
 
     // Everyone uses it with the sharer's sign-in; only the sharer or an admin
@@ -764,14 +816,51 @@ async fn native_plugins_share_with_workspace_and_merge_personal_first() {
     let by_admin = row(&list("admin").await, "Fixture tools");
     assert_eq!(by_admin["sharedBy"]["membershipId"], "member-member");
     assert_eq!(by_admin["signIn"], "shared");
-    assert_eq!((by_admin["canUnshare"].clone(), by_admin["canRemove"].clone()), (json!(true), json!(true)));
+    assert_eq!(
+        (
+            by_admin["canUnshare"].clone(),
+            by_admin["canRemove"].clone()
+        ),
+        (json!(true), json!(true))
+    );
     let by_member = row(&list("member").await, "Fixture tools");
     assert_eq!(by_member["canUnshare"], true);
     assert!(by_member["canRemove"].is_null());
-    assert_eq!(send(&app, org_path, "member", org, json!({"action":"disconnect","tenantId":org,"connectionId":mine})).await.0, StatusCode::FORBIDDEN);
-    let (_, found) = send(&app, org_tools, "admin", org, json!({"action":"search","query":"echo"})).await;
-    let address = found.as_array().unwrap().iter().find(|tool| tool["plugin"] == "Fixture tools").unwrap()["address"].clone();
-    let (status, result) = send(&app, org_tools, "admin", org, json!({"action":"call","address":address,"arguments":{"n":1}})).await;
+    assert_eq!(
+        send(
+            &app,
+            org_path,
+            "member",
+            org,
+            json!({"action":"disconnect","tenantId":org,"connectionId":mine})
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let (_, found) = send(
+        &app,
+        org_tools,
+        "admin",
+        org,
+        json!({"action":"search","query":"echo"}),
+    )
+    .await;
+    let address = found
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["plugin"] == "Fixture tools")
+        .unwrap()["address"]
+        .clone();
+    let (status, result) = send(
+        &app,
+        org_tools,
+        "admin",
+        org,
+        json!({"action":"call","address":address,"arguments":{"n":1}}),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{result}");
     assert_eq!(result["content"][0]["text"], "executed");
 
@@ -785,36 +874,119 @@ async fn native_plugins_share_with_workspace_and_merge_personal_first() {
     labels.sort();
     assert_eq!(labels, ["Fixture tools:workspace", "Team tools:workspace"]);
     assert_eq!(row(&list("admin").await, "Fixture tools")["shadowed"], true);
-    assert_eq!(send(&app, "/v1/plugins", "admin", "personal", json!({"action":"disconnect","tenantId":"personal:user-admin","connectionId":admins})).await.0, StatusCode::OK);
+    assert_eq!(
+        send(
+            &app,
+            "/v1/plugins",
+            "admin",
+            "personal",
+            json!({"action":"disconnect","tenantId":"personal:user-admin","connectionId":admins})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
 
     // Make personal: it returns to the sharer with its sign-in.
-    assert_eq!(send(&app, org_path, "member", org, json!({"action":"unshare","tenantId":org,"connectionId":mine})).await.0, StatusCode::OK);
+    assert_eq!(
+        send(
+            &app,
+            org_path,
+            "member",
+            org,
+            json!({"action":"unshare","tenantId":org,"connectionId":mine})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
     let back = row(&list("member").await, "Fixture tools");
     assert_eq!(back["tenantId"], "personal:user-member");
     assert!(row(&list("admin").await, "Fixture tools").is_null());
-    let (_, found) = send(&app, "/v1/plugins/tools", "member", "personal", json!({"action":"search","query":"echo"})).await;
-    assert!(found.as_array().unwrap().iter().any(|tool| tool["plugin"] == "Fixture tools"), "{found}");
+    let (_, found) = send(
+        &app,
+        "/v1/plugins/tools",
+        "member",
+        "personal",
+        json!({"action":"search","query":"echo"}),
+    )
+    .await;
+    assert!(
+        found
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["plugin"] == "Fixture tools"),
+        "{found}"
+    );
 
     // The sharer leaves: the plugin stays and needs connection until a member reconnects.
-    assert_eq!(send(&app, org_path, "member", org, share("Fixture tools", "shared", &mine)).await.0, StatusCode::OK);
+    assert_eq!(
+        send(
+            &app,
+            org_path,
+            "member",
+            org,
+            share("Fixture tools", "shared", &mine)
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
     let mut connection = pool.acquire().await.unwrap();
-    let changed = zuse_cloud::plugins::member_departed(&mut connection, org, "member-member", "user-member", chrono::Utc::now().timestamp_millis()).await.unwrap();
+    let changed = zuse_cloud::plugins::member_departed(
+        &mut connection,
+        org,
+        "member-member",
+        "user-member",
+        chrono::Utc::now().timestamp_millis(),
+    )
+    .await
+    .unwrap();
     assert!(changed >= 1);
     drop(connection);
     let left = row(&list("admin").await, "Fixture tools");
     assert_eq!(left["state"], "needs-auth");
     assert!(left["canUnshare"].is_null());
-    assert!(!tool_labels("admin").await.contains(&"Fixture tools:workspace".to_owned()));
-    let (status, body) = send(&app, org_path, "admin", org, json!({"action":"unshare","tenantId":org,"connectionId":mine})).await;
-    assert_eq!((status, body["error"].clone()), (StatusCode::BAD_REQUEST, json!("plugin_sharer_left")));
+    assert!(
+        !tool_labels("admin")
+            .await
+            .contains(&"Fixture tools:workspace".to_owned())
+    );
+    let (status, body) = send(
+        &app,
+        org_path,
+        "admin",
+        org,
+        json!({"action":"unshare","tenantId":org,"connectionId":mine}),
+    )
+    .await;
+    assert_eq!(
+        (status, body["error"].clone()),
+        (StatusCode::BAD_REQUEST, json!("plugin_sharer_left"))
+    );
     let (status, attempt) = send(&app, org_path, "admin", org, json!({"action":"connect","tenantId":org,"pluginId":"ignored","label":"","requestId":Uuid::new_v4().to_string(),"apiKey":"Bearer fixture-secret","workspacePluginId":mine})).await;
-    assert_eq!((status, attempt["state"].clone()), (StatusCode::OK, json!("connected")), "{attempt}");
+    assert_eq!(
+        (status, attempt["state"].clone()),
+        (StatusCode::OK, json!("connected")),
+        "{attempt}"
+    );
     let reconnected = row(&list("member").await, "Fixture tools");
     assert_eq!(reconnected["state"], "connected");
     assert_eq!(reconnected["sharedBy"]["membershipId"], "member-member");
     assert_ne!(reconnected["id"], json!(mine));
-    assert!(tool_labels("member").await.contains(&"Fixture tools:workspace".to_owned()));
-    let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM zuse_plugin_connections WHERE tenant_id=$1 AND label='Fixture tools'").bind(org).fetch_one(&pool).await.unwrap();
+    assert!(
+        tool_labels("member")
+            .await
+            .contains(&"Fixture tools:workspace".to_owned())
+    );
+    let remaining: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM zuse_plugin_connections WHERE tenant_id=$1 AND label='Fixture tools'",
+    )
+    .bind(org)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(remaining, 1);
 
     // A failed executor acknowledgement preserves the old credential receipt
@@ -825,7 +997,11 @@ async fn native_plugins_share_with_workspace_and_merge_personal_first() {
     let still_pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM zuse_plugin_revocations WHERE tenant_id=$1 AND connection_id=$2)")
         .bind(org).bind(&mine).fetch_one(&pool).await.unwrap();
     assert!(still_pending);
-    assert!(tool_labels("admin").await.contains(&"Fixture tools:workspace".to_owned()));
+    assert!(
+        tool_labels("admin")
+            .await
+            .contains(&"Fixture tools:workspace".to_owned())
+    );
     sqlx::query("UPDATE zuse_plugin_revocations SET executor_ref=$3,retry_at=0 WHERE tenant_id=$1 AND connection_id=$2")
         .bind(org).bind(&mine).bind(&sealed_before).execute(&pool).await.unwrap();
     assert_eq!(host.sweep().await.unwrap(), 1);
@@ -835,19 +1011,52 @@ async fn native_plugins_share_with_workspace_and_merge_personal_first() {
 
     // Each member signs in: the sharer keeps their own sign-in, teammates connect theirs.
     let other = add_personal("member", "Other").await;
-    assert_eq!(send(&app, org_path, "member", org, share("Each tools", "member", &other)).await.0, StatusCode::OK);
+    assert_eq!(
+        send(
+            &app,
+            org_path,
+            "member",
+            org,
+            share("Each tools", "member", &other)
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
     let entry = row(&list("member").await, "Each tools");
-    assert_eq!((entry["signIn"].clone(), entry["state"].clone(), entry["memberConnectionId"].clone()), (json!("member"), json!("connected"), json!(other)));
+    assert_eq!(
+        (
+            entry["signIn"].clone(),
+            entry["state"].clone(),
+            entry["memberConnectionId"].clone()
+        ),
+        (json!("member"), json!("connected"), json!(other))
+    );
     let for_admin = row(&list("admin").await, "Each tools");
     assert_eq!(for_admin["state"], "needs-auth");
     assert!(for_admin["memberConnectionId"].is_null());
-    assert!(!tool_labels("admin").await.contains(&"Each tools:workspace".to_owned()));
-    assert!(tool_labels("member").await.contains(&"Each tools:workspace".to_owned()));
+    assert!(
+        !tool_labels("admin")
+            .await
+            .contains(&"Each tools:workspace".to_owned())
+    );
+    assert!(
+        tool_labels("member")
+            .await
+            .contains(&"Each tools:workspace".to_owned())
+    );
     let entry_id = for_admin["id"].as_str().unwrap().to_owned();
     let (_, attempt) = send(&app, org_path, "admin", org, json!({"action":"connect","tenantId":org,"pluginId":"ignored","label":"","requestId":Uuid::new_v4().to_string(),"apiKey":"Bearer fixture-secret","workspacePluginId":entry_id})).await;
     assert_eq!(attempt["state"], "connected", "{attempt}");
-    assert!(tool_labels("admin").await.contains(&"Each tools:workspace".to_owned()));
-    let admin_own = row(&list("admin").await, "Each tools")["memberConnectionId"].as_str().unwrap().to_owned();
+    assert!(
+        tool_labels("admin")
+            .await
+            .contains(&"Each tools:workspace".to_owned())
+    );
+    let admin_own = row(&list("admin").await, "Each tools")["memberConnectionId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     // Hosted execution uses the verified member separately from the tenant.
     use zuse_cloud::plugins::PluginIdentity;
     use zuse_protocol::plugins::PluginToolRequest;
@@ -858,24 +1067,88 @@ async fn native_plugins_share_with_workspace_and_merge_personal_first() {
         personal: Some("user-member".into()),
     };
     let hosted_tools = host.tools(&hosted, PluginToolRequest::List).await.unwrap();
-    assert!(hosted_tools.as_array().unwrap().iter().any(|row| row["connectionId"] == other));
-    assert!(!hosted_tools.as_array().unwrap().iter().any(|row| row["connectionId"] == admin_own));
-    let search = host.tools(&hosted, PluginToolRequest::Search { query: "echo".into() }).await.unwrap();
-    let address = search.as_array().unwrap().iter().find(|row| row["plugin"] == "Each tools")
-        .unwrap()["address"].as_str().unwrap().to_owned();
-    let invoke = PluginToolRequest::Call { address, arguments: serde_json::from_value(json!({"n":1})).unwrap() };
-    assert_eq!(host.tools(&hosted, invoke.clone()).await.unwrap()["content"][0]["text"], "executed");
+    assert!(
+        hosted_tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["connectionId"] == other)
+    );
+    assert!(
+        !hosted_tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["connectionId"] == admin_own)
+    );
+    let search = host
+        .tools(
+            &hosted,
+            PluginToolRequest::Search {
+                query: "echo".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let address = search
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["plugin"] == "Each tools")
+        .unwrap()["address"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let invoke = PluginToolRequest::Call {
+        address,
+        arguments: serde_json::from_value(json!({"n":1})).unwrap(),
+    };
+    assert_eq!(
+        host.tools(&hosted, invoke.clone()).await.unwrap()["content"][0]["text"],
+        "executed"
+    );
     hosted.member = None;
     hosted.personal = None;
     assert!(host.tools(&hosted, invoke).await.is_err());
 
     // The member cannot remove the admin's sign-in; the admin disconnects their own.
-    assert_ne!(send(&app, org_path, "member", org, json!({"action":"disconnect","tenantId":org,"connectionId":admin_own})).await.0, StatusCode::OK);
+    assert_ne!(
+        send(
+            &app,
+            org_path,
+            "member",
+            org,
+            json!({"action":"disconnect","tenantId":org,"connectionId":admin_own})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
     // Making it personal keeps the sharer's sign-in and ends teammates' sign-ins.
-    assert_eq!(send(&app, org_path, "admin", org, json!({"action":"unshare","tenantId":org,"connectionId":entry_id})).await.0, StatusCode::OK);
+    assert_eq!(
+        send(
+            &app,
+            org_path,
+            "admin",
+            org,
+            json!({"action":"unshare","tenantId":org,"connectionId":entry_id})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
     assert!(row(&list("admin").await, "Each tools").is_null());
-    assert_eq!(row(&list("member").await, "Each tools")["tenantId"], "personal:user-member");
-    let leftovers: i64 = sqlx::query_scalar("SELECT count(*) FROM zuse_plugin_connections WHERE tenant_id=$1 AND label='Each tools'").bind(org).fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        row(&list("member").await, "Each tools")["tenantId"],
+        "personal:user-member"
+    );
+    let leftovers: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM zuse_plugin_connections WHERE tenant_id=$1 AND label='Each tools'",
+    )
+    .bind(org)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(leftovers, 0);
 
     // Reconnect and departure contend on the same tenant fence. The
@@ -890,14 +1163,28 @@ async fn native_plugins_share_with_workspace_and_merge_personal_first() {
         let app = app.clone();
         async move { send(&app, org_path, "admin", org, request).await }
     });
-    tokio::time::timeout(std::time::Duration::from_secs(5), p.list_started.notified()).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), p.list_started.notified())
+        .await
+        .unwrap();
     let departing = schema_connection(&schema).await;
     let mut departure = tokio::spawn(async move {
         let mut tx = departing.begin().await.unwrap();
-        zuse_cloud::plugins::member_departed(&mut tx, org, "member-admin", "user-admin", chrono::Utc::now().timestamp_millis()).await.unwrap();
+        zuse_cloud::plugins::member_departed(
+            &mut tx,
+            org,
+            "member-admin",
+            "user-admin",
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await
+        .unwrap();
         tx.commit().await.unwrap();
     });
-    assert!(tokio::time::timeout(std::time::Duration::from_millis(50), &mut departure).await.is_err());
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), &mut departure)
+            .await
+            .is_err()
+    );
     p.block_list.store(false, Ordering::SeqCst);
     p.release_list.notify_one();
     let (status, completed) = reconnect.await.unwrap();
@@ -908,10 +1195,25 @@ async fn native_plugins_share_with_workspace_and_merge_personal_first() {
     let retired: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM zuse_plugin_revocations WHERE tenant_id=$1 AND connection_id=$2 AND executor_ref IS NOT NULL)")
         .bind(org).bind(race["id"].as_str().unwrap()).fetch_one(&pool).await.unwrap();
     assert!(retired);
-    assert!(!tool_labels("member").await.contains(&"Fixture tools:workspace".to_owned()));
+    assert!(
+        !tool_labels("member")
+            .await
+            .contains(&"Fixture tools:workspace".to_owned())
+    );
     // Admins remove any workspace plugin.
     let fixture_id = row(&list("admin").await, "Fixture tools")["id"].clone();
-    assert_eq!(send(&app, org_path, "admin", org, json!({"action":"disconnect","tenantId":org,"connectionId":fixture_id})).await.0, StatusCode::OK);
+    assert_eq!(
+        send(
+            &app,
+            org_path,
+            "admin",
+            org,
+            json!({"action":"disconnect","tenantId":org,"connectionId":fixture_id})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
     assert!(row(&list("member").await, "Fixture tools").is_null());
 
     task.abort();

@@ -70,7 +70,11 @@ impl WorkspaceView {
         } else {
             computer_label.or(plugin_label.as_deref()).unwrap_or(name)
         };
-        let glyph = if computer_label.is_some() { "monitor" } else { glyph };
+        let glyph = if computer_label.is_some() {
+            "monitor"
+        } else {
+            glyph
+        };
         let detail = ["command", "path", "pattern", "query", "url"]
             .into_iter()
             .find_map(|field| call[field].as_str());

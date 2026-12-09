@@ -191,7 +191,11 @@ impl RuntimeControl {
         let Some((true, member_held)) = held else {
             return Ok(false);
         };
-        let reason = if member_held { "member-limit" } else { "credits-exhausted" };
+        let reason = if member_held {
+            "member-limit"
+        } else {
+            "credits-exhausted"
+        };
         self.admit_credit_or_idle_sleep(tx, row, generation, now, reason)
             .await
     }

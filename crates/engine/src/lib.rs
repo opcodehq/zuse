@@ -327,7 +327,14 @@ impl EngineCore {
         edge: Option<EdgeConfig>,
         lock: InstanceLock,
     ) -> Result<Self, EngineError> {
-        Self::assemble_profile_locked(profile, registry, default_harness, edge, Arc::new(lock), None)
+        Self::assemble_profile_locked(
+            profile,
+            registry,
+            default_harness,
+            edge,
+            Arc::new(lock),
+            None,
+        )
     }
 
     /// Hosted automation schedules are disabled locally before any worker starts.

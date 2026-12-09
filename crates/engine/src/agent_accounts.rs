@@ -1663,7 +1663,9 @@ impl AgentAccounts {
         paste_code: bool,
     ) -> Result<AgentLoginStart, EngineError> {
         if let Some(accounts) = self.personal_accounts()? {
-            let result = Box::pin(accounts.start_login_with_mode(harness, provider, requester, paste_code)).await;
+            let result =
+                Box::pin(accounts.start_login_with_mode(harness, provider, requester, paste_code))
+                    .await;
             accounts.check_personal_owner()?;
             return result;
         }

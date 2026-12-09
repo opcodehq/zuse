@@ -33,7 +33,7 @@ impl BillingControl {
             native: None,
             cutover_master: None,
             cutover_github: None,
-                        follow_ups: None,
+            follow_ups: None,
             accounts: accounts.into(),
         }
     }

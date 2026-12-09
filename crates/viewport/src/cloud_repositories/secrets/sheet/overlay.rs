@@ -82,11 +82,14 @@ impl RepositoryPanel {
                 if one_by_one {
                     body = body
                         .child(form::line_field(self.secrets.name.clone()).flex_none())
-                        .child(form::line_field(if secret {
-                            self.secrets.value.clone()
-                        } else {
-                            self.secrets.plain.clone()
-                        }).flex_none());
+                        .child(
+                            form::line_field(if secret {
+                                self.secrets.value.clone()
+                            } else {
+                                self.secrets.plain.clone()
+                            })
+                            .flex_none(),
+                        );
                 } else {
                     body = body.child(
                         div()
@@ -100,7 +103,10 @@ impl RepositoryPanel {
                                 hsla(83. / 360., 0.72, 0.46, 0.7),
                                 hsla(83. / 360., 0.74, 0.43, 0.7),
                             ))
-                            .bg(palette::tone(hsla(0., 0., 0.06, 1.), hsla(0., 0., 0.98, 1.)))
+                            .bg(palette::tone(
+                                hsla(0., 0., 0.06, 1.),
+                                hsla(0., 0., 0.98, 1.),
+                            ))
                             .child(self.secrets.paste.clone()),
                     );
                     if !parsed.rows.is_empty() || !parsed.skipped.is_empty() {
@@ -115,7 +121,9 @@ impl RepositoryPanel {
                             let replaces = if secret {
                                 self.existing_secret_revision(name) > 0
                             } else {
-                                self.environment.variables().is_some_and(|v| v.contains_key(name))
+                                self.environment
+                                    .variables()
+                                    .is_some_and(|v| v.contains_key(name))
                             };
                             list = list.child(
                                 row()
@@ -123,7 +131,9 @@ impl RepositoryPanel {
                                     .items_center()
                                     .px(px(12.))
                                     .py(px(7.))
-                                    .when(i > 0, |v| v.border_t_1().border_color(palette::rgb(BORDER)))
+                                    .when(i > 0, |v| {
+                                        v.border_t_1().border_color(palette::rgb(BORDER))
+                                    })
                                     .child(
                                         div()
                                             .w(px(200.))
@@ -134,44 +144,42 @@ impl RepositoryPanel {
                                             .truncate()
                                             .child(name.clone()),
                                     )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .child(form::mono(if secret {
-                                                "••••••••".to_owned()
-                                            } else {
-                                                value.clone()
-                                            })),
-                                    )
-                                    .when(replaces, |v| v.child(cs::badge("Replaces", true, false))),
+                                    .child(div().flex_1().min_w_0().child(form::mono(if secret {
+                                        "••••••••".to_owned()
+                                    } else {
+                                        value.clone()
+                                    })))
+                                    .when(replaces, |v| {
+                                        v.child(cs::badge("Replaces", true, false))
+                                    }),
                             );
                         }
-                        body = body.child(
-                            row()
-                                .gap(px(10.))
-                                .child(s::title_text(format!(
-                                    "{} variable{}",
-                                    parsed.rows.len(),
-                                    if parsed.rows.len() == 1 { "" } else { "s" }
-                                )))
-                                .when(!parsed.skipped.is_empty(), |v| {
-                                    v.child(form::message(
-                                        &format!(
-                                            "Skipping line{} {} (not NAME=value)",
-                                            if parsed.skipped.len() == 1 { "" } else { "s" },
-                                            parsed
-                                                .skipped
-                                                .iter()
-                                                .map(|n| n.to_string())
-                                                .collect::<Vec<_>>()
-                                                .join(", ")
-                                        ),
-                                        true,
-                                    ))
-                                }),
-                        )
-                        .child(list);
+                        body = body
+                            .child(
+                                row()
+                                    .gap(px(10.))
+                                    .child(s::title_text(format!(
+                                        "{} variable{}",
+                                        parsed.rows.len(),
+                                        if parsed.rows.len() == 1 { "" } else { "s" }
+                                    )))
+                                    .when(!parsed.skipped.is_empty(), |v| {
+                                        v.child(form::message(
+                                            &format!(
+                                                "Skipping line{} {} (not NAME=value)",
+                                                if parsed.skipped.len() == 1 { "" } else { "s" },
+                                                parsed
+                                                    .skipped
+                                                    .iter()
+                                                    .map(|n| n.to_string())
+                                                    .collect::<Vec<_>>()
+                                                    .join(", ")
+                                            ),
+                                            true,
+                                        ))
+                                    }),
+                            )
+                            .child(list);
                     }
                 }
                 body = body.child(
@@ -179,40 +187,58 @@ impl RepositoryPanel {
                         cs::icon_label_button(
                             "variables-mode",
                             if one_by_one { "upload" } else { "plus" },
-                            if one_by_one { "Paste a .env instead" } else { "Add one by one" },
+                            if one_by_one {
+                                "Paste a .env instead"
+                            } else {
+                                "Add one by one"
+                            },
                             false,
                             false,
                             false,
                         )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_variables(Overlay::Add { one_by_one: !one_by_one, secret }, window, cx)
-                        })),
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.open_variables(
+                                    Overlay::Add {
+                                        one_by_one: !one_by_one,
+                                        secret,
+                                    },
+                                    window,
+                                    cx,
+                                )
+                            },
+                        )),
                     ),
                 );
                 if let Some(error) = &error {
                     body = body.child(form::message(error, true));
                 }
                 let count = parsed.rows.len();
-                let toggle = row()
-                    .gap(px(10.))
-                    .items_center()
-                    .child(
-                        s::toggle("variables-secret", secret, "Secret").on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                this.secrets.overlay =
-                                    Some(Overlay::Add { one_by_one, secret: !secret });
+                let toggle =
+                    row()
+                        .gap(px(10.))
+                        .items_center()
+                        .child(s::toggle("variables-secret", secret, "Secret").on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.secrets.overlay = Some(Overlay::Add {
+                                    one_by_one,
+                                    secret: !secret,
+                                });
                                 cx.notify();
-                            },
-                        )),
-                    )
-                    .child(s::title_text("Secret"))
-                    .child(s::description_text(if secret {
-                        "Encrypted; can't be read back"
-                    } else {
-                        "Plain text, saved with setup"
-                    }))
-                    .into_any_element();
-                let label = if count > 1 { format!("Save {count} variables") } else { "Save".into() };
+                            }),
+                        ))
+                        .child(s::title_text("Secret"))
+                        .child(s::description_text(if secret {
+                            "Encrypted; can't be read back"
+                        } else {
+                            "Plain text, saved with setup"
+                        }))
+                        .into_any_element();
+                let label = if count > 1 {
+                    format!("Save {count} variables")
+                } else {
+                    "Save".into()
+                };
                 (
                     column()
                         .size_full()
@@ -239,7 +265,12 @@ impl RepositoryPanel {
                     true,
                 )
             }
-            Overlay::EditSecret { name, replace, id, revision } => {
+            Overlay::EditSecret {
+                name,
+                replace,
+                id,
+                revision,
+            } => {
                 let used = self.environment.secret_selected(&id);
                 let managed = self.environment.repository_managed();
                 let mut body = column().gap(px(12.)).px(px(18.)).pb(px(16.));
@@ -249,30 +280,46 @@ impl RepositoryPanel {
                         .child(s::description_text("Name"))
                         .child(value_pill(name.clone(), true).w_full().justify_start()),
                 );
-                let edit = Overlay::EditSecret { id: id.clone(), name: name.clone(), revision, replace: true };
-                body = body.child(column().gap(px(6.)).child(s::description_text("Value")).child(
-                    if replace {
-                        form::line_field(self.secrets.value.clone()).into_any_element()
-                    } else {
-                        row()
-                            .h(px(32.))
-                            .px(px(12.))
-                            .rounded(px(7.))
-                            .bg(s::frame_bg())
-                            .items_center()
-                            .justify_between()
-                            .child(form::mono("••••••••"))
-                            .child(
-                                cs::button("replace-secret-value", "Replace value", false, false, false)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.secrets.overlay = Some(edit.clone());
-                                        window.focus(&this.secrets.value.focus_handle(cx), cx);
-                                        cx.notify();
-                                    })),
-                            )
-                            .into_any_element()
-                    },
-                ));
+                let edit = Overlay::EditSecret {
+                    id: id.clone(),
+                    name: name.clone(),
+                    revision,
+                    replace: true,
+                };
+                body = body.child(
+                    column()
+                        .gap(px(6.))
+                        .child(s::description_text("Value"))
+                        .child(if replace {
+                            form::line_field(self.secrets.value.clone()).into_any_element()
+                        } else {
+                            row()
+                                .h(px(32.))
+                                .px(px(12.))
+                                .rounded(px(7.))
+                                .bg(s::frame_bg())
+                                .items_center()
+                                .justify_between()
+                                .child(form::mono("••••••••"))
+                                .child(
+                                    cs::button(
+                                        "replace-secret-value",
+                                        "Replace value",
+                                        false,
+                                        false,
+                                        false,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            this.secrets.overlay = Some(edit.clone());
+                                            window.focus(&this.secrets.value.focus_handle(cx), cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .into_any_element()
+                        }),
+                );
                 let bind = id.clone();
                 if !self.secrets.personal {
                     body = body.child(

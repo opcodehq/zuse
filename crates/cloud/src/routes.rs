@@ -9,8 +9,8 @@ mod bridge_proof;
 mod bridge_tasks;
 #[cfg(test)]
 mod bridge_tests;
-mod cloud_orchestration;
 pub(crate) mod chat_sharing;
+mod cloud_orchestration;
 mod github_organizations;
 mod github_pull_request_links;
 mod handoffs;
@@ -69,7 +69,12 @@ impl AppState {
             if let (access::Scope::Organization { organization_id }, Some(member)) =
                 (&access.scope, &access.membership)
             {
-                workspace_members::require_content_membership(&self.store.pool, organization_id, &member.id).await?;
+                workspace_members::require_content_membership(
+                    &self.store.pool,
+                    organization_id,
+                    &member.id,
+                )
+                .await?;
                 workspace_members::require_workspace_seat(
                     &self.store.pool,
                     organization_id,
@@ -1707,7 +1712,10 @@ async fn entitlements(
     if query.subscription_status_only {
         let access = state.access(&headers, AccessKind::Membership).await?;
         let now = chrono::Utc::now().timestamp_millis();
-        let subscribed = state.store.has_cloud_subscription(&access.owner_id, now).await?;
+        let subscribed = state
+            .store
+            .has_cloud_subscription(&access.owner_id, now)
+            .await?;
         return Ok(Json(json!({"subscribed": subscribed})));
     }
     let access = state.access(&headers, AccessKind::Billing).await?;
@@ -2002,7 +2010,9 @@ async fn agent_usage(
     use zuse_protocol::workspace_account::WorkspaceRole;
     let access = state.access(&headers, AccessKind::Membership).await?;
     let team = access.workspace_role().is_some_and(WorkspaceRole::can_bill)
-        && query.machine_id.is_none() && query.thread_id.is_none() && query.chat_id.is_none();
+        && query.machine_id.is_none()
+        && query.thread_id.is_none()
+        && query.chat_id.is_none();
     let mut report = if access.workspace_role() == Some(WorkspaceRole::Billing) {
         if !team {
             return Err(ApiError::not_found("cloud_workspace_not_found"));

@@ -1013,7 +1013,10 @@ async fn main() -> Result<()> {
                 .map(|time| time.parse::<i64>())
                 .transpose()?;
             #[cfg(feature = "local-acceptance")]
-            anyhow::ensure!(fixture_settlement_time.is_none() || once, "Local settlement requires --once");
+            anyhow::ensure!(
+                fixture_settlement_time.is_none() || once,
+                "Local settlement requires --once"
+            );
             let settings = zuse_cloud::billing::MeterExportConfig::from_env()?;
             let settlement = zuse_cloud::billing::BoxdSettlementConfig::from_env()?;
             let storage = zuse_cloud::billing::SnapshotSettlementConfig::from_env()?;
@@ -1052,10 +1055,8 @@ async fn main() -> Result<()> {
                 None
             };
             let provider = if settlement.is_some() {
-                let provider = managed_boxd(
-                    "Boxd settlement",
-                    "Invalid Boxd settlement configuration",
-                )?;
+                let provider =
+                    managed_boxd("Boxd settlement", "Invalid Boxd settlement configuration")?;
                 #[cfg(feature = "local-acceptance")]
                 let provider = provider.with_local_usage_endpoint()?;
                 Some(provider)
@@ -2115,8 +2116,14 @@ async fn main() -> Result<()> {
                 interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 loop {
                     interval.tick().await;
-                    if let Err(error) = administration_state.reconcile_workspace_administration().await {
-                        tracing::warn!(code=error.code,"Workspace administration recovery deferred");
+                    if let Err(error) = administration_state
+                        .reconcile_workspace_administration()
+                        .await
+                    {
+                        tracing::warn!(
+                            code = error.code,
+                            "Workspace administration recovery deferred"
+                        );
                     }
                     if let Err(error) = membership_store
                         .reconcile_workspace_memberships(membership_runtime.as_deref())

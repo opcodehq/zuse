@@ -69,18 +69,14 @@ fn validate(body: &CreateWorkspace) -> Result<(), ApiError> {
     if held > zuse_protocol::cloud_assets::MAX_MESSAGE_BYTES {
         return Err(ApiError::bad_request("cloud_task_assets_too_large"));
     }
-    if body
-        .purpose
-        .as_deref()
-        .is_some_and(|p| {
-            !matches!(
-                p,
-                zuse_protocol::machine_setup::PURPOSE
-                    | zuse_protocol::handoff::WORKSPACE_PURPOSE
-                    | zuse_protocol::handoff::WORKSPACE_MOVE_PURPOSE
-            )
-        })
-    {
+    if body.purpose.as_deref().is_some_and(|p| {
+        !matches!(
+            p,
+            zuse_protocol::machine_setup::PURPOSE
+                | zuse_protocol::handoff::WORKSPACE_PURPOSE
+                | zuse_protocol::handoff::WORKSPACE_MOVE_PURPOSE
+        )
+    }) {
         return Err(ApiError::bad_request("invalid_cloud_workspace_purpose"));
     }
     if body.idempotency_key.is_empty()
@@ -235,7 +231,8 @@ impl RuntimeControl {
         author: &str,
         now: i64,
     ) -> Result<(Value, bool), ApiError> {
-        self.create_workspace_impl(access, body, now, false, None, Some(author)).await
+        self.create_workspace_impl(access, body, now, false, None, Some(author))
+            .await
     }
 
     async fn create_workspace_impl(
@@ -257,14 +254,31 @@ impl RuntimeControl {
         let checkpoint_import =
             body.purpose.as_deref() == Some(zuse_protocol::handoff::WORKSPACE_MOVE_PURPOSE);
         let handoff = staged_checkpoint || checkpoint_import;
-        if handoff && (slack || source_fence.is_some() || automation_author.is_some() || access.membership.is_none()) {
+        if handoff
+            && (slack
+                || source_fence.is_some()
+                || automation_author.is_some()
+                || access.membership.is_none())
+        {
             return Err(ApiError::forbidden("workspace_handoff_requires_membership"));
         }
-        if staged_checkpoint && (body.first_message.as_deref().is_none_or(|message| message.trim().is_empty())
-            || !body.attachments.iter().any(|asset| asset.mime_type == "application/zip")
-                && !body.pending_attachments.iter().any(|asset| asset.mime_type == "application/zip"))
+        if staged_checkpoint
+            && (body
+                .first_message
+                .as_deref()
+                .is_none_or(|message| message.trim().is_empty())
+                || !body
+                    .attachments
+                    .iter()
+                    .any(|asset| asset.mime_type == "application/zip")
+                    && !body
+                        .pending_attachments
+                        .iter()
+                        .any(|asset| asset.mime_type == "application/zip"))
         {
-            return Err(ApiError::bad_request("workspace_handoff_checkpoint_required"));
+            return Err(ApiError::bad_request(
+                "workspace_handoff_checkpoint_required",
+            ));
         }
         if checkpoint_import
             && (body.first_message.is_some()
@@ -1065,7 +1079,11 @@ impl RuntimeControl {
             .map_err(|_| ApiError::unavailable("cloud_transcript_key_unavailable"))?;
         let mut config = json!({"rustActorId":access.actor.account_id,"runtimeGeneration":1,"gatewayEpoch":1,"rustCreateRequestDigest":digest,"rustNativeTranscriptEnabled":self.transcript_objects.is_some(),"rustCommandMailboxEnabled":mailbox,"runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC,"title":title,"agent":body.agent,"initialTurnId":turn,"providerAuthMode":if brokered{"broker-v1"}else{"legacy-image"},"runtimeMode":intent["runtimeMode"],"permissions":intent["permissions"],"repositoryCache":"account-image","rustRepositoryCheckout":{"branch":branch,"baseRef":body.base_ref},"startupTimings":{"requestedAt":now}});
         if let Some(author) = automation_author {
-            let name: String = author.chars().filter(|c| !c.is_control()).take(160).collect();
+            let name: String = author
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(160)
+                .collect();
             config["automationAuthor"] = json!(format!("{name} (automation)"));
         }
         if setup {
@@ -1105,11 +1123,12 @@ impl RuntimeControl {
             config["rustOrganizationExecutionVersion"] = json!(1);
             // Private unless the workspace chose "Shared with the workspace
             // (read)" for new chats. The creator can change it afterwards.
-            let audience = if !handoff && new_chats_shared(&mut *tx, &member.organization_id).await? {
-                "organization"
-            } else {
-                "private"
-            };
+            let audience =
+                if !handoff && new_chats_shared(&mut *tx, &member.organization_id).await? {
+                    "organization"
+                } else {
+                    "private"
+                };
             config["sharingPolicy"] = json!({"audience":audience,"permission":"view","creatorSubject":access.actor.account_id,"creatorMembershipId":member.id,"grants":[],"revision":1});
         }
         if managed {

@@ -61,12 +61,15 @@ impl ConnectionControl {
         claims: &Value,
     ) -> Result<ProxyBinding, ApiError> {
         self.proxy_bindings(&access.actor.account_id, &access.owner_id)
-            .await?.into_iter().find(|binding| {
+            .await?
+            .into_iter()
+            .find(|binding| {
                 Some(binding.id.as_str()) == claims["connection"].as_str()
                     && Some(binding.owner.as_str()) == claims["connectionOwner"].as_str()
                     && Some(binding.agent.as_str()) == claims["provider"].as_str()
                     && Some(binding.epoch) == claims["epoch"].as_i64()
-            }).ok_or_else(|| ApiError::forbidden("model_proxy_connection_changed"))
+            })
+            .ok_or_else(|| ApiError::forbidden("model_proxy_connection_changed"))
     }
 
     pub(crate) async fn resolve_proxy(

@@ -97,7 +97,10 @@ impl SidebarControls {
         card: Option<Entity<crate::workspace_team::TeamCard>>,
         cx: &mut Context<Self>,
     ) {
-        if self.workspace.as_ref().map(|(current, _)| current.entity_id())
+        if self
+            .workspace
+            .as_ref()
+            .map(|(current, _)| current.entity_id())
             == card.as_ref().map(|card| card.entity_id())
         {
             return;
@@ -123,10 +126,17 @@ impl SidebarControls {
         }
         Some(crate::workspace_team::TeamCard::switcher(&card, menu, cx))
     }
-    pub(super) fn workspace_switcher_card(&self) -> Option<Entity<crate::workspace_team::TeamCard>> {
+    pub(super) fn workspace_switcher_card(
+        &self,
+    ) -> Option<Entity<crate::workspace_team::TeamCard>> {
         self.workspace.as_ref().map(|(card, _)| card.clone())
     }
-    fn account_menu(&self, label: &str, upgrade: bool, cx: &mut Context<Self>) -> crate::workspace_team::AccountMenu {
+    fn account_menu(
+        &self,
+        label: &str,
+        upgrade: bool,
+        cx: &mut Context<Self>,
+    ) -> crate::workspace_team::AccountMenu {
         let user = self.properties.account.as_ref().map(|a| &a["user"]);
         let email = user
             .and_then(|u| u["email"].as_str())

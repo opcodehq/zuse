@@ -187,7 +187,10 @@ impl RuntimeControl {
             if explicit && configured.as_ref() != Some(&binding) {
                 return Err(ApiError::conflict("cloud_provider_grant_fence_mismatch"));
             }
-            let agents::ModelBinding { owner_id: credential_owner, connection_id: connection } = binding;
+            let agents::ModelBinding {
+                owner_id: credential_owner,
+                connection_id: connection,
+            } = binding;
             let method: String = sqlx::query_scalar("SELECT method FROM cloud_agent_connections WHERE owner_id=$1 AND connection_id=$2 AND state='connected'")
                 .bind(&credential_owner)
                 .bind(&connection)
@@ -315,7 +318,9 @@ impl RuntimeControl {
         }) = selected
         {
             let proxy = method == "api-key"
-                && crate::access::Scope::from_owner(&account)?.organization_id().is_some();
+                && crate::access::Scope::from_owner(&account)?
+                    .organization_id()
+                    .is_some();
             if !proxy {
                 crate::routes::workspace_model_controls::require_raw_grant_policy(
                     &self.pool,

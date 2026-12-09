@@ -344,7 +344,9 @@ impl PluginNameError {
             Self::Required => "Enter a name for this plugin.",
             Self::TooLong => "Use a name of at most 80 characters.",
             Self::Generic => "Use a name that tells teammates what this plugin connects to.",
-            Self::Taken => "This workspace already has a plugin with this name. Choose another name.",
+            Self::Taken => {
+                "This workspace already has a plugin with this name. Choose another name."
+            }
         }
     }
 }

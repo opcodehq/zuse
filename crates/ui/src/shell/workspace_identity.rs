@@ -19,7 +19,7 @@ impl Shell {
                         this.open_settings(SettingsSection::CloudAgents, cx);
                         return;
                     }
-                    let Some(engine) = this.state.read(cx).engine().cloned() else {
+                    let Some(engine) = crate::computers::local_engine(cx) else {
                         emitting_card.update(cx, |card, cx| {
                             card.receive(request.id, Err("Workspace is reconnecting.".into()), cx)
                         });
@@ -47,19 +47,26 @@ impl Shell {
             });
             self.workspace_card = Some(card);
         }
+        // Workspace identity is this computer's account. Another computer's
+        // surface shows the same card and never changes the app-wide viewer.
+        let home = crate::computers::this_computer_state(cx).unwrap_or_else(|| self.state.clone());
         let owner = {
-            let state = self.state.read(cx);
-            state.engine().and_then(|_| state.cloud_user_id()).map(|user| {
-                (
-                    user.to_owned(),
-                    state.cloud_organization_id().map(str::to_owned),
-                )
-            })
+            let state = home.read(cx);
+            state
+                .engine()
+                .and_then(|_| state.cloud_user_id())
+                .map(|user| {
+                    (
+                        user.to_owned(),
+                        state.cloud_organization_id().map(str::to_owned),
+                    )
+                })
         };
         let viewer = owner.as_ref().map(|(user, _)| user.clone());
-        if cx
-            .try_global::<zuse_viewport::zapper_issues::ViewerAccount>()
-            .is_none_or(|current| current.0 != viewer)
+        if home == self.state
+            && cx
+                .try_global::<zuse_viewport::zapper_issues::ViewerAccount>()
+                .is_none_or(|current| current.0 != viewer)
         {
             cx.set_global(zuse_viewport::zapper_issues::ViewerAccount(viewer));
         }
@@ -76,7 +83,7 @@ impl Shell {
             self.chat_sharing_events = Some(cx.subscribe(
                 &card,
                 |this, emitting_card, request: &Request, cx| {
-                    let Some(engine) = this.state.read(cx).engine().cloned() else {
+                    let Some(engine) = crate::computers::local_engine(cx) else {
                         emitting_card.update(cx, |card, cx| {
                             card.receive(request.id, Err("Workspace is reconnecting.".into()), cx)
                         });

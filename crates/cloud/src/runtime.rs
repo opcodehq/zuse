@@ -469,17 +469,26 @@ impl RuntimeControl {
             return Err(ApiError::forbidden("bridge_chat_unavailable"));
         }
         if scope.scope() == &crate::access::Scope::Personal {
-            return Ok(BridgeSender { person: account.clone(), account, revision: None });
+            return Ok(BridgeSender {
+                person: account.clone(),
+                account,
+                revision: None,
+            });
         }
         let sender = bridge_sender(&mut tx, id, chat)
             .await?
             .ok_or_else(|| ApiError::conflict("computer_sender_cannot_run"))?;
         tx.rollback().await?;
-        let (access, revision) = self.scope_chat_access(id, Some(&sender), crate::access::ChatOperation::BridgeEdit)
+        let (access, revision) = self
+            .scope_chat_access(id, Some(&sender), crate::access::ChatOperation::BridgeEdit)
             .await
             .map_err(|_| ApiError::conflict("computer_sender_cannot_run"))?
             .ok_or_else(|| ApiError::conflict("computer_sender_cannot_run"))?;
-        Ok(BridgeSender { person: sender, account: access.owner_id, revision: Some(revision) })
+        Ok(BridgeSender {
+            person: sender,
+            account: access.owner_id,
+            revision: Some(revision),
+        })
     }
 
     /// The account a setup computer's chat configures: the runtime
@@ -2004,7 +2013,10 @@ impl RuntimeControl {
             format!("personal:{owner}")
         };
         // A workspace chat also uses its creator's personal plugins.
-        let personal = chat.revision().ok().flatten()
+        let personal = chat
+            .revision()
+            .ok()
+            .flatten()
             .map(|policy| policy.creator_subject().to_owned());
         tx.commit().await?;
         // Personal plugins follow a current member only: a creator who left
@@ -2016,16 +2028,21 @@ impl RuntimeControl {
                 .ok()
                 .flatten()
                 .is_some_and(|(access, policy)| {
-                    access.membership.as_ref().is_some_and(|member| {
-                        policy.creator_membership() == member.id
-                    })
+                    access
+                        .membership
+                        .as_ref()
+                        .is_some_and(|member| policy.creator_membership() == member.id)
                 })
                 .then_some(creator),
             None => None,
         };
         Ok(crate::plugins::PluginIdentity {
             tenant,
-            member: if organization { personal.clone() } else { Some(owner.clone()) },
+            member: if organization {
+                personal.clone()
+            } else {
+                Some(owner.clone())
+            },
             subject: owner,
             personal,
         })
@@ -2133,7 +2150,11 @@ async fn chat_sender(
     workspace: &str,
     session: &str,
 ) -> Result<Option<String>, ApiError> {
-    Ok(active_chat_senders(conn, workspace, Some(session)).await?.into_iter().next().flatten())
+    Ok(active_chat_senders(conn, workspace, Some(session))
+        .await?
+        .into_iter()
+        .next()
+        .flatten())
 }
 
 /// Load the most recent active message receipt per session. Callers without

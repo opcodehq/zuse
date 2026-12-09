@@ -327,7 +327,9 @@ impl Shell {
                 )
             })
             .unwrap_or_default();
-        page.update(cx, |page, cx| page.set_identity(name, members, billing_restricted, cx));
+        page.update(cx, |page, cx| {
+            page.set_identity(name, members, billing_restricted, cx)
+        });
     }
 
     /// Subscribing, or a subscription ending, applies at once: the Settings

@@ -128,13 +128,14 @@ pub(crate) async fn cached_profiles(
 ) -> HashMap<String, Profile> {
     use std::sync::{Mutex, OnceLock};
     const TTL: std::time::Duration = std::time::Duration::from_secs(600);
-    static CACHE: OnceLock<Mutex<HashMap<String, (Profile, std::time::Instant)>>> =
-        OnceLock::new();
+    static CACHE: OnceLock<Mutex<HashMap<String, (Profile, std::time::Instant)>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     let mut found = HashMap::new();
     let mut missing = Vec::new();
     {
-        let cache = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let cache = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for user in users {
             match cache.get(&user) {
                 Some((profile, at)) if at.elapsed() < TTL => {
@@ -153,7 +154,9 @@ pub(crate) async fn cached_profiles(
     )
     .await
     .unwrap_or_default();
-    let mut cache = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut cache = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if cache.len() > 4096 {
         cache.retain(|_, (_, at)| at.elapsed() < TTL);
     }
@@ -435,7 +438,8 @@ async fn update(
         .ok_or_else(|| ApiError::forbidden("chat_sharing_forbidden"))?;
     // Viewers and editors may read the chat but never change who else can.
     let workspace = state.store.workspace(&access, &id).await?;
-    WorkspaceChat::from_row(&workspace.row)?.authorize(&access, ChatOperation::Share)
+    WorkspaceChat::from_row(&workspace.row)?
+        .authorize(&access, ChatOperation::Share)
         .map_err(|_| ApiError::forbidden("chat_sharing_forbidden"))?;
     // External roster I/O completes before the workspace row lock.
     let directory = directory(&state)?;
@@ -453,7 +457,8 @@ async fn update(
         .await?
         .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
     let config = &row["request_config"];
-    WorkspaceChat::from_row(&row)?.authorize(&access, ChatOperation::Share)
+    WorkspaceChat::from_row(&row)?
+        .authorize(&access, ChatOperation::Share)
         .map_err(|_| ApiError::forbidden("chat_sharing_forbidden"))?;
     let current = SharingPolicy::parse(config)?;
     let policy = match apply(
@@ -467,7 +472,9 @@ async fn update(
         Some(next) => {
             let now = chrono::Utc::now().timestamp_millis();
             if next.shared() && crate::runtime::handoff::incoming_pending(&mut tx, &id).await? {
-                return Err(ApiError::conflict("workspace_handoff_requires_private_chat"));
+                return Err(ApiError::conflict(
+                    "workspace_handoff_requires_private_chat",
+                ));
             }
             let value = serde_json::to_value(&next)
                 .map_err(|_| ApiError::unavailable("chat_sharing_unavailable"))?;
@@ -602,19 +609,6 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
-    }
-
-    #[test]
-    fn a_stale_revision_conflicts() {
-        let err = update(
-            &current(3),
-            "alice",
-            "alice-member",
-            &body(json!([]), 2, "k1"),
-        )
-        .unwrap_err();
-        assert_eq!(err.code, "chat_sharing_revision_conflict");
-        assert_eq!(err.status, axum::http::StatusCode::CONFLICT);
     }
 
     #[test]

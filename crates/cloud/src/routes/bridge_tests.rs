@@ -990,11 +990,26 @@ async fn losing_edit_cancels_approved_requests_and_session_grants() {
     let bruno = member("bruno", "Bruno");
     offer_as(&pool, "alice", "alice-mac").await;
     offer_as(&pool, "bruno", "bruno-mac").await;
-    let request = run_as(&pool, alice, "team-w", Some("alice-mac"), "same").await.unwrap();
-    let other = run_as(&pool, bruno, "team-w", Some("bruno-mac"), "same").await.unwrap();
-    decide_for(&pool, alice, "team-w", "chat", id_of(&request), Decision::Session).await.unwrap();
+    let request = run_as(&pool, alice, "team-w", Some("alice-mac"), "same")
+        .await
+        .unwrap();
+    let other = run_as(&pool, bruno, "team-w", Some("bruno-mac"), "same")
+        .await
+        .unwrap();
+    decide_for(
+        &pool,
+        alice,
+        "team-w",
+        "chat",
+        id_of(&request),
+        Decision::Session,
+    )
+    .await
+    .unwrap();
     let mut tx = pool.begin().await.unwrap();
-    super::bridge_approvals::revoke_chat_edit(&mut tx, "team-w", "alice").await.unwrap();
+    super::bridge_approvals::revoke_chat_edit(&mut tx, "team-w", "alice")
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
     let own = results_for(&pool, alice, "team-w", "chat").await.unwrap();
     assert_eq!(own[0]["state"], "cancelled");
@@ -1002,7 +1017,10 @@ async fn losing_edit_cancels_approved_requests_and_session_grants() {
     assert_eq!(own[0]["ownerName"], "Alice");
     let labels = owners_for(&pool, bruno, "team-w", "chat").await.unwrap();
     assert_eq!(labels[0]["id"], request["id"]);
-    assert_eq!(results_for(&pool, bruno, "team-w", "chat").await.unwrap()[0]["id"], other["id"]);
+    assert_eq!(
+        results_for(&pool, bruno, "team-w", "chat").await.unwrap()[0]["id"],
+        other["id"]
+    );
     let grants: i64 = sqlx::query_scalar("SELECT count(*) FROM api_bridge_session_grants WHERE workspace_id='team-w' AND owner_id='alice'")
         .fetch_one(&pool).await.unwrap();
     assert_eq!(grants, 0);
@@ -1019,7 +1037,9 @@ async fn the_sender_is_whoever_sent_the_message_the_agent_is_answering() {
             .unwrap()
     };
     sqlx::query("DELETE FROM zuse_rust_task_command_execution WHERE workspace_id='team-w'")
-        .execute(&pool).await.unwrap();
+        .execute(&pool)
+        .await
+        .unwrap();
     assert_eq!(sender().await, None, "no message yet");
     // Alice created the chat with her first message.
     sqlx::raw_sql(
@@ -1064,8 +1084,17 @@ async fn the_sender_is_whoever_sent_the_message_the_agent_is_answering() {
     // though Alice (the creator) does.
     offer_as(&pool, "alice", "alice-mac").await;
     assert_eq!(
-        primary_for(&pool, member("alice", "Alice"), "team-w", "chat", "alice-mac", Some("stop-a"))
-            .await.unwrap_err().code,
+        primary_for(
+            &pool,
+            member("alice", "Alice"),
+            "team-w",
+            "chat",
+            "alice-mac",
+            Some("stop-a")
+        )
+        .await
+        .unwrap_err()
+        .code,
         "bridge_message_unavailable"
     );
     primary_for(

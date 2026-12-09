@@ -851,11 +851,7 @@ impl WorkspaceView {
                             )))
                             .aria_label(sharing.tooltip.clone())
                             .flex_none()
-                            .child(
-                                icon("tool-agent")
-                                    .size(px(12.))
-                                    .text_color(rgb(FAINT)),
-                            )
+                            .child(icon("tool-agent").size(px(12.)).text_color(rgb(FAINT)))
                             .tip(sharing.tooltip),
                     )
                 },

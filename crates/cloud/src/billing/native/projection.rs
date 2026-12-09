@@ -56,7 +56,10 @@ impl BillingControl {
                 native.validate_compute_plan(&value["plan"])?;
                 None
             } else {
-                let Some(terms) = self.subscription_terms(owner, &value["plan"], &mut tx).await? else {
+                let Some(terms) = self
+                    .subscription_terms(owner, &value["plan"], &mut tx)
+                    .await?
+                else {
                     continue;
                 };
                 agreements::validate_plan(&terms, &value["plan"])?;

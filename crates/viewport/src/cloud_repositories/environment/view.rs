@@ -130,18 +130,18 @@ impl RepositoryPanel {
                 Some(view_only())
             } else {
                 (!self.environment.recording).then(|| {
-                cs::button(
-                    "open-record-cloud-command",
-                    "Add tested command",
-                    false,
-                    busy,
-                    false,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.environment.recording = true;
-                    cx.notify();
-                }))
-                .into_any_element()
+                    cs::button(
+                        "open-record-cloud-command",
+                        "Add tested command",
+                        false,
+                        busy,
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.environment.recording = true;
+                        cx.notify();
+                    }))
+                    .into_any_element()
                 })
             },
             body,
@@ -189,21 +189,21 @@ impl RepositoryPanel {
                         )
                         .when(editable, |v| {
                             v.child(
-                            cs::icon_button(
-                                SharedString::from(format!("remove-startup-{index}")),
-                                "trash-bin-minimalistic",
-                                format!("Remove {}", service.name),
-                                busy,
-                                false,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    if index < this.environment.startup.len() {
-                                        this.environment.startup.remove(index);
-                                    }
-                                    cx.notify();
-                                },
-                            )),
+                                cs::icon_button(
+                                    SharedString::from(format!("remove-startup-{index}")),
+                                    "trash-bin-minimalistic",
+                                    format!("Remove {}", service.name),
+                                    busy,
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        if index < this.environment.startup.len() {
+                                            this.environment.startup.remove(index);
+                                        }
+                                        cx.notify();
+                                    },
+                                )),
                             )
                         }),
                 );
@@ -357,20 +357,21 @@ impl RepositoryPanel {
                         "Reload saved setup"
                     };
                     let project = version.project_id.clone();
-                    root = root.child(
-                        row()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(form::message("Saved project setup changed.", false))
-                            .child(
-                                cs::button("reload-environment", label, false, busy, false)
-                                    .when(!busy, |button| {
-                                        button.on_click(cx.listener(move |this, _, _, cx| {
-                                            this.select_environment(project.clone(), cx);
-                                        }))
-                                    }),
-                            ),
-                    );
+                    root =
+                        root.child(
+                            row()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(form::message("Saved project setup changed.", false))
+                                .child(
+                                    cs::button("reload-environment", label, false, busy, false)
+                                        .when(!busy, |button| {
+                                            button.on_click(cx.listener(move |this, _, _, cx| {
+                                                this.select_environment(project.clone(), cx);
+                                            }))
+                                        }),
+                                ),
+                        );
                 }
                 let _ = version;
                 return root.child(form::save_bar(
@@ -421,7 +422,11 @@ impl RepositoryPanel {
             let revision = entry.revision;
             let current = revision == version.revision;
             let when = chrono::DateTime::from_timestamp_millis(entry.created_at)
-                .map(|d| d.with_timezone(&chrono::Local).format("%b %-d, %H:%M").to_string())
+                .map(|d| {
+                    d.with_timezone(&chrono::Local)
+                        .format("%b %-d, %H:%M")
+                        .to_string()
+                })
                 .unwrap_or_default();
             let from_file = entry.source == EnvironmentSource::Repository;
             let detail = format!(

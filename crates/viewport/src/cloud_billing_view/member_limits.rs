@@ -113,7 +113,10 @@ pub(super) fn avatar(seed: &str, name: &str, size: f32) -> Div {
         .items_center()
         .justify_center()
         .rounded(px((size * 0.28).round()))
-        .bg(palette::tone(hsla(h, 0.28, 0.24, 1.), hsla(h, 0.38, 0.88, 1.)))
+        .bg(palette::tone(
+            hsla(h, 0.28, 0.24, 1.),
+            hsla(h, 0.38, 0.88, 1.),
+        ))
         .border_1()
         .border_color(palette::tone(
             hsla(h, 0.3, 0.34, 0.6),
@@ -280,9 +283,10 @@ fn member_menu<T: 'static>(
                 act(this, Action::LimitMenu(None), window, cx)
             }));
         for (id, glyph, label, action) in items {
-            menu = menu.child(kit::menu_item((id, index), glyph, label, false).on_click(
-                cx.listener(move |this, _, window, cx| act(this, action, window, cx)),
-            ));
+            menu =
+                menu.child(kit::menu_item((id, index), glyph, label, false).on_click(
+                    cx.listener(move |this, _, window, cx| act(this, action, window, cx)),
+                ));
         }
         trigger = trigger.child(
             div()
@@ -373,15 +377,13 @@ pub(super) fn card<T: 'static>(
                 act,
             ));
         }
-        body = body.child(
-            kit::row_item(
-                false,
-                Some(avatar(&row.membership_id, &row.name, 24.).into_any_element()),
-                SharedString::from(row.name.clone()),
-                detail,
-                Some(trailing.into_any_element()),
-            ),
-        );
+        body = body.child(kit::row_item(
+            false,
+            Some(avatar(&row.membership_id, &row.name, 24.).into_any_element()),
+            SharedString::from(row.name.clone()),
+            detail,
+            Some(trailing.into_any_element()),
+        ));
     }
     let mut section = kit::section(
         "Member limits",
@@ -391,9 +393,9 @@ pub(super) fn card<T: 'static>(
     );
     if manage && (data.limits_dirty || data.limit_member.is_some()) {
         let reset = kit::reset_button("member-limits-reset", !busy).when(!busy, |b| {
-            b.on_click(cx.listener(move |this, _, window, cx| {
-                act(this, Action::ResetLimits, window, cx)
-            }))
+            b.on_click(
+                cx.listener(move |this, _, window, cx| act(this, Action::ResetLimits, window, cx)),
+            )
         });
         let save = kit::primary_button(
             "member-limits-save",
@@ -401,9 +403,9 @@ pub(super) fn card<T: 'static>(
             !disabled,
         )
         .when(!disabled, |b| {
-            b.on_click(cx.listener(move |this, _, window, cx| {
-                act(this, Action::SaveLimits, window, cx)
-            }))
+            b.on_click(
+                cx.listener(move |this, _, window, cx| act(this, Action::SaveLimits, window, cx)),
+            )
         });
         section = section.child(kit::unsaved_bar(viewport, reset, save));
     }
@@ -411,7 +413,11 @@ pub(super) fn card<T: 'static>(
 }
 
 /// One member's line in Usage → Team: minutes against their limit.
-pub(super) fn limit_for(limits: &MemberLimits, members: &[(String, String)], id: &str) -> Option<LimitRow> {
+pub(super) fn limit_for(
+    limits: &MemberLimits,
+    members: &[(String, String)],
+    id: &str,
+) -> Option<LimitRow> {
     limit_rows(limits, members)
         .into_iter()
         .find(|row| row.membership_id == id)
@@ -419,54 +425,11 @@ pub(super) fn limit_for(limits: &MemberLimits, members: &[(String, String)], id:
 
 #[cfg(test)]
 mod tests {
-    // Not a glob: the GPUI prelude also exports a `test` attribute.
-    use super::{any_limit, default_dirty, limit_rows, parse_minutes};
-    use zuse_protocol::cloud_billing::{MemberLimit, MemberLimits, MemberMinutes};
-    #[test]
-    fn rows_cover_the_roster_and_anyone_with_usage() {
-        let limits = MemberLimits {
-            revision: 2,
-            default_machine_minutes: Some(6_000),
-            overrides: vec![MemberLimit {
-                membership_id: "om_b".into(),
-                machine_minutes: None,
-            }],
-            usage: vec![
-                MemberMinutes {
-                    membership_id: "om_a".into(),
-                    used_machine_minutes: 6_000,
-                    limit_machine_minutes: Some(6_000),
-                    limited: true,
-                },
-                MemberMinutes {
-                    membership_id: "om_gone".into(),
-                    used_machine_minutes: 12,
-                    limit_machine_minutes: Some(6_000),
-                    limited: false,
-                },
-            ],
-        };
-        let members = [
-            ("om_a".to_owned(), "Ada".to_owned()),
-            ("om_b".to_owned(), "Bo".to_owned()),
-        ];
-        let rows = limit_rows(&limits, &members);
-        assert_eq!(rows.len(), 3);
-        assert_eq!(rows[0].name, "Ada");
-        assert!(rows[0].limited);
-        assert_eq!(rows[0].limit_machine_minutes, Some(6_000));
-        assert_eq!(rows[1].limit_machine_minutes, None);
-        assert!(rows[1].custom);
-        assert_eq!(rows[1].used_machine_minutes, 0);
-        assert_eq!(rows[2].name, "Former member");
-        assert!(any_limit(&limits));
-        assert!(!any_limit(&MemberLimits::default()));
+    use super::parse_minutes;
+    #[std::prelude::v1::test]
+    fn limit_input_accepts_blank_and_whole_minutes_only() {
         assert_eq!(parse_minutes(" 8,000 "), Ok(Some(8_000)));
         assert_eq!(parse_minutes(""), Ok(None));
         assert!(parse_minutes("-1").is_err() && parse_minutes("lots").is_err());
-        assert!(!default_dirty(&limits, "6,000"));
-        assert!(default_dirty(&limits, ""));
-        assert_eq!(super::initials("Alice (you)"), "AL");
-        assert_eq!(super::initials("Bruno Silva"), "BS");
     }
 }

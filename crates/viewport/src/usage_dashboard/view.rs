@@ -357,11 +357,19 @@ impl UsageDashboard {
                     |limit| format!("{used} / {} min", zuse_model::cloud_billing::grouped(limit)),
                 );
                 members = members.child(kit::row_item(
-                    index == 0, None, member.name.clone(), "",
+                    index == 0,
+                    None,
+                    member.name.clone(),
+                    "",
                     Some(label(amount, 12.).into_any_element()),
                 ));
             }
-            body = body.child(kit::section("Team", "Settled machine minutes this billing period", None, members));
+            body = body.child(kit::section(
+                "Team",
+                "Settled machine minutes this billing period",
+                None,
+                members,
+            ));
         }
 
         // Breakdown: a quiet word switch over a table with dithered share meters.

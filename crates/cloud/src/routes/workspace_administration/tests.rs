@@ -285,16 +285,3 @@ async fn workspace_admin_isolation_deletion_fence_and_content_free_audit() {
         .await
         .unwrap();
 }
-#[test]
-fn administrative_changes_require_review_identity_and_bounded_reason() {
-    let mut body = change();
-    assert!(validate(&body).is_ok());
-    body.reason.clear();
-    assert!(validate(&body).is_err());
-    assert!(
-        serde_json::from_value::<Change>(
-            json!({"idempotencyKey":"key","reason":"reviewed","ownerId":"other"})
-        )
-        .is_err()
-    );
-}

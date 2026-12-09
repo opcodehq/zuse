@@ -66,7 +66,11 @@ impl RuntimeControl {
         actor: Option<&str>,
         edit: bool,
     ) -> Result<Option<(Access, ChatRevision)>, ApiError> {
-        let operation = if edit { ChatOperation::Write } else { ChatOperation::Read };
+        let operation = if edit {
+            ChatOperation::Write
+        } else {
+            ChatOperation::Read
+        };
         self.scope_chat_access(id, actor, operation).await
     }
 
@@ -101,7 +105,8 @@ impl RuntimeControl {
         };
         let actor = actor.map_or_else(|| chat.runtime_actor(), Ok)?;
         let access = self.scope_actor(chat.owner(), actor).await?;
-        let revision = chat.authorize_at(&access, operation, None)?
+        let revision = chat
+            .authorize_at(&access, operation, None)?
             .ok_or_else(|| ApiError::forbidden("workspace_access_denied"))?;
         Ok(Some((access, revision)))
     }
@@ -112,7 +117,9 @@ impl RuntimeControl {
         signed: &Access,
         operation: ChatOperation,
     ) -> Result<Option<(Access, ChatRevision)>, ApiError> {
-        let current = self.scope_chat_access(id, Some(&signed.actor.account_id), operation).await?;
+        let current = self
+            .scope_chat_access(id, Some(&signed.actor.account_id), operation)
+            .await?;
         if let Some((fresh, _)) = &current
             && (signed.owner_id != fresh.owner_id
                 || signed.personal_membership()? != fresh.personal_membership()?)
@@ -147,7 +154,8 @@ impl RuntimeControl {
     }
     pub(crate) async fn scope_actor(&self, owner: &str, actor: &str) -> Result<Access, ApiError> {
         let scope = Scope::from_owner(owner)?;
-        let org = scope.organization_id()
+        let org = scope
+            .organization_id()
             .ok_or_else(|| ApiError::forbidden("organization_access_denied"))?;
         let authority = self
             .scope_authority
@@ -267,7 +275,12 @@ impl RuntimeControl {
         }) {
             return Err(ApiError::forbidden("organization_access_denied"));
         }
-        crate::routes::workspace_members::require_content_membership(&self.pool, org, &membership.id).await?;
+        crate::routes::workspace_members::require_content_membership(
+            &self.pool,
+            org,
+            &membership.id,
+        )
+        .await?;
         crate::routes::workspace_members::require_workspace_seat(
             &self.pool,
             org,
@@ -501,7 +514,9 @@ mod tests {
             .unwrap();
         let policy = json!({"audience":"private","permission":"view","creatorSubject":"creator","creatorMembershipId":"membership-creator","grants":[],"revision":1});
         sqlx::query("INSERT INTO zuse_rust_control_owners VALUES('workspace','task','rust',1)")
-            .execute(&pool).await.unwrap();
+            .execute(&pool)
+            .await
+            .unwrap();
         sqlx::query("INSERT INTO api_cloud_workspaces VALUES('task','organization:team',$1,$2)")
             .bind(json!({"rustActorId":"creator","sharingPolicy":policy,
                 "runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC,
@@ -530,7 +545,10 @@ mod tests {
                 .await
                 .is_err()
         );
-        let hosted = control.plugin_identity("task", "credential", 1).await.unwrap();
+        let hosted = control
+            .plugin_identity("task", "credential", 1)
+            .await
+            .unwrap();
         assert_eq!(hosted.tenant, "organization:team");
         assert_eq!(hosted.member.as_deref(), Some("creator"));
         assert_eq!(hosted.personal.as_deref(), Some("creator"));
@@ -569,7 +587,10 @@ mod tests {
         // Sharing changes are checked from current durable policy despite cached membership.
         sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{sharingPolicy,creatorMembershipId}', '\"removed-membership\"') WHERE workspace_id='task'").execute(&pool).await.unwrap();
         assert!(control.scope_access("task", None, true).await.is_err());
-        let hosted = control.plugin_identity("task", "credential", 1).await.unwrap();
+        let hosted = control
+            .plugin_identity("task", "credential", 1)
+            .await
+            .unwrap();
         assert!(hosted.member.is_none());
         assert!(hosted.personal.is_none());
         sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{sharingPolicy,creatorMembershipId}', '\"membership-creator\"') WHERE workspace_id='task'").execute(&pool).await.unwrap();

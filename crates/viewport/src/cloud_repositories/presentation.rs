@@ -132,15 +132,15 @@ impl RepositoryPanel {
                 .when(open, |b| b.track_focus(&self.menu_trigger))
                 .when(!disabled, |trigger| {
                     trigger.on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-                    this.overflow = if this.overflow.as_ref() == Some(&toggle) {
-                        None
-                    } else {
-                        Some(toggle.clone())
-                    };
-                    if this.overflow.is_some() && e.is_keyboard() && count > 0 {
-                        window.focus(&this.menu_focus[0], cx);
-                    }
-                    cx.notify();
+                        this.overflow = if this.overflow.as_ref() == Some(&toggle) {
+                            None
+                        } else {
+                            Some(toggle.clone())
+                        };
+                        if this.overflow.is_some() && e.is_keyboard() && count > 0 {
+                            window.focus(&this.menu_focus[0], cx);
+                        }
+                        cx.notify();
                     }))
                 }),
         );

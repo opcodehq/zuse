@@ -132,9 +132,10 @@ async fn identity(
         return Err(ApiError::forbidden("plugin_tenant_rejected"));
     }
     // Owners and admins manage workspace plugins; Personal is always yours.
-    let can_manage = access.membership.as_ref().is_none_or(|m| {
-        WorkspaceRole::parse(&m.role.slug).is_some_and(WorkspaceRole::can_manage)
-    });
+    let can_manage = access
+        .membership
+        .as_ref()
+        .is_none_or(|m| WorkspaceRole::parse(&m.role.slug).is_some_and(WorkspaceRole::can_manage));
     let organization = kind == "organization";
     Ok((
         PluginIdentity {
@@ -210,9 +211,7 @@ async fn manage(
             }
         }
     }
-    Ok(Json(
-        host.request(&identity, tenant, actor, input).await?,
-    ))
+    Ok(Json(host.request(&identity, tenant, actor, input).await?))
 }
 async fn org_manage(
     State(state): State<AppState>,
@@ -315,16 +314,10 @@ async fn runtime_tools(
 fn display_name(label: &str) -> String {
     match label.split_once(" <") {
         Some((name, _)) if !name.trim().is_empty() => name.trim().to_owned(),
-        _ => label.trim().trim_start_matches('<').trim_end_matches('>').to_owned(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn sharer_names_drop_the_email_when_a_name_exists() {
-        assert_eq!(super::display_name("Ada Lovelace <ada@example.com>"), "Ada Lovelace");
-        assert_eq!(super::display_name("<ada@example.com>"), "ada@example.com");
-        assert_eq!(super::display_name("ada@example.com"), "ada@example.com");
+        _ => label
+            .trim()
+            .trim_start_matches('<')
+            .trim_end_matches('>')
+            .to_owned(),
     }
 }

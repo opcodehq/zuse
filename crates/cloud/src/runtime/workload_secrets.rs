@@ -26,9 +26,7 @@ const PERSONAL_PREFIX: &str = "psecret_";
 fn personal_context(owner: &str, project: &str, member: &str, id: &str, revision: i64) -> String {
     format!("workload-personal-secret:{owner}:{project}:{member}:{id}:{revision}")
 }
-async fn personal_vault_present(
-    connection: &mut sqlx::PgConnection,
-) -> Result<bool, ApiError> {
+async fn personal_vault_present(connection: &mut sqlx::PgConnection) -> Result<bool, ApiError> {
     Ok(crate::db::schema::present_in(
         connection,
         "SELECT to_regclass('zuse_workspace_personal_secrets') IS NOT NULL",
@@ -272,7 +270,10 @@ impl RuntimeControl {
         let mut ids = vec![];
         for (id, revision, ciphertext) in rows.into_iter().take(64) {
             self.master
-                .open_api(&personal_context(owner, project, member, &id, revision), &ciphertext)
+                .open_api(
+                    &personal_context(owner, project, member, &id, revision),
+                    &ciphertext,
+                )
                 .map_err(|_| ApiError::unavailable("workload_secret_decryption_unavailable"))?;
             ids.push(id);
         }
@@ -465,10 +466,8 @@ impl RuntimeControl {
                         (name, revision, value, true)
                     }
                     _ => {
-                        let value = self.open_value(
-                            &context(owner, project, binding, revision),
-                            &ciphertext,
-                        )?;
+                        let value = self
+                            .open_value(&context(owner, project, binding, revision), &ciphertext)?;
                         (name, revision, value, false)
                     }
                 }

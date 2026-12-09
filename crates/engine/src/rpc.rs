@@ -2603,10 +2603,6 @@ impl EngineRpc {
         method: &str,
         params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
-        if methods::request(method, &params).retryable_read() {
-            return self.handle_admitted(method, params).await;
-
-        }
         if method == methods::SELECT_ORG {
             let admission = self.sessions.execution_admission().clone();
             let drain = admission

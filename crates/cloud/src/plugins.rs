@@ -7,9 +7,9 @@
 //! organization's members and machines. Upstream mutations are never retried
 //! automatically, because a timeout may already have acted.
 pub mod catalog;
+mod effective;
 pub mod egress;
 mod executor;
-mod effective;
 pub(crate) mod routes;
 mod views;
 
@@ -27,8 +27,8 @@ use sqlx::{PgPool, Row, postgres::PgRow};
 use std::{sync::Arc, time::Duration};
 use zuse_protocol::plugins::{
     PluginConnection, PluginConnectionState, PluginDefinition, PluginRequest, PluginResponse,
-    PluginReturnTo, PluginSharer, PluginSignIn, PluginTenant, PluginToolRequest,
-    plugin_name_key, validate_workspace_plugin_name,
+    PluginReturnTo, PluginSharer, PluginSignIn, PluginTenant, PluginToolRequest, plugin_name_key,
+    validate_workspace_plugin_name,
 };
 
 /// `plugin-migrate` runs with DDL rights, so the tables it creates belong to
@@ -460,9 +460,11 @@ impl PluginControl {
             .execute(&mut *lock)
             .await?;
         sqlx::raw_sql(MIGRATION).execute(pool).await?;
-        sqlx::raw_sql(include_str!("../migrations/0083_workspace_plugin_sharing.sql"))
-            .execute(pool)
-            .await?;
+        sqlx::raw_sql(include_str!(
+            "../migrations/0083_workspace_plugin_sharing.sql"
+        ))
+        .execute(pool)
+        .await?;
         sqlx::raw_sql(include_str!("../migrations/0080_plugin_revocations.sql"))
             .execute(pool)
             .await?;
@@ -714,13 +716,9 @@ impl PluginControl {
     ) -> Result<PluginResponse, ApiError> {
         let control = self.clone();
         let identity = identity.clone();
-        tokio::spawn(async move {
-            control
-                .request_inner(&identity, tenant, actor, input)
-                .await
-        })
-        .await
-        .map_err(|_| ApiError::unavailable("plugin_operation_interrupted"))?
+        tokio::spawn(async move { control.request_inner(&identity, tenant, actor, input).await })
+            .await
+            .map_err(|_| ApiError::unavailable("plugin_operation_interrupted"))?
     }
 
     /// Requests any workspace member may send. Each still checks the row it
@@ -917,8 +915,8 @@ impl PluginControl {
                     public.member_connection_id = own.map(|own| own.id.clone());
                 }
                 let sharer = row.shared_by_subject.as_deref() == Some(identity.subject.as_str());
-                public.can_unshare = (sharer || actor.can_manage)
-                    && Self::unshare_source(&view.rows, row).is_some();
+                public.can_unshare =
+                    (sharer || actor.can_manage) && Self::unshare_source(&view.rows, row).is_some();
                 public.can_remove = actor.can_manage;
                 public.shadowed = effective.personal_override(&row.label);
                 connections.push(public);
@@ -1148,9 +1146,7 @@ impl PluginControl {
         if !identity.organization() {
             return Err(ApiError::bad_request("plugin_share_requires_workspace"));
         }
-        let row = self
-            .visible_row(identity, connection_id)
-            .await?;
+        let row = self.visible_row(identity, connection_id).await?;
         let sharer = row
             .shared_by_subject
             .clone()
@@ -1187,14 +1183,19 @@ impl PluginControl {
             .bind(&row.label).bind(row.enabled).bind(now())
             .execute(&mut *tx).await?;
         if row.template() {
-            sqlx::query("DELETE FROM zuse_plugin_connections WHERE tenant_id=$1 AND connection_id=$2")
-                .bind(&identity.tenant)
-                .bind(&row.id)
-                .execute(&mut *tx)
-                .await?;
+            sqlx::query(
+                "DELETE FROM zuse_plugin_connections WHERE tenant_id=$1 AND connection_id=$2",
+            )
+            .bind(&identity.tenant)
+            .bind(&row.id)
+            .execute(&mut *tx)
+            .await?;
         }
         // End the other sign-ins in the same transaction as the move.
-        for other in rows.iter().filter(|other| other.id != row.id && other.id != source.id) {
+        for other in rows
+            .iter()
+            .filter(|other| other.id != row.id && other.id != source.id)
+        {
             retire_connection(&mut tx, &identity.tenant, &other.id).await?;
         }
         sqlx::query("DELETE FROM zuse_plugin_servers WHERE tenant_id=$1 AND server_id=$2 AND NOT EXISTS(SELECT 1 FROM zuse_plugin_connections WHERE tenant_id=$1 AND plugin_id=$2)")
@@ -1267,11 +1268,7 @@ impl PluginControl {
 
     /// Switch the workspace entry and record the old executor reference in
     /// the same transaction that completes the attempt.
-    async fn promote(
-        tx: &mut sqlx::PgConnection,
-        tenant: &str,
-        id: &str,
-    ) -> Result<(), ApiError> {
+    async fn promote(tx: &mut sqlx::PgConnection, tenant: &str, id: &str) -> Result<(), ApiError> {
         let parent: Option<String> = sqlx::query_scalar(
             "SELECT parent_id FROM zuse_plugin_connections WHERE tenant_id=$1 AND connection_id=$2",
         )
@@ -1279,7 +1276,9 @@ impl PluginControl {
         .bind(id)
         .fetch_one(&mut *tx)
         .await?;
-        let Some(parent_id) = parent else { return Ok(()) };
+        let Some(parent_id) = parent else {
+            return Ok(());
+        };
         let parent = sqlx::query("SELECT * FROM zuse_plugin_connections WHERE tenant_id=$1 AND connection_id=$2 AND owner='organization' FOR UPDATE")
             .bind(tenant)
             .bind(&parent_id)
@@ -1377,13 +1376,15 @@ impl PluginControl {
     }
 
     async fn remove_executor(&self, tenant: &str, id: &str) -> Result<(), ApiError> {
-        let row = sqlx::query("SELECT * FROM zuse_plugin_connections WHERE tenant_id=$1 AND connection_id=$2")
-            .bind(tenant)
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await?
-            .as_ref()
-            .map(ConnectionRow::from_row);
+        let row = sqlx::query(
+            "SELECT * FROM zuse_plugin_connections WHERE tenant_id=$1 AND connection_id=$2",
+        )
+        .bind(tenant)
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?
+        .as_ref()
+        .map(ConnectionRow::from_row);
         // A workspace entry of an "each member" plugin holds no sign-in.
         if row.as_ref().is_some_and(ConnectionRow::template) {
             return Ok(());
@@ -2219,8 +2220,7 @@ impl PluginControl {
         let jobs: Vec<_> = connected
             .iter()
             .map(|(row, definition)| {
-                tokio::time::timeout_at(deadline, self.tool_list(row, definition))
-                    .boxed()
+                tokio::time::timeout_at(deadline, self.tool_list(row, definition)).boxed()
             })
             .collect();
         let mut lists = futures::stream::iter(jobs).buffered(2);
@@ -2318,11 +2318,15 @@ impl PluginControl {
         .bind(now() + 60_000)
         .fetch_optional(&self.pool)
         .await?;
-        let Some((owner, sealed)) = receipt else { return Ok(()) };
-        let reference: Option<Value> = sealed.as_deref()
+        let Some((owner, sealed)) = receipt else {
+            return Ok(());
+        };
+        let reference: Option<Value> = sealed
+            .as_deref()
             .map(|sealed| self.open("executor", &owner, id, sealed))
             .transpose()?;
-        self.engine(json!({"operation":"remove","owner":owner,"id":id,"ref":reference})).await?;
+        self.engine(json!({"operation":"remove","owner":owner,"id":id,"ref":reference}))
+            .await?;
         sqlx::query("DELETE FROM zuse_plugin_revocations WHERE tenant_id=$1 AND connection_id=$2")
             .bind(tenant)
             .bind(id)
@@ -2393,8 +2397,10 @@ async fn retire_connection(
 ) -> Result<(), ApiError> {
     record_revocation(conn, tenant, id).await?;
     sqlx::query("DELETE FROM zuse_plugin_connections WHERE tenant_id=$1 AND connection_id=$2")
-        .bind(tenant).bind(id)
-        .execute(&mut *conn).await?;
+        .bind(tenant)
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
     sqlx::query("UPDATE zuse_plugin_attempts SET state='cancelled',error=NULL,authorization_url=NULL,state_digest=NULL,ticket_digest=NULL,updated_at=$3 WHERE tenant_id=$1 AND attempt_id=$2 AND state='pending'")
         .bind(tenant).bind(id).bind(now())
         .execute(&mut *conn).await?;
@@ -2432,7 +2438,7 @@ pub async fn member_departed(
     let shared_sign_ins: Vec<String> = sqlx::query_scalar(
         "SELECT connection_id FROM zuse_plugin_connections WHERE tenant_id=$1
            AND owner='organization' AND sign_in IS DISTINCT FROM 'member'
-           AND (credential_tenant=$2 OR (credential_tenant IS NULL AND subject=$3))
+           AND (credential_tenant=$2 OR (credential_tenant IS NULL AND subject=$3 AND auth IS DISTINCT FROM 'none'))
            AND executor_ref IS NOT NULL",
     )
     .bind(owner).bind(format!("personal:{user_id}")).bind(user_id)
@@ -2466,17 +2472,6 @@ fn random_token() -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn plugin_personal_entries_win_name_clashes_with_workspace_entries() {
-        let merged = super::personal_first(
-            vec!["Linear", "Notes"],
-            vec!["linear", "Team  Notion", "Drive"],
-            |name| name,
-        );
-        assert_eq!(merged, ["Linear", "Notes", "Team  Notion", "Drive"]);
-        let merged = super::personal_first(vec!["team notion"], vec!["Team  Notion"], |n| n);
-        assert_eq!(merged, ["team notion"]);
-    }
     #[test]
     fn custom_servers_never_expose_query_strings() {
         let public = public_server(

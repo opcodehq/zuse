@@ -10,9 +10,9 @@ mod defaults;
 mod incoming;
 mod style;
 mod view;
-pub use view::AccountMenu;
 /// Monogram avatar shared with the chat Share popover.
 pub(crate) use style::avatar;
+pub use view::AccountMenu;
 
 fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     s::button(id, label).self_start()
@@ -211,7 +211,10 @@ impl TeamCard {
             .into_iter()
             .flatten()
             .filter_map(|member| {
-                if member["status"].as_str().is_some_and(|status| status != "active") {
+                if member["status"]
+                    .as_str()
+                    .is_some_and(|status| status != "active")
+                {
                     return None;
                 }
                 let id = member["id"].as_str()?.to_owned();
@@ -320,7 +323,7 @@ impl TeamCard {
                                 .as_str()
                                 .map(|role| format!("Change this member's role to {role}?"))
                                 .unwrap_or_else(|| {
-                                    "Remove this member and stop their execution?".into()
+                                    "Remove this member? Their running work stops and they lose access.".into()
                                 });
                             self.preview_member(question, body, cx);
                             self.error = Some(
@@ -563,15 +566,21 @@ mod tests {
     fn empty_workspace_list_waits_for_the_person_to_create_or_join(cx: &mut TestAppContext) {
         cx.update(crate::initialize);
         let window = cx.add_window(|window, cx| TeamCard::new(window, cx));
-        window.update(cx, |card, _, cx| {
-            card.set_owner(Some(("alice".into(), None)), cx);
-            let request = card.pending.unwrap().0;
-            card.receive(request, Ok(json!({"accountId":"alice","organizationId":null,
-                "data":{"workspaces":[]}})), cx);
-            assert!(card.workspaces_loaded);
-            assert!(card.pending.is_none());
-            assert!(card.needs_team());
-        }).unwrap();
+        window
+            .update(cx, |card, _, cx| {
+                card.set_owner(Some(("alice".into(), None)), cx);
+                let request = card.pending.unwrap().0;
+                card.receive(
+                    request,
+                    Ok(json!({"accountId":"alice","organizationId":null,
+                "data":{"workspaces":[]}})),
+                    cx,
+                );
+                assert!(card.workspaces_loaded);
+                assert!(card.pending.is_none());
+                assert!(card.needs_team());
+            })
+            .unwrap();
     }
     #[gpui::test]
     fn verified_handoff_retries_failed_workspace_list_without_losing_drafts_or_accepting_old_replies(

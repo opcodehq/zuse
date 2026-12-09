@@ -786,7 +786,9 @@ impl RuntimeControl {
         if access.membership.is_some()
             && crate::access::SharingPolicy::parse(&row["request_config"])?.shared()
         {
-            return Err(ApiError::conflict("workspace_handoff_requires_private_chat"));
+            return Err(ApiError::conflict(
+                "workspace_handoff_requires_private_chat",
+            ));
         }
         // A computer that is up says what it can do; one still starting
         // runs the newest runtime, and an older one never claims the move.

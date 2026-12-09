@@ -182,9 +182,14 @@ INSERT INTO zuse_rust_github_users(actor_id,updated_at) VALUES('{account}',1);
 ")).await;
     }
     async fn delete(&self, token: &str) -> (StatusCode, serde_json::Value) {
-        self.account_request(Request::delete("/v1/account"), token).await
+        self.account_request(Request::delete("/v1/account"), token)
+            .await
     }
-    async fn account_request(&self, request: axum::http::request::Builder, token: &str) -> (StatusCode, serde_json::Value) {
+    async fn account_request(
+        &self,
+        request: axum::http::request::Builder,
+        token: &str,
+    ) -> (StatusCode, serde_json::Value) {
         let response = crate::routes::router(self.state.clone(), vec![])
             .oneshot(
                 request
@@ -320,15 +325,20 @@ async fn a_request_is_durable_repeatable_and_signs_the_person_out() {
     );
     assert!(f.people.verify("bob").await.is_ok());
     // A team is never an account.
-    assert!(f.deletions.request(&f.state, "organization:team", 1).await.is_err());
+    assert!(
+        f.deletions
+            .request(&f.state, "organization:team", 1)
+            .await
+            .is_err()
+    );
     f.close().await;
 }
 
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn sole_owner_keeps_access_until_a_workspace_has_another_owner() {
-    use axum::{Json, Router, routing::get};
     use crate::github::native::organizations::WorkosDirectory;
+    use axum::{Json, Router, routing::get};
 
     let mut f = Fixture::new().await;
     let co_owner = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -338,7 +348,11 @@ async fn sole_owner_keeps_access_until_a_workspace_has_another_owner() {
         get(move || {
             let roster = roster.clone();
             async move {
-                let role = if roster.load(std::sync::atomic::Ordering::SeqCst) { "owner" } else { "member" };
+                let role = if roster.load(std::sync::atomic::Ordering::SeqCst) {
+                    "owner"
+                } else {
+                    "member"
+                };
                 let members = vec![
                     json!({"id":"alice-membership","user_id":"user-alice",
                         "organization_id":"team","status":"active","role":{"slug":"owner"}}),
@@ -354,11 +368,12 @@ async fn sole_owner_keeps_access_until_a_workspace_has_another_owner() {
     let server = tokio::spawn(async move { axum::serve(listener, directory).await.unwrap() });
     f.state.organizations_enabled = true;
     f.state.organization_ids = Arc::new(vec!["team".into()]);
-    f.state.store.workspace_directory = Some(Arc::new(WorkosDirectory::fixture(
-        origin.parse().unwrap(),
-    )));
+    f.state.store.workspace_directory =
+        Some(Arc::new(WorkosDirectory::fixture(origin.parse().unwrap())));
 
-    let (status, impact) = f.account_request(Request::get("/v1/account"), "alice").await;
+    let (status, impact) = f
+        .account_request(Request::get("/v1/account"), "alice")
+        .await;
     assert_eq!(status, StatusCode::OK, "{impact}");
     assert_eq!(impact["workspaces"][0]["id"], "team");
     assert_eq!(impact["workspaces"][0]["blocksDeletion"], true);
@@ -367,7 +382,11 @@ async fn sole_owner_keeps_access_until_a_workspace_has_another_owner() {
     let (status, body) = f.delete("alice").await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert!(f.people.verify("alice").await.is_ok());
-    assert_eq!(f.count("SELECT count(*) FROM zuse_workspace_member_changes").await, 0);
+    assert_eq!(
+        f.count("SELECT count(*) FROM zuse_workspace_member_changes")
+            .await,
+        0
+    );
 
     co_owner.store(true, std::sync::atomic::Ordering::SeqCst);
     let (status, body) = f.delete("alice").await;
@@ -386,39 +405,67 @@ async fn sole_owner_keeps_access_until_a_workspace_has_another_owner() {
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn deleting_the_only_members_account_queues_workspace_closure() {
-    use axum::{Json, Router, routing::get};
     use crate::github::native::organizations::WorkosDirectory;
+    use axum::{Json, Router, routing::get};
 
     let mut fixture = Fixture::new().await;
     let directory = Router::new().route(
         "/user_management/organization_memberships",
         get(|| async {
-            Json(json!({"data":[{"id":"alice-membership","user_id":"user-alice",
+            Json(
+                json!({"data":[{"id":"alice-membership","user_id":"user-alice",
                 "organization_id":"team","status":"active","role":{"slug":"owner"}}],
-                "list_metadata":{"after":null}}))
+                "list_metadata":{"after":null}}),
+            )
         }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap()).parse().unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap())
+        .parse()
+        .unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, directory).await.unwrap() });
     fixture.state.organizations_enabled = true;
     fixture.state.organization_ids = Arc::new(vec!["team".into()]);
     fixture.state.store.workspace_directory = Some(Arc::new(WorkosDirectory::fixture(origin)));
 
-    let (status, impact) = fixture.account_request(Request::get("/v1/account"), "alice").await;
+    let (status, impact) = fixture
+        .account_request(Request::get("/v1/account"), "alice")
+        .await;
     assert_eq!(status, StatusCode::OK, "{impact}");
     assert_eq!(impact["workspaces"][0]["id"], "team");
     assert_eq!(impact["workspaces"][0]["blocksDeletion"], false);
-    assert_eq!(fixture.count("SELECT count(*) FROM zuse_workspace_deletions").await, 0);
+    assert_eq!(
+        fixture
+            .count("SELECT count(*) FROM zuse_workspace_deletions")
+            .await,
+        0
+    );
     let (status, body) = fixture.delete("alice").await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     assert_eq!(
-        fixture.text("SELECT state FROM zuse_workspace_deletions WHERE organization_id='team'").await.as_deref(),
+        fixture
+            .text("SELECT state FROM zuse_workspace_deletions WHERE organization_id='team'")
+            .await
+            .as_deref(),
         Some("requested"),
     );
-    assert!(!fixture.state.finish_account_workspace_departures("user-alice").await.unwrap());
-    fixture.run("UPDATE zuse_workspace_deletions SET state='closed' WHERE organization_id='team'").await;
-    assert!(fixture.state.finish_account_workspace_departures("user-alice").await.unwrap());
+    assert!(
+        !fixture
+            .state
+            .finish_account_workspace_departures("user-alice")
+            .await
+            .unwrap()
+    );
+    fixture
+        .run("UPDATE zuse_workspace_deletions SET state='closed' WHERE organization_id='team'")
+        .await;
+    assert!(
+        fixture
+            .state
+            .finish_account_workspace_departures("user-alice")
+            .await
+            .unwrap()
+    );
     server.abort();
     fixture.close().await;
 }

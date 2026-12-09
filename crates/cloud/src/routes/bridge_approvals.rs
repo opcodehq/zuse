@@ -94,7 +94,12 @@ pub(super) async fn chat_member(
         if account != person {
             return Err(ApiError::not_found("bridge_chat_unavailable"));
         }
-        return Ok(Member { person, account, name: None, revision: None });
+        return Ok(Member {
+            person,
+            account,
+            name: None,
+            revision: None,
+        });
     }
     // A call made in another workspace's scope never reaches this one.
     if matches!(access.scope, access::Scope::Organization { .. }) && access.owner_id != account {
@@ -107,10 +112,19 @@ pub(super) async fn chat_member(
     } else {
         control.scope_actor(&account, &person).await?
     };
-    let operation = if edit { ChatOperation::BridgeEdit } else { ChatOperation::BridgeRead };
+    let operation = if edit {
+        ChatOperation::BridgeEdit
+    } else {
+        ChatOperation::BridgeRead
+    };
     let revision = chat.authorize_at(&member, operation, None)?;
     let name = display_name(state, &person).await;
-    Ok(Member { person, account, name, revision })
+    Ok(Member {
+        person,
+        account,
+        name,
+        revision,
+    })
 }
 
 /// Fence a connector write against the sharing revision verified at admission.
@@ -119,7 +133,9 @@ pub(super) async fn check_edit_revision(
     who: Who<'_>,
     workspace: &str,
 ) -> Result<(), ApiError> {
-    let Some(revision) = who.revision else { return Ok(()) };
+    let Some(revision) = who.revision else {
+        return Ok(());
+    };
     let row: Value = sqlx::query_scalar(
         "SELECT to_jsonb(w) FROM api_cloud_workspaces w
          WHERE workspace_id=$1 AND account_id=$2 FOR SHARE",

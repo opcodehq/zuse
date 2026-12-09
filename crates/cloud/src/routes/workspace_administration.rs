@@ -275,16 +275,25 @@ pub(crate) async fn lock_open(
 
 /// Financial recovery and retained content remain accessible after closure.
 pub(crate) async fn require_open(pool: &sqlx::PgPool, organization: &str) -> Result<(), ApiError> {
+    require_open_on(&mut *pool.acquire().await?, organization).await
+}
+
+/// `require_open` on a connection the caller already holds, for callers that
+/// hold the workspace lock and must not wait for a second pool connection.
+pub(crate) async fn require_open_on(
+    conn: &mut sqlx::PgConnection,
+    organization: &str,
+) -> Result<(), ApiError> {
     let installed: bool =
         sqlx::query_scalar("SELECT to_regclass('zuse_workspace_deletions') IS NOT NULL")
-            .fetch_one(pool)
+            .fetch_one(&mut *conn)
             .await?;
     if installed
         && sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM zuse_workspace_deletions WHERE organization_id=$1)",
         )
         .bind(organization)
-        .fetch_one(pool)
+        .fetch_one(&mut *conn)
         .await?
     {
         return Err(ApiError::forbidden("workspace_closing"));

@@ -13,10 +13,10 @@ pub mod archive_cards;
 pub mod assets;
 pub mod branding;
 mod browser;
+pub mod chat_sharing;
 mod cloud;
 mod keyboard_shortcuts;
 pub mod workspace_team;
-pub mod chat_sharing;
 pub use cloud::preparation::{
     Progress as CloudPreparationProgress, Step as CloudPreparationStep,
     StepState as CloudPreparationStepState, progress as cloud_preparation_progress,
@@ -55,8 +55,8 @@ mod managed_access;
 mod model_catalog;
 mod model_config;
 mod model_picker;
-pub mod model_runs_on;
 pub mod model_picker_style;
+pub mod model_runs_on;
 mod navigation;
 mod notifications;
 mod pairing;
@@ -65,8 +65,8 @@ pub mod plugin_catalog;
 pub mod plugin_detail;
 mod plugin_management;
 pub mod plugin_removal;
-pub mod plugin_share;
 pub mod plugin_setup;
+pub mod plugin_share;
 mod plugin_views;
 mod popover;
 mod previews;
@@ -527,10 +527,7 @@ impl WorkspaceView {
         cx.subscribe(
             &repository_panel,
             |this, _, event: &cloud_repositories::OpenPage, cx| {
-                this.select_settings_section(
-                    settings_view::Section::from_cloud_page(event.0),
-                    cx,
-                );
+                this.select_settings_section(settings_view::Section::from_cloud_page(event.0), cx);
             },
         )
         .detach();
@@ -837,7 +834,7 @@ impl WorkspaceView {
             cloud_settings_focus: std::array::from_fn(|_| cx.focus_handle()),
             cloud_credit_focus: std::array::from_fn(|_| cx.focus_handle()),
             billing_limit_inputs: ["No limit", "No limit"]
-            .map(|placeholder| cx.new(|cx| input::TextInput::new(placeholder, window, cx))),
+                .map(|placeholder| cx.new(|cx| input::TextInput::new(placeholder, window, cx))),
             billing_cap: cx
                 .new(|cx| input::TextInput::new("Monthly overage cap in dollars", window, cx)),
             cloud_branch,
@@ -1309,10 +1306,11 @@ impl WorkspaceView {
                 .update(cx, |panel, cx| panel.receive(local, result, cx));
             return;
         }
-        if let Some((remote, local)) = frame["id"]
-            .as_u64()
-            .and_then(|id| self.chat_sharing_requests.remove(&id).map(|local| (id, local)))
-        {
+        if let Some((remote, local)) = frame["id"].as_u64().and_then(|id| {
+            self.chat_sharing_requests
+                .remove(&id)
+                .map(|local| (id, local))
+        }) {
             self.pending.remove(&remote);
             let result = if let Some(error) = frame["err"].as_str() {
                 Err(error.to_owned())

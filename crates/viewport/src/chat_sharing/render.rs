@@ -366,7 +366,8 @@ impl ChatSharing {
             panel = panel
                 .child(
                     div().px(px(12.)).child(
-                        s::field().border_color(s::card_border())
+                        s::field()
+                            .border_color(s::card_border())
                             .w_full()
                             .child(div().flex_1().min_w_0().child(self.query.clone())),
                     ),

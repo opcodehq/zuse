@@ -144,8 +144,13 @@ impl NativeBilling {
             options.environment = environment;
             #[cfg(feature = "local-acceptance")]
             {
-                anyhow::ensure!(environment == Environment::Test, "Local billing requires test mode");
-                options.api_base = crate::local_acceptance::directory_origin()?.join("v1")?.into();
+                anyhow::ensure!(
+                    environment == Environment::Test,
+                    "Local billing requires test mode"
+                );
+                options.api_base = crate::local_acceptance::directory_origin()?
+                    .join("v1")?
+                    .into();
             }
             adapters.push(Arc::new(brokeboy::stripe::Stripe::new(options).map_err(
                 |_| anyhow::anyhow!("Invalid embedded Stripe configuration"),
@@ -278,7 +283,9 @@ impl NativeBilling {
         if plan["stripeMeterPriceIds"]
             .as_object()
             .is_some_and(|m| !m.is_empty())
-            || plan["items"].as_array().is_some_and(|items| !items.is_empty())
+            || plan["items"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty())
         {
             return Err(ApiError::conflict("billing_compute_catalog_mismatch"));
         }

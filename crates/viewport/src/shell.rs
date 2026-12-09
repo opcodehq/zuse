@@ -573,7 +573,10 @@ impl WorkspaceView {
                                     .aria_label(tr(cx, msg::providers::model_picker_change_model))
                                     .when_some(self.selected_model_runs_on(cx), |chip, tip| {
                                         chip.tooltip(move |_, cx| {
-                                            crate::model_picker_style::runs_on_tooltip(tip.clone(), cx)
+                                            crate::model_picker_style::runs_on_tooltip(
+                                                tip.clone(),
+                                                cx,
+                                            )
                                         })
                                     })
                                     .cursor_pointer()

@@ -192,7 +192,9 @@ impl TeamCard {
                             stack.child(s::description_text(subtitle).truncate())
                         }),
                 )
-                .when(upgrade, |row| row.child(kit::pill("Upgrade", Tone::Progress)))
+                .when(upgrade, |row| {
+                    row.child(kit::pill("Upgrade", Tone::Progress))
+                })
                 .child(
                     crate::assets::icon("alt-arrow-up")
                         .size(px(12.))
@@ -230,14 +232,19 @@ impl TeamCard {
         let mut menu = kit::menu_surface()
             .id("workspace-switcher-menu")
             .role(Role::Menu)
-            .w(px(if state.incoming.rows.is_empty() { 264. } else { 326. }))
+            .w(px(if state.incoming.rows.is_empty() {
+                264.
+            } else {
+                326.
+            }))
             .max_h(px(480.))
             .overflow_y_scroll();
         if let Some(email) = account.email.clone() {
             menu = menu.child(menu_caption(email)).child(kit::menu_separator());
         }
         if !state.incoming.rows.is_empty() {
-            menu = menu.child(menu_caption("Invitations"))
+            menu = menu
+                .child(menu_caption("Invitations"))
                 .child(state.invitation_rows(view, "switcher"))
                 .child(kit::menu_separator());
         }
@@ -306,11 +313,13 @@ impl TeamCard {
         if state.owner.is_none() {
             menu = menu.child(menu_caption("Sign in to create or join a workspace."));
         } else if state.workspaces.is_empty() {
-            menu = menu.child(menu_caption(if !state.workspaces_loaded && state.pending.is_some() {
-                "Loading workspaces…"
-            } else {
-                "No workspaces yet."
-            }));
+            menu = menu.child(menu_caption(
+                if !state.workspaces_loaded && state.pending.is_some() {
+                    "Loading workspaces…"
+                } else {
+                    "No workspaces yet."
+                },
+            ));
         }
         if let Some(error) = state.error.as_ref().or(state.incoming.error.as_ref()) {
             menu = menu.child(
@@ -375,7 +384,11 @@ impl TeamCard {
             })
     }
 
-    fn confirmation_for(&self, methods_here: &[&str], cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn confirmation_for(
+        &self,
+        methods_here: &[&str],
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let (question, method, body) = self.confirmation.clone()?;
         if !methods_here.contains(&method) {
             return None;
@@ -393,14 +406,18 @@ impl TeamCard {
                 .flex_nowrap()
                 .bg(s::frame_bg().opacity(0.5))
                 .child(
-                    crate::assets::icon(if destructive { "danger-triangle" } else { "info-circle" })
-                        .size(px(14.))
-                        .flex_none()
-                        .text_color(if destructive {
-                            s::destructive_text()
-                        } else {
-                            rgb(MUTED).into()
-                        }),
+                    crate::assets::icon(if destructive {
+                        "danger-triangle"
+                    } else {
+                        "info-circle"
+                    })
+                    .size(px(14.))
+                    .flex_none()
+                    .text_color(if destructive {
+                        s::destructive_text()
+                    } else {
+                        rgb(MUTED).into()
+                    }),
                 )
                 .child(
                     div()
@@ -411,15 +428,17 @@ impl TeamCard {
                         .text_color(rgb(TEXT))
                         .child(question),
                 )
-                .child(kit::quiet_button("workspace-cancel-change", "Cancel").on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.confirmation = None;
-                        cx.notify();
-                    }),
+                .child(
+                    kit::quiet_button("workspace-cancel-change", "Cancel").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.confirmation = None;
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(confirm.on_click(
+                    cx.listener(move |this, _, _, cx| this.mutate(method, body.clone(), cx)),
                 ))
-                .child(confirm.on_click(cx.listener(move |this, _, _, cx| {
-                    this.mutate(method, body.clone(), cx)
-                })))
                 .into_any_element(),
         )
     }
@@ -453,7 +472,9 @@ impl TeamCard {
                                 .text_color(rgb(TEXT))
                                 .child(name),
                         )
-                        .when(!members.is_empty(), |v| v.child(s::description_text(members))),
+                        .when(!members.is_empty(), |v| {
+                            v.child(s::description_text(members))
+                        }),
                 )
                 .when(!role.is_empty(), |row| {
                     row.child(
@@ -505,10 +526,8 @@ impl TeamCard {
                 ),
             ));
             if self.confirming_departure() {
-                card = card.children(self.confirmation_for(
-                    &[methods::CLOUD_WORKSPACE_MEMBER_UPDATE],
-                    cx,
-                ));
+                card = card
+                    .children(self.confirmation_for(&[methods::CLOUD_WORKSPACE_MEMBER_UPDATE], cx));
             }
         }
         kit::section(
@@ -650,7 +669,9 @@ impl TeamCard {
                 object.remove("label");
             }
             self.confirmation = Some((
-                format!("{label} this machine? Retained data keeps incurring storage costs until it's deleted."),
+                format!(
+                    "{label} this machine? Retained data keeps incurring storage costs until it's deleted."
+                ),
                 methods::CLOUD_WORKSPACE_CLEANUP,
                 body,
             ));
@@ -684,7 +705,8 @@ impl TeamCard {
                 s::row(true)
                     .flex_nowrap()
                     .child(
-                        s::field().border_color(s::card_border())
+                        s::field()
+                            .border_color(s::card_border())
                             .child(div().flex_1().min_w_0().child(self.email.clone())),
                     )
                     .child(
@@ -736,7 +758,10 @@ impl TeamCard {
         }
         for (index, invitation) in invitations.iter().enumerate() {
             let id = invitation["id"].as_str().unwrap_or_default().to_owned();
-            let email = invitation["email"].as_str().unwrap_or("Pending invitation").to_owned();
+            let email = invitation["email"]
+                .as_str()
+                .unwrap_or("Pending invitation")
+                .to_owned();
             let mut trailing = div()
                 .flex()
                 .items_center()
@@ -747,19 +772,22 @@ impl TeamCard {
                     format!("invite:{id}"),
                     SharedString::from(format!("workspace-invite-actions-{index}")),
                     "Invitation actions",
-                    vec![(
-                        SharedString::from(format!("workspace-resend-invite-{index}")),
-                        "refresh",
-                        "Resend invitation",
-                        false,
-                        json!({"resend":id}),
-                    ), (
-                        SharedString::from(format!("workspace-revoke-invite-{index}")),
-                        "close-circle",
-                        "Cancel invitation",
-                        true,
-                        json!({"revoke":id}),
-                    )],
+                    vec![
+                        (
+                            SharedString::from(format!("workspace-resend-invite-{index}")),
+                            "refresh",
+                            "Resend invitation",
+                            false,
+                            json!({"resend":id}),
+                        ),
+                        (
+                            SharedString::from(format!("workspace-revoke-invite-{index}")),
+                            "close-circle",
+                            "Cancel invitation",
+                            true,
+                            json!({"revoke":id}),
+                        ),
+                    ],
                     cx,
                 ));
             }
@@ -773,7 +801,8 @@ impl TeamCard {
             first = false;
         }
         if !self.confirming_departure()
-            && let Some(confirm) = self.confirmation_for(&[methods::CLOUD_WORKSPACE_MEMBER_UPDATE], cx)
+            && let Some(confirm) =
+                self.confirmation_for(&[methods::CLOUD_WORKSPACE_MEMBER_UPDATE], cx)
         {
             card = card.child(confirm);
         }
@@ -783,7 +812,7 @@ impl TeamCard {
         }
         kit::section(
             "Members",
-            "Members are free. There's no per-seat charge.",
+            "Members are free on standard plans.",
             Some(s::description_text(count).into_any_element()),
             card,
         )
@@ -816,14 +845,14 @@ impl TeamCard {
                 Some(trailing),
             ));
         }
-        card = card.child(
-            s::row(self.workspaces.is_empty())
-                .child(kit::quiet_button("workspace-create-open", "Create workspace")
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.onboarding = Some(incoming::Onboarding::Choose);
-                        cx.notify();
-                    }))),
-        );
+        card = card.child(s::row(self.workspaces.is_empty()).child(
+            kit::quiet_button("workspace-create-open", "Create workspace").on_click(cx.listener(
+                |view, _, _, cx| {
+                    view.onboarding = Some(incoming::Onboarding::Choose);
+                    cx.notify();
+                },
+            )),
+        ));
         let listing = matches!(self.pending, Some((_, Kind::List)));
         let refresh = kit::quiet_button(
             "workspace-team-refresh",
@@ -840,13 +869,19 @@ impl TeamCard {
     }
 
     fn resources_section(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let resources = self.data["resources"].as_array().cloned().unwrap_or_default();
+        let resources = self.data["resources"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
         if resources.is_empty() {
             return None;
         }
         let mut card = div().flex().flex_col();
         for (index, resource) in resources.into_iter().enumerate() {
-            let id = resource["resourceId"].as_str().unwrap_or_default().to_owned();
+            let id = resource["resourceId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
             let state = resource["state"].as_str().unwrap_or("unknown").to_owned();
             let created = resource["createdAt"]
                 .as_i64()
@@ -899,14 +934,14 @@ impl TeamCard {
                 .child(self.row_menu(
                     format!("machine:{id}"),
                     SharedString::from(format!("workspace-resource-actions-{index}")),
-                    "Machine actions",
+                    "Computer actions",
                     items,
                     cx,
                 ));
             card = card.child(kit::row_item(
                 index == 0,
                 Some(kit::icon_tile("cloud", 28.).into_any_element()),
-                "Cloud machine",
+                "Cloud computer",
                 subtitle,
                 Some(trailing.into_any_element()),
             ));
@@ -915,8 +950,8 @@ impl TeamCard {
             card = card.child(confirm);
         }
         Some(kit::section(
-            "Cloud machines",
-            "Machines billed to this workspace. Costs can lag while usage arrives.",
+            "Cloud computers",
+            "Cloud computers billed to this workspace. Costs can take a few minutes to appear.",
             None,
             card,
         ))
@@ -951,12 +986,14 @@ impl TeamCard {
                     .into_any_element(),
             ),
         ));
-        if let Some(confirm) = self.confirmation_for(&[methods::CLOUD_WORKSPACE_DELETION_REQUEST], cx) {
+        if let Some(confirm) =
+            self.confirmation_for(&[methods::CLOUD_WORKSPACE_DELETION_REQUEST], cx)
+        {
             card = card.child(confirm);
         }
         kit::section(
             "Danger zone",
-            "Only owners can delete a workspace. Deleting cancels the subscription, stops cloud machines and removes workspace data. Billing history and any outstanding balance remain.",
+            "Only owners can delete a workspace. Deleting cancels the subscription, stops its cloud computers and removes workspace data. Billing history and any outstanding balance remain.",
             None,
             card,
         )
@@ -993,17 +1030,25 @@ impl Render for TeamCard {
         }
         if self.onboarding.is_some() || self.needs_team() {
             let join_selected = self.onboarding == Some(incoming::Onboarding::Join);
-            return page.child(self.onboarding_section(cx))
-                .when_some(self.pending_invitations(cx).filter(|_| !join_selected), |page, section| page.child(section))
+            return page
+                .child(self.onboarding_section(cx))
+                .when_some(
+                    self.pending_invitations(cx).filter(|_| !join_selected),
+                    |page, section| page.child(section),
+                )
                 .into_any_element();
         }
         if let Some(invitations) = self.pending_invitations(cx) {
             page = page.child(invitations);
         }
-        let role = self.data["role"].as_str().or_else(|| {
-            let selected = self.selected_id()?;
-            self.workspaces.iter().find(|row| row["id"] == selected)?["role"].as_str()
-        }).unwrap_or("").to_owned();
+        let role = self.data["role"]
+            .as_str()
+            .or_else(|| {
+                let selected = self.selected_id()?;
+                self.workspaces.iter().find(|row| row["id"] == selected)?["role"].as_str()
+            })
+            .unwrap_or("")
+            .to_owned();
         let admin = matches!(role.as_str(), "owner" | "admin");
         page = page.child(self.overview_section(&role, cx));
         if !role.is_empty() {

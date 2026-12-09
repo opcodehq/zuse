@@ -568,7 +568,11 @@ mod pg_tests {
             .unwrap();
         member_capacity(&pool, "om_ada", now).await.unwrap();
         let limits = store.member_limits(OWNER, now).await.unwrap();
-        let ada = limits.usage.iter().find(|u| u.membership_id == "om_ada").unwrap();
+        let ada = limits
+            .usage
+            .iter()
+            .find(|u| u.membership_id == "om_ada")
+            .unwrap();
         assert_eq!(ada.used_machine_minutes, 4_800);
         assert!(!ada.limited);
         // Personal accounts and invalid input never reach the tables.
@@ -702,10 +706,12 @@ mod pg_tests {
                 .rows_affected(),
             0
         );
-        sqlx::query("UPDATE api_cloud_member_usage SET used_micros=used_micros+5 WHERE period_id='p1'")
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "UPDATE api_cloud_member_usage SET used_micros=used_micros+5 WHERE period_id='p1'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         hold("om_a", false).execute(&pool).await.unwrap();
         quiet(&mut receiver).await;
 

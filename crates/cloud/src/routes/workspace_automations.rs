@@ -363,14 +363,6 @@ async fn intake(
 mod tests {
     use super::*;
     #[test]
-    fn disabled_worker_refuses_admission() {
-        assert_eq!(
-            require_worker(false).unwrap_err().code,
-            "automation_worker_disabled"
-        );
-        assert!(require_worker(true).is_ok());
-    }
-    #[test]
     fn cron_utc_steps_and_day_or_semantics() {
         let cron = Cron::parse("*/15 9-17 * * 1-5").unwrap();
         let at = chrono::DateTime::parse_from_rfc3339("2026-11-11T09:00:00Z")

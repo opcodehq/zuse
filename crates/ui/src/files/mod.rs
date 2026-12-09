@@ -354,7 +354,9 @@ impl Render for FilesSurface {
     fn render(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.profile_matches(cx) {
             self.suspend_foreign_profile(cx);
-            return div().child("This editor belongs to another workspace membership. Return to its workspace to continue.").into_any_element();
+            return div()
+                .child("This file is open in another workspace. Switch back to it to continue.")
+                .into_any_element();
         }
         if !cx.has_active_drag() || !self.is_current_target(cx) {
             self.clear_tree_drag(window, cx);

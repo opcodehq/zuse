@@ -10,7 +10,7 @@ impl WorkspaceView {
     pub(super) fn require_connection(&mut self, cx: &mut Context<Self>) -> bool {
         if self.workspace_content_revoked {
             self.error =
-                Some("Your workspace role does not allow chat content or execution.".into());
+                Some("Your role in this workspace can't open chats or run commands.".into());
             cx.notify();
             return false;
         }

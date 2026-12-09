@@ -315,7 +315,9 @@ impl SkillsPage {
     fn sync_workspace_recipe(&mut self, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
         let scope = state.engine().and_then(|_| {
-            state.cloud_user_id().zip(state.cloud_organization_id())
+            state
+                .cloud_user_id()
+                .zip(state.cloud_organization_id())
                 .map(|(account, organization)| (account.to_owned(), organization.to_owned()))
         });
         if self.workspace_scope == scope {
@@ -329,8 +331,17 @@ impl SkillsPage {
     }
 
     fn workspace_recipe_request(&mut self, entry: Option<CatalogEntry>, cx: &mut Context<Self>) {
-        let Some((account, organization)) = self.workspace_scope.clone() else { return };
-        let Some(engine) = self.state.read(cx).engine().map(|engine| engine.controller()) else { return };
+        let Some((account, organization)) = self.workspace_scope.clone() else {
+            return;
+        };
+        let Some(engine) = self
+            .state
+            .read(cx)
+            .engine()
+            .map(|engine| engine.controller())
+        else {
+            return;
+        };
         if self.workspace_install.is_some() {
             return;
         }
@@ -389,32 +400,59 @@ impl SkillsPage {
         cx.notify();
     }
 
-    fn workspace_install_control(&self, entry: CatalogEntry, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn workspace_install_control(
+        &self,
+        entry: CatalogEntry,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         use zuse_viewport::cloud_settings::kit;
         self.workspace_scope.as_ref()?;
-        let editable = self.workspace_recipe.as_ref().is_some_and(|view| view.can_edit);
+        let editable = self
+            .workspace_recipe
+            .as_ref()
+            .is_some_and(|view| view.can_edit);
         let installed = self.workspace_recipe.as_ref().is_some_and(|view| {
-            view.recipe.skills.iter().any(|skill| skill.name == entry.package.name)
+            view.recipe
+                .skills
+                .iter()
+                .any(|skill| skill.name == entry.package.name)
         });
         let supported = zuse_engine::github_skills::workspace_recipe_supports(entry);
         let ready = editable && supported && !installed && self.workspace_install.is_none();
-        let label = if installed { "In workspace recipe" } else { "Install for workspace" };
+        let label = if installed {
+            "In workspace recipe"
+        } else {
+            "Install for workspace"
+        };
         let mut button = kit::quiet_button("workspace-skill-install", label);
         if ready {
-            button = button.on_click(cx.listener(move |page, _, _, cx| page.workspace_recipe_request(Some(entry), cx)));
+            button =
+                button.on_click(cx.listener(move |page, _, _, cx| {
+                    page.workspace_recipe_request(Some(entry), cx)
+                }));
         } else {
             button = button.opacity(0.5).cursor_default().tab_index(-1);
         }
         let tip = if !editable {
             Some("Owners, admins and developers can install workspace skills.")
         } else if !supported {
-            Some("This package needs executable files or exceeds the workspace recipe’s file limits.")
+            Some(
+                "This package needs executable files or exceeds the workspace recipe’s file limits.",
+            )
         } else {
             None
         };
-        Some(div().flex().items_center().gap(px(4.)).child(button)
-            .when_some(tip, |row, tip| row.child(kit::info_tip("Workspace skill installation", tip)))
-            .into_any_element())
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .child(button)
+                .when_some(tip, |row, tip| {
+                    row.child(kit::info_tip("Workspace skill installation", tip))
+                })
+                .into_any_element(),
+        )
     }
 
     fn open_file(&mut self, entry: CatalogEntry, file: &'static SkillFile, cx: &mut Context<Self>) {

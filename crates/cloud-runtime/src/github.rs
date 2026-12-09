@@ -2,9 +2,9 @@
 //! leave the authority. Tokens live in memory, never Git URLs/config/argv or disks.
 mod cli;
 mod fork;
-pub use cli::{managed_cli_receipt, managed_cli_version, run_cli, run_profile};
 #[cfg(feature = "local-acceptance")]
 pub use cli::validate_runtime_api;
+pub use cli::{managed_cli_receipt, managed_cli_version, run_cli, run_profile};
 
 use crate::{Authority, now_ms};
 use anyhow::{Result, ensure};

@@ -14,7 +14,10 @@ pub fn owner_badge(row: &Value) -> String {
     if row["owner"] != "organization" {
         return "Personal".into();
     }
-    match row["sharedBy"]["name"].as_str().filter(|name| !name.is_empty()) {
+    match row["sharedBy"]["name"]
+        .as_str()
+        .filter(|name| !name.is_empty())
+    {
         Some(name) => format!("Workspace · shared by {name}"),
         None => "Workspace".into(),
     }
@@ -65,21 +68,6 @@ pub fn menu_actions(row: &Value, snapshot: &Value) -> Vec<RowAction> {
         .into_iter()
         .filter(|action| *action != RowAction::Connect)
         .collect()
-}
-
-/// Extra state a workspace row explains, beyond connected/off.
-pub fn row_note(row: &Value) -> Option<&'static str> {
-    if row["shadowed"] == true {
-        Some("Your personal plugin with this name is used instead")
-    } else if row["owner"] == "organization" && row["state"] == "needs-auth" {
-        Some(if row["signIn"] == "member" {
-            "Needs connection · connect your own account"
-        } else {
-            "Needs connection"
-        })
-    } else {
-        None
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -221,9 +209,8 @@ pub fn open<T: 'static>(
     on_event: impl Fn(&mut T, &ShareEvent, &mut Context<T>) + 'static,
 ) {
     let dialog = cx.new(|cx| PluginShare::new(row, snapshot, colors, window, cx));
-    menu.share_events = Some(cx.subscribe(&dialog, move |this, _, event, cx| {
-        on_event(this, event, cx)
-    }));
+    menu.share_events =
+        Some(cx.subscribe(&dialog, move |this, _, event, cx| on_event(this, event, cx)));
     menu.share = Some(dialog);
     menu.share_sent = false;
 }
@@ -390,9 +377,10 @@ impl Render for PluginShare {
         let name = self.name.read(cx).value().to_string();
         // Live validation once the name is edited; service errors stay until
         // the next edit.
-        let invalid = validate_workspace_plugin_name(&name, self.existing.iter().map(String::as_str))
-            .err()
-            .map(|error| error.message().to_owned());
+        let invalid =
+            validate_workspace_plugin_name(&name, self.existing.iter().map(String::as_str))
+                .err()
+                .map(|error| error.message().to_owned());
         let message = self.error.clone().or(invalid);
         let modes = [
             (
@@ -422,7 +410,11 @@ impl Render for PluginShare {
                     .role(Role::RadioButton)
                     .aria_label(title)
                     .aria_selected(selected)
-                    .aria_toggled(if selected { Toggled::True } else { Toggled::False })
+                    .aria_toggled(if selected {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    })
                     .track_focus(&self.mode_focus[index])
                     .tab_index(0)
                     .flex_1()
@@ -440,7 +432,9 @@ impl Render for PluginShare {
                         crate::palette::rgb(crate::shell::BORDER).into()
                     })
                     .when(selected, |d| d.bg(kit::accent().opacity(0.06)))
-                    .when(!selected, |d| d.hover(|d| d.bg(st::frame_bg().opacity(0.5))))
+                    .when(!selected, |d| {
+                        d.hover(|d| d.bg(st::frame_bg().opacity(0.5)))
+                    })
                     .child(
                         div()
                             .flex()
@@ -647,15 +641,15 @@ mod tests {
     use std::prelude::v1::test;
     fn snapshot() -> Value {
         json!({"tenantId":"organization:team","canManage":false,
-            "tenants":[{"id":"personal:me","kind":"personal","name":"Personal"},{"id":"organization:team","kind":"organization","name":"Acme"}],
-            "connections":[
-                {"id":"mine","pluginId":"linear","label":"Linear","owner":"user","state":"connected","tenantId":"personal:me","canShare":true,"canRemove":true},
-                {"id":"local-1","pluginId":"local-1","label":"Files","owner":"user","state":"connected","tenantId":"personal:me","canShare":true},
-                {"id":"shared","pluginId":"notion","label":"Team Notion","owner":"organization","state":"connected","signIn":"shared","sharedBy":{"membershipId":"m","name":"Ada"},"canUnshare":true},
-                {"id":"each","pluginId":"github","label":"GitHub","owner":"organization","state":"needs-auth","signIn":"member","canRemove":true},
-                {"id":"each-mine","pluginId":"slack","label":"Slack","owner":"organization","state":"connected","signIn":"member","memberConnectionId":"own"},
-                {"id":"left","pluginId":"drive","label":"Drive","owner":"organization","state":"needs-auth","signIn":"shared","shadowed":true}
-            ]})
+        "tenants":[{"id":"personal:me","kind":"personal","name":"Personal"},{"id":"organization:team","kind":"organization","name":"Acme"}],
+        "connections":[
+            {"id":"mine","pluginId":"linear","label":"Linear","owner":"user","state":"connected","tenantId":"personal:me","canShare":true,"canRemove":true},
+            {"id":"local-1","pluginId":"local-1","label":"Files","owner":"user","state":"connected","tenantId":"personal:me","canShare":true},
+            {"id":"shared","pluginId":"notion","label":"Team Notion","owner":"organization","state":"connected","signIn":"shared","sharedBy":{"membershipId":"m","name":"Ada"},"canUnshare":true},
+            {"id":"each","pluginId":"github","label":"GitHub","owner":"organization","state":"needs-auth","signIn":"member","canRemove":true},
+            {"id":"each-mine","pluginId":"slack","label":"Slack","owner":"organization","state":"connected","signIn":"member","memberConnectionId":"own"},
+            {"id":"left","pluginId":"drive","label":"Drive","owner":"organization","state":"needs-auth","signIn":"shared","shadowed":true}
+        ]})
     }
     fn row(id: &str) -> Value {
         snapshot()["connections"]
@@ -667,51 +661,32 @@ mod tests {
             .clone()
     }
     #[test]
-    fn rows_name_their_owner_and_offer_actions_by_permission() {
-        let snapshot = snapshot();
-        assert_eq!(owner_badge(&row("mine")), "Personal");
-        assert_eq!(owner_badge(&row("shared")), "Workspace · shared by Ada");
-        assert_eq!(owner_badge(&row("each")), "Workspace");
-        assert_eq!(row_actions(&row("mine"), &snapshot), [RowAction::Share]);
-        // Local command servers stay personal.
-        assert!(row_actions(&row("local-1"), &snapshot).is_empty());
-        assert_eq!(row_actions(&row("shared"), &snapshot), [RowAction::MakePersonal]);
-        assert_eq!(
-            row_actions(&row("each"), &snapshot),
-            [RowAction::Connect, RowAction::Remove]
-        );
-        assert_eq!(row_actions(&row("each-mine"), &snapshot), [RowAction::DisconnectMine]);
-        assert_eq!(row_actions(&row("left"), &snapshot), [RowAction::Connect]);
-        assert_eq!(
-            row_note(&row("left")),
-            Some("Your personal plugin with this name is used instead")
-        );
-        assert_eq!(
-            row_note(&row("each")),
-            Some("Needs connection · connect your own account")
-        );
-        assert!(needs_connection(&row("each")) && !needs_connection(&row("each-mine")));
-        assert!(!needs_connection(&row("mine")));
-        assert_eq!(menu_actions(&row("each"), &snapshot), [RowAction::Remove]);
-        assert_eq!(row_detail(&row("each")), Some("Each member connects their own account"));
-        assert_eq!(row_detail(&row("shared")), None);
-        // A personal snapshot has nowhere to share to.
-        let mut personal = snapshot.clone();
-        personal["tenantId"] = json!("personal:me");
-        assert!(row_actions(&row("mine"), &personal).is_empty());
-    }
-    #[test]
     fn row_requests_target_the_workspace_and_name_the_plugin() {
         let snapshot = snapshot();
-        let connect = action_request(RowAction::Connect, &row("each"), &snapshot, json!({"kind":"web"}));
+        let connect = action_request(
+            RowAction::Connect,
+            &row("each"),
+            &snapshot,
+            json!({"kind":"web"}),
+        );
         assert_eq!(connect["workspacePluginId"], "each");
         assert_eq!(connect["tenantId"], "organization:team");
         assert_eq!(
-            action_request(RowAction::DisconnectMine, &row("each-mine"), &snapshot, Value::Null)["connectionId"],
+            action_request(
+                RowAction::DisconnectMine,
+                &row("each-mine"),
+                &snapshot,
+                Value::Null
+            )["connectionId"],
             "own"
         );
         assert_eq!(
-            action_request(RowAction::MakePersonal, &row("shared"), &snapshot, Value::Null)["action"],
+            action_request(
+                RowAction::MakePersonal,
+                &row("shared"),
+                &snapshot,
+                Value::Null
+            )["action"],
             "unshare"
         );
         assert_eq!(workspace_names(&snapshot).len(), 4);

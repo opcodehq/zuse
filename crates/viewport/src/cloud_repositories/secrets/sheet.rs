@@ -597,8 +597,6 @@ impl RepositoryPanel {
             None => section,
         }
     }
-
-
 }
 
 #[cfg(test)]

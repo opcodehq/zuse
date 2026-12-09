@@ -1485,13 +1485,7 @@ pub(crate) async fn repository(
         "The account changed. Select the chat again."
     );
     let catalog = api
-        .request_scoped(
-            &token,
-            &["v1", "cloud", "context"],
-            None,
-            organization,
-            &[],
-        )
+        .request_scoped(&token, &["v1", "cloud", "context"], None, organization, &[])
         .await?;
     let project = catalog["projects"]
         .as_array()

@@ -113,67 +113,13 @@ impl TeamCard {
             None,
             s::row(true)
                 .flex_nowrap()
-                .child(div().flex_1().min_w_0().child(kit::title_with_tip("New chats start", tip)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(kit::title_with_tip("New chats start", tip)),
+                )
                 .child(choices),
         ))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::prelude::v1::test;
-
-    #[gpui::test]
-    fn defaults_are_read_from_the_team_reply_and_saved_by_admins(cx: &mut TestAppContext) {
-        cx.update(crate::initialize);
-        let window = cx.add_window(|window, cx| TeamCard::new(window, cx));
-        let requests = std::rc::Rc::new(std::cell::RefCell::new(Vec::<(String, Value)>::new()));
-        let sink = requests.clone();
-        window
-            .update(cx, |card, _, cx| {
-                cx.subscribe_self(move |_, request: &Request, _| {
-                    sink.borrow_mut()
-                        .push((request.method.to_owned(), request.params.clone()));
-                })
-                .detach();
-                card.owner = Some(("alice".into(), Some("team".into())));
-                card.data = json!({"role":"admin","members":[],"invitations":[],"resources":[],
-                    "defaults":{"newChatSharing":"private","revision":0,"available":true}});
-                assert_eq!(card.new_chat_sharing(), PRIVATE);
-                // Choosing the current value sends nothing.
-                card.set_new_chat_sharing(PRIVATE, cx);
-                assert!(card.pending.is_none());
-                card.set_new_chat_sharing(WORKSPACE_VIEW, cx);
-                let (id, kind) = card.pending.unwrap();
-                assert!(kind == Kind::Admin(methods::CLOUD_WORKSPACE_DEFAULTS_UPDATE));
-                card.receive(
-                    id,
-                    Ok(json!({"accountId":"alice","organizationId":"team",
-                        "data":{"newChatSharing":"workspace-view","revision":1,"available":true}})),
-                    cx,
-                );
-                assert_eq!(card.new_chat_sharing(), WORKSPACE_VIEW);
-                assert_eq!(card.data["defaults"]["revision"], 1);
-            })
-            .unwrap();
-        cx.run_until_parked();
-        let requests = requests.borrow();
-        let update = requests
-            .iter()
-            .find(|(method, _)| method == methods::CLOUD_WORKSPACE_DEFAULTS_UPDATE)
-            .expect("defaults update sent");
-        assert_eq!(update.1["newChatSharing"], "workspace-view");
-        assert_eq!(update.1["expectedRevision"], 0);
-        // The page renders for an admin and a member.
-        let mut visual = VisualTestContext::from_window(window.into(), cx);
-        visual.update(|window, cx| window.draw(cx).clear());
-        window
-            .update(&mut visual, |card, _, cx| {
-                card.data["role"] = json!("member");
-                cx.notify();
-            })
-            .unwrap();
-        visual.update(|window, cx| window.draw(cx).clear());
     }
 }

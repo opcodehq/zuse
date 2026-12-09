@@ -320,10 +320,23 @@ impl RuntimeControl {
         now: i64,
         administrative: bool,
     ) -> Result<Value, ApiError> {
-        let command = command.map(str::to_owned).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        match self.lifecycle_action_authorized(id, access, action, Some(&command), now, administrative).await {
+        let command = command
+            .map(str::to_owned)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        match self
+            .lifecycle_action_authorized(id, access, action, Some(&command), now, administrative)
+            .await
+        {
             Err(error) if error.code == super::deletion::ARCHIVE_STATE_CHANGED => {
-                self.lifecycle_action_authorized(id, access, action, Some(&command), now, administrative).await
+                self.lifecycle_action_authorized(
+                    id,
+                    access,
+                    action,
+                    Some(&command),
+                    now,
+                    administrative,
+                )
+                .await
             }
             result => result,
         }
@@ -382,7 +395,16 @@ impl RuntimeControl {
         if action == Action::Archive {
             if row["request_config"]["rustDeleteOperation"].is_object() {
                 tx.rollback().await?;
-                return self.retire_workspace(id, access, Some(&command), now, super::deletion::Retire::Archive, administrative).await;
+                return self
+                    .retire_workspace(
+                        id,
+                        access,
+                        Some(&command),
+                        now,
+                        super::deletion::Retire::Archive,
+                        administrative,
+                    )
+                    .await;
             }
             if empty_archive(&row) {
                 tx.commit().await?;

@@ -55,10 +55,16 @@ pub(super) async fn proposal(
 ) -> Result<Json<ProposalView>, ApiError> {
     let access = state.access(&headers, AccessKind::Content).await?;
     if !access.can_edit_environment() {
-        let workspace = state.store.machine_setup_workspace(&access.owner_id, &id).await?;
+        let workspace = state
+            .store
+            .machine_setup_workspace(&access.owner_id, &id)
+            .await?;
         state.store.workspace(&access, &workspace).await?;
     }
-    let mut view = state.store.machine_setup_proposal(&access.owner_id, &id).await?;
+    let mut view = state
+        .store
+        .machine_setup_proposal(&access.owner_id, &id)
+        .await?;
     view.can_apply = access.can_edit_environment();
     Ok(Json(view))
 }

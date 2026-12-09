@@ -569,9 +569,10 @@ impl Shell {
     ) -> Option<AnyElement> {
         let state = self.state.read(cx);
         if state.cloud_user_id().is_none()
-            || self.workspace_card.as_ref().is_some_and(|card| {
-                card.read(cx).selected_workspace_role() == Some("billing")
-            })
+            || self
+                .workspace_card
+                .as_ref()
+                .is_some_and(|card| card.read(cx).selected_workspace_role() == Some("billing"))
         {
             return None;
         }

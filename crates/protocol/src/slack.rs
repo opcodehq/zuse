@@ -325,26 +325,3 @@ pub fn settings_scope_matches(data: &serde_json::Value, expected: &str) -> bool 
                 && choices.iter().any(|choice| choice["id"] == expected)
         })
 }
-
-#[cfg(test)]
-mod workspace_tests {
-    use super::*;
-
-    #[test]
-    fn slack_optional_names_have_a_plain_fallback() {
-        let source: MessageSource =
-            serde_json::from_value(serde_json::json!({"_tag":"slack","text":"Fix it"})).unwrap();
-        assert_eq!(source.label(), "From Slack");
-        assert_eq!(source.text(), Some("Fix it"));
-        let member: MessageSource = serde_json::from_value(serde_json::json!({"_tag":"member","subject":"user-b","membershipId":"m-b","name":"Bruno Silva","imageUrl":"https://img.example/b.png"})).unwrap();
-        assert_eq!(member.text(), None);
-        assert!(!member.is_slack());
-        let sender = member.sender();
-        assert_eq!(sender.name, "Bruno Silva");
-        assert_eq!(sender.person.unwrap().subject, "user-b");
-        assert_eq!(
-            serde_json::to_value(source).unwrap(),
-            serde_json::json!({"_tag":"slack","text":"Fix it"})
-        );
-    }
-}

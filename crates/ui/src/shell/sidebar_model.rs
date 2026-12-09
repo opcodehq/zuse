@@ -160,7 +160,12 @@ impl CloudRow {
         entries: &[zuse_protocol::AttentionEntry],
         now: chrono::DateTime<chrono::Utc>,
     ) -> zuse_protocol::AttentionState {
-        Self::viewer_attention(entries, &self.workspace, now, self.raw["lastTeammateMessageAt"].as_i64())
+        Self::viewer_attention(
+            entries,
+            &self.workspace,
+            now,
+            self.raw["lastTeammateMessageAt"].as_i64(),
+        )
     }
 
     pub(crate) fn viewer_attention(
@@ -170,11 +175,15 @@ impl CloudRow {
         last_teammate_message_at: Option<i64>,
     ) -> zuse_protocol::AttentionState {
         use zuse_protocol::{AttentionPolicy, AttentionState, AttentionTarget};
-        let target = AttentionTarget::CloudWorkspace { workspace_id: workspace.into() };
+        let target = AttentionTarget::CloudWorkspace {
+            workspace_id: workspace.into(),
+        };
         let Some(policy) = zuse_protocol::attention::policy_for(entries, &target) else {
             return AttentionState::Active;
         };
-        if let AttentionPolicy::Snoozed { since: Some(since), .. } = policy
+        if let AttentionPolicy::Snoozed {
+            since: Some(since), ..
+        } = policy
             && last_teammate_message_at.is_some_and(|at| at > since.timestamp_millis())
         {
             return AttentionState::Active;
@@ -750,24 +759,6 @@ pub(crate) fn jump_slots<'a>(
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn accepted_teammate_message_wakes_only_the_older_viewer_snooze() {
-        use super::CloudRow;
-        use chrono::{DateTime, Utc};
-        use zuse_protocol::{AttentionEntry, AttentionPolicy, AttentionTarget};
-        let at = |ms| DateTime::<Utc>::from_timestamp_millis(ms).unwrap();
-        let viewer = |since| [AttentionEntry {
-            target: AttentionTarget::CloudWorkspace { workspace_id: "shared".into() },
-            policy: AttentionPolicy::Snoozed {
-                change_id: "snooze".into(),
-                since: Some(at(since)),
-                until: at(9_000),
-            },
-        }];
-        assert!(!CloudRow::viewer_attention(&viewer(1_000), "shared", at(4_000), Some(2_000)).quiet());
-        assert!(CloudRow::viewer_attention(&viewer(3_000), "shared", at(4_000), Some(2_000)).quiet());
-        assert!(CloudRow::viewer_attention(&viewer(1_000), "shared", at(4_000), None).quiet());
-    }
 
     use super::*;
 

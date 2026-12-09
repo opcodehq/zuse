@@ -11,7 +11,15 @@ impl RuntimeControl {
         edit: bool,
     ) -> Result<Value, ApiError> {
         let fresh = self
-            .scope_chat_actor(id, access, if edit { ChatOperation::WriteAsset } else { ChatOperation::ReadAsset })
+            .scope_chat_actor(
+                id,
+                access,
+                if edit {
+                    ChatOperation::WriteAsset
+                } else {
+                    ChatOperation::ReadAsset
+                },
+            )
             .await?;
         let access = fresh.as_ref().map_or(access, |(access, _)| access);
         let row:Value=sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 AND account_id=$2").bind(id).bind(&access.owner_id).fetch_optional(&self.pool).await?.ok_or_else(||ApiError::not_found("cloud_workspace_not_found"))?;
@@ -33,7 +41,14 @@ impl RuntimeControl {
         if row["account_id"] != access.owner_id {
             return Err(ApiError::not_found("cloud_workspace_not_found"));
         }
-        WorkspaceChat::from_row(row)?.authorize(access, if edit { ChatOperation::WriteAsset } else { ChatOperation::ReadAsset })?;
+        WorkspaceChat::from_row(row)?.authorize(
+            access,
+            if edit {
+                ChatOperation::WriteAsset
+            } else {
+                ChatOperation::ReadAsset
+            },
+        )?;
         if blocked(row) || row["desired_state"] == "deleted" {
             return Err(ApiError::not_found("cloud_workspace_not_found"));
         }
@@ -211,8 +226,7 @@ impl RuntimeControl {
         let current = self
             .workspace_asset_locked(id, access, fence, &mut tx)
             .await?;
-        if !crate::access::WorkspaceChat::from_row(&authorized)?.same_revision(&current)?
-        {
+        if !crate::access::WorkspaceChat::from_row(&authorized)?.same_revision(&current)? {
             return Err(ApiError::conflict("workspace_sharing_changed"));
         }
         let affected=sqlx::query("INSERT INTO zuse_rust_task_asset_chunks(workspace_id,asset_id,chunk_sequence,size_bytes,sha256,ready,updated_at) VALUES($1,$2,$3,$5,$4,true,$6) ON CONFLICT(workspace_id,asset_id,chunk_sequence) DO UPDATE SET ready=true,updated_at=$6 WHERE zuse_rust_task_asset_chunks.sha256=$4 AND zuse_rust_task_asset_chunks.size_bytes=$5").bind(id).bind(&asset).bind(request.seq as i32).bind(&hash).bind(bytes.len() as i32).bind(now).execute(&mut *tx).await?;
@@ -471,8 +485,7 @@ impl RuntimeControl {
         let current = self
             .workspace_asset_locked(id, access, fence, &mut tx)
             .await?;
-        if !crate::access::WorkspaceChat::from_row(&authorized)?.same_revision(&current)?
-        {
+        if !crate::access::WorkspaceChat::from_row(&authorized)?.same_revision(&current)? {
             return Err(ApiError::conflict("workspace_sharing_changed"));
         }
         let changed=sqlx::query("UPDATE zuse_rust_launch_assets SET state='ready',updated_at=$4 WHERE workspace_id=$1 AND asset_id=$2 AND manifest=$3").bind(id).bind(&asset_id).bind(serde_json::from_str::<Value>(&sealed).map_err(|_|failed())?).bind(now).execute(&mut *tx).await?;

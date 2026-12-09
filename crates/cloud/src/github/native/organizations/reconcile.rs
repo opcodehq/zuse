@@ -97,6 +97,14 @@ impl Joining {
                 }) {
                     // Ownership changes require the explicit workspace owner flow.
                     if member.role.slug != "owner" {
+                        crate::routes::workspace_members::queue_removal(
+                            &mut tx,
+                            &observed.organization_id,
+                            member,
+                            "github-roster-sync",
+                            false,
+                        )
+                        .await?;
                         self.directory.remove(&member.id).await?;
                     }
                 }
@@ -149,13 +157,21 @@ impl Joining {
                     .filter(|other| {
                         other.organization_id == org
                             && other.status == "active"
-                            && other.role.slug == "admin"
+                            && matches!(other.role.slug.as_str(), "admin" | "owner")
                     })
                     .count()
                     <= 1
             {
                 return Err(ApiError::conflict("organization_last_admin"));
             }
+            crate::routes::workspace_members::queue_removal(
+                &mut tx,
+                org,
+                m,
+                &access.actor.account_id,
+                false,
+            )
+            .await?;
             self.directory.remove(&m.id).await?;
         }
         e.blocked = true;

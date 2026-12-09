@@ -10253,8 +10253,8 @@ impl Shell {
         let cloud_row = row
             .workspace()
             .and_then(|workspace| state.cloud_sidebar_workspace(workspace, cx));
-        let setup_chat = sidebar
-            && cloud_row.is_some_and(zuse_protocol::machine_setup::is_setup_workspace);
+        let setup_chat =
+            sidebar && cloud_row.is_some_and(zuse_protocol::machine_setup::is_setup_workspace);
         let sharing = cloud_row.and_then(zuse_viewport::chat_sharing::row_sharing);
         let cloud_online = row
             .workspace()
@@ -11143,19 +11143,14 @@ impl Shell {
                     .child(icon(icons::DITHER_GEAR).size(px(size)).text_color(faint))
             });
             // A cloud chat shared inside the workspace wears a small people mark.
-            let shared_mark = sharing
-                .map(|sharing| {
-                    div()
-                        .id(SharedString::from(format!("{row_id}-shared")))
-                        .aria_label(sharing.tooltip.clone())
-                        .flex_none()
-                        .child(
-                            icon(icons::TOOL_AGENT)
-                                .size(px(12.0))
-                                .text_color(faint),
-                        )
-                        .tip(sharing.tooltip)
-                });
+            let shared_mark = sharing.map(|sharing| {
+                div()
+                    .id(SharedString::from(format!("{row_id}-shared")))
+                    .aria_label(sharing.tooltip.clone())
+                    .flex_none()
+                    .child(icon(icons::TOOL_AGENT).size(px(12.0)).text_color(faint))
+                    .tip(sharing.tooltip)
+            });
             let title_line = div()
                 .w_full()
                 .min_w_0()
@@ -12983,7 +12978,9 @@ impl Shell {
                     .when_some(update, |el, update| el.child(update))
                     .child(settings),
             )
-            .when_some(switcher, |footer, switcher| footer.pb(px(4.)).child(switcher))
+            .when_some(switcher, |footer, switcher| {
+                footer.pb(px(4.)).child(switcher)
+            })
             .into_any_element()
     }
 

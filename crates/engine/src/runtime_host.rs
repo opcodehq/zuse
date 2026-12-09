@@ -184,7 +184,7 @@ impl NativeRuntimeHost {
             profiles: Mutex::new(BTreeMap::from([(key.clone(), profile)])),
             bindings: Mutex::new(BTreeMap::new()),
             foreground: Mutex::new(Foreground {
-                key,
+                key: key.clone(),
                 generation: CancellationToken::new(),
                 actor: account.status().user.map(|user| user.id),
                 selection: graph_selection,
@@ -198,7 +198,7 @@ impl NativeRuntimeHost {
         host.reconcile_actor()
             .await
             .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-        host.install_quiescence().await;
+        host.install_profile_services(&key).await;
         let weak = Arc::downgrade(&host);
         let mut changes = host.account.watch();
         tokio::spawn(async move {
@@ -245,13 +245,15 @@ impl NativeRuntimeHost {
         self.reconcile_actor().await?;
         self.current().await.map(|(runtime, _)| runtime)
     }
-    async fn install_quiescence(&self) {
+    /// Connect a newly opened profile to the shared listeners and restore its
+    /// remote access. Runs once per profile; profiles already serving are left alone.
+    async fn install_profile_services(&self, key: &str) {
         let Some(weak) = self.weak.get() else { return };
         let runtimes = self
             .profiles
             .lock()
             .await
-            .values()
+            .get(key)
             .map(|profile| {
                 (
                     profile.runtime.clone(),
@@ -259,6 +261,7 @@ impl NativeRuntimeHost {
                     profile.actor_lifetime.clone(),
                 )
             })
+            .into_iter()
             .collect::<Vec<_>>();
         for (runtime, actor, lifetime) in runtimes {
             let public: Arc<dyn RpcService> = Arc::new(HostService(weak.clone()));
@@ -430,7 +433,7 @@ impl NativeRuntimeHost {
                 .await
                 .map_err(|e| RpcError::Failed(format!("Could not serve workspace: {e}")))?;
             self.profiles.lock().await.insert(key.clone(), profile);
-            self.install_quiescence().await;
+            self.install_profile_services(&key).await;
         }
         let mut foreground = self.foreground.lock().await;
         self.account
@@ -490,7 +493,7 @@ impl NativeRuntimeHost {
                 .await
                 .map_err(|e| RpcError::Failed(e.to_string()))?;
             self.profiles.lock().await.insert(key.clone(), profile);
-            self.install_quiescence().await;
+            self.install_profile_services(&key).await;
         }
         let mut foreground = self.foreground.lock().await;
         if self.account.status().user.map(|user| user.id) != actor
@@ -796,12 +799,17 @@ mod tests {
         let (a, _) = host.current().await.unwrap();
         let a_binding = host.foreground.lock().await.binding.clone();
         let a_key = host.foreground.lock().await.key.clone();
-        host.bindings
-            .lock()
-            .await
-            .get_mut(&a_binding)
-            .unwrap()
-            .created = std::time::Instant::now() - std::time::Duration::from_secs(16 * 60);
+        // A freshly booted machine can't represent an instant 16 minutes ago.
+        if let Some(old) =
+            std::time::Instant::now().checked_sub(std::time::Duration::from_secs(16 * 60))
+        {
+            host.bindings
+                .lock()
+                .await
+                .get_mut(&a_binding)
+                .unwrap()
+                .created = old;
+        }
         assert!(
             host.capture_operation(Some(a_binding.clone()))
                 .await

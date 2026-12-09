@@ -371,8 +371,7 @@ async fn workspace_recipe_editors_versions_rollback_and_personal_delivery() {
     .await
     .unwrap();
     let owner = "organization:team";
-    let control =
-        crate::computers::ComputerControl::from_pool(db.pool.clone(), vec![owner.into()]);
+    let control = crate::computers::ComputerControl::from_pool(db.pool.clone(), vec![owner.into()]);
     let recipe = |instructions: &str| MachineRecipe {
         instructions: instructions.into(),
         skills: vec![MachineSkill {
@@ -403,7 +402,11 @@ async fn workspace_recipe_editors_versions_rollback_and_personal_delivery() {
         .await
         .unwrap();
     control
-        .save_machine_scoped(&workspace_access("admin", "bruno"), save(1, recipe("Use npm.")), 20)
+        .save_machine_scoped(
+            &workspace_access("admin", "bruno"),
+            save(1, recipe("Use npm.")),
+            20,
+        )
         .await
         .unwrap();
     // Rollback saves version 1 again as version 3.
@@ -506,13 +509,25 @@ async fn workspace_recipe_editors_versions_rollback_and_personal_delivery() {
     assert_eq!(dana.instructions, "Use pnpm.");
     assert_eq!(dana.skills[0].content, "workspace review");
     // "New chats start": private until an owner or admin picks shared-read.
-    assert!(!crate::runtime::creation::new_chats_shared(&mut connection, "team").await.unwrap());
+    assert!(
+        !crate::runtime::creation::new_chats_shared(&mut connection, "team")
+            .await
+            .unwrap()
+    );
     sqlx::query("INSERT INTO zuse_workspace_settings(organization_id,revision,new_chat_sharing,updated_by,updated_at) VALUES('team',1,'workspace-view','alice',1)")
         .execute(&mut *connection)
         .await
         .unwrap();
-    assert!(crate::runtime::creation::new_chats_shared(&mut connection, "team").await.unwrap());
-    assert!(!crate::runtime::creation::new_chats_shared(&mut connection, "other").await.unwrap());
+    assert!(
+        crate::runtime::creation::new_chats_shared(&mut connection, "team")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !crate::runtime::creation::new_chats_shared(&mut connection, "other")
+            .await
+            .unwrap()
+    );
     drop(connection);
     db.drop().await;
 }

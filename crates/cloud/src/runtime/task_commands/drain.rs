@@ -219,8 +219,12 @@ impl RuntimeControl {
         let access = fresh.as_ref().map_or(&personal, |(a, _)| a);
         self.authorize_task_command_row(&workspace, access, true)?;
         crate::billing::require_member_capacity(
-            &mut tx, &access.owner_id, access.membership.as_ref().map(|member| member.id.as_str()), now,
-        ).await?;
+            &mut tx,
+            &access.owner_id,
+            access.membership.as_ref().map(|member| member.id.as_str()),
+            now,
+        )
+        .await?;
         if super::super::recreation::leases_blocked(&workspace) {
             // Kept queued; sent once the recreation is ready.
             return Err(error(zuse_protocol::cloud_runtime_updates::RECREATING));

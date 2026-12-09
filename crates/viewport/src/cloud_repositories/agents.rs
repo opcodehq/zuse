@@ -1,10 +1,10 @@
 //! Connection setup shared by native and web. Secrets are cleared after submission.
 use super::agent_login_binding::Binding;
 use super::form;
-use crate::cloud_settings::kit::Tone;
 use super::presentation::MenuItem;
 use super::*;
 use crate::cloud_settings::kit;
+use crate::cloud_settings::kit::Tone;
 use crate::tooltip::TooltipExt as _;
 use zuse_protocol::{cloud_computers::AgentId, cloud_connections::*};
 
@@ -56,7 +56,9 @@ impl AgentView {
                 }
             }
             self.credential_scope = ConnectionScope::Workspace;
-        } else if self.edit.is_some_and(|(_, method)| method == ConnectionMethod::ApiKey)
+        } else if self
+            .edit
+            .is_some_and(|(_, method)| method == ConnectionMethod::ApiKey)
             && self
                 .selection
                 .as_ref()
@@ -90,7 +92,10 @@ impl AgentView {
                 parts.push(name.to_owned());
             }
         }
-        match connected().filter(|c| c.method == ConnectionMethod::ApiKey).count() {
+        match connected()
+            .filter(|c| c.method == ConnectionMethod::ApiKey)
+            .count()
+        {
             0 => {}
             1 => parts.push("1 API key".into()),
             n => parts.push(format!("{n} API keys")),
@@ -1237,8 +1242,7 @@ impl RepositoryPanel {
         let workspace = self.owner.as_ref().is_some_and(|o| o.1.is_some());
         // Personal subscriptions and keys sign in inline per agent above; a
         // workspace key's form opens inside the workspace section.
-        let workspace_form = (workspace
-            && self.agents.form_scope == ConnectionScope::Workspace)
+        let workspace_form = (workspace && self.agents.form_scope == ConnectionScope::Workspace)
             .then(|| self.workspace_key_form(busy, cx))
             .flatten();
         let mut root = column().gap(px(kit::SECTION_GAP)).child(agents);
@@ -1280,11 +1284,14 @@ impl RepositoryPanel {
             .as_ref()
             .is_some_and(|b| b.connection.is_some());
         let title = match (workspace_key, replacing) {
-            (true, false) => format!("Add a workspace {} key", match agent {
-                AgentId::Claude => "Anthropic",
-                AgentId::Codex => "OpenAI",
-                AgentId::Grok => "xAI",
-            }),
+            (true, false) => format!(
+                "Add a workspace {} key",
+                match agent {
+                    AgentId::Claude => "Anthropic",
+                    AgentId::Codex => "OpenAI",
+                    AgentId::Grok => "xAI",
+                }
+            ),
             (true, true) => "Replace workspace key".into(),
             (false, true) if method == ConnectionMethod::ApiKey => "Replace key".into(),
             (false, true) => format!("Reconnect {label}"),
@@ -1437,13 +1444,15 @@ impl RepositoryPanel {
                         format!("Expires in {}:{:02}", seconds / 60, seconds % 60),
                         Tone::Progress,
                     ))
-                    .child(s::description_text(if operation.verification_url.is_some() {
-                        "Finish sign-in in your browser."
-                    } else if method == ConnectionMethod::DeviceCode {
-                        "Preparing device sign-in…"
-                    } else {
-                        "Verifying the credential…"
-                    }));
+                    .child(s::description_text(
+                        if operation.verification_url.is_some() {
+                            "Finish sign-in in your browser."
+                        } else if method == ConnectionMethod::DeviceCode {
+                            "Preparing device sign-in…"
+                        } else {
+                            "Verifying the credential…"
+                        },
+                    ));
                 if let Some(code) = &operation.verification_code {
                     let code = code.clone();
                     status = status.child(

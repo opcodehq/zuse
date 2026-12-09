@@ -559,7 +559,9 @@ pub fn run_profile(args: &[OsString]) -> Result<i32> {
     Err(std::process::Command::new(path).args(args).exec().into())
 }
 pub(super) fn clear_profile(directory: &Path) {
-    let Ok((marker, _)) = profile_marker() else { return };
+    let Ok((marker, _)) = profile_marker() else {
+        return;
+    };
     if let Ok(value) = std::fs::read(&marker)
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).map_err(std::io::Error::other))
     {
@@ -576,7 +578,9 @@ fn profile_marker() -> Result<(PathBuf, u32)> {
     #[cfg(feature = "local-acceptance")]
     if local::root()?.is_some() {
         let home = std::env::var_os("HOME").context("Local guest home is required")?;
-        return Ok((PathBuf::from(home).join(".zuse-github-cli"), unsafe { libc::geteuid() }));
+        return Ok((PathBuf::from(home).join(".zuse-github-cli"), unsafe {
+            libc::geteuid()
+        }));
     }
     let layout = gh_layout();
     Ok((PathBuf::from(layout.marker), task_uid(layout)))

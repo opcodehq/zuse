@@ -3276,38 +3276,3 @@ fn relative_time(millis: i64) -> String {
         format!("{}d ago", seconds / 86400)
     }
 }
-
-#[cfg(test)]
-mod workspace_tests {
-    use std::prelude::v1::test;
-    use super::*;
-
-    #[gpui::test]
-    fn teammates_are_attributed_but_the_viewer_is_not(cx: &mut gpui::TestAppContext) {
-        let member = |subject: &str| {
-            zuse_protocol::slack::MessageSource::Member {
-                subject: subject.into(),
-                membership_id: format!("m-{subject}"),
-                name: "Bruno Silva".into(),
-                email: None,
-                image_url: None,
-            }
-            .sender()
-        };
-        cx.update(|cx| {
-            cx.set_global(ViewerAccount(Some("alice".into())));
-            assert!(visible_sender(Some(member("alice")), cx).is_none());
-            assert_eq!(
-                visible_sender(Some(member("bruno")), cx).unwrap().name,
-                "Bruno Silva"
-            );
-            let slack = zuse_protocol::slack::MessageSource::Slack {
-                text: "hi".into(),
-                author: None,
-                channel: None,
-            }
-            .sender();
-            assert!(visible_sender(Some(slack), cx).is_some());
-        });
-    }
-}

@@ -571,9 +571,16 @@ impl Composer {
             let next = ComputerDirectory {
                 computers: state.computers.clone(),
                 primary: state.primary.clone(),
-                shared: state.scope.as_ref().is_some_and(|scope| scope.organization.is_some()),
+                shared: state
+                    .scope
+                    .as_ref()
+                    .is_some_and(|scope| scope.organization.is_some()),
                 teammates: state.teammates.clone(),
-                mine: state.runs.iter().map(|run| (run.id.clone(), run.device_id.clone())).collect(),
+                mine: state
+                    .runs
+                    .iter()
+                    .map(|run| (run.id.clone(), run.device_id.clone()))
+                    .collect(),
             };
             cx.set_global(next);
         }

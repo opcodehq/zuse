@@ -229,7 +229,7 @@ impl PluginsCard {
             .update(cx, |input, cx| input.set_text("", cx));
         if revoked {
             self.error = Some(
-                "Workspace content access was revoked. Personal account settings remain available."
+                "You no longer have access to this workspace. Your personal settings are still here."
                     .into(),
             );
         } else {
@@ -683,8 +683,7 @@ impl PluginsCard {
             ready: self.account_loaded,
             connecting,
             busy: self.busy,
-            unavailable: !zuse_viewport::cloud_gate::enabled()
-                || !self.plugins.can_add(),
+            unavailable: !zuse_viewport::cloud_gate::enabled() || !self.plugins.can_add(),
         }
     }
 
@@ -1427,9 +1426,7 @@ impl PluginsCard {
                 .bg(theme.settings_frame_bg())
                 .when(
                     !connected
-                        && (self.busy
-                            || self.plugins.active_attempt()
-                            || !self.plugins.can_add()),
+                        && (self.busy || self.plugins.active_attempt() || !self.plugins.can_add()),
                     |v| v.opacity(0.5).cursor_default(),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -1554,9 +1551,9 @@ impl PluginsCard {
             }
             Action::MenuToggle => self.detail_menu.toggle(),
             Action::MenuClose => self.detail_menu.close(),
-            Action::AccountMenu(id) => self.detail_menu.toggle_account(id,window,cx),
-            Action::AccountClose => self.detail_menu.close_account(true,window,cx),
-            Action::AccountDismiss => self.detail_menu.close_account(false,window,cx),
+            Action::AccountMenu(id) => self.detail_menu.toggle_account(id, window, cx),
+            Action::AccountClose => self.detail_menu.close_account(true, window, cx),
+            Action::AccountDismiss => self.detail_menu.close_account(false, window, cx),
             Action::Connect => {
                 if let Some(definition) = selected {
                     self.connect(definition, window, cx);
@@ -1565,7 +1562,11 @@ impl PluginsCard {
             Action::Toggle { id, enabled } => self.set_enabled(json!(id), enabled, cx),
             Action::Disconnect(id) => {
                 let tenant = json!(self.plugins.row_tenant(&id));
-                self.request(methods::PLUGINS,json!({"action":"disconnect","tenantId":tenant,"connectionId":id}),cx)
+                self.request(
+                    methods::PLUGINS,
+                    json!({"action":"disconnect","tenantId":tenant,"connectionId":id}),
+                    cx,
+                )
             }
             Action::Row(row_action, id) => self.row_action(row_action, &id, window, cx),
             Action::RemoveServer => {
@@ -1576,13 +1577,35 @@ impl PluginsCard {
                         cx,
                     );
                     if self.plugins.confirmation.is_some() {
-                        let theme=Theme::of(cx).for_settings_surface();
-                        let colors=SetupColors{text:theme.text,muted:theme.text_muted,background:zuse_viewport::palette::rgb(0x191c1a).into(),border:theme.border,danger:theme.danger};
-                        let dialog=cx.new(|cx|zuse_viewport::plugin_removal::ServerRemoval::new(definition.name,colors,window,cx));
-                        self.detail_menu.removal_events=Some(cx.subscribe(&dialog,|this,_,event,cx| {
-                            match event {zuse_viewport::plugin_removal::Event::Cancel=>this.plugins.confirmation=None,zuse_viewport::plugin_removal::Event::Remove=>this.confirm_removal(cx)}cx.notify();
-                        }));
-                        self.detail_menu.removal=Some(dialog);
+                        let theme = Theme::of(cx).for_settings_surface();
+                        let colors = SetupColors {
+                            text: theme.text,
+                            muted: theme.text_muted,
+                            background: zuse_viewport::palette::rgb(0x191c1a).into(),
+                            border: theme.border,
+                            danger: theme.danger,
+                        };
+                        let dialog = cx.new(|cx| {
+                            zuse_viewport::plugin_removal::ServerRemoval::new(
+                                definition.name,
+                                colors,
+                                window,
+                                cx,
+                            )
+                        });
+                        self.detail_menu.removal_events =
+                            Some(cx.subscribe(&dialog, |this, _, event, cx| {
+                                match event {
+                                    zuse_viewport::plugin_removal::Event::Cancel => {
+                                        this.plugins.confirmation = None
+                                    }
+                                    zuse_viewport::plugin_removal::Event::Remove => {
+                                        this.confirm_removal(cx)
+                                    }
+                                }
+                                cx.notify();
+                            }));
+                        self.detail_menu.removal = Some(dialog);
                     }
                 }
             }
@@ -1637,7 +1660,10 @@ impl PluginsCard {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if self.state.read(cx).workspace_content_revoked {
-            return div().p(px(16.)).child("Workspace content access was revoked. Review your membership in workspace settings.").into_any_element();
+            return div()
+                .p(px(16.))
+                .child("You no longer have access to this workspace.")
+                .into_any_element();
         }
         use zuse_viewport::plugin_catalog as catalog;
         let theme = Theme::of(cx).clone();
@@ -1791,10 +1817,7 @@ impl PluginsCard {
                 view.child(
                     catalog_ui::secondary_button(&theme, "add-hosted-server")
                         .child(tr(cx, msg::plugins::plugins_add_server))
-                        .when(
-                            !self.plugins.can_add() || self.busy,
-                            |v| v.opacity(0.5),
-                        )
+                        .when(!self.plugins.can_add() || self.busy, |v| v.opacity(0.5))
                         .on_click(cx.listener(|this, _, window, cx| this.add_server(window, cx))),
                 )
             })
@@ -2351,7 +2374,7 @@ impl Render for PluginsCard {
             return self.render_account(&theme, window, cx);
         }
         if self.state.read(cx).workspace_content_revoked {
-            return div().p(px(16.)).child("Workspace content access was revoked. Personal account settings remain available.").into_any_element();
+            return div().p(px(16.)).child("You no longer have access to this workspace. Your personal settings are still here.").into_any_element();
         }
         if !self.signed_in() {
             let status = self.render_status(&theme, cx);
@@ -2502,7 +2525,7 @@ fn attempt_to_open(
         && parsed.username().is_empty()
         && parsed.password().is_none()
         && opened != Some(id))
-        .then(|| (id.to_owned(), url.to_owned()))
+    .then(|| (id.to_owned(), url.to_owned()))
 }
 
 #[cfg(test)]

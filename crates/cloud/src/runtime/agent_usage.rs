@@ -93,8 +93,10 @@ impl RuntimeControl {
         let workspace_labels = workspaces
             .iter()
             .filter_map(|row| {
-                WorkspaceChat::from_row(row).ok()?
-                    .authorize(access, ChatOperation::Read).ok()?;
+                WorkspaceChat::from_row(row)
+                    .ok()?
+                    .authorize(access, ChatOperation::Read)
+                    .ok()?;
                 if request
                     .thread_id
                     .as_deref()

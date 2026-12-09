@@ -135,11 +135,16 @@ impl BillingControl {
                 .execute(&mut *tx)
                 .await?;
             if let Some(shares) = metadata["memberMicros"].as_object() {
-                let shares = shares.iter().filter_map(|(member, micros)| Some((member.clone(), micros.as_i64()?)));
+                let shares = shares
+                    .iter()
+                    .filter_map(|(member, micros)| Some((member.clone(), micros.as_i64()?)));
                 for (member, micros) in super::turn_attribution::prorate(shares, amount, credited) {
-                    super::member_limits::record(&mut tx, &period, owner, &member, -micros, now).await?;
+                    super::member_limits::record(&mut tx, &period, owner, &member, -micros, now)
+                        .await?;
                 }
-            } else if credited > 0 && let Some(member) = metadata["membershipId"].as_str() {
+            } else if credited > 0
+                && let Some(member) = metadata["membershipId"].as_str()
+            {
                 super::member_limits::record(&mut tx, &period, owner, member, -credited, now)
                     .await?;
             }

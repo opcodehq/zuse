@@ -142,6 +142,33 @@ async fn record(
     change: Change,
     now: i64,
 ) -> Result<Intent, ApiError> {
+    record_with(
+        conn,
+        organization,
+        target,
+        actor,
+        actor_role,
+        change,
+        now,
+        true,
+    )
+    .await
+}
+
+/// `block_enrollment`: a removal also stops GitHub auto-enrollment from
+/// re-admitting the person. Roster sync passes false so a person re-added to
+/// the GitHub organization can join again.
+#[allow(clippy::too_many_arguments)]
+async fn record_with(
+    conn: &mut PgConnection,
+    organization: &str,
+    target: &Member,
+    actor: &str,
+    actor_role: WorkspaceRole,
+    change: Change,
+    now: i64,
+    block_enrollment: bool,
+) -> Result<Intent, ApiError> {
     let mut tx = conn.begin().await?;
     let intent = sqlx::query_as("INSERT INTO zuse_workspace_member_changes AS j(organization_id,membership_id,actor_id,target_user_id,desired_role,updated_at,actor_role) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(organization_id,membership_id) DO UPDATE SET desired_role=EXCLUDED.desired_role,actor_id=EXCLUDED.actor_id,actor_role=EXCLUDED.actor_role,state='pending',updated_at=GREATEST(j.updated_at+1,EXCLUDED.updated_at) RETURNING *")
         .bind(organization).bind(&target.id).bind(actor).bind(&target.user_id)
@@ -149,6 +176,7 @@ async fn record(
         .bind(if actor_role == WorkspaceRole::Owner { "owner" } else { "admin" })
         .fetch_one(&mut *tx).await?;
     if change == Change::Remove
+        && block_enrollment
         && sqlx::query_scalar::<_, bool>("SELECT to_regclass('api_github_enrollments') IS NOT NULL")
             .fetch_one(&mut *tx)
             .await?
@@ -159,6 +187,40 @@ async fn record(
     }
     tx.commit().await?;
     Ok(intent)
+}
+
+/// Record a member's removal in the journal so the recovery loop revokes their
+/// chat grants, plugin sign-ins, bridge state and limits and pauses their
+/// computers. GitHub roster sync, block and restore call this in the same
+/// transaction as their directory removal. A no-op without the journal table.
+pub(crate) async fn queue_removal(
+    conn: &mut PgConnection,
+    organization: &str,
+    member: &Member,
+    actor: &str,
+    block_enrollment: bool,
+) -> Result<(), ApiError> {
+    if !sqlx::query_scalar::<_, bool>(
+        "SELECT to_regclass('zuse_workspace_member_changes') IS NOT NULL",
+    )
+    .fetch_one(&mut *conn)
+    .await?
+    {
+        return Ok(());
+    }
+    let now = chrono::Utc::now().timestamp_millis();
+    record_with(
+        conn,
+        organization,
+        member,
+        actor,
+        WorkspaceRole::Admin,
+        Change::Remove,
+        now,
+        block_enrollment,
+    )
+    .await
+    .map(drop)
 }
 
 pub(super) async fn submit(
@@ -182,7 +244,7 @@ pub(super) async fn submit(
             .bind(&access.owner_id)
             .execute(&mut *conn)
             .await?;
-        super::super::workspace_administration::require_open(pool, organization).await?;
+        super::super::workspace_administration::require_open_on(&mut *conn, organization).await?;
     }
     let members = api.members(organization).await?;
     let actor = members
@@ -477,7 +539,7 @@ async fn advance(
             }),
         };
         for resource in &resources {
-            let _ = runtime
+            if let Err(error) = runtime
                 .administrative_lifecycle_action(
                     resource,
                     &access,
@@ -485,7 +547,14 @@ async fn advance(
                     Some(&format!("member-revoked:{id}:{version}")),
                     chrono::Utc::now().timestamp_millis(),
                 )
-                .await;
+                .await
+            {
+                tracing::warn!(
+                    code = error.code,
+                    resource,
+                    "Pausing a departed member's computer will retry"
+                );
+            }
         }
     }
     Ok(resources)
@@ -501,7 +570,12 @@ async fn set_state(conn: &mut PgConnection, intent: &Intent, state: &str) -> Res
     Ok(())
 }
 
-async fn revoke(conn: &mut PgConnection, owner: &str, intent: &Intent) -> Result<(), ApiError> {
+async fn revoke(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    owner: &str,
+    intent: &Intent,
+) -> Result<(), ApiError> {
+    let conn: &mut PgConnection = tx;
     let id = &intent.membership_id;
     let person = &intent.target_user_id;
     let now = chrono::Utc::now().timestamp_millis();
@@ -519,6 +593,34 @@ async fn revoke(conn: &mut PgConnection, owner: &str, intent: &Intent) -> Result
             .bind(owner).bind(id).bind(now).execute(&mut *conn).await?;
         sqlx::query("UPDATE api_cloud_member_usage SET held=false,updated_at=$3 WHERE account_id=$1 AND membership_id=$2 AND held")
             .bind(owner).bind(id).bind(now).execute(&mut *conn).await?;
+    }
+    // Their automations run as them, so they stop with the membership.
+    if sqlx::query_scalar::<_, bool>("SELECT to_regclass('zuse_workspace_automations') IS NOT NULL")
+        .fetch_one(&mut *conn)
+        .await?
+    {
+        let disabled: Vec<(String, i64)> = sqlx::query_as(
+            "UPDATE zuse_workspace_automations SET enabled=false,revision=revision+1,updated_at=$3
+             WHERE organization_id=$1 AND creator_membership_id=$2 AND enabled
+             RETURNING automation_id,revision",
+        )
+        .bind(&intent.organization_id)
+        .bind(id)
+        .bind(now)
+        .fetch_all(&mut *conn)
+        .await?;
+        for (automation, revision) in disabled {
+            crate::runtime::automations::workspace::register(
+                tx,
+                owner,
+                &automation,
+                revision,
+                false,
+                None,
+                now,
+            )
+            .await?;
+        }
     }
     Ok(())
 }
@@ -699,9 +801,10 @@ impl AppState {
         }
         let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_workspace_member_changes WHERE target_user_id=$1 AND state<>'complete')")
             .bind(account).fetch_one(&self.store.pool).await?;
-        let installed: bool = sqlx::query_scalar("SELECT to_regclass('zuse_workspace_deletions') IS NOT NULL")
-            .fetch_one(&self.store.pool)
-            .await?;
+        let installed: bool =
+            sqlx::query_scalar("SELECT to_regclass('zuse_workspace_deletions') IS NOT NULL")
+                .fetch_one(&self.store.pool)
+                .await?;
         let closing = installed && sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT FROM zuse_workspace_deletions WHERE actor_id=$1 AND state<>'closed')",
         ).bind(account).fetch_one(&self.store.pool).await?;

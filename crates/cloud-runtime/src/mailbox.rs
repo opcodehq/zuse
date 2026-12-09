@@ -861,17 +861,28 @@ mod tests {
         // Personal workspaces and unattributed commands record no sender.
         assert!(member_source(&envelope, None).is_none());
         assert!(member_source(&envelope, Some("org-a")).is_none());
-        envelope.actor = Some(json!({"subject":"user-b","membershipId":"m-b","organizationId":"org-a","role":"member"}));
+        envelope.actor = Some(
+            json!({"subject":"user-b","membershipId":"m-b","organizationId":"org-a","role":"member"}),
+        );
         assert!(member_source(&envelope, Some("org-b")).is_none());
         // Without a profile the account still identifies the sender.
         let bare = member_source(&envelope, Some("org-a")).unwrap();
-        assert!(matches!(&bare, zuse_protocol::slack::MessageSource::Member { subject, name, image_url: None, .. } if subject == "user-b" && name == "Workspace member"));
-        envelope.author = Some(json!({"name":" Bruno Silva ","email":"b@example.com","imageUrl":"http://insecure.example/p.png"}));
+        assert!(
+            matches!(&bare, zuse_protocol::slack::MessageSource::Member { subject, name, image_url: None, .. } if subject == "user-b" && name == "Workspace member")
+        );
+        envelope.author = Some(
+            json!({"name":" Bruno Silva ","email":"b@example.com","imageUrl":"http://insecure.example/p.png"}),
+        );
         let named = member_source(&envelope, Some("org-a")).unwrap();
-        assert!(matches!(&named, zuse_protocol::slack::MessageSource::Member { name, email: Some(email), image_url: None, membership_id, .. } if name == "Bruno Silva" && email == "b@example.com" && membership_id == "m-b"));
-        envelope.author = Some(json!({"name":"Bad\u{7}name","imageUrl":"https://img.example/p.png"}));
+        assert!(
+            matches!(&named, zuse_protocol::slack::MessageSource::Member { name, email: Some(email), image_url: None, membership_id, .. } if name == "Bruno Silva" && email == "b@example.com" && membership_id == "m-b")
+        );
+        envelope.author =
+            Some(json!({"name":"Bad\u{7}name","imageUrl":"https://img.example/p.png"}));
         let sanitized = member_source(&envelope, Some("org-a")).unwrap();
-        assert!(matches!(&sanitized, zuse_protocol::slack::MessageSource::Member { name, image_url: Some(url), .. } if name == "Workspace member" && url == "https://img.example/p.png"));
+        assert!(
+            matches!(&sanitized, zuse_protocol::slack::MessageSource::Member { name, image_url: Some(url), .. } if name == "Workspace member" && url == "https://img.example/p.png")
+        );
     }
     #[test]
     fn organization_author_is_scoped_and_retained_in_exact_execution_identity() {

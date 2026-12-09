@@ -525,7 +525,8 @@ pub(super) async fn settle_segment(
         && owner.starts_with("organization:")
         && super::member_limits::installed(&mut **tx).await?
     {
-        super::turn_attribution::allocate(tx, resource, start, end, billed_ms.unwrap_or(0), metered).await?
+        super::turn_attribution::allocate(tx, resource, start, end, billed_ms.unwrap_or(0), metered)
+            .await?
     } else {
         Default::default()
     };

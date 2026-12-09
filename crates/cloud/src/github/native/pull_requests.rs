@@ -154,7 +154,13 @@ impl NativeGithub {
         }
         if let Some(workspace) = &request.workspace_id {
             let mut connection = self.pool.acquire().await?;
-            Self::authorize_chat(&mut connection, access, workspace, crate::access::ChatOperation::Write).await?;
+            Self::authorize_chat(
+                &mut connection,
+                access,
+                workspace,
+                crate::access::ChatOperation::Write,
+            )
+            .await?;
         }
         let grant = self
             .scoped_git(
@@ -201,7 +207,13 @@ impl NativeGithub {
             .await?;
         if let Some(workspace) = &owner.workspace_id {
             let mut connection = self.pool.acquire().await?;
-            Self::authorize_chat(&mut connection, access, workspace, crate::access::ChatOperation::Read).await?;
+            Self::authorize_chat(
+                &mut connection,
+                access,
+                workspace,
+                crate::access::ChatOperation::Read,
+            )
+            .await?;
         }
         Ok(owner)
     }
@@ -240,7 +252,13 @@ impl NativeGithub {
         let at = now();
         let mut tx = self.pool.begin().await?;
         if let Some(workspace) = &request.workspace_id {
-            Self::authorize_chat(&mut tx, access, workspace, crate::access::ChatOperation::Write).await?;
+            Self::authorize_chat(
+                &mut tx,
+                access,
+                workspace,
+                crate::access::ChatOperation::Write,
+            )
+            .await?;
         }
         // Ownership moves unless this is a branch claim on someone else's pull
         // request; the copy of the pull request is refreshed either way.
@@ -280,7 +298,13 @@ impl NativeGithub {
         .await?;
         let owner = owned(&row)?;
         if let Some(workspace) = &owner.workspace_id {
-            Self::authorize_chat(&mut tx, access, workspace, crate::access::ChatOperation::Read).await?;
+            Self::authorize_chat(
+                &mut tx,
+                access,
+                workspace,
+                crate::access::ChatOperation::Read,
+            )
+            .await?;
         }
         tx.commit().await?;
         Ok(owner)
@@ -330,7 +354,13 @@ impl NativeGithub {
             .fetch_optional(&mut *tx).await?.ok_or_else(not_found)?;
         let owner = owned(&row)?;
         if let Some(workspace) = &owner.workspace_id {
-            Self::authorize_chat(&mut tx, access, workspace, crate::access::ChatOperation::Write).await?;
+            Self::authorize_chat(
+                &mut tx,
+                access,
+                workspace,
+                crate::access::ChatOperation::Write,
+            )
+            .await?;
         }
         tx.commit().await?;
         Ok(owner)
@@ -365,7 +395,9 @@ impl NativeGithub {
             let config: Option<Value> = row.try_get("request_config")?;
             if row.try_get::<Option<String>, _>("workspace_id")?.is_some()
                 && !config.is_some_and(|config| {
-                    access.workspace_permission(&access.owner_id, &config).is_ok()
+                    access
+                        .workspace_permission(&access.owner_id, &config)
+                        .is_ok()
                 })
             {
                 continue;
