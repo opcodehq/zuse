@@ -416,9 +416,15 @@ impl PluginsCard {
     }
     /// Opens the provider's sign-in page once for each new pending attempt.
     fn open_new_attempt(&mut self, cx: &mut Context<Self>) {
-        if let Some((id, url)) =
-            attempt_to_open(&self.plugins.attempt, self.opened_attempt.as_deref())
-        {
+        let fixture_origin = (std::env::var("ZUSE_ALLOW_LOOPBACK_ACCOUNT_HTTP").as_deref()
+            == Ok("1"))
+        .then(|| std::env::var("ZUSE_LOCAL_DIRECTORY_ORIGIN").ok())
+        .flatten();
+        if let Some((id, url)) = attempt_to_open(
+            &self.plugins.attempt,
+            self.opened_attempt.as_deref(),
+            fixture_origin.as_deref(),
+        ) {
             self.opened_attempt = Some(id);
             cx.open_url(&url);
         }
@@ -2474,10 +2480,28 @@ fn moved_plugins(snapshot: &Value, dismissed: bool) -> Vec<zuse_protocol::plugin
     serde_json::from_value(snapshot["moved"].clone()).unwrap_or_default()
 }
 
-fn attempt_to_open(attempt: &Value, opened: Option<&str>) -> Option<(String, String)> {
+fn attempt_to_open(
+    attempt: &Value,
+    opened: Option<&str>,
+    fixture_origin: Option<&str>,
+) -> Option<(String, String)> {
     let id = attempt["id"].as_str()?;
     let url = attempt["authorizationUrl"].as_str()?;
-    (attempt["state"] == "pending" && url.starts_with("https://") && opened != Some(id))
+    let parsed = url::Url::parse(url).ok()?;
+    let loopback_fixture = fixture_origin
+        .and_then(|origin| url::Url::parse(origin).ok())
+        .is_some_and(|origin| origin.origin() == parsed.origin())
+        && parsed.scheme() == "http"
+        && match parsed.host() {
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            _ => false,
+        };
+    (attempt["state"] == "pending"
+        && (parsed.scheme() == "https" || loopback_fixture)
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && opened != Some(id))
         .then(|| (id.to_owned(), url.to_owned()))
 }
 
@@ -2494,8 +2518,19 @@ mod attempt_open_tests {
             json!({"id":"a1","state":"pending","authorizationUrl":"http://x.example"}),
             json!({}),
         ] {
-            assert_eq!(attempt_to_open(&attempt, None), None);
+            assert_eq!(attempt_to_open(&attempt, None, None), None);
         }
+    }
+
+    #[test]
+    fn opens_http_only_at_the_configured_loopback_fixture() {
+        let attempt = json!({"id":"a1","state":"pending",
+            "authorizationUrl":"http://127.0.0.1:18741/plugin/authorize"});
+        assert!(attempt_to_open(&attempt, None, Some("http://127.0.0.1:18741")).is_some());
+        assert!(attempt_to_open(&attempt, None, Some("http://127.0.0.1:18742")).is_none());
+        assert!(attempt_to_open(&attempt, Some("a1"), Some("http://127.0.0.1:18741")).is_none());
+        let foreign = json!({"id":"a1","state":"pending","authorizationUrl":"http://x.example"});
+        assert!(attempt_to_open(&foreign, None, Some("http://x.example")).is_none());
     }
 }
 
