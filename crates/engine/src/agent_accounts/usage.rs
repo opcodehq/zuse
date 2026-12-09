@@ -612,11 +612,11 @@ impl AgentAccounts {
             zuse_providers::acp::find_antigravity_cli().ok_or_else(|| ProbeError::Unavailable {
                 message: "Install the Antigravity CLI (`agy` 1.5.22+) to view limits".into(),
             })?;
-        let mut cmd = tokio::process::Command::new(&cli);
+        let mut cmd = zuse_providers::process::Command::new(&cli);
         cmd.args(["usage", "--json"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
+            .stdin(zuse_providers::process::Stdio::null())
+            .stdout(zuse_providers::process::Stdio::piped())
+            .stderr(zuse_providers::process::Stdio::piped())
             .kill_on_drop(true);
         zuse_providers::compose_child_path(&mut cmd, &cli);
 
