@@ -274,6 +274,15 @@ pub(crate) fn fitted_tab_chip_width(
     (label_width.ceil() + chrome_width).min(TAB_CHIP_WIDTH)
 }
 
+/// A tab's title: it runs to the chip's edge and fades out there instead of
+/// ending in an ellipsis. Titles that fit are left untouched.
+pub(crate) fn faded_tab_title(
+    id: impl Into<gpui::SharedString>,
+    title: impl IntoElement,
+) -> impl IntoElement {
+    crate::shell::sidebar_faded_label(id.into(), true, title)
+}
+
 /// One pane tab chip, as drawn in the titlebar band above a side pane.
 pub(crate) struct TabChip {
     /// Element id prefix; `{id}-{ix}` is also the chip's debug selector.
@@ -377,10 +386,10 @@ pub(crate) fn tab_chip(
                 // rather than pushing the close button out of the chip.
                 .flex_1()
                 .min_w_0()
-                .truncate()
+                .flex()
                 // Hovered, a number centres in the room left of the close
                 // button rather than hugging the edge.
-                .when(yielded, |label| label.text_center())
+                .when(yielded, |label| label.justify_center())
                 .text_size(crate::typography::text_xs())
                 .when(active && workspace_style, |label| {
                     label.font_weight(gpui::FontWeight::MEDIUM)
@@ -393,7 +402,7 @@ pub(crate) fn tab_chip(
                         .line_height(px(16.0))
                         .font_weight(gpui::FontWeight::MEDIUM)
                 })
-                .child(title),
+                .child(faded_tab_title(format!("{id}-title-{ix}"), title)),
         )
         .child(
             // Trailing slot: the unsaved dot normally, ✕ on tab hover — two
@@ -472,47 +481,29 @@ pub(crate) fn tab_chip_icon(path: &'static str, active: bool, theme: &Theme) -> 
 }
 
 /// Wrap a horizontally scrolling tab strip in its region, fading whichever
-/// side hides tabs. Glass: a per-glyph EdgeFade scope over the chips' own
-/// opacity ramps; opaque: painted gradients in the shell surface tone.
+/// side hides tabs, in every theme with a per-pixel EdgeFade scope: chips
+/// and titles thin out toward the edge rather than meeting a painted bar.
 pub(crate) fn tab_strip_region(
     strip: impl IntoElement,
     scroll: &gpui::ScrollHandle,
-    theme: &Theme,
 ) -> gpui::AnyElement {
     // Fade flags from the LAST frame's scroll state (invisible lag).
     let scrolled = -f32::from(scroll.offset().x);
     let max_scroll = f32::from(scroll.max_offset().x);
     let fade_left = scrolled > 1.0;
     let fade_right = scrolled < max_scroll - 1.0;
-    let glass = theme.is_glass();
-    let bar_bg = theme.surface;
-    let edge = |angle: f32| {
-        div()
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .w(px(TAB_STRIP_FADE))
-            .bg(gpui::linear_gradient(
-                angle,
-                gpui::linear_color_stop(bar_bg, 0.0),
-                gpui::linear_color_stop(bar_bg.opacity(0.0), 1.0),
-            ))
-    };
+    // A per-pixel fade, not a painted gradient: the band is transparent
+    // over the pane, so no overlay color matches what is behind it, and a
+    // mismatched one read as a hard-edged box over the end tabs.
     let region = div()
         .relative()
         .min_w_0()
         .size_full()
         .flex()
         .items_center()
-        .child(strip)
-        .when(fade_left && !glass, |el| el.child(edge(90.0).left_0()))
-        .when(fade_right && !glass, |el| el.child(edge(270.0).right_0()));
-    if glass {
-        crate::edge_fade::edge_faded(TAB_STRIP_FADE, false, false, region)
-            .fade_left(fade_left)
-            .fade_right(fade_right)
-            .into_any_element()
-    } else {
-        region.into_any_element()
-    }
+        .child(strip);
+    crate::edge_fade::edge_faded(TAB_STRIP_FADE, false, false, region)
+        .fade_left(fade_left)
+        .fade_right(fade_right)
+        .into_any_element()
 }

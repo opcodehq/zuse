@@ -923,7 +923,12 @@ impl Shell {
                         })
                     })
                     .child(leading)
-                    .child(div().flex_1().min_w_0().truncate().child(title))
+                    .child(div().flex_1().min_w_0().flex().child(
+                        crate::surface_chrome::faded_tab_title(
+                            format!("main-tab-title-{key}"),
+                            title,
+                        ),
+                    ))
                     .child(close)
                     .on_mouse_down(
                         MouseButton::Middle,
@@ -1073,8 +1078,11 @@ impl Shell {
                     None => div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
-                        .child(title)
+                        .flex()
+                        .child(crate::surface_chrome::faded_tab_title(
+                            format!("side-chat-tab-title-{id}"),
+                            title,
+                        ))
                         .into_any_element(),
                 })
                 .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {

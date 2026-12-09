@@ -15924,7 +15924,7 @@ impl Shell {
             ));
         }
         strip = strip.child(plus);
-        crate::surface_chrome::tab_strip_region(strip, &self.right_tab_scroll, &theme)
+        crate::surface_chrome::tab_strip_region(strip, &self.right_tab_scroll)
     }
 
     /// Toggle the changes-panel takeover (the header's expand button): the
