@@ -137,20 +137,44 @@ fn mcp_config_arg(mcp: &zuse_protocol::McpServer) -> String {
     .to_string()
 }
 
-/// The `--model` value: the 1M context window is selected via a model-id
-/// suffix (`sonnet[1m]`), exactly how the CLI itself does it.
-fn model_arg(request: &RunRequest) -> Option<String> {
-    let model = request.model.as_ref()?;
-    let one_m = request
+/// The request's context size (`contextWindow`), else the default.
+fn context_choice(request: &RunRequest) -> &str {
+    request
         .model_options
         .get("contextWindow")
         .and_then(Value::as_str)
-        == Some("1m");
-    Some(if one_m {
+        .filter(|id| catalog::CONTEXT_CHOICES.iter().any(|(c, ..)| c == id))
+        .unwrap_or(catalog::DEFAULT_CONTEXT)
+}
+
+/// The request's auto-compact window in tokens, when it names a size other
+/// than the CLI's default.
+fn compact_tokens(request: &RunRequest) -> Option<u64> {
+    request.model_options.get("contextWindow")?;
+    let choice = context_choice(request);
+    catalog::CONTEXT_CHOICES
+        .iter()
+        .find(|(id, ..)| *id == choice)
+        .and_then(|(_, _, tokens)| *tokens)
+}
+
+/// The `--model` value: a context past the CLI's default 400K needs the 1M
+/// window, selected via a model-id suffix (`sonnet[1m]`), exactly how the CLI
+/// itself does it.
+fn model_arg(request: &RunRequest) -> Option<String> {
+    let model = request.model.as_ref()?;
+    let one_m = compact_tokens(request).is_some_and(|tokens| tokens > 400_000);
+    Some(if one_m && !model.ends_with("[1m]") {
         format!("{model}[1m]")
     } else {
         model.clone()
     })
+}
+
+/// Claude Code's `autoCompactWindow` for the request's context size; `null`
+/// keeps the CLI's own (and the user's settings).
+fn auto_compact_window(request: &RunRequest) -> Value {
+    compact_tokens(request).map_or(Value::Null, Value::from)
 }
 
 /// Every flag-layer setting a request launches with, for
@@ -164,6 +188,7 @@ fn flag_settings(request: &RunRequest) -> Value {
         "fastMode": on(option_is_on(&request.model_options, "fastMode")),
         "alwaysThinkingEnabled": on(option_is_on(&request.model_options, "thinking")),
         "ultracode": on(request.reasoning == Some(ReasoningLevel::Ultracode)),
+        "autoCompactWindow": auto_compact_window(request),
     })
 }
 
@@ -1838,5 +1863,45 @@ mod mcp_injection_tests {
             parsed["mcpServers"]["zuse"]["env"]["ZUSE_CHAT_ID"],
             "chat-1"
         );
+    }
+}
+
+#[cfg(test)]
+mod context_window_tests {
+    use super::*;
+
+    fn request(context: Option<&str>) -> RunRequest {
+        let mut options = serde_json::Map::new();
+        if let Some(context) = context {
+            options.insert("contextWindow".into(), context.into());
+        }
+        serde_json::from_value(serde_json::json!({
+            "prompt": "x", "cwd": "/tmp", "sandbox": "workspace-write", "autoApprove": false,
+            "model": "claude-opus-5-5",
+            "modelOptions": options,
+        }))
+        .unwrap()
+    }
+
+    /// 400K is Claude Code's own default: the model as named, its own
+    /// compaction. Other sizes set `autoCompactWindow`; past 400K they need
+    /// the 1M window.
+    #[test]
+    fn context_sizes_map_to_the_model_and_auto_compact_window() {
+        for (context, model, window) in [
+            (None, "claude-opus-5-5", Value::Null),
+            (Some("400k"), "claude-opus-5-5", Value::Null),
+            (Some("200k"), "claude-opus-5-5", Value::from(200_000)),
+            (Some("600k"), "claude-opus-5-5[1m]", Value::from(600_000)),
+            (Some("1m"), "claude-opus-5-5[1m]", Value::from(1_000_000)),
+        ] {
+            let request = request(context);
+            assert_eq!(model_arg(&request).as_deref(), Some(model), "{context:?}");
+            assert_eq!(
+                flag_settings(&request)["autoCompactWindow"],
+                window,
+                "{context:?}"
+            );
+        }
     }
 }

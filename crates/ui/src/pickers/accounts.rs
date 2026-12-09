@@ -9,9 +9,8 @@ pub(super) struct State {
     pub rows: Vec<AgentAccount>,
     pub selected: Option<(HarnessId, String)>,
     loaded: bool,
+    /// Account labels from Settings → Accounts ("Work", "Personal").
     pub labels: HashMap<String, String>,
-    pub editing: Option<(String, Entity<ComposerInput>, bool)>,
-    label_error: Option<String>,
     task: Option<Task<()>>,
 }
 
@@ -47,11 +46,6 @@ fn identity(account: &AgentAccount) -> &str {
         .unwrap_or(&account.id)
 }
 
-/// The rail tab's tooltip and accessible name for a saved account.
-pub(super) fn tab_label(provider: &str, account: &AgentAccount) -> SharedString {
-    format!("{provider} · {}", identity(account)).into()
-}
-
 /// The names that tell a provider's saved accounts apart: short names,
 /// else full identities when two accounts share a short name.
 fn names(accounts: &[&AgentAccount]) -> Vec<String> {
@@ -66,37 +60,6 @@ fn unique(tags: &[String]) -> bool {
     tags.iter()
         .enumerate()
         .all(|(i, tag)| !tag.is_empty() && !tags[..i].contains(tag))
-}
-
-/// One-letter rail badges for a provider's saved accounts: the name's first
-/// letter, else its last part's ("alex" A, "alex.work" W), else two-letter
-/// initials, numbering them only when nothing else differs.
-pub(super) fn badges(accounts: &[&AgentAccount]) -> Vec<SharedString> {
-    let names = names(accounts);
-    // An email's parts end with its domain's name, not its top-level domain.
-    let parts = |name: &String| -> Vec<char> {
-        let (local, domain) = name.split_once('@').unwrap_or((name, ""));
-        local
-            .split(|c: char| c.is_whitespace() || matches!(c, '.' | '_' | '-'))
-            .chain(domain.split('.').next())
-            .filter_map(|part| part.chars().next())
-            .collect()
-    };
-    let upper = |chars: &mut dyn Iterator<Item = char>| -> String {
-        chars.flat_map(char::to_uppercase).collect()
-    };
-    let candidates: [&dyn Fn(&String) -> String; 3] = [
-        &|name| upper(&mut name.chars().take(1)),
-        &|name| upper(&mut parts(name).into_iter().last().into_iter()),
-        &|name| upper(&mut parts(name).into_iter().take(2)),
-    ];
-    for candidate in candidates {
-        let tags: Vec<_> = names.iter().map(candidate).collect();
-        if unique(&tags) {
-            return tags.into_iter().map(Into::into).collect();
-        }
-    }
-    (1..=accounts.len()).map(|n| n.to_string().into()).collect()
 }
 
 pub(super) fn expand_rows(rows: Vec<ModelRowData>, accounts: &[AgentAccount]) -> Vec<ModelRowData> {
@@ -133,159 +96,43 @@ pub(super) fn expand_rows(rows: Vec<ModelRowData>, accounts: &[AgentAccount]) ->
     result
 }
 
+/// One way a provider's models run.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Way {
+    /// One of the provider's saved accounts.
+    Account(String),
+    /// Claude Code's own login, beside CLIProxyAPI.
+    Login,
+    /// Claude Code through CLIProxyAPI.
+    Proxy,
+}
+
+/// A way, as its rail tab names it.
+#[derive(Clone, Debug)]
+pub(super) struct WayChoice {
+    pub way: Way,
+    pub label: SharedString,
+}
+
+/// CLIProxyAPI's label key.
+pub(super) const PROXY_LABEL_KEY: &str = "cliproxyapi";
+
+/// The provider a harness's models are listed under: CLIProxyAPI runs
+/// Claude Code.
+pub(super) fn family(harness: HarnessId) -> HarnessId {
+    if harness == HarnessId::ClaudeProxy {
+        HarnessId::ClaudeCode
+    } else {
+        harness
+    }
+}
+
 pub(super) fn label_key(harness: HarnessId, account: Option<&str>) -> String {
     let harness = String::from(harness);
     account.map_or_else(|| harness.clone(), |id| format!("{harness}/{id}"))
 }
 
 impl Pickers {
-    pub(super) fn account_badges(&self, accounts: &[&AgentAccount]) -> Vec<SharedString> {
-        accounts
-            .iter()
-            .zip(badges(accounts))
-            .map(|(account, fallback)| {
-                self.accounts
-                    .labels
-                    .get(&label_key(account.harness, Some(&account.id)))
-                    .cloned()
-                    .map(Into::into)
-                    .unwrap_or(fallback)
-            })
-            .collect()
-    }
-
-    pub(super) fn edit_account_label(
-        &mut self,
-        key: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let value = self.accounts.labels.get(&key).cloned().unwrap_or_default();
-        let input = cx.new(|cx| ComposerInput::with_context("Account label", "PaletteSearch", cx));
-        input.update(cx, |input, cx| input.set_text(&value, cx));
-        window.focus(&input.focus_handle(cx), cx);
-        let left =
-            f32::from(window.mouse_position().x) + 224. > f32::from(window.viewport_size().width);
-        self.accounts.editing = Some((key, input, left));
-        self.accounts.label_error = None;
-        cx.notify();
-    }
-
-    fn save_account_label(&mut self, cx: &mut Context<Self>) {
-        let Some((key, input, _)) = &self.accounts.editing else {
-            return;
-        };
-        let Some(engine) = self.engine(cx) else {
-            return;
-        };
-        let params = serde_json::json!({"key":key,"label":input.read(cx).text(),"targetDeviceId":self.space_target(cx)});
-        let generation = self.target_generation;
-        cx.spawn(async move |this, cx| {
-            let result = engine
-                .client()
-                .call_as::<HashMap<String, String>>(methods::SET_PICKER_LABEL, params)
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if generation != this.target_generation {
-                    return;
-                }
-                match result {
-                    Ok(labels) => {
-                        this.accounts.labels = labels;
-                        this.accounts.editing = None;
-                        this.accounts.label_error = None;
-                        if let Some(window) = this.settings_model.window {
-                            let focus = this.focus.clone();
-                            cx.defer(move |cx| {
-                                let _ = cx.update_window(window, |_, window, cx| {
-                                    window.focus(&focus, cx)
-                                });
-                            });
-                        }
-                    }
-                    Err(error) => this.accounts.label_error = Some(error.to_string()),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub(super) fn account_label_editor(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some((_, input, _)) = &self.accounts.editing else {
-            return div().into_any_element();
-        };
-        let theme = Theme::of(cx).for_popup();
-        popover::popover_card(&theme)
-            .w(px(208.))
-            .p(px(12.))
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                match event.keystroke.key.as_str() {
-                    "enter" => this.save_account_label(cx),
-                    "escape" => {
-                        this.accounts.editing = None;
-                        window.focus(&this.focus, cx);
-                        cx.notify();
-                    }
-                    _ => return,
-                }
-                cx.stop_propagation();
-            }))
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(theme.text)
-                    .child("Account label"),
-            )
-            .child(div().h(px(28.)).child(input.clone()))
-            .child(
-                div()
-                    .text_size(px(10.))
-                    .text_color(theme.text_muted)
-                    .child("One or two letters, or a symbol"),
-            )
-            .when_some(self.accounts.label_error.clone(), |el, error| {
-                el.child(
-                    div()
-                        .text_size(px(10.))
-                        .text_color(theme.warning)
-                        .child(error),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .id("save-account-label")
-                            .role(gpui::Role::Button)
-                            .tab_index(0)
-                            .cursor_pointer()
-                            .child("Save")
-                            .on_click(cx.listener(|this, _, _, cx| this.save_account_label(cx))),
-                    )
-                    .child(
-                        div()
-                            .id("cancel-account-label")
-                            .role(gpui::Role::Button)
-                            .tab_index(0)
-                            .cursor_pointer()
-                            .child("Cancel")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.accounts.editing = None;
-                                window.focus(&this.focus, cx);
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .into_any_element()
-    }
-
     pub(super) fn ensure_accounts(&mut self, force: bool, cx: &mut Context<Self>) {
         if self.cloud_models_active(cx)
             || self.is_settings_model()
@@ -367,7 +214,155 @@ impl Pickers {
         let id = row.account_id.as_deref()?;
         let choices = self.local_account_choices(row.harness);
         let index = choices.iter().position(|a| a.id == id)?;
-        names(&choices).into_iter().nth(index).map(Into::into)
+        Some(self.account_names(&choices).swap_remove(index))
+    }
+
+    /// What the picker calls each of a provider's saved accounts: its label
+    /// from Settings, else its short name.
+    fn account_names(&self, accounts: &[&AgentAccount]) -> Vec<SharedString> {
+        accounts
+            .iter()
+            .zip(names(accounts))
+            .map(|(account, name)| {
+                self.accounts
+                    .labels
+                    .get(&label_key(account.harness, Some(&account.id)))
+                    .cloned()
+                    .unwrap_or(name)
+                    .into()
+            })
+            .collect()
+    }
+
+    /// The ways a provider's models run, as the labeled choices in its
+    /// group heading: each saved account, and CLIProxyAPI beside Claude
+    /// Code's own login. Empty when there is only one way.
+    pub(super) fn ways(&self, family: HarnessId, cx: &App) -> Vec<WayChoice> {
+        if self.cloud_models_active(cx) || self.is_settings_model() {
+            return vec![];
+        }
+        let offered = self.rail_descriptors(cx);
+        let offers = |id: HarnessId| offered.iter().any(|d| d.id == id);
+        let accounts = self.local_account_choices(family);
+        let mut ways: Vec<WayChoice> = accounts
+            .iter()
+            .zip(self.account_names(&accounts))
+            .map(|(account, label)| WayChoice {
+                way: Way::Account(account.id.clone()),
+                label,
+            })
+            .collect();
+        if family == HarnessId::ClaudeCode && offers(HarnessId::ClaudeProxy) {
+            if ways.is_empty() && offers(HarnessId::ClaudeCode) {
+                let own = self
+                    .accounts
+                    .rows
+                    .iter()
+                    .find(|a| a.harness == family && a.active);
+                ways.push(WayChoice {
+                    way: Way::Login,
+                    label: own
+                        .and_then(|a| self.accounts.labels.get(&label_key(family, Some(&a.id))))
+                        .cloned()
+                        .or_else(|| own.map(handle))
+                        .unwrap_or_else(|| "Claude login".into())
+                        .into(),
+                });
+            }
+            ways.push(WayChoice {
+                way: Way::Proxy,
+                label: self
+                    .accounts
+                    .labels
+                    .get(PROXY_LABEL_KEY)
+                    .cloned()
+                    .unwrap_or_else(|| "CLIProxy".into())
+                    .into(),
+            });
+        }
+        if ways.len() < 2 { vec![] } else { ways }
+    }
+
+    /// The label of the way a row runs on (its account, or CLIProxyAPI),
+    /// when its provider has more than one.
+    pub(super) fn way_label(&self, row: &ModelRowData, cx: &App) -> Option<SharedString> {
+        let family = family(row.harness);
+        let ways = self.ways(family, cx);
+        let way = if row.harness == HarnessId::ClaudeProxy {
+            Way::Proxy
+        } else if let Some(id) = &row.account_id {
+            Way::Account(id.clone())
+        } else {
+            Way::Login
+        };
+        ways.into_iter().find(|w| w.way == way).map(|w| w.label)
+    }
+
+    /// The way a provider's group lists its models: the one shown last in
+    /// this opening of the menu, else the one the run uses.
+    pub(super) fn current_way(&self, family: HarnessId, cx: &App) -> Option<Way> {
+        let ways = self.ways(family, cx);
+        if ways.is_empty() {
+            return None;
+        }
+        if let Some(way) = self.ways_view.get(&family)
+            && ways.iter().any(|w| w.way == *way)
+        {
+            return Some(way.clone());
+        }
+        if family == HarnessId::ClaudeCode
+            && self.selection(cx).harness == Some(HarnessId::ClaudeProxy)
+        {
+            return Some(Way::Proxy);
+        }
+        let account = self.effective_account_id(family, cx);
+        ways.iter()
+            .find(|w| matches!(&w.way, Way::Account(id) if Some(id) == account.as_ref()))
+            .or_else(|| ways.first())
+            .map(|w| w.way.clone())
+    }
+
+    /// Show a provider's models as they run on `way`; picking a model then
+    /// runs it there.
+    pub(super) fn show_way(&mut self, family: HarnessId, way: Way, cx: &mut Context<Self>) {
+        if way == Way::Proxy {
+            self.ensure_models(HarnessId::ClaudeProxy, false, cx);
+        }
+        self.ways_view.insert(family, way);
+        self.catalog_rev += 1;
+        self.model_menu.hover.reset();
+        self.config_row = None;
+        self.active = self.selected_model_index(cx);
+        cx.notify();
+    }
+
+    /// `rows` as each provider's chosen way runs them: one copy of each
+    /// model, carrying the account it would run on.
+    pub(super) fn rows_on_current_ways(
+        &self,
+        rows: Vec<ModelRowData>,
+        cx: &App,
+    ) -> Vec<ModelRowData> {
+        let mut current: HashMap<HarnessId, Option<Way>> = HashMap::new();
+        rows.into_iter()
+            .filter_map(|mut row| {
+                let family = family(row.harness);
+                let way = current
+                    .entry(family)
+                    .or_insert_with(|| self.current_way(family, cx))
+                    .clone();
+                match way {
+                    None => Some(row),
+                    Some(Way::Proxy) => (row.harness == HarnessId::ClaudeProxy).then_some(row),
+                    Some(_) if row.harness == HarnessId::ClaudeProxy => None,
+                    Some(Way::Account(id)) => {
+                        row.account_id = Some(id);
+                        Some(row)
+                    }
+                    Some(Way::Login) => Some(row),
+                }
+            })
+            .collect()
     }
 
     pub(super) fn effective_account_id(&self, harness: HarnessId, cx: &App) -> Option<String> {
@@ -428,12 +423,47 @@ impl Pickers {
         cx.notify();
     }
 
+    /// Fixture: Settings labels for the two saved accounts.
+    pub fn fixture_account_labels(&mut self, cx: &mut Context<Self>) {
+        for (index, label) in ["Personal", "Work"].into_iter().enumerate() {
+            self.accounts.labels.insert(
+                label_key(HarnessId::ClaudeCode, Some(&format!("account-{index}"))),
+                label.into(),
+            );
+        }
+        self.catalog_rev += 1;
+        cx.notify();
+    }
+
+    /// Fixture: click Claude Code's CLIProxyAPI rail tab.
+    pub fn fixture_show_proxy(&mut self, cx: &mut Context<Self>) {
+        self.show_way(HarnessId::ClaudeCode, Way::Proxy, cx);
+    }
+
+    /// Fixture: close the model menu if it is open, as Escape would.
+    pub fn fixture_close_model_menu(&mut self, cx: &mut Context<Self>) {
+        if self.open_kind().is_some() {
+            self.model_menu.open_option = None;
+            self.close(cx);
+        }
+    }
+
+    /// Fixture: pick the highlighted row, as a click on it would.
+    pub fn fixture_pick_highlighted(&mut self, cx: &mut Context<Self>) {
+        self.activate_model_index(self.active, cx);
+    }
+
+    /// Fixture: the rail's All tab, every provider's models.
+    pub fn fixture_scope_all(&mut self, cx: &mut Context<Self>) {
+        self.scope_model_menu(None, cx);
+    }
+
     /// Fixture: click the rail tab of the saved account at `index`.
     pub fn fixture_scope_account(&mut self, index: usize, cx: &mut Context<Self>) {
         let id = self.local_account_choices(HarnessId::ClaudeCode)[index]
             .id
             .clone();
-        self.scope_model_account(Some(HarnessId::ClaudeCode), Some(id), cx);
+        self.show_way(HarnessId::ClaudeCode, Way::Account(id), cx);
     }
 }
 

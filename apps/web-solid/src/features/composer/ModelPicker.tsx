@@ -26,7 +26,9 @@ const harnessName = (h: HarnessInfo) => (h.id === PROXY ? PROXY_ENTRY_NAME : h.n
 export const openProxySettings = (device?: string | null) => navigate({ kind: "settings", section: "providers", device: device ?? undefined, focus: PROXY });
 const accountName = (account: ChatAccount) => account.displayName?.trim() || account.email?.split("@")[0] || account.organization || "Account";
 const savedLabel = (key: string) => {const labels=pickerLabels(targetDeviceId());return labels?.status === "ready" ? labels.value[key] : undefined;};
-const accountBadge = (account: ChatAccount) => savedLabel(pickerLabelKey(account.harness,account.id)) ?? accountName(account).split(/[\s._-]+/).filter(Boolean).slice(0, 2).map(part => part[0]!.toUpperCase()).join("");
+// Labels are words now ("Work"); a rail badge fits their first letters.
+const badgeText = (label: string) => [...label].length <= 2 ? label : label.split(/[\s._-]+/).filter(Boolean).slice(0, 2).map(part => [...part][0]!.toUpperCase()).join("");
+const accountBadge = (account: ChatAccount) => { const saved = savedLabel(pickerLabelKey(account.harness,account.id)); return saved ? badgeText(saved) : accountName(account).split(/[\s._-]+/).filter(Boolean).slice(0, 2).map(part => part[0]!.toUpperCase()).join(""); };
 interface ProviderChoice { key: string; harness: HarnessInfo; account?: ChatAccount; name: string }
 const choiceKey = (harness: string, account?: ChatAccount) => account ? `${harness}|${account.id}` : harness;
 const rowKey = (row: Row) => choiceKey(row.harness.id, row.account);
@@ -338,7 +340,7 @@ function PickerBody(props: { close: () => void }) {
                     <span class="cmp-account-badge">{accountBadge(choice.account!)}</span>
                   </Show>
                   <Show when={choice.harness.id === PROXY}>
-                    <span class="cmp-proxy-badge" aria-hidden="true"><Show when={savedLabel(PROXY)} fallback={<Icon name="link" size={8} />}>{savedLabel(PROXY)}</Show></span>
+                    <span class="cmp-proxy-badge" aria-hidden="true"><Show when={savedLabel(PROXY)} fallback={<Icon name="link" size={8} />}>{badgeText(savedLabel(PROXY) ?? "")}</Show></span>
                   </Show>
                 </button>
                 </EditableRailLabel>
@@ -674,7 +676,7 @@ function EditableRailLabel(props: {enabled: boolean; labelKey: string; badge: st
       onKeyDown={(e: KeyboardEvent)=>{if(e.key === "F2"){e.preventDefault();e.stopPropagation();edit();}}}>{props.children}</Popover.Anchor>
     <Popover.Portal><Popover.Content class="cmp-popover cmp-account-label-popup" aria-label="Edit account label" onCloseAutoFocus={e=>{e.preventDefault();anchor?.querySelector('button')?.focus();}}>
       <form class="cmp-account-editor" onSubmit={e=>{e.preventDefault();void save();}} onKeyDown={e=>e.stopPropagation()}>
-        <label>Account label<input ref={element=>queueMicrotask(()=>element.focus())} aria-label="Account label" value={label()} onInput={e=>setLabel(e.currentTarget.value)} placeholder="1–2 letters or a symbol" /></label>
+        <label>Account label<input ref={element=>queueMicrotask(()=>element.focus())} aria-label="Account label" value={label()} onInput={e=>setLabel(e.currentTarget.value)} placeholder="Work, Personal…" /></label>
         <Show when={error()}><p role="alert">{error()}</p></Show>
         <div><button type="submit" disabled={saving()}>Save</button><button type="button" onClick={()=>setEditing(false)}>Cancel</button></div>
       </form>
