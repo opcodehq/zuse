@@ -313,7 +313,10 @@ fn harness_label(harness: &HarnessId) -> &'static str {
 fn picked_harness(agent: &ChatConfig) -> HarnessId {
     use zuse_providers::claude::{CONNECTION_OPTION, PROXY_CONNECTION};
     if agent.harness == HarnessId::ClaudeCode
-        && agent.model_options.get(CONNECTION_OPTION).and_then(|v| v.as_str())
+        && agent
+            .model_options
+            .get(CONNECTION_OPTION)
+            .and_then(|v| v.as_str())
             == Some(PROXY_CONNECTION)
     {
         HarnessId::ClaudeProxy
@@ -1323,8 +1326,8 @@ impl Shell {
         cells.push(c::field(theme, "Action", action, None).into_any_element());
 
         if existing {
-            let sessions: Vec<(String, String, Option<ChatConfig>)> = self
-                .automation_sessions(&project, &device, config.session_id.as_deref(), cx);
+            let sessions: Vec<(String, String, Option<ChatConfig>)> =
+                self.automation_sessions(&project, &device, config.session_id.as_deref(), cx);
             let selected = config
                 .session_id
                 .as_ref()
@@ -1692,11 +1695,15 @@ impl Shell {
         if harnesses.is_empty() {
             return disabled_select(theme, "No agents set up");
         }
-        let selected = harnesses.iter().position(|(h, _)| *h == picked).unwrap_or(0);
+        let selected = harnesses
+            .iter()
+            .position(|(h, _)| *h == picked)
+            .unwrap_or(0);
         let options = harnesses
             .iter()
             .map(|(harness, ready)| {
-                let option = SelectOption::new(harness_label(harness)).leading(harness_mark(*harness));
+                let option =
+                    SelectOption::new(harness_label(harness)).leading(harness_mark(*harness));
                 if *ready {
                     option
                 } else {
@@ -1743,11 +1750,21 @@ impl Shell {
                 .map(|m| (m.id.clone(), m.label.clone()))
                 .collect(),
             Some(Some(Err(_))) => Vec::new(),
-            _ if editor.catalog.harnesses.as_ref().is_some_and(|h| h.is_err()) => Vec::new(),
+            _ if editor
+                .catalog
+                .harnesses
+                .as_ref()
+                .is_some_and(|h| h.is_err()) =>
+            {
+                Vec::new()
+            }
             _ => {
                 return disabled_select(
                     theme,
-                    &current.as_deref().map(label).unwrap_or_else(|| "Loading models…".into()),
+                    &current
+                        .as_deref()
+                        .map(label)
+                        .unwrap_or_else(|| "Loading models…".into()),
                 );
             }
         };

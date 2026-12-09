@@ -279,24 +279,54 @@ async fn reused_session_continues_in_the_first_runs_chat() {
         .await
         .unwrap();
 
-    core.automations.dispatch(event(&a.id, "one")).await.unwrap();
+    core.automations
+        .dispatch(event(&a.id, "one"))
+        .await
+        .unwrap();
     let first = settled(&core, &a.id).await;
-    assert_eq!(first.status, AutomationRunStatus::Completed, "{:?}", first.error);
-    core.automations.dispatch(event(&a.id, "two")).await.unwrap();
+    assert_eq!(
+        first.status,
+        AutomationRunStatus::Completed,
+        "{:?}",
+        first.error
+    );
+    core.automations
+        .dispatch(event(&a.id, "two"))
+        .await
+        .unwrap();
     let second = settled(&core, &a.id).await;
-    assert_eq!(second.status, AutomationRunStatus::Completed, "{:?}", second.error);
+    assert_eq!(
+        second.status,
+        AutomationRunStatus::Completed,
+        "{:?}",
+        second.error
+    );
     assert_ne!(first.id, second.id);
-    assert_eq!(first.chat_id, second.chat_id, "later runs continue in one chat");
+    assert_eq!(
+        first.chat_id, second.chat_id,
+        "later runs continue in one chat"
+    );
 
     // An archived chat is replaced, and later runs follow the replacement.
     core.workspace
         .set_chat_archived(&first.chat_id, true)
         .unwrap();
-    core.automations.dispatch(event(&a.id, "three")).await.unwrap();
+    core.automations
+        .dispatch(event(&a.id, "three"))
+        .await
+        .unwrap();
     let third = settled(&core, &a.id).await;
-    assert_eq!(third.status, AutomationRunStatus::Completed, "{:?}", third.error);
+    assert_eq!(
+        third.status,
+        AutomationRunStatus::Completed,
+        "{:?}",
+        third.error
+    );
     assert_ne!(third.chat_id, first.chat_id);
-    core.automations.dispatch(event(&a.id, "four")).await.unwrap();
+    core.automations
+        .dispatch(event(&a.id, "four"))
+        .await
+        .unwrap();
     assert_eq!(settled(&core, &a.id).await.chat_id, third.chat_id);
 
     // Turning it off starts a new chat for every run again.
@@ -311,7 +341,10 @@ async fn reused_session_continues_in_the_first_runs_chat() {
         })
         .await
         .unwrap();
-    core.automations.dispatch(event(&a.id, "five")).await.unwrap();
+    core.automations
+        .dispatch(event(&a.id, "five"))
+        .await
+        .unwrap();
     assert_ne!(settled(&core, &a.id).await.chat_id, third.chat_id);
 
     // Continuing in one chat only applies to new-session runs, one at a time.

@@ -31,7 +31,10 @@ impl Shell {
         let label = if local_device.as_deref() == Some(device.as_str()) {
             "This computer".to_owned()
         } else {
-            state.device_name(&device).unwrap_or("Project computer").to_owned()
+            state
+                .device_name(&device)
+                .unwrap_or("Project computer")
+                .to_owned()
         };
         let key = state.space_row(&project).map(shared_project_key);
         let mut hosts = vec![AutomationHost {
@@ -97,11 +100,7 @@ impl Shell {
     }
 
     /// The engine that answers for `host`.
-    pub(in crate::shell) fn automation_engine(
-        &self,
-        host: &str,
-        cx: &App,
-    ) -> Option<EngineHandle> {
+    pub(in crate::shell) fn automation_engine(&self, host: &str, cx: &App) -> Option<EngineHandle> {
         if host == LOCAL {
             return self.state.read(cx).engine().cloned();
         }

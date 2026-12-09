@@ -337,7 +337,10 @@ impl Shell {
         }
         let host = self.automation_host(project, cx);
         let Some(engine) = self.automation_engine(&host.key, cx) else {
-            crate::toast::error(cx, format!("Connect to {} to manage this automation.", host.label));
+            crate::toast::error(
+                cx,
+                format!("Connect to {} to manage this automation.", host.label),
+            );
             return;
         };
         params["targetDeviceId"] = serde_json::json!(host.device);

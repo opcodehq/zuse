@@ -762,13 +762,11 @@ impl Automations {
                         // keeps the one its first run made.
                         worktree: (r.config.action == AutomationAction::AutoTriage
                             || (r.config.worktree && fresh))
-                            .then(|| {
-                            zuse_protocol::WorktreeSpec {
+                            .then(|| zuse_protocol::WorktreeSpec {
                                 repo_path: project.path.clone(),
                                 base: "HEAD".into(),
                                 space_id: Some(r.config.project_id.clone()),
-                            }
-                        }),
+                            }),
                         mcp: None,
                     },
                 },
