@@ -1,0 +1,713 @@
+//! Settings → Pull requests: how chats name branches and open pull requests,
+//! what Zuse does once one is open, and Zuse Review. The Zuse Review frame
+//! only appears on a computer whose reviewer can actually run.
+
+use gpui::{
+    AnyElement, Context, Entity, EventEmitter, SharedString, Subscription, Task, Window, div,
+    prelude::*, px,
+};
+use serde_json::json;
+use zuse_protocol::code_review::ReviewBackend;
+use zuse_protocol::pull_request_settings::{
+    BranchNaming, PullRequestOpenAs, PullRequestSettings, normalize_prefix,
+};
+use zuse_protocol::{AgentAccount, AgentAuthKind, HarnessId, Model};
+use zuse_rpc::methods;
+use zuse_viewport::input::TextInput;
+
+use crate::popover;
+use crate::settings::widgets;
+use crate::state::AppState;
+use crate::theme::Theme;
+
+#[derive(Debug, Clone)]
+pub enum PullRequestsEvent {
+    Changed(PullRequestSettings),
+}
+
+#[derive(Clone, Copy)]
+enum Flag {
+    FixChecks,
+    ReviewComments,
+    Conflicts,
+    BotComments,
+    AutoReview,
+    FixFindings,
+}
+
+/// Reviewer availability on the engine's computer. Unknown stays hidden so
+/// the frame never flashes in and back out.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reviewer {
+    Unknown,
+    Available,
+    Unavailable,
+}
+
+pub struct PullRequestsPage {
+    state: Entity<AppState>,
+    scroll: widgets::PageScroll,
+    settings: PullRequestSettings,
+    reviewer: Reviewer,
+    accounts: Vec<AgentAccount>,
+    models: Vec<Model>,
+    models_for: Option<ReviewBackend>,
+    prefix: Option<Entity<TextInput>>,
+    _prefix: Option<Subscription>,
+    naming_select: widgets::SelectState,
+    open_as_select: widgets::SelectState,
+    account_select: widgets::SelectState,
+    model_select: widgets::SelectState,
+    load: Option<Task<()>>,
+    model_load: Option<Task<()>>,
+}
+
+impl EventEmitter<PullRequestsEvent> for PullRequestsPage {}
+
+fn harness(backend: ReviewBackend) -> HarnessId {
+    match backend {
+        ReviewBackend::Codex => HarnessId::Codex,
+        ReviewBackend::Claude => HarnessId::ClaudeCode,
+    }
+}
+
+fn backend_name(backend: ReviewBackend) -> &'static str {
+    match backend {
+        ReviewBackend::Codex => "Codex",
+        ReviewBackend::Claude => "Claude",
+    }
+}
+
+impl PullRequestsPage {
+    pub fn new(
+        state: Entity<AppState>,
+        settings: PullRequestSettings,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut page = Self {
+            state,
+            scroll: widgets::PageScroll::default(),
+            settings,
+            reviewer: Reviewer::Unknown,
+            accounts: Vec::new(),
+            models: Vec::new(),
+            models_for: None,
+            prefix: None,
+            _prefix: None,
+            naming_select: Default::default(),
+            open_as_select: Default::default(),
+            account_select: Default::default(),
+            model_select: Default::default(),
+            load: None,
+            model_load: None,
+        };
+        page.refresh(cx);
+        page
+    }
+
+    pub(crate) fn sync_settings(&mut self, settings: &PullRequestSettings, cx: &mut Context<Self>) {
+        if &self.settings != settings {
+            self.settings = settings.clone();
+            cx.notify();
+        }
+    }
+
+    pub fn dismiss_on_escape(&mut self, cx: &mut Context<Self>) -> bool {
+        for reach in [
+            (|p: &mut Self| &mut p.naming_select) as fn(&mut Self) -> &mut widgets::SelectState,
+            |p: &mut Self| &mut p.open_as_select,
+            |p: &mut Self| &mut p.account_select,
+            |p: &mut Self| &mut p.model_select,
+        ] {
+            if reach(self).is_open() {
+                widgets::close_select(self, reach, cx);
+                return true;
+            }
+        }
+        false
+    }
+
+    fn change(&mut self, edit: impl FnOnce(&mut PullRequestSettings), cx: &mut Context<Self>) {
+        edit(&mut self.settings);
+        cx.emit(PullRequestsEvent::Changed(self.settings.clone()));
+        cx.notify();
+    }
+
+    fn toggle(&mut self, flag: Flag, cx: &mut Context<Self>) {
+        self.change(
+            |s| {
+                let value = match flag {
+                    Flag::FixChecks => &mut s.fix_failing_checks,
+                    Flag::ReviewComments => &mut s.address_review_comments,
+                    Flag::Conflicts => &mut s.resolve_conflicts,
+                    Flag::BotComments => &mut s.act_on_bot_comments,
+                    Flag::AutoReview => &mut s.auto_review,
+                    Flag::FixFindings => &mut s.fix_review_findings,
+                };
+                *value = !*value;
+            },
+            cx,
+        );
+    }
+
+    /// Reviewer availability and the accounts a review may run on.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let Some(engine) = self.state.read(cx).engine().cloned() else {
+            return;
+        };
+        self.load = Some(cx.spawn(async move |this, cx| {
+            let setup = engine
+                .client()
+                .call(methods::GET_CODE_REVIEW_SETUP, json!({}))
+                .await;
+            let accounts = engine
+                .client()
+                .call(methods::LIST_AGENT_ACCOUNTS, json!({"forceUsage": false}))
+                .await
+                .ok()
+                .and_then(|value| serde_json::from_value::<Vec<AgentAccount>>(value).ok())
+                .unwrap_or_default();
+            let _ = this.update(cx, |page, cx| {
+                page.reviewer = match setup {
+                    Ok(value) if value["installed"] == true => Reviewer::Available,
+                    _ => Reviewer::Unavailable,
+                };
+                page.accounts = accounts;
+                page.load_models(cx);
+                cx.notify();
+            });
+        }));
+    }
+
+    fn load_models(&mut self, cx: &mut Context<Self>) {
+        let backend = self.settings.review_backend;
+        if self.models_for == Some(backend) || self.reviewer != Reviewer::Available {
+            return;
+        }
+        let Some(engine) = self.state.read(cx).engine().cloned() else {
+            return;
+        };
+        self.models_for = Some(backend);
+        self.models.clear();
+        self.model_load = Some(cx.spawn(async move |this, cx| {
+            let models = engine
+                .client()
+                .call(
+                    methods::LIST_MODELS,
+                    json!({"harness": harness(backend), "force": false}),
+                )
+                .await
+                .ok()
+                .and_then(|value| serde_json::from_value::<Vec<Model>>(value).ok())
+                .unwrap_or_default();
+            let _ = this.update(cx, |page, cx| {
+                if page.models_for == Some(backend) {
+                    page.models = models;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// Subscription accounts only: API-key accounts would bill per token.
+    fn usable_accounts(&self) -> impl Iterator<Item = &AgentAccount> {
+        self.accounts
+            .iter()
+            .filter(|a| a.auth_kind != Some(AgentAuthKind::ApiKey) && (a.switchable || a.active))
+    }
+
+    /// Every (provider, account) a review can run on: each saved account,
+    /// or the computer's own login for a provider with none saved.
+    fn account_choices(&self) -> Vec<(ReviewBackend, Option<String>, String)> {
+        [ReviewBackend::Codex, ReviewBackend::Claude]
+            .into_iter()
+            .flat_map(|backend| {
+                let own: Vec<_> = self
+                    .usable_accounts()
+                    .filter(|a| a.harness == harness(backend))
+                    .map(|a| {
+                        let who = a
+                            .email
+                            .clone()
+                            .or_else(|| a.display_name.clone())
+                            .unwrap_or_else(|| "saved account".into());
+                        (backend, Some(a.id.clone()), who)
+                    })
+                    .collect();
+                if own.is_empty() {
+                    vec![(backend, None, "this computer's login".to_owned())]
+                } else {
+                    own
+                }
+            })
+            .collect()
+    }
+
+    fn prefix_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<TextInput> {
+        if let Some(input) = &self.prefix {
+            return input.clone();
+        }
+        let current = self.settings.branch_prefix.clone();
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new("No prefix", window, cx);
+            input.set_value(current, cx);
+            input
+        });
+        self._prefix = Some(cx.observe(&input, |page, input, cx| {
+            let next = normalize_prefix(&input.read(cx).value(cx));
+            if next != page.settings.branch_prefix {
+                page.change(|s| s.branch_prefix = next, cx);
+            }
+        }));
+        self.prefix = Some(input.clone());
+        input
+    }
+
+    fn on_scroll_hovered(&mut self, hovered: &bool, _: &mut Window, cx: &mut Context<Self>) {
+        if self.scroll.set_list_hovered(*hovered) {
+            cx.notify();
+        }
+    }
+}
+
+impl popover::ScrollRailHost for PullRequestsPage {
+    fn rail_bar(&mut self) -> &mut popover::MenuScrollbarState {
+        self.scroll.rail_bar()
+    }
+
+    fn rail_scroll(&self) -> Option<gpui::ScrollHandle> {
+        self.scroll.rail_scroll()
+    }
+}
+
+/// Title plus muted description, the left side of every row.
+fn copy(theme: &Theme, title: &str, description: impl Into<SharedString>) -> gpui::Div {
+    let description: SharedString = description.into();
+    div()
+        .flex_1()
+        .min_w(px(160.0))
+        .flex()
+        .flex_col()
+        .child(widgets::row_title(theme, title.to_owned()))
+        .when(!description.is_empty(), |el| {
+            el.child(widgets::meta_line(
+                theme,
+                vec![div().child(description).into_any_element()],
+            ))
+        })
+}
+
+impl Render for PullRequestsPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::of(cx).for_settings_surface();
+        let accent = theme.accent;
+        let s = self.settings.clone();
+
+        // A switch inside its 56×40 target, the Notifications page's control.
+        let switch = |id: &'static str,
+                      label: &'static str,
+                      on: bool,
+                      enabled: bool,
+                      flag: Flag,
+                      cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .flex_none()
+                .w(px(widgets::SWITCH_WIDTH))
+                .h(px(40.0))
+                .my(px(-6.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .role(gpui::Role::Switch)
+                .aria_label(label)
+                .aria_toggled(if on {
+                    gpui::Toggled::True
+                } else {
+                    gpui::Toggled::False
+                })
+                .child(widgets::toggle_switch(&theme, on, id))
+                .when(enabled, |el| {
+                    el.tab_index(0)
+                        .focus_visible(move |style| style.border_2().border_color(accent))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |page, _, _, cx| page.toggle(flag, cx)))
+                        .on_key_down(|event: &gpui::KeyDownEvent, _, cx| {
+                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                cx.stop_propagation();
+                            }
+                        })
+                })
+                .into_any_element()
+        };
+        let row = |first: bool, left: gpui::Div, control: AnyElement, dimmed: bool| {
+            widgets::card_row(&theme, first)
+                .when(dimmed, |el| el.opacity(0.55))
+                .child(left)
+                .child(control)
+        };
+
+        // Branches
+        let prefix = self.prefix_input(window, cx);
+        let prefix_field = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .w(px(148.))
+                    .h(px(28.))
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(widgets::select_fill(&theme, false))
+                    .text_size(crate::typography::ui_rems(13.))
+                    .child(prefix),
+            )
+            .child(div().text_color(theme.text_muted).child("/"));
+        let example = match s.branch_naming {
+            BranchNaming::ChatTitle => "fix-login-redirect",
+            BranchNaming::RandomWords => "quiet-aspen",
+        };
+        let naming = widgets::select("pr-branch-naming", "Branch name", &theme, |p: &mut Self| {
+            &mut p.naming_select
+        })
+        .options(
+            [
+                widgets::SelectOption::new("From the chat title"),
+                widgets::SelectOption::new("Random words"),
+            ],
+            (s.branch_naming == BranchNaming::RandomWords) as usize,
+        )
+        .width(184.)
+        .on_select(|page, ix, _, cx| {
+            page.change(
+                |s| {
+                    s.branch_naming = if ix == 1 {
+                        BranchNaming::RandomWords
+                    } else {
+                        BranchNaming::ChatTitle
+                    }
+                },
+                cx,
+            )
+        })
+        .render(&self.naming_select, cx);
+        let branches = widgets::section_card(&theme)
+            .mt_0()
+            .child(row(
+                true,
+                copy(
+                    &theme,
+                    "Branch prefix",
+                    "Comes before every branch a chat creates",
+                ),
+                prefix_field.into_any_element(),
+                false,
+            ))
+            .child(row(
+                false,
+                copy(
+                    &theme,
+                    "Branch name",
+                    format!("For example {}", s.branch(example)),
+                ),
+                naming.into_any_element(),
+                false,
+            ));
+
+        // Opening
+        let open_as = widgets::select(
+            "pr-open-as",
+            "Open pull requests as",
+            &theme,
+            |p: &mut Self| &mut p.open_as_select,
+        )
+        .options(
+            [
+                widgets::SelectOption::new("Ready for review"),
+                widgets::SelectOption::new("Draft"),
+            ],
+            (s.open_as == PullRequestOpenAs::Draft) as usize,
+        )
+        .width(184.)
+        .on_select(|page, ix, _, cx| {
+            page.change(
+                |s| {
+                    s.open_as = if ix == 1 {
+                        PullRequestOpenAs::Draft
+                    } else {
+                        PullRequestOpenAs::Ready
+                    }
+                },
+                cx,
+            )
+        })
+        .render(&self.open_as_select, cx);
+        let opening = widgets::section_card(&theme).mt_0().child(row(
+            true,
+            copy(
+                &theme,
+                "Open pull requests as",
+                "Drafts stay out of reviewers' queues until you mark them ready",
+            ),
+            open_as.into_any_element(),
+            false,
+        ));
+
+        // Follow-up
+        let comments = s.address_review_comments;
+        let follow_up = widgets::section_card(&theme)
+            .mt_0()
+            .child(row(
+                true,
+                copy(
+                    &theme,
+                    "Fix failing checks",
+                    "Sends the chat back to fix CI when checks fail, up to 5 times",
+                ),
+                switch(
+                    "pr-fix-checks",
+                    "Fix failing checks",
+                    s.fix_failing_checks,
+                    true,
+                    Flag::FixChecks,
+                    cx,
+                ),
+                false,
+            ))
+            .child(row(
+                false,
+                copy(
+                    &theme,
+                    "Address review comments",
+                    "Comments and change requests from people",
+                ),
+                switch(
+                    "pr-review-comments",
+                    "Address review comments",
+                    comments,
+                    true,
+                    Flag::ReviewComments,
+                    cx,
+                ),
+                false,
+            ))
+            .child(row(
+                false,
+                copy(
+                    &theme,
+                    "Include review bots",
+                    "Act on comments from review bots too",
+                ),
+                switch(
+                    "pr-bot-comments",
+                    "Include review bots",
+                    s.act_on_bot_comments,
+                    comments,
+                    Flag::BotComments,
+                    cx,
+                ),
+                !comments,
+            ))
+            .child(row(
+                false,
+                copy(
+                    &theme,
+                    "Resolve merge conflicts",
+                    "When the base branch moves and the pull request conflicts",
+                ),
+                switch(
+                    "pr-conflicts",
+                    "Resolve merge conflicts",
+                    s.resolve_conflicts,
+                    true,
+                    Flag::Conflicts,
+                    cx,
+                ),
+                false,
+            ));
+
+        // Zuse Review — only where the reviewer runs.
+        let review = (self.reviewer == Reviewer::Available).then(|| {
+            let choices = self.account_choices();
+            let picked = choices
+                .iter()
+                .position(|(backend, id, _)| {
+                    *backend == s.review_backend && *id == s.review_account_id
+                })
+                .or_else(|| choices.iter().position(|(b, _, _)| *b == s.review_backend))
+                .unwrap_or(0);
+            let account = widgets::select(
+                "pr-review-account",
+                "Review with",
+                &theme,
+                |p: &mut Self| &mut p.account_select,
+            )
+            .options(
+                choices.iter().map(|(backend, _, who)| {
+                    widgets::SelectOption::new(format!("{} · {who}", backend_name(*backend)))
+                }),
+                picked,
+            )
+            .width(240.)
+            .menu_width(280.)
+            .on_select(move |page, ix, _, cx| {
+                let Some((backend, id, _)) = page.account_choices().get(ix).cloned() else {
+                    return;
+                };
+                let switched = backend != page.settings.review_backend;
+                page.change(
+                    |s| {
+                        s.review_backend = backend;
+                        s.review_account_id = id;
+                        if switched {
+                            s.review_model = None;
+                        }
+                    },
+                    cx,
+                );
+                page.load_models(cx);
+            })
+            .render(&self.account_select, cx);
+            let models: Vec<(Option<String>, String)> =
+                std::iter::once((None, "Account default".to_owned()))
+                    .chain(
+                        self.models
+                            .iter()
+                            .map(|m| (Some(m.id.clone()), m.label.clone())),
+                    )
+                    .collect();
+            let model_ix = models
+                .iter()
+                .position(|(id, _)| *id == s.review_model)
+                .unwrap_or(0);
+            let model =
+                widgets::select("pr-review-model", "Review model", &theme, |p: &mut Self| {
+                    &mut p.model_select
+                })
+                .options(
+                    models
+                        .iter()
+                        .map(|(_, label)| widgets::SelectOption::new(label.clone())),
+                    model_ix,
+                )
+                .width(240.)
+                .on_select(move |page, ix, _, cx| {
+                    let id = if ix == 0 {
+                        None
+                    } else {
+                        page.models.get(ix - 1).map(|m| m.id.clone())
+                    };
+                    page.change(|s| s.review_model = id, cx);
+                })
+                .render(&self.model_select, cx);
+            widgets::section_card(&theme)
+                .mt_0()
+                .child(row(
+                    true,
+                    copy(
+                        &theme,
+                        "Review new pull requests",
+                        "Starts a review when one of your chats opens a pull request",
+                    ),
+                    switch(
+                        "pr-auto-review",
+                        "Review new pull requests",
+                        s.auto_review,
+                        true,
+                        Flag::AutoReview,
+                        cx,
+                    ),
+                    false,
+                ))
+                .child(row(
+                    false,
+                    copy(
+                        &theme,
+                        "Review with",
+                        "Runs on this plan and counts toward its limits",
+                    ),
+                    account.into_any_element(),
+                    false,
+                ))
+                .child(row(
+                    false,
+                    copy(&theme, "Model", ""),
+                    model.into_any_element(),
+                    false,
+                ))
+                .child(row(
+                    false,
+                    copy(
+                        &theme,
+                        "Fix what the review finds",
+                        "Sends findings back to the chat that opened the pull request",
+                    ),
+                    switch(
+                        "pr-fix-findings",
+                        "Fix what the review finds",
+                        s.fix_review_findings,
+                        true,
+                        Flag::FixFindings,
+                        cx,
+                    ),
+                    false,
+                ))
+        });
+
+        let scrollbar = popover::rail(self, "pull-requests-page-scrollbar", &theme, cx);
+        div()
+            .id("pull-requests-page-host")
+            .relative()
+            .size_full()
+            .on_hover(cx.listener(Self::on_scroll_hovered))
+            .child(
+                crate::edge_fade::edge_faded(
+                    16.0,
+                    true,
+                    true,
+                    div()
+                        .id("pull-requests-page")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll.scroll)
+                        .child(
+                            widgets::settings_page_column(window)
+                                .child(widgets::section_title(
+                                    &theme,
+                                    "Pull requests",
+                                    "How chats name branches and open pull requests, and what Zuse does once one is open. Each chat can still change these for itself.",
+                                ))
+                                .child(
+                                    widgets::section_stack()
+                                        .child(widgets::section(&theme, "Branches", branches))
+                                        .child(widgets::section(&theme, "Opening pull requests", opening))
+                                        .child(
+                                            widgets::group(
+                                                &theme,
+                                                "After a pull request opens",
+                                                "Zuse watches checks, comments and conflicts on pull requests your chats open",
+                                            )
+                                            .child(follow_up),
+                                        )
+                                        .children(review.map(|card| {
+                                            widgets::group(
+                                                &theme,
+                                                "Zuse Review",
+                                                "Reviews on this computer with your own plan, and posts as the Zuse GitHub app",
+                                            )
+                                            .child(card)
+                                        })),
+                                ),
+                        ),
+                )
+                .fade_overflow_y(&self.scroll.scroll),
+            )
+            .children(scrollbar)
+    }
+}
