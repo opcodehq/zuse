@@ -132,6 +132,34 @@ impl PreviewService {
         self.0.dynamic_port.store(true, Ordering::Release);
         self.0.catalog.set_proxy_status(0, None);
     }
+    /// A loopback ingress restricted to one discovered app, with its own cancellation.
+    pub async fn cloud_ingress(
+        &self,
+        service: String,
+        stop: CancellationToken,
+    ) -> anyhow::Result<u16> {
+        anyhow::ensure!(
+            self.0.catalog.local_route(&service).is_some(),
+            "preview service unavailable"
+        );
+        let connector = Arc::new(LocalConnector(
+            self.0.catalog.clone(),
+            CallbackRoutes::default(),
+            self.0.authority.get().cloned(),
+        ));
+        let local = mux::local(connector.clone(), stop.child_token());
+        let (peers, _) = Peers::new(
+            self.0.catalog.device_id().into(),
+            connector,
+            stop.child_token(),
+        );
+        let router = proxy::Router {
+            catalog: self.0.catalog.clone(),
+            local,
+            peers,
+        };
+        proxy::serve_cloud(router, service, stop).await
+    }
     pub fn catalog(&self) -> &Catalog {
         &self.0.catalog
     }

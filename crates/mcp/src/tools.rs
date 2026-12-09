@@ -1295,6 +1295,9 @@ impl Tools {
                 input_schema: if name=="zapper_command" {zapper_command_schema()}else if name=="zapper_issue" {json!({"type":"object","properties":{"zapperId":{"type":"string"},"issueId":{"type":"string"},"closed":{"type":"boolean","description":"Without issueId: list closed issues too."},"full":{"type":"boolean","description":"Without issueId: the whole board, every issue with its recent activity, instead of the compact list."}},"required":["zapperId"]})}else if name=="zapper_events" {json!({"type":"object","properties":{"zapperId":{"type":"string"},"history":{"type":"boolean","description":"Also list events already acknowledged."}},"required":["zapperId"]})}else{json!({"type":"object","properties":{"zapperId":{"type":"string"},"history":{"type":"boolean"},"path":{"type":"string"},"eventIds":{"type":"array","items":{"type":"string"}}},"required":["zapperId"]})},
             });
         }
+        if self.cloud_computers && in_chat {
+            all.extend(crate::publications::definitions());
+        }
         all.extend(crate::machine_setup::definitions());
         let machine_setup = in_chat && self.machine_setup;
         all.into_iter()
@@ -1348,6 +1351,47 @@ impl Tools {
                 .map_err(|e| format!("{e:#}"));
         }
         let result = match name {
+            "list_previews" => {
+                if !self.has(name) {
+                    return Err("Preview tools require a cloud chat".into());
+                }
+                let settings = self
+                    .zuse
+                    .call_once(zuse_rpc::methods::LIST_PREVIEWS, json!({}))
+                    .await;
+                match settings {
+                    Ok(mut settings) => {
+                        let live = self
+                            .zuse
+                            .snapshot(
+                                zuse_rpc::methods::WATCH_PREVIEWS,
+                                json!({"chatId":self.zuse.origin().chat_id}),
+                            )
+                            .await;
+                        match live {
+                            Ok(live) => {
+                                settings["discovered"] = live["services"].clone();
+                                Ok(settings)
+                            }
+                            Err(error) => Err(error),
+                        }
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+
+            "configure_preview" | "publish_output" | "list_publications" | "unpublish_output" => {
+                if !self.has(name) {
+                    return Err("Publishing requires a cloud chat".into());
+                }
+                let method = match name {
+                    "configure_preview" => zuse_rpc::methods::CONFIGURE_PREVIEW,
+                    "publish_output" => zuse_rpc::methods::PUBLISH_OUTPUT,
+                    "list_publications" => zuse_rpc::methods::LIST_PUBLICATIONS,
+                    _ => zuse_rpc::methods::UNPUBLISH_OUTPUT,
+                };
+                self.zuse.call_once(method, args).await
+            }
             "request_secret" => {
                 let chat = self
                     .zuse
@@ -3004,6 +3048,52 @@ mod tests {
         assert_eq!(calls[0].0, a::SAVE);
         assert_eq!(calls[0].1["targetDeviceId"], "dev-local");
         assert_eq!(calls[0].1["config"]["projectId"], "space-1");
+    }
+
+    #[tokio::test]
+    async fn publication_tools_dispatch_real_rpc_and_preserve_structured_urls() {
+        #[derive(Default)]
+        struct Capture(Mutex<Vec<(String, Value)>>);
+        #[async_trait]
+        impl RpcService for Capture {
+            async fn handle(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
+                self.0.lock().unwrap().push((method.into(), params));
+                Ok(RpcReply::Value(
+                    json!({"url":"https://output.example","visibility":"private","revision":2}),
+                ))
+            }
+        }
+        let capture = Arc::new(Capture::default());
+        let tools = Tools::new(Arc::new(Zuse::with_client(
+            memory_client(capture.clone()),
+            Origin {
+                chat_id: Some("chat".into()),
+                device_id: None,
+            },
+        )))
+        .with_cloud_computers(true);
+        for (name, method) in [
+            ("configure_preview", methods::CONFIGURE_PREVIEW),
+            ("publish_output", methods::PUBLISH_OUTPUT),
+            ("list_publications", methods::LIST_PUBLICATIONS),
+            ("unpublish_output", methods::UNPUBLISH_OUTPUT),
+        ] {
+            assert!(tools.has(name));
+            let response = tools
+                .call(name, json!({"requestId":"stable"}))
+                .await
+                .unwrap();
+            assert_eq!(response["url"], "https://output.example");
+            assert_eq!(capture.0.lock().unwrap().last().unwrap().0, method);
+        }
+        let outside = Tools::new(Arc::new(Zuse::with_client(
+            memory_client(capture.clone()),
+            Origin::default(),
+        )))
+        .with_cloud_computers(true);
+        assert!(!outside.has("publish_output"));
+        assert!(outside.call("publish_output", json!({})).await.is_err());
+        assert_eq!(capture.0.lock().unwrap().len(), 4);
     }
 
     #[tokio::test]

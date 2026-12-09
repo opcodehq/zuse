@@ -5,6 +5,8 @@ import { area } from "@/features/connection/status";
 import { Icon } from "@/ui/Icon";
 import { Button, IconButton, Spinner } from "@/ui/primitives";
 import { createMemo, createSignal, For, Show } from "solid-js";
+import { LivePreviews, Publications } from "./CloudOutputs";
+import { safeLink } from "./cloud-outputs";
 import { Banner, Empty } from "./parts";
 import { workspace, type Target } from "./store";
 import type { PreviewService } from "./types";
@@ -27,7 +29,7 @@ function normalize(text: string): URL {
 }
 
 export function previewUrl(service: PreviewService, proxyPort: number) {
-  return `http://${service.hostname}:${proxyPort}`;
+  return service.url ?? `http://${service.hostname}:${proxyPort}`;
 }
 
 export function Browser(props: { target: Target }) {
@@ -114,7 +116,11 @@ export function Browser(props: { target: Target }) {
                   class="ws-preview-chip"
                   data-current={url()?.startsWith(previewUrl(service, previews()!.proxyPort)) ? "true" : undefined}
                   title={`${service.name} on port ${service.port}${service.deviceName ? ` · ${service.deviceName}` : ""}`}
-                  onClick={() => navigate(previewUrl(service, previews()!.proxyPort), true)}
+                  onClick={() => {
+                    if (!service.url) return navigate(previewUrl(service, previews()!.proxyPort), true);
+                    try { window.open(safeLink(service.url), "_blank", "noopener,noreferrer"); }
+                    catch (error) { setInvalid(error instanceof Error ? error.message : "The preview could not open."); }
+                  }}
                 >
                   <span class="ws-dot" data-tone="success" aria-hidden="true" />
                   <span class="ws-truncate">{service.name}</span>
@@ -125,6 +131,8 @@ export function Browser(props: { target: Target }) {
           </For>
         </div>
       </Show>
+      <LivePreviews />
+      <Publications target={props.target} />
       <Show when={previews()?.error || previews()?.failed}>
         <Banner tone="warning">{previews()?.error || previews()?.failed}</Banner>
       </Show>

@@ -1,0 +1,88 @@
+name: Publications Worker
+
+on:
+  pull_request:
+    paths:
+      - infra/cloud/publications/**
+      - infra/cloud/tests/publications-smoke.py
+      - apps/web-solid/package.json
+      - apps/web-solid/bun.lock
+      - .github/workflows/publications-worker.yml
+  push:
+    branches: [main]
+    paths:
+      - infra/cloud/publications/**
+      - infra/cloud/tests/publications-smoke.py
+      - apps/web-solid/package.json
+      - apps/web-solid/bun.lock
+      - .github/workflows/publications-worker.yml
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Deploy the Worker with this environment's Cloudflare credentials and settings
+        type: environment
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: apps/web-solid
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: node --test ../../infra/cloud/publications/worker.test.mjs
+      - run: python3 ../../infra/cloud/tests/publications-smoke.py
+      - run: bun install --frozen-lockfile
+      - run: bunx wrangler deploy --dry-run --config ../../infra/cloud/publications/wrangler.jsonc --outdir "$RUNNER_TEMP/worker"
+
+  # Credentials reach only this job, which runs only when dispatched.
+  deploy:
+    needs: build
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: ${{ inputs.environment }}
+    concurrency:
+      group: publications-worker-deploy-${{ inputs.environment }}
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: apps/web-solid
+    env:
+      CONFIG: ../../infra/cloud/publications/wrangler.jsonc
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+      # A public bucket URL would bypass the Worker's authorization.
+      - name: Require a private bucket
+        run: |
+          domains="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/r2/buckets/$(jq -r '.r2_buckets[0].bucket_name' "$CONFIG")/domains"
+          curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$domains/managed" | jq -e '.result.enabled == false'
+          curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$domains/custom" | jq -e 'all(.result.domains[]; .enabled == false)'
+      # CONTROL_TOKEN must equal the API's CLOUD_PUBLICATION_EDGE_TOKEN.
+      - name: Deploy
+        env:
+          CONTROL_TOKEN: ${{ secrets.CLOUD_PUBLICATION_EDGE_TOKEN }}
+          CONTROL_ORIGIN: ${{ vars.CLOUD_PUBLICATION_CONTROL_ORIGIN }}
+          ACCESS_TEAM_DOMAIN: ${{ vars.CLOUD_PUBLICATION_ACCESS_TEAM_DOMAIN }}
+        run: |
+          : "${CONTROL_TOKEN:?}" "${CONTROL_ORIGIN:?}" "${ACCESS_TEAM_DOMAIN:?}"
+          umask 077
+          jq -n '{CONTROL_TOKEN: env.CONTROL_TOKEN}' > "$RUNNER_TEMP/secrets.json"
+          bunx wrangler deploy --config "$CONFIG" --var "CONTROL_ORIGIN:$CONTROL_ORIGIN" --var "ACCESS_TEAM_DOMAIN:$ACCESS_TEAM_DOMAIN" --secrets-file "$RUNNER_TEMP/secrets.json"

@@ -5,7 +5,6 @@ use serde::Deserialize;
 use serde_json::json;
 use std::{
     path::PathBuf,
-    process::Stdio,
     time::{Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
@@ -176,112 +175,6 @@ async fn heartbeat(host: &Host, config: &Config, stop: CancellationToken) {
         }
     }
 }
-fn token_file(root: &std::path::Path, token: &str) -> Result<tempfile::NamedTempFile> {
-    use std::io::Write;
-    let directory = root.join("managed-access");
-    std::fs::create_dir_all(&directory).map_err(|_| Error::Storage)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
-            .map_err(|_| Error::Storage)?;
-    }
-    let mut file = tempfile::Builder::new()
-        .prefix("connector-")
-        .rand_bytes(12)
-        .tempfile_in(&directory)
-        .map_err(|_| Error::Storage)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.as_file()
-            .set_permissions(std::fs::Permissions::from_mode(0o600))
-            .map_err(|_| Error::Storage)?;
-    }
-    file.write_all(token.as_bytes())
-        .and_then(|_| file.as_file().sync_all())
-        .map_err(|_| Error::Storage)?;
-    Ok(file)
-}
-async fn terminate(child: &mut tokio::process::Child) {
-    #[cfg(unix)]
-    if let Some(pid) = child.id() {
-        // This is an owned, unreaped Child, never a PID found by scanning processes.
-        unsafe {
-            libc::kill(pid as i32, libc::SIGTERM);
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = child.start_kill();
-    if tokio::time::timeout(Duration::from_secs(2), child.wait())
-        .await
-        .is_err()
-    {
-        let _ = child.kill().await;
-        let _ = child.wait().await;
-    }
-}
-async fn connector(
-    host: &Host,
-    binary: PathBuf,
-    token: tempfile::NamedTempFile,
-    stop: CancellationToken,
-) {
-    let mut failures = 0;
-    loop {
-        if stop.is_cancelled() {
-            break;
-        }
-        let started = Instant::now();
-        let mut command = tokio::process::Command::new(&binary);
-        #[cfg(target_os = "linux")]
-        unsafe {
-            let parent = libc::getpid();
-            command.pre_exec(move || {
-                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                if libc::getppid() != parent {
-                    return Err(std::io::Error::from_raw_os_error(libc::ECHILD));
-                }
-                Ok(())
-            });
-        }
-        let spawn = command
-            .env_remove("TUNNEL_TOKEN")
-            .env_remove("TUNNEL_TOKEN_FILE")
-            .args(["tunnel", "--no-autoupdate", "run", "--token-file"])
-            .arg(token.path())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn();
-        match spawn {
-            Ok(mut child) => {
-                running(host, true);
-                tokio::select! {biased;
-                    _=stop.cancelled()=>{terminate(&mut child).await;break;},
-                    _=child.wait()=>{},
-                }
-            }
-            Err(_) => {}
-        }
-        running(host, false);
-        if started.elapsed() > Duration::from_secs(60) {
-            failures = 0;
-        }
-        failures += 1;
-        error(
-            host,
-            Some("The managed connector stopped. Restarting it with a bounded delay."),
-        );
-        tokio::select! {biased;_=stop.cancelled()=>break,_=tokio::time::sleep(backoff(failures))=>{}}
-    }
-    running(host, false);
-    // Drop removes this launch's credential file only after its child has exited.
-    drop(token);
-}
 async fn ensure_binary(host: &Host) -> Result<PathBuf> {
     #[cfg(test)]
     if let Some(path) = lock(&host.0.state).fixture_binary.clone() {
@@ -335,7 +228,7 @@ async fn active(host: &Host, config: &Config, stop: CancellationToken) {
     };
     let mut failures = 0;
     let token = loop {
-        match token_file(&host.0.root, &config.connector) {
+        match super::connector::token_file(&host.0.root.join("managed-access"), &config.connector) {
             Ok(token) => break token,
             Err(_) => {
                 failures += 1;
@@ -351,8 +244,21 @@ async fn active(host: &Host, config: &Config, stop: CancellationToken) {
     };
     error(host, None);
     tokio::join!(
-        connector(host, binary, token, stop.clone()),
-        heartbeat(host, config, stop)
+        super::connector::run(
+            |value| {
+                running(host, value);
+                if !value && !stop.is_cancelled() {
+                    error(
+                        host,
+                        Some("The managed connector stopped. Restarting it with a bounded delay."),
+                    );
+                }
+            },
+            binary,
+            token,
+            stop.clone(),
+        ),
+        heartbeat(host, config, stop.clone())
     );
 }
 pub(super) async fn supervise(host: Host) {

@@ -321,6 +321,10 @@ impl Authority {
                     || suffix == ["runtime", "commands", "lease"]
                 {
                     35
+                } else if suffix == ["runtime", "publications", "commit"] {
+                    180
+                } else if suffix == ["runtime", "previews"] {
+                    120
                 } else if suffix == ["runtime", "github", "grant"] {
                     25
                 } else {
@@ -406,6 +410,30 @@ impl Authority {
                 "invalid_machine_recipe",
                 "automation_event_missing",
                 "automation_result_not_admitted",
+                "invalid_preview_request_id",
+                "invalid_preview_configuration",
+                "preview_service_not_found",
+                "preview_revision_conflict",
+                "preview_idempotency_conflict",
+                "cloud_previews_authority_changed",
+                "invalid_publication_id",
+                "invalid_publication_manifest",
+                "publication_private_required",
+                "publication_public_update_requires_private",
+                "publication_idempotency_conflict",
+                "publication_revision_conflict",
+                "publication_quota_exceeded",
+                "publication_size_limit",
+                "publication_upload_checksum_mismatch",
+                "publication_upload_incomplete",
+                "publication_verification_busy",
+                "publication_manifest_invalid",
+                "publication_not_found",
+                "publication_workspace_mismatch",
+                "publication_edit_required",
+                "publication_version_not_found",
+                "publications_unavailable",
+                "publications_disabled",
             ];
             let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
             let code = CODES

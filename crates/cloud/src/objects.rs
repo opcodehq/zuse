@@ -32,7 +32,7 @@ pub trait Objects: Send + Sync {
     async fn put_archive(&self, key: &str, bytes: &[u8]) -> Result<(), ApiError> {
         self.put(key, bytes).await
     }
-    /// A short-lived signed link for one request on a workspace object, so
+    /// A short-lived signed link for one request on an immutable workspace or publication object, so
     /// its bytes move between object storage and the app or computer without
     /// passing through this server.
     fn presign(&self, _request: Presign, _key: &str, _now_ms: i64) -> Result<String, ApiError> {
@@ -438,13 +438,15 @@ impl Objects for R2 {
         // as `workspaces/<id>/api-assets/`. Never a bucket-wide or partial name.
         let segments: Vec<_> = prefix.split('/').collect();
         let (last, dirs) = segments.split_last().unwrap_or((&"x", &[]));
-        if dirs.len() < 2
-            || dirs[0] != "workspaces"
-            || !last.is_empty()
-            || dirs[1..]
+        let workspace = dirs.len() >= 2
+            && dirs[0] == "workspaces"
+            && dirs[1..]
                 .iter()
-                .any(|segment| segment.is_empty() || matches!(*segment, "." | ".."))
-        {
+                .all(|segment| !segment.is_empty() && !matches!(*segment, "." | ".."));
+        let publication = dirs.len() == 2
+            && dirs[0] == "publications"
+            && uuid::Uuid::parse_str(dirs[1]).is_ok_and(|id| id.to_string() == dirs[1]);
+        if !(workspace || publication) || !last.is_empty() {
             return Err(ApiError::unavailable("cloud_object_purge_scope_invalid"));
         }
         let query = format!(
@@ -535,7 +537,19 @@ impl Objects for R2 {
         Ok(())
     }
     fn presign(&self, request: Presign, key: &str, now_ms: i64) -> Result<String, ApiError> {
-        if !key.starts_with("workspaces/")
+        let publication_key = || {
+            let parts = key.split('/').collect::<Vec<_>>();
+            parts.len() == 5
+                && parts[0] == "publications"
+                && parts[2] == "versions"
+                && [parts[1], parts[3]]
+                    .iter()
+                    .all(|part| uuid::Uuid::parse_str(part).is_ok_and(|id| id.to_string() == *part))
+                && parts[4]
+                    .parse::<usize>()
+                    .is_ok_and(|index| index < 128 && index.to_string() == parts[4])
+        };
+        if !(key.starts_with("workspaces/") || publication_key())
             || key.ends_with('/')
             || key.len() > 1024
             || key
@@ -891,6 +905,59 @@ mod tests {
             .await
             .unwrap();
         assert!(map.lock().unwrap().is_empty());
+        let publication = uuid::Uuid::new_v4().to_string();
+        let other = uuid::Uuid::new_v4().to_string();
+        let publication_prefix = format!("publications/{publication}/");
+        map.lock()
+            .unwrap()
+            .insert(format!("{publication_prefix}versions/v/0"), vec![1]);
+        map.lock()
+            .unwrap()
+            .insert(format!("publications/{other}/versions/v/0"), vec![2]);
+        for bad in [
+            "publications/".to_owned(),
+            "publications/not-a-uuid/".to_owned(),
+            format!("{publication_prefix}versions/"),
+        ] {
+            assert!(client.purge_prefix(&bad).await.is_err());
+        }
+        assert!(!client.purge_prefix(&publication_prefix).await.unwrap());
+        assert!(client.purge_prefix(&publication_prefix).await.unwrap());
+        assert_eq!(
+            map.lock().unwrap().len(),
+            1,
+            "publication cleanup cannot delete a sibling publication"
+        );
         server.abort();
+    }
+}
+
+#[cfg(test)]
+mod publication_links_tests {
+    use super::*;
+    #[test]
+    fn publication_links_are_canonical_and_separate_from_workspace_purge() {
+        let client = R2::new("https://fixture.invalid/", "bucket", "access", "secret").unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let version = uuid::Uuid::new_v4().to_string();
+        let key = format!("publications/{id}/versions/{version}/0");
+        assert!(
+            client
+                .presign(Presign::Put { length: 12 }, &key, 1763000000000)
+                .unwrap()
+                .contains(&format!("/bucket/{key}?"))
+        );
+        for key in [
+            "publications/anything".to_owned(),
+            format!("publications/{id}/versions/{version}/128"),
+            format!("publications/{id}/versions/{version}/00"),
+            format!("publications/{id}/../{version}/0"),
+            format!("publications/{id}/versions/{version}/0/extra"),
+        ] {
+            assert!(
+                client.presign(Presign::Get, &key, 1763000000000).is_err(),
+                "{key}"
+            )
+        }
     }
 }

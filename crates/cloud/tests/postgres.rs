@@ -513,6 +513,7 @@ async fn personal_computer_discovery_is_account_scoped_and_excludes_host_secrets
             tunnel_id: "test-tunnel".into(),
             dns_record_id: "test-dns".into(),
             connector_token: zeroize::Zeroizing::new("test-connector".into()),
+            access: None,
         };
         let next = store
             .finish_native_host_link_with_tunnel(

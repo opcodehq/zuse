@@ -6,6 +6,10 @@
 
 **Cloud thread**: Work on a separate cloud computer, with its own checkout and conversations.
 
+**Cloud preview**: A private HTTPS link to an app running on a cloud computer. Access ends when the app stops or the computer's authorization expires.
+
+**Publication**: A versioned site or file copied from a cloud computer into private storage. Its link keeps working while the computer sleeps; account permissions control private and public access.
+
 **Agent orchestration**: Discovering agents, assigning work, exchanging messages, and collecting results across conversations and cloud threads.
 
 **Durable command**: An accepted request whose identity and outcome can be recovered after a connection loss or restart.

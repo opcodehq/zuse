@@ -108,6 +108,8 @@ mod tests {
             "WriteWorkspaceFile",
             "SwitchRef",
             "RunProjectAction",
+            "PublishOutput",
+            "UnpublishOutput",
             "FocusChat",
         ] {
             let wire =
@@ -126,6 +128,7 @@ mod tests {
             "WatchChatConfig",
             "WatchWorkspaceFiles",
             "WatchPreviews",
+            "ListPublications",
             "CloudHistory",
             "ListTerminals",
             "ReadWorkspaceFile",

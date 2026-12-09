@@ -328,6 +328,15 @@ pub const METHODS: &[Method] = &[
     m(STOP_VOICE_V2).device().feature("voice stopped"),
     m(CANCEL_VOICE_ATTEMPT_V2).device(),
     m(WATCH_PREVIEWS).stream(),
+    m(LIST_PREVIEWS).device().read(),
+    m(CONFIGURE_PREVIEW).device().activity(),
+    m(PUBLISH_OUTPUT)
+        .device()
+        .filesystem()
+        .deadline(15 * 60)
+        .activity(),
+    m(LIST_PUBLICATIONS).device().read(),
+    m(UNPUBLISH_OUTPUT).device().activity(),
     // Harnesses, providers and models.
     m(LIST_HARNESSES).device().read(),
     m(CANCEL_INSTALL).device(),
@@ -740,6 +749,30 @@ pub const METHODS: &[Method] = &[
     m(CLOUD_BILLING_MEMBER_LIMITS_UPDATE).route(Cloud).hosted(),
     m(WATCH_WORKSPACE_CONTENT_ACCESS).stream().read(),
     m(CLOUD_WORKSPACES).route(Cloud).read().hosted().beta(),
+    m(CLOUD_LIST_PUBLICATIONS)
+        .route(Cloud)
+        .read()
+        .hosted()
+        .beta(),
+    m(CLOUD_LIST_PUBLICATION_VERSIONS)
+        .route(Cloud)
+        .read()
+        .hosted()
+        .beta(),
+    m(CLOUD_LIST_PREVIEWS).route(Cloud).read().hosted().beta(),
+    m(CLOUD_SET_PUBLICATION_VISIBILITY)
+        .route(Cloud)
+        .hosted()
+        .beta(),
+    m(CLOUD_UNPUBLISH_OUTPUT).route(Cloud).hosted().beta(),
+    m(CLOUD_ACTIVATE_PUBLICATION_VERSION)
+        .route(Cloud)
+        .hosted()
+        .beta(),
+    m(CLOUD_WAKE_PREVIEW).route(Cloud).hosted().beta(),
+    m(CLOUD_STOP_PREVIEW).route(Cloud).hosted().beta(),
+    m(CLOUD_CONFIGURE_PREVIEW).route(Cloud).hosted().beta(),
+    m(CLOUD_SET_PREVIEW_ACCESS).route(Cloud).hosted().beta(),
     m(CLOUD_HISTORY).route(Cloud).read().hosted().beta(),
     m(MACHINE_RESOURCES).read(),
     m(SSH_PREPARE),
@@ -1005,6 +1038,48 @@ pub const METHODS: &[Method] = &[
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn preview_and_publication_routes_preserve_delivery_and_activity_policy() {
+        for method in [LIST_PREVIEWS, LIST_PUBLICATIONS] {
+            let row = spec(method);
+            assert_eq!(row.route, Route::Device);
+            assert!(row.retryable_read());
+            assert!(!row.activity);
+        }
+        let publish = spec(PUBLISH_OUTPUT);
+        assert_eq!(publish.route, Route::Device);
+        assert_eq!(publish.admission, Admission::Filesystem);
+        assert_eq!(publish.forward_deadline(), Some(Duration::from_secs(900)));
+        for method in [PUBLISH_OUTPUT, CONFIGURE_PREVIEW, UNPUBLISH_OUTPUT] {
+            assert!(spec(method).activity);
+            assert!(!spec(method).retryable_read());
+            assert!(!spec(method).guest_blocked);
+        }
+        for method in [
+            CLOUD_LIST_PREVIEWS,
+            CLOUD_LIST_PUBLICATIONS,
+            CLOUD_LIST_PUBLICATION_VERSIONS,
+        ] {
+            let row = spec(method);
+            assert_eq!(row.route, Route::Cloud);
+            assert!(row.hosted && row.retryable_read());
+            assert!(!row.activity);
+        }
+        for method in [
+            CLOUD_SET_PREVIEW_ACCESS,
+            CLOUD_CONFIGURE_PREVIEW,
+            CLOUD_STOP_PREVIEW,
+            CLOUD_WAKE_PREVIEW,
+            CLOUD_SET_PUBLICATION_VISIBILITY,
+            CLOUD_UNPUBLISH_OUTPUT,
+            CLOUD_ACTIVATE_PUBLICATION_VERSION,
+        ] {
+            let row = spec(method);
+            assert_eq!(row.route, Route::Cloud);
+            assert!(row.hosted);
+            assert!(!row.retryable_read());
+        }
+    }
     use super::*;
     use serde_json::json;
 

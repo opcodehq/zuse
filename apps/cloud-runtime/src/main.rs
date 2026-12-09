@@ -702,6 +702,7 @@ async fn run() -> Result<()> {
         } else {
             core.rpc_service()
         };
+        let rpc = zuse_cloud_runtime::engine::CanonicalTaskRpc::with_publications(rpc, zuse_cloud_runtime::publications::RuntimePublisher::new(authority.clone(), updates.clone(), checkout.clone()));
         let rpc = zuse_cloud_runtime::engine::PreparationRpc::new(rpc, core.chat_runtime.clone(), directory.clone());
         // Moving a chat to a device: export only, through signed links.
         // A chat moving in waits for the project's checkout: the
@@ -1475,6 +1476,15 @@ async fn run() -> Result<()> {
             &cancel,
         )
         .await;
+        let preview_stop = cancel.child_token();
+        let preview_task = if bootstrap.extra.get("cloudPreviewsEnabled") == Some(&serde_json::Value::Bool(true)) {
+            let roots = vec![checkout.clone()];
+            core.previews.start(Arc::new(move || roots.clone()), None).await;
+            Some(tokio::spawn(zuse_cloud_runtime::previews::run(
+                core.previews.clone(), authority.clone(), updates.clone(),
+                directory.clone(), checkout.clone(), preview_stop.clone(),
+            )))
+        } else { None };
         let result = active::run(
             &core,
             &authority,
@@ -1491,8 +1501,11 @@ async fn run() -> Result<()> {
             resume_brokers.as_ref(),
             task_progress.as_ref(),
             runtime_updates.as_ref(),
+            bootstrap.extra.get("cloudPreviewsEnabled") == Some(&serde_json::Value::Bool(true)),
         )
         .await;
+        preview_stop.cancel();
+        if let Some(task) = preview_task { let _ = task.await; }
         drop(runtime_updates);
         drop(ipc_task);
         result

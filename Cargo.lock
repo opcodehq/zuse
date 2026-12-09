@@ -14915,6 +14915,7 @@ dependencies = [
  "zuse-doc",
  "zuse-engine",
  "zuse-handoff",
+ "zuse-preview",
  "zuse-protocol",
  "zuse-providers",
  "zuse-rpc",
@@ -15242,6 +15243,7 @@ version = "0.27.19"
 dependencies = [
  "anyhow",
  "async-trait",
+ "base64 0.22.1",
  "bytes",
  "chrono",
  "futures",

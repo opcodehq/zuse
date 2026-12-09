@@ -32,6 +32,9 @@ pub struct MembershipRole {
 pub trait Identity: Send + Sync {
     async fn verify(&self, token: &str) -> Result<Principal, ApiError>;
     async fn membership(&self, account: &str, organization: &str) -> Result<Membership, ApiError>;
+    async fn organization_members(&self, _organization: &str) -> Result<Vec<Membership>, ApiError> {
+        Err(ApiError::unavailable("organization_members_unavailable"))
+    }
     async fn organization_name(&self, organization: &str) -> Result<String, ApiError> {
         Ok(organization.to_owned())
     }
@@ -334,6 +337,51 @@ impl Identity for WorkosIdentity {
             return Err(ApiError::unavailable("workos_auth_invalid_response"));
         }
         Ok(account_label(&value))
+    }
+    async fn organization_members(&self, organization: &str) -> Result<Vec<Membership>, ApiError> {
+        let key = self
+            .api_key
+            .as_ref()
+            .ok_or_else(|| ApiError::unavailable("workos_auth_not_configured"))?;
+        let mut result = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..10 {
+            let mut request = self
+                .http
+                .get("https://api.workos.com/user_management/organization_memberships")
+                .query(&[("organization_id", organization), ("limit", "100")])
+                .bearer_auth(key);
+            if let Some(cursor) = &cursor {
+                request = request.query(&[("after", cursor)]);
+            }
+            let response = request
+                .send()
+                .await
+                .map_err(|_| ApiError::unavailable("workos_auth_unavailable"))?;
+            if !response.status().is_success() {
+                return Err(ApiError::unavailable("workos_auth_unavailable"));
+            }
+            let body: serde_json::Value = serde_json::from_slice(&bounded_body(response).await?)
+                .map_err(|_| ApiError::unavailable("workos_auth_invalid_response"))?;
+            let rows: Vec<Membership> = serde_json::from_value(body["data"].clone())
+                .map_err(|_| ApiError::unavailable("workos_auth_invalid_response"))?;
+            if rows.len() > 100 || rows.iter().any(|m| m.organization_id != organization) {
+                return Err(ApiError::unavailable("workos_auth_invalid_response"));
+            }
+            result.extend(rows.into_iter().filter(|m| m.status == "active"));
+            match body["list_metadata"]["after"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+            {
+                None => return Ok(result),
+                Some(next) if next.len() <= 256 && seen.insert(next.to_owned()) => {
+                    cursor = Some(next.into())
+                }
+                _ => return Err(ApiError::unavailable("workos_auth_invalid_response")),
+            }
+        }
+        Err(ApiError::unavailable("organization_members_limit"))
     }
     async fn membership(&self, account: &str, organization: &str) -> Result<Membership, ApiError> {
         let key = self

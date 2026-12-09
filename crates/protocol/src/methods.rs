@@ -312,6 +312,16 @@ pub const CLOUD_CREATE: &str = "CloudCreate";
 pub const CLOUD_ENVIRONMENT: &str = "CloudEnvironment";
 pub const CLOUD_RPC: &str = "CloudRpc";
 pub const CLOUD_WORKSPACES: &str = "CloudWorkspaces";
+pub const CLOUD_LIST_PUBLICATIONS: &str = "CloudListPublications";
+pub const CLOUD_SET_PUBLICATION_VISIBILITY: &str = "CloudSetPublicationVisibility";
+pub const CLOUD_UNPUBLISH_OUTPUT: &str = "CloudUnpublishOutput";
+pub const CLOUD_LIST_PUBLICATION_VERSIONS: &str = "CloudListPublicationVersions";
+pub const CLOUD_ACTIVATE_PUBLICATION_VERSION: &str = "CloudActivatePublicationVersion";
+pub const CLOUD_LIST_PREVIEWS: &str = "CloudListPreviews";
+pub const CLOUD_WAKE_PREVIEW: &str = "CloudWakePreview";
+pub const CLOUD_STOP_PREVIEW: &str = "CloudStopPreview";
+pub const CLOUD_CONFIGURE_PREVIEW: &str = "CloudConfigurePreview";
+pub const CLOUD_SET_PREVIEW_ACCESS: &str = "CloudSetPreviewAccess";
 pub const CLOUD_HISTORY: &str = "CloudHistory";
 /// CPU, memory and disk of the machine the engine runs on.
 pub const MACHINE_RESOURCES: &str = "MachineResources";
@@ -522,6 +532,13 @@ pub const SLACK_CHAT_LINK_UPDATE: &str = "SlackChatLinkUpdate";
 /// Unlink a chat from its Slack thread (`{chatId}`).
 pub const SLACK_CHAT_LINK_REMOVE: &str = "SlackChatLinkRemove";
 
+pub const PUBLISH_OUTPUT: &str = "PublishOutput";
+pub const LIST_PUBLICATIONS: &str = "ListPublications";
+pub const UNPUBLISH_OUTPUT: &str = "UnpublishOutput";
+
+pub const CONFIGURE_PREVIEW: &str = "ConfigurePreview";
+
+pub const LIST_PREVIEWS: &str = "ListPreviews";
 // Subscription-backed review runs, owned and executed by the addressed device.
 pub const START_CODE_REVIEW: &str = "StartCodeReview";
 pub const LIST_CODE_REVIEWS: &str = "ListCodeReviews";

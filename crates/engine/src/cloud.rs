@@ -13,6 +13,7 @@ pub mod launch;
 pub mod local_terminal;
 #[cfg(unix)]
 pub mod mirror;
+pub mod publications;
 mod recreation;
 mod repair;
 mod runtime_update;
@@ -1297,6 +1298,22 @@ impl CloudApi {
             self.syncs.hydrate(self, auth, &account)?;
         }
         let mut result = match method {
+            zuse_protocol::methods::CLOUD_LIST_PUBLICATIONS
+            | zuse_protocol::methods::CLOUD_SET_PUBLICATION_VISIBILITY
+            | zuse_protocol::methods::CLOUD_UNPUBLISH_OUTPUT
+            | zuse_protocol::methods::CLOUD_LIST_PUBLICATION_VERSIONS
+            | zuse_protocol::methods::CLOUD_ACTIVATE_PUBLICATION_VERSION
+            | zuse_protocol::methods::CLOUD_LIST_PREVIEWS
+            | zuse_protocol::methods::CLOUD_STOP_PREVIEW
+            | zuse_protocol::methods::CLOUD_WAKE_PREVIEW
+            | zuse_protocol::methods::CLOUD_CONFIGURE_PREVIEW
+            | zuse_protocol::methods::CLOUD_SET_PREVIEW_ACCESS => {
+                let data =
+                    publications::request(self, &token, organization.as_deref(), method, &params)
+                        .await?;
+                json!({"accountId":account,"data":data})
+            }
+
             zuse_protocol::methods::CLOUD_COMPUTER_CONTROL => {
                 // Computers are the signed-in person's in every scope; a
                 // workspace's chats are reached with its scope.

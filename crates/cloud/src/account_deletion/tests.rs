@@ -63,6 +63,37 @@ impl crate::objects::Objects for Objects {
     }
 }
 
+#[derive(Default)]
+struct PublicationObjects {
+    keys: Mutex<std::collections::BTreeMap<String, Vec<u8>>>,
+    fail: std::sync::atomic::AtomicBool,
+    purged: Mutex<Vec<String>>,
+}
+#[async_trait::async_trait]
+impl crate::objects::Objects for PublicationObjects {
+    async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, ApiError> {
+        Ok(self.keys.lock().unwrap().get(key).cloned())
+    }
+    async fn put(&self, key: &str, bytes: &[u8]) -> Result<(), ApiError> {
+        self.keys.lock().unwrap().insert(key.into(), bytes.into());
+        Ok(())
+    }
+    fn supports_purge(&self) -> bool {
+        true
+    }
+    async fn purge_prefix(&self, prefix: &str) -> Result<bool, ApiError> {
+        self.purged.lock().unwrap().push(prefix.into());
+        if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(ApiError::unavailable("publication_fixture_unavailable"));
+        }
+        assert!(prefix.starts_with("publications/"));
+        let mut keys = self.keys.lock().unwrap();
+        let existed = keys.keys().any(|key| key.starts_with(prefix));
+        keys.retain(|key, _| !key.starts_with(prefix));
+        Ok(!existed)
+    }
+}
+
 struct Fixture {
     admin: PgPool,
     schema: String,
@@ -70,6 +101,7 @@ struct Fixture {
     people: Arc<People>,
     state: AppState,
     deletions: Arc<AccountDeletions>,
+    publication_objects: Arc<PublicationObjects>,
 }
 impl Fixture {
     /// Every migration, so a new table is seen by these tests on the day it is added.
@@ -117,12 +149,16 @@ impl Fixture {
         }
         let key = ed25519_dalek::SigningKey::from_bytes(&[71; 32]);
         let jwk = json!({"kty":"OKP","crv":"Ed25519","d":URL_SAFE_NO_PAD.encode([71;32]),"x":URL_SAFE_NO_PAD.encode(key.verifying_key().as_bytes())});
-        let runtime = crate::runtime::RuntimeControl::from_pool(
+        let mut runtime = crate::runtime::RuntimeControl::from_pool(
             pool.clone(),
             MasterKey::parse(&URL_SAFE_NO_PAD.encode([72; 32])).unwrap(),
             TicketSigner::from_jwk(&jwk.to_string(), "https://api.example.test").unwrap(),
         )
         .with_transcript_objects(Arc::new(Objects));
+        let publication_objects = Arc::new(PublicationObjects::default());
+        runtime.publications = Some(crate::publications::Config::for_test(
+            publication_objects.clone(),
+        ));
         let deletions = AccountDeletions::open(pool.clone()).await.unwrap().unwrap();
         let people = Arc::new(People::default());
         let mut store = Store::from_pool(pool.clone());
@@ -142,6 +178,7 @@ impl Fixture {
             people,
             state,
             deletions,
+            publication_objects,
         }
     }
     async fn close(self) {
@@ -244,10 +281,13 @@ async fn every_account_table_is_deleted_or_kept_on_purpose() {
         assert!(!KEPT.contains(table), "{table} is both deleted and kept");
         // Tables added after 0065 grant the app role DELETE in their own
         // migration.
-        let later = [(
-            "zuse_rust_provider_connections",
-            include_str!("../../migrations/0067_provider_connections.sql"),
-        )];
+        let later = [
+            (
+                "zuse_rust_provider_connections",
+                include_str!("../../migrations/0067_provider_connections.sql"),
+            ),
+            ("zuse_rust_publications", crate::publications::MIGRATION),
+        ];
         let workspace_installer = include_str!("../../../../infra/cloud/database.py");
         let granted_by_workspace_installer = table.starts_with("zuse_workspace_")
             && workspace_installer.contains(r"tablename LIKE 'zuse\\_workspace\\_%'");
@@ -272,7 +312,12 @@ async fn rows_are_deleted_before_the_rows_they_reference() {
         .bind(&f.schema).fetch_all(&f.pool).await.unwrap();
     let place = |table: &str| {
         // Deleted through its request, ahead of both lists.
-        if table == "zuse_rust_project_preparation_keys" {
+        if matches!(
+            table,
+            "zuse_rust_project_preparation_keys"
+                | "zuse_rust_publication_versions"
+                | "zuse_rust_publication_audit"
+        ) {
             return Some((0, 0));
         }
         let index = |list: &[(&str, &str)]| {
@@ -601,5 +646,241 @@ async fn a_paying_account_keeps_its_sign_in_until_the_subscription_ends() {
         Some("billing_provider_unavailable")
     );
     assert!(f.people.deleted.lock().unwrap().is_empty());
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn publications_are_revoked_immediately_and_purged_after_upload_grants_expire() {
+    use std::sync::atomic::Ordering;
+    let f = Fixture::new().await;
+    let publication = uuid::Uuid::new_v4().to_string();
+    let bob = uuid::Uuid::new_v4().to_string();
+    let team = uuid::Uuid::new_v4().to_string();
+    for (id, owner) in [
+        (&publication, "user-alice"),
+        (&bob, "user-bob"),
+        (&team, "organization:team"),
+    ] {
+        sqlx::query("INSERT INTO zuse_rust_publications(publication_id,owner_id,workspace_id,source_policy,name,hostname,access_audience,access_team_domain,recipients,visibility,state,active_version_id,created_at,updated_at) VALUES($1,$2,'retired-workspace','{}','Report',$3,'audience','https://team.cloudflareaccess.com','[\"user-alice\"]','private','active',$1,1,1)").bind(id).bind(owner).bind(format!("p-{id}.publish.example")).execute(&f.pool).await.unwrap();
+        sqlx::query("INSERT INTO zuse_rust_publication_versions(version_id,publication_id,request_id,fingerprint,manifest,size_bytes,base_revision,state,created_at) VALUES($1,$1,$1,'digest',$2,5,1,'committed',1)").bind(id).bind(json!([{"path":"report.pdf","sha256":"a".repeat(64),"size":5,"contentType":"application/pdf"}])).execute(&f.pool).await.unwrap();
+        sqlx::query("INSERT INTO zuse_rust_publication_audit(publication_id,request_id,action,fingerprint,actor_id,revision,result,created_at) VALUES($1,$1,'commit','digest',$2,1,'{}',1)").bind(id).bind(owner).execute(&f.pool).await.unwrap();
+        f.publication_objects.keys.lock().unwrap().insert(
+            format!("publications/{id}/versions/{id}/0"),
+            b"bytes".to_vec(),
+        );
+    }
+    sqlx::query("UPDATE zuse_rust_publications SET visibility='public' WHERE publication_id=$1")
+        .bind(&publication)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let runtime = f.state.runtime.as_ref().unwrap();
+    let host = format!("p-{publication}.publish.example");
+    assert_eq!(
+        runtime.publication_resolve(&host, "/").await.unwrap()["visibility"],
+        "public"
+    );
+    let authorize = || {
+        Request::builder()
+            .method("POST")
+            .uri("/v1/cloud/publications/authorize")
+            .header(
+                "authorization",
+                "Bearer service-token-000000000000000000000000000",
+            )
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"publicationId":bob,"actorId":"user-alice"}).to_string(),
+            ))
+            .unwrap()
+    };
+    assert_eq!(
+        crate::routes::router(f.state.clone(), vec![])
+            .oneshot(authorize())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    let requested = now();
+    f.deletions
+        .request(&f.state, "user-alice", requested)
+        .await
+        .unwrap();
+    let deadline: i64 = sqlx::query_scalar(
+        "SELECT upload_expires_at FROM zuse_rust_publications WHERE publication_id=$1",
+    )
+    .bind(&publication)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        deadline,
+        requested + i64::from(zuse_protocol::cloud_assets::LINK_EXPIRES_SECS) * 1000
+    );
+    f.deletions
+        .request(&f.state, "user-alice", requested + 5000)
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT upload_expires_at FROM zuse_rust_publications WHERE publication_id=$1"
+        )
+        .bind(&publication)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap(),
+        deadline,
+        "retry does not extend upload-grant settlement forever"
+    );
+    assert!(runtime.publication_resolve(&host, "/").await.is_err());
+    assert_eq!(
+        crate::routes::router(f.state.clone(), vec![])
+            .oneshot(authorize())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN,
+        "a recipient's old Access JWT does not survive their deletion request"
+    );
+    // Recreate the effect of a transaction admitted before account deletion.
+    sqlx::query("UPDATE zuse_rust_publications SET state='active' WHERE publication_id=$1")
+        .bind(&publication)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        runtime
+            .publication_resolve(&host, "/")
+            .await
+            .unwrap_err()
+            .code,
+        DELETED
+    );
+    assert_eq!(
+        runtime
+            .publication_authorization_row(&publication)
+            .await
+            .unwrap_err()
+            .code,
+        DELETED
+    );
+    assert_eq!(
+        runtime
+            .publication_activate(
+                &personal("user-alice"),
+                &publication,
+                zuse_protocol::publications::ActivateRequest {
+                    version_id: publication.clone(),
+                    request_id: uuid::Uuid::new_v4().to_string(),
+                    expected_revision: 2
+                }
+            )
+            .await
+            .unwrap_err()
+            .code,
+        DELETED
+    );
+    assert_eq!(
+        f.deletions
+            .finish("user-alice", deadline)
+            .await
+            .unwrap_err()
+            .code,
+        "publication_cleanup_pending"
+    );
+    assert!(
+        !f.deletions
+            .remove_publications(&f.state, "user-alice", deadline - 1)
+            .await
+            .unwrap()
+    );
+    assert!(f.publication_objects.purged.lock().unwrap().is_empty());
+    // A previously issued conditional PUT can finish during its remaining lease.
+    f.publication_objects.keys.lock().unwrap().insert(
+        format!("publications/{publication}/versions/{publication}/1"),
+        b"late upload".to_vec(),
+    );
+    let settled = deadline + SETTLE_MS;
+    assert!(
+        !f.deletions
+            .remove_publications(&f.state, "user-alice", settled - 1)
+            .await
+            .unwrap()
+    );
+    f.publication_objects.fail.store(true, Ordering::SeqCst);
+    assert_eq!(
+        f.deletions
+            .remove_publications(&f.state, "user-alice", settled)
+            .await
+            .unwrap_err()
+            .code,
+        "publication_fixture_unavailable"
+    );
+    assert_eq!(
+        f.count("SELECT count(*) FROM zuse_rust_publications WHERE owner_id='user-alice'")
+            .await,
+        1
+    );
+    f.publication_objects.fail.store(false, Ordering::SeqCst);
+    assert!(
+        !f.deletions
+            .remove_publications(&f.state, "user-alice", settled)
+            .await
+            .unwrap(),
+        "the first purge only deletes a bounded page"
+    );
+    assert!(
+        f.deletions
+            .remove_publications(&f.state, "user-alice", settled)
+            .await
+            .unwrap(),
+        "a subsequent empty listing proves completion"
+    );
+    assert_eq!(
+        f.count("SELECT count(*) FROM zuse_rust_publications WHERE owner_id='user-alice'")
+            .await,
+        0
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM zuse_rust_publication_versions WHERE publication_id=$1"
+        )
+        .bind(&publication)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM zuse_rust_publication_audit WHERE publication_id=$1"
+        )
+        .bind(&publication)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        f.publication_objects.keys.lock().unwrap().len(),
+        2,
+        "another person and the organization retain their bytes"
+    );
+    assert!(
+        f.publication_objects
+            .purged
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|prefix| prefix == &format!("publications/{publication}/"))
+    );
+    f.deletions.finish("user-alice", settled).await.unwrap();
+    assert_eq!(
+        f.count("SELECT count(*) FROM zuse_rust_account_deletions WHERE completed_at IS NOT NULL")
+            .await,
+        1
+    );
     f.close().await;
 }

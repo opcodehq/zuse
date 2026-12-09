@@ -54,3 +54,5 @@ pub mod images;
 pub mod hosted_browser;
 pub mod plugins;
 pub mod slack;
+
+pub mod publications;
