@@ -580,6 +580,35 @@ pub fn render_toaster(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         let action = toast.action.clone();
         let compact = kind == ToastKind::Error && action.is_some();
         let title = action.as_ref().and_then(|action| action.title);
+        // A plain notice's action (Undo) sits on its row; an error's goes
+        // under the message it recovers from.
+        let mut action_button = action.map(|action| {
+            div()
+                .id(("toast-action", id as usize))
+                .debug_selector(move || format!("toast-action-{id}").into())
+                .flex_none()
+                .h(px(26.0))
+                .px(px(10.0))
+                .flex()
+                .items_center()
+                .whitespace_nowrap()
+                .rounded(px(7.0))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.text_strong)
+                .bg(crate::theme::wash(0.07))
+                .hover(|style| style.bg(crate::theme::wash(0.13)))
+                .cursor_pointer()
+                .role(gpui::Role::Button)
+                .aria_label(action.label.clone())
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    dismiss(id, cx);
+                    (action.run)(window, cx);
+                })
+                .child(action.label.clone())
+                .into_any_element()
+        });
         let content = div()
             .id(("toast-content", id as usize))
             .w_full()
@@ -589,9 +618,9 @@ pub fn render_toaster(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
             .gap(px(10.0))
             .px(px(14.0))
             .py(px(13.0))
-            .when(compact, |view| {
-                view.items_start().gap(px(8.0)).px(px(10.0)).py(px(9.0))
-            })
+            // Errors usually wrap: give the two lines more room.
+            .when(kind == ToastKind::Error, |view| view.py(px(15.0)))
+            .when(compact, |view| view.items_start().py(px(12.0)))
             .text_size(crate::typography::text_sm())
             .text_color(theme.text)
             .child(
@@ -622,9 +651,9 @@ pub fn render_toaster(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
                         div()
                             .id(("toast-message", id as usize))
                             .debug_selector(move || format!("toast-message-{id}").into())
+                            .line_height(px(21.0))
                             .when(compact, |view| {
-                                view.line_height(px(20.0))
-                                    .line_clamp(2)
+                                view.line_clamp(2)
                                     .text_ellipsis()
                                     .tip_above(message.clone())
                             })
@@ -635,43 +664,15 @@ pub fn render_toaster(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
                             })
                             .child(message.clone()),
                     )
-                    .when_some(action, |view, action| {
-                        view.child(
-                            div().mt(px(if compact { 6.0 } else { 10.0 })).flex().child(
-                                crate::popover::btn_ghost(
-                                    &theme,
-                                    &action.label,
-                                    format!("toast-action-{id}"),
-                                )
-                                .id(("toast-action", id as usize))
-                                .debug_selector(move || format!("toast-action-{id}").into())
-                                .when(compact, |button| {
-                                    button
-                                        .h(px(24.0))
-                                        .px(px(8.0))
-                                        .py_0()
-                                        .flex()
-                                        .items_center()
-                                        .whitespace_nowrap()
-                                        .rounded(px(5.0))
-                                })
-                                .role(gpui::Role::Button)
-                                .aria_label(action.label.clone())
-                                .text_color(theme.danger)
-                                .border_1()
-                                .border_color(theme.danger.opacity(0.25))
-                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                    cx.stop_propagation()
-                                })
-                                .on_click(move |_, window, cx| {
-                                    cx.stop_propagation();
-                                    dismiss(id, cx);
-                                    (action.run)(window, cx);
-                                }),
-                            ),
+                    .when(compact, |view| {
+                        view.children(
+                            action_button
+                                .take()
+                                .map(|button| div().mt(px(10.0)).flex().child(button)),
                         )
                     }),
             )
+            .children(action_button)
             .child(
                 div()
                     .id(("toast-dismiss", id as usize))
