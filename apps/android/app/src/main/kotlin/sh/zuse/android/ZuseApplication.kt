@@ -9,6 +9,7 @@ class ZuseApplication : Application() {
         AIConsent.init(this)
         NewChatMemory.init(this)
         registerPullRequestPanes()
+        registerZapperPanes()
         sh.zuse.core.PairedNetwork.routesDirectory = filesDir.resolve("paired-routes").path
     }
 

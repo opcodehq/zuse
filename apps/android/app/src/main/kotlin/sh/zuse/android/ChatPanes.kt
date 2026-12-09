@@ -336,8 +336,10 @@ private fun PaneSelection(scope: ChatPaneScope) {
         terminals =
             client?.let { runCatching { TerminalClient(it).list(scope.chatId) }.getOrNull() } ?: emptyList()
     }
+    // A Zapper's conversation has no checkout of its own to review.
+    val zapperChat = workspace.zappers.keepsChat(scope.chatId)
     val tiles = buildList {
-        if (workspace.connected) add(ChatPaneTile(ChatPaneKind.Changes, "Changes"))
+        if (workspace.connected && !zapperChat) add(ChatPaneTile(ChatPaneKind.Changes, "Changes"))
         // Terminals and files need the current engine protocol.
         if (client != null) {
             add(ChatPaneTile(ChatPaneKind.Terminal, "Terminals", terminals.size.takeIf { it > 0 }))
@@ -350,7 +352,8 @@ private fun PaneSelection(scope: ChatPaneScope) {
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
     ) {
-        if (workspace.addsSessions) {
+        // A Zapper's conversation is its only session.
+        if (workspace.addsSessions && !zapperChat) {
             item("new-session") {
                 val adding = scope.chatId in scope.store.addingSession
                 PaneTile(

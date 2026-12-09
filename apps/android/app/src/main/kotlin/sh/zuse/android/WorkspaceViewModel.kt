@@ -214,6 +214,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     /** The open computer's pull requests, read through its own GitHub CLI. */
     val pullRequests = PullRequestStore(this)
 
+    /** The open computer's Zappers, their issues and Drive, and the commands that change them. */
+    val zappers = ZapperStore(this)
+
     private var connectionJob: Job? = null
     private var timelineJob: Job? = null
     private var diffJob: Job? = null
@@ -601,7 +604,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         fun add(target: Source, projects: List<Project>, chats: List<Session>, archived: Boolean = false) {
             val key = placeKey(target)
             val label = placeLabel(target)
-            chats.forEach { chat ->
+            // Zapper conversations and their threads live under the Zapper, not in a project.
+            chats.filterNot { zappers.keepsChat(it.id) }.forEach { chat ->
                 val project =
                     projects
                         .firstOrNull { it.id == chat.projectId }
@@ -738,6 +742,13 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             selectedProject = projects.firstOrNull { it.id == session.projectId }
             selectSession(session)
         } else openInboxChat(inbox.target, session)
+    }
+
+    /** Opens a chat that sits outside the project lists, like a Zapper's conversation or thread. */
+    fun openListedElsewhere(session: Session) {
+        newChatOpen = false
+        projects.firstOrNull { it.id == session.projectId }?.let { selectedProject = it }
+        selectSession(session)
     }
 
     /** A new chat being written in the chat screen; nothing exists on a host until it is sent. */
@@ -1252,6 +1263,11 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                                         // A new cloud chat's session is on its computer, not listed yet.
                                         ?: if (source is Source.Cloud)
                                             CanonicalWorkspace(client).session(selected.id)
+                                        // Zapper conversations aren't in the project lists.
+                                        else if (ZapperMembership.keepsChat(selected.id, members = zappers.members) ||
+                                            ZapperProtocol.coordinatorPrefixes.any { selected.id.startsWith(it) }
+                                        )
+                                            runCatching { CanonicalWorkspace(client).session(selected.id) }.getOrNull()
                                         else null
                                 else selected
                             if (restored != null) selectSession(restored)

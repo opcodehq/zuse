@@ -104,19 +104,14 @@ internal fun HomePane(
                             )
                     }
                 HomeTab.More ->
-                    MoreHome(workspace, onSettings, onComputers, openUri) {
-                        workspace.archiveFilter = ArchiveFilter.Archived
-                        workspace.loadArchivedChats()
-                        tab = HomeTab.Chats
+                    ZapperStack(workspace, { depth = it }) { push ->
+                        MoreHome(workspace, onSettings, onComputers, openUri, { push(ZapperRoute.Issues) }) {
+                            workspace.archiveFilter = ArchiveFilter.Archived
+                            workspace.loadArchivedChats()
+                            tab = HomeTab.Chats
+                        }
                     }
-                HomeTab.Zappers ->
-                    WorkspaceBrowse(
-                        workspace,
-                        zappers = true,
-                        openUri = openUri,
-                        onOpen = onOpen,
-                        onPair = onPair,
-                    )
+                HomeTab.Zappers -> ZappersTab(workspace, onPair) { depth = it }
                 HomeTab.PRs -> PullRequestsTab(workspace, onPair) { depth = it }
             }
         }
@@ -283,6 +278,7 @@ private fun MoreHome(
     settings: (String) -> Unit,
     computers: () -> Unit,
     openUri: (Uri) -> Unit,
+    issues: () -> Unit,
     archived: () -> Unit,
 ) {
     val appearance = LocalNativeAppearance.current
@@ -330,7 +326,24 @@ private fun MoreHome(
                     )
                 }
             }
-            MoreGroup { MoreLink(Icons.Outlined.Computer, "Computers", computers) }
+            MoreGroup {
+                val waiting =
+                    workspace.zappers.zappers.sumOf { zapper ->
+                        zapper.issues.count { it.details.status == ZapperIssueStatus.NeedsYou }
+                    }
+                MoreLink(
+                    Icons.Outlined.Adjust,
+                    "Issues",
+                    issues,
+                    value = waiting.takeIf { it > 0 }?.let { "$it waiting" },
+                )
+                HorizontalDivider(
+                    Modifier.padding(start = 50.dp),
+                    thickness = .5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                )
+                MoreLink(Icons.Outlined.Computer, "Computers", computers)
+            }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     "Settings",
