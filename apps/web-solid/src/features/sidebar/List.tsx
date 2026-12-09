@@ -369,7 +369,7 @@ export function List(props: { scroller: () => HTMLElement | undefined; margin: n
           }}
         </For>
       </div>
-      <RowHover list={() => scroller} />
+      <RowHover list={props.scroller} />
     </div>
   );
 }
