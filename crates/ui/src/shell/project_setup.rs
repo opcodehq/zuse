@@ -86,11 +86,15 @@ impl Shell {
         let events = [&query, &name, &parent, &url]
             .into_iter()
             .map(|input| {
-                cx.subscribe(input, |this: &mut Shell, _, event, cx| {
+                cx.subscribe(input, |this: &mut Shell, input, event, cx| {
                     if matches!(event, ComposerInputEvent::Edited) {
                         if let Some(setup) = &mut this.project_setup {
-                            setup.active = 0;
-                            setup.navigating = false;
+                            // Only typing in the header moves the highlight; a
+                            // field reset by a computer pick must not.
+                            if Self::project_header_input(setup) == &input {
+                                setup.active = 0;
+                                setup.navigating = false;
+                            }
                             setup.error = None;
                         }
                         cx.notify();
@@ -1607,6 +1611,36 @@ fn repository_label(url: &str) -> String {
 impl Shell {
     /// Deterministic project surfaces for the isolated native fixture.
     pub fn fixture_open_project_setup(&mut self, mode: &str, cx: &mut Context<Self>) {
+        if mode.starts_with("computer") {
+            // Another computer is online with its own projects.
+            self.state.update(cx, |state, cx| {
+                if let Some(device) = state.devices.iter_mut().find(|d| d.id == "remote") {
+                    device.last_seen_at = Some(Utc::now());
+                }
+                for (id, path) in [("api", "/srv/acme/api"), ("website", "/srv/acme/website")] {
+                    let mut space = state.spaces[0].clone();
+                    space.id = id.into();
+                    space.device_id = "remote".into();
+                    space.path = path.into();
+                    space.name = None;
+                    state.spaces.push(space);
+                }
+                cx.notify();
+            });
+            self.open_project_setup(None, cx);
+            let remote = self
+                .state
+                .read(cx)
+                .devices
+                .iter()
+                .find(|d| d.id == "remote")
+                .cloned();
+            if let (Some(remote), "computer-remote") = (remote, mode) {
+                self.project_pick_host(remote, cx);
+            }
+            cx.notify();
+            return;
+        }
         if mode == "folder" {
             self.open_project_setup(None, cx);
             self.project_open_folder(None, cx);
@@ -1800,6 +1834,11 @@ mod tests {
                 );
 
                 shell.project_pick_action(remote, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
                 let setup = shell.project_setup.as_ref().unwrap();
                 assert_eq!(setup.device.as_ref().unwrap().id, "there");
                 let rows = shell.project_action_rows(cx);
