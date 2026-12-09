@@ -105,6 +105,7 @@ class Vault(context: Context) {
         identity: String,
         body: kotlinx.serialization.json.JsonObject,
         prompt: String? = null,
+        id: String? = null,
     ): kotlinx.serialization.json.JsonElement {
         val stored = readUnsafe(identity)?.let(WireJson::parseToJsonElement)
         require(stored == null || stored.field("body") == body) {
@@ -112,7 +113,7 @@ class Vault(context: Context) {
         }
         return stored
             ?: obj(
-                    "id" to java.util.UUID.randomUUID().toString().json(),
+                    "id" to (id ?: java.util.UUID.randomUUID().toString()).json(),
                     "body" to body,
                     "prompt" to prompt?.json(),
                 )
@@ -123,8 +124,9 @@ class Vault(context: Context) {
         identity: String,
         body: kotlinx.serialization.json.JsonObject,
         idField: String = "idempotencyKey",
+        id: String? = null,
     ): kotlinx.serialization.json.JsonObject = storage {
-        val record = prepareIntentUnsafe(identity, body)
+        val record = prepareIntentUnsafe(identity, body, id = id)
         kotlinx.serialization.json.JsonObject(
             body + (idField to requireNotNull(record.text("id")).json())
         )

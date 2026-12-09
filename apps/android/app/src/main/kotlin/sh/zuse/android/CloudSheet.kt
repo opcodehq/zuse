@@ -3,6 +3,8 @@
 package sh.zuse.android
 
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -12,6 +14,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -57,18 +60,44 @@ fun CloudSheet(
     cloud: CloudViewModel = viewModel(),
 ) {
     var tab by rememberSaveable { mutableStateOf(0) }
+    val memory = NewChatMemory.choices
     var project by rememberSaveable { mutableStateOf("") }
-    var provider by rememberSaveable { mutableStateOf("") }
-    var size by rememberSaveable { mutableStateOf("") }
-    var agent by rememberSaveable { mutableStateOf("") }
-    var model by rememberSaveable { mutableStateOf("") }
+    var size by rememberSaveable { mutableStateOf(memory.size.orEmpty()) }
+    var agent by rememberSaveable { mutableStateOf(memory.agent.orEmpty()) }
+    var model by rememberSaveable { mutableStateOf(memory.model.orEmpty()) }
+    var reasoning by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var access by rememberSaveable { mutableStateOf(memory.access ?: AccessLevel.ASK) }
+    var branch by rememberSaveable { mutableStateOf("") }
+    var message by rememberSaveable { mutableStateOf("") }
+    var files by remember { mutableStateOf<List<CloudViewModel.LaunchFile>>(emptyList()) }
+    var modelMenu by remember { mutableStateOf(false) }
     var repository by rememberSaveable { mutableStateOf("") }
-    var branch by rememberSaveable { mutableStateOf("main") }
+    var repositoryBranch by rememberSaveable { mutableStateOf("main") }
     var privateRepo by rememberSaveable { mutableStateOf(true) }
     var addRepository by rememberSaveable { mutableStateOf(false) }
     var credentialProvider by rememberSaveable { mutableStateOf("claude") }
     var method by rememberSaveable { mutableStateOf("api-key") }
     var credential by remember { mutableStateOf("") }
+    val context = LocalContext.current
+    val picker =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            files =
+                files +
+                    uris.map { uri ->
+                        val name =
+                            context.contentResolver
+                                .query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                                ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "File"
+                        CloudViewModel.LaunchFile(java.util.UUID.randomUUID().toString(), uri, name)
+                    }
+        }
+    val pending = cloud.pendingLaunch != kotlinx.serialization.json.JsonNull
+    val runtimeMode = if (access in AccessLevel.choices(agent)) access else AccessLevel.ASK
+    val selectedProject = cloud.projects.firstOrNull { it.projectId == project }
+    val options = cloud.options
+    val needsConnection =
+        options?.requiresConnection == true && agent.isNotEmpty() && options.connection(agent) == null
+    val blocker = cloud.providerProblem ?: options?.allocationProblem
     LaunchedEffect(Unit) { cloud.load() }
     // Sign-in polling pauses while the app is in the background or the sheet is closed.
     LifecycleStartEffect(cloud) {
@@ -78,30 +107,41 @@ fun CloudSheet(
     LaunchedEffect(cloud.pendingRepository) {
         if (cloud.pendingRepository != kotlinx.serialization.json.JsonNull) {
             repository = cloud.pendingRepository.text("repositoryUrl").orEmpty()
-            branch = cloud.pendingRepository.text("defaultBranch") ?: "main"
+            repositoryBranch = cloud.pendingRepository.text("defaultBranch") ?: "main"
             privateRepo = cloud.pendingRepository.text("visibility") != "public"
             addRepository = true
         }
     }
+    // A message that didn't go through comes back with its choices, to send again.
     LaunchedEffect(cloud.pendingLaunch) {
-        if (cloud.pendingLaunch != kotlinx.serialization.json.JsonNull) {
-            val pending = cloud.pendingLaunch
-            project = pending.text("projectId").orEmpty()
-            provider = pending.text("providerId").orEmpty()
-            size = pending.text("sizeId").orEmpty()
-            agent = pending.text("agent").orEmpty()
-            model = pending.text("model").orEmpty()
-        }
+        val request = CloudWorkspaceCreateRequest.parse(cloud.pendingLaunch) ?: return@LaunchedEffect
+        project = request.projectId
+        size = request.sizeId.orEmpty()
+        agent = request.agent
+        model = request.model
+        reasoning = request.reasoning?.let { mapOf("reasoning" to it) }.orEmpty()
+        branch = request.baseRef.removePrefix("refs/heads/")
+        message = request.firstMessage?.takeIf { it != CloudLaunchFiles.FILES_ONLY }.orEmpty()
     }
-    LaunchedEffect(cloud.providers) {
-        if (provider.isEmpty())
-            provider = cloud.providers.firstOrNull()?.text("providerId").orEmpty()
+    // The repository used last, while it is still offered.
+    LaunchedEffect(cloud.projects) {
+        if (pending || cloud.projects.any { it.projectId == project }) return@LaunchedEffect
+        project =
+            NewChatMemory.choices.project(
+                cloud.projects.map { it.projectId to it.repository },
+                NewChatChoices.CLOUD_PLACE,
+            ) ?: cloud.projects.singleOrNull()?.projectId.orEmpty()
     }
-    LaunchedEffect(cloud.agents) {
-        if (agent.isEmpty()) {
-            agent = cloud.agents.firstOrNull()?.provider.orEmpty()
-            model = cloud.agents.firstOrNull()?.id.orEmpty()
-        }
+    LaunchedEffect(project) { if (!pending) branch = selectedProject?.defaultBranch.orEmpty() }
+    // The last agent and model, when that agent can start right away.
+    LaunchedEffect(cloud.catalog) {
+        if (pending || cloud.catalog.isEmpty()) return@LaunchedEffect
+        val usable = { id: String -> options?.requiresConnection != true || options.connection(id) != null }
+        if (cloud.catalog.none { it.id == agent })
+            agent = NewChatMemory.choices.agent(cloud.catalog, usable)?.id.orEmpty()
+        val provider = cloud.catalog.firstOrNull { it.id == agent } ?: return@LaunchedEffect
+        if (provider.models.none { it.id == model }) model = NewChatMemory.choices.model(provider)
+        reasoning = NewChatMemory.choices.options(provider, model)
     }
     ModalBottomSheet(
         onDismissRequest = { if (!cloud.busy) onClose() },
@@ -144,113 +184,169 @@ fun CloudSheet(
                     )
                 }
                 if (tab == 0) {
+                    if (cloud.uploading) Notice("Adding files…")
+                    if (needsConnection) Notice(cloud.connectHint(agent), Icons.Outlined.Computer)
+                    blocker?.let { Notice(it, Icons.Outlined.WarningAmber) }
+                    if (pending && !cloud.busy)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "Your last message didn’t go through. Send it again?",
+                                Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            TextButton({ cloud.discardLaunch() }) { Text("Discard") }
+                        }
+                    val labels =
+                        RepositoryNames.labels(
+                            cloud.projects.map { RepositoryNames.Entry(it.displayName, it.repository) }
+                        )
                     CloudPicker(
                         "Repository",
                         project,
-                        cloud.projects.mapNotNull {
-                            it.text("projectId")?.let { id -> id to (it.text("displayName") ?: id) }
-                        },
+                        cloud.projects.zip(labels).map { (row, label) -> row.projectId to label },
                     ) {
+                        if (pending) return@CloudPicker
                         project = it
+                        cloud.projects.firstOrNull { row -> row.projectId == it }?.let { row ->
+                            NewChatMemory.update { choices ->
+                                choices.pick(row.projectId, row.repository, NewChatChoices.CLOUD_PLACE)
+                            }
+                        }
                     }
                     TextButton(onClick = { addRepository = !addRepository }) {
                         Text("Connect a repository")
                     }
                     if (addRepository) {
                         CompactField("Repository URL", repository, { repository = it })
-                        CompactField("Default branch", branch, { branch = it })
+                        CompactField("Default branch", repositoryBranch, { repositoryBranch = it })
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(privateRepo, { privateRepo = it })
                             Text("Private repository", style = MaterialTheme.typography.bodySmall)
                         }
                         CompactAction(
                             "Connect repository",
-                            !cloud.busy && repository.isNotBlank() && branch.isNotBlank(),
+                            !cloud.busy && repository.isNotBlank() && repositoryBranch.isNotBlank(),
                         ) {
-                            cloud.connectRepository(repository, branch, privateRepo) {
+                            cloud.connectRepository(repository, repositoryBranch, privateRepo) {
                                 project = it
                                 repository = ""
                                 addRepository = false
                             }
                         }
                     }
-                    CloudPicker(
-                        "Cloud provider",
-                        provider,
-                        cloud.providers.mapNotNull {
-                            it.text("providerId")?.let { id ->
-                                id to (it.text("displayName") ?: id)
-                            }
-                        },
-                    ) {
-                        provider = it
-                        size = ""
-                    }
-                    val sizes =
-                        cloud.providers
-                            .firstOrNull { it.text("providerId") == provider }
-                            ?.array("sizes")
-                            .orEmpty()
-                    CloudPicker(
-                        "Size",
-                        size,
-                        listOf("" to "Default size") +
-                            sizes.mapNotNull {
-                                it.text("sizeId")?.let { id ->
-                                    id to (it.text("displayName") ?: id)
-                                }
-                            },
-                    ) {
-                        size = it
-                    }
-                    CloudPicker(
-                        "Agent",
-                        agent,
-                        cloud.agents
-                            .map { it.provider }
-                            .distinct()
-                            .map { it to it.replaceFirstChar(Char::uppercaseChar) },
-                    ) {
-                        agent = it
-                        model =
-                            cloud.agents
-                                .firstOrNull { choice -> choice.provider == it }
-                                ?.id
-                                .orEmpty()
-                    }
-                    CloudPicker(
-                        "Model",
-                        model,
-                        cloud.agents.filter { it.provider == agent }.map { it.id to it.name },
-                    ) {
-                        model = it
-                    }
-                    if (cloud.agents.isEmpty())
-                        TextButton(onClick = { tab = 1 }) {
-                            Text("Connect an agent to start a cloud chat")
+                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                        Text(
+                            "Agent and model",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        ModelTrigger(
+                            listOfNotNull(
+                                    modelLabel(cloud.catalog, agent, model),
+                                    reasoningLabel(cloud.catalog, agent, model, reasoning),
+                                )
+                                .joinToString(" · "),
+                            !pending && cloud.catalog.isNotEmpty(),
+                        ) {
+                            modelMenu = true
                         }
+                    }
+                    CloudPicker(
+                        "Permissions",
+                        runtimeMode,
+                        AccessLevel.choices(agent).map { it to AccessLevel.label(it) },
+                    ) {
+                        if (pending) return@CloudPicker
+                        access = it
+                        NewChatMemory.update { choices -> choices.copy(access = it) }
+                    }
+                    val sizes = options?.sizeChoices(cloud.provider).orEmpty()
+                    if (sizes.size > 1) {
+                        val resolved = options?.size(cloud.provider, size.ifEmpty { null })?.getOrNull()
+                        CloudPicker(
+                            "Computer",
+                            resolved ?: size,
+                            sizes.map { choice ->
+                                choice.id to
+                                    (if (options?.planSizes?.isNotEmpty() == true) choice.label
+                                    else "${choice.label} · ${choice.vcpus} vCPU · ${choice.memoryMib / 1024} GB") +
+                                        (if (!choice.available)
+                                            choice.requiresPlan?.let { " · needs ${CloudErrorText.humanize(it)}" }.orEmpty()
+                                        else "")
+                            },
+                        ) {
+                            if (pending) return@CloudPicker
+                            size = it
+                            NewChatMemory.update { choices -> choices.copy(size = it) }
+                        }
+                    }
+                    CompactField(
+                        "Branch",
+                        branch,
+                        { if (!pending) branch = it },
+                        placeholder = selectedProject?.defaultBranch ?: "Default branch",
+                    )
+                    OutlinedTextField(
+                        message,
+                        { if (!pending) message = it },
+                        Modifier.fillMaxWidth().heightIn(min = 96.dp).padding(vertical = 4.dp),
+                        label = { Text("First message") },
+                        enabled = !pending && !cloud.busy,
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                    )
+                    if (files.isNotEmpty())
+                        FileStrip(files.map { it.id to it.name }, enabled = !pending && !cloud.busy) { id ->
+                            files = files.filterNot { it.id == id }
+                        }
+                    TextButton({ picker.launch(arrayOf("*/*")) }, enabled = !pending && !cloud.busy) {
+                        Icon(Icons.Outlined.AttachFile, null, Modifier.size(16.dp))
+                        Text("Add files")
+                    }
                     Text(
-                        "Runs this repository and agent on a hosted computer using your cloud plan or provider account.",
+                        "Runs this repository and agent on a cloud computer. The chat opens right away and the agent answers once the computer is up.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     CompactAction(
                         "Start cloud chat",
                         !cloud.busy &&
-                            project.isNotEmpty() &&
-                            provider.isNotEmpty() &&
-                            model.isNotEmpty(),
+                            (pending ||
+                                (selectedProject != null &&
+                                    cloud.provider.isNotEmpty() &&
+                                    cloud.catalog.any { it.id == agent } &&
+                                    model.isNotEmpty() &&
+                                    blocker == null &&
+                                    !needsConnection)),
                     ) {
-                        val selected =
-                            cloud.projects.firstOrNull { it.text("projectId") == project }
-                        val selectedModel =
-                            cloud.agents.firstOrNull { it.provider == agent && it.id == model }
-                        if (selected != null && selectedModel != null)
-                            cloud.launch(selected, provider, size, selectedModel) {
-                                workspace.connect(Source.Cloud(it))
-                                workspace.refreshCloud()
-                                onClose()
+                        val chosen = selectedProject ?: return@CompactAction
+                        val levels =
+                            cloud.catalog.firstOrNull { it.id == agent }
+                                ?.models?.firstOrNull { it.id == model }
+                                ?.reasoning?.options?.map { it.id }.orEmpty()
+                        cloud.launch(
+                            CloudViewModel.Launch(
+                                chosen,
+                                agent,
+                                model,
+                                reasoning["reasoning"]?.takeIf { it in levels },
+                                runtimeMode,
+                                size.ifEmpty { null },
+                                branch,
+                                message,
+                                files,
+                            )
+                        ) { launched ->
+                            NewChatMemory.update {
+                                it.pick(launched.agent, launched.model)
+                                    .pick(chosen.projectId, chosen.repository, NewChatChoices.CLOUD_PLACE)
+                                    .copy(cloud = true)
                             }
+                            message = ""
+                            files = emptyList()
+                            workspace.openCloudLaunch(launched.chat, launched.prompt, launched.agent, launched.model)
+                            onClose()
+                        }
                     }
                 } else {
                     cloud.auth.array("providers").forEach { row ->
@@ -315,5 +411,30 @@ fun CloudSheet(
                 }
             }
         }
+    }
+    if (modelMenu)
+        ModelPickerSheet(
+            cloud.catalog,
+            agent,
+            model,
+            { modelMenu = false },
+            remembers = true,
+            options = reasoning,
+            onOptions = { reasoning = it },
+        ) { pickedAgent, pickedModel ->
+            agent = pickedAgent
+            model = pickedModel
+        }
+}
+
+@Composable
+private fun Notice(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector? = null) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (icon != null)
+            Icon(icon, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

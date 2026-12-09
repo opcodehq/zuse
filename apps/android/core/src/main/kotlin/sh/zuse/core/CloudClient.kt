@@ -51,12 +51,23 @@ class CloudClient(
                 else (body ?: obj()).toString().toRequestBody("application/json".toMediaType()),
             )
             http.newCall(builder.build()).execute().use { response ->
-                if (!response.isSuccessful)
+                if (!response.isSuccessful) {
+                    val detail =
+                        runCatching { WireJson.parseToJsonElement(response.body?.string().orEmpty()) }
+                            .getOrNull()
+                    val code = detail?.text("error") ?: detail?.text("code")
+                    val reason = detail?.text("message") ?: detail?.field("error")?.text("message")
                     throw HttpRequestFailure(
                         response.code,
-                        if (response.code == 401) "Your account session expired. Sign in again."
-                        else "Cloud request failed (${response.code}).",
+                        when {
+                            response.code == 401 -> "Your account session expired. Sign in again."
+                            code != null && reason == null -> CloudErrorText.message(code)
+                            reason != null -> reason.take(500)
+                            else -> "Cloud request failed (${response.code})."
+                        },
+                        if (response.code == 403 || response.code == 404) "access-unavailable" else code,
                     )
+                }
                 val text = response.body?.string().orEmpty()
                 if (text.isBlank()) JsonNull else WireJson.parseToJsonElement(text)
             }

@@ -1007,6 +1007,17 @@ private fun ConversationPane(
                             },
                         )
                     }
+                    workspace.cloudLaunch
+                        ?.takeIf { it.sessionId == session.id }
+                        ?.let { launch ->
+                            // The first message went with the request; it shows until the chat has it.
+                            if (launch.prompt.isNotBlank() && workspace.messages.none { it.role == "user" })
+                                item("launch-message") { LaunchMessage(launch.prompt) }
+                            if (!launch.progress.finished)
+                                item("launch-progress") {
+                                    CloudStartupSteps(launch.progress, workspace::retryCloudStart)
+                                }
+                        }
                     items(
                         workspace.pending,
                         key = { "pending:${it.id}" },
@@ -1241,3 +1252,49 @@ fun accessIcon(level: String): androidx.compose.ui.graphics.vector.ImageVector =
         AccessLevel.FULL -> Icons.Outlined.Bolt
         else -> Icons.Outlined.PanTool
     }
+
+/** A new cloud chat's first message, sent with the request that started it. */
+@Composable
+private fun LaunchMessage(text: String) {
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopEnd) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = userMessageFill,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.widthIn(max = 520.dp),
+        ) {
+            Text(
+                text,
+                Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+    }
+}
+
+/** Under a new cloud chat's first message: its machine, then its agent, and a retry if it stopped. */
+@Composable
+private fun CloudStartupSteps(progress: CloudStartupProgress, onRetry: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        progress.steps.forEach { step ->
+            ProgressStep(
+                step.title,
+                null,
+                when (step.state) {
+                    CloudStartupProgress.StepState.Done -> StepState.Done
+                    CloudStartupProgress.StepState.Active ->
+                        if (progress.failure == null) StepState.Active else StepState.Failed
+                    CloudStartupProgress.StepState.Pending -> StepState.Pending
+                    CloudStartupProgress.StepState.Failed -> StepState.Failed
+                },
+            )
+        }
+        progress.failure?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (progress.retry != null) FilledTonalButton(onRetry) { Text("Try again") }
+        }
+    }
+}

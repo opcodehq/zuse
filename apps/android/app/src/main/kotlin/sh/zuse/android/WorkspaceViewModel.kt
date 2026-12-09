@@ -806,6 +806,105 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         loadSessions()
     }
 
+    /** A new cloud chat on its way up: its machine, then its agent. */
+    data class CloudLaunch(
+        val workspaceId: String,
+        val sessionId: String,
+        val prompt: String,
+        val repository: String?,
+        val agent: String?,
+        val progress: CloudStartupProgress,
+        /** One per failure, so an unanswered "Try again" can be repeated safely. */
+        val retryId: String = UUID.randomUUID().toString(),
+    )
+
+    /** The open cloud chat's start-up, until its agent can answer. */
+    var cloudLaunch by mutableStateOf<CloudLaunch?>(null)
+        private set
+
+    private var launchJob: Job? = null
+
+    /**
+     * Opens a cloud chat the server just accepted. Its first message went with the request; it
+     * shows under the chat with the machine and agent coming up until the agent answers.
+     */
+    fun openCloudLaunch(chat: CloudChat, prompt: String, agent: String, model: String) {
+        val agentName = catalog.firstOrNull { it.id == agent }?.name ?: CloudAgent.of(agent)?.let(CloudAgent::title)
+        connect(
+            Source.Cloud(chat),
+            initialSession = Session(chat.sessionId, chat.projectId, "New chat", agent, model),
+        )
+        cloudLaunch =
+            CloudLaunch(
+                chat.workspaceId,
+                chat.sessionId,
+                prompt,
+                chat.repositoryDisplayName,
+                agentName,
+                CloudStartupProgress(null, chat.repositoryDisplayName, agentName),
+            )
+        followLaunch()
+        refreshCloud()
+    }
+
+    /** Watches a new cloud chat come up while it is on screen. */
+    private fun followLaunch() {
+        launchJob?.cancel()
+        launchJob =
+            viewModelScope.launch {
+                while (isActive) {
+                    val launch = cloudLaunch ?: return@launch
+                    val open = (source as? Source.Cloud)?.chat?.workspaceId == launch.workspaceId
+                    if (!open) {
+                        cloudLaunch = null
+                        return@launch
+                    }
+                    if (foreground) {
+                        val row =
+                            try {
+                                cloud.workspace(launch.workspaceId)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                null
+                            }
+                        if (row != null && cloudLaunch?.workspaceId == launch.workspaceId) {
+                            val progress = CloudStartupProgress(row, launch.repository, launch.agent)
+                            if (progress.settled) {
+                                cloudLaunch = null
+                                return@launch
+                            }
+                            if (progress != cloudLaunch?.progress)
+                                cloudLaunch = cloudLaunch?.copy(progress = progress)
+                        }
+                    }
+                    // A failed start can still be fixed from somewhere else.
+                    delay(if (cloudLaunch?.progress?.failure != null) 10_000 else 2_000)
+                }
+            }
+    }
+
+    /** Starts the open cloud chat's machine again after it failed. */
+    fun retryCloudStart() {
+        val launch = cloudLaunch ?: return
+        val retry = launch.progress.retry ?: return
+        launchJob?.cancel()
+        cloudLaunch = launch.copy(progress = CloudStartupProgress(null, launch.repository, launch.agent))
+        viewModelScope.launch {
+            try {
+                cloud.retryStart(launch.workspaceId, retry, launch.retryId)
+                cloudLaunch = cloudLaunch?.copy(retryId = uuid())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                cloudLaunch = launch
+                error = "Couldn’t start it again. Check your connection and try once more."
+            }
+            followLaunch()
+            reconnect()
+        }
+    }
+
     /** Ask the chat composer to take focus once, so a just-created chat keeps the keyboard up. */
     var focusComposer by mutableStateOf(false)
 
@@ -1021,6 +1120,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         releaseRpc()
         generation = UUID.randomUUID()
         sessionGeneration = UUID.randomUUID()
+        if (cloudLaunch?.workspaceId != (next as? Source.Cloud)?.chat?.workspaceId) {
+            cloudLaunch = null
+            launchJob?.cancel()
+        }
         source = next
         // Retries come sooner for the computer in front.
         connections.forEach { (key, connection) -> connection.eager = key == placeKey(next) }
@@ -1124,7 +1227,12 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                             if (client.canonical) sessions.clear()
                             loadSessions()
                             val restored =
-                                if (client.canonical) sessions.firstOrNull { it.id == selected.id }
+                                if (client.canonical)
+                                    sessions.firstOrNull { it.id == selected.id }
+                                        // A new cloud chat's session is on its computer, not listed yet.
+                                        ?: if (source is Source.Cloud)
+                                            CanonicalWorkspace(client).session(selected.id)
+                                        else null
                                 else selected
                             if (restored != null) selectSession(restored)
                             else {

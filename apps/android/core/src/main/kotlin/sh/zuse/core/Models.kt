@@ -229,7 +229,8 @@ fun decodeSessionMetadata(encoded: String): DecodedMetadata {
 
 open class ClientException(message: String) : Exception(message)
 
-class HttpRequestFailure(val status: Int, message: String) : Exception(message)
+/** A refused HTTP request, with the server's error [code] when it gave one. */
+class HttpRequestFailure(val status: Int, message: String, val code: String? = null) : Exception(message)
 
 /** A definite server response, distinct from an unknown transport outcome. */
 class RpcRequestFailure(val tag: String?, message: String) : Exception(message)
