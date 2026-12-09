@@ -299,6 +299,7 @@ impl Shell {
         if same_thread {
             self.activate_main_tab(None, cx);
         }
+        self.keep_thread_tab_open(&chat_id, cx);
         self.command_palette = None;
         // Opening any session steps the voice stage aside — including the one
         // already selected under it. The call keeps running in the background.
@@ -807,6 +808,34 @@ impl Shell {
         self.schedule_save(cx);
     }
 
+    /// A conversation opened in front has a tab again, so it keeps it when
+    /// another tab comes forward. Without this a conversation closed earlier
+    /// and opened from the sidebar would vanish the moment `+` added a tab.
+    fn keep_thread_tab_open(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+        let Some(root) = self
+            .state
+            .read(cx)
+            .chats
+            .iter()
+            .find(|chat| chat.id == chat_id)
+            .map(|chat| chat.thread_id().to_owned())
+        else {
+            return;
+        };
+        let key = self.thread_tabs_key(&root);
+        let Some(closed) = self.settings.closed_thread_conversations.get_mut(&key) else {
+            return;
+        };
+        if !closed.iter().any(|id| id == chat_id) {
+            return;
+        }
+        closed.retain(|id| id != chat_id);
+        if closed.is_empty() {
+            self.settings.closed_thread_conversations.remove(&key);
+        }
+        self.schedule_save(cx);
+    }
+
     /// Reopen a closed conversation of the thread as the tab in front.
     pub(super) fn reopen_thread_tab(
         &mut self,
@@ -923,7 +952,12 @@ impl Shell {
                         })
                     })
                     .child(leading)
-                    .child(div().flex_1().min_w_0().truncate().child(title))
+                    .child(div().flex_1().min_w_0().flex().child(
+                        crate::surface_chrome::faded_tab_title(
+                            format!("main-tab-title-{key}"),
+                            title,
+                        ),
+                    ))
                     .child(close)
                     .on_mouse_down(
                         MouseButton::Middle,
@@ -1073,8 +1107,11 @@ impl Shell {
                     None => div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
-                        .child(title)
+                        .flex()
+                        .child(crate::surface_chrome::faded_tab_title(
+                            format!("side-chat-tab-title-{id}"),
+                            title,
+                        ))
                         .into_any_element(),
                 })
                 .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
@@ -1103,7 +1140,11 @@ impl Shell {
             .collect()
     }
 
-    pub(super) fn render_session_title_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_session_title_bar(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = Theme::of(cx).clone();
         // The canvas titles as NOTHING (user request — a "New session"
         // header over the empty canvas was noise); the bar keeps its height,
@@ -1185,7 +1226,7 @@ impl Shell {
                                                 .min_w_0()
                                                 .h_full()
                                                 .overflow_hidden()
-                                                .child(self.render_right_tab_strip(cx)),
+                                                .child(self.render_right_tab_strip(window, cx)),
                                         )
                                         .child(header_icon_button(
                                             "expand-changes",

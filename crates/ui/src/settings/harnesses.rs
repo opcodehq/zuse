@@ -261,6 +261,9 @@ pub struct HarnessesPage {
     /// switch and update policy also goes to. Offline ones keep their values.
     also: Vec<Entity<AppState>>,
     fan_out_tasks: Vec<Task<()>>,
+    /// Each of `also`'s providers, on or off, to show "Mixed" where they differ.
+    others: Vec<std::collections::HashMap<HarnessId, bool>>,
+    others_task: Option<Task<()>>,
 }
 
 impl HarnessesPage {
@@ -273,6 +276,8 @@ impl HarnessesPage {
             target_device: None,
             also: Vec::new(),
             fan_out_tasks: Vec::new(),
+            others: Vec::new(),
+            others_task: None,
             policy_selects: Default::default(),
             error: None,
             load_task: None,
@@ -430,12 +435,69 @@ impl HarnessesPage {
 
     /// Send this page's switches and update policies to these computers too
     /// ("All computers" in Settings).
-    pub(crate) fn set_also(&mut self, also: Vec<Entity<AppState>>) {
+    pub(crate) fn set_also(&mut self, also: Vec<Entity<AppState>>, cx: &mut Context<Self>) {
+        let same = also.len() == self.also.len()
+            && also
+                .iter()
+                .zip(&self.also)
+                .all(|(a, b)| a.entity_id() == b.entity_id());
         self.also = also;
+        if !same {
+            self.load_others(cx);
+        }
+    }
+
+    /// Read which providers each other computer in `also` has on.
+    fn load_others(&mut self, cx: &mut Context<Self>) {
+        let engines: Vec<_> = self
+            .also
+            .iter()
+            .filter_map(|state| state.read(cx).engine().cloned())
+            .collect();
+        if engines.is_empty() {
+            self.others.clear();
+            self.others_task = None;
+            return;
+        }
+        self.others_task = Some(cx.spawn(async move |this, cx| {
+            let mut others = Vec::new();
+            for engine in engines {
+                let Ok(value) = engine
+                    .client()
+                    .call(methods::LIST_HARNESSES, serde_json::json!({}))
+                    .await
+                else {
+                    continue;
+                };
+                let Ok(list) = serde_json::from_value::<Vec<HarnessDescriptor>>(value) else {
+                    continue;
+                };
+                others.push(
+                    list.iter()
+                        .map(|d| (d.id, d.installed && descriptor_enabled(d)))
+                        .collect(),
+                );
+            }
+            this.update(cx, |page, cx| {
+                page.others = others;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// With "All computers", whether another connected computer has this
+    /// provider set differently.
+    pub(super) fn mixed(&self, harness: &HarnessId, enabled: bool) -> bool {
+        is_mixed(
+            enabled,
+            self.others.iter().map(|other| other.get(harness).copied()),
+        )
     }
 
     /// Make the same change on every other connected computer. One that has
-    /// no engine right now is offline and keeps its value.
+    /// no engine right now is offline and keeps its value. Once they answer,
+    /// "Mixed" is read again.
     fn fan_out(&mut self, method: &'static str, params: serde_json::Value, cx: &mut Context<Self>) {
         let engines: Vec<_> = self
             .also
@@ -447,13 +509,14 @@ impl HarnessesPage {
             let params = params.clone();
             self.fan_out_tasks.push(cx.spawn(async move |this, cx| {
                 let result = engine.client().call(method, params).await;
-                if let Err(error) = result {
-                    this.update(cx, |page, cx| {
+                this.update(cx, |page, cx| {
+                    if let Err(error) = result {
                         page.error = Some(format!("Another computer refused it: {error}"));
-                        cx.notify();
-                    })
-                    .ok();
-                }
+                    }
+                    page.load_others(cx);
+                    cx.notify();
+                })
+                .ok();
             }));
         }
     }
@@ -1111,5 +1174,76 @@ impl Render for HarnessesPage {
                 .fade_overflow_y(&self.scroll.scroll),
             )
             .children(scrollbar)
+    }
+}
+
+/// A value shows "Mixed" when another computer that has it set holds a
+/// different one. Computers without the setting (`None`) do not count.
+pub(crate) fn is_mixed<T: PartialEq>(
+    shown: T,
+    others: impl IntoIterator<Item = Option<T>>,
+) -> bool {
+    others.into_iter().flatten().any(|other| other != shown)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[test]
+    fn mixed_shows_only_where_another_computer_differs() {
+        assert!(!is_mixed(true, [Some(true), None]));
+        assert!(is_mixed(true, [Some(true), Some(false)]));
+        assert!(!is_mixed(false, std::iter::empty::<Option<bool>>()));
+    }
+
+    /// "All computers": an edit goes to every other connected computer; one
+    /// without an engine (offline) gets nothing and keeps its value.
+    #[gpui::test]
+    fn all_computers_sends_an_edit_to_connected_computers_only(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_tokio::init(cx);
+            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
+            gpui_base::init(cx);
+            cx.set_global(crate::theme::Theme::default());
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let (send, mut requests) = tokio::sync::mpsc::channel(8);
+        let (_reply, receive) = tokio::sync::mpsc::channel(8);
+        let engine =
+            crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, receive));
+        let connected = cx.new(|_| {
+            let mut state = AppState::new();
+            state.set_test_engine(engine);
+            state
+        });
+        let offline = cx.new(|_| AppState::new());
+        let shown = cx.new(|_| AppState::new());
+        let page = cx.new(|cx| HarnessesPage::new(shown, cx));
+        page.update(cx, |page, cx| {
+            page.set_also(vec![connected, offline], cx);
+            while requests.try_recv().is_ok() {}
+            page.fan_out(
+                methods::SET_HARNESS_ENABLED,
+                serde_json::json!({"harness": "mock", "enabled": false}),
+                cx,
+            );
+            assert_eq!(page.fan_out_tasks.len(), 1, "only the connected computer");
+        });
+        cx.run_until_parked();
+        let sent: Vec<serde_json::Value> = std::iter::from_fn(|| requests.try_recv().ok())
+            .map(|frame| serde_json::from_str(&frame).unwrap())
+            .collect();
+        assert!(
+            sent.iter()
+                .any(|frame| frame["method"] == methods::SET_HARNESS_ENABLED),
+            "{sent:?}"
+        );
     }
 }

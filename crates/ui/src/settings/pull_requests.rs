@@ -27,9 +27,6 @@ pub enum PullRequestsEvent {
 
 #[derive(Clone, Copy)]
 enum Flag {
-    FixChecks,
-    ReviewComments,
-    Conflicts,
     BotComments,
     AutoReview,
     FixFindings,
@@ -56,6 +53,7 @@ pub struct PullRequestsPage {
     _prefix: Option<Subscription>,
     naming_select: widgets::SelectState,
     open_as_select: widgets::SelectState,
+    auto_fix_select: widgets::SelectState,
     account_select: widgets::SelectState,
     model_select: widgets::SelectState,
     load: Option<Task<()>>,
@@ -96,11 +94,15 @@ impl PullRequestsPage {
             _prefix: None,
             naming_select: Default::default(),
             open_as_select: Default::default(),
+            auto_fix_select: Default::default(),
             account_select: Default::default(),
             model_select: Default::default(),
             load: None,
             model_load: None,
         };
+        // Auto-fix is shared with Settings → General; follow it there too.
+        cx.observe_global::<super::SettingsStore>(|_: &mut Self, cx| cx.notify())
+            .detach();
         page.refresh(cx);
         page
     }
@@ -116,6 +118,7 @@ impl PullRequestsPage {
         for reach in [
             (|p: &mut Self| &mut p.naming_select) as fn(&mut Self) -> &mut widgets::SelectState,
             |p: &mut Self| &mut p.open_as_select,
+            |p: &mut Self| &mut p.auto_fix_select,
             |p: &mut Self| &mut p.account_select,
             |p: &mut Self| &mut p.model_select,
         ] {
@@ -137,9 +140,6 @@ impl PullRequestsPage {
         self.change(
             |s| {
                 let value = match flag {
-                    Flag::FixChecks => &mut s.fix_failing_checks,
-                    Flag::ReviewComments => &mut s.address_review_comments,
-                    Flag::Conflicts => &mut s.resolve_conflicts,
                     Flag::BotComments => &mut s.act_on_bot_comments,
                     Flag::AutoReview => &mut s.auto_review,
                     Flag::FixFindings => &mut s.fix_review_findings,
@@ -459,42 +459,36 @@ impl Render for PullRequestsPage {
             false,
         ));
 
-        // Follow-up
-        let comments = s.address_review_comments;
+        // Follow-up: the same host-pushed auto-fix scope as Settings → General.
+        use zuse_protocol::pr_watch::PrAutoFixScope as Scope;
+        let scope = super::current(cx).pr_auto_fix;
+        let auto_fix = widgets::select("pr-auto-fix", "Auto-fix", &theme, |p: &mut Self| {
+            &mut p.auto_fix_select
+        })
+        .options(
+            Scope::ALL.map(|choice| widgets::SelectOption::new(choice.label())),
+            Scope::ALL.iter().position(|c| *c == scope).unwrap_or(0),
+        )
+        .width(184.)
+        .on_select(|_, ix, _, cx| {
+            let choice = Scope::ALL[ix];
+            super::update(super::SavePolicy::Immediate, cx, |settings| {
+                settings.pr_auto_fix = choice
+            });
+            cx.refresh_windows();
+        })
+        .render(&self.auto_fix_select, cx);
+        let auto_fix_on = scope != Scope::Off;
         let follow_up = widgets::section_card(&theme)
             .mt_0()
             .child(row(
                 true,
                 copy(
                     &theme,
-                    "Fix failing checks",
-                    "Sends the chat back to fix CI when checks fail, up to 5 times",
+                    "Auto-fix",
+                    "Sends the chat back to fix failing checks, review comments and merge conflicts",
                 ),
-                switch(
-                    "pr-fix-checks",
-                    "Fix failing checks",
-                    s.fix_failing_checks,
-                    true,
-                    Flag::FixChecks,
-                    cx,
-                ),
-                false,
-            ))
-            .child(row(
-                false,
-                copy(
-                    &theme,
-                    "Address review comments",
-                    "Comments and change requests from people",
-                ),
-                switch(
-                    "pr-review-comments",
-                    "Address review comments",
-                    comments,
-                    true,
-                    Flag::ReviewComments,
-                    cx,
-                ),
+                auto_fix.into_any_element(),
                 false,
             ))
             .child(row(
@@ -508,28 +502,11 @@ impl Render for PullRequestsPage {
                     "pr-bot-comments",
                     "Include review bots",
                     s.act_on_bot_comments,
-                    comments,
+                    auto_fix_on,
                     Flag::BotComments,
                     cx,
                 ),
-                !comments,
-            ))
-            .child(row(
-                false,
-                copy(
-                    &theme,
-                    "Resolve merge conflicts",
-                    "When the base branch moves and the pull request conflicts",
-                ),
-                switch(
-                    "pr-conflicts",
-                    "Resolve merge conflicts",
-                    s.resolve_conflicts,
-                    true,
-                    Flag::Conflicts,
-                    cx,
-                ),
-                false,
+                !auto_fix_on,
             ));
 
         // Zuse Review — only where the reviewer runs.

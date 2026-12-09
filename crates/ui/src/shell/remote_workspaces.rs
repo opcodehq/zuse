@@ -162,9 +162,10 @@ impl Shell {
         self.computer_choices(cx)
             .into_iter()
             .filter(|computer| {
-                self.computers.remote().iter().any(|workspace| {
-                    workspace.key == computer.key && matches!(workspace.recipe, Recipe::Paired(_))
-                })
+                self.computers
+                    .remote()
+                    .iter()
+                    .any(|workspace| workspace.key == computer.key && workspace.recipe.paired())
             })
             .collect()
     }
@@ -614,13 +615,19 @@ impl Shell {
             });
             return;
         }
-        if target.computer == "local" {
+        // A chat saved under a key that merged into another computer (an
+        // alias) opens on that computer.
+        let computer = self
+            .computers
+            .canonical_key(&target.computer)
+            .unwrap_or_else(|| target.computer.clone());
+        if computer == "local" {
             self.open_sidebar_row(target.row, cx);
         } else if let Some(index) = self
             .computers
             .remote()
             .iter()
-            .position(|workspace| workspace.key == target.computer)
+            .position(|workspace| workspace.key == computer)
         {
             self.computers.set_focus(Some(index));
             self.computers.remote()[index]
@@ -1320,28 +1327,39 @@ impl Shell {
         target: crate::state::RemoteTarget,
         cx: &mut Context<Self>,
     ) {
-        let (key, label) = match &target {
-            crate::state::RemoteTarget::Paired(target) => (
-                format!(
-                    "paired:{}:{}",
-                    target.origin(),
-                    target.invitation().id.as_str()
-                ),
-                target.origin().to_owned(),
-            ),
-            crate::state::RemoteTarget::Account(target) => (
-                format!("account:{}:{}", target.subject, target.environment),
-                target.label.clone(),
-            ),
-            crate::state::RemoteTarget::Cloud(_) => return,
-        };
-        if self.computers.focus_key(&key) {
-            cx.notify();
+        let Some(routes) = target.routes() else {
             return;
+        };
+        let Some(first) = routes.routes.first() else {
+            return;
+        };
+        let (key, label) = (first.key(), first.label());
+        self.open_remote_computer(key, label, routes, Vec::new(), cx);
+    }
+
+    /// Connect another computer over its routes, or bring it to the front
+    /// when it is already listed under this key, an alias or one of the
+    /// routes. Returns its index.
+    pub(super) fn open_remote_computer(
+        &mut self,
+        key: String,
+        label: String,
+        routes: crate::state::ComputerRoutes,
+        aliases: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let known = std::iter::once(key.clone())
+            .chain(aliases.iter().cloned())
+            .chain(routes.keys())
+            .find_map(|known| self.computers.position(&known));
+        if let Some(index) = known {
+            self.computers.set_focus(Some(index));
+            cx.notify();
+            return Some(index);
         }
-        let recipe = Recipe::from_target(Some(&target));
+        let recipe = Recipe::Routes(routes.clone());
         let mut boot = self.boot.clone();
-        boot.target = Some(target);
+        boot.target = Some(crate::state::RemoteTarget::Routes(routes));
         let state = cx.new(|cx| {
             let mut state = AppState::new();
             state.watch_clock_transitions(cx);
@@ -1361,10 +1379,12 @@ impl Shell {
                 cx,
             )
         });
-        let remote = RemoteComputer::new(key, label, recipe, state, shell, cx);
+        let mut remote = RemoteComputer::new(key, label, recipe, state, shell, cx);
+        remote.aliases = aliases;
         let index = self.computers.add(remote);
         self.computers.set_focus(Some(index));
         cx.notify();
+        Some(index)
     }
 
     fn computer_heading(
@@ -2726,6 +2746,96 @@ mod tests {
                 futures::stream::pending(),
             )))
         }
+    }
+
+    fn drain(requests: &mut tokio::sync::mpsc::Receiver<String>) -> Vec<serde_json::Value> {
+        std::iter::from_fn(|| requests.try_recv().ok())
+            .filter_map(|frame| serde_json::from_str(&frame).ok())
+            .collect()
+    }
+
+    /// Row actions (open, rename, pin, archive) and a side panel on another
+    /// computer's chat reach that computer's engine, never this computer's.
+    #[gpui::test]
+    fn row_and_panel_actions_reach_the_rows_own_computer(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        cx.update(gpui_tokio::init);
+        let (_dir, root, server, cx) = composer_menu_fixture(cx);
+        seed_server_chat(&server, cx);
+        let (mut on_server, _server_replies) = hold_server_engine(&server, cx);
+        let (mut on_root, _root_replies) = hold_server_engine(&root, cx);
+        settings_redraw(cx);
+        drain(&mut on_server);
+        drain(&mut on_root);
+        let mentions_chat = |frames: &[serde_json::Value]| {
+            frames
+                .iter()
+                .any(|frame| frame.to_string().contains("server-chat"))
+        };
+
+        // Open: the row's computer comes to the front at that chat.
+        cx.update(|_, cx| {
+            root.update(cx, |root, cx| {
+                root.open_computer_chat(
+                    ComputerRow {
+                        computer: "server".into(),
+                        row: RowId::Chat("server-chat".into()),
+                    },
+                    cx,
+                )
+            })
+        });
+        settings_redraw(cx);
+        root.read_with(cx, |root, cx| {
+            assert_eq!(root.computers.focus(), Some(1));
+            assert_eq!(
+                root.computers.remote()[1]
+                    .state
+                    .read(cx)
+                    .selected_chat
+                    .as_deref(),
+                Some("server-chat")
+            );
+            assert_ne!(
+                root.state.read(cx).selected_chat.as_deref(),
+                Some("server-chat")
+            );
+        });
+
+        // Rename, pin and archive, as the row's menu sends them.
+        server.update(cx, |server, cx| {
+            server.mutate(
+                serde_json::json!({"op": "renameChat", "chatId": "server-chat", "title": "Renamed"}),
+                cx,
+            );
+            server.set_chat_pinned("server-chat".into(), true, cx);
+            server.archive_chat("server-chat".into(), cx);
+        });
+        settings_redraw(cx);
+        let sent = drain(&mut on_server);
+        let ops: Vec<_> = sent
+            .iter()
+            .filter_map(|frame| frame["params"]["op"].as_str())
+            .collect();
+        assert!(ops.contains(&"renameChat"), "{sent:?}");
+        assert!(ops.contains(&"setChatArchived"), "{sent:?}");
+        assert!(mentions_chat(&sent));
+        assert!(
+            !mentions_chat(&drain(&mut on_root)),
+            "nothing about the other computer's chat reaches this computer"
+        );
+
+        // A side panel on that chat reads through its computer too.
+        cx.update(|window, cx| {
+            server.update(cx, |server, cx| server.toggle_files_panel(window, cx))
+        });
+        settings_redraw(cx);
+        let _ = drain(&mut on_server);
+        assert!(!mentions_chat(&drain(&mut on_root)));
     }
 
     #[gpui::test]

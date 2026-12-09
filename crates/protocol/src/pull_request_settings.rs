@@ -1,6 +1,7 @@
 //! Device-wide defaults for the branches and pull requests chats create, and
-//! what Zuse does once one is open. Each chat's own controls still override
-//! these; they decide the starting state.
+//! Zuse Review. Auto-fix (checks, review comments, conflicts) is
+//! [`crate::pr_watch::PrAutoFixScope`]. Each chat's own controls still
+//! override these; they decide the starting state.
 use crate::code_review::ReviewBackend;
 use serde::{Deserialize, Serialize};
 
@@ -31,10 +32,6 @@ pub struct PullRequestSettings {
     pub branch_prefix: String,
     pub branch_naming: BranchNaming,
     pub open_as: PullRequestOpenAs,
-    /// Starting state of a chat's auto-fix for failing checks.
-    pub fix_failing_checks: bool,
-    pub address_review_comments: bool,
-    pub resolve_conflicts: bool,
     /// Also act on comments from review bots, not only people.
     pub act_on_bot_comments: bool,
     /// Start a Zuse Review when one of this device's chats opens a pull request.
@@ -54,9 +51,6 @@ impl Default for PullRequestSettings {
             branch_prefix: DEFAULT_BRANCH_PREFIX.into(),
             branch_naming: BranchNaming::default(),
             open_as: PullRequestOpenAs::default(),
-            fix_failing_checks: true,
-            address_review_comments: true,
-            resolve_conflicts: false,
             act_on_bot_comments: false,
             auto_review: false,
             review_backend: ReviewBackend::Codex,
@@ -131,7 +125,7 @@ mod tests {
     #[test]
     fn older_files_fill_defaults() {
         let s: PullRequestSettings = serde_json::from_str(r#"{"autoReview":true}"#).unwrap();
-        assert!(s.auto_review && s.fix_failing_checks);
+        assert!(s.auto_review && !s.act_on_bot_comments);
         assert_eq!(s.branch_prefix, "zuse");
     }
 }

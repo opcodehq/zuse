@@ -917,6 +917,17 @@ fn push_unique_right_surface(tabs: &mut Vec<RightSurface>, surface: RightSurface
     }
 }
 
+fn right_tab_drop_index(x: f32, widths: &[f32]) -> usize {
+    let mut slot_end = 0.0;
+    for (index, width) in widths.iter().enumerate() {
+        slot_end += width + crate::surface_chrome::CONTROL_GAP;
+        if x < slot_end {
+            return index;
+        }
+    }
+    widths.len().saturating_sub(1)
+}
+
 fn workspace_file_title(path: &str) -> SharedString {
     path.rsplit('/').next().unwrap_or(path).to_string().into()
 }
@@ -2396,6 +2407,8 @@ pub struct Shell {
     voice_stage_selection: Option<String>,
     _voice_observation: gpui::Subscription,
     _voice_catalog: gpui::Subscription,
+    /// The auto-fix default follows Settings to every host.
+    _pr_watch_defaults: gpui::Subscription,
     /// Measured height of the bottom chrome stack (status strip + composer +
     /// terminal dock) the full-height transcript scrolls under. Paint-time
     /// measurement schedules another frame whenever this value changes.
@@ -2498,6 +2511,11 @@ pub struct Shell {
     /// Surface-tab strip scroll (the strip overflows horizontally, scroll-area
     /// style; drag drop-math reads the offset back out).
     right_tab_scroll: gpui::ScrollHandle,
+    /// The tab the strip last scrolled into view; a newly active tab (one
+    /// just opened, usually at the end) is revealed once.
+    right_tab_revealed: Option<RightSurface>,
+    /// The tab under the pointer, which widens to show its close button.
+    right_tab_hovered: Option<RightSurface>,
     /// Chat outlet, pull request dashboard, or settings pages.
     route: Route,
     settings_focus: FocusHandle,
@@ -2551,6 +2569,8 @@ pub struct Shell {
     /// Other computers' Providers pages and plugins cards, by computer key.
     computer_harnesses: std::collections::HashMap<String, Entity<HarnessesPage>>,
     computer_plugins: std::collections::HashMap<String, Entity<settings::plugins::PluginsCard>>,
+    computer_accounts: std::collections::HashMap<String, Entity<AccountsPage>>,
+    computer_archived: std::collections::HashMap<String, Entity<ArchivedPage>>,
     defaults_page: Option<Entity<settings::defaults::DefaultsPage>>,
     shortcuts_sub: Option<Subscription>,
     notifications_sub: Option<Subscription>,
@@ -2991,6 +3011,10 @@ impl Shell {
             cx.observe_global::<crate::pickers::HarnessCatalogChanged>(|this: &mut Shell, cx| {
                 this.check_voice_codex(true, cx)
             });
+        let pr_watch_defaults =
+            cx.observe_global::<crate::settings::SettingsStore>(|this: &mut Shell, cx| {
+                this.refresh_pr_watches(cx)
+            });
         let links = Self::session_links(None, cx);
         transcript.update(cx, |transcript, _| {
             transcript.set_workspace_link_handler(links)
@@ -3258,6 +3282,7 @@ impl Shell {
             voice_stage_selection: None,
             _voice_observation: voice_observation,
             _voice_catalog: voice_catalog,
+            _pr_watch_defaults: pr_watch_defaults,
             // Seed with the compact composer stack's rough height so the
             // first frame's clearance isn't zero (the measure corrects it).
             bottom_stack: std::rc::Rc::new(std::cell::Cell::new(120.0)),
@@ -3313,6 +3338,8 @@ impl Shell {
             right_tabs: std::collections::HashMap::new(),
             right_tab_drag: None,
             right_tab_scroll: gpui::ScrollHandle::new(),
+            right_tab_revealed: None,
+            right_tab_hovered: None,
             route,
             settings_focus: cx.focus_handle(),
             settings_end_focus: cx.focus_handle(),
@@ -3357,6 +3384,8 @@ impl Shell {
             settings_computer_select: Default::default(),
             computer_harnesses: Default::default(),
             computer_plugins: Default::default(),
+            computer_accounts: Default::default(),
+            computer_archived: Default::default(),
             defaults_page: None,
             shortcuts_sub: None,
             notifications_sub: None,
@@ -6829,6 +6858,8 @@ impl Shell {
         if !matches!(self.route, Route::Settings(_)) {
             self.settings_focus_pending = true;
             self.settings_return_route = self.route;
+            // Settings open on the computer of the chat in front.
+            self.reset_settings_target();
         }
         self.set_route(Route::Settings(section), cx);
         self.remember_settings_section(section, cx);
@@ -7084,6 +7115,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if Self::settings_live_on_computer(section)
+            && let Some(note) = self.render_settings_scope_note(section, cx)
+        {
+            return note;
+        }
         match section {
             SettingsSection::Defaults => {
                 if self.defaults_page.is_none() {
@@ -7170,16 +7206,7 @@ impl Shell {
                 }
             }
             SettingsSection::Harnesses => self.computer_harnesses_page(cx),
-            SettingsSection::Agents => {
-                if self.accounts_page.is_none() {
-                    let state = self.state.clone();
-                    self.accounts_page = Some(cx.new(|cx| AccountsPage::new(state, cx)));
-                }
-                match &self.accounts_page {
-                    Some(page) => page.clone().into_any_element(),
-                    None => Empty.into_any_element(),
-                }
-            }
+            SettingsSection::Agents => self.computer_accounts_page(cx),
             SettingsSection::Appearance => {
                 self.ensure_appearance_page(cx);
                 match &self.appearance_page {
@@ -7400,16 +7427,7 @@ impl Shell {
                     None => Empty.into_any_element(),
                 }
             }
-            SettingsSection::Archived => {
-                if self.archived_page.is_none() {
-                    let state = self.state.clone();
-                    self.archived_page = Some(cx.new(|cx| ArchivedPage::new(state, cx)));
-                }
-                match &self.archived_page {
-                    Some(page) => page.clone().into_any_element(),
-                    None => Empty.into_any_element(),
-                }
-            }
+            SettingsSection::Archived => self.computer_archived_page(cx),
         }
     }
 
@@ -8999,7 +9017,7 @@ impl Shell {
 
     /// The session titlebar, or on the Pull requests route the bar carrying
     /// the pull request pane's tabs.
-    fn render_title_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_title_bar(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         // The Plugins page has no tabs: a bare strip that still drags.
         if matches!(self.route, Route::Plugins) {
             return self
@@ -9015,7 +9033,7 @@ impl Shell {
                 .into_any_element();
         }
         if !matches!(self.route, Route::PullRequests) {
-            return self.render_session_title_bar(cx);
+            return self.render_session_title_bar(window, cx);
         }
         self.render_pull_request_title_bar(cx)
     }
@@ -15534,10 +15552,8 @@ impl Shell {
     /// The titlebar strip over the right pane: one chip per surface tab
     /// (icon · title · ✕) plus the `+` menu — the right-pane tab bar,
     /// living in the top row; the diff options moved into the pane below.
-    pub(crate) fn render_right_tab_strip(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        use crate::surface_chrome::{
-            TAB_CHIP_HEIGHT as CHIP_H, TAB_CHIP_SLOT as CHIP_SLOT, TAB_CHIP_WIDTH as CHIP_W,
-        };
+    fn render_right_tab_strip(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        use crate::surface_chrome::{CONTROL_GAP, TAB_CHIP_HEIGHT};
 
         let theme = Theme::of(cx).clone();
         // Heal drag state if the pointer was released outside the strip.
@@ -15545,8 +15561,41 @@ impl Shell {
             self.right_tab_drag = None;
         }
         let rows = self.right_surface_rows(cx);
-        let count = rows.len();
         let active = self.resolved_right_active(cx);
+        if self.right_tab_revealed != Some(active)
+            && let Some(ix) = rows.iter().position(|(surface, ..)| *surface == active)
+        {
+            self.right_tab_revealed = Some(active);
+            // The last tab brings the `+` (the strip's final child) along,
+            // so a new tab opens fully in view beside it.
+            let target = if ix + 1 == rows.len() { rows.len() } else { ix };
+            self.right_tab_scroll.scroll_to_item(target);
+        }
+        // Measure at the selected weight so switching tabs never moves them.
+        let font = gpui::Font {
+            family: theme.font_sans.clone(),
+            weight: gpui::FontWeight::MEDIUM,
+            fallbacks: Some(zuse_viewport::language_fonts::fallbacks(
+                crate::localization::localizer(cx).locale(),
+            )),
+            ..Default::default()
+        };
+        // A resting tab ends with its title; hovered (outside a drag) or
+        // unsaved, it grows to show the close button or dot.
+        let hovered = self
+            .right_tab_hovered
+            .filter(|_| self.right_tab_drag.is_none());
+        let widths: Vec<_> = rows
+            .iter()
+            .map(|(surface, title, dirty, _)| {
+                crate::surface_chrome::fitted_tab_chip_width(
+                    title,
+                    font.clone(),
+                    *dirty || hovered == Some(*surface),
+                    window,
+                )
+            })
+            .collect();
         let drag = self
             .right_tab_drag
             .as_ref()
@@ -15557,6 +15606,7 @@ impl Shell {
         // relative min_w_0 region below; drop math runs in CONTENT
         // coordinates (viewport-relative x plus the scrolled-off width).
         let scroll_for_drag = self.right_tab_scroll.clone();
+        let widths_for_drag = widths.clone();
         let mut strip = div()
             .id("right-surface-strip")
             .track_focus(&self.navigation_focus.tabs)
@@ -15566,7 +15616,7 @@ impl Shell {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(4.0))
+            .gap(px(CONTROL_GAP))
             .min_w_0()
             .overflow_x_scroll()
             .track_scroll(&self.right_tab_scroll)
@@ -15584,7 +15634,7 @@ impl Shell {
                     let rel_x = f32::from(event.event.position.x)
                         - f32::from(event.bounds.left())
                         - f32::from(scroll_for_drag.offset().x);
-                    let over = crate::terminal::panel::drop_index(rel_x, CHIP_SLOT, count);
+                    let over = right_tab_drop_index(rel_x, &widths_for_drag);
                     this.update_right_tab_drag_over(from, over, cx);
                 },
             ))
@@ -15602,7 +15652,9 @@ impl Shell {
                 this.right_tab_drag = None;
                 this.reorder_right_tabs(payload.from, to, cx);
             }));
-        for (ix, (surface, title, dirty, detail)) in rows.into_iter().enumerate() {
+        for (ix, ((surface, title, dirty, detail), width)) in
+            rows.into_iter().zip(widths.iter().copied()).enumerate()
+        {
             let is_active = surface == active;
             let file_identity_path = detail.as_ref().cloned().unwrap_or_else(|| title.clone());
             let harness_icon = match surface {
@@ -15739,6 +15791,20 @@ impl Shell {
                 }),
                 cx,
             )
+            .w(px(width))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                let next = if *hovered {
+                    Some(surface)
+                } else if this.right_tab_hovered == Some(surface) {
+                    None
+                } else {
+                    return;
+                };
+                if this.right_tab_hovered != next {
+                    this.right_tab_hovered = next;
+                    cx.notify();
+                }
+            }))
             .aria_label(accessible_label)
             .when_some(detail, |chip, detail| {
                 chip.anchored_tooltip(crate::tooltip::Placement::Below, move |_, cx| {
@@ -15818,16 +15884,16 @@ impl Shell {
                 },
             ));
 
-            // Sliding transform while a sibling drags over (the terminal
-            // drawer's exact recipe): animate 150ms between committed
-            // offsets; the dragged tab leaves an invisible spacer — the
-            // ghost carries it.
+            // Siblings slide by the dragged tab's slot width. The dragged
+            // tab leaves a same-width spacer under the floating ghost.
             let wrapped: AnyElement = match drag {
                 Some((from, over, epoch, prev_over)) if ix != from => {
-                    let target = crate::terminal::panel::slide_offset(ix, from, over) * CHIP_SLOT;
-                    let start =
-                        crate::terminal::panel::slide_offset(ix, from, prev_over) * CHIP_SLOT;
+                    let slot = widths.get(from).map_or(0.0, |width| width + CONTROL_GAP);
+                    let target = crate::terminal::panel::slide_offset(ix, from, over) * slot;
+                    let start = crate::terminal::panel::slide_offset(ix, from, prev_over) * slot;
                     div()
+                        .w(px(width))
+                        .flex_none()
                         .relative()
                         .child(chip.with_animation(
                             ("right-tab-slide", (ix as u64) | ((epoch as u64) << 32)),
@@ -15837,8 +15903,8 @@ impl Shell {
                         .into_any_element()
                 }
                 Some((from, ..)) if ix == from => div()
-                    .w(px(CHIP_W))
-                    .h(px(CHIP_H))
+                    .w(px(width))
+                    .h(px(TAB_CHIP_HEIGHT))
                     .flex_none()
                     .into_any_element(),
                 _ => chip.into_any_element(),
@@ -15904,7 +15970,7 @@ impl Shell {
             ));
         }
         strip = strip.child(plus);
-        crate::surface_chrome::tab_strip_region(strip, &self.right_tab_scroll, &theme)
+        crate::surface_chrome::tab_strip_region(strip, &self.right_tab_scroll)
     }
 
     /// Toggle the changes-panel takeover (the header's expand button): the
@@ -17691,7 +17757,7 @@ impl Render for Shell {
                     Empty.into_any_element()
                 };
                 let show_main_chrome = self.main_chrome_visible(cx);
-                let title_bar = show_main_chrome.then(|| self.render_title_bar(cx));
+                let title_bar = show_main_chrome.then(|| self.render_title_bar(window, cx));
                 // Sidebar tone: a slightly lighter column behind the sidebar.
                 // Its width rides the same tween as the sidebar, so the tone
                 // melts away with the collapse instead of vanishing in a frame.
@@ -17912,6 +17978,18 @@ impl Render for Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn right_tab_drop_index_uses_each_tabs_width_and_gap() {
+        let widths = [96.0, 132.0, 80.0];
+        assert_eq!(right_tab_drop_index(-5.0, &widths), 0);
+        assert_eq!(right_tab_drop_index(99.0, &widths), 0);
+        assert_eq!(right_tab_drop_index(100.0, &widths), 1);
+        assert_eq!(right_tab_drop_index(235.0, &widths), 1);
+        assert_eq!(right_tab_drop_index(236.0, &widths), 2);
+        assert_eq!(right_tab_drop_index(400.0, &widths), 2);
+        assert_eq!(right_tab_drop_index(0.0, &[]), 0);
+    }
 
     #[test]
     fn escape_interrupts_only_the_active_live_chat() {
