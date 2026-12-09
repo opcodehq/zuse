@@ -227,14 +227,61 @@ pub(crate) fn group_button(
 const TAB_RADIUS: f32 = 9.0;
 const TAB_SQUIRCLE: f32 = 7.0;
 
-/// Fixed pane tab width. Drag reordering (drop-index quantisation and slide
-/// offsets) assumes uniform chips.
+/// Default pane tab width, also the cap for tabs sized to their label.
 pub(crate) const TAB_CHIP_WIDTH: f32 = 132.0;
 pub(crate) const TAB_CHIP_HEIGHT: f32 = 30.0;
-/// A chip plus the strip's own gap.
-pub(crate) const TAB_CHIP_SLOT: f32 = TAB_CHIP_WIDTH + CONTROL_GAP;
+const TAB_CHIP_PADDING: f32 = 10.0;
+const TAB_CHIP_ICON_SIZE: f32 = 14.0;
+const TAB_CHIP_GAP: f32 = 6.0;
+const TAB_CHIP_LABEL_INSET: f32 = 2.0;
+const TAB_CHIP_CLOSE_SIZE: f32 = 16.0;
 /// Width of the fade over tabs scrolled out of a strip.
 pub(crate) const TAB_STRIP_FADE: f32 = 36.0;
+
+/// Fit a tab to its icon and a single line of text. `with_close` adds the
+/// close button's slot: a hovered (or unsaved) tab grows to show it, a
+/// resting tab ends where its title does.
+pub(crate) fn fitted_tab_chip_width(
+    title: &str,
+    font: gpui::Font,
+    with_close: bool,
+    window: &gpui::Window,
+) -> f32 {
+    let title = title.lines().next().unwrap_or_default();
+    let run = gpui::TextRun {
+        len: title.len(),
+        font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let size = crate::typography::text_xs().to_pixels(window.rem_size());
+    let label_width = f32::from(
+        window
+            .text_system()
+            .layout_line(title, size, &[run], None)
+            .width,
+    );
+    // The collapsed close slot still takes its flex gap, so both widths
+    // count two gaps; only the slot itself comes and goes.
+    let close = if with_close { TAB_CHIP_CLOSE_SIZE } else { 0.0 };
+    let chrome_width = 2.0 * TAB_CHIP_PADDING
+        + TAB_CHIP_ICON_SIZE
+        + 2.0 * TAB_CHIP_GAP
+        + TAB_CHIP_LABEL_INSET
+        + close;
+    (label_width.ceil() + chrome_width).min(TAB_CHIP_WIDTH)
+}
+
+/// A tab's title: it runs to the chip's edge and fades out there instead of
+/// ending in an ellipsis. Titles that fit are left untouched.
+pub(crate) fn faded_tab_title(
+    id: impl Into<gpui::SharedString>,
+    title: impl IntoElement,
+) -> impl IntoElement {
+    crate::shell::sidebar_faded_label(id.into(), true, title)
+}
 
 /// One pane tab chip, as drawn in the titlebar band above a side pane.
 pub(crate) struct TabChip {
@@ -303,12 +350,12 @@ pub(crate) fn tab_chip(
         .h(px(TAB_CHIP_HEIGHT))
         .w(px(TAB_CHIP_WIDTH))
         .flex_none()
-        .px(px(10.0))
+        .px(px(TAB_CHIP_PADDING))
         .rounded(px(TAB_RADIUS))
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(TAB_CHIP_GAP))
         .cursor_pointer()
         .role(gpui::Role::Button)
         // The old session-tab strip's solved carve-out: NOT `.occlude()` — a
@@ -324,7 +371,7 @@ pub(crate) fn tab_chip(
             chip.child(
                 div()
                     .flex_none()
-                    .size(px(14.0))
+                    .size(px(TAB_CHIP_ICON_SIZE))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -333,16 +380,16 @@ pub(crate) fn tab_chip(
         })
         .child(
             div()
-                .ml(px(2.0))
+                .ml(px(TAB_CHIP_LABEL_INSET))
                 // Bounded either way: a number fits the chip (its caller
                 // sizes chips to the longest), while a long title elides
                 // rather than pushing the close button out of the chip.
                 .flex_1()
                 .min_w_0()
-                .truncate()
+                .flex()
                 // Hovered, a number centres in the room left of the close
                 // button rather than hugging the edge.
-                .when(yielded, |label| label.text_center())
+                .when(yielded, |label| label.justify_center())
                 .text_size(crate::typography::text_xs())
                 .when(active && workspace_style, |label| {
                     label.font_weight(gpui::FontWeight::MEDIUM)
@@ -355,7 +402,7 @@ pub(crate) fn tab_chip(
                         .line_height(px(16.0))
                         .font_weight(gpui::FontWeight::MEDIUM)
                 })
-                .child(title),
+                .child(faded_tab_title(format!("{id}-title-{ix}"), title)),
         )
         .child(
             // Trailing slot: the unsaved dot normally, ✕ on tab hover — two
@@ -365,10 +412,14 @@ pub(crate) fn tab_chip(
                 .debug_selector(move || format!("{close_id}-{ix}"))
                 .flex_none()
                 .when(leading_yields_on_hover, |slot| slot.ml_auto())
-                .h(px(16.0))
-                .w(px(if dirty || yielded { 16.0 } else { 0.0 }))
+                .h(px(TAB_CHIP_CLOSE_SIZE))
+                .w(px(if dirty || yielded {
+                    TAB_CHIP_CLOSE_SIZE
+                } else {
+                    0.0
+                }))
                 .overflow_hidden()
-                .group_hover(group.clone(), |s| s.w(px(16.0)))
+                .group_hover(group.clone(), |s| s.w(px(TAB_CHIP_CLOSE_SIZE)))
                 .rounded(px(4.0))
                 .relative()
                 .role(gpui::Role::Button)
@@ -430,47 +481,29 @@ pub(crate) fn tab_chip_icon(path: &'static str, active: bool, theme: &Theme) -> 
 }
 
 /// Wrap a horizontally scrolling tab strip in its region, fading whichever
-/// side hides tabs. Glass: a per-glyph EdgeFade scope over the chips' own
-/// opacity ramps; opaque: painted gradients in the shell surface tone.
+/// side hides tabs, in every theme with a per-pixel EdgeFade scope: chips
+/// and titles thin out toward the edge rather than meeting a painted bar.
 pub(crate) fn tab_strip_region(
     strip: impl IntoElement,
     scroll: &gpui::ScrollHandle,
-    theme: &Theme,
 ) -> gpui::AnyElement {
     // Fade flags from the LAST frame's scroll state (invisible lag).
     let scrolled = -f32::from(scroll.offset().x);
     let max_scroll = f32::from(scroll.max_offset().x);
     let fade_left = scrolled > 1.0;
     let fade_right = scrolled < max_scroll - 1.0;
-    let glass = theme.is_glass();
-    let bar_bg = theme.surface;
-    let edge = |angle: f32| {
-        div()
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .w(px(TAB_STRIP_FADE))
-            .bg(gpui::linear_gradient(
-                angle,
-                gpui::linear_color_stop(bar_bg, 0.0),
-                gpui::linear_color_stop(bar_bg.opacity(0.0), 1.0),
-            ))
-    };
+    // A per-pixel fade, not a painted gradient: the band is transparent
+    // over the pane, so no overlay color matches what is behind it, and a
+    // mismatched one read as a hard-edged box over the end tabs.
     let region = div()
         .relative()
         .min_w_0()
         .size_full()
         .flex()
         .items_center()
-        .child(strip)
-        .when(fade_left && !glass, |el| el.child(edge(90.0).left_0()))
-        .when(fade_right && !glass, |el| el.child(edge(270.0).right_0()));
-    if glass {
-        crate::edge_fade::edge_faded(TAB_STRIP_FADE, false, false, region)
-            .fade_left(fade_left)
-            .fade_right(fade_right)
-            .into_any_element()
-    } else {
-        region.into_any_element()
-    }
+        .child(strip);
+    crate::edge_fade::edge_faded(TAB_STRIP_FADE, false, false, region)
+        .fade_left(fade_left)
+        .fade_right(fade_right)
+        .into_any_element()
 }

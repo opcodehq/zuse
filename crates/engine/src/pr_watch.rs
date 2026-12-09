@@ -17,7 +17,10 @@ use tokio_util::sync::CancellationToken;
 use zuse_protocol::{
     ChangeRequestComment, ChangeRequestDetail, ChangeRequestReviewThread, Chat, Session,
     change_request_assessment::{CiState, check_failed, check_status, valid_head_oid},
-    pr_watch::{MAX_REPAIR_ATTEMPTS, PrWatchRequest, PrWatchStatus, SetPrWatchRequest},
+    pr_watch::{
+        MAX_REPAIR_ATTEMPTS, PrAutoFixScope, PrWatchDefaults, PrWatchRequest, PrWatchStatus,
+        SetPrWatchRequest,
+    },
 };
 
 const POLL: Duration = Duration::from_secs(20);
@@ -43,7 +46,15 @@ struct Record {
     poll_error: bool,
     /// Persisted before admission. An interrupted delivery is never replayed.
     in_flight: Option<String>,
+    /// Turn auto-fix on at the first observation that finds the PR open on
+    /// this chat's branch: the host default for PRs the chat didn't open.
+    #[serde(default)]
+    auto_fix_pending: bool,
 }
+
+/// Paused by the engine before drafts held auto-fix instead; cleared on load.
+const LEGACY_DRAFT_PAUSE: &str =
+    "Auto-fix paused because the PR closed, became a draft, or changed branch.";
 
 impl Record {
     fn observe(&mut self, detail: &ChangeRequestDetail) {
@@ -61,15 +72,27 @@ impl Record {
             self.status.failure_sequence = self.status.failure_sequence.saturating_add(1);
         }
         self.last_failure = key;
-        if detail.state != "OPEN" || detail.is_draft || detail.head_ref_name != self.status.branch {
+        self.status.pr_state = Some(detail.state.clone());
+        self.status.draft = detail.is_draft;
+        if detail.state != "OPEN" {
+            // Nothing left to fix: the watch ends quietly and the PR's state
+            // says why.
+            self.status.enabled = false;
             self.status.auto_fix = false;
-            self.status.error = Some(
-                "Auto-fix paused because the PR closed, became a draft, or changed branch.".into(),
-            );
-            if detail.state != "OPEN" {
-                self.status.enabled = false;
+            self.auto_fix_pending = false;
+            self.status.error = None;
+        } else if detail.head_ref_name != self.status.branch {
+            self.auto_fix_pending = false;
+            if self.status.auto_fix {
+                self.status.auto_fix = false;
+                self.status.error = Some(format!(
+                    "Auto-fix paused: the PR moved to {}, not this chat's branch.",
+                    detail.head_ref_name
+                ));
             }
         }
+        // A draft keeps auto-fix on; `can_auto_fix` holds follow-ups until
+        // it is marked ready for review.
     }
 
     /// Whether this watch may send another follow-up at all.
@@ -326,12 +349,13 @@ fn backoff(failures: u32) -> Duration {
 struct Store {
     db: rusqlite::Connection,
     records: Vec<Record>,
+    defaults: PrWatchDefaults,
 }
 
 impl Store {
     fn open(path: &Path) -> Result<Self, EngineError> {
         let db = rusqlite::Connection::open(path).map_err(other)?;
-        db.execute_batch("PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS pr_watches (id INTEGER PRIMARY KEY CHECK(id=1), state TEXT NOT NULL);").map_err(other)?;
+        db.execute_batch("PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS pr_watches (id INTEGER PRIMARY KEY CHECK(id=1), state TEXT NOT NULL); CREATE TABLE IF NOT EXISTS pr_watch_defaults (id INTEGER PRIMARY KEY CHECK(id=1), state TEXT NOT NULL);").map_err(other)?;
         let saved = db.query_row("SELECT state FROM pr_watches WHERE id=1", [], |row| {
             row.get::<_, String>(0)
         });
@@ -341,6 +365,9 @@ impl Store {
             Err(error) => return Err(other(error)),
         };
         for record in &mut records {
+            if record.status.error.as_deref() == Some(LEGACY_DRAFT_PAUSE) {
+                record.status.error = None;
+            }
             if record.in_flight.take().is_some() {
                 record.status.auto_fix = false;
                 record.status.repairing = false;
@@ -350,9 +377,30 @@ impl Store {
                 );
             }
         }
-        let store = Self { db, records };
+        // Unreadable defaults fall back rather than losing every watch.
+        let defaults = db
+            .query_row(
+                "SELECT state FROM pr_watch_defaults WHERE id=1",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default();
+        let store = Self {
+            db,
+            records,
+            defaults,
+        };
         store.save(&store.records)?;
         Ok(store)
+    }
+
+    fn save_defaults(&mut self, defaults: PrWatchDefaults) -> Result<(), EngineError> {
+        let json = serde_json::to_string(&defaults).map_err(other)?;
+        self.db.execute("INSERT INTO pr_watch_defaults(id,state) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET state=excluded.state", [json]).map_err(other)?;
+        self.defaults = defaults;
+        Ok(())
     }
 
     fn save(&self, records: &[Record]) -> Result<(), EngineError> {
@@ -592,7 +640,7 @@ impl PrWatches {
                         continue;
                     };
                     if let Some(url) = opened_pull_request(&entries)
-                        && let Err(error) = service.adopt(&chat_id, &url)
+                        && let Err(error) = service.adopt(&chat_id, &url, true)
                     {
                         tracing::debug!(%error, "opened pull request not watched");
                     }
@@ -601,12 +649,23 @@ impl PrWatches {
         });
     }
 
-    /// Watch a PR this conversation opened, with auto-fix on: following
-    /// through on its own PR is the default. An existing watch keeps the
-    /// person's choice, and nothing is sent until the PR is observed open,
-    /// non-draft and on this conversation's branch.
-    pub fn adopt(&self, chat_id: &str, url: &str) -> Result<PrWatchStatus, EngineError> {
+    /// Watch a PR this conversation opened (`opened`) or claimed, with
+    /// auto-fix on when the host default covers it: following through on its
+    /// own PR is the default. An existing watch keeps the person's choice,
+    /// and nothing is sent until the PR is observed open, non-draft and on
+    /// this conversation's branch.
+    pub fn adopt(
+        &self,
+        chat_id: &str,
+        url: &str,
+        opened: bool,
+    ) -> Result<PrWatchStatus, EngineError> {
         let url = validated_pull_request_url(url).map_err(other)?;
+        let granted = match self.defaults().auto_fix {
+            PrAutoFixScope::Off => false,
+            PrAutoFixScope::Opened => opened,
+            PrAutoFixScope::All => true,
+        };
         let known = self
             .store()
             .records
@@ -616,7 +675,7 @@ impl PrWatches {
             chat_id: chat_id.to_owned(),
             url,
         })?;
-        if known || self.require_writable(chat_id).is_err() {
+        if known || !granted || self.require_writable(chat_id).is_err() {
             return Ok(status);
         }
         let mut store = self.store();
@@ -627,21 +686,54 @@ impl PrWatches {
         else {
             return Ok(status);
         };
-        let taken = next.iter().enumerate().any(|(other_index, r)| {
-            other_index != index
-                && r.status.enabled
-                && r.status.auto_fix
-                && (r.status.url == status.url || r.cwd == next[index].cwd)
-        });
-        if taken {
+        if auto_fix_taken(&next, index) || next[index].status.finished() {
             return Ok(status);
         }
         let record = &mut next[index];
         record.status.auto_fix = true;
+        record.auto_fix_pending = false;
         record.generation = crate::new_id();
         let status = record.status.clone();
         self.commit(&mut store, next)?;
         Ok(status)
+    }
+
+    pub fn defaults(&self) -> PrWatchDefaults {
+        self.store().defaults
+    }
+
+    /// Applies to watches created from now on; existing ones keep their
+    /// setting.
+    pub fn set_defaults(&self, defaults: PrWatchDefaults) -> Result<PrWatchDefaults, EngineError> {
+        let mut store = self.store();
+        if store.defaults != defaults {
+            store.save_defaults(defaults)?;
+        }
+        Ok(store.defaults)
+    }
+
+    /// Grant a pending host default once the PR is observed open on the
+    /// chat's branch (`Record::observe` drops it otherwise).
+    fn grant_pending(&self, expected: &Record) -> Result<Option<Record>, EngineError> {
+        let writable = self.require_writable(&expected.status.chat_id).is_ok();
+        let mut store = self.store();
+        let mut next = store.records.clone();
+        let Some(index) = next.iter().position(|r| {
+            watch_id(&r.status) == watch_id(&expected.status) && r.generation == expected.generation
+        }) else {
+            return Ok(None);
+        };
+        let grant = writable
+            && next[index].auto_fix_pending
+            && next[index].status.enabled
+            && next[index].status.pr_state.as_deref() == Some("OPEN")
+            && !auto_fix_taken(&next, index);
+        let record = &mut next[index];
+        record.auto_fix_pending = false;
+        record.status.auto_fix |= grant;
+        let result = record.clone();
+        self.commit(&mut store, next)?;
+        Ok(Some(result))
     }
 
     pub fn shutdown(&self) {
@@ -677,6 +769,8 @@ impl PrWatches {
         if store.records.iter().filter(|r| r.status.enabled).count() >= MAX_WATCHES {
             return Err(other("CI watch limit reached"));
         }
+        let auto_fix_pending = store.defaults.auto_fix == PrAutoFixScope::All
+            && chat.config.as_ref().is_some_and(|c| !c.plan);
         let record = Record {
             status: PrWatchStatus {
                 chat_id: request.chat_id,
@@ -692,6 +786,8 @@ impl PrWatches {
                 repairing: false,
                 can_auto_fix: false,
                 last_follow_up: None,
+                pr_state: None,
+                draft: false,
             },
             cwd,
             generation: crate::new_id(),
@@ -699,6 +795,7 @@ impl PrWatches {
             last_failure: None,
             poll_error: false,
             in_flight: None,
+            auto_fix_pending,
         };
         let status = record.status.clone();
         let mut next = store.records.clone();
@@ -718,15 +815,7 @@ impl PrWatches {
             .iter()
             .position(|r| watch_id(&r.status) == watch_id(&status))
             .ok_or_else(|| other("CI watch disappeared"))?;
-        if request.enabled
-            && request.auto_fix
-            && next.iter().enumerate().any(|(other_index, r)| {
-                other_index != index
-                    && r.status.auto_fix
-                    && r.status.enabled
-                    && (r.status.url == status.url || r.cwd == next[index].cwd)
-            })
-        {
+        if request.enabled && request.auto_fix && auto_fix_taken(&next, index) {
             return Err(other(
                 "Another watch already has auto-fix enabled for this PR or checkout",
             ));
@@ -747,9 +836,20 @@ impl PrWatches {
             record.status.attempts = 0;
             record.handled.clear();
         }
-        if request.auto_fix && !record.status.can_auto_fix {
+        if request.auto_fix && record.status.finished() {
+            return Err(other(match record.status.pr_state.as_deref() {
+                Some("MERGED") => "This PR has merged, so there's nothing left to fix.",
+                _ => "This PR is closed. Reopen it to use auto-fix.",
+            }));
+        }
+        // A draft may turn auto-fix on; it waits for the PR to be ready.
+        if request.auto_fix
+            && record.status.pr_state.is_some()
+            && !record.status.can_auto_fix
+            && !record.status.draft
+        {
             return Err(other(
-                "Auto-fix requires an observed open, non-draft PR on this chat branch",
+                "Auto-fix needs the PR to be open on this chat's branch.",
             ));
         }
         if request.auto_fix && record.status.attempts >= MAX_REPAIR_ATTEMPTS {
@@ -759,6 +859,7 @@ impl PrWatches {
         }
         record.status.enabled = request.enabled;
         record.status.auto_fix = request.enabled && request.auto_fix;
+        record.auto_fix_pending = false;
         record.status.error = None;
         record.poll_error = false;
         record.generation = crate::new_id();
@@ -866,6 +967,12 @@ impl PrWatches {
         else {
             return Ok(detail.ci.state);
         };
+        if current.auto_fix_pending {
+            let Some(granted) = self.grant_pending(&current)? else {
+                return Ok(detail.ci.state);
+            };
+            current = granted;
+        }
         let ci = failure_key(&detail).filter(|key| !current.handled(key));
         let conflict = conflict_key(&detail).filter(|key| !current.handled(key));
         let mut feedback = Feedback::default();
@@ -1033,6 +1140,16 @@ impl PrWatches {
     }
 }
 
+/// Whether another watch already holds auto-fix for this PR or checkout.
+fn auto_fix_taken(records: &[Record], index: usize) -> bool {
+    records.iter().enumerate().any(|(other_index, r)| {
+        other_index != index
+            && r.status.enabled
+            && r.status.auto_fix
+            && (r.status.url == records[index].status.url || r.cwd == records[index].cwd)
+    })
+}
+
 fn watch_id(status: &PrWatchStatus) -> String {
     format!("{}\n{}", status.chat_id, status.url)
 }
@@ -1153,12 +1270,21 @@ fn follow_up_prompt(
 
 /// The pull request the latest turn opened with `gh pr create`, read from its
 /// resolved tool output.
+/// The pull request the latest turn opened last, if it opened any.
 pub(crate) fn opened_pull_request(entries: &[zuse_model::SessionMessageEntry]) -> Option<String> {
+    opened_pull_requests(entries).pop()
+}
+
+/// Every pull request the latest turn opened, each once, ordered by when it
+/// was last reported (a repeated `gh pr create` reports an existing one).
+/// A turn can open several (one per stacked branch); each is its own link.
+pub(crate) fn opened_pull_requests(entries: &[zuse_model::SessionMessageEntry]) -> Vec<String> {
     let turn = entries
         .iter()
         .rposition(|entry| entry.role == zuse_model::MessageRole::User)
         .map_or(0, |index| index + 1);
-    entries[turn..]
+    let mut urls: Vec<String> = Vec::new();
+    for url in entries[turn..]
         .iter()
         .flat_map(|entry| &entry.parts)
         .filter_map(|part| match part {
@@ -1171,7 +1297,11 @@ pub(crate) fn opened_pull_request(entries: &[zuse_model::SessionMessageEntry]) -
             } if runs_pr_create(command) => pull_request_url(output),
             _ => None,
         })
-        .next_back()
+    {
+        urls.retain(|seen| *seen != url);
+        urls.push(url);
+    }
+    urls
 }
 
 fn runs_pr_create(command: &str) -> bool {
@@ -1209,6 +1339,8 @@ mod tests {
                 repairing: false,
                 can_auto_fix: false,
                 last_follow_up: None,
+                pr_state: None,
+                draft: false,
             },
             cwd: PathBuf::from("/checkout"),
             generation: "generation".into(),
@@ -1216,8 +1348,71 @@ mod tests {
             last_failure: None,
             poll_error: false,
             in_flight: None,
+            auto_fix_pending: false,
         }
     }
+    #[test]
+    fn every_pull_request_a_turn_opened_is_found() {
+        let exec = |id: &str, command: &str, output: &str| zuse_model::MessagePart::Tool {
+            id: id.into(),
+            call: zuse_protocol::ToolCall::Exec {
+                command: command.into(),
+            },
+            is_error: false,
+            resolved: true,
+            output: Some(output.into()),
+            diff: None,
+            output_ref: None,
+            output_bytes: None,
+            diff_ref: None,
+            diff_stats: None,
+            subagent_ref: None,
+            subagent_status: None,
+            subagent_tail: None,
+        };
+        let entry = |role, parts| zuse_model::SessionMessageEntry {
+            id: "e".into(),
+            role,
+            parts,
+            created_at: 0,
+            device_id: "d".into(),
+            status: None,
+            continuation_of: None,
+            duration_ms: None,
+        };
+        let entries = vec![
+            entry(
+                zuse_model::MessageRole::Assistant,
+                vec![exec("0", "gh pr create", "https://github.com/o/r/pull/1")],
+            ),
+            entry(zuse_model::MessageRole::User, vec![]),
+            entry(
+                zuse_model::MessageRole::Assistant,
+                vec![
+                    exec("1", "gh pr create --fill", "https://github.com/o/r/pull/2"),
+                    exec("2", "cargo test", "https://github.com/o/r/pull/9"),
+                    exec(
+                        "3",
+                        "git push && gh pr create",
+                        "https://github.com/o/r/pull/3\n",
+                    ),
+                    exec("4", "gh pr create", "https://github.com/o/r/pull/2"),
+                ],
+            ),
+        ];
+        assert_eq!(
+            opened_pull_requests(&entries),
+            vec![
+                "https://github.com/o/r/pull/3".to_owned(),
+                "https://github.com/o/r/pull/2".to_owned(),
+            ]
+        );
+        assert_eq!(
+            opened_pull_request(&entries).as_deref(),
+            Some("https://github.com/o/r/pull/2")
+        );
+    }
+
     #[test]
     fn repair_budget_and_handled_failures_survive_serialization() {
         let mut record = record();
@@ -1265,8 +1460,36 @@ mod tests {
             record.status.auto_fix = true;
             record.observe(&detail);
             assert!(!record.status.can_auto_fix);
-            assert!(!record.status.auto_fix || failure_key(&detail).is_none());
+            assert!(!record.may_follow_up());
         }
+    }
+    #[test]
+    fn drafts_hold_auto_fix_and_finished_prs_end_quietly() {
+        let mut detail = failing();
+        detail.is_draft = true;
+        let mut record = record();
+        record.status.auto_fix = true;
+        record.observe(&detail);
+        assert!(record.status.auto_fix && record.status.draft);
+        assert_eq!(record.status.error, None);
+        assert!(!record.may_follow_up());
+        detail.is_draft = false;
+        record.observe(&detail);
+        assert!(record.may_follow_up());
+
+        detail.state = "MERGED".into();
+        record.observe(&detail);
+        assert!(!record.status.enabled && !record.status.auto_fix);
+        assert_eq!(record.status.error, None);
+        assert!(record.status.finished());
+
+        let mut moved = failing();
+        moved.head_ref_name = "other".into();
+        let mut paused = self::tests::record();
+        paused.status.auto_fix = true;
+        paused.observe(&moved);
+        assert!(!paused.status.auto_fix);
+        assert!(paused.status.error.as_deref().unwrap().contains("other"));
     }
     #[test]
     fn repair_prompt_keeps_untrusted_logs_in_json_and_forbids_force_push() {
@@ -1424,6 +1647,56 @@ mod tests {
     async fn poll(watches: &PrWatches) {
         let record = watches.store().records[0].clone();
         watches.poll_one(&record).await.unwrap();
+    }
+    #[tokio::test]
+    async fn host_default_decides_which_prs_get_auto_fix() {
+        let defaults = |auto_fix| PrWatchDefaults { auto_fix };
+        // A viewed PR stays off under the default scope.
+        let (_temp, watches, fixture, _) = service(false, false);
+        fixture.detail.lock().unwrap().is_draft = true;
+        watches.observe(request()).unwrap();
+        poll(&watches).await;
+        assert!(!watches.store().records[0].status.auto_fix);
+        watches.inner.host.shutdown_workers().await;
+        watches.inner.workspace.shutdown();
+
+        // Every PR on the chat's branch gets it once observed; a draft waits.
+        let (_temp, watches, fixture, sessions) = service(false, false);
+        fixture.detail.lock().unwrap().is_draft = true;
+        watches.set_defaults(defaults(PrAutoFixScope::All)).unwrap();
+        watches.observe(request()).unwrap();
+        assert!(!watches.store().records[0].status.auto_fix);
+        poll(&watches).await;
+        let status = watches.store().records[0].status.clone();
+        assert!(status.auto_fix && status.draft && status.error.is_none());
+        assert!(sessions.last_request("chat").is_none());
+        watches.inner.host.shutdown_workers().await;
+        watches.inner.workspace.shutdown();
+
+        // Off: not even PRs the chat opens.
+        let (_temp, watches, _, _) = service(false, false);
+        watches.set_defaults(defaults(PrAutoFixScope::Off)).unwrap();
+        assert!(
+            !watches
+                .adopt("chat", &failing().url, true)
+                .unwrap()
+                .auto_fix
+        );
+        watches.inner.host.shutdown_workers().await;
+        watches.inner.workspace.shutdown();
+    }
+    #[tokio::test]
+    async fn drafts_accept_auto_fix_and_merged_prs_refuse_it() {
+        let (_temp, watches, fixture, _) = service(false, false);
+        fixture.detail.lock().unwrap().is_draft = true;
+        watches.observe(request()).unwrap();
+        poll(&watches).await;
+        assert!(enable(&watches).unwrap().auto_fix);
+        fixture.detail.lock().unwrap().state = "MERGED".into();
+        poll(&watches).await;
+        assert!(enable(&watches).unwrap_err().to_string().contains("merged"));
+        watches.inner.host.shutdown_workers().await;
+        watches.inner.workspace.shutdown();
     }
     #[tokio::test]
     async fn plan_mode_chats_observe_but_never_enable_or_dispatch() {

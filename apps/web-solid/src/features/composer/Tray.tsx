@@ -30,16 +30,20 @@ export function TrayPill(props: {
   children?: JSX.Element;
 }) {
   const [expanded, setExpanded] = createSignal(false);
+  // The icon sits in the body so the subtitle can wrap back under it, to the left edge.
+  const icon = () => (
+    <span class="cmp-pill-icon">
+      <Show when={props.iconElement} fallback={<Icon name={props.icon ?? "info-circle"} size={14} />}>{props.iconElement}</Show>
+    </span>
+  );
   return (
     <div role={props.role ?? "status"}>
       <div class="cmp-pill" data-tone={props.tone ?? "default"}>
-        <span class="cmp-pill-icon">
-          <Show when={props.iconElement} fallback={<Icon name={props.icon ?? "info-circle"} size={14} />}>{props.iconElement}</Show>
-        </span>
         <Show
           when={props.details}
           fallback={
             <span class="cmp-pill-body">
+              {icon()}
               <span class="cmp-pill-title">{props.title}</span>
               <Show when={props.subtitle && props.subtitle !== props.title}><span class="cmp-pill-sub">{props.subtitle}</span></Show>
             </span>
@@ -52,6 +56,7 @@ export function TrayPill(props: {
             aria-label={`${expanded() ? "Collapse" : "Expand"} ${props.title}`}
             onClick={() => setExpanded((v) => !v)}
           >
+            {icon()}
             <span class="cmp-pill-title">{props.title}</span>
             <Show when={props.subtitle && props.subtitle !== props.title}><span class="cmp-pill-sub">{props.subtitle}</span></Show>
           </button>

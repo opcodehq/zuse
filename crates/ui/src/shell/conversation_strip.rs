@@ -491,7 +491,12 @@ impl Shell {
                         move || group.to_string()
                     })
                     .child(mark)
-                    .child(div().flex_1().min_w_0().truncate().child(tab.title))
+                    .child(div().flex_1().min_w_0().flex().child(
+                        crate::surface_chrome::faded_tab_title(
+                            format!("{prefix}-title-{key}"),
+                            tab.title,
+                        ),
+                    ))
                     .when(closable, |d| {
                         d.child(
                             tabs::tab_close_button(

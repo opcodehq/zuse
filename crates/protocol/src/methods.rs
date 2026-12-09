@@ -173,6 +173,8 @@ pub const GET_BRANCH_GRAPH: &str = "GetBranchGraph";
 pub const SEARCH_GIT_HISTORY: &str = "SearchGitHistory";
 /// Resolve hosted profile images for a page of Git commit authors.
 pub const RESOLVE_GIT_AVATARS: &str = "ResolveGitAvatars";
+/// The profile image of one hosted account, as image bytes the engine fetched and cached.
+pub const RESOLVE_AVATAR: &str = "ResolveAvatar";
 /// Update remote-tracking refs without changing HEAD, the index, or files.
 pub const FETCH_ALL: &str = "FetchAll";
 pub const SWITCH_REF: &str = "SwitchRef";
@@ -462,6 +464,9 @@ pub const CLOUD_IMAGE_DELETE: &str = "CloudImageDelete";
 pub const OBSERVE_PR_WATCH: &str = "ObservePrWatch";
 pub const SET_PR_WATCH: &str = "SetPrWatch";
 pub const WATCH_PR_WATCHES: &str = "WatchPrWatches";
+/// Host-wide auto-fix defaults for new watches (`PrWatchDefaults`).
+pub const GET_PR_WATCH_DEFAULTS: &str = "GetPrWatchDefaults";
+pub const SET_PR_WATCH_DEFAULTS: &str = "SetPrWatchDefaults";
 /// Pull requests owned by chats on this engine (`{chatId?}`); streams updates.
 pub const WATCH_PULL_REQUEST_LINKS: &str = "WatchPullRequestLinks";
 /// Make a chat the owner of a pull request (`{chatId, url}` or

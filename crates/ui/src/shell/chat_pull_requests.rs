@@ -126,11 +126,13 @@ impl Shell {
     ) -> Option<(SharedString, SharedString)> {
         let page = self.chat.chat_pull_requests.get(&id)?.page.read(cx);
         let (number, title) = page.identity();
-        let detail = match number {
-            Some(number) => format!("#{number} {title}"),
-            None => title.clone(),
+        // The tab names the pull request by number, like the sidebar's
+        // pull request rows; the tooltip carries the title.
+        let (label, detail) = match number {
+            Some(number) => (format!("#{number}"), format!("#{number} {title}")),
+            None => (title.clone(), title.clone()),
         };
-        Some((title.into(), detail.into()))
+        Some((label.into(), detail.into()))
     }
 
     pub(super) fn chat_pull_request_loading(&self, id: u64, cx: &App) -> bool {

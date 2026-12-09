@@ -3,7 +3,7 @@
 use crate::localization::message as tr;
 use crate::tooltip::TooltipExt as _;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
@@ -341,6 +341,10 @@ pub struct FilesSurface {
     line_navigation_generation: u64,
     editor_context_menu: crate::popover::Popup<EditorContextMenu>,
     loads: HashMap<(String, Option<String>), Task<()>>,
+    /// Directories whose in-flight listing a reveal overtook. That listing
+    /// was requested earlier and may predate the entry the reveal shows, so
+    /// its result is dropped instead of undoing the reveal.
+    superseded_loads: HashSet<String>,
     error: Option<SharedString>,
     started: bool,
     /// An editor tab waiting on a sleeping cloud computer.
@@ -450,7 +454,15 @@ impl FilesSurface {
                 Some(DirectoryLoadState::Unloaded | DirectoryLoadState::Loading { .. })
             )
         {
-            div().flex_1().into_any_element()
+            // The tree's rows, pulsing, until the first listing lands.
+            let view = cx.entity_id();
+            div()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .pt(px(4.0))
+                .child(crate::pull_request_skeleton::tree(view, theme, cx))
+                .into_any_element()
         } else {
             self.render_tree(cx)
         };
@@ -696,6 +708,7 @@ impl FilesSurface {
             line_navigation_generation: 0,
             editor_context_menu: crate::popover::Popup::default(),
             loads: HashMap::new(),
+            superseded_loads: HashSet::new(),
             error: None,
             started: false,
             computer_wake: Default::default(),
@@ -1054,6 +1067,7 @@ impl FilesSurface {
             self.selected_editor_path = None;
             self.cancel_reveal();
             self.loads.clear();
+            self.superseded_loads.clear();
             self.error = None;
             self.sync_tree_list();
             self.started = false;
@@ -1122,6 +1136,9 @@ impl FilesSurface {
             }
             let _ = this.update(cx, |surface, cx| {
                 if surface.tree.generation() != generation {
+                    return;
+                }
+                if cursor.is_none() && surface.superseded_loads.remove(&directory) {
                     return;
                 }
                 let reload = surface.tree.node(&directory).is_some_and(|node| node.stale);
@@ -1246,6 +1263,7 @@ impl FilesSurface {
         self.suspend_images(cx);
         self.cancel_review_comment_flush(cx);
         self.loads.clear();
+        self.superseded_loads.clear();
         self.watch_task = None;
         self.watch_sequence = None;
         self.watch_error = None;
