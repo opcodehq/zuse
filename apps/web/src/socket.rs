@@ -63,6 +63,19 @@ pub(super) struct Socket {
     _error: Closure<dyn FnMut()>,
     _message: Closure<dyn FnMut(MessageEvent)>,
 }
+async fn decode_compressed_bytes(
+    decoder: wasm_bindgen::JsValue,
+    bytes: Vec<u8>,
+) -> Result<String, String> {
+    let owned = js_sys::Uint8Array::new_with_length(bytes.len() as u32);
+    owned.copy_from(&bytes);
+    decode_rpc_frame(owned, MAX_MESSAGE_BYTES as u32, decoder)
+        .await
+        .map_err(|_| "Invalid compressed engine frame".to_string())?
+        .as_string()
+        .ok_or_else(|| "Invalid compressed engine text".to_string())
+}
+
 impl Socket {
     pub fn account_dependency_blocked(&self) -> bool {
         self.account
@@ -100,17 +113,18 @@ impl Socket {
         protocol: Option<&str>,
     ) -> Result<Self, String> {
         // Opt-in query negotiation lets older engines continue replying with
-        // plain text. Secure and account channels retain their own framing.
-        let compressed_url = (protocol.is_none()
-            && invitation.is_none()
-            && supports_rpc_compression()
-            && !url.contains("rpcCompression="))
-        .then(|| {
-            format!(
-                "{url}{}rpcCompression=deflate-stream-v1",
-                if url.contains('?') { '&' } else { '?' }
-            )
-        });
+        // plain text. Paired channels retain their own noise+session framing.
+        let stream_compressed = invitation.is_none()
+            && (protocol.is_none()
+                || protocol == Some(zuse_protocol::managed_connection::PROTOCOL));
+        let compressed_url =
+            (stream_compressed && supports_rpc_compression() && !url.contains("rpcCompression="))
+                .then(|| {
+                    format!(
+                        "{url}{}rpcCompression=deflate-stream-v1",
+                        if url.contains('?') { '&' } else { '?' }
+                    )
+                });
         let url = compressed_url.as_deref().unwrap_or(url);
         let progress_url = (protocol.is_none()
             && invitation.is_none()
@@ -162,7 +176,7 @@ impl Socket {
         let state = closed.clone();
         let message_socket = socket.clone();
         let mut sender = sender;
-        let binary_limit = if invitation.is_none() && protocol.is_none() {
+        let binary_limit = if stream_compressed {
             // A valid incompressible stream has a small framing overhead.
             // Decoding still enforces the original uncompressed byte cap.
             MAX_MESSAGE_BYTES + 64 * 1024
@@ -351,7 +365,7 @@ impl Socket {
         }
         if self.channel.is_some() {
             if let Some(session) = &mut self.session {
-                let wire = session::encode_message(text.as_bytes(), session.compress);
+                let wire = session::encode_message_with_codec(text.as_bytes(), session.codec);
                 session.resume.record_sent(wire.clone());
                 // A failed write is kept and resent after reattaching.
                 let _ = self.send_secure(&wire);
@@ -393,19 +407,8 @@ impl Socket {
                 (None, Incoming::Binary(bytes)) => {
                     self.plain_probe
                         .received_frame(self.clock.elapsed().as_millis() as u64);
-                    let owned = js_sys::Uint8Array::new_with_length(bytes.len() as u32);
-                    owned.copy_from(&bytes);
                     let decoder = self.decoder.clone();
-                    self.pending_text = Some(
-                        async move {
-                            decode_rpc_frame(owned, MAX_MESSAGE_BYTES as u32, decoder)
-                                .await
-                                .map_err(|_| "Invalid compressed engine frame".to_string())?
-                                .as_string()
-                                .ok_or_else(|| "Invalid compressed engine text".to_string())
-                        }
-                        .boxed_local(),
-                    );
+                    self.pending_text = Some(decode_compressed_bytes(decoder, bytes).boxed_local());
                 }
                 (None, Incoming::Text(text)) => {
                     let now = self.clock.elapsed().as_millis() as u64;
@@ -468,7 +471,7 @@ impl Socket {
 struct Session {
     id: String,
     resume: Resume,
-    compress: bool,
+    codec: session::Codec,
     route: Route,
     table: Rc<RefCell<RouteTable>>,
     invitation: Invitation,
@@ -542,7 +545,7 @@ impl Socket {
             .exchange_attach(&AttachRequest {
                 session: None,
                 received: 0,
-                caps: vec![session::CAP_LZ4.into()],
+                caps: session::Codec::offered_caps(),
             })
             .await?
         {
@@ -550,7 +553,7 @@ impl Socket {
             socket.session = Some(Session {
                 id: reply.session.clone(),
                 resume: Resume::default(),
-                compress: reply.caps.iter().any(|cap| cap == session::CAP_LZ4),
+                codec: session::Codec::negotiate(&reply.caps),
                 route,
                 table,
                 invitation: invitation.clone(),
@@ -681,7 +684,7 @@ impl Socket {
             .exchange_attach(&AttachRequest {
                 session: Some(carried.id.clone()),
                 received: carried.resume.received(),
-                caps: vec![session::CAP_LZ4.into()],
+                caps: session::Codec::offered_caps(),
             })
             .await;
         let reply = match reply {
@@ -924,6 +927,7 @@ impl Socket {
                 grant=async {match &mut account.renewal {Some(future)=>future.await,None=>futures::future::pending().await}}.fuse()=>Next::Grant(grant),
                 _=super::connection::delay(1000).fuse()=>Next::Tick,
             };
+            let decoder = self.decoder.clone();
             let account = self.account.as_mut().unwrap();
             match event {
                 Next::Tick => continue,
@@ -954,12 +958,17 @@ impl Socket {
                         + ((1u64 << account.failures.min(5)).min(30) * 1000) as f64;
                 }
                 Next::Frame(result) => {
-                    let Incoming::Text(text) = result? else {
-                        return Err("Unexpected account transport frame".into());
+                    let text = match result? {
+                        Incoming::Text(text) => text,
+                        Incoming::Binary(bytes) => decode_compressed_bytes(decoder, bytes).await?,
+                        Incoming::Closed => return Err("Account computer connection closed".into()),
                     };
-                    // Control headers are small. Canonical frames are forwarded untouched.
-                    if let Ok(value) =
-                        serde_json::from_str::<zuse_protocol::managed_connection::Control>(&text)
+                    let account = self.account.as_mut().unwrap();
+                    // Control headers are small single-line frames; batched RPC traffic carries newlines.
+                    if !text.contains('\n')
+                        && let Ok(value) = serde_json::from_str::<
+                            zuse_protocol::managed_connection::Control,
+                        >(&text)
                     {
                         if let Some(protocol) = value.protocol {
                             if protocol != zuse_protocol::managed_connection::PROTOCOL {

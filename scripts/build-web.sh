@@ -32,7 +32,11 @@ if [[ "${1:-}" != "--wasm" ]]; then
     if [[ "$check" == true ]]; then
         exec bun run typecheck
     fi
-    exec bun run build
+    bun run build
+    if [[ "${ZUSE_WEB_PRECOMPRESS:-1}" != "0" ]]; then
+        node ../../scripts/precompress-web.mjs "$output"
+    fi
+    exit 0
 fi
 shift
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$(python3 scripts/cargo_dev.py --print-target-dir)/browser}"
