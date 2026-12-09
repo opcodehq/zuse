@@ -1,4 +1,5 @@
 // A transport moves RPC text frames. Paired encrypted transports implement the same contract.
+import { createOrderedFrameReceiver, withRpcCompression } from "./rpc-compression";
 
 export interface Transport {
   /** Resolves once the transport can send; rejects if it cannot open. */
@@ -15,25 +16,43 @@ export class OwnerTransport implements Transport {
   onMessage: ((text: string) => void) | null = null;
   onClose: ((reason: string) => void) | null = null;
   private socket: WebSocket | null = null;
+  private receiver: ReturnType<typeof createOrderedFrameReceiver> | null = null;
 
   constructor(private readonly url = ownerSocketUrl()) {}
 
   open(): Promise<void> {
     return new Promise((resolve, reject) => {
       const socket = new WebSocket(this.url);
+      socket.binaryType = "arraybuffer";
       this.socket = socket;
       let opened = false;
+      const receiver = createOrderedFrameReceiver({
+        onText: (text) => this.onMessage?.(text),
+        onError: (error) => {
+          if (this.socket !== socket) return;
+          this.socket = null;
+          this.receiver = null;
+          socket.onclose = null;
+          socket.onmessage = null;
+          socket.close();
+          if (!opened) reject(error);
+          else this.onClose?.(error.message || "Connection closed");
+        },
+      });
+      this.receiver = receiver;
       socket.onopen = () => {
         opened = true;
         resolve();
       };
       socket.onmessage = (event) => {
-        if (typeof event.data === "string") this.onMessage?.(event.data);
+        receiver.push(event.data);
       };
       socket.onclose = (event) => {
+        receiver.close();
+        if (this.receiver === receiver) this.receiver = null;
         if (!opened) reject(new Error("Could not reach the engine"));
         else this.onClose?.(event.reason || "Connection closed");
-        this.socket = null;
+        if (this.socket === socket) this.socket = null;
       };
     });
   }
@@ -46,11 +65,13 @@ export class OwnerTransport implements Transport {
   close() {
     const socket = this.socket;
     this.socket = null;
+    this.receiver?.close();
+    this.receiver = null;
     socket?.close();
   }
 }
 
 export function ownerSocketUrl(location: Location = window.location): string {
   const scheme = location.protocol === "https:" ? "wss" : "ws";
-  return `${scheme}://${location.host}/api/rpc`;
+  return withRpcCompression(`${scheme}://${location.host}/api/rpc`);
 }
