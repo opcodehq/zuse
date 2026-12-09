@@ -33,6 +33,20 @@ impl RpcService for Service {
                 self.executions.fetch_add(1, Ordering::SeqCst);
                 RpcReply::value(&params)
             }
+            "Burst" => {
+                let items: Vec<Value> = (0..20)
+                    .map(|i| {
+                        json!({
+                            "seq": i,
+                            "chatId": "chat-1",
+                            "deviceId": "host",
+                            "status": "working",
+                            "text": format!("Streaming chunk {i} with shared workspace vocabulary.")
+                        })
+                    })
+                    .collect();
+                Ok(RpcReply::Stream(Box::pin(futures::stream::iter(items))))
+            }
             zuse_rpc::methods::ENGINE_INFO => {
                 RpcReply::value(&json!({"deviceId":"host","workspaceScope":"synced"}))
             }
@@ -393,4 +407,147 @@ async fn paired_link_falls_back_to_legacy_lz4_only_host() {
         payload
     );
     peer.abort();
+}
+
+#[tokio::test]
+async fn paired_link_batches_ready_frames_and_saves_wire_bytes() {
+    use futures::{SinkExt, StreamExt};
+    let host = Host::new().await;
+    let listener = host.listen().await;
+    let paired = host.paired(&listener.origin);
+    let channel = within(paired.connect(CancellationToken::new()))
+        .await
+        .unwrap();
+    let rpc = client(channel);
+    let mut stream = within(rpc.subscribe_scoped("Burst", json!({})))
+        .await
+        .unwrap();
+    let mut seqs = Vec::new();
+    while seqs.len() < 20 {
+        let item = within(stream.recv()).await.unwrap();
+        seqs.push(item["seq"].as_u64().unwrap());
+    }
+    assert_eq!(seqs, (0..20u64).collect::<Vec<_>>());
+    drop(stream);
+    drop(rpc);
+
+    // Measure host WebSocket frames + wire bytes for a 20-item burst with vs without batching.
+    async fn measure_burst(
+        upstream_origin: &str,
+        invitation: &Invitation,
+        offer_batch: bool,
+    ) -> (usize, usize) {
+        let upstream_ws_url = PairedTarget::for_route(upstream_origin, invitation.clone())
+            .unwrap()
+            .socket_url();
+        let (mut socket, _) = tokio_tungstenite::connect_async(&upstream_ws_url)
+            .await
+            .unwrap();
+        let (handshake, first) = zuse_remote::initiate(&invitation.id, &invitation.secret).unwrap();
+        socket
+            .send(tokio_tungstenite::tungstenite::Message::Binary(
+                first.into(),
+            ))
+            .await
+            .unwrap();
+        let Some(Ok(tokio_tungstenite::tungstenite::Message::Binary(reply))) = socket.next().await
+        else {
+            panic!("handshake reply");
+        };
+        let mut channel = handshake.finish(&reply).unwrap();
+        let caps = if offer_batch {
+            zuse_remote::session::offered_attach_caps()
+        } else {
+            zuse_remote::session::Codec::offered_caps()
+        };
+        let attach = serde_json::to_vec(&json!({
+            "id": zuse_remote::session::ATTACH_ID,
+            "method": zuse_remote::session::ATTACH_METHOD,
+            "params": { "session": null, "received": 0, "caps": caps }
+        }))
+        .unwrap();
+        for record in channel.seal(&attach).unwrap() {
+            socket
+                .send(tokio_tungstenite::tungstenite::Message::Binary(
+                    record.into(),
+                ))
+                .await
+                .unwrap();
+        }
+        let mut attached = false;
+        let mut burst_sent = false;
+        let mut frames = 0usize;
+        let mut wire_bytes = 0usize;
+        let mut delivered = 0usize;
+        while delivered < 20 {
+            let Some(Ok(tokio_tungstenite::tungstenite::Message::Binary(record))) =
+                within(socket.next()).await
+            else {
+                panic!("socket closed before burst finished");
+            };
+            let len = record.len();
+            let Some(bytes) = channel.open(&record).unwrap() else {
+                continue;
+            };
+            if let Some(pong) = zuse_remote::heartbeat::response(&bytes).unwrap() {
+                for r in channel.seal(&pong).unwrap() {
+                    socket
+                        .send(tokio_tungstenite::tungstenite::Message::Binary(r.into()))
+                        .await
+                        .unwrap();
+                }
+                continue;
+            }
+            if !attached {
+                let frame: Value = serde_json::from_slice(&bytes).unwrap();
+                if frame["id"].as_u64() == Some(zuse_remote::session::ATTACH_ID) {
+                    attached = true;
+                    if !burst_sent {
+                        burst_sent = true;
+                        let req =
+                            serde_json::to_vec(&json!({"id": 1, "method": "Burst", "params": {}}))
+                                .unwrap();
+                        let encoded = zuse_remote::session::encode_message_with_codec(
+                            &req,
+                            zuse_remote::session::Codec::DeflateDictV1,
+                        );
+                        for r in channel.seal(&encoded).unwrap() {
+                            socket
+                                .send(tokio_tungstenite::tungstenite::Message::Binary(r.into()))
+                                .await
+                                .unwrap();
+                        }
+                    }
+                }
+                continue;
+            }
+            let decoded = zuse_remote::session::decode_message(bytes).unwrap();
+            let text = std::str::from_utf8(&decoded).unwrap();
+            let mut counted = false;
+            for line in text.lines() {
+                let v: Value = serde_json::from_str(line).unwrap();
+                if v["id"] == 1 && v.get("item").is_some() {
+                    if !counted {
+                        frames += 1;
+                        wire_bytes += len;
+                        counted = true;
+                    }
+                    delivered += 1;
+                }
+            }
+        }
+        (frames, wire_bytes)
+    }
+
+    let (batched_frames, batched_bytes) =
+        measure_burst(&listener.origin, &host.invitation, true).await;
+    let (unbatched_frames, unbatched_bytes) =
+        measure_burst(&listener.origin, &host.invitation, false).await;
+    let saved = 100.0 * (1.0 - batched_bytes as f64 / unbatched_bytes as f64);
+    println!(
+        "MEASURED_PR12_PAIRED_LINK_INTEGRATION unbatched=({unbatched_frames} frames, {unbatched_bytes} B) batched=({batched_frames} frames, {batched_bytes} B) saved={saved:.1}%"
+    );
+    assert!(batched_frames < unbatched_frames);
+    assert!(batched_bytes < unbatched_bytes);
+    listener.stop().await;
 }

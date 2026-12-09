@@ -29,12 +29,17 @@ use zuse_rpc::RpcReply;
 const MAX_SESSIONS: usize = 128;
 const MAX_SESSIONS_PER_PAIR: usize = 8;
 
+struct OutboundQueue {
+    rx: mpsc::Receiver<zuse_rpc::OutputFrame>,
+    pending: Option<zuse_rpc::OutputFrame>,
+}
+
 struct Live {
     id: String,
     pair: String,
     created: Instant,
     in_tx: mpsc::Sender<String>,
-    out_rx: tokio::sync::Mutex<mpsc::Receiver<zuse_rpc::OutputFrame>>,
+    out_rx: tokio::sync::Mutex<OutboundQueue>,
     resume: Mutex<Resume>,
     /// Held by the socket currently serving this session.
     exchange: tokio::sync::Mutex<()>,
@@ -122,7 +127,10 @@ fn open(
         pair: credentials.id().as_str().into(),
         created: Instant::now(),
         in_tx,
-        out_rx: tokio::sync::Mutex::new(out_rx),
+        out_rx: tokio::sync::Mutex::new(OutboundQueue {
+            rx: out_rx,
+            pending: None,
+        }),
         resume: Mutex::default(),
         exchange: tokio::sync::Mutex::new(()),
         takeover: Mutex::new(CancellationToken::new()),
@@ -237,6 +245,7 @@ pub(super) async fn run<R, W, E>(
         guard = live.exchange.lock() => guard,
     };
     let codec = session::Codec::negotiate(&request.caps);
+    let batch = session::supports_batch(&request.caps);
     let (received, replay) = {
         let mut resume = live.resume();
         let replay = if resumed {
@@ -258,7 +267,7 @@ pub(super) async fn run<R, W, E>(
         session: live.id.clone(),
         resumed,
         received,
-        caps: codec.as_caps(),
+        caps: session::negotiated_reply_caps(codec, batch),
         engine_info: engine_info(&server).await,
         routes: routes.borrow_and_update().clone(),
     };
@@ -270,7 +279,7 @@ pub(super) async fn run<R, W, E>(
         }
         let mut last_encrypted = Instant::now();
         let mut ack_tick = tokio::time::interval(Duration::from_millis(session::ACK_INTERVAL_MS));
-        let mut out_rx = live.out_rx.lock().await;
+        let mut out_queue = live.out_rx.lock().await;
         loop {
             let can_send = live.resume().can_send();
             tokio::select! {
@@ -287,11 +296,34 @@ pub(super) async fn run<R, W, E>(
                         encrypted(&mut channel, &mut writer, &frame).await?;
                     }
                 },
-                data = out_rx.recv(), if can_send => {
-                    let Some(data) = data else { return Ok::<_, ()>(()); };
-                    let wire = session::encode_message_with_codec(data.as_bytes(), codec);
+                data = async {
+                    match out_queue.pending.take() {
+                        Some(frame) => Some(frame),
+                        None => out_queue.rx.recv().await,
+                    }
+                }, if can_send => {
+                    let Some(mut first) = data else { return Ok::<_, ()>(()); };
+                    let mut payload = std::mem::take(&mut first.text);
+                    let mut held = vec![first];
+                    // Coalesce already-queued outbound RPC frames without timer delay.
+                    if batch {
+                        while payload.len() < 32 * 1024 {
+                            let Ok(next) = out_queue.rx.try_recv() else {
+                                break;
+                            };
+                            if payload.len() + next.len() + 1 > 64 * 1024 {
+                                out_queue.pending = Some(next);
+                                break;
+                            }
+                            payload.push('\n');
+                            payload.push_str(&next.text);
+                            held.push(next);
+                        }
+                    }
+                    let wire = session::encode_message_with_codec(payload.as_bytes(), codec);
                     live.resume().record_sent(wire.clone());
                     encrypted(&mut channel, &mut writer, &wire).await?;
+                    drop(held);
                 },
                 frame = reader.next() => match frame {
                     Some(Ok(Message::Binary(record))) => {

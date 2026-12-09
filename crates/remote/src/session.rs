@@ -14,6 +14,7 @@ pub const ATTACH_METHOD: &str = "PairedAttach";
 pub const ATTACH_ID: u64 = 9_007_199_254_740_991;
 pub const CAP_LZ4: &str = "lz4";
 pub const CAP_DEFLATE_DICT_V1: &str = "deflate-dict-v1";
+pub const CAP_BATCH_NDJSON_V1: &str = "batch-ndjson-v1";
 /// How long a host keeps a session with no socket attached.
 pub const HOST_HOLD_MS: u64 = 60_000;
 /// Clients stop trying before the host gives up, leaving time for one attach.
@@ -85,6 +86,24 @@ impl Codec {
             Self::None => Vec::new(),
         }
     }
+}
+
+pub fn supports_batch(caps: &[String]) -> bool {
+    caps.iter().any(|cap| cap == CAP_BATCH_NDJSON_V1)
+}
+
+pub fn offered_attach_caps() -> Vec<String> {
+    let mut caps = Codec::offered_caps();
+    caps.push(CAP_BATCH_NDJSON_V1.into());
+    caps
+}
+
+pub fn negotiated_reply_caps(codec: Codec, batch: bool) -> Vec<String> {
+    let mut caps = codec.as_caps();
+    if batch {
+        caps.push(CAP_BATCH_NDJSON_V1.into());
+    }
+    caps
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -467,5 +486,45 @@ mod tests {
         let kept = encode_message_with_codec(&random_like, Codec::DeflateDictV1);
         assert!(kept.len() <= random_like.len());
         assert_eq!(decode_message(kept).unwrap(), random_like);
+    }
+
+    #[test]
+    fn batch_capability_negotiation_and_multi_frame_compression() {
+        let offered = offered_attach_caps();
+        assert!(supports_batch(&offered));
+        assert!(!supports_batch(&Codec::offered_caps()));
+        assert_eq!(
+            negotiated_reply_caps(Codec::DeflateDictV1, true),
+            vec![CAP_DEFLATE_DICT_V1, CAP_BATCH_NDJSON_V1]
+        );
+        assert_eq!(negotiated_reply_caps(Codec::Lz4, false), vec![CAP_LZ4]);
+
+        let burst: Vec<String> = (0..20)
+            .map(|i| {
+                format!(
+                    r#"{{"id":7,"item":{{"seq":{i},"chatId":"chat-1","deviceId":"dev-1","status":"working","text":"Streaming chunk {i} over paired session"}}}}"#
+                )
+            })
+            .collect();
+        // Per-frame overhead includes Noise AEAD tag (16 B) + length/compression header.
+        let unbatched_wire: usize = burst
+            .iter()
+            .map(|msg| encode_message_with_codec(msg.as_bytes(), Codec::DeflateDictV1).len() + 16)
+            .sum();
+        let batched_payload = burst.join("\n");
+        let batched_wire =
+            encode_message_with_codec(batched_payload.as_bytes(), Codec::DeflateDictV1).len() + 16;
+        let saved = 100.0 * (1.0 - batched_wire as f64 / unbatched_wire as f64);
+        println!(
+            "MEASURED_PR12_PAIRED_BATCH unbatched_wire={unbatched_wire} batched_wire={batched_wire} saved={saved:.1}%"
+        );
+        assert!(batched_wire * 2 < unbatched_wire);
+        let decoded = decode_message(encode_message_with_codec(
+            batched_payload.as_bytes(),
+            Codec::DeflateDictV1,
+        ))
+        .unwrap();
+        let lines: Vec<&str> = std::str::from_utf8(&decoded).unwrap().lines().collect();
+        assert_eq!(lines.len(), burst.len());
     }
 }
