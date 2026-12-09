@@ -430,9 +430,7 @@ def _(): return clock_face()
 @icon('danger-triangle')
 def _(): return cut(poly([(12, 3), (21.8, 20), (2.2, 20)], 2.0), rr(11.15, 9, 1.7, 5.4, .85), dot(12, 16.8, 1.9))
 
-# Usage everywhere: the settings section, limit notices and the sidebar's
-# usage button (shared as `analytics`) read as one gauge.
-@icon('dashboard-speed', 'analytics')
+@icon('dashboard-speed')
 def _():
     dial = soften(circle(12, 13.5, 9.4).intersection(rr(0, 0, 24, 19.6, 0)), .6)
     needle = U(line([(12, 13.5), (16.2, 8.8)], 1.8), circle(12, 13.5, 1.8))
@@ -740,6 +738,15 @@ def _():
 def _():
     tray = line([(4, 14.5), (4, 17.2)] + arc_pts(7.2, 17.2, 3.2, 180, 90, 8) + [(16.8, 20.4)] + arc_pts(16.8, 17.2, 3.2, 90, 0, 8) + [(20, 14.5)], S)
     return U(tray, arrow((12, 15.5), (12, 4), 4.2))
+
+# Usage limits (the sidebar button, "Full usage", the archive's Usage tab):
+# a plain gauge, open at the bottom, needle past the middle. Solid strokes
+# only, so it stays crisp at the 14-16px it is shown at.
+@icon('analytics')
+def _():
+    dial = arc(12, 13, 8.5, 140, 400, 2.2)
+    needle = U(line([(12, 13), (15.6, 8.6)], 2.2), circle(12, 13, 2.2))
+    return U(cut(dial, needle, gap=1.0), needle)
 
 @icon('terminal')
 def _():
