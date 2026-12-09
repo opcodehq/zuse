@@ -962,7 +962,7 @@ function FeedbackRow(props: { item: FeedbackItem; onAdd: (text: string) => void 
 }
 
 /** The login's avatar over its initial, which stays when there is no image. */
-function Avatar(props: { login: string }) {
+export function Avatar(props: { login: string }) {
   const owner = () => props.login.replace(/\[bot\]$/, "");
   const src = createAvatar(() => (owner() ? { host: "github.com", login: props.login } : null));
   return (

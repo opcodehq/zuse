@@ -8,6 +8,8 @@ import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { setState } from "@/core/store";
 import { ProjectAvatar } from "@/features/sidebar/Row";
+import { Avatar as PullRequestAvatar } from "@/features/workspace/PullRequest";
+import "@/features/workspace/workspace.css";
 
 // One pixel, as the engine sends it: the file bytes in base64.
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
@@ -25,6 +27,7 @@ render(
     <>
       <span id="github"><ProjectAvatar name="zuse" remotes={["github.com/opcodehq/zuse"]} /></span>
       <span id="other"><ProjectAvatar name="Other" remotes={["gitlab.com/acme/app"]} /></span>
+      <span id="pull-request"><PullRequestAvatar login="octocat" /></span>
     </>
   ),
   document.getElementById("root")!,
