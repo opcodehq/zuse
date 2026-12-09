@@ -863,6 +863,7 @@ impl RuntimeControl {
             response["launchIntent"] = intent;
         }
         if rpc_protocol == zuse_protocol::cloud_gateway::RUST_RPC {
+            response["rustTaskHistoryPrefixDedup"] = json!(true);
             if config["rustFastStartVersion"] == 1
                 && receipt
                     .capabilities

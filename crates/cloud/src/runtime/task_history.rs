@@ -7,13 +7,18 @@ pub const MIGRATION: &str = include_str!("../../migrations/0016_task_history.sql
 const MAX_PAGE_BYTES: usize = 1024 * 1024;
 const MAX_ENTRY_BYTES: usize = 512 * 1024;
 
-async fn enabled(tx: &mut Transaction<'_, Postgres>) -> Result<bool, ApiError> {
+pub(super) async fn enabled(tx: &mut Transaction<'_, Postgres>) -> Result<bool, ApiError> {
     Ok(crate::db::schema::present_in(&mut **tx, "SELECT to_regclass('zuse_rust_task_admissions') IS NOT NULL AND to_regclass('zuse_rust_task_history_messages') IS NOT NULL").await?)
 }
 fn admission_context(owner: &str, id: &str) -> String {
     format!("task-admission:{owner}:{id}")
 }
-fn history_context(owner: &str, id: &str, session: &str, sequence: Option<i64>) -> String {
+pub(crate) fn history_context(
+    owner: &str,
+    id: &str,
+    session: &str,
+    sequence: Option<i64>,
+) -> String {
     format!(
         "task-history:{owner}:{id}:{session}:{}",
         sequence
@@ -52,11 +57,11 @@ impl RuntimeControl {
         row: &Value,
         upload: &Upload,
         now: i64,
-    ) -> Result<(), ApiError> {
+    ) -> Result<i64, ApiError> {
         if !enabled(tx).await?
             || upload.payload_format.as_deref() != Some(zuse_cloud_projection::FORMAT)
         {
-            return Ok(());
+            return Ok(0);
         }
         let owner = row["account_id"].as_str().ok_or_else(invalid)?;
         let id = row["workspace_id"].as_str().ok_or_else(invalid)?;
@@ -143,7 +148,7 @@ impl RuntimeControl {
                 )
                 .map_err(|_| invalid())?;
             if metadata.len() > 2 * 1024 * 1024 {
-                return Ok(());
+                return Ok(0);
             } // The authenticated object projection remains the fallback.
             let total = start + entries.len() as i64;
             if std::env::var("ZUSE_CLOUD_ACCOUNT_EVENTS").as_deref() == Ok("true") {
@@ -170,7 +175,7 @@ impl RuntimeControl {
                 .bind(id).bind(&upload.session_id).bind(generation).bind(&upload.cursor.epoch).bind(upload.cursor.version).bind(start+entries.len() as i64).fetch_one(&mut **tx).await?
         };
         if !exists {
-            return Ok(());
+            return Ok(0);
         }
         super::tool_output::allow_refs(tx, id, &upload.session_id, &entries).await?;
         let mut messages = Vec::with_capacity(entries.len());
@@ -201,9 +206,42 @@ impl RuntimeControl {
             // whole bounded page in one round trip while retaining the caller's
             // authenticated cursor transaction and workspace lock.
             sqlx::query("WITH removed AS (DELETE FROM zuse_rust_task_history_messages WHERE workspace_id=$1 AND session_id=$2 AND message_sequence=ANY($5::bigint[])) INSERT INTO zuse_rust_task_history_messages(workspace_id,session_id,message_sequence,projection_cursor,ciphertext) SELECT $1,$2,m.sequence,$3,m.ciphertext FROM jsonb_to_recordset($4::jsonb) AS m(sequence bigint,ciphertext text) ON CONFLICT(workspace_id,session_id,message_sequence) DO UPDATE SET projection_cursor=EXCLUDED.projection_cursor,ciphertext=EXCLUDED.ciphertext")
-                .bind(id).bind(&upload.session_id).bind(cursor).bind(json!(messages)).bind(oversized).execute(&mut **tx).await?;
+                .bind(id).bind(&upload.session_id).bind(&cursor).bind(json!(messages)).bind(oversized).execute(&mut **tx).await?;
         }
-        Ok(())
+        let mut preserved = 0i64;
+        if upload.before_sequence.is_none()
+            && let (Some(prev), Some(count)) = (
+                &upload.preserved_prefix_cursor,
+                upload.preserved_prefix_count,
+            )
+        {
+            let prev_cursor = format!("{generation}:{}:{}", prev.epoch, prev.version);
+            if count > 0 && count <= start && prev_cursor != cursor {
+                let existing: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM zuse_rust_task_history_messages WHERE workspace_id=$1 AND session_id=$2 AND message_sequence>=1 AND message_sequence<=$3 AND projection_cursor=$4",
+                )
+                .bind(id)
+                .bind(&upload.session_id)
+                .bind(count)
+                .bind(&prev_cursor)
+                .fetch_one(&mut **tx)
+                .await?;
+                if existing == count {
+                    sqlx::query(
+                        "UPDATE zuse_rust_task_history_messages SET projection_cursor=$5 WHERE workspace_id=$1 AND session_id=$2 AND message_sequence>=1 AND message_sequence<=$3 AND projection_cursor=$4",
+                    )
+                    .bind(id)
+                    .bind(&upload.session_id)
+                    .bind(count)
+                    .bind(&prev_cursor)
+                    .bind(&cursor)
+                    .execute(&mut **tx)
+                    .await?;
+                    preserved = count;
+                }
+            }
+        }
+        Ok(preserved)
     }
 
     pub async fn task_history(
