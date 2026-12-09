@@ -36,6 +36,10 @@ def display(processes, log):
 
 def launch(args, processes, runtime_root):
     wait_http(f"{API}/readyz")
+    harness = STATE / "harness"
+    gh = harness / "gh"
+    if not gh.exists():
+        gh.symlink_to(Path(__file__).with_name("github-cli.py").resolve())
     targets = {}
     for index, person in enumerate(args.people):
         port = args.ipc_port + index
@@ -66,7 +70,7 @@ def launch(args, processes, runtime_root):
                 "XDG_CACHE_HOME": str(home / ".cache"),
                 "XDG_STATE_HOME": str(home / ".local/state"),
                 "XDG_RUNTIME_DIR": str(runtime),
-                "PATH": f"{STATE / 'harness'}:{os.environ['PATH']}",
+                "PATH": f"{harness}:{os.environ['PATH']}",
                 "NO_PROXY": "127.0.0.1",
                 "HTTP_PROXY": "http://127.0.0.1:1",
                 "HTTPS_PROXY": "http://127.0.0.1:1",
