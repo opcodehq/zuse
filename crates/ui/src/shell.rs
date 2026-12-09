@@ -14789,6 +14789,7 @@ impl Shell {
                     .children(self.render_voice_composer_orb(composer_width, cx))
                     .child(status)
                     .children(self.render_machine_setup_bar(composer_width, cx))
+                    .children(self.render_handoff_seam(composer_width, cx))
                     .when(has_spaces || no_project || has_appshots, |el| {
                         let composer_opacity = self.composer_dock.borrow().opacity();
                         el.child(
@@ -16687,6 +16688,9 @@ impl Render for Shell {
         };
         if let Some(chat) = local_chat {
             self.read_chat_move(&chat, cx);
+        }
+        if self.sidebar_owner.is_none() {
+            self.read_chat_moves(cx);
         }
         // Every repaint (state frame, input, or the clock firing) reschedules
         // the next clock-driven one; the sidebar and transcript follow this
