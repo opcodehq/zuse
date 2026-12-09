@@ -175,8 +175,11 @@ pub(super) fn not_a_checkout(path: &Path) -> String {
             return "the folder doesn't exist".into();
         }
         Err(error) => return format!("the folder can't be read ({error})"),
-        Ok(mut entries) if entries.next().is_none() => return "the folder is empty".into(),
-        Ok(_) => {}
+        Ok(mut entries) => {
+            if entries.next().is_none() {
+                return "the folder is empty".into();
+            }
+        }
     }
     let output = std::process::Command::new("git")
         .arg("-C")
