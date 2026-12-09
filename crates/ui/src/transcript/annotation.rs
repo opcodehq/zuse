@@ -96,8 +96,12 @@ impl Transcript {
             let bounds = render::selected_bounds(surface)?;
             point(bounds.left(), bounds.top() - px(8.0))
         };
+        // The composer/status stack floats over the transcript's bottom edge.
+        // Text scrolled under it is not readable, and a popover anchored there
+        // would float over the composer and swallow clicks meant for it.
         let viewport = self.list.viewport_bounds();
-        if position.y < viewport.top() || position.y > viewport.bottom() {
+        let visible_bottom = viewport.bottom() - px(self.bottom_clearance);
+        if position.y < viewport.top() || position.y > visible_bottom {
             return None;
         }
         let theme = Theme::of(cx).for_popup();
