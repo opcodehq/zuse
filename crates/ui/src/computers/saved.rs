@@ -263,12 +263,13 @@ pub(crate) fn migrate(saved: &mut Saved) -> Migration {
         into.snapshot.device = device;
     }
     saved.computers = kept;
+    // A key a computer is also known by (merged now or before) points at it.
+    let computers = &saved.computers;
     let canonical = |key: &str| {
-        migration
-            .aliases
+        computers
             .iter()
-            .find(|(alias, _)| alias == key)
-            .map(|(_, key)| key.clone())
+            .find(|computer| computer.aliases.iter().any(|alias| alias == key))
+            .map(|computer| computer.key.clone())
     };
     if let Some(key) = saved.active.as_deref().and_then(canonical) {
         saved.active = Some(key);

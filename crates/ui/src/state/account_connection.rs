@@ -317,3 +317,12 @@ pub(super) async fn route(
 ) -> Result<Arc<dyn super::remote_connection::Source>, RpcError> {
     Ok(Source::open(target).await?)
 }
+/// A computer reached over its account route alone.
+#[cfg(test)]
+pub(super) async fn bootstrap(target: AccountTarget) -> anyhow::Result<EngineHandle> {
+    super::remote_connection::routes::connect(
+        ComputerRoutes::single(RouteTarget::Account(target)),
+        &std::env::temp_dir(),
+    )
+    .await
+}

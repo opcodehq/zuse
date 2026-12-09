@@ -145,10 +145,16 @@ impl Routes {
             let token = source.cancellation();
             let message = source.closed_message();
             let this = Arc::downgrade(self);
+            let closed = self.closed.clone();
             let watch = tokio::spawn(async move {
-                token.cancelled().await;
-                if let Some(this) = this.upgrade() {
-                    this.end_route(index, message);
+                tokio::select! {
+                    _ = token.cancelled() => {
+                        if let Some(this) = this.upgrade() {
+                            this.end_route(index, message);
+                        }
+                    }
+                    // Closing the computer closes every route's sockets too.
+                    _ = closed.cancelled() => token.cancel(),
                 }
             });
             self.watches
@@ -529,7 +535,12 @@ mod tests {
         assert_eq!(url(&engine), "https://relay.example");
         assert_eq!(engine.engine_info.device_id, "desk");
         assert_eq!(source.in_use(), Some(1));
-        let _ = engine.client().call("Write", serde_json::json!({})).await;
+        // The fake never replies; only where the request went matters.
+        let _ = tokio::time::timeout(
+            Duration::from_millis(200),
+            engine.client().call("Write", serde_json::json!({})),
+        )
+        .await;
         assert!(
             stranger.requests().is_empty(),
             "nothing is ever sent to the wrong computer"

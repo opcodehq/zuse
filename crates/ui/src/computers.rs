@@ -918,6 +918,11 @@ mod tests {
         let authority = zuse_remote::authority::Authority::open(f.boot.data_dir.as_path()).unwrap();
         let (_, invitation) = authority.create("Saved computer").unwrap();
         let link = zuse_remote::PairedTarget::new("http://127.0.0.1:1", invitation).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _runtime = runtime.enter();
         let account = RouteTarget::Account(AccountTarget {
             controller: engine(),
             subject: "s".into(),
