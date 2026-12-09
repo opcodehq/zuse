@@ -5,9 +5,9 @@ import { area } from "@/features/connection/status";
 import { Icon } from "@/ui/Icon";
 import { Button, IconButton, Spinner } from "@/ui/primitives";
 import { createMemo, createSignal, For, Show } from "solid-js";
+import { LivePreviews, Publications } from "./CloudOutputs";
+import { safeLink } from "./cloud-outputs";
 import { Banner, Empty } from "./parts";
-import { Publications } from "./Publications";
-import { LivePreviews } from "./LivePreviews";
 import { workspace, type Target } from "./store";
 import type { PreviewService } from "./types";
 
@@ -117,16 +117,9 @@ export function Browser(props: { target: Target }) {
                   data-current={url()?.startsWith(previewUrl(service, previews()!.proxyPort)) ? "true" : undefined}
                   title={`${service.name} on port ${service.port}${service.deviceName ? ` · ${service.deviceName}` : ""}`}
                   onClick={() => {
-                    const next = previewUrl(service, previews()!.proxyPort);
-                    if (service.url) {
-                      try {
-                        const published = normalize(next);
-                        if (published.protocol !== "https:") throw new Error("Cloud previews require HTTPS.");
-                        window.open(published.href, "_blank", "noopener,noreferrer");
-                      } catch (error) {
-                        setInvalid(error instanceof Error ? error.message : "The preview could not open.");
-                      }
-                    } else navigate(next, true);
+                    if (!service.url) return navigate(previewUrl(service, previews()!.proxyPort), true);
+                    try { window.open(safeLink(service.url), "_blank", "noopener,noreferrer"); }
+                    catch (error) { setInvalid(error instanceof Error ? error.message : "The preview could not open."); }
                   }}
                 >
                   <span class="ws-dot" data-tone="success" aria-hidden="true" />

@@ -1,7 +1,6 @@
 // Cloud workspaces page (crates/ui/src/settings/cloud_billing.rs): account gate, hosting, then Setup / Usage as on
 // desktop. Chats is web-only: desktop starts cloud chats from its composer and lists them in the sidebar.
-import { LivePreviews } from "@/features/workspace/LivePreviews";
-import { Publications } from "@/features/workspace/Publications";
+import { LivePreviews, Publications } from "@/features/workspace/CloudOutputs";
 import { createEffect, createSignal, For, Match, Show, Switch } from "solid-js";
 import { accountError, accountSession, login, owner, ownerKey, signedIn, signIn } from "../account";
 import { PageTitle, Segmented } from "../ui";

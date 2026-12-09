@@ -357,16 +357,13 @@ export interface Publication {
   state: string;
   revision: number;
   versionId?: string | null;
-  sourceWorkspaceId?: string | null;
   recipients?: string[];
-  versions?: { id: string; createdAt?: string | null }[];
+  versions?: { id: string }[];
 }
 
 export interface PublicationVersion {
   versionId: string;
   state: string;
-  createdAt?: string | null;
-  committedAt?: string | null;
   sizeBytes: number;
 }
 
@@ -376,8 +373,6 @@ export interface CloudPreviewService {
   url: string;
   state: "ready" | "sleeping" | "starting" | "stopped" | "revoked" | "unavailable";
   port: number;
-  visibility: "private" | "public";
-  revision: number;
   startCommand?: string | null;
   relativeCwd?: string | null;
 }

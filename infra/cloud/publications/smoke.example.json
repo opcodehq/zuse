@@ -1,149 +1,24 @@
 {
-  "identities": {
-    "owner": {
-      "origin": "https://p-11111111-1111-4111-8111-111111111111.example.net",
-      "cookieFileEnv": "PUBLICATION_OWNER_COOKIE_FILE"
-    },
-    "outsider": {
-      "origin": "https://p-11111111-1111-4111-8111-111111111111.example.net",
-      "cookieFileEnv": "PUBLICATION_OUTSIDER_COOKIE_FILE"
-    },
-    "preview1Owner": {
-      "origin": "https://workspace-0123456789abcdef0123456789abcdef-0123456789abcdef.example.net",
-      "cookieFileEnv": "PREVIEW_1_OWNER_COOKIE_FILE"
-    },
-    "preview2Owner": {
-      "origin": "https://workspace-0123456789abcdef0123456789abcdef-abcdef0123456789.example.net",
-      "cookieFileEnv": "PREVIEW_2_OWNER_COOKIE_FILE"
-    }
+  "sites": {
+    "publication": {"url": "https://p-11111111-1111-4111-8111-111111111111.example.net/", "identities": {"owner": "PUBLICATION_OWNER_COOKIE_FILE", "outsider": "PUBLICATION_OUTSIDER_COOKIE_FILE"}},
+    "preview1": {"url": "https://workspace-0123456789abcdef0123456789abcdef-0123456789abcdef.example.net/", "identities": {"owner": "PREVIEW_1_OWNER_COOKIE_FILE"}},
+    "preview2": {"url": "https://workspace-0123456789abcdef0123456789abcdef-abcdef0123456789.example.net/", "identities": {"owner": "PREVIEW_2_OWNER_COOKIE_FILE"}}
   },
   "cases": [
-    {
-      "stage": "private",
-      "url": "https://p-11111111-1111-4111-8111-111111111111.example.net/",
-      "statuses": [
-        302,
-        303,
-        401,
-        403
-      ]
-    },
-    {
-      "stage": "private",
-      "identity": "owner",
-      "url": "https://p-11111111-1111-4111-8111-111111111111.example.net/",
-      "statuses": [
-        200
-      ],
-      "contains": "staging-output-marker",
-      "responseHeaders": {
-        "cache-control": "no-store"
-      }
-    },
-    {
-      "stage": "private",
-      "identity": "outsider",
-      "url": "https://p-11111111-1111-4111-8111-111111111111.example.net/",
-      "statuses": [
-        403
-      ]
-    },
-    {
-      "stage": "sleeping",
-      "identity": "owner",
-      "url": "https://p-11111111-1111-4111-8111-111111111111.example.net/",
-      "statuses": [
-        200
-      ],
-      "contains": "staging-output-marker"
-    },
-    {
-      "stage": "public",
-      "url": "https://p-11111111-1111-4111-8111-111111111111.example.net/",
-      "statuses": [
-        200
-      ],
-      "contains": "staging-output-marker"
-    },
-    {
-      "stage": "unpublished",
-      "url": "https://p-11111111-1111-4111-8111-111111111111.example.net/",
-      "statuses": [
-        404
-      ]
-    },
-    {
-      "stage": "invited",
-      "identity": "outsider",
-      "url": "https://p-11111111-1111-4111-8111-111111111111.example.net/",
-      "statuses": [
-        200
-      ],
-      "contains": "staging-output-marker"
-    },
-    {
-      "stage": "revoked",
-      "identity": "outsider",
-      "url": "https://p-11111111-1111-4111-8111-111111111111.example.net/",
-      "statuses": [
-        403
-      ]
-    },
-    {
-      "stage": "live",
-      "url": "https://workspace-0123456789abcdef0123456789abcdef-0123456789abcdef.example.net/",
-      "statuses": [
-        302,
-        303,
-        401,
-        403
-      ]
-    },
-    {
-      "stage": "live",
-      "identity": "preview1Owner",
-      "url": "https://workspace-0123456789abcdef0123456789abcdef-0123456789abcdef.example.net/",
-      "statuses": [
-        200
-      ],
-      "contains": "staging-preview-1"
-    },
-    {
-      "stage": "awake",
-      "identity": "preview1Owner",
-      "url": "https://workspace-0123456789abcdef0123456789abcdef-0123456789abcdef.example.net/",
-      "statuses": [
-        200
-      ],
-      "contains": "staging-preview-1"
-    },
-    {
-      "stage": "live",
-      "url": "https://workspace-0123456789abcdef0123456789abcdef-abcdef0123456789.example.net/",
-      "statuses": [
-        302,
-        303,
-        401,
-        403
-      ]
-    },
-    {
-      "stage": "live",
-      "identity": "preview2Owner",
-      "url": "https://workspace-0123456789abcdef0123456789abcdef-abcdef0123456789.example.net/",
-      "statuses": [
-        200
-      ],
-      "contains": "staging-preview-2"
-    },
-    {
-      "stage": "awake",
-      "identity": "preview2Owner",
-      "url": "https://workspace-0123456789abcdef0123456789abcdef-abcdef0123456789.example.net/",
-      "statuses": [
-        200
-      ],
-      "contains": "staging-preview-2"
-    }
+    {"stage": "live", "site": "preview1", "statuses": [302, 303, 401, 403]},
+    {"stage": "live", "site": "preview1", "as": "owner", "statuses": [200], "contains": "staging-preview-1"},
+    {"stage": "live", "site": "preview2", "statuses": [302, 303, 401, 403]},
+    {"stage": "live", "site": "preview2", "as": "owner", "statuses": [200], "contains": "staging-preview-2"},
+    {"stage": "awake", "site": "preview1", "as": "owner", "statuses": [200], "contains": "staging-preview-1"},
+    {"stage": "awake", "site": "preview2", "as": "owner", "statuses": [200], "contains": "staging-preview-2"},
+    {"stage": "private", "site": "publication", "statuses": [302, 303, 401, 403]},
+    {"stage": "private", "site": "publication", "as": "owner", "statuses": [200], "contains": "staging-output-marker", "responseHeaders": {"cache-control": "no-store"}},
+    {"stage": "private", "site": "publication", "as": "outsider", "statuses": [403]},
+    {"stage": "private", "site": "publication", "as": "owner", "method": "HEAD", "headers": {"range": "bytes=0-0"}, "statuses": [206]},
+    {"stage": "invited", "site": "publication", "as": "outsider", "statuses": [200], "contains": "staging-output-marker"},
+    {"stage": "revoked", "site": "publication", "as": "outsider", "statuses": [403]},
+    {"stage": "sleeping", "site": "publication", "as": "owner", "statuses": [200], "contains": "staging-output-marker"},
+    {"stage": "public", "site": "publication", "statuses": [200], "contains": "staging-output-marker"},
+    {"stage": "unpublished", "site": "publication", "statuses": [404]}
   ]
 }

@@ -549,10 +549,9 @@
 .ws-publication-row { display: flex; flex-direction: column; gap: 3px; padding-top: 7px; border-top: 1px solid var(--border); }
 .ws-publication-description strong { max-width: 100%; }
 .ws-publication-badge { font-size: 11px; color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; padding: 1px 4px; }
-.ws-cloud-previews { flex-shrink: 0; display: flex; flex-direction: column; gap: 6px; padding: 10px; max-height: 25%; overflow-y: auto; border-bottom: 1px solid var(--border); }
 .ws-publication-versions { display: flex; flex-direction: column; gap: 4px; padding: 4px 6px; background: var(--shell); border-radius: 4px; }
+.ws-cloud-previews { max-height: 25%; }
 .pc-page .ws-publications { max-height: none; border: 1px solid var(--border); border-radius: 6px; }
-.pc-page .ws-cloud-previews { max-height: none; border: 1px solid var(--border); border-radius: 6px; }
 /* Pull request patch (@pierre/diffs). Variables pass through its shadow DOM; thread cards are slotted. */
 .pd-scroll {
   flex: 1; min-height: 0; overflow: auto; outline: none;
