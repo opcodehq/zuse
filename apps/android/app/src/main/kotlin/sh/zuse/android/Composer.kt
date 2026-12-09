@@ -36,6 +36,15 @@ import sh.zuse.core.*
 fun Composer(workspace: WorkspaceViewModel) {
     var focused by remember { mutableStateOf(false) }
     var modelMenu by remember { mutableStateOf(false) }
+    val dictation = rememberDictation()
+    LaunchedEffect(dictation.problem) {
+        dictation.problem?.let {
+            workspace.error = it
+            dictation.problem = null
+        }
+    }
+    // Leaving the chat stops listening, so its words don't land in another one.
+    LaunchedEffect(workspace.selectedSession?.id) { dictation.end() }
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val input = remember { androidx.compose.ui.focus.FocusRequester() }
@@ -54,6 +63,7 @@ fun Composer(workspace: WorkspaceViewModel) {
     val expanded =
         focused ||
             modelMenu ||
+            dictation.active ||
             workspace.draft.isNotEmpty() ||
             workspace.attachments.isNotEmpty() ||
             workspace.uploading
@@ -69,6 +79,7 @@ fun Composer(workspace: WorkspaceViewModel) {
     val stopping = running && !hasDraft
     val placeholder =
         when {
+            dictation.active -> "Listening…"
             workspace.source != null && !workspace.connected -> "Reconnecting to your computer…"
             running -> "Send a follow-up…"
             else -> "Ask Zuse"
@@ -156,7 +167,15 @@ fun Composer(workspace: WorkspaceViewModel) {
                     ) {
                         modelMenu = true
                     }
+                if (expanded)
+                    DictationButton(
+                        dictation,
+                        { workspace.draft },
+                        workspace::updateDraft,
+                        enabled = workspace.inputsReady,
+                    )
                 ComposerSend(sendEnabled, stopping, !expanded) {
+                    dictation.end()
                     if (stopping) workspace.stop() else workspace.send()
                 }
             },

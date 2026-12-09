@@ -57,6 +57,13 @@ fun NewChatPane(
     val preview = BuildConfig.DEBUG && workspace.selectedSession?.id == "preview-session"
     val places = workspace.places
     val input = remember { FocusRequester() }
+    val dictation = rememberDictation()
+    LaunchedEffect(dictation.problem) {
+        dictation.problem?.let {
+            workspace.createError = it
+            dictation.problem = null
+        }
+    }
     val runtimeMode = if (access in AccessLevel.choices(agent)) access else AccessLevel.ASK
     val files =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -224,6 +231,7 @@ fun NewChatPane(
                 expanded = true,
                 enabled = !creating,
                 inputDescription = "New chat message",
+                placeholder = if (dictation.active) "Listening…" else "Ask Zuse",
                 focusRequester = input,
                 topContent = {
                     if (workspace.newChatFiles.isNotEmpty())
@@ -265,7 +273,14 @@ fun NewChatPane(
                     ) {
                         sheet = "model"
                     }
+                    DictationButton(
+                        dictation,
+                        { workspace.newChatPrompt },
+                        { workspace.newChatPrompt = it },
+                        enabled = !creating,
+                    )
                     ComposerSend(canSend, label = "Create chat") {
+                        dictation.end()
                         workspace.createChat(
                             WorkspaceViewModel.NewChatSetup(agent, model, options, runtimeMode, plan),
                             if (mode == CheckoutMode.Branch) branch else null,
