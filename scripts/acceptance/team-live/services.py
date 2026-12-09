@@ -202,6 +202,12 @@ class Handler(BaseHTTPRequestHandler):
                               "tool": body.get("tool") if "live-call-tool" in prompt else None})
         if parts[0] == "plugin" or path.startswith("/.well-known/oauth-"):
             return self.plugin(server, path, query, body)
+        if path == "/v1/models" and method == "GET":
+            if (self.headers.get("anthropic-version") != "2023-06-01"
+                    or not self.headers.get("x-api-key", "").startswith("team-live-")):
+                return send(401, {"type": "error", "error": {"type": "authentication_error"}})
+            return send(200, {"data": [{"type": "model", "id": "claude-sonnet-5",
+                                       "display_name": "Team Live model"}], "has_more": False})
         if path == "/fixture/subscriptions" and method == "POST":
             server.subscriptions[body["id"]] = body
             return send(200, {"id": body["id"]})
