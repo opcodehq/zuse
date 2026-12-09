@@ -1,7 +1,14 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
 package sh.zuse.android
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -13,14 +20,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonElement
 import sh.zuse.core.*
 
 /**
  * A new chat in the chat screen itself. Nothing is created until the first message is sent; then
- * this screen becomes that chat. Where (only with several computers), project and mode are labelled
- * rows above the composer, and their defaults always make a request the host accepts.
+ * this screen becomes that chat. Where it runs, its project and where it works sit as chips above
+ * the composer; the composer's "+" adds files and sets permissions. Every choice starts from the
+ * last new chat's, checked against what this computer offers.
  */
 @Composable
 fun NewChatPane(
@@ -29,18 +41,27 @@ fun NewChatPane(
     onBack: () -> Unit,
     onCloud: () -> Unit,
 ) {
-    var agent by remember { mutableStateOf("") }
-    var model by remember { mutableStateOf("") }
+    val memory = NewChatMemory.choices
+    var agent by remember { mutableStateOf(memory.agent.orEmpty()) }
+    var model by remember { mutableStateOf(memory.model.orEmpty()) }
     var options by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var access by remember { mutableStateOf(memory.access ?: AccessLevel.ASK) }
+    var plan by remember { mutableStateOf(false) }
     var branch by remember { mutableStateOf<Branch?>(null) }
     val projectId = workspace.selectedProject?.id
+    val place = workspace.currentPlace
     // Without a project only working locally is possible; a project starts from its last choice.
     var mode by remember(projectId) { mutableStateOf(workspace.checkoutMode(projectId)) }
     val modes = CheckoutMode.available(projectId)
-    var modelMenu by remember { mutableStateOf(false) }
+    var sheet by remember { mutableStateOf<String?>(null) }
     val preview = BuildConfig.DEBUG && workspace.selectedSession?.id == "preview-session"
     val places = workspace.places
     val input = remember { FocusRequester() }
+    val runtimeMode = if (access in AccessLevel.choices(agent)) access else AccessLevel.ASK
+    val files =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            if (uris.isNotEmpty()) workspace.addNewChatFiles(uris)
+        }
     LaunchedEffect(Unit) {
         // Open straight into writing, with the keyboard up.
         withFrameNanos {}
@@ -53,18 +74,45 @@ fun NewChatPane(
     // The last agent, model and reasoning, while this computer still offers them.
     LaunchedEffect(workspace.catalog.toList()) {
         val choices = NewChatMemory.choices
-        val provider = choices.agent(workspace.catalog)
-        if (provider == null) {
-            agent = ""
-            model = ""
-        } else if (provider.models.none { it.id == model } || agent != provider.id) {
+        val provider = choices.agent(workspace.catalog) ?: return@LaunchedEffect
+        if (provider.id != agent || provider.models.none { it.id == model }) {
             agent = provider.id
             model = choices.model(provider)
-            options = choices.options(provider, model)
         }
+        options = choices.options(provider, model)
+    }
+    // The last repository when this computer has it, else the project last used here.
+    var pickedFor by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(place, workspace.projects.toList()) {
+        if (place == null || pickedFor == place || workspace.projects.isEmpty()) return@LaunchedEffect
+        pickedFor = place
+        val rows = workspace.projects.map { it.id to (it.remoteRepository ?: it.repositoryId) }
+        val remembered = NewChatMemory.choices.project(rows, place)
+        if (remembered != null && remembered != projectId)
+            workspace.projects.firstOrNull { it.id == remembered }?.let(workspace::selectProject)
+    }
+    fun chooseProject(project: Project) {
+        workspace.selectProject(project)
+        if (place != null)
+            NewChatMemory.update {
+                it.pick(project.id, project.remoteRepository ?: project.repositoryId, place)
+            }
+    }
+    fun chooseMode(next: CheckoutMode, picked: Branch? = null) {
+        mode = next
+        branch = picked
+        workspace.rememberCheckoutMode(projectId, next)
+        NewChatMemory.update { it.copy(freshWorktree = next == CheckoutMode.Worktree) }
     }
     val ready = (workspace.connected || preview) && workspace.selectedProject != null
     val prompt = workspace.newChatPrompt
+    val creating = workspace.busy
+    val canSend =
+        model.isNotEmpty() &&
+            ready &&
+            (prompt.isNotBlank() || workspace.newChatFiles.isNotEmpty()) &&
+            !creating &&
+            (mode != CheckoutMode.Branch || branch != null)
     Column(Modifier.fillMaxHeight().widthIn(max = 760.dp).fillMaxWidth()) {
         PaneHeader(
             "New chat",
@@ -81,70 +129,28 @@ fun NewChatPane(
                 onAction = workspace::reconnect,
             )
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            Text(
-                "What should we work on?",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-            )
-        }
-        // Where (only with several computers), project and mode sit right above the composer.
-        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-            if (places.size > 1)
-                SelectorRow(
-                    Icons.Outlined.Computer,
-                    "Where",
-                    workspace.sourceLabel,
-                    places,
-                    selected = workspace.currentPlace,
-                    enabled = !workspace.busy,
-                ) { key ->
-                    if (key == WorkspaceViewModel.CLOUD_PLACE) onCloud()
-                    else workspace.targetFor(key)?.let(workspace::connect)
-                }
-            SelectorRow(
-                Icons.Outlined.FolderOpen,
-                "Project",
-                workspace.selectedProject?.name
-                    ?: if (workspace.connected || preview) "Choose a project" else "Connecting…",
-                workspace.projects.map { it.id to it.name },
-                selected = projectId,
-                enabled = !workspace.busy && workspace.projects.isNotEmpty(),
-            ) { id ->
-                workspace.projects.firstOrNull { it.id == id }?.let(workspace::selectProject)
+            AnimatedContent(creating, label = "new chat canvas") { busy ->
+                if (busy)
+                    NewChatProgress(
+                        workspace.creatingStep,
+                        files = workspace.newChatFiles.isNotEmpty(),
+                        detail =
+                            when (mode) {
+                                CheckoutMode.Worktree -> "Creating a new worktree"
+                                CheckoutMode.Branch ->
+                                    "Checking out ${branch?.name ?: "the branch"}"
+                                CheckoutMode.Local -> null
+                            },
+                    )
+                else
+                    Text(
+                        "What should we work on?",
+                        Modifier.padding(horizontal = 32.dp),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                    )
             }
-            if (modes.size > 1)
-                SelectorRow(
-                    Icons.Outlined.AccountTree,
-                    "Mode",
-                    mode.label,
-                    modes.map { it.name to it.label },
-                    selected = mode.name,
-                    enabled = !workspace.busy,
-                ) { name ->
-                    mode = CheckoutMode.valueOf(name)
-                    branch = null
-                    workspace.rememberCheckoutMode(projectId, mode)
-                }
-            if (mode == CheckoutMode.Branch && workspace.branches.isNotEmpty())
-                SelectorRow(
-                    Icons.Outlined.CallSplit,
-                    "Branch",
-                    branch?.name
-                        ?: workspace.branches.firstOrNull { it.current }?.name
-                        ?: "Current branch",
-                    workspace.branches.map { it.name to it.name },
-                    selected = branch?.name,
-                    enabled = !workspace.busy,
-                ) { name ->
-                    branch = workspace.branches.firstOrNull { it.name == name }
-                }
-            if (mode == CheckoutMode.Worktree)
-                Text(
-                    "Changes stay in a separate worktree.",
-                    Modifier.padding(start = 40.dp, bottom = 4.dp),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
         }
         workspace.createError?.let {
             Text(
@@ -156,6 +162,57 @@ fun NewChatPane(
                 color = MaterialTheme.colorScheme.error,
             )
         }
+        // Where, project and where it works sit right above the composer.
+        Row(
+            Modifier.fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (places.size > 1) {
+                var open by remember { mutableStateOf(false) }
+                Box {
+                    SetupChip(Icons.Outlined.Computer, workspace.sourceLabel, enabled = !creating) {
+                        open = true
+                    }
+                    ZuseMenu(open, { open = false }, alignEnd = false, minWidth = 220.dp) {
+                        places.forEach { (key, name) ->
+                            MenuItem(name, selected = key == workspace.currentPlace) {
+                                if (key == WorkspaceViewModel.CLOUD_PLACE) onCloud()
+                                else workspace.targetFor(key)?.let(workspace::connect)
+                            }
+                        }
+                    }
+                }
+            }
+            val projectChoice = repositoryChoices(workspace.projects).firstOrNull { it.first == projectId }
+            SetupChip(
+                Icons.Outlined.FolderOpen,
+                projectChoice?.second
+                    ?: if (workspace.connected || preview) "Choose a project"
+                    else memory.repositoryName ?: "Connecting…",
+                enabled = !creating && workspace.connected,
+                label = "Project",
+            ) {
+                sheet = "repository"
+            }
+            if (modes.size > 1) {
+                var open by remember { mutableStateOf(false) }
+                Box {
+                    SetupChip(
+                        Icons.Outlined.CallSplit,
+                        workInLabel(mode, branch, workspace.branches),
+                        enabled = !creating,
+                        label = "Work in",
+                    ) {
+                        open = true
+                    }
+                    ZuseMenu(open, { open = false }, alignEnd = false, minWidth = 240.dp) {
+                        WorkInItems(mode, branch, workspace.branches, ::chooseMode)
+                    }
+                }
+            }
+        }
         Box(
             Modifier.fillMaxWidth()
                 .imePadding()
@@ -165,20 +222,37 @@ fun NewChatPane(
                 prompt,
                 { workspace.newChatPrompt = it },
                 expanded = true,
-                enabled = !workspace.busy,
+                enabled = !creating,
                 inputDescription = "New chat message",
                 focusRequester = input,
+                topContent = {
+                    if (workspace.newChatFiles.isNotEmpty())
+                        FileStrip(
+                            workspace.newChatFiles.map { it.id to it.name },
+                            enabled = !creating,
+                        ) { id ->
+                            workspace.newChatFiles.firstOrNull { it.id == id }
+                                ?.let(workspace::removeNewChatFile)
+                        }
+                },
                 leadingAction = {
-                    Text(
-                        when {
-                            workspace.busy -> "Creating…"
-                            workspace.source != null && !workspace.connected -> "Connecting…"
-                            else -> ""
-                        },
-                        Modifier.padding(start = 14.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    SmallIcon(Icons.Outlined.Add, "Add files and options", { sheet = "add" }, !creating)
+                    if (runtimeMode != AccessLevel.ASK)
+                        Icon(
+                            accessIcon(runtimeMode),
+                            AccessLevel.label(runtimeMode),
+                            Modifier.padding(end = 6.dp).size(16.dp).clickable { sheet = "add" },
+                            tint =
+                                if (runtimeMode == AccessLevel.FULL) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.primary,
+                        )
+                    if (plan)
+                        Icon(
+                            Icons.Outlined.Checklist,
+                            "Plan first",
+                            Modifier.size(16.dp).clickable { sheet = "add" },
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
                 },
                 trailingAction = {
                     ModelTrigger(
@@ -187,103 +261,517 @@ fun NewChatPane(
                                 reasoningLabel(workspace.catalog, agent, model, options),
                             )
                             .joinToString(" · "),
-                        !workspace.busy && workspace.catalog.isNotEmpty(),
+                        !creating && workspace.catalog.isNotEmpty(),
                     ) {
-                        modelMenu = true
+                        sheet = "model"
                     }
-                    ComposerSend(
-                        model.isNotEmpty() && ready && prompt.isNotBlank() && !workspace.busy,
-                        label = "Send message",
-                    ) {
-                        if (model.isNotEmpty()) {
-                            workspace.createChat(
-                                agent,
-                                model,
-                                options,
-                                if (mode == CheckoutMode.Branch) branch else null,
-                                mode == CheckoutMode.Worktree,
-                                prompt,
-                            ) {}
+                    ComposerSend(canSend, label = "Create chat") {
+                        workspace.createChat(
+                            WorkspaceViewModel.NewChatSetup(agent, model, options, runtimeMode, plan),
+                            if (mode == CheckoutMode.Branch) branch else null,
+                            mode == CheckoutMode.Worktree,
+                            prompt,
+                        ) {
+                            plan = false
                         }
                     }
                 },
             )
         }
     }
-    if (modelMenu)
-        ModelPickerSheet(
-            workspace.catalog,
-            agent,
-            model,
-            { modelMenu = false },
-            remembers = true,
-            options = options,
-            onOptions = { options = it },
-        ) { pickedAgent, pickedModel ->
-            agent = pickedAgent
-            model = pickedModel
-        }
+    when (sheet) {
+        "model" ->
+            ModelPickerSheet(
+                workspace.catalog,
+                agent,
+                model,
+                { sheet = null },
+                remembers = true,
+                options = options,
+                onOptions = { options = it },
+            ) { pickedAgent, pickedModel ->
+                agent = pickedAgent
+                model = pickedModel
+            }
+        "repository" ->
+            RepositorySheet(
+                workspace,
+                projectId,
+                onClose = { sheet = null },
+            ) {
+                chooseProject(it)
+                sheet = null
+            }
+        "add" ->
+            NewChatOptionsSheet(
+                agent = agent,
+                access = runtimeMode,
+                plan = plan,
+                mode = mode,
+                branch = branch,
+                branches = workspace.branches,
+                modes = modes,
+                onClose = { sheet = null },
+                onFiles = {
+                    sheet = null
+                    files.launch(arrayOf("*/*"))
+                },
+                onAccess = {
+                    access = it
+                    NewChatMemory.update { choices -> choices.copy(access = it) }
+                },
+                onPlan = { plan = it },
+                onMode = ::chooseMode,
+            )
+    }
 }
 
-/** A labelled picker row: icon, label, value and an up/down affordance that opens a menu. */
+/** Projects as pickers name them: `owner/repo`, so two of one name are told apart. */
+fun repositoryChoices(projects: List<Project>): List<Pair<String, String>> {
+    val labels =
+        RepositoryNames.labels(
+            projects.map {
+                RepositoryNames.Entry(
+                    if (it.id == CanonicalWorkspace.PROJECTLESS) ChatList.NO_PROJECT else it.name,
+                    it.remoteRepository ?: it.repositoryId,
+                )
+            }
+        )
+    return projects.zip(labels).map { (project, label) -> project.id to label }
+}
+
+private fun workInLabel(mode: CheckoutMode, branch: Branch?, branches: List<Branch>): String =
+    when (mode) {
+        CheckoutMode.Worktree -> "New worktree"
+        CheckoutMode.Branch -> branch?.name ?: "Choose a branch"
+        CheckoutMode.Local -> branches.firstOrNull { it.current }?.name ?: "Main checkout"
+    }
+
 @Composable
-private fun SelectorRow(
-    icon: ImageVector,
-    label: String,
-    value: String,
-    options: List<Pair<String, String>>,
-    selected: String?,
-    enabled: Boolean = true,
-    onSelect: (String) -> Unit,
+private fun ZuseMenuScope.WorkInItems(
+    mode: CheckoutMode,
+    branch: Branch?,
+    branches: List<Branch>,
+    onMode: (CheckoutMode, Branch?) -> Unit,
 ) {
-    var open by remember { mutableStateOf(false) }
-    Box {
+    val current = branches.firstOrNull { it.current }?.name
+    MenuItem(
+        current?.let { "Main checkout ($it)" } ?: "Main checkout",
+        Icons.Outlined.Folder,
+        selected = mode == CheckoutMode.Local,
+    ) {
+        onMode(CheckoutMode.Local, null)
+    }
+    MenuItem(
+        "New worktree",
+        Icons.Outlined.AccountTree,
+        detail = "Changes stay in a separate folder",
+        selected = mode == CheckoutMode.Worktree,
+    ) {
+        onMode(CheckoutMode.Worktree, null)
+    }
+    val others = branches.filter { !it.current }
+    if (others.isNotEmpty()) {
+        MenuDivider()
+        MenuLabel("Branch")
+        others.forEach {
+            MenuItem(it.name, Icons.Outlined.CallSplit, selected = mode == CheckoutMode.Branch && branch?.name == it.name) {
+                onMode(CheckoutMode.Branch, it)
+            }
+        }
+    }
+}
+
+/** One choice in the row above the composer: a capsule with its icon and value. */
+@Composable
+fun SetupChip(
+    icon: ImageVector,
+    title: String,
+    enabled: Boolean = true,
+    label: String? = null,
+    onClick: () -> Unit,
+) {
+    Box(
+        Modifier.heightIn(min = 44.dp)
+            .clickable(enabled = enabled, role = Role.DropdownList, onClickLabel = label?.let { "Change ${it.lowercase()}" }) {
+                onClick()
+            }
+            .semantics(mergeDescendants = true) {
+                if (label != null) contentDescription = "$label: $title"
+            },
+        contentAlignment = Alignment.Center,
+    ) {
         Row(
-            Modifier.fillMaxWidth()
-                .height(48.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .clickable(
-                    enabled = enabled,
-                    onClickLabel = "Change ${label.lowercase()}",
-                    role = Role.DropdownList,
-                ) {
-                    open = true
-                }
-                .semantics(mergeDescendants = true) {}
+            Modifier.clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .border(.5.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+                .height(36.dp)
                 .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Icon(
-                icon,
-                null,
-                Modifier.size(18.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Icon(icon, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
-                label,
-                Modifier.width(72.dp),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                value,
-                Modifier.weight(1f),
-                style = MaterialTheme.typography.bodyMedium,
+                title,
+                Modifier.widthIn(max = 200.dp),
+                style = MaterialTheme.typography.labelLarge,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                overflow = TextOverflow.MiddleEllipsis,
+                color =
+                    if (enabled) MaterialTheme.colorScheme.onSurface
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Icon(
-                Icons.Outlined.UnfoldMore,
+                Icons.Outlined.ExpandMore,
                 null,
                 Modifier.size(14.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        ZuseMenu(open, { open = false }, alignEnd = false, minWidth = 240.dp) {
-            options.forEach { (key, name) ->
-                MenuItem(name, selected = key == selected) { onSelect(key) }
+    }
+}
+
+/** Files waiting to go with a message; tapping one takes it out. */
+@Composable
+fun FileStrip(files: List<Pair<String, String>>, enabled: Boolean, onRemove: (String) -> Unit) {
+    Row(
+        Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp).horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        files.forEach { (id, name) ->
+            Row(
+                Modifier.clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.secondaryContainer)
+                    .clickable(enabled = enabled, onClickLabel = "Remove $name") { onRemove(id) }
+                    .height(28.dp)
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(Icons.Outlined.Description, null, Modifier.size(12.dp))
+                Text(name, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                if (enabled) Icon(Icons.Outlined.Close, "Remove $name", Modifier.size(12.dp))
             }
         }
+    }
+}
+
+/** How far setting up a chat has come, shown in place of the title once it is sent. */
+@Composable
+private fun NewChatProgress(step: String?, files: Boolean, detail: String?) {
+    Column(
+        Modifier.widthIn(max = 340.dp).padding(horizontal = 32.dp).semantics(mergeDescendants = true) {
+            liveRegion = LiveRegionMode.Polite
+        },
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Text("Setting up your chat", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        if (files) ProgressStep("Adding files", null, if (step == "files") StepState.Active else StepState.Done)
+        ProgressStep(
+            "Starting chat",
+            detail,
+            if (step == "files") StepState.Pending else StepState.Active,
+        )
+    }
+}
+
+enum class StepState {
+    Done,
+    Active,
+    Pending,
+    Failed,
+}
+
+@Composable
+fun ProgressStep(title: String, detail: String?, state: StepState) {
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+            when (state) {
+                StepState.Done ->
+                    Icon(Icons.Outlined.CheckCircle, "Done", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                StepState.Active -> CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                StepState.Failed ->
+                    Icon(Icons.Outlined.ErrorOutline, "Failed", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
+                StepState.Pending ->
+                    Icon(
+                        Icons.Outlined.Circle,
+                        "Waiting",
+                        Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .5f),
+                    )
+            }
+        }
+        Column {
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyMedium,
+                color =
+                    if (state == StepState.Pending) MaterialTheme.colorScheme.onSurfaceVariant
+                    else MaterialTheme.colorScheme.onSurface,
+            )
+            if (detail != null && (state == StepState.Active || state == StepState.Failed))
+                Text(
+                    detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+        }
+    }
+}
+
+/** The composer's "+": files for the first message, where the chat works, permissions and plan. */
+@Composable
+private fun NewChatOptionsSheet(
+    agent: String,
+    access: String,
+    plan: Boolean,
+    mode: CheckoutMode,
+    branch: Branch?,
+    branches: List<Branch>,
+    modes: List<CheckoutMode>,
+    onClose: () -> Unit,
+    onFiles: () -> Unit,
+    onAccess: (String) -> Unit,
+    onPlan: (Boolean) -> Unit,
+    onMode: (CheckoutMode, Branch?) -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onClose,
+        sheetMaxWidth = 560.dp,
+        dragHandle = { SheetHandle() },
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+            OptionRow(Icons.Outlined.AttachFile, "Add files", onClick = onFiles)
+            HorizontalDivider(Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant)
+            if (modes.size > 1) {
+                var open by remember { mutableStateOf(false) }
+                Box {
+                    OptionRow(Icons.Outlined.CallSplit, "Work in", workInLabel(mode, branch, branches)) { open = true }
+                    ZuseMenu(open, { open = false }, minWidth = 240.dp) {
+                        WorkInItems(mode, branch, branches, onMode)
+                    }
+                }
+            }
+            var accessOpen by remember { mutableStateOf(false) }
+            Box {
+                OptionRow(accessIcon(access), "Permissions", AccessLevel.label(access)) { accessOpen = true }
+                ZuseMenu(accessOpen, { accessOpen = false }, minWidth = 220.dp) {
+                    AccessLevel.choices(agent).forEach { level ->
+                        MenuItem(AccessLevel.label(level), accessIcon(level), selected = level == access) {
+                            onAccess(level)
+                        }
+                    }
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .clickable(role = Role.Switch) { onPlan(!plan) }
+                    .padding(horizontal = 20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Icon(Icons.Outlined.Checklist, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Plan first", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                Switch(plan, onPlan)
+            }
+        }
+    }
+}
+
+@Composable
+private fun OptionRow(icon: ImageVector, title: String, value: String? = null, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable(onClick = onClick).padding(horizontal = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+        if (value != null) {
+            Text(
+                value,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 180.dp),
+            )
+            Icon(Icons.Outlined.UnfoldMore, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** The computer's projects by repository, to pick the new chat's; one can be added here too. */
+@Composable
+private fun RepositorySheet(
+    workspace: WorkspaceViewModel,
+    selected: String?,
+    onClose: () -> Unit,
+    onSelect: (Project) -> Unit,
+) {
+    var search by remember { mutableStateOf("") }
+    var adding by remember { mutableStateOf(false) }
+    val choices = repositoryChoices(workspace.projects)
+    val shown = choices.filter { search.isBlank() || it.second.contains(search.trim(), ignoreCase = true) }
+    ModalBottomSheet(
+        onDismissRequest = onClose,
+        sheetMaxWidth = 560.dp,
+        dragHandle = { SheetHandle() },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        if (adding) {
+            AddProjectPane(workspace, onBack = { adding = false }) { onClose() }
+            return@ModalBottomSheet
+        }
+        Column(Modifier.fillMaxWidth().fillMaxHeight(.72f).padding(horizontal = 16.dp)) {
+            PaneHeader("Project", actions = { SmallIcon(Icons.Outlined.Close, "Close projects", onClose) })
+            if (choices.size > 8) CompactField("Search", search, { search = it })
+            LazyColumn(Modifier.weight(1f)) {
+                items(shown, key = { it.first }) { (id, title) ->
+                    val on = id == selected
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { workspace.projects.firstOrNull { it.id == id }?.let(onSelect) }
+                            .semantics { if (on) this.selected = true }
+                            .heightIn(min = 48.dp)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            if (id == CanonicalWorkspace.PROJECTLESS) Icons.Outlined.ChatBubbleOutline
+                            else Icons.Outlined.Folder,
+                            null,
+                            Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            title,
+                            Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.MiddleEllipsis,
+                        )
+                        if (on)
+                            Icon(Icons.Outlined.Check, "Selected", Modifier.size(17.dp), tint = MaterialTheme.colorScheme.primary)
+                    }
+                }
+                item("add") {
+                    HorizontalDivider(Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(enabled = workspace.canManageChats) { adding = true }
+                            .heightIn(min = 48.dp)
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(Icons.Outlined.Add, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Add a project", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Adds a folder on the open computer as a project: type its path or browse to it. */
+@Composable
+private fun AddProjectPane(workspace: WorkspaceViewModel, onBack: () -> Unit, onAdded: () -> Unit) {
+    var path by remember { mutableStateOf("") }
+    var listing by remember { mutableStateOf<JsonElement?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    fun browse(requested: String?) {
+        scope.launch {
+            busy = true
+            failure = null
+            try {
+                val result = workspace.listFolders(requested)
+                listing = result
+                path = result.text("path") ?: requested.orEmpty()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                failure = error.message ?: "Could not open this folder."
+            } finally {
+                busy = false
+            }
+        }
+    }
+    LaunchedEffect(Unit) { browse(null) }
+    Column(Modifier.fillMaxWidth().fillMaxHeight(.8f).padding(horizontal = 16.dp)) {
+        PaneHeader(
+            "Add project",
+            subtitle = workspace.sourceLabel,
+            leading = { SmallIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back to projects", onBack) },
+        )
+        CompactField("Folder path", path, { path = it }, enabled = !busy)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton({ browse(path) }, enabled = !busy && path.isNotBlank()) { Text("Open") }
+            if (busy) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+        }
+        failure?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+        val current = listing?.text("path")
+        LazyColumn(Modifier.weight(1f)) {
+            val parent = current?.trimEnd('/')?.substringBeforeLast('/', "")?.ifEmpty { if (current != "/") "/" else null }
+            if (parent != null && parent != current)
+                item("parent") {
+                    FolderRow(Icons.Outlined.ArrowUpward, "Parent folder") { browse(parent) }
+                }
+            items(
+                listing?.array("entries").orEmpty().filter { it.flag("isDir") },
+                key = { it.text("name").orEmpty() },
+            ) { entry ->
+                val name = entry.text("name").orEmpty()
+                FolderRow(
+                    if (entry.flag("isRepo")) Icons.Outlined.Source else Icons.Outlined.Folder,
+                    name,
+                ) {
+                    browse(current?.trimEnd('/')?.let { "$it/$name" } ?: name)
+                }
+            }
+        }
+        CompactAction("Add project", enabled = !busy && path.isNotBlank()) {
+            scope.launch {
+                busy = true
+                failure = null
+                try {
+                    workspace.addProject(path)
+                    onAdded()
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    failure = error.message ?: "Could not add this project."
+                } finally {
+                    busy = false
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun FolderRow(icon: ImageVector, title: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .heightIn(min = 44.dp)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(icon, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

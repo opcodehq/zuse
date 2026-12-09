@@ -727,6 +727,85 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     /** The first message of the new chat, kept when the new chat is left unsent. */
     var newChatPrompt by mutableStateOf("")
 
+    /** A file picked for a new chat's first message; it goes to the computer when the chat starts. */
+    data class NewChatFile(val id: String, val uri: Uri, val name: String, val mime: String)
+
+    /** Files for the new chat's first message. They outlive switching computers. */
+    val newChatFiles = mutableStateListOf<NewChatFile>()
+
+    /** Files already on a computer, so a retry doesn't send them again. Keyed by computer and file. */
+    private val newChatUploads = HashMap<String, JsonElement>()
+
+    /** How far creating the new chat has come: "files" while they upload, then "chat". */
+    var creatingStep by mutableStateOf<String?>(null)
+        private set
+
+    fun addNewChatFiles(uris: List<Uri>) = action {
+        val added = withContext(Dispatchers.IO) {
+            uris.map { uri ->
+                val (name, mime) = describe(uri)
+                NewChatFile(uuid(), uri, name, mime)
+            }
+        }
+        newChatFiles.addAll(added)
+    }
+
+    fun removeNewChatFile(file: NewChatFile) {
+        newChatFiles.remove(file)
+    }
+
+    /** The computer keeps these until the chat that uses them starts, so they go first. */
+    private suspend fun uploadNewChatFiles(client: RpcClient): List<JsonElement> {
+        if (newChatFiles.isEmpty()) return emptyList()
+        if (!client.canonical) throw ClientException("Update Zuse on your computer to add files to a new chat.")
+        val scope = identity()
+        return newChatFiles.toList().map { file ->
+            newChatUploads["$scope|${file.id}"]
+                ?: withContext(Dispatchers.IO) {
+                    val cache = java.io.File.createTempFile("attachment", null, app.cacheDir)
+                    try {
+                        copy(file.uri, cache)
+                        CanonicalWorkspace(client).upload(cache, file.name, file.mime)
+                    } finally {
+                        cache.delete()
+                    }
+                }.also { newChatUploads["$scope|${file.id}"] = it }
+        }
+    }
+
+    /** One folder on the open computer, for choosing a project to add. */
+    suspend fun listFolders(path: String?): JsonElement {
+        val client = rpc?.takeIf { it.canonical && connected }
+            ?: throw ClientException("Update Zuse on your computer to add projects from your phone.")
+        return client.call("ListFolders", if (path.isNullOrBlank()) obj() else obj("path" to path.json()))
+    }
+
+    /** Adds a folder on the open computer as a project and picks it for the new chat. */
+    suspend fun addProject(path: String) {
+        val client = rpc?.takeIf { it.canonical && connected }
+            ?: throw ClientException("Connect to a computer first.")
+        val epoch = generation
+        val id = uuid()
+        client.call(
+            "Mutate",
+            obj(
+                "op" to "createSpace".json(),
+                "spaceId" to id.json(),
+                "deviceId" to client.call("EngineInfo").field("deviceId"),
+                "path" to path.trim().json(),
+            ),
+        )
+        val rows = CanonicalWorkspace(client).projects()
+        if (epoch != generation) return
+        projects.clear()
+        projects.addAll(rows)
+        val added = rows.firstOrNull { it.id == id }
+            ?: Project(id, path.trimEnd('/').substringAfterLast('/'))
+        selectedProject = added
+        sessions.clear()
+        loadSessions()
+    }
+
     /** Ask the chat composer to take focus once, so a just-created chat keeps the keyboard up. */
     var focusComposer by mutableStateOf(false)
 
@@ -2146,10 +2225,17 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         action { vault.write("new-chat-modes", WireJson.encodeToString(snapshot)) }
     }
 
+    /** What a new chat starts with besides its place and first message. */
+    data class NewChatSetup(
+        val agent: String,
+        val model: String,
+        val options: Map<String, String> = emptyMap(),
+        val access: String = AccessLevel.ASK,
+        val plan: Boolean = false,
+    )
+
     fun createChat(
-        agent: String,
-        model: String,
-        options: Map<String, String>,
+        setup: NewChatSetup,
         branch: Branch?,
         fresh: Boolean,
         initialPrompt: String = "",
@@ -2160,25 +2246,27 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             busy = true
             try {
-                if (initialPrompt.isNotBlank() && !AIConsent.request()) return@launch
-                createChatNow(agent, model, options, branch, fresh, initialPrompt, done)
+                if ((initialPrompt.isNotBlank() || newChatFiles.isNotEmpty()) && !AIConsent.request())
+                    return@launch
+                createChatNow(setup, branch, fresh, initialPrompt, done)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Throwable) {
                 createError =
-                    if (RequestOutcome.uncertain(failure))
+                    if (RequestOutcome.uncertain(failure) && branch != null && !branch.current)
+                        "The connection dropped while checking out ${branch.name}. Try again; it will not be checked out or created twice."
+                    else if (RequestOutcome.uncertain(failure))
                         "The connection dropped while creating the chat. Try again; it will not be created twice."
                     else failure.message ?: "Could not create the chat. Try again."
             } finally {
                 busy = false
+                creatingStep = null
             }
         }
     }
 
     private suspend fun createChatNow(
-        agent: String,
-        model: String,
-        options: Map<String, String>,
+        setup: NewChatSetup,
         branch: Branch?,
         fresh: Boolean,
         initialPrompt: String,
@@ -2204,15 +2292,22 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 ),
             )
         val intentKey = "chat-create:$archiveIdentity:${project.id}"
+        creatingStep = "files"
+        val files = uploadNewChatFiles(client)
+        if (epoch != generation) throw ClientException("The computer changed before the chat started.")
+        creatingStep = "chat"
         val wanted =
             obj(
                 "projectId" to project.id.json(),
-                "providerId" to agent.json(),
-                "model" to model.json(),
-                "runtimeMode" to "approval-required".json(),
+                "providerId" to setup.agent.json(),
+                "model" to setup.model.json(),
+                "runtimeMode" to AccessLevel.cloudRuntimeMode(setup.access).json(),
+                "sandbox" to if (client.canonical) AccessLevel.sandbox(setup.access).json() else null,
+                "permissionMode" to (if (setup.plan) "plan" else "default").json(),
+                "attachments" to if (files.isEmpty()) null else JsonArray(files),
                 "modelOptions" to
-                    if (options.isEmpty()) null
-                    else JsonObject(options.mapValues { it.value.json() }),
+                    if (setup.options.isEmpty()) null
+                    else JsonObject(setup.options.mapValues { it.value.json() }),
                 "workspacePolicy" to obj("_tag" to (if (fresh) "fresh" else "main").json()),
             )
         // An earlier attempt may have reached the host before the connection dropped. When this
@@ -2247,7 +2342,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 throw failure
             }
         val created: Session = response.field("initialSession").decode()
-        if (savedPrompt.isNotBlank() || initialPrompt != savedPrompt) {
+        val savedFiles = request.array("attachments")
+        if (savedPrompt.isNotBlank() || savedFiles.isNotEmpty() || initialPrompt != savedPrompt) {
             val operation = requireNotNull(request.text("operationId"))
             val item =
                 PendingMessage(
@@ -2255,10 +2351,12 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     UUID.nameUUIDFromBytes(("initial:" + operation).toByteArray()).toString(),
                     created.id,
                     savedPrompt.trim(),
+                    attachments = savedFiles,
                 )
+            val first = savedPrompt.isNotBlank() || savedFiles.isNotEmpty()
             vault.updateMetadata("$archiveIdentity|${created.id}") { record ->
                 var updated =
-                    if (savedPrompt.isBlank() || record.pending.any { it.id == item.id }) record
+                    if (!first || record.pending.any { it.id == item.id }) record
                     else record.copy(pending = record.pending + item)
                 if (initialPrompt != savedPrompt)
                     updated =
@@ -2270,7 +2368,13 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
         vault.write(intentKey, null)
+        NewChatMemory.update {
+            it.pick(setup.agent, setup.model)
+                .pick(project.id, project.remoteRepository ?: project.repositoryId, placeKey(source ?: return@update it))
+                .copy(cloud = false)
+        }
         if (epoch == generation) {
+            newChatFiles.clear()
             newChatPrompt = ""
             focusComposer = true
             newChatOpen = false
@@ -2496,6 +2600,36 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         vault.updateMetadata(key) { it.copy(attachments = refs) }
     }
 
+    /** A picked file's name and type. */
+    private fun describe(uri: Uri): Pair<String, String> {
+        val resolver = app.contentResolver
+        val name =
+            resolver
+                .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null }
+                ?: "Attachment"
+        return name to (resolver.getType(uri) ?: "application/octet-stream")
+    }
+
+    /** Copies a picked file to [target]; its size in bytes. */
+    private suspend fun copy(uri: Uri, target: java.io.File): Long {
+        var total = 0L
+        app.contentResolver.openInputStream(uri)?.use { input ->
+            target.outputStream().use { output ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    total += count
+                    require(total <= 100L * 1024 * 1024) { "Attachments must be 100 MB or smaller." }
+                    output.write(buffer, 0, count)
+                }
+            }
+        } ?: throw ClientException("Could not open this file.")
+        return total
+    }
+
     fun attach(uri: Uri) = action {
         if (uploading || !synced) return@action
         val session = selectedSession ?: return@action
@@ -2506,31 +2640,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         try {
             val ref =
                 withContext(Dispatchers.IO) {
-                    val resolver = app.contentResolver
-                    val name =
-                        resolver
-                            .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                            ?.use { if (it.moveToFirst()) it.getString(0) else null }
-                            ?: "Attachment"
-                    val mime = resolver.getType(uri) ?: "application/octet-stream"
+                    val (name, mime) = describe(uri)
                     val cache = java.io.File.createTempFile("attachment", null, app.cacheDir)
                     try {
-                        var total = 0L
-                        resolver.openInputStream(uri)?.use { input ->
-                            cache.outputStream().use { output ->
-                                val buffer = ByteArray(64 * 1024)
-                                while (true) {
-                                    ensureActive()
-                                    val count = input.read(buffer)
-                                    if (count < 0) break
-                                    total += count
-                                    require(total <= 100L * 1024 * 1024) {
-                                        "Attachments must be 100 MB or smaller."
-                                    }
-                                    output.write(buffer, 0, count)
-                                }
-                            }
-                        } ?: throw ClientException("Could not open this file.")
+                        val total = copy(uri, cache)
                         if (client.canonical)
                             return@withContext CanonicalWorkspace(client).upload(cache, name, mime)
                         val uploadId = uuid()

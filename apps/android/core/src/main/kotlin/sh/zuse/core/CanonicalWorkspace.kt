@@ -193,7 +193,8 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
                         "model" to request.field("model"),
                         "reasoning" to JsonNull,
                         "modelOptions" to (request.field("modelOptions") as? JsonObject ?: obj()),
-                        "sandbox" to "workspace-write".json(),
+                        "sandbox" to (request.text("sandbox") ?: AccessLevel.ASK).json(),
+                        "plan" to (request.text("permissionMode") == "plan").json(),
                     ),
             ),
         )
