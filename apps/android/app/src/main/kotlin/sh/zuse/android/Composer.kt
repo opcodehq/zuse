@@ -80,7 +80,7 @@ fun Composer(workspace: WorkspaceViewModel) {
                 !workspace.sending &&
                 !workspace.uploading &&
                 (workspace.draft.isNotBlank() || workspace.attachments.isNotEmpty())
-    val selectedModel = workspace.models.firstOrNull { it.id == workspace.selectedSession?.model }
+    val session = workspace.selectedSession
     Box(
         Modifier.fillMaxWidth()
             .imePadding()
@@ -147,8 +147,12 @@ fun Composer(workspace: WorkspaceViewModel) {
             trailingAction = {
                 if (expanded)
                     ModelTrigger(
-                        selectedModel?.name ?: workspace.selectedSession?.model.orEmpty(),
-                        workspace.synced && !stopping,
+                        modelLabel(
+                            workspace.catalog,
+                            session?.providerId.orEmpty(),
+                            session?.model.orEmpty(),
+                        ),
+                        workspace.synced && workspace.catalog.isNotEmpty(),
                     ) {
                         modelMenu = true
                     }
@@ -158,10 +162,14 @@ fun Composer(workspace: WorkspaceViewModel) {
             },
         )
     }
-    if (modelMenu)
-        ModelPickerSheet(workspace.models, selectedModel, { modelMenu = false }) {
-            workspace.changeModel(it)
-            modelMenu = false
+    if (modelMenu && session != null)
+        ModelPickerSheet(
+            workspace.catalog,
+            session.providerId,
+            session.model,
+            { modelMenu = false },
+        ) { agent, model ->
+            workspace.changeModel(agent, model)
         }
 }
 
@@ -308,72 +316,5 @@ fun ModelTrigger(name: String, enabled: Boolean = true, onClick: () -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.widthIn(max = 140.dp),
         )
-    }
-}
-
-@Composable
-fun ModelPickerSheet(
-    models: List<ModelChoice>,
-    selected: ModelChoice?,
-    onClose: () -> Unit,
-    onSelect: (ModelChoice) -> Unit,
-) {
-    var search by rememberSaveable { mutableStateOf("") }
-    ModalBottomSheet(
-        onDismissRequest = onClose,
-        sheetMaxWidth = 560.dp,
-        dragHandle = { SheetHandle() },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface,
-    ) {
-        Column(Modifier.fillMaxWidth().fillMaxHeight(.68f).padding(horizontal = 16.dp)) {
-            PaneHeader(
-                "Model",
-                actions = { SmallIcon(Icons.Outlined.Close, "Close models", onClose) },
-            )
-            if (models.size > 8) CompactField("Search models", search, { search = it })
-            LazyColumn {
-                items(
-                    models.filter {
-                        search.isBlank() ||
-                            it.name.contains(search, true) ||
-                            it.provider.contains(search, true)
-                    },
-                    key = { "${it.provider}:${it.id}" },
-                ) { model ->
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { onSelect(model) }
-                            .heightIn(min = 48.dp)
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Icon(
-                            Icons.Outlined.AutoAwesome,
-                            null,
-                            Modifier.size(17.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Column(Modifier.weight(1f)) {
-                            Text(model.name, style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                model.provider.replaceFirstChar(Char::uppercaseChar),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        if (model == selected)
-                            Icon(
-                                Icons.Outlined.Check,
-                                null,
-                                Modifier.size(17.dp),
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
-                    }
-                }
-            }
-        }
     }
 }

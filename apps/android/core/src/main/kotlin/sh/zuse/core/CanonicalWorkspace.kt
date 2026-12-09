@@ -104,7 +104,8 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
                     request.await().jsonArray.map { model ->
                         JsonObject(model.jsonObject + ("available" to true.json()))
                     }
-                providers[id] = obj("models" to JsonArray(models))
+                val name = harnesses.firstOrNull { it.text("id") == id }?.field("name")
+                providers[id] = obj("displayName" to name, "models" to JsonArray(models))
             }
         }
         return obj("providers" to JsonObject(providers))
@@ -191,7 +192,7 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
                         "harness" to request.field("providerId"),
                         "model" to request.field("model"),
                         "reasoning" to JsonNull,
-                        "modelOptions" to obj(),
+                        "modelOptions" to (request.field("modelOptions") as? JsonObject ?: obj()),
                         "sandbox" to "workspace-write".json(),
                     ),
             ),
@@ -233,20 +234,36 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
         )
     }
 
+    /**
+     * Changes the model, and with it the agent, that a chat's next message runs on. The computer
+     * gives a new agent the conversation so far. A cloud chat's is picked with [CloudChatChoices].
+     */
     suspend fun changeModel(chatId: String, harness: String, model: String) {
         val chat = snapshot("WatchChats").first { it.text("id") == chatId }
-        val previous = chat.field("config")
-        val config =
-            JsonObject(
-                (previous as? JsonObject).orEmpty() +
-                    mapOf("harness" to harness.json(), "model" to model.json())
-            )
+        setConfig(chat, config(chat.field("config"), harness, model))
+    }
+
+    /** The chat's live config (model, sandbox, plan…) from the host's chat list. */
+    suspend fun chatConfig(chatId: String): JsonElement =
+        snapshot("WatchChats").firstOrNull { it.text("id") == chatId }?.field("config")
+            ?: throw ClientException("This chat no longer exists.")
+
+    /** Changes the access level of a computer's chat; the next message runs under it. */
+    suspend fun setAccess(chatId: String, level: String) {
+        val chat =
+            snapshot("WatchChats").firstOrNull { it.text("id") == chatId }
+                ?: throw ClientException("This chat no longer exists.")
+        setConfig(chat, chat.field("config").setting("sandbox", AccessLevel.sandbox(level).json()))
+    }
+
+    private suspend fun setConfig(chat: JsonElement, config: JsonElement) {
         rpc.call(
             "Mutate",
             obj(
                 "op" to "setChatConfig".json(),
-                "chatId" to chatId.json(),
-                "expectedConfig" to obj("deviceId" to chat.field("deviceId"), "config" to previous),
+                "chatId" to chat.field("id"),
+                "expectedConfig" to
+                    obj("deviceId" to chat.field("deviceId"), "config" to chat.field("config")),
                 "config" to config,
             ),
         )
@@ -316,7 +333,38 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
             )
         }
 
-    suspend fun send(item: PendingMessage): JsonElement {
+    suspend fun send(item: PendingMessage, choices: CloudChatChoices? = null): JsonElement =
+        queue(item.sessionId, runCommand(item, choices))
+
+    /** Sends one session command to the chat's computer. */
+    suspend fun queue(chatId: String, command: JsonElement): JsonElement =
+        rpc.call("QueueCommand", obj("chatId" to chatId.json(), "command" to command))
+
+    /** Queues a follow-up, from the run it would have started. */
+    suspend fun queueMessage(chatId: String, run: JsonElement) {
+        val request = run.field("request")
+        rpc.call(
+            "QueueMessage",
+            obj(
+                "chatId" to chatId.json(),
+                // The computer adds its own note about the files.
+                "text" to MessageQueue.written(request.text("prompt").orEmpty()).json(),
+                "attachments" to request.field("attachments"),
+                "holdForTurnEnd" to true.json(),
+            ),
+        )
+    }
+
+    /** Steers, sends or removes a waiting message. False when it had already left the queue. */
+    suspend fun act(action: QueueAction, row: MessageQueue.Row, chatId: String): Boolean =
+        rpc.call(action.method, obj("chatId" to chatId.json(), "id" to row.id.json()))
+            .flag(if (action == QueueAction.Remove) "removed" else "sent")
+
+    /**
+     * The run a message starts, from the chat's resolved agent and folder. A cloud chat's message
+     * carries the model and permissions picked for it ([choices]).
+     */
+    suspend fun runCommand(item: PendingMessage, choices: CloudChatChoices? = null): JsonObject {
         val paths =
             item.attachments.map {
                 requireNotNull(it.text("path")) {
@@ -327,15 +375,16 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
             if (paths.isEmpty()) item.text
             else
                 (item.text.ifBlank { "Please review the attached files." } +
-                    "\n\nAttached images (local files — open them to view):\n" +
+                    MessageQueue.ATTACHMENT_NOTE +
                     paths.joinToString("\n") { "- $it" })
         // Checks before QueueCommand fail as IllegalArgumentException: the message was never sent.
         val chat =
             requireNotNull(snapshot("WatchChats").firstOrNull { it.text("id") == item.sessionId }) {
                 "This chat is no longer on the host."
             }
-        val config = chat.field("config")
+        val config = choices?.applied(chat.field("config"), item.sessionId) ?: chat.field("config")
         val harness = requireNotNull(config.text("harness")) { "Choose an agent for this chat." }
+        val sandbox = config.text("sandbox") ?: AccessLevel.ASK
         val request =
             obj(
                 "prompt" to prompt.json(),
@@ -349,32 +398,37 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
                             "The host has not resolved this chat's folder."
                         }
                         .json(),
-                "sandbox" to (config.text("sandbox") ?: "workspace-write").json(),
-                "autoApprove" to false.json(),
+                "sandbox" to sandbox.json(),
+                "plan" to config.flag("plan").json(),
+                // Full access runs with automatic approval; the cloud rejects the pair
+                // (danger-full-access, autoApprove: false) as an invalid permission policy.
+                "autoApprove" to (sandbox == AccessLevel.FULL).json(),
                 "resume" to chat.field("harnessSessionId"),
             )
-        return rpc.call(
-            "QueueCommand",
-            obj(
-                "chatId" to item.sessionId.json(),
-                "command" to
-                    obj(
-                        "kind" to "run".json(),
-                        "messageId" to item.messageId.json(),
-                        "request" to request,
-                    ),
-            ),
+        return obj(
+            "kind" to "run".json(),
+            "messageId" to item.messageId.json(),
+            "request" to request,
         )
     }
 
-    suspend fun stop(chatId: String): JsonElement =
-        rpc.call(
-            "QueueCommand",
-            obj("chatId" to chatId.json(), "command" to obj("kind" to "interrupt".json())),
-        )
+    suspend fun stop(chatId: String): JsonElement = queue(chatId, interruptCommand)
 
     companion object {
         const val PROJECTLESS = "__projectless__"
+
+        val interruptCommand: JsonObject = obj("kind" to "interrupt".json())
+
+        /** A chat config moved to another model. Its settings stay only for the same agent. */
+        fun config(config: JsonElement, harness: String, model: String): JsonElement {
+            val moved = config.setting("model", model.json())
+            if (config.text("harness") == harness) return moved
+            // The last agent's settings mean nothing to this one.
+            return moved
+                .setting("harness", harness.json())
+                .setting("reasoning", JsonNull)
+                .setting("modelOptions", obj())
+        }
 
         /** Projects from `WatchSpaces` rows, with the projectless bucket last. */
         fun projects(spaces: List<JsonElement>): List<Project> =

@@ -38,7 +38,15 @@ class CanonicalTranscript {
             val rows =
                 entry.array("parts").mapNotNull { part ->
                     val kind = part.text("kind") ?: return@mapNotNull null
-                    if (kind == "agentContext" || kind == "input") return@mapNotNull null
+                    if (kind == "input") return@mapNotNull null
+                    // Dispatch metadata only matters when the agent changed.
+                    if (
+                        kind == "agentContext" &&
+                            (part.field("previousAgent").text("harness") == null ||
+                                AgentLabel.label(part.field("previousAgent")) ==
+                                    AgentLabel.label(part.field("agent")))
+                    )
+                        return@mapNotNull null
                     val content =
                         when (kind) {
                             "tool" -> {

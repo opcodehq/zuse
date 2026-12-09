@@ -62,6 +62,11 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         get() = connected && rpc?.canonical == true
 
     val models = mutableStateListOf<ModelChoice>()
+    /** The open computer's agents and their models. */
+    val catalog = mutableStateListOf<ModelProvider>()
+    /** What cloud chats' next messages run on; a cloud computer refuses changes to a chat. */
+    private var cloudChoices = CloudChatChoices()
+    private var modelChange: Job? = null
     val branches = mutableStateListOf<Branch>()
     val patches = mutableStateListOf<Patch>()
     val pending = mutableStateListOf<PendingMessage>()
@@ -231,6 +236,11 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     ?.let(knownRoutes::putAll)
             }
             syncConnections()
+            vault.read("cloud-chat-choices")?.let {
+                runCatching { WireJson.decodeFromString<CloudChatChoices>(it) }
+                    .getOrNull()
+                    ?.let { saved -> cloudChoices = saved }
+            }
             vault.read("new-chat-modes")?.let {
                 checkoutModes.putAll(WireJson.decodeFromString<Map<String, String>>(it))
             }
@@ -392,6 +402,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         if (source is Source.Cloud || source is Source.Computer) disconnect()
         account.signOut()
         signedIn = false
+        cloudChoices = CloudChatChoices()
+        vault.write("cloud-chat-choices", null)
+        NewChatMemory.erase()
         cloudChats.clear()
         computers.clear()
         AccountPictures.clear(app)
@@ -1325,7 +1338,16 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun selectSession(session: Session) {
+    fun selectSession(chosen: Session) {
+        if (source is Source.Cloud)
+            updateCloudChoices {
+                it.settle(
+                    chosen.id,
+                    obj("harness" to chosen.providerId.json(), "model" to chosen.model.json()),
+                    only = listOf(CloudChatChoices.Field.Harness, CloudChatChoices.Field.Model),
+                )
+            }
+        val session = withCloudChoice(chosen)
         persistDraft()
         timelineJob?.cancel()
         checkpointJob?.cancel()
@@ -1343,7 +1365,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         uploading = false
         val key = archiveKey(session)
         val metadataKey = "last-session:${identity()}"
-        action { vault.write(metadataKey, WireJson.encodeToString(session)) }
+        action { vault.write(metadataKey, WireJson.encodeToString(chosen)) }
         if (!same) {
             draftRevision = 0
             formRevision = 0
@@ -1675,7 +1697,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     pending.clear()
                     pending.addAll(archive.pending)
                     try {
-                        if (client.canonical) CanonicalWorkspace(client).send(item)
+                        if (client.canonical)
+                            CanonicalWorkspace(client)
+                                .send(item, cloudChoices.takeIf { source is Source.Cloud })
                         else client.call("messages.send", item.payload)
                     } catch (failure: Exception) {
                         if (failure is CancellationException || RequestOutcome.uncertain(failure))
@@ -1767,29 +1791,97 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun changeModel(model: ModelChoice) = action {
-        val session = selectedSession ?: return@action
+    /**
+     * Changes what the open chat's next message runs on: another model, or another agent. A turn
+     * under way keeps its own. The picks of a sheet are made one after another.
+     */
+    fun changeModel(agent: String, model: String) {
+        val last = modelChange
+        modelChange = action {
+            last?.join()
+            changeModelNow(agent, model)
+        }
+    }
+
+    private suspend fun changeModelNow(agent: String, model: String) {
+        val session = selectedSession ?: return
+        val client = rpc ?: return
+        if (!connected) return
         val current = sessionGeneration
-        rpc?.takeIf { it.canonical }
-            ?.let {
-                CanonicalWorkspace(it).changeModel(session.id, model.provider, model.id)
-                if (current == sessionGeneration)
-                    selectedSession = session.copy(providerId = model.provider, model = model.id)
-                return@action
-            }
-        val method =
-            if (model.provider == session.providerId) "session.setModel" else "session.setProvider"
-        rpc?.call(
+        if (client.canonical) {
+            val workspace = CanonicalWorkspace(client)
+            if (source is Source.Cloud) {
+                val config = workspace.chatConfig(session.id)
+                if (current != sessionGeneration) return
+                updateCloudChoices {
+                    it.pick(CloudChatChoices.Field.Harness, agent, session.id, config.text("harness").orEmpty())
+                        .pick(CloudChatChoices.Field.Model, model, session.id, config.text("model").orEmpty())
+                }
+            } else workspace.changeModel(session.id, agent, model)
+            if (current == sessionGeneration)
+                selectedSession = selectedSession?.copy(providerId = agent, model = model)
+            return
+        }
+        val method = if (agent == session.providerId) "session.setModel" else "session.setProvider"
+        client.call(
             method,
             obj(
                 "sessionId" to session.id.json(),
-                "model" to model.id.json(),
-                "providerId" to
-                    if (model.provider != session.providerId) model.provider.json() else null,
+                "model" to model.json(),
+                "providerId" to if (agent != session.providerId) agent.json() else null,
             ),
-        ) ?: return@action
+        )
         if (current == sessionGeneration)
-            selectedSession = session.copy(providerId = model.provider, model = model.id)
+            selectedSession = session.copy(providerId = agent, model = model)
+    }
+
+    private fun updateCloudChoices(change: (CloudChatChoices) -> CloudChatChoices) {
+        val next = change(cloudChoices)
+        if (next == cloudChoices) return
+        cloudChoices = next
+        viewModelScope.launch {
+            runCatching { vault.write("cloud-chat-choices", WireJson.encodeToString(next)) }
+        }
+    }
+
+    /** A cloud chat as its next message runs: with the agent and model picked for it. */
+    private fun withCloudChoice(session: Session): Session {
+        if (source !is Source.Cloud) return session
+        val (agent, model) = cloudChoices.agent(session.id, session.providerId, session.model)
+        return session.copy(providerId = agent, model = model)
+    }
+
+    /** The current access level of a chat, or null when its computer has no per-chat access. */
+    suspend fun currentAccess(session: Session): String? {
+        val client = rpc?.takeIf { it.canonical && connected } ?: return null
+        return try {
+            var config = CanonicalWorkspace(client).chatConfig(session.id)
+            if (source is Source.Cloud) config = cloudChoices.applied(config, session.id)
+            AccessLevel.sandbox(config.text("sandbox") ?: AccessLevel.ASK)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Changes a chat's access level; the next message runs under it. */
+    fun setAccess(level: String, session: Session) = action {
+        val client = rpc?.takeIf { it.canonical && connected } ?: return@action
+        val workspace = CanonicalWorkspace(client)
+        if (source is Source.Cloud) {
+            val config = workspace.chatConfig(session.id)
+            updateCloudChoices {
+                it.pick(
+                    CloudChatChoices.Field.Sandbox,
+                    AccessLevel.sandbox(level),
+                    session.id,
+                    config.text("sandbox").orEmpty(),
+                )
+            }
+            return@action
+        }
+        workspace.setAccess(session.id, level)
     }
 
     suspend fun readFile(path: String): List<String> {
@@ -1865,9 +1957,15 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 if (it.canonical) CanonicalWorkspace(it).catalog() else it.call("model.catalog")
             } ?: return
         if (epoch != generation) return
-        val options = modelChoices(catalog, availableOnly = true)
+        val providers = ModelProvider.parse(catalog)
+        this.catalog.clear()
+        this.catalog.addAll(providers)
         models.clear()
-        models.addAll(options)
+        models.addAll(
+            providers.flatMap { provider ->
+                provider.models.map { ModelChoice(provider.id, it.id, it.label) }
+            }
+        )
     }
 
     fun loadBranches() = action {
@@ -1902,7 +2000,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun createChat(
-        model: ModelChoice,
+        agent: String,
+        model: String,
+        options: Map<String, String>,
         branch: Branch?,
         fresh: Boolean,
         initialPrompt: String = "",
@@ -1914,7 +2014,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             busy = true
             try {
                 if (initialPrompt.isNotBlank() && !AIConsent.request()) return@launch
-                createChatNow(model, branch, fresh, initialPrompt, done)
+                createChatNow(agent, model, options, branch, fresh, initialPrompt, done)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Throwable) {
@@ -1929,7 +2029,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private suspend fun createChatNow(
-        model: ModelChoice,
+        agent: String,
+        model: String,
+        options: Map<String, String>,
         branch: Branch?,
         fresh: Boolean,
         initialPrompt: String,
@@ -1958,9 +2060,12 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         val wanted =
             obj(
                 "projectId" to project.id.json(),
-                "providerId" to model.provider.json(),
-                "model" to model.id.json(),
+                "providerId" to agent.json(),
+                "model" to model.json(),
                 "runtimeMode" to "approval-required".json(),
+                "modelOptions" to
+                    if (options.isEmpty()) null
+                    else JsonObject(options.mapValues { it.value.json() }),
                 "workspacePolicy" to obj("_tag" to (if (fresh) "fresh" else "main").json()),
             )
         // An earlier attempt may have reached the host before the connection dropped. When this

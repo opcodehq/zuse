@@ -833,6 +833,11 @@ private fun ConversationPane(
             workspace.listsMayHaveChanged()
         }
     }
+    // The chat's permissions, read when its menu opens; null where the computer has none.
+    var access by remember(session?.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(actions, session?.id) {
+        if (actions && session != null) access = workspace.currentAccess(session)
+    }
     val dragging by list.interactionSource.collectIsDraggedAsState()
     LaunchedEffect(dragging, atBottom) { if (dragging) follow = atBottom }
     LaunchedEffect(session?.id) {
@@ -910,6 +915,22 @@ private fun ConversationPane(
                                 enabled = !workspace.chatActionBusy,
                             ) {
                                 archiving = true
+                            }
+                        }
+                        val level = access
+                        if (session != null && level != null) {
+                            MenuDivider()
+                            MenuLabel("Permissions · new messages run under this")
+                            AccessLevel.choices(session.providerId).forEach { choice ->
+                                MenuItem(
+                                    AccessLevel.label(choice),
+                                    accessIcon(choice),
+                                    selected = choice == level,
+                                    enabled = workspace.connected,
+                                ) {
+                                    access = choice
+                                    workspace.setAccess(choice, session)
+                                }
                             }
                         }
                     }
@@ -1211,3 +1232,10 @@ private fun ArchivedChatRow(workspace: WorkspaceViewModel, row: ChatRow, tagged:
         }
     }
 }
+
+fun accessIcon(level: String): androidx.compose.ui.graphics.vector.ImageVector =
+    when (level) {
+        AccessLevel.AUTOMATIC -> Icons.Outlined.Verified
+        AccessLevel.FULL -> Icons.Outlined.Bolt
+        else -> Icons.Outlined.PanTool
+    }

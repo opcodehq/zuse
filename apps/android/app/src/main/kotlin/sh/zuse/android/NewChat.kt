@@ -29,7 +29,9 @@ fun NewChatPane(
     onBack: () -> Unit,
     onCloud: () -> Unit,
 ) {
-    var model by remember { mutableStateOf<ModelChoice?>(null) }
+    var agent by remember { mutableStateOf("") }
+    var model by remember { mutableStateOf("") }
+    var options by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var branch by remember { mutableStateOf<Branch?>(null) }
     val projectId = workspace.selectedProject?.id
     // Without a project only working locally is possible; a project starts from its last choice.
@@ -48,8 +50,18 @@ fun NewChatPane(
         workspace.loadBranches()
         branch = null
     }
-    LaunchedEffect(workspace.models.toList()) {
-        if (model !in workspace.models) model = workspace.models.firstOrNull()
+    // The last agent, model and reasoning, while this computer still offers them.
+    LaunchedEffect(workspace.catalog.toList()) {
+        val choices = NewChatMemory.choices
+        val provider = choices.agent(workspace.catalog)
+        if (provider == null) {
+            agent = ""
+            model = ""
+        } else if (provider.models.none { it.id == model } || agent != provider.id) {
+            agent = provider.id
+            model = choices.model(provider)
+            options = choices.options(provider, model)
+        }
     }
     val ready = (workspace.connected || preview) && workspace.selectedProject != null
     val prompt = workspace.newChatPrompt
@@ -169,14 +181,25 @@ fun NewChatPane(
                     )
                 },
                 trailingAction = {
-                    ModelTrigger(model?.name.orEmpty(), !workspace.busy) { modelMenu = true }
+                    ModelTrigger(
+                        listOfNotNull(
+                                modelLabel(workspace.catalog, agent, model),
+                                reasoningLabel(workspace.catalog, agent, model, options),
+                            )
+                            .joinToString(" · "),
+                        !workspace.busy && workspace.catalog.isNotEmpty(),
+                    ) {
+                        modelMenu = true
+                    }
                     ComposerSend(
-                        model != null && ready && prompt.isNotBlank() && !workspace.busy,
+                        model.isNotEmpty() && ready && prompt.isNotBlank() && !workspace.busy,
                         label = "Send message",
                     ) {
-                        model?.let {
+                        if (model.isNotEmpty()) {
                             workspace.createChat(
-                                it,
+                                agent,
+                                model,
+                                options,
                                 if (mode == CheckoutMode.Branch) branch else null,
                                 mode == CheckoutMode.Worktree,
                                 prompt,
@@ -188,9 +211,17 @@ fun NewChatPane(
         }
     }
     if (modelMenu)
-        ModelPickerSheet(workspace.models, model, { modelMenu = false }) {
-            model = it
-            modelMenu = false
+        ModelPickerSheet(
+            workspace.catalog,
+            agent,
+            model,
+            { modelMenu = false },
+            remembers = true,
+            options = options,
+            onOptions = { options = it },
+        ) { pickedAgent, pickedModel ->
+            agent = pickedAgent
+            model = pickedModel
         }
 }
 

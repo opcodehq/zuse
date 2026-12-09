@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -207,6 +208,32 @@ private fun NativeMarkdown(text: String) {
     )
 }
 
+/** Where a chat moved to another agent: a hairline with the change and the handoff under it. */
+@Composable
+private fun AgentSwitchDivider(from: String, to: String) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp).semantics(mergeDescendants = true) {},
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        HorizontalDivider(Modifier.weight(1f), color = MaterialTheme.colorScheme.outlineVariant)
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                "Switched from $from to $to",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
+            Text(
+                "Context handed off",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .7f),
+            )
+        }
+        HorizontalDivider(Modifier.weight(1f), color = MaterialTheme.colorScheme.outlineVariant)
+    }
+}
+
 @Composable
 fun MessageRow(
     message: Message,
@@ -265,6 +292,11 @@ fun MessageRow(
                 "Switched to ${message.content.text("toModel").orEmpty()}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else if (message.kind == "agentContext") {
+            AgentSwitchDivider(
+                AgentLabel.label(message.content.field("previousAgent")),
+                AgentLabel.label(message.content.field("agent")),
             )
         } else if (message.kind == "interrupted") {
             Text(

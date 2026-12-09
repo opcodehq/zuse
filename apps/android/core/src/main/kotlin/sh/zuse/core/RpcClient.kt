@@ -267,7 +267,13 @@ class RpcClient(
             when {
                 "err" in fields -> {
                     pending.remove(id)
-                    channel.close(RpcRequestFailure(null, frame.text("err") ?: "Request failed"))
+                    val err = fields.getValue("err")
+                    channel.close(
+                        RpcRequestFailure(
+                            err.text("code"),
+                            frame.text("err") ?: err.text("message") ?: "Request failed",
+                        )
+                    )
                 }
                 "ok" in fields -> {
                     offer(channel, fields.getValue("ok"))
