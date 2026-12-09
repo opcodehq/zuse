@@ -70,11 +70,7 @@ impl Composer {
         self.clear_private_input(cx);
         self.answered_requests.insert(wizard.request_id.clone());
         self.wizard = None;
-        let draft = self
-            .drafts
-            .get(&self.current_key)
-            .cloned()
-            .unwrap_or_default();
+        let draft = self.drafts.text(&self.current_key).to_owned();
         self.input.update(cx, |input, cx| {
             input.set_text(draft, cx);
             input.set_placeholder("Do anything…", cx);

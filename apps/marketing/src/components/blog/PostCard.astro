@@ -1,0 +1,45 @@
+---
+import PostCover from "@/components/blog/PostCover.astro";
+import { blogCopy } from "@/lib/blog-copy";
+import { CATEGORY_LABELS, formatDate, type Post } from "@/lib/blog";
+import type { ChineseLocale } from "@/lib/chinese-locales";
+
+interface Props {
+	post: Post;
+	size?: "md" | "lg";
+	/** Language of the post; translations link to /<locale>/blog/<id>. */
+	locale?: "en" | ChineseLocale;
+}
+const { post, size = "md", locale = "en" } = Astro.props;
+const copy = blogCopy(locale);
+const href = locale === "en" ? `/blog/${post.id}` : `/${locale}/blog/${post.id}`;
+const category = locale === "en" ? CATEGORY_LABELS[post.data.category] : copy.categories[post.data.category];
+const date =
+	locale === "en"
+		? formatDate(post.data.date)
+		: post.data.date.toLocaleDateString(copy.dateLocale, { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" });
+const cover = { id: post.id, category: post.data.category, labels: post.data.labels };
+---
+
+<a
+	href={href}
+	data-category={post.data.category}
+	class:list={["post-card group grid", size === "lg" ? "items-center gap-8 md:grid-cols-[1.25fr_1fr] md:gap-12" : "content-start gap-5"]}
+>
+	<PostCover post={cover} size={size} />
+	<div>
+		<p class="text-muted text-sm">
+			<span class="text-ink">{category}</span> · {date}
+		</p>
+		<h3
+			class:list={[
+				"decoration-line-strong mt-3 underline-offset-4 group-hover:underline",
+				size === "lg" ? "text-3xl md:text-[44px]" : "text-[21px] leading-snug tracking-tight",
+			]}
+		>
+			{post.data.title}
+		</h3>
+		<p class:list={["text-ink-2 mt-3", size === "lg" ? "text-lg" : "line-clamp-2 text-[15px]"]}>{post.data.description}</p>
+		{size === "lg" && <p class="text-muted mt-5 text-sm">{post.data.timeToRead}</p>}
+	</div>
+</a>

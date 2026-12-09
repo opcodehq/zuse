@@ -543,12 +543,12 @@ export default function SettingsScreen({
 						<ListRow
 							symbol="envelope"
 							title="Contact support"
-							subtitle="hi@zuse.sh"
+							subtitle="support@zuse.sh"
 							onPress={() => {
-								void Linking.openURL("mailto:hi@zuse.sh").catch(() =>
+								void Linking.openURL("mailto:support@zuse.sh").catch(() =>
 									Alert.alert(
 										"Contact support",
-										"Email hi@zuse.sh for private support and privacy requests.",
+										"Email support@zuse.sh for private support and privacy requests.",
 									),
 								);
 							}}

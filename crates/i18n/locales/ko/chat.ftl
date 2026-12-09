@@ -1815,6 +1815,12 @@ chat-tool_activity_fetching = 페이지 가져오는 중…
 # Variables: tool
 chat-tool_activity_using = { $tool } 사용 중…
 chat-tool_group_thinking = 생각 중
+# A context compaction's divider: running, settled, failed.
+chat-compaction_running = 컨텍스트 압축 중…
+chat-compaction_done = 컨텍스트 압축됨
+chat-compaction_failed = 컨텍스트를 압축할 수 없습니다
+# Variables: before, after
+chat-compaction_tokens = { $before } → { $after } 토큰
 # Variables: running, total
 chat-tool_group_agents_running = { $total }개 중 { $running }개 실행 중
 chat-tool_activity_summary_separator = { ", " }

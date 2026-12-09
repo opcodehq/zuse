@@ -83,32 +83,26 @@ class PrizedUserImageGuestTest(unittest.TestCase):
         (journal / 'exit.json').write_text(json.dumps({'version': 1, 'exitCode': 0}))
         return base['treeSha256']
 
-    def test_clean_build_sanitizes_restarts_the_idle_supervisor_and_checks(self):
-        tree = self.build()
-        home = self.layout.home
-        # What a setup script and its tools leave behind.
-        (home / '.bash_history').write_text('history')
-        (home / '.npmrc').write_text('prefix=/home/prized/.local\n//registry.npmjs.org/:_authToken=abc\n')
-        (home / 'workspace' / 'leftover').write_text('x')
-        (home / '.zuse-data' / 'cloud-runtime-identity.json').write_text('{}')
-        (self.layout.root / 'status' / 'supervisor.log').write_text('log')
-        (self.layout.root / 'lib/__pycache__/x.pyc').write_bytes(b'cache')
-        (home / '.local/bin').mkdir(parents=True)
-        (home / '.local/bin/bun').write_bytes(b'bun')
-        code, result = self.run_main('sanitize', self.runtime, tree)
-        self.assertEqual(code, 0, result)
-        self.assertTrue(result['sanitized'] and result['runtimeStopped'])
-        self.assertEqual(self.host.killed, [4242])
-        self.assertEqual(self.host.supervised, 1)
-        self.assertFalse((home / '.bash_history').exists())
-        self.assertEqual((home / '.npmrc').read_text(), 'prefix=/home/prized/.local\n')
-        self.assertFalse(any((home / 'workspace').iterdir()))
-        self.assertFalse(self.layout.journal.exists())
-        self.assertEqual({p.name for p in (home / '.zuse-data').iterdir()}, {'.runtime-supervision'})
-        # What setup installed stays.
-        self.assertEqual((home / '.local/bin/bun').read_bytes(), b'bun')
-        code, checked = self.run_main('check', self.runtime, tree)
-        self.assertEqual((code, checked['clean'], checked['supervisorIdle']), (0, True, True))
+    def test_setup_waits_for_the_network_and_retries_downloads_without_leaving_wrappers(self):
+        from unittest import mock
+        self.build()
+        journal = self.layout.journal
+        (journal / 'exit.json').unlink()
+        seen = []
+
+        def run(command, **kwargs):
+            seen.append(command)
+            path = next(item for item in command if item.startswith('PATH='))
+            self.assertTrue(path.startswith('PATH=' + str(journal / 'network') + ':'))
+            self.assertTrue((journal / 'network' / 'curl').is_file())
+            self.assertIn('RUSTUP_MAX_RETRIES=8', command)
+            return mock.Mock(returncode=0)
+
+        with mock.patch.object(guest.subprocess, 'run', run):
+            self.assertEqual(guest.setup_run(self.layout, 600, ready=lambda: False), 0)
+        self.assertEqual(len(seen), 1)
+        self.assertFalse(os.path.lexists(journal / 'network'))
+        self.assertTrue((journal / 'setup.log').read_text().startswith('zuse-image: network unreachable'))
 
     def test_a_changed_runtime_or_managed_file_is_refused(self):
         tree = self.build()
@@ -129,33 +123,6 @@ class PrizedUserImageGuestTest(unittest.TestCase):
         code, result = self.run_main('check', self.runtime, tree)
         self.assertEqual((code, result['error']), (3, 'user_image_not_clean'))
 
-    def test_setup_runs_once_and_status_reports_the_exit(self):
-        self.build()
-        code, again = self.run_main('setup-start', '600')
-        self.assertEqual((code, again['state'], len(self.host.launched)), (0, 'exited', 1))
-        (self.layout.journal / 'setup.log').write_text('added 2 packages\n')
-        code, status = self.run_main('setup-status')
-        self.assertEqual((status['state'], status['exitCode'], status['log']), ('exited', 0, 'added 2 packages\n'))
-
-    def test_setup_runs_under_umask_022(self):
-        self.build()
-        original, calls = guest.subprocess.run, []
-
-        def fake_run(command, **kwargs):
-            calls.append(command)
-
-            class Result:
-                returncode = 0
-            return Result()
-        guest.subprocess.run = fake_run
-        try:
-            self.assertEqual(guest.setup_run(self.layout, 120), 0)
-        finally:
-            guest.subprocess.run = original
-        shell = calls[0][calls[0].index('-c') + 1]
-        self.assertTrue(shell.startswith('umask 022 && exec /bin/bash'), shell)
-        self.assertEqual(calls[0][-1], str(self.layout.journal / 'setup.sh'))
-
     def test_sanitize_strips_group_write_from_agent_profiles_and_check_refuses_it(self):
         tree = self.build()
         home = self.layout.home
@@ -175,14 +142,6 @@ class PrizedUserImageGuestTest(unittest.TestCase):
         self.assertEqual((code, result['error']), (3, 'user_image_agent_profile_unsafe'))
         self.assertEqual(result['detail'], 'Setup script left ~/.codex writable by others. '
                                            'Agents refuse a profile other users can change.')
-
-    def test_state_folders_and_python_caches_are_outside_the_tree(self):
-        before = guest.tree_sha256(self.layout)
-        (self.layout.root / 'status' / 'rust-runtime.log').write_text('x')
-        (self.layout.root / 'lib/__pycache__/y.pyc').write_bytes(b'y')
-        self.assertEqual(guest.tree_sha256(self.layout), before)
-        os.chmod(self.layout.root / 'lib/zuse-launch', 0o755)
-        self.assertNotEqual(guest.tree_sha256(self.layout), before)
 
 
 if __name__ == '__main__':

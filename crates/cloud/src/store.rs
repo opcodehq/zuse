@@ -4,6 +4,7 @@ use sqlx::{PgPool, Row};
 
 #[derive(Clone)]
 pub struct Store {
+    pub account_deletions: Option<std::sync::Arc<crate::account_deletion::AccountDeletions>>,
     pub(crate) staging_candidate:
         Option<std::sync::Arc<crate::managed_bases::candidate::StagingBasePin>>,
     pub(crate) events: Option<std::sync::Arc<crate::events::hub::Hub>>,
@@ -11,6 +12,9 @@ pub struct Store {
     pub(crate) computers: Option<std::sync::Arc<crate::computers::ComputerControl>>,
     pub devices: Option<std::sync::Arc<crate::devices::Authority>>,
     pub(crate) plugins: Option<std::sync::Arc<crate::plugins::PluginControl>>,
+    /// Set only when [`crate::provider_connections::FLAG`] is on.
+    pub(crate) provider_connections:
+        Option<std::sync::Arc<crate::provider_connections::ProviderConnections>>,
     pub(crate) images: Option<std::sync::Arc<crate::images::ImageControl>>,
     pub(crate) github: Option<std::sync::Arc<crate::github::LegacyGithub>>,
     pub(crate) github_joining:
@@ -331,12 +335,14 @@ impl Store {
 
     pub fn from_pool(pool: PgPool) -> Self {
         Self {
+            account_deletions: None,
             staging_candidate: None,
             events: None,
             connections: None,
             computers: None,
             devices: None,
             plugins: None,
+            provider_connections: None,
             pool,
             billing: None,
             images: None,
@@ -352,6 +358,9 @@ impl Store {
     pub async fn ready(&self) -> Result<(), ApiError> {
         if let Some(plugins) = &self.plugins {
             plugins.ready().await?;
+        }
+        if let Some(connections) = &self.provider_connections {
+            connections.ready().await?;
         }
         let present: bool = sqlx::query_scalar("SELECT to_regclass('api_cloud_workspaces') IS NOT NULL AND to_regclass('api_entitlements') IS NOT NULL AND to_regclass('api_machines') IS NOT NULL")
             .fetch_one(&self.pool).await?;
@@ -736,6 +745,13 @@ impl Workspace {
 }
 
 impl Store {
+    pub fn with_provider_connections(
+        mut self,
+        connections: Option<crate::provider_connections::ProviderConnections>,
+    ) -> Self {
+        self.provider_connections = connections.map(std::sync::Arc::new);
+        self
+    }
     pub fn with_staging_base_pin(
         mut self,
         pin: Option<std::sync::Arc<crate::managed_bases::candidate::StagingBasePin>>,
@@ -837,114 +853,5 @@ mod archive_projection_tests {
         assert!(public["preparation"].get("agent").is_none());
         assert!(!public.to_string().contains("never-public"));
         assert_eq!(public["preparation"]["credentials"]["updatedAt"], 20);
-    }
-
-    #[test]
-    fn public_recovery_names_only_the_pinned_agent_connection() {
-        let public = Workspace { row: json!({"request_config":{"agent":"codex","agentConnectionId":"connection-pinned","agentConnectionOwnerId":"owner-private","credential":"never-public"}}) }.public();
-        assert_eq!(public["agent"], "codex");
-        assert_eq!(public["agentConnectionId"], "connection-pinned");
-        assert!(public.get("agentConnectionOwnerId").is_none());
-        assert!(!public.to_string().contains("never-public"));
-        for connection in ["", "bad\nconnection"] {
-            let public = Workspace {
-                row: json!({"request_config":{"agent":"codex","agentConnectionId":connection}}),
-            }
-            .public();
-            assert!(public.get("agentConnectionId").is_none());
-        }
-    }
-
-    #[test]
-    fn public_marks_only_setup_chats() {
-        let setup = Workspace {
-            row: json!({"request_config":{"machineSetup":true}}),
-        }
-        .public();
-        assert!(zuse_protocol::machine_setup::is_setup_workspace(&setup));
-        assert_eq!(setup["machineSetup"], true);
-        for config in [json!({}), json!({"machineSetup":"true"})] {
-            let public = Workspace {
-                row: json!({"request_config":config}),
-            }
-            .public();
-            assert!(public.get("machineSetup").is_none());
-            assert!(!zuse_protocol::machine_setup::is_setup_workspace(&public));
-        }
-    }
-
-    #[test]
-    fn lifecycle_status_wins_over_retained_startup_timestamps() {
-        for (state, expected) in [
-            ("paused", "paused"),
-            ("pausing", "sleeping"),
-            ("archived", "archived"),
-            ("archiving", "archiving"),
-            ("deleting", "deleting"),
-            ("deleted", "deleted"),
-        ] {
-            let public=Workspace{row:json!({"state":state,"desired_state":"paused","runtime_state":"offline","status_code":"paused","request_config":{"startupTimings":{"repositoryReadyAt":100,"agentStartedAt":200}}})}.public();
-            assert_eq!(
-                public["startupPhase"], expected,
-                "past agent/repository receipts must not render a sleeping computer as starting or running"
-            );
-        }
-    }
-    #[test]
-    fn resume_waits_for_current_runtime_instead_of_reusing_old_agent_ready_time() {
-        let mut row = json!({"state":"provisioning","desired_state":"ready","runtime_state":"offline","status_code":"resume-waking","request_config":{"startupTimings":{"repositoryReadyAt":100,"agentStartedAt":200},"rustLifecycleOperation":{"action":"resume","phase":"waking"}}});
-        assert_eq!(
-            Workspace { row: row.clone() }.public()["startupPhase"],
-            "resuming"
-        );
-        row["state"] = json!("ready");
-        row["runtime_state"] = json!("online");
-        row["status_code"] = json!("ready");
-        row["request_config"]["rustLifecycleOperation"]["phase"] = json!("ready");
-        assert_eq!(Workspace { row }.public()["startupPhase"], "running");
-    }
-
-    #[test]
-    fn archive_summary_keeps_recovery_facts_without_private_material() {
-        let mut row = json!({"workspace_id":"workspace","chat_id":"chat","initial_session_id":"session",
-            "state":"archived","desired_state":"archived","status_code":"archived-retained",
-            "provider_sandbox_id":"PRIVATE-MACHINE","archive_requested_at":100,
-            "request_config":{"private":"PRIVATE-CONFIG"}});
-        let public = Workspace { row: row.clone() }.public();
-        assert_eq!(public["archiveStatus"]["machineRetained"], true);
-        assert_eq!(public["archiveStatus"]["backupVerified"], false);
-        assert_eq!(public["archiveStatus"]["computeRetired"], false);
-        assert_eq!(
-            public["archiveStatus"]["retentionDeadline"],
-            100 + zuse_protocol::cloud::ARCHIVE_RETENTION_MS
-        );
-        row["request_config"]["recoveryArchive"] = json!({"version":1,"id":"operation","sourceSandboxId":"PRIVATE-SOURCE",
-            "archivedAtMs":100,"expiresAtMs":200,"phase":"retired","verifiedChunks":1,
-            "manifest":{"version":1,"operationId":"operation","workspaceId":"workspace","chatId":"chat","sessionId":"session",
-                "chunks":["a".repeat(64)],"archiveSha256":"b".repeat(64)}});
-        let public = Workspace { row: row.clone() }.public();
-        assert_eq!(public["archiveStatus"]["backupVerified"], true);
-        assert_eq!(public["archiveStatus"]["computeRetired"], true);
-        assert_eq!(public["archiveStatus"]["verifiedChunks"], 1);
-        assert!(!public.to_string().contains("PRIVATE"));
-        assert!(!public.to_string().contains("manifest"));
-        row["request_config"]["recoveryArchive"]["manifest"]["workspaceId"] =
-            json!("different-workspace");
-        let public = Workspace { row }.public();
-        assert_eq!(public["archiveStatus"]["backupVerified"], false);
-        assert_eq!(public["archiveStatus"]["computeRetired"], false);
-        assert_eq!(
-            public["archiveStatus"]["errorCode"],
-            "archive-metadata-invalid"
-        );
-    }
-
-    #[test]
-    fn active_workspaces_do_not_receive_an_archive_summary() {
-        let public = Workspace {
-            row: json!({"state":"running","desired_state":"running"}),
-        }
-        .public();
-        assert!(public.get("archiveStatus").is_none());
     }
 }

@@ -1,0 +1,148 @@
+---
+import { AgentsStats } from "@/components/cloud-agents/agents-stats";
+import { AgentsTable } from "@/components/cloud-agents/agents-table";
+import { TABLE_COPY } from "@/components/cloud-agents/table-copy";
+import "@/components/cloud-agents/agents.css";
+import Base from "@/layouts/Base.astro";
+import {
+	AGENT_ROWS,
+	CATEGORIES,
+	CHECKED_ON_LABEL,
+	CORRECTIONS_EMAIL,
+	directoryMetaDescription,
+	REPUTATION_MAX,
+	toTableRow,
+} from "@/lib/cloud-agents";
+import { getSEO } from "@/lib/seo";
+import { createAgentsStructuredData } from "@/lib/structured-data/agents-structured-data";
+
+const PATH = "/cloud-coding-agents";
+const TITLE = "Cloud coding agents, compared";
+const DESCRIPTION = `${AGENT_ROWS.length} cloud coding agents, agent workspaces and coding CLIs compared on hosted cloud, remote and self-hosted runs, parallel agents, bring-your-own plans, MCP, plugins, platforms, license, price and reputation. Updated ${CHECKED_ON_LABEL}.`;
+
+const seo = getSEO({
+	absoluteTitle: `${TITLE} (${AGENT_ROWS.length} tools) | Zuse`,
+	description: directoryMetaDescription(AGENT_ROWS.length),
+	path: PATH,
+	keywords: [
+		"cloud coding agents",
+		"background coding agents",
+		"coding agent comparison",
+		"Codex cloud",
+		"Claude Code on the web",
+		"Cursor cloud agents",
+		"Devin",
+		"open source coding agents",
+	],
+});
+
+const rows = AGENT_ROWS.map(toTableRow);
+const handChecked = AGENT_ROWS.filter((r) => r.verification === "hand").length;
+const structuredData = [createAgentsStructuredData({ rows: AGENT_ROWS, path: PATH, title: TITLE, description: DESCRIPTION })];
+---
+
+<Base seo={seo} structuredData={structuredData}>
+	<main class="agents-page container-page pt-16 pb-28 md:pt-24">
+		<header class="agents-hero">
+			<div>
+				<p class="eyebrow">Directory · {AGENT_ROWS.length} tools</p>
+				<h1 class="mt-4 text-5xl md:text-[72px]">
+					Cloud coding agents, <span class="text-muted">compared.</span>
+				</h1>
+				<p class="text-ink-2 mt-5 max-w-[60ch] text-lg">
+					Compare products that run coding agents in the cloud, on your own machines, or side by side on your laptop.
+					Each row links to the product's own site. A dash means we couldn't confirm the feature from the product's own
+					pages, not that it definitely lacks it.
+				</p>
+				<p class="agents-stamp">
+					Updated {CHECKED_ON_LABEL}. Wrong row?{" "}
+					<a href={`mailto:${CORRECTIONS_EMAIL}?subject=Cloud%20coding%20agents%20correction`}>{CORRECTIONS_EMAIL}</a>{" "}
+					or{" "}
+					<a href="https://github.com/opcodehq/zuse/issues/new?title=Cloud%20coding%20agents%20correction" rel="noopener"
+						>open an issue</a
+					>.
+				</p>
+			</div>
+			<AgentsStats
+				copy={TABLE_COPY.en}
+				tools={AGENT_ROWS.length}
+				hand={handChecked}
+				categories={CATEGORIES.length}
+				checked={CHECKED_ON_LABEL}
+			/>
+		</header>
+
+		<section class="agents-section mt-14" aria-label="Comparison table">
+			<AgentsTable client:visible rows={rows} />
+		</section>
+
+		<section class="agents-method mt-24" id="method">
+			<h2 class="text-4xl md:text-[48px]">How to read this table</h2>
+			<div class="agents-method-grid mt-10">
+				<div>
+					<h3>Prices and dashes</h3>
+					<p>
+						Prices are the cheapest plan that includes the hosted cloud agent, in USD per month as listed. Updated {
+							CHECKED_ON_LABEL
+						}.
+					</p>
+					<p>
+						A dash means we couldn't confirm that feature from the product's own pages, not a guess that it lacks it. Some
+						rows have more complete pricing and feature detail than others.
+					</p>
+					<p>Zuse publishes this page and has a row in it, under the same rules: a dash where we can't point to a source.</p>
+				</div>
+				<div>
+					<h3>Reputation score</h3>
+					<p>A 0–100 popularity signal from public counts, nothing editorial:</p>
+					<ul>
+						<li><strong>GitHub stars</strong> of the main repository, from the GitHub API.</li>
+						<li>
+							<strong>Hacker News stories</strong> whose link points at the product's site or repository, from the{" "}
+							<a href="https://hn.algolia.com/api" rel="noopener">HN Algolia API</a>.
+						</li>
+					</ul>
+					<p class="agents-formula">
+						signal = log10(1 + count) ÷ log10(1 + largest count on the page)
+						<br />
+						score = round(100 × average of the signals a row has)
+					</p>
+					<p>
+						Today the largest counts are {REPUTATION_MAX.stars.toLocaleString("en-US")} stars and {REPUTATION_MAX.hnStories} HN
+						stories. Rows with neither signal show “—”. Products that live on a shared domain, like GitHub Copilot, have no
+						fair HN count and no stars, so they show “—” rather than a misleading low score. Domain counts cover every story
+						ever linked from that domain, which can include a company's other or older products.
+					</p>
+				</div>
+				<div>
+					<h3>Columns</h3>
+					<dl class="agents-defs">
+						<dt>Agents</dt>
+						<dd>
+							Agents or harnesses the product names in its docs. +ACP means any Agent Client Protocol agent. Shown for
+							workspaces, runners and cloud products.
+						</dd>
+						<dt>Cloud</dt>
+						<dd>Runs agents on hosted machines you don't manage.</dd>
+						<dt>Remote</dt>
+						<dd>Runs on your own server, over SSH, or self-hosted.</dd>
+						<dt>Parallel</dt>
+						<dd>Runs several agents at once or orchestrates sub-agents.</dd>
+						<dt>BYO</dt>
+						<dd>Accepts your own model subscription or API key.</dd>
+						<dt>Free cloud</dt>
+						<dd>A $0 way to run the hosted cloud agent. A free local app does not count.</dd>
+						<dt>Status</dt>
+						<dd>Shutting down, acquired, archived on GitHub, or inactive (no push since 1 August 2026).</dd>
+					</dl>
+				</div>
+			</div>
+			<p class="agents-footnote">
+				Categories: {CATEGORIES.join(", ")}. Want the longer take?{" "}
+				<a href="/blog/best-cloud-coding-agents">The best cloud coding agents</a>{" "}
+				and{" "}
+				<a href="/blog/open-source-cloud-agents">a guide to open source cloud agents</a>.
+			</p>
+		</section>
+	</main>
+</Base>

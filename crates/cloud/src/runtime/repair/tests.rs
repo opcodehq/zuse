@@ -129,12 +129,6 @@ static REPAIR_FIXTURE_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const
 async fn runtime_repair_retries_failed_credentials_without_replacing_initial_message() {
     run_repair_fixture(false, "credentials").await;
 }
-#[tokio::test]
-#[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn runtime_repair_retries_a_checkout_that_could_not_reach_github_without_replacing_initial_message()
- {
-    run_repair_fixture(false, "repository-network").await;
-}
 async fn run_repair_fixture(real: bool, stage: &str) {
     let (stage, failure_code) = match stage {
         "repository" => ("repository", "repository_preparation_failed"),
@@ -1077,6 +1071,9 @@ async fn assert_real_authority_withdrawal(control: &RuntimeControl, now: i64) {
 struct NoAllocationRpc;
 #[async_trait]
 impl super::super::allocation::AllocationProvider for NoAllocationRpc {
+    fn provider_id(&self) -> &'static str {
+        "boxd"
+    }
     async fn find(&self, _: &str) -> Result<Option<Machine>, ProviderError> {
         panic!("held original allocation must not inspect/find a provider resource")
     }

@@ -654,7 +654,7 @@ fn main() {
         composer::init(cx, settings.composer_send_behavior);
         terminal::panel::init(cx);
         app_menus::init(cx);
-        let state = cx.new(|_| {
+        let state = cx.new(|cx| {
             let mut s = state::AppState::new();
             s.connection = zuse_protocol::view::ConnectionStatus::Ready;
             s.workspace_scope = Some(zuse_protocol::WorkspaceScope::Local);
@@ -677,7 +677,7 @@ fn main() {
             {
                 chat.archived = true;
             }
-            s.fixture_cloud_sidebar_catalog(client, &cloud_context(), &json!({"accountId": OWNER, "organizationId": null, "workspaces": []}));
+            s.fixture_cloud_sidebar_catalog(client, &cloud_context(), &json!({"accountId": OWNER, "organizationId": null, "workspaces": []}), cx);
             // `FIXTURE_LOCAL_SPACE=1`: a checkout of opcodehq/zuse on this
             // computer, the same repository as a Cloud one.
             if std::env::var("FIXTURE_LOCAL_SPACE").is_ok() {

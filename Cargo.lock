@@ -14659,7 +14659,7 @@ dependencies = [
 
 [[package]]
 name = "zuse"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "anyhow",
  "clap",
@@ -14675,7 +14675,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-analytics"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "chrono",
  "reqwest 0.12.28",
@@ -14690,7 +14690,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-audio"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "base64 0.22.1",
  "cpal 0.18.2",
@@ -14702,7 +14702,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-automations"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -14715,7 +14715,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-browser-page"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "base64 0.22.1",
  "sha2 0.10.9",
@@ -14724,7 +14724,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-cli"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "anyhow",
  "clap",
@@ -14743,7 +14743,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-client"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "async-trait",
  "chrono",
@@ -14770,7 +14770,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-cloud"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -14824,7 +14824,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-cloud-api"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "anyhow",
  "axum",
@@ -14839,7 +14839,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-cloud-guest"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "anyhow",
  "clap",
@@ -14859,7 +14859,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-cloud-projection"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -14881,7 +14881,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-cloud-runtime"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -14913,6 +14913,7 @@ dependencies = [
  "zuse-cloud-projection",
  "zuse-doc",
  "zuse-engine",
+ "zuse-handoff",
  "zuse-protocol",
  "zuse-providers",
  "zuse-rpc",
@@ -14920,7 +14921,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-commands"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -14949,7 +14950,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-control"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "anyhow",
  "clap",
@@ -14963,7 +14964,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-doc"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "chrono",
  "loro",
@@ -14978,7 +14979,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-engine"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -15015,6 +15016,7 @@ dependencies = [
  "toml 0.8.23",
  "tracing",
  "tracing-subscriber",
+ "unicode-segmentation",
  "uuid",
  "windows-sys 0.61.2",
  "zeroize",
@@ -15047,7 +15049,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-handoff"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "anyhow",
  "serde",
@@ -15059,7 +15061,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-harness"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -15083,7 +15085,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-harness-extensions"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "async-trait",
  "futures",
@@ -15103,7 +15105,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-i18n"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "fluent-bundle",
  "fluent-syntax",
@@ -15120,18 +15122,19 @@ dependencies = [
 
 [[package]]
 name = "zuse-icons"
-version = "0.27.17"
+version = "0.27.19"
 
 [[package]]
 name = "zuse-markdown"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "pulldown-cmark",
+ "serde_json",
 ]
 
 [[package]]
 name = "zuse-mcp"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -15154,7 +15157,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-mobile-bridge"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "base64 0.22.1",
  "if-addrs",
@@ -15167,7 +15170,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-model"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "serde",
  "serde_json",
@@ -15179,7 +15182,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-model-accounts"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -15204,14 +15207,14 @@ dependencies = [
 
 [[package]]
 name = "zuse-orb"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "web-time",
 ]
 
 [[package]]
 name = "zuse-plugins"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "async-trait",
  "futures",
@@ -15234,7 +15237,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-preview"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -15262,7 +15265,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-protocol"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -15278,15 +15281,17 @@ dependencies = [
 
 [[package]]
 name = "zuse-providers"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.22.1",
+ "chrono",
  "deser-hjson",
  "futures",
  "libc",
  "reqwest 0.12.28",
+ "rusqlite",
  "semver",
  "serde",
  "serde_json",
@@ -15308,7 +15313,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-relay"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "anyhow",
  "clap",
@@ -15321,7 +15326,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-remote"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
@@ -15339,7 +15344,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-rpc"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -15360,7 +15365,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-serve"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -15389,7 +15394,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-simulator"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -15407,7 +15412,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-sync"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "block2 0.6.2",
  "chrono",
@@ -15431,7 +15436,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-syntax"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "thiserror 2.0.20",
  "tree-sitter",
@@ -15465,7 +15470,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-text"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "core-foundation 0.10.1",
  "core-graphics 0.24.0",
@@ -15482,7 +15487,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-theme"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "anyhow",
  "clap",
@@ -15499,7 +15504,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-ui"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -15518,6 +15523,7 @@ dependencies = [
  "fontdb",
  "foreign-types",
  "futures",
+ "gethostname",
  "gpui",
  "gpui-base",
  "gpui_platform",
@@ -15598,7 +15604,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-ui-block"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "serde",
  "serde_json",
@@ -15607,7 +15613,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-update"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "anyhow",
  "futures",
@@ -15624,7 +15630,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-usage"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -15640,11 +15646,11 @@ dependencies = [
 
 [[package]]
 name = "zuse-veil"
-version = "0.27.17"
+version = "0.27.19"
 
 [[package]]
 name = "zuse-viewport"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -15675,7 +15681,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-visual"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "base64 0.22.1",
  "gltf",
@@ -15688,7 +15694,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-visual-gpu"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "image",
  "pollster 0.4.0",
@@ -15699,7 +15705,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-voice"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "anyhow",
  "cpal 0.17.3",
@@ -15710,7 +15716,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-voice-media"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "async-trait",
  "semver",
@@ -15725,7 +15731,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-voice-session"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "async-trait",
  "futures",
@@ -15742,7 +15748,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-web"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "base64 0.22.1",
  "futures",
@@ -15763,7 +15769,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-web-link"
-version = "0.27.17"
+version = "0.27.19"
 dependencies = [
  "js-sys",
  "serde_json",

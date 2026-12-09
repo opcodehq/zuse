@@ -1815,6 +1815,12 @@ chat-tool_activity_fetching = ページを取得中…
 # Variables: tool
 chat-tool_activity_using = { $tool } を使用中…
 chat-tool_group_thinking = 思考中
+# A context compaction's divider: running, settled, failed.
+chat-compaction_running = コンテキストを圧縮中…
+chat-compaction_done = コンテキストを圧縮しました
+chat-compaction_failed = コンテキストを圧縮できませんでした
+# Variables: before, after
+chat-compaction_tokens = { $before } → { $after } トークン
 # Variables: running, total
 chat-tool_group_agents_running = { $total } 件中 { $running } 件を実行中
 chat-tool_activity_summary_separator = 、

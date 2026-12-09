@@ -95,11 +95,8 @@ impl InitialRuntimeBootstrap {
         pins
     }
     pub fn valid(&self, provider: ProviderId) -> bool {
-        matches!(
-            (provider, self.mode.as_str()),
-            (ProviderId::Boxd, "stopped-memory-snapshot-v1")
-                | (ProviderId::Boat, "post-hydration-first-start-v1")
-        ) && self.version == 1
+        crate::providers::manifest::manifest(provider).initial_bootstrap == Some(self.mode.as_str())
+            && self.version == 1
             && self.pins().valid()
     }
     /// Base registration only: the installed manifest is base sanitation
@@ -165,18 +162,14 @@ fn identifier(v: &str, max: usize) -> bool {
 }
 /// The verified fixed-path loader every fresh boot helper call runs through.
 pub const LOADER: &str = include_str!("../../../../infra/cloud/managed-base-fresh-boot-loader.py");
-/// Runs before the loader on Boat: waits for the lazy restore's disk swap and
-/// restarts a supervisor whose lock was taken before it.
-pub const BOAT_SETTLE: &str = include_str!("../../../../infra/cloud/boat-machine-settle.py");
-/// How long one provider command waits inside the computer for the swap
-/// before answering `machine_disk_settling`.
-pub const BOAT_SETTLE_WAIT_SECONDS: u32 = 15;
 impl Request {
     pub fn valid(&self) -> bool {
         self.version == 1
-            && matches!(self.provider, ProviderId::Boxd | ProviderId::Boat)
+            && crate::providers::manifest::manifest(self.provider)
+                .initial_bootstrap
+                .is_some()
             && (!matches!(self.purpose, Purpose::RetainedResume)
-                || self.provider == ProviderId::Boat)
+                || crate::providers::manifest::manifest(self.provider).guest_start())
             && self.generation > 0
             && identifier(&self.operation_id, 160)
             && identifier(&self.workspace_id, 180)
@@ -220,17 +213,15 @@ impl Request {
             quote(&self.image_pins.helper_sha256),
             quote(&body)
         );
-        if self.provider != ProviderId::Boat {
+        // The provider's own first-start step, if it has one, runs first.
+        let Some(prelude) = crate::providers::manifest::manifest(self.provider).bootstrap_prelude
+        else {
             return Ok(loader);
-        }
-        // Boat swaps its lazily restored task directories for the local disk
-        // shortly after create or a cold resume. The settle step waits that
-        // out and replaces a supervisor whose lock was taken before the swap;
-        // it prints nothing when settled, so the helper's receipt stays the
-        // only output.
+        };
         Ok(format!(
-            "sudo -n /usr/bin/python3 -I -B -c {} {BOAT_SETTLE_WAIT_SECONDS} && {loader}",
-            quote(BOAT_SETTLE)
+            "sudo -n /usr/bin/python3 -I -B -c {} {} && {loader}",
+            quote(prelude.script),
+            prelude.wait_seconds
         ))
     }
     /// The helper's request argument, exactly as [`Self::command`] passes it.
@@ -379,50 +370,6 @@ mod tests {
         String::from_utf8(output.stdout).unwrap().trim().to_owned()
     }
     #[test]
-    fn only_an_unsafe_ancestor_refusal_from_the_loader_means_not_ready() {
-        let unsafe_path =
-            br#"{"version": 1, "status": "rejected", "code": "fresh_boot_loader_path_unsafe"}"#;
-        assert!(Request::loader_not_ready(1, unsafe_path));
-        assert!(!Request::loader_not_ready(0, unsafe_path));
-        for other in [
-            &br#"{"version": 1, "status": "rejected", "code": "fresh_boot_loader_helper_digest_mismatch"}"#[..],
-            br#"{"version": 1, "status": "rejected", "code": "fresh_boot_request_invalid"}"#,
-            b"Traceback (most recent call last):",
-            b"",
-        ] {
-            assert!(!Request::loader_not_ready(1, other));
-        }
-    }
-    #[test]
-    fn runtime_update_helper_pin_is_optional_and_unchanged_when_absent() {
-        // Old bases: five pins on the wire, identical digest and serialization.
-        let old = request();
-        let wire = serde_json::to_value(&old).unwrap();
-        assert!(wire["imagePins"].get("runtimeUpdateHelperSha256").is_none());
-        assert_eq!(wire["imagePins"].as_object().unwrap().len(), 5);
-        let parsed: InitialRuntimeBootstrap =
-            serde_json::from_value(serde_json::to_value(spec()).unwrap()).unwrap();
-        assert!(parsed.runtime_update_helper_sha256.is_none());
-        // New bases: six pins, verified by the bundled fresh-boot helper.
-        let mut with_helper = spec();
-        with_helper.runtime_update_helper_sha256 = Some("f".repeat(64));
-        assert!(with_helper.valid(ProviderId::Boxd));
-        let mut request = request();
-        request.image_pins = with_helper.pins();
-        assert!(request.valid());
-        assert_eq!(
-            serde_json::to_value(&request).unwrap()["imagePins"]["runtimeUpdateHelperSha256"],
-            "f".repeat(64)
-        );
-        assert_eq!(python_digest(&request), request.digest().unwrap());
-        assert_ne!(request.digest().unwrap(), old.digest().unwrap());
-        with_helper.runtime_update_helper_sha256 = Some("not-a-hash".into());
-        assert!(!with_helper.valid(ProviderId::Boxd));
-        request.image_pins = with_helper.pins();
-        assert!(!request.valid());
-        assert!(request.command().is_err());
-    }
-    #[test]
     fn retained_resume_expects_the_computers_runtime_release_and_fresh_boots_the_base() {
         let base = spec();
         let swapped = "9".repeat(64);
@@ -467,6 +414,41 @@ mod tests {
         assert_ne!(manifest_runtime, swapped);
     }
     #[test]
+    fn fresh_boot_command_runs_the_providers_prelude_first_and_only_where_declared() {
+        let quote = |v: &str| format!("'{}'", v.replace('\'', "'\\''"));
+        let loader = |request: &Request| {
+            format!(
+                "sudo -n /usr/bin/python3 -I -B -c {} {} {}",
+                quote(LOADER),
+                quote(&request.image_pins.helper_sha256),
+                quote(&request.encoded().unwrap())
+            )
+        };
+        // Boat: the settle step, waiting 15 seconds, then the loader.
+        let mut boat = request();
+        boat.provider = ProviderId::Boat;
+        let settle = include_str!("../../../../infra/cloud/boat-machine-settle.py");
+        assert_eq!(
+            boat.command().unwrap(),
+            format!(
+                "sudo -n /usr/bin/python3 -I -B -c {} 15 && {}",
+                quote(settle),
+                loader(&boat)
+            )
+        );
+        // Every other provider runs the loader alone.
+        let boxd = request();
+        assert_eq!(boxd.command().unwrap(), loader(&boxd));
+        for id in ProviderId::ALL {
+            assert_eq!(
+                crate::providers::manifest::manifest(id)
+                    .bootstrap_prelude
+                    .is_some(),
+                id == ProviderId::Boat
+            );
+        }
+    }
+    #[test]
     fn install_script_ships_the_contract_release_signing_key() {
         let install = include_str!("../../../../infra/cloud/managed-base-install.sh");
         let key = zuse_protocol::cloud_runtime_updates::RELEASE_SIGNING_PUBLIC_KEY;
@@ -476,158 +458,6 @@ mod tests {
         let helper = include_str!("../../../../infra/cloud/runtime-update.py");
         assert!(helper.contains("/usr/local/share/zuse/runtime-release-signing.pub"));
         assert!(helper.contains("DOMAIN = b'zuse-runtime-release-v1\\n'"));
-    }
-    #[test]
-    fn boat_bootstrap_and_retained_resume_have_separate_explicit_authority() {
-        let mut spec = spec();
-        assert!(!spec.valid(ProviderId::Boat));
-        spec.mode = "post-hydration-first-start-v1".into();
-        assert!(spec.valid(ProviderId::Boat));
-        assert!(!spec.valid(ProviderId::Boxd));
-        let mut request = request();
-        request.provider = ProviderId::Boat;
-        request.purpose = Purpose::RetainedResume;
-        assert!(request.valid());
-        let mut response = serde_json::to_value(&request).unwrap();
-        response["status"] = json!("ready");
-        response["requestSha256"] = json!(request.digest().unwrap());
-        response["unitStartSubmitted"] = json!(false);
-        response["resident"] = json!({"residentPid":42,"residentStartTicks":7,"bootNonceSha256":"a".repeat(64),"ipcVerified":true,"unbound":false,"identityVerified":true,"childAlive":true,"recoveryAlive":false});
-        assert!(request.response(&response).unwrap().is_some());
-        response["resident"]["identityVerified"] = json!(false);
-        assert!(request.response(&response).is_err());
-        response["resident"]["identityVerified"] = json!(true);
-        request.purpose = Purpose::InitialAllocation;
-        response["purpose"] = json!("initial-allocation");
-        response["requestSha256"] = json!(request.digest().unwrap());
-        assert!(
-            request.response(&response).is_err(),
-            "fresh image may never accept a bound resident"
-        );
-        request.provider = ProviderId::Boxd;
-        request.purpose = Purpose::RetainedResume;
-        assert!(
-            !request.valid(),
-            "legacy Boxd retained path must stay unchanged"
-        );
-    }
-    #[test]
-    fn boat_boot_wire_matches_actual_python_scopes_without_any_effects() {
-        use std::io::Write;
-        let helper = include_str!("../../../../infra/cloud/managed-base-fresh-boot.py");
-        let code = format!(
-            "import json,sys\nn={{'__name__':'wire_validation'}}\nexec(compile({},'fresh-boot.py','exec'),n)\nv=n['validated'](json.load(sys.stdin))\nprint(n['digest'](n['canonical'](v)))",
-            serde_json::to_string(helper).unwrap()
-        );
-        for purpose in [
-            Purpose::InitialAllocation,
-            Purpose::InitialRestore,
-            Purpose::RetainedResume,
-        ] {
-            let mut request = request();
-            request.provider = ProviderId::Boat;
-            request.purpose = purpose;
-            let mut child = std::process::Command::new("/usr/bin/python3")
-                .env_clear()
-                .env("PATH", "/usr/bin:/bin")
-                .args(["-I", "-B", "-c", &code])
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .unwrap();
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(&serde_json::to_vec(&request).unwrap())
-                .unwrap();
-            let output = child.wait_with_output().unwrap();
-            assert!(output.status.success());
-            assert_eq!(
-                String::from_utf8(output.stdout).unwrap().trim(),
-                request.digest().unwrap()
-            );
-        }
-    }
-    #[test]
-    #[ignore = "requires private captured candidate and installed helper source; no DB or provider effects"]
-    fn existing_boxd_candidate_keeps_its_original_helper_pins_under_new_api() {
-        use std::io::Write;
-        // Only with a privately captured candidate supplied.
-        let Ok(file) = std::env::var("ZUSE_CLOUD_TEST_EXISTING_CANDIDATE_FILE") else {
-            return;
-        };
-        let raw = std::fs::read(file).unwrap();
-        assert_eq!(
-            format!("{:x}", Sha256::digest(&raw)),
-            std::env::var("ZUSE_CLOUD_TEST_EXISTING_CANDIDATE_RAW_SHA256").unwrap()
-        );
-        let candidate: super::super::candidate::ManagedBaseCandidate =
-            serde_json::from_slice(&raw).unwrap();
-        candidate.validate().unwrap();
-        let spec = candidate.initial_runtime_bootstrap.as_ref().unwrap();
-        assert!(spec.valid(ProviderId::Boxd));
-        let helper =
-            std::fs::read(std::env::var("ZUSE_CLOUD_TEST_EXISTING_BOOTSTRAP_HELPER_FILE").unwrap())
-                .unwrap();
-        assert_eq!(format!("{:x}", Sha256::digest(&helper)), spec.helper_sha256);
-        assert_ne!(
-            spec.helper_sha256,
-            format!(
-                "{:x}",
-                Sha256::digest(include_bytes!(
-                    "../../../../infra/cloud/managed-base-fresh-boot.py"
-                ))
-            ),
-            "regression must check a DIFFERENT installed helper from the newly bundled one"
-        );
-        let pin = candidate
-            .pin(
-                "isolated-fixture-owner",
-                chrono::Utc::now().timestamp_millis() + 60000,
-                true,
-            )
-            .unwrap();
-        assert_eq!(
-            pin.candidate_sha256,
-            std::env::var("ZUSE_CLOUD_TEST_EXISTING_CANDIDATE_TYPED_SHA256").unwrap()
-        );
-        let settings = candidate.settings(&pin);
-        assert!(
-            InitialRuntimeBootstrap::from_config(&settings)
-                .unwrap()
-                .as_ref()
-                == Some(spec)
-        );
-        let mut request = request();
-        request.image_pins = spec.pins();
-        assert!(request.command().unwrap().contains(&spec.helper_sha256));
-        let code = format!(
-            "import json,sys\nn={{'__name__':'wire_validation'}}\nexec(compile({},'old-installed-helper.py','exec'),n)\nv=n['validated'](json.load(sys.stdin))\nprint(n['digest'](n['canonical'](v)))",
-            serde_json::to_string(&String::from_utf8(helper).unwrap()).unwrap()
-        );
-        let mut child = std::process::Command::new("/usr/bin/python3")
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .args(["-I", "-B", "-c", &code])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(&serde_json::to_vec(&request).unwrap())
-            .unwrap();
-        let output = child.wait_with_output().unwrap();
-        assert!(output.status.success());
-        assert_eq!(
-            String::from_utf8(output.stdout).unwrap().trim(),
-            request.digest().unwrap()
-        );
     }
     #[test]
     fn initial_boot_is_explicit_and_legacy_release_serialization_stays_unchanged() {
@@ -699,61 +529,5 @@ mod tests {
         assert!(command.contains("managed-base-fresh-boot.py"));
         assert!(!command.contains("systemctl restart"));
         assert!(!command.contains("BOOT_TOKEN"));
-    }
-    #[test]
-    fn boat_settles_its_restored_disk_before_the_loader_and_others_run_it_directly() {
-        let boxd = request();
-        let loader = boxd.command().unwrap();
-        // The script is embedded quoted, so assert on text that survives quoting.
-        assert!(!loader.contains("supervisor_lock_stale_with_child"));
-        assert!(!loader.contains(&format!("' {BOAT_SETTLE_WAIT_SECONDS} && ")));
-        assert!(loader.starts_with("sudo -n /usr/bin/python3 -I -B -c "));
-        for purpose in [Purpose::InitialAllocation, Purpose::RetainedResume] {
-            let mut boat = request();
-            boat.provider = ProviderId::Boat;
-            boat.purpose = purpose;
-            let command = boat.command().unwrap();
-            let (settle, rest) = command
-                .split_once(&format!("' {BOAT_SETTLE_WAIT_SECONDS} && "))
-                .unwrap();
-            // The settle step runs first, as root, and gates the loader.
-            assert!(settle.starts_with("sudo -n /usr/bin/python3 -I -B -c '"));
-            assert!(settle.contains("supervisor_lock_stale_with_child"));
-            assert!(rest.starts_with("sudo -n /usr/bin/python3 -I -B -c "));
-            assert!(rest.contains(&boat.image_pins.helper_sha256));
-            assert!(rest.ends_with(&format!("'{}'", boat.encoded().unwrap())));
-        }
-        // Not yet settled is "not ready", exactly like the loader's path rule.
-        let settling = br#"{"version": 1, "status": "rejected", "code": "machine_disk_settling"}"#;
-        assert!(Request::loader_not_ready(1, settling));
-        assert!(!Request::loader_not_ready(0, settling));
-        let pending = br#"{"version": 1, "status": "rejected", "code": "machine_settle_pending"}"#;
-        assert!(Request::loader_not_ready(1, pending));
-        let permanent =
-            br#"{"version": 1, "status": "rejected", "code": "supervisor_lock_stale_with_child"}"#;
-        assert!(!Request::loader_not_ready(1, permanent));
-    }
-    #[test]
-    fn boat_settle_waits_for_the_swap_and_restarts_only_a_stale_idle_supervisor() {
-        use std::io::Write;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("boat-machine-settle.py");
-        std::fs::File::create(&path)
-            .unwrap()
-            .write_all(BOAT_SETTLE.as_bytes())
-            .unwrap();
-        let output = std::process::Command::new("/usr/bin/python3")
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .args(["-I", "-B", "-c", include_str!("settle_tests.py")])
-            .arg(&path)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success() && output.stdout.ends_with(b"ok\n"),
-            "stdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
     }
 }

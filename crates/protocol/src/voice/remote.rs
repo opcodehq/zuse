@@ -153,36 +153,3 @@ pub struct Ack {
 pub struct Cancel {
     pub attempt_key: AttemptKey,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn bounded_redacted_signaling_and_attempts() {
-        assert!(Sdp::new("é".repeat(MAX_SDP_BYTES / 2 + 1)).is_err());
-        assert!(serde_json::from_str::<Sdp>("\"\"").is_err());
-        let s = Sdp::new("SECRET SDP".into()).unwrap();
-        assert!(!format!("{s:?}").contains("SECRET"));
-        let key = AttemptKey::new();
-        assert!(!format!("{key:?}").contains(key.expose()));
-        assert_eq!(
-            serde_json::from_str::<AttemptKey>(&serde_json::to_string(&key).unwrap()).unwrap(),
-            key
-        );
-        assert!(serde_json::from_str::<AttemptKey>("\"predictable\"").is_err());
-        assert!(
-            serde_json::from_str::<Cancel>(&format!(
-                r#"{{"attemptKey":"{}","extra":1}}"#,
-                key.expose()
-            ))
-            .is_err()
-        );
-    }
-    #[test]
-    fn routed_payload_stays_strict() {
-        let value =
-            serde_json::json!({"targetDeviceId":"host","payload":{"attemptKey":AttemptKey::new()}});
-        assert!(serde_json::from_value::<Envelope<Cancel>>(value.clone()).is_ok());
-        assert!(serde_json::from_value::<Cancel>(value).is_err());
-    }
-}

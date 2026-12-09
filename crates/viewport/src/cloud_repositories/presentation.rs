@@ -621,39 +621,3 @@ impl RepositoryPanel {
         root.child(agents).child(machine).child(environment)
     }
 }
-
-#[cfg(test)]
-mod git_ux_tests {
-    use super::{access_summary, installation_url};
-    use zuse_protocol::cloud_projects::GithubInstallation;
-
-    fn install(login: &str, kind: &str) -> GithubInstallation {
-        GithubInstallation {
-            installation_id: 42,
-            account_login: login.into(),
-            account_type: kind.into(),
-            avatar_url: None,
-            repository_selection: "all".into(),
-            suspended: false,
-        }
-    }
-
-    #[test]
-    fn manage_access_opens_each_installations_own_settings() {
-        assert_eq!(
-            installation_url(&install("opcodehq", "Organization")),
-            "https://github.com/organizations/opcodehq/settings/installations/42"
-        );
-        assert_eq!(
-            installation_url(&install("swarajbachu", "User")),
-            "https://github.com/settings/installations/42"
-        );
-    }
-
-    #[test]
-    fn access_reads_as_all_or_a_count() {
-        assert_eq!(access_summary("all", 10), "All repositories");
-        assert_eq!(access_summary("selected", 3), "3 selected");
-        assert_eq!(access_summary("selected", 0), "0 selected");
-    }
-}

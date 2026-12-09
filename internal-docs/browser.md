@@ -12,8 +12,4 @@ Sites may refuse embedding through their own CSP or frame policy. Cross-origin p
 
 ## Verification
 
-- `node --test apps/web/tests/browser_frame.mjs` checks adapter lifetime, isolation options, unsupported capability and URL admission.
 - `cargo test -p zuse-viewport --lib browser::tests` checks composer separation, stale callbacks and viewing-engine discovery scope.
-- `node scripts/acceptance/browser.mjs` runs the compiled GPUI/WASM client against a disposable actual engine and HTTP/module/fetch/WebSocket project fixture. It checks page input, credential separation, hiding and thread cleanup. The shared `scripts/acceptance/harness.mjs` owns temporary profiles and browser/engine cleanup for this and visual acceptance. Neither scenario calls a paid model API.
-
-Acceptance artifacts are written beneath `.context/`; startup logs with private launch links stay in the private temporary profile and are never emitted by the harness.

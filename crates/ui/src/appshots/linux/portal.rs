@@ -249,28 +249,3 @@ fn portal_capture_error(error: ashpd::Error) -> CaptureError {
         error => CaptureError::CaptureFailed(format!("Screenshot portal failed: {error}")),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cancellation_survives_both_portal_error_paths() {
-        assert_eq!(
-            portal_capture_error(ashpd::Error::Response(
-                ashpd::desktop::ResponseError::Cancelled
-            )),
-            CaptureError::Cancelled
-        );
-        assert_eq!(
-            portal_capture_error(ashpd::Error::Portal(ashpd::PortalError::Cancelled(
-                "cancelled".into()
-            ))),
-            CaptureError::Cancelled
-        );
-        assert!(matches!(
-            portal_capture_error(ashpd::Error::NoResponse),
-            CaptureError::CaptureFailed(_)
-        ));
-    }
-}

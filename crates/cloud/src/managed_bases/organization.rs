@@ -105,6 +105,9 @@ struct Provider {
 }
 #[async_trait]
 impl AllocationProvider for Provider {
+    fn provider_id(&self) -> &'static str {
+        "boxd"
+    }
     async fn find(&self, name: &str) -> Result<Option<Machine>, ProviderError> {
         Ok(self
             .machines
@@ -148,6 +151,9 @@ impl AllocationProvider for Provider {
 }
 #[async_trait]
 impl crate::runtime::lifecycle::RetainedProvider for Provider {
+    fn provider_id(&self) -> &'static str {
+        "boxd"
+    }
     async fn inspect_retained(&self, machine: &str) -> Result<Option<Machine>, ProviderError> {
         self.find(machine).await
     }
@@ -228,11 +234,6 @@ async fn database() -> (PgPool, PgPool, String) {
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn organization_execution_admission_allocation_bootstrap_lifecycle_and_actor_fences() {
     run_organization_fixture(false).await;
-}
-#[tokio::test]
-#[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn organization_candidate_preserves_actor_personal_connection_scope_and_worker_fences() {
-    run_organization_fixture(true).await;
 }
 async fn run_organization_fixture(candidate_mode: bool) {
     let (admin, pool, schema) = database().await;

@@ -162,7 +162,7 @@ impl Provider for Fixture {
             "Boot credentials must be uploaded privately rather than embedded in commands"
         );
         let layout = crate::runtime::machine_layout::Layout::for_provider(self.id);
-        assert!(command.contains(layout.launcher()));
+        assert!(command.contains(&layout.launcher()));
         self.launches.fetch_add(1, Ordering::SeqCst);
         Ok(ExecResult {
             stdout: vec![],
@@ -643,77 +643,110 @@ async fn bound_artifact_is_verified_before_any_boot_credential_is_delivered() {
 mod cadence;
 
 #[tokio::test]
-async fn prepared_launch_checks_bytes_and_starts_in_one_guest_call() {
-    for bad_bytes in [false, true] {
-        let fixture = Arc::new(BoundArtifactFixture {
-            calls: Mutex::new(vec![]),
-            bad_version: false,
-            bad_bytes,
-        });
-        let mut provider = RuntimeProvider::new(fixture.clone(), "default".into());
-        provider.fast_start = true;
-        provider.artifact_binding = Some(crate::providers::artifact::ArtifactBinding {
-            version: 1,
-            mode: "private-single-build".into(),
-            artifact_id: "template-one".into(),
-            artifact_version: "build-one".into(),
-            artifact_name: "zuse-e2b-stage-one".into(),
-            runtime_sha256: "a".repeat(64),
-            manifest_sha256: "b".repeat(64),
-        });
-        let result = provider
-            .launch(
-                "original",
-                &RuntimeLaunch {
-                    operation_id: "operation-one".into(),
-                    workspace_id: "workspace-one".into(),
-                    generation: 1,
-                    incarnation: "disk-one".into(),
-                    api_url: "https://cloud.invalid".into(),
-                    boot_token: zeroize::Zeroizing::new("private-boot-credential".into()),
-                },
-            )
-            .await;
-        assert_eq!(result.is_ok(), !bad_bytes);
-        assert_eq!(
-            *fixture.calls.lock().unwrap(),
-            vec!["verify-version", "deliver-boot-credential", "launch"]
-        );
-        assert!(
-            provider
-                .startup_observations()
-                .get("launchBinaryVerification")
-                .is_none()
-        );
-    }
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn provider_for_job_runs_on_the_resolved_workspace_adapter() {
+    use crate::provider_connections::tests::{Db, connect, master};
+    let db = Db::new().await;
+    let connections = Arc::new(db.connections());
+    let now = chrono::Utc::now().timestamp_millis();
+    let unique = uuid::Uuid::new_v4().simple().to_string();
+    let mine = connect(
+        &connections,
+        "user-bob",
+        &format!("lists-job-{unique}"),
+        now,
+    )
+    .await;
+    let foreign = connect(
+        &connections,
+        "user-alice",
+        &format!("lists-job-a-{unique}"),
+        now,
+    )
+    .await;
+    while connections.verify_once(now).await.unwrap() {}
+    let signing = ed25519_dalek::SigningKey::from_bytes(&[76; 32]);
+    let jwk = json!({"kty":"OKP","crv":"Ed25519","d":URL_SAFE_NO_PAD.encode([76;32]),"x":URL_SAFE_NO_PAD.encode(signing.verifying_key().as_bytes())});
+    let control = || {
+        RuntimeControl::from_pool(
+            db.pool.clone(),
+            master(77),
+            TicketSigner::from_jwk(&jwk.to_string(), "https://api.example.test").unwrap(),
+        )
+        .with_provider_connections(connections.clone())
+    };
+    let job = jobs::Job {
+        id: "job-provider".into(),
+        kind: "allocation".into(),
+        resource_id: "ws-bob".into(),
+        generation: 1,
+        payload: json!({}),
+        lease_token: "lease".into(),
+        attempts: 1,
+    };
+    let use_connection = |id: &str| {
+        format!(
+            "UPDATE api_cloud_workspaces SET request_config=jsonb_build_object('providerConnectionId','{id}','computerSizeId','large') WHERE workspace_id='ws-bob'"
+        )
+    };
+    db.run(&use_connection(&mine)).await;
+    let managed = Registry::default();
+    let adapter = control()
+        .provider_for_job(&managed, &job)
+        .await
+        .unwrap_or_else(|e| panic!("{}", e.code));
+    let resolved = control()
+        .resolver(&managed)
+        .for_workspace(&json!({"account_id":"user-bob","provider":"boxd","request_config":{"providerConnectionId":mine}}))
+        .await
+        .unwrap();
+    assert!(Arc::ptr_eq(&adapter.provider, &resolved));
+    assert_eq!(adapter.size, "large");
+    // The Resolver's refusal codes reach the job (resolution cases are
+    // covered at the Resolver's interface).
+    db.run(&use_connection(&foreign)).await;
+    assert_eq!(
+        control()
+            .provider_for_job(&managed, &job)
+            .await
+            .err()
+            .map(|e| e.code),
+        Some("cloud_provider_connection_not_found")
+    );
+    db.close().await;
 }
 
-struct UndersizedFixture {
-    applies_size: bool,
-    exit_code: i32,
-    commands: Mutex<Vec<String>>,
-    repairs: Mutex<Vec<(String, String)>>,
+/// Records every source verification and whether it carried a receipt.
+struct SourceFixture {
+    verifications: Mutex<Vec<bool>>,
 }
 #[async_trait]
-impl Provider for UndersizedFixture {
+impl Provider for SourceFixture {
     fn id(&self) -> ProviderId {
-        ProviderId::Boxd
+        ProviderId::Boat
     }
     async fn inspect(&self, _: &str) -> Result<Option<Machine>, ProviderError> {
         unreachable!()
+    }
+    async fn verify_initial_source(
+        &self,
+        machine: &str,
+        artifact: &str,
+        name: &str,
+        receipt: Option<&VerifiedCreateSource>,
+    ) -> Result<(), ProviderError> {
+        assert_eq!(
+            (machine, artifact, name),
+            ("bx_one", "snap-one", "name-one")
+        );
+        self.verifications.lock().unwrap().push(receipt.is_some());
+        Ok(())
     }
     async fn find_allocation(&self, _: &str) -> Result<Option<Machine>, ProviderError> {
         unreachable!()
     }
     async fn allocate(&self, _: &Allocation<'_>) -> Result<Machine, ProviderError> {
         unreachable!()
-    }
-    fn applies_size(&self) -> bool {
-        self.applies_size
-    }
-    async fn apply_size(&self, id: &str, size: &str) -> Result<(), ProviderError> {
-        self.repairs.lock().unwrap().push((id.into(), size.into()));
-        Ok(())
     }
     async fn sleep(&self, _: &str) -> Result<ProviderOperation, ProviderError> {
         unreachable!()
@@ -727,101 +760,84 @@ impl Provider for UndersizedFixture {
     async fn operation(&self, _: &ProviderOperation) -> Result<OperationState, ProviderError> {
         unreachable!()
     }
-    async fn execute(&self, _: &str, command: &str) -> Result<ExecResult, ProviderError> {
-        self.commands.lock().unwrap().push(command.into());
+    async fn execute(&self, _: &str, _: &str) -> Result<ExecResult, ProviderError> {
+        // The loader is not ready yet: a bounded pending observation.
         Ok(ExecResult {
-            exit_code: self.exit_code,
+            exit_code: 1,
+            stdout: br#"{"status":"rejected","code":"machine_disk_settling"}"#.to_vec(),
             stderr: vec![],
-            stdout: vec![],
         })
     }
     async fn upload(&self, _: &str, _: &str, _: &[u8]) -> Result<(), ProviderError> {
-        Ok(())
+        unreachable!()
     }
 }
-
+fn fresh_request(operation: &str) -> crate::managed_bases::bootstrap::Request {
+    let request: crate::managed_bases::bootstrap::Request = serde_json::from_value(json!({
+        "version":1,"provider":"boat","purpose":"initial-allocation","operationId":operation,
+        "workspaceId":"workspace-one","generation":1,"storageIncarnationId":"disk-one",
+        "sourceMachineId":"bx_one","imagePins":{"runtimeSha256":"a".repeat(64),
+        "supervisorSha256":"b".repeat(64),"serviceSha256":"c".repeat(64),
+        "manifestSha256":"d".repeat(64),"helperSha256":"e".repeat(64)}}))
+    .unwrap();
+    assert!(request.valid());
+    request
+}
 #[tokio::test]
-async fn a_computer_below_its_plan_size_is_resized_and_its_launch_retried() {
-    for (applies_size, exit_code) in [(true, 0), (true, 79), (false, 0)] {
-        let fixture = Arc::new(UndersizedFixture {
-            applies_size,
-            exit_code,
-            commands: Mutex::new(vec![]),
-            repairs: Mutex::new(vec![]),
+async fn both_fresh_start_paths_refuse_a_receipt_for_another_start_before_verifying_the_source() {
+    let request = fresh_request("op-one");
+    let launch = RuntimeLaunch {
+        operation_id: "op-one".into(),
+        workspace_id: "workspace-one".into(),
+        generation: 1,
+        incarnation: "disk-one".into(),
+        api_url: "https://cloud.invalid".into(),
+        boot_token: zeroize::Zeroizing::new("private-boot-credential".into()),
+    };
+    let receipt = |request: &crate::managed_bases::bootstrap::Request, artifact, name| {
+        VerifiedCreateSource::from_fenced_positive_create(request, artifact, name)
+    };
+    let foreign = [
+        receipt(&fresh_request("op-other"), "snap-one", "name-one"),
+        receipt(&request, "snap-other", "name-one"),
+        receipt(&request, "snap-one", "name-other"),
+    ];
+    let matching = receipt(&request, "snap-one", "name-one");
+    let cases = foreign
+        .iter()
+        .map(|r| (Some(r), false))
+        .chain([(Some(&matching), true), (None, true)]);
+    for (receipt, admitted) in cases {
+        let fixture = Arc::new(SourceFixture {
+            verifications: Mutex::new(vec![]),
         });
-        let provider = RuntimeProvider::new(fixture.clone(), "large".into());
-        let result = provider
-            .launch(
-                "vm-one",
-                &RuntimeLaunch {
-                    operation_id: "operation-one".into(),
-                    workspace_id: "workspace-one".into(),
-                    generation: 1,
-                    incarnation: "disk-one".into(),
-                    api_url: "https://cloud.invalid".into(),
-                    boot_token: zeroize::Zeroizing::new("private-boot-credential".into()),
-                },
+        let provider = RuntimeProvider::new(fixture.clone(), "default".into());
+        let bootstrap = provider
+            .bootstrap_initial_runtime_with_source_receipt(
+                "bx_one", "snap-one", "name-one", &request, receipt,
             )
             .await;
-        let command = fixture.commands.lock().unwrap()[0].clone();
-        let checked = command.find("exit 79");
-        assert_eq!(checked.is_some(), applies_size);
-        if let Some(checked) = checked {
-            assert!(
-                checked < command.find("ZUSE_RUNTIME_BOOT_TOKEN_FILE").unwrap(),
-                "checked before the runtime starts"
-            );
-            assert!(command.contains("-lt 8 ]") && command.contains("-lt 25165824 ]"));
-        }
-        let repairs = fixture.repairs.lock().unwrap().clone();
-        if exit_code == 79 {
-            assert_eq!(result.unwrap_err(), ProviderError::Unavailable);
-            assert_eq!(repairs, vec![("vm-one".into(), "large".into())]);
+        let prepared = provider
+            .prepare_guest_start(&GuestStart {
+                machine: "bx_one",
+                artifact: "snap-one",
+                name: "name-one",
+                request: &request,
+                receipt,
+                launch: &launch,
+            })
+            .await;
+        let verifications = fixture.verifications.lock().unwrap().clone();
+        if admitted {
+            assert_eq!(bootstrap, Ok(None));
+            assert!(prepared.is_ok());
+            // The adapter sees the receipt exactly when the worker has one;
+            // without it the adapter's strict path runs.
+            assert_eq!(verifications, vec![receipt.is_some(); 2]);
         } else {
-            result.unwrap();
-            assert!(repairs.is_empty());
-        }
-    }
-}
-
-#[test]
-fn the_guest_size_check_refuses_only_a_computer_smaller_than_its_plan() {
-    let check = super::guest_size_check("default").unwrap();
-    assert!(super::guest_size_check("unknown").is_none());
-    let bin = tempfile::tempdir().unwrap();
-    for (name, body) in [
-        ("getconf", "echo \"$FAKE_CPUS\""),
-        ("awk", "echo \"$FAKE_MEMORY_KIB\""),
-    ] {
-        let path = bin.path().join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
-        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
-        std::fs::set_permissions(&path, permissions).unwrap();
-    }
-    let path = format!(
-        "{}:{}",
-        bin.path().display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
-    for (cpus, memory_kib, launches) in [
-        ("4", "16303452", true),
-        ("1", "4022044", false),
-        ("4", "4022044", false),
-        ("2", "16303452", false),
-    ] {
-        let output = std::process::Command::new("sh")
-            .arg("-c")
-            .arg(format!("set -eu\n{check}echo launched"))
-            .env("PATH", &path)
-            .env("FAKE_CPUS", cpus)
-            .env("FAKE_MEMORY_KIB", memory_kib)
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(if launches { 0 } else { 79 }));
-        assert_eq!(output.stdout == b"launched\n", launches);
-        if !launches {
-            assert!(String::from_utf8_lossy(&output.stderr).contains("runtime_below_plan_size"));
+            assert_eq!(bootstrap, Err(ProviderError::Rejected));
+            assert!(matches!(prepared, Err(ProviderError::Rejected)));
+            assert!(verifications.is_empty());
         }
     }
 }

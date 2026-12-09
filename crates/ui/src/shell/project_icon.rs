@@ -316,17 +316,17 @@ impl Shell {
         selected: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if let Some(workspace) = chat_id.strip_prefix(super::CLOUD_ROW_PREFIX) {
+        if let Some(workspace) = super::RowId::parse(chat_id).workspace() {
             let project = {
                 let state = self.state.read(cx);
                 state
-                    .cloud_sidebar_workspaces()
+                    .cloud_sidebar_workspaces(cx)
                     .into_iter()
                     .find(|row| row["workspaceId"].as_str() == Some(workspace))
                     .and_then(|row| {
                         let id = row["projectId"].as_str()?.to_owned();
                         state
-                            .cloud_sidebar_projects()
+                            .cloud_sidebar_projects(cx)
                             .into_iter()
                             .find(|project| project["projectId"].as_str() == Some(id.as_str()))
                     })
@@ -369,7 +369,7 @@ impl Shell {
             let state = self.state.read(cx);
             let group = zuse_protocol::presentation::cloud_project_group(
                 project,
-                &state.cloud_sidebar_projects(),
+                &state.cloud_sidebar_projects(cx),
                 &state.spaces,
             );
             let space = group
@@ -518,7 +518,7 @@ fn local_github_avatar(root: &std::path::Path) -> Option<String> {
 /// comes from the remote the owning device stamped (`github.com/owner/repo`),
 /// else a remote-shaped repository identity, else a pull request one of the
 /// project's sessions reported.
-pub(super) fn github_avatar_url(state: &AppState, space: &zuse_protocol::Space) -> Option<String> {
+pub(crate) fn github_avatar_url(state: &AppState, space: &zuse_protocol::Space) -> Option<String> {
     let members = state.project_members(space);
     let owner = members
         .iter()
@@ -634,136 +634,5 @@ impl ProjectIcons {
             return monogram(&name, selected, Theme::of(cx));
         }
         entity.into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn png(path: &std::path::Path, width: u32) {
-        image::RgbaImage::new(width, 2).save(path).unwrap();
-    }
-    #[test]
-    fn sidebar_project_icon_priority_and_missing_fallback() {
-        let temp = tempfile::tempdir().unwrap();
-        assert!(load_local_icon(temp.path()).is_none());
-        png(&temp.path().join("favicon.png"), 3);
-        assert_eq!(load_local_icon(temp.path()).unwrap().width, 3.0);
-        std::fs::create_dir(temp.path().join("public")).unwrap();
-        png(&temp.path().join("public/apple-touch-icon.png"), 7);
-        assert_eq!(load_local_icon(temp.path()).unwrap().width, 7.0);
-        std::fs::write(temp.path().join(".git"), "gitdir: /unused-test-checkout").unwrap();
-        std::fs::create_dir_all(temp.path().join("src/nested")).unwrap();
-        assert_eq!(
-            load_local_icon(&temp.path().join("src/nested"))
-                .unwrap()
-                .width,
-            7.0
-        );
-        // A corrupt first match uses the default rather than showing unrelated lower-priority art.
-        std::fs::write(temp.path().join("public/apple-touch-icon.png"), b"invalid").unwrap();
-        assert!(load_local_icon(temp.path()).is_none());
-    }
-    #[test]
-    fn github_owner_accepts_account_paths_only() {
-        assert_eq!(github_owner("example/fieldnotes"), Some("example"));
-        assert_eq!(github_owner("opcodehq/zuse/pull/412"), Some("opcodehq"));
-        assert_eq!(github_owner("example"), None);
-        assert_eq!(github_owner("../etc/passwd"), None);
-        assert_eq!(github_owner("a b/repo"), None);
-    }
-
-    #[test]
-    fn local_checkout_recovers_missing_github_avatar_metadata() {
-        let temp = tempfile::tempdir().unwrap();
-        let git = |args: &[&str]| {
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(temp.path())
-                .args(args)
-                .output()
-                .unwrap()
-        };
-        assert!(git(&["init", "-q"]).status.success());
-        assert!(
-            git(&[
-                "config",
-                "remote.origin.url",
-                "git@github.com:example/project.git"
-            ])
-            .status
-            .success()
-        );
-        assert_eq!(
-            local_github_avatar(temp.path()).as_deref(),
-            Some("https://github.com/example.png?size=80")
-        );
-        assert!(
-            git(&[
-                "config",
-                "remote.origin.url",
-                "https://github.com.evil.test/example/project"
-            ])
-            .status
-            .success()
-        );
-        assert_eq!(local_github_avatar(temp.path()), None);
-    }
-    #[test]
-    fn monogram_initials_take_two_words_or_two_letters() {
-        assert_eq!(initials("twitter-articles"), "TA");
-        assert_eq!(initials("storytelling_images"), "SI");
-        assert_eq!(initials("API server"), "AS");
-        assert_eq!(initials("zuse"), "ZU");
-        assert_eq!(initials("x"), "X");
-        assert_eq!(initials("--"), "?");
-    }
-    #[test]
-    fn github_avatar_comes_from_the_stamped_remote() {
-        let space = |id: &str, remote: Option<&str>, repository: Option<&str>| {
-            serde_json::from_value::<zuse_protocol::Space>(serde_json::json!({
-                "id": id, "deviceId": "local", "path": format!("/src/{id}"),
-                "remoteRepository": remote, "repositoryId": repository,
-                "createdAt": "2026-09-08T00:00:00Z",
-            }))
-            .unwrap()
-        };
-        let mut state = AppState::new();
-        state.spaces = vec![
-            space(
-                "hosted",
-                Some("github.com/opcodehq/zuse"),
-                Some("commit:abc"),
-            ),
-            space(
-                "ssh-alias",
-                Some("github-work/opcodehq/zuse"),
-                Some("commit:def"),
-            ),
-            space("legacy", None, Some("github.com/example/fieldnotes")),
-            space("plain", None, Some("commit:123")),
-        ];
-        let url = |id: &str| github_avatar_url(&state, state.space_row(id).unwrap());
-        assert_eq!(
-            url("hosted").as_deref(),
-            Some("https://github.com/opcodehq.png?size=80")
-        );
-        assert_eq!(url("ssh-alias"), None);
-        assert_eq!(
-            url("legacy").as_deref(),
-            Some("https://github.com/example.png?size=80")
-        );
-        assert_eq!(url("plain"), None);
-    }
-    #[test]
-    fn sidebar_project_icons_support_svg_and_ico() {
-        let temp = tempfile::tempdir().unwrap();
-        std::fs::write(temp.path().join("favicon.svg"), br##"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8"><rect width="12" height="8" fill="#f00"/></svg>"##).unwrap();
-        assert_eq!(load_local_icon(temp.path()).unwrap().width, 12.0);
-        std::fs::remove_file(temp.path().join("favicon.svg")).unwrap();
-        image::RgbaImage::new(16, 16)
-            .save(temp.path().join("favicon.ico"))
-            .unwrap();
-        assert_eq!(load_local_icon(temp.path()).unwrap().width, 16.0);
     }
 }

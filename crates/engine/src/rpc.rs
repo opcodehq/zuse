@@ -46,8 +46,8 @@
 //! the [`LinkCache`] — the remote engine sees its own id and handles locally, so the
 //! forward can never loop. Streaming methods are proxied by re-subscribing remotely and
 //! piping items. To make another method device-addressable, nothing per-method is needed
-//! beyond listing it in [`forwardable`] (and [`is_stream_method`] if it streams);
-//! handlers stay transport-agnostic. This includes the workspace file surface,
+//! beyond giving it a device route in [`methods::spec`]; handlers stay
+//! transport-agnostic. This includes the workspace file surface,
 //! whose checkout always lives on the routed target device.
 
 mod archive_review;
@@ -56,6 +56,7 @@ mod attention_tests;
 mod automations;
 #[cfg(unix)]
 mod cloud_move;
+mod code_reviews;
 mod creation_sources;
 mod desktop_import;
 mod dictation;
@@ -65,6 +66,8 @@ mod git_workspace;
 pub mod handoff;
 mod list_watch;
 mod simulators;
+#[cfg(unix)]
+pub mod to_cloud;
 mod transcript_window;
 mod usage;
 mod visuals;
@@ -81,6 +84,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 
 use zuse_doc::{MessagePart, SessionCommandPayload};
+use zuse_protocol::chat_queue;
 use zuse_protocol::{
     AgentEvent, ChatConfig, CreateWorktreeOutcome, EngineInfo, HarnessId, HarnessUpdatePolicy,
     ProjectActionDraft, Space, ToolCall, WorkspaceScope,
@@ -161,22 +165,6 @@ struct SetHarnessUpdatePolicyParams {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct QueueCommandParams {
-    chat_id: String,
-    command: SessionCommandPayload,
-    /// Queued attachments (bytes already committed locally as `pending://`
-    /// refs) the engine delivers to a remote host AFTER the command is
-    /// durably queued — never as a gate in front of it.
-    #[serde(default)]
-    transfers: Vec<crate::uploads::AttachmentTransfer>,
-    /// Sent by agent tooling (the Zuse MCP server), not a person: it never
-    /// reopens a snoozed or settled thread.
-    #[serde(default)]
-    automated: bool,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct RelayCommandParams {
     chat_id: String,
     /// The full command entry, client-minted id included — the exactly-once
@@ -189,76 +177,6 @@ struct RelayCommandParams {
 struct TakeProjectActionSetupParams {
     chat_id: String,
     command_id: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct QueueMessageParams {
-    chat_id: String,
-    text: String,
-    #[serde(default)]
-    attachments: Vec<String>,
-    /// Keep this row visible during the current turn even when the harness
-    /// supports mid-turn steering.
-    #[serde(default)]
-    hold_for_turn_end: bool,
-    /// See [`QueueCommandParams::automated`].
-    #[serde(default)]
-    automated: bool,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct QueuedMessageParams {
-    chat_id: String,
-    id: String,
-    /// Present for UpdateQueuedMessage only; empty text deletes the row.
-    #[serde(default)]
-    text: String,
-    /// Present for MoveQueuedMessage only.
-    #[serde(default)]
-    to_index: usize,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BeginQueuedMessageEditParams {
-    chat_id: String,
-    id: String,
-    editor_device_id: String,
-    editor_instance_id: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RenewQueuedMessageEditParams {
-    chat_id: String,
-    id: String,
-    lease_id: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-enum FinishQueuedMessageEditAction {
-    Commit,
-    Cancel,
-    Discard,
-    ReleaseUnchanged,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct FinishQueuedMessageEditParams {
-    chat_id: String,
-    id: String,
-    lease_id: String,
-    action: FinishQueuedMessageEditAction,
-    #[serde(default)]
-    text: Option<String>,
-    #[serde(default)]
-    expected_text_hash: Option<String>,
-    #[serde(default)]
-    attachments: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -487,6 +405,8 @@ struct AgentAccountParams {
 #[serde(rename_all = "camelCase")]
 struct StartAgentLoginParams {
     harness: HarnessId,
+    #[serde(default)]
+    paste_code: bool,
     /// Stamped by the requesting engine when it forwards the start: the
     /// device whose browser finishes the sign-in. The login's callback port
     /// is served over P2P to that device alone.
@@ -850,6 +770,7 @@ enum MutateParams {
 pub struct EngineRpc {
     analytics: Option<zuse_analytics::Analytics>,
     archives: crate::archives::Archives,
+    code_reviews: crate::code_reviews::CodeReviews,
     usage: Option<crate::usage::Usage>,
     paired_usage: usage::PairedUsageCache,
     pairings: Option<zuse_remote::authority::Authority>,
@@ -920,9 +841,11 @@ impl EngineRpc {
         };
         let github = GitHubCli::new().with_store(repos.data_dir());
         let archives = crate::archives::Archives::new(repos.data_dir());
+        let code_reviews = crate::code_reviews::CodeReviews::new(repos.data_dir());
         Self {
             analytics: None,
             archives,
+            code_reviews,
             usage: None,
             paired_usage: Default::default(),
             pairings: None,
@@ -1134,11 +1057,6 @@ impl EngineRpc {
         launcher: crate::source_control::GitHubCommandLauncher,
     ) -> Self {
         self.github = self.github.with_launcher(launcher);
-        self
-    }
-    #[cfg(test)]
-    pub(crate) fn with_github(mut self, github: GitHubCli) -> Self {
-        self.github = github;
         self
     }
 
@@ -1453,44 +1371,24 @@ impl EngineRpc {
             )));
         };
         let client = links.client(target).await?;
+        let spec = methods::request(method, &params);
         // Legacy, remove after one release: the peer may predate the rename,
         // and every engine still reads the old Zapper names.
-        let (wire, params) = match zuse_protocol::zappers::legacy::legacy_method(method) {
+        let (wire, params) = match spec.legacy {
             Some(old) => (
                 old,
                 zuse_protocol::zappers::legacy::to_legacy_params(params),
             ),
             None => (method, params),
         };
-        if is_stream_method(method) {
+        let Some(deadline) = spec.forward_deadline() else {
             // Streams are unbounded by design (a quiet WATCH_* is healthy);
-            // only unary calls below get the reply deadline.
-            if matches!(
-                method,
-                methods::OWN_VOICE_V2
-                    | methods::SIMULATOR_FRAMES
-                    | methods::WATCH_CHECKOUT_CHANGE_REQUEST
-                    | methods::WATCH_WORKSPACE_GIT_STATUS
-                    | methods::WATCH_GIT_WORKSPACE
-                    | methods::WATCH_CHANGE_REQUEST
-                    | methods::WATCH_HARNESS_UPDATES
-                    | methods::WATCH_CHAT_CONFIG
-            ) {
-                let rx = match client.subscribe_checked(wire, params).await {
-                    Ok(rx) => rx,
-                    Err(err) => {
-                        if should_invalidate_link(&err) {
-                            links.invalidate(target);
-                        }
-                        return Err(err);
-                    }
-                };
-                let stream = futures::stream::unfold((rx, client), |(mut rx, client)| async move {
-                    rx.recv().await.map(|item| (item, (rx, client)))
-                });
-                return Ok(RpcReply::Stream(stream.boxed()));
-            }
-            let rx = match client.subscribe_scoped(wire, params).await {
+            // only unary calls get the reply deadline.
+            let rx = match spec.reply {
+                methods::Reply::VersionedStream => client.subscribe_checked(wire, params).await,
+                _ => client.subscribe_scoped(wire, params).await,
+            };
+            let rx = match rx {
                 Ok(rx) => rx,
                 Err(err) => {
                     if should_invalidate_link(&err) {
@@ -1506,15 +1404,6 @@ impl EngineRpc {
                 rx.recv().await.map(|item| (item, (rx, client)))
             });
             return Ok(RpcReply::Stream(stream.boxed()));
-        }
-        let deadline = if method == methods::MUTATE
-            && matches!(
-                params["op"].as_str(),
-                Some("setChatArchived" | "forceDeleteChat")
-            ) {
-            std::time::Duration::from_secs(10 * 60)
-        } else {
-            forward_deadline(method)
         };
         match tokio::time::timeout(deadline, client.call(wire, params)).await {
             // Legacy, remove after one release: answered in the old shape.
@@ -1996,283 +1885,9 @@ where
         .map_err(|error| RpcError::Failed(error.to_string()))
 }
 
-fn forward_deadline(method: &str) -> std::time::Duration {
-    // Hub cold boots and the first agent XCTest preparation need room for
-    // discovery, native readiness checks and an already admitted operation.
-    if simulators::handles(method) {
-        return Duration::from_secs(8 * 60);
-    }
-    if method == methods::PREPARE_VOICE_V2 {
-        return Duration::from_secs(65);
-    }
-    if method == methods::NEGOTIATE_VOICE_V2 {
-        return Duration::from_secs(95);
-    }
-    use std::time::Duration;
-    match method {
-        methods::CLONE_REPO | methods::FETCH_ALL | methods::APPLY_UPDATE => {
-            Duration::from_secs(15 * 60)
-        }
-        methods::REQUEST_PRIVATE_OPERATION => Duration::from_secs(11 * 60),
-        // The GitHub download may take its full 40 seconds, then the
-        // checkout's filesystem work and the relayed response follow.
-        methods::PROJECT_SKILL_CATALOG => Duration::from_secs(75),
-        methods::INSTALL_HARNESS => Duration::from_secs(15 * 60),
-        // A full fleet of enabled providers is checked two at a time; each
-        // provider may need both a CLI probe and a network request.
-        methods::CHECK_HARNESS_UPDATES => Duration::from_secs(4 * 60),
-        // Leave headroom beyond the provider's 15-minute mutation timeout for
-        // queueing, verification, and the relayed response itself.
-        methods::APPLY_HARNESS_UPDATE => Duration::from_secs(20 * 60),
-        methods::GIT_WORKSPACE_ACTION | methods::GET_GIT_WORKSPACE => Duration::from_secs(180),
-        methods::CREATE_WORKTREE => Duration::from_secs(120),
-        // A best-effort fetch of the base, then several local reads.
-        methods::GET_BRANCH_GRAPH => Duration::from_secs(60),
-        zuse_protocol::creation_source::RESOLVE => Duration::from_secs(180),
-        // Allow the adapter discovery budget plus relay and shutdown overhead.
-        methods::LIST_MODELS
-        | methods::LIST_PROVIDER_MODELS
-        | methods::SET_PROVIDER_MODELS
-        | methods::LIST_COMMANDS => Duration::from_secs(100),
-        _ => Duration::from_secs(30),
-    }
-}
-
 /// How long this device forwards a remote login's callback at most — the
 /// running engine reaps an abandoned login after the same 15 minutes.
 const LOGIN_TUNNEL_TTL: Duration = Duration::from_secs(15 * 60);
-
-/// ControlRpc methods that honor `targetDeviceId` (feature-inventory §2.1). Extend this
-/// list (plus [`is_stream_method`] for streams) to make more of the surface
-/// device-addressable — the handlers themselves need no changes.
-fn forwardable_request(method: &str, params: &serde_json::Value) -> bool {
-    forwardable(method)
-        || (method == methods::MUTATE
-            && (matches!(
-                params["op"].as_str(),
-                Some("setChatArchived" | "forceDeleteChat")
-            ) || (params["op"] == "setChatConfig" && params.get("expectedConfig").is_some())))
-}
-
-fn forwardable(method: &str) -> bool {
-    if method == zuse_protocol::control::BIND_ZAPPER_WORKER {
-        return true;
-    }
-    if matches!(
-        method,
-        zuse_protocol::control::API_INFO
-            | zuse_protocol::control::ZAPPER_COMMAND
-            | zuse_protocol::control::WATCH_ZAPPERS
-            | zuse_protocol::control::ZAPPER_FILES
-            | zuse_protocol::control::ZAPPER_EVENTS
-            | zuse_protocol::control::ZAPPER_ISSUE
-            | zuse_protocol::control::ACK_ZAPPER_EVENTS
-    ) {
-        return true;
-    }
-    if zuse_protocol::automation::handles(method)
-        || simulators::handles(method)
-        || voice_remote::handles(method)
-    {
-        return true;
-    }
-    matches!(
-        method,
-        zuse_protocol::permission::LIST | zuse_protocol::permission::UPDATE | zuse_protocol::permission::REMOVE
-            | zuse_protocol::usage::OVERVIEW | zuse_protocol::usage::SESSIONS | zuse_protocol::usage::SUMMARY | zuse_protocol::usage::ZAPPER_SUMMARY
-            | zuse_protocol::creation_source::LIST | zuse_protocol::creation_source::RESOLVE
-            | zuse_protocol::external_chat::LIST | zuse_protocol::external_chat::IMPORT
-            | methods::OPEN_VISUAL | methods::CONTROL_VISUAL | methods::DRAW_VISUAL
-            | methods::FORK_SIDE_CHAT
-            | methods::CREATE_THREAD_SESSION
-            | methods::LIST_HARNESSES
-            | methods::INSTALL_HARNESS
-            | methods::CANCEL_INSTALL
-            | methods::GET_CUSTOM_ACP_AGENTS
-            | zuse_protocol::custom_acp::catalog::GET
-            | zuse_protocol::custom_acp::catalog::ICON
-            | methods::SET_CUSTOM_ACP_AGENT
-            | methods::DELETE_CUSTOM_ACP_AGENT
-            | methods::GET_USAGE_RESUME
-            | methods::SET_USAGE_RESUME
-            | methods::RESUME_USAGE_LIMIT
-            | methods::GET_TITLE_SETTINGS
-            | methods::GET_CHAT_ARCHIVE_STATUS
-            | methods::GET_THREAD_CONVERSATION
-            | methods::SET_TITLE_SETTINGS
-            | methods::SET_HARNESS_ENABLED
-            | methods::LIST_MODELS
-            | methods::LIST_PROVIDER_MODELS
-            | methods::SET_PROVIDER_MODELS
-            | methods::INSPECT_RECOVERY
-            | methods::RESOLVE_RECOVERY
-            | methods::LIST_SKILLS
-            | methods::PROJECT_SKILL_CATALOG
-            | methods::LIST_COMMANDS
-            | methods::QUEUE_COMMAND
-            | methods::SUBMIT_PRIVATE_SECRET
-            | methods::REQUEST_PRIVATE_OPERATION
-            | methods::TAKE_PROJECT_ACTION_SETUP
-            | methods::WATCH_DOC_MESSAGES
-            | methods::WATCH_CHAT_CONFIG
-            // The queue lives on the chat doc, and only its host may send from
-            // it — same addressing as the command ledger next door.
-            | methods::WATCH_QUEUE
-            | methods::QUEUE_MESSAGE
-            | methods::UPDATE_QUEUED_MESSAGE
-            | methods::BEGIN_QUEUED_MESSAGE_EDIT
-            | methods::RENEW_QUEUED_MESSAGE_EDIT
-            | methods::FINISH_QUEUED_MESSAGE_EDIT
-            | methods::MOVE_QUEUED_MESSAGE
-            | methods::REMOVE_QUEUED_MESSAGE
-            | methods::SEND_QUEUED_MESSAGE_NOW
-            | methods::STEER_QUEUED_MESSAGE_NOW
-            // Repos/worktrees/folders are device-local filesystem state.
-            | methods::LIST_REPOS
-            | methods::ADD_REPO
-            | methods::CLONE_REPO
-            | methods::CREATE_REPO
-            | methods::LIST_BRANCHES
-            | methods::GET_GIT_WORKSPACE
-            | methods::GIT_WORKSPACE_ACTION
-            | methods::LIST_REFS
-            | methods::LIST_GIT_HISTORY
-            | methods::GET_BRANCH_GRAPH
-            | methods::SEARCH_GIT_HISTORY
-            | methods::RESOLVE_GIT_AVATARS
-            | methods::FETCH_ALL
-            | methods::SWITCH_REF
-            | zuse_protocol::project_creation::GITHUB_STATUS
-            | zuse_protocol::project_creation::GITHUB_REPOS
-            | zuse_protocol::project_creation::DEFAULT_PARENT
-            | zuse_protocol::project_creation::START
-            | zuse_protocol::project_creation::LIST
-            | zuse_protocol::project_creation::WATCH
-            | zuse_protocol::project_creation::CANCEL
-            | zuse_protocol::project_creation::RETRY
-            | methods::LIST_FOLDERS
-            | methods::GET_WORKTREE_SETTINGS
-            | methods::SET_WORKTREE_SETTINGS
-            | methods::LIST_DRIVES
-            | methods::CREATE_FOLDER
-            | methods::SEARCH_HOME_FOLDERS
-            | methods::RELEASE_HOME_FOLDER_SEARCH
-            | methods::SEARCH_FILES
-            | methods::WORKSPACE_SYNC_SNAPSHOT
-            | zuse_protocol::handoff::EXPORT
-            | zuse_protocol::handoff::STAGE
-            | zuse_protocol::handoff::MOVE_CLOUD_CHAT
-            | methods::LIST_WORKSPACE_DIRECTORY
-            | methods::SEARCH_WORKSPACE_FILES
-            | methods::WARM_WORKSPACE_SEARCH
-            | methods::SEARCH_WORKSPACE_CONTENT
-            | methods::READ_WORKSPACE_IMAGE
-            | methods::READ_WORKSPACE_FILE
-            | methods::READ_WORKSPACE_FILE_CHUNK
-            | methods::DELETE_WORKSPACE_ENTRY
-            | methods::MOVE_WORKSPACE_ENTRY
-            | methods::WRITE_WORKSPACE_FILE
-            | methods::WATCH_WORKSPACE_FILES
-            | methods::CREATE_WORKTREE
-            | methods::DELETE_WORKTREE
-            // Project Actions live in the owning engine's private profile store.
-            | methods::LIST_PROJECT_ACTIONS
-            | methods::UPSERT_PROJECT_ACTION
-            | methods::DELETE_PROJECT_ACTION
-            | methods::RUN_PROJECT_ACTION
-            // Checkout diffs are produced on the device holding the checkout.
-            | methods::WATCH_CHECKOUT_DIFFS
-            | methods::WATCH_WORKSPACE_GIT_STATUS
-                    | methods::WATCH_GIT_WORKSPACE
-                    | methods::WATCH_CHANGE_REQUEST
-            | methods::WATCH_CHECKOUT_CHANGE_REQUEST
-            | methods::LIST_CHANGE_REQUEST_PAGE
-            | methods::GET_CHANGE_REQUEST_REPOSITORY
-            | methods::GET_CHANGE_REQUEST
-            | methods::OBSERVE_PR_WATCH
-            | methods::SET_PR_WATCH
-            | methods::WATCH_PR_WATCHES
-            // Pull request ownership is kept by the engine hosting the chat.
-            | methods::WATCH_PULL_REQUEST_LINKS
-            | methods::CLAIM_PULL_REQUEST
-            | methods::RELEASE_PULL_REQUEST
-            | methods::SET_PULL_REQUEST_POLICY
-            | methods::GET_CHANGE_REQUEST_DIFF
-            | methods::POST_CHANGE_REQUEST_COMMENT
-            | methods::UPDATE_CHANGE_REQUEST
-            | methods::UPDATE_CHANGE_REQUEST_AT_HEAD
-            | methods::GET_CHECKOUT_DIFF
-            | methods::DISCARD_WORKING_TREE
-            | methods::GET_CHECKOUT_FILE_DIFF_TEXT
-            // Terminals live on the chat's host device.
-            | methods::LIST_TERMINALS
-            | methods::OPEN_TERMINAL
-            | methods::SUBSCRIBE_TERMINAL
-            | methods::WRITE_TERMINAL
-            | methods::RESIZE_TERMINAL
-            | methods::CLOSE_TERMINAL
-            // Agent accounts are per-device CLI logins (the device switcher
-            // retargets which device's logins are shown).
-            | methods::LIST_AGENT_ACCOUNTS
-            | methods::ACTIVATE_AGENT_ACCOUNT
-            | methods::FORGET_AGENT_ACCOUNT
-            | methods::START_AGENT_LOGIN
-            | methods::COMPLETE_AGENT_LOGIN
-            | methods::POLL_AGENT_LOGIN
-            | methods::CANCEL_AGENT_LOGIN
-            | methods::GET_CLAUDE_CONNECTION
-            | methods::SET_CLAUDE_CONNECTION
-            // Zuse agent API keys are saved on the device that runs the agent.
-            | methods::GET_MODEL_API_KEYS
-            | methods::SET_MODEL_API_KEY
-            // Uploads/attachments target the chat's host device (the agent reads
-            // the committed file from that device's disk).
-            | methods::UPLOAD_CHUNK
-            | methods::UPLOAD_COMMIT
-            | methods::READ_ATTACHMENT_CHUNK
-            | methods::FETCH_TOOL_BLOB
-            | methods::READ_MESSAGE_PART
-            // Updates report/apply on the device whose binary they concern.
-            | methods::UPDATE_STATUS
-            | methods::APPLY_UPDATE
-            | methods::WATCH_HARNESS_UPDATES
-            | methods::CHECK_HARNESS_UPDATES
-            | methods::APPLY_HARNESS_UPDATE
-            | methods::CANCEL_HARNESS_UPDATE
-            | methods::DISMISS_HARNESS_UPDATE
-            | methods::SET_HARNESS_UPDATE_POLICY
-    )
-}
-
-/// Forwardable methods whose reply is a stream (proxied item-by-item).
-fn is_stream_method(method: &str) -> bool {
-    if method == zuse_protocol::control::WATCH_ZAPPERS {
-        return true;
-    }
-    if method == methods::SIMULATOR_FRAMES || method == methods::OWN_VOICE_V2 {
-        return true;
-    }
-    matches!(
-        method,
-        methods::OPEN_VISUAL
-            | methods::WATCH_DOC_MESSAGES
-            | methods::WATCH_CHAT_CONFIG
-            | methods::WATCH_QUEUE
-            | methods::SUBSCRIBE_TERMINAL
-            | methods::WORKSPACE_SYNC_SNAPSHOT
-            | methods::WATCH_CHECKOUT_DIFFS
-            | methods::WATCH_WORKSPACE_GIT_STATUS
-            | methods::WATCH_GIT_WORKSPACE
-            | methods::WATCH_CHANGE_REQUEST
-            | methods::WATCH_CHECKOUT_CHANGE_REQUEST
-            | methods::WATCH_WORKSPACE_FILES
-            | methods::UPDATE_STATUS
-            | methods::WATCH_HARNESS_UPDATES
-            | methods::WATCH_PR_WATCHES
-            | methods::WATCH_PULL_REQUEST_LINKS
-            | zuse_protocol::handoff::MOVE_CLOUD_CHAT
-    )
-}
 
 /// A watch receiver as a stream: current value first, then every change.
 fn watch_stream<T>(rx: watch::Receiver<T>) -> BoxStream<'static, serde_json::Value>
@@ -2506,14 +2121,6 @@ fn doc_messages_typed_stream(
 }
 
 #[cfg(test)]
-fn doc_messages_stream(
-    rx: watch::Receiver<crate::doc_host::TranscriptSnapshot>,
-    doc: std::sync::Arc<zuse_doc::SessionDoc>,
-) -> BoxStream<'static, serde_json::Value> {
-    decoded_stream(doc_messages_typed_stream(rx, doc))
-}
-
-#[cfg(test)]
 fn decoded_stream(
     stream: BoxStream<'static, zuse_rpc::RpcStreamItem>,
 ) -> BoxStream<'static, serde_json::Value> {
@@ -2615,26 +2222,19 @@ impl AuthRpc {
         self
     }
 
+    /// The account's cloud API and workspace sign-in.
     pub fn handles(method: &str) -> bool {
-        crate::cloud::handles(method)
-            || matches!(
-                method,
-                methods::AUTH_STATUS
-                    | methods::SIGN_IN
-                    | methods::SIGN_IN_HEADLESS
-                    | methods::COMPLETE_SIGN_IN
-                    | methods::SIGN_OUT
-                    | methods::LIST_ORGS
-                    | methods::CREATE_ORG
-                    | methods::SELECT_ORG
-            )
+        matches!(
+            methods::spec(method).route,
+            methods::Route::Cloud | methods::Route::Auth
+        )
     }
 }
 
 #[async_trait]
 impl RpcService for AuthRpc {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
-        if crate::cloud::beta_gated(method) && !crate::cloud::beta_enabled() {
+        if methods::spec(method).beta && !crate::cloud::beta_enabled() {
             return Err(RpcError::Failed(crate::cloud::BETA_MESSAGE.into()));
         }
         if method == methods::CLOUD_EVENTS {
@@ -2696,7 +2296,7 @@ impl RpcService for AuthRpc {
                 .map_err(|e| RpcError::Failed(e.to_string()))?;
             return RpcReply::value(&value);
         }
-        if crate::cloud::handles(method) {
+        if methods::spec(method).route == methods::Route::Cloud {
             let result = crate::cloud::handle(&self.cloud, method, params)
                 .await
                 .map_err(crate::cloud::rpc_error)?;
@@ -2771,10 +2371,8 @@ impl RpcService for AuthRpc {
 }
 
 fn feature_rpc_refused(method: &str, reply: &RpcReply) -> bool {
-    matches!(
-        method,
-        methods::UPDATE_CHANGE_REQUEST | methods::UPDATE_CHANGE_REQUEST_AT_HEAD
-    ) && matches!(reply, RpcReply::Value(value) if value.get("refusal")
+    methods::spec(method).may_refuse
+        && matches!(reply, RpcReply::Value(value) if value.get("refusal")
             .and_then(serde_json::Value::as_str).is_some_and(|value| !value.trim().is_empty()))
 }
 
@@ -2784,7 +2382,7 @@ impl RpcService for EngineRpc {
         // Legacy, remove after one release: clients and peer engines from
         // before the rename call Zapper methods by their old names and fields.
         // Serve them as current calls, answering in the shape they read.
-        if let Some(current) = zuse_protocol::zappers::legacy::current_method(method) {
+        if let Some(current) = methods::current_name(method) {
             let params = zuse_protocol::zappers::legacy::from_legacy_params(params);
             return match self.handle(current, params).await? {
                 RpcReply::Value(events) if current == zuse_protocol::control::ZAPPER_EVENTS => Ok(
@@ -2794,14 +2392,8 @@ impl RpcService for EngineRpc {
             };
         }
         let mut params = params;
-        if !matches!(
-            method,
-            methods::LIST_MODELS
-                | methods::LIST_PROVIDER_MODELS
-                | methods::SET_PROVIDER_MODELS
-                | methods::SET_HARNESS_ENABLED
-                | methods::SET_TITLE_SETTINGS
-        ) && let Some(harness) = params.get_mut("harness")
+        if !methods::spec(method).keeps_claude_proxy
+            && let Some(harness) = params.get_mut("harness")
             && *harness == serde_json::json!(HarnessId::ClaudeProxy)
         {
             *harness = serde_json::json!(HarnessId::ClaudeCode);
@@ -2920,7 +2512,7 @@ impl EngineRpc {
         method: &str,
         params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
-        if methods::retryable_read(method, &params) {
+        if methods::request(method, &params).retryable_read() {
             return self.handle_admitted(method, params).await;
         }
         let permit = self
@@ -3259,18 +2851,8 @@ impl EngineRpc {
         }
 
         let mut params = params;
-        if matches!(
-            method,
-            methods::GET_CHAT_ARCHIVE_STATUS
-                | methods::GET_USAGE_RESUME
-                | methods::SET_USAGE_RESUME
-                | methods::RESUME_USAGE_LIMIT
-        ) || (method == methods::MUTATE
-            && matches!(
-                params["op"].as_str(),
-                Some("setChatArchived" | "forceDeleteChat")
-            ))
-        {
+        let spec = methods::request(method, &params);
+        if spec.route == methods::Route::ChatHost {
             if let Some(id) = params["chatId"].as_str() {
                 if let Some(chat) = self.workspace.chat(id).map_err(failed)? {
                     if params["targetDeviceId"]
@@ -3304,8 +2886,7 @@ impl EngineRpc {
                 .unwrap_or_default();
             // Legacy, remove after one release: coordinators started before
             // the rename still send `zotId`.
-            let operation =
-                zuse_protocol::zappers::legacy::current_method(operation).unwrap_or(operation);
+            let operation = methods::current_name(operation).unwrap_or(operation);
             let mut operation_params = zuse_protocol::zappers::legacy::from_legacy_params(
                 params
                     .get("params")
@@ -3393,18 +2974,12 @@ impl EngineRpc {
             }
             return Box::pin(self.handle(operation, operation_params)).await;
         }
-        if forwardable_request(method, &params)
+        if spec.route.forwardable()
             && let Some(target) = params.get("targetDeviceId").and_then(|v| v.as_str())
             && target != self.doc_host.device_id()
         {
             let target = target.to_string();
-            if matches!(
-                method,
-                methods::START_AGENT_LOGIN
-                    | methods::POLL_AGENT_LOGIN
-                    | methods::COMPLETE_AGENT_LOGIN
-                    | methods::CANCEL_AGENT_LOGIN
-            ) {
+            if spec.route == methods::Route::AgentLogin {
                 return self.forward_agent_login(&target, method, params).await;
             }
             return self.forward(&target, method, params).await;
@@ -3432,6 +3007,18 @@ impl EngineRpc {
         #[cfg(unix)]
         if method == zuse_protocol::handoff::CLOUD_HANDOFF_STATUS {
             return self.cloud_handoff_status(params).await;
+        }
+        if method == zuse_protocol::handoff::MOVE_CHAT_TO_CLOUD {
+            #[cfg(unix)]
+            return self.move_chat_to_cloud(params).await;
+            #[cfg(not(unix))]
+            return Err(RpcError::Failed(
+                "Handing off to the cloud needs macOS or Linux.".into(),
+            ));
+        }
+        #[cfg(unix)]
+        if method == zuse_protocol::handoff::LOCAL_CHAT_MOVE {
+            return self.local_chat_move(params).await;
         }
         if method == zuse_protocol::handoff::MOVE_CLOUD_CHAT {
             #[cfg(unix)]
@@ -3481,7 +3068,7 @@ impl EngineRpc {
                 | methods::CLOUD_CHECKOUT_SYNC_RESUME
                 | methods::CLOUD_CHECKOUT_SYNC_DELETE_FOLDER
         ) {
-            if !crate::cloud::beta_enabled() {
+            if spec.beta && !crate::cloud::beta_enabled() {
                 return Err(RpcError::Failed(crate::cloud::BETA_MESSAGE.into()));
             }
             let identity = crate::cloud::identity::CloudIdentity::workspace(self.auth()?.clone())
@@ -3521,19 +3108,21 @@ impl EngineRpc {
         ) {
             return self.git_workspace(method, params).await;
         }
-        let _filesystem_admission = if matches!(
+        if matches!(
             method,
-            methods::OPEN_TERMINAL
-                | methods::RUN_PROJECT_ACTION
-                | methods::WRITE_WORKSPACE_FILE
-                | methods::MOVE_WORKSPACE_ENTRY
-                | methods::DELETE_WORKSPACE_ENTRY
-                | methods::DISCARD_WORKING_TREE
-                | methods::CREATE_WORKTREE
-                | methods::DELETE_WORKTREE
-                | methods::SWITCH_REF
+            methods::GET_CODE_REVIEW_SETUP
+                | methods::START_CODE_REVIEW
+                | methods::LIST_CODE_REVIEWS
+                | methods::GET_CODE_REVIEW
+                | methods::CANCEL_CODE_REVIEW
         ) {
-            let lease = self.sessions.filesystem_admission().await;
+            return self.code_review(method, params).await;
+        }
+        let _filesystem_admission = if spec.admission == methods::Admission::Filesystem {
+            let lease = match params["chatId"].as_str() {
+                Some(id) => self.sessions.chat_admission(id).await,
+                None => self.sessions.filesystem_admission().await,
+            };
             if let Some(id) = params["chatId"].as_str() {
                 if self
                     .workspace
@@ -3748,7 +3337,13 @@ impl EngineRpc {
                 let request: zuse_protocol::usage::Request = parse_params(params)?;
                 let spaces = self.workspace.read_spaces().map_err(failed)?;
                 usage
-                    .handle(method, request, &spaces, self.doc_host.device_id())
+                    .handle(
+                        method,
+                        request,
+                        &self.workspace,
+                        &spaces,
+                        self.doc_host.device_id(),
+                    )
                     .await
             }
             zuse_protocol::control::API_INFO => {
@@ -4839,7 +4434,8 @@ impl EngineRpc {
                 RpcReply::value(&commands)
             }
             methods::QUEUE_COMMAND => {
-                let mut p: QueueCommandParams = parse_params(params)?;
+                let mut p: zuse_protocol::session_commands::QueueCommandParams =
+                    parse_params(params)?;
                 if let SessionCommandPayload::Run { request, .. } = &mut p.command
                     && let Some(harness) = request.harness.as_mut()
                     && *harness == HarnessId::ClaudeProxy
@@ -4879,7 +4475,7 @@ impl EngineRpc {
                 if human_message {
                     self.reopen_for_human_message(&p.chat_id);
                 }
-                RpcReply::value(&serde_json::json!({ "commandId": command_id }))
+                RpcReply::value(&zuse_protocol::session_commands::QueuedCommand { command_id })
             }
             methods::TAKE_PROJECT_ACTION_SETUP => {
                 let p: TakeProjectActionSetupParams = parse_params(params)?;
@@ -5249,7 +4845,7 @@ impl EngineRpc {
                 ))
             }
             methods::QUEUE_MESSAGE => {
-                let p: QueueMessageParams = parse_params(params)?;
+                let p: chat_queue::QueueMessageParams = parse_params(params)?;
                 let id = self
                     .doc_host
                     .queue_message_with_behavior(
@@ -5263,18 +4859,18 @@ impl EngineRpc {
                 if !p.automated {
                     self.reopen_for_human_message(&p.chat_id);
                 }
-                RpcReply::value(&serde_json::json!({ "id": id }))
+                RpcReply::value(&chat_queue::Queued { id })
             }
             methods::UPDATE_QUEUED_MESSAGE => {
-                let p: QueuedMessageParams = parse_params(params)?;
+                let p: chat_queue::QueuedMessageParams = parse_params(params)?;
                 let changed = self
                     .doc_host
                     .update_queued_message(&p.chat_id, &p.id, &p.text)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "changed": changed }))
+                RpcReply::value(&chat_queue::Changed { changed })
             }
             methods::BEGIN_QUEUED_MESSAGE_EDIT => {
-                let p: BeginQueuedMessageEditParams = parse_params(params)?;
+                let p: chat_queue::BeginEditParams = parse_params(params)?;
                 let outcome = self
                     .doc_host
                     .begin_queued_message_edit(
@@ -5285,88 +4881,57 @@ impl EngineRpc {
                     )
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(
-                    &serde_json::to_value(outcome).map_err(|e| RpcError::Failed(e.to_string()))?,
-                )
+                RpcReply::value(&outcome)
             }
             methods::RENEW_QUEUED_MESSAGE_EDIT => {
-                let p: RenewQueuedMessageEditParams = parse_params(params)?;
+                let p: chat_queue::RenewEditParams = parse_params(params)?;
                 let outcome = self
                     .doc_host
                     .renew_queued_message_edit(&p.chat_id, &p.id, &p.lease_id)
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(
-                    &serde_json::to_value(outcome).map_err(|e| RpcError::Failed(e.to_string()))?,
-                )
+                RpcReply::value(&outcome)
             }
             methods::FINISH_QUEUED_MESSAGE_EDIT => {
-                let p: FinishQueuedMessageEditParams = parse_params(params)?;
-                let action = match p.action {
-                    FinishQueuedMessageEditAction::Commit => {
-                        crate::doc_host::FinishQueueEditAction::Commit
-                    }
-                    FinishQueuedMessageEditAction::Cancel => {
-                        crate::doc_host::FinishQueueEditAction::Cancel
-                    }
-                    FinishQueuedMessageEditAction::Discard => {
-                        crate::doc_host::FinishQueueEditAction::Discard
-                    }
-                    FinishQueuedMessageEditAction::ReleaseUnchanged => {
-                        crate::doc_host::FinishQueueEditAction::ReleaseUnchanged
-                    }
-                };
+                let p: chat_queue::FinishEditParams = parse_params(params)?;
+                let finish = p.finish().map_err(|e| RpcError::Failed(e.into()))?;
                 let outcome = self
                     .doc_host
-                    .finish_queued_message_edit_with_attachments(
-                        &p.chat_id,
-                        &p.id,
-                        &p.lease_id,
-                        action,
-                        p.text.as_deref(),
-                        p.expected_text_hash.as_deref(),
-                        p.attachments.as_deref(),
-                    )
+                    .finish_queued_message_edit(&p.chat_id, &p.id, &p.lease_id, finish)
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(
-                    &serde_json::to_value(outcome).map_err(|e| RpcError::Failed(e.to_string()))?,
-                )
+                RpcReply::value(&outcome)
             }
             methods::MOVE_QUEUED_MESSAGE => {
-                let p: QueuedMessageParams = parse_params(params)?;
+                let p: chat_queue::QueuedMessageParams = parse_params(params)?;
                 let changed = self
                     .doc_host
                     .move_queued_message(&p.chat_id, &p.id, p.to_index)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "changed": changed }))
+                RpcReply::value(&chat_queue::Changed { changed })
             }
             methods::REMOVE_QUEUED_MESSAGE => {
-                let p: QueuedMessageParams = parse_params(params)?;
+                let p: chat_queue::QueuedMessageParams = parse_params(params)?;
                 let removed = self
                     .doc_host
                     .remove_queued_message(&p.chat_id, &p.id)
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "removed": removed }))
+                RpcReply::value(&chat_queue::Removed { removed })
             }
-            methods::SEND_QUEUED_MESSAGE_NOW => {
-                let p: QueuedMessageParams = parse_params(params)?;
-                let sent = self
-                    .doc_host
-                    .send_queued_now(&p.chat_id, &p.id)
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "sent": sent }))
-            }
-            methods::STEER_QUEUED_MESSAGE_NOW => {
-                let p: QueuedMessageParams = parse_params(params)?;
-                let sent = self
-                    .doc_host
-                    .steer_queued_now(&p.chat_id, &p.id)
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "sent": sent }))
+            methods::SEND_QUEUED_MESSAGE_NOW | methods::STEER_QUEUED_MESSAGE_NOW => {
+                let p: chat_queue::QueuedMessageParams = parse_params(params)?;
+                let sent = if method == methods::SEND_QUEUED_MESSAGE_NOW {
+                    self.doc_host.send_queued_now(&p.chat_id, &p.id).await
+                } else {
+                    self.doc_host.steer_queued_now(&p.chat_id, &p.id).await
+                }
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&chat_queue::Sent {
+                    sent,
+                    command_id: None,
+                    durably_admitted: None,
+                })
             }
             methods::PROBE_SYNC => {
                 // Focus probes remain cheap. An explicit Retry may also allow
@@ -5915,7 +5480,10 @@ impl EngineRpc {
                     commit_oid: Option<String>,
                 }
                 let p: P = parse_params(params)?;
-                if p.refresh {
+                // Summary refreshes use their own scoped cache. Background sidebar
+                // reads must not wake every foreground source-control watcher.
+                let summary = p.summary && method == methods::GET_CHANGE_REQUEST;
+                if p.refresh && !summary {
                     self.github.invalidate_watches();
                 }
                 let value = if method == methods::GET_CHANGE_REQUEST_DIFF && p.commit_oid.is_some()
@@ -5924,7 +5492,7 @@ impl EngineRpc {
                         .commit_diff_request(&p.url, p.commit_oid.as_deref().unwrap(), p.refresh)
                         .await
                         .map_err(change_request_rpc_error)?
-                } else if p.summary && method == methods::GET_CHANGE_REQUEST {
+                } else if summary {
                     self.github
                         .summary_request(&p.url, p.refresh)
                         .await
@@ -7109,6 +6677,21 @@ impl EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "ok": true }))
             }
+            methods::LIST_PICKER_LABELS => {
+                RpcReply::value(&crate::picker_labels::list(self.repos.data_dir()).map_err(failed)?)
+            }
+            methods::SET_PICKER_LABEL => {
+                #[derive(Deserialize)]
+                struct P {
+                    key: String,
+                    label: String,
+                }
+                let p: P = parse_params(params)?;
+                RpcReply::value(
+                    &crate::picker_labels::set(self.repos.data_dir(), &p.key, &p.label)
+                        .map_err(failed)?,
+                )
+            }
             methods::LIST_AGENT_ACCOUNTS => {
                 let p: ListAgentAccountsParams = parse_params(params)?;
                 let snapshot = self
@@ -7150,7 +6733,12 @@ impl EngineRpc {
                     .filter(|requester| !requester.is_empty() && *requester != own_id);
                 let start = self
                     .agent_accounts
-                    .start_login_with(p.harness, p.provider.as_deref(), requester)
+                    .start_login_with_mode(
+                        p.harness,
+                        p.provider.as_deref(),
+                        requester,
+                        p.paste_code,
+                    )
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&start)
@@ -7386,324 +6974,9 @@ impl EngineRpc {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn analytics_counts_structured_refusal_without_recording_the_reason() {
-        let reply = super::RpcReply::Value(serde_json::json!({"refusal":"private reason"}));
-        assert!(super::feature_rpc_refused(
-            super::methods::UPDATE_CHANGE_REQUEST,
-            &reply
-        ));
-        assert!(!super::feature_rpc_refused(
-            super::methods::QUEUE_COMMAND,
-            &reply
-        ));
-        for value in [
-            serde_json::Value::Null,
-            serde_json::json!(""),
-            serde_json::json!(" "),
-        ] {
-            assert!(!super::feature_rpc_refused(
-                super::methods::UPDATE_CHANGE_REQUEST,
-                &super::RpcReply::Value(serde_json::json!({"refusal":value}))
-            ));
-        }
-    }
     use super::*;
 
-    #[tokio::test]
-    async fn cloud_catalog_uses_general_account_instead_of_workspace_identity() {
-        let temp = tempfile::tempdir().unwrap();
-        let core = crate::EngineCore::assemble_with_profile(
-            crate::EngineProfile::local(temp.path()).unwrap(),
-            std::sync::Arc::new(HarnessRegistry::new()),
-            HarnessId::Codex,
-            None,
-        )
-        .unwrap();
-        assert!(core.account.status().user.is_none());
-        assert!(core.auth().state().is_signed_in());
-        let RpcReply::Value(value) = core
-            .rpc_service()
-            .handle(methods::CLOUD_WORKSPACES, serde_json::json!({}))
-            .await
-            .unwrap()
-        else {
-            panic!("Cloud catalog must be a value");
-        };
-        assert!(
-            value["accountId"].is_null(),
-            "Signed-out General must not become a dev cloud account"
-        );
-        assert_eq!(value["workspaces"], serde_json::json!([]));
-        core.sessions.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn voice_owner_is_shared_across_services_and_shutdown_retires_it() {
-        let temp = tempfile::tempdir().unwrap();
-        let core = crate::EngineCore::assemble_with_profile(
-            crate::EngineProfile::local(temp.path()).unwrap(),
-            std::sync::Arc::new(HarnessRegistry::new()),
-            HarnessId::Codex,
-            None,
-        )
-        .unwrap();
-        let first = core.rpc_service();
-        let second = core.rpc_service();
-        let lease = first.voice.reserve("chat").unwrap();
-        assert!(second.voice.owns_chat("chat"));
-        assert_eq!(
-            second.voice.reserve("other").unwrap_err(),
-            zuse_protocol::voice::VoiceRejection::Busy
-        );
-        let owner = second.voice.own(lease).unwrap();
-        core.sessions.shutdown().await;
-        assert!(!first.voice.owns_chat("chat"));
-        drop(owner);
-    }
-
-    #[tokio::test]
-    async fn chats_created_by_a_voice_orchestrator_are_top_level() {
-        let temp = tempfile::tempdir().unwrap();
-        let core = crate::EngineCore::assemble_with_profile(
-            crate::EngineProfile::local(temp.path()).unwrap(),
-            std::sync::Arc::new(HarnessRegistry::new()),
-            HarnessId::Codex,
-            None,
-        )
-        .unwrap();
-        let rpc = core.rpc_service();
-        let orchestrator = format!("{}1", zuse_protocol::voice::ORCHESTRATOR_CHAT_PREFIX);
-        for (chat, parent, expected) in [
-            ("worker", orchestrator.as_str(), None),
-            ("side", "ordinary", Some("ordinary")),
-        ] {
-            rpc.handle(
-                methods::MUTATE,
-                serde_json::json!({"op":"createChat", "chatId":chat,
-                    "parentChatId":parent, "deviceId":core.device_id,
-                    "config":{"harness":"codex","sandbox":"workspace-write"}}),
-            )
-            .await
-            .unwrap();
-            let row = core.workspace.chat(chat).unwrap().unwrap();
-            assert_eq!(row.parent_chat_id.as_deref(), expected);
-        }
-        core.sessions.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn voice_origin_uses_normal_remote_routing() {
-        let temp = tempfile::tempdir().unwrap();
-        let core = crate::EngineCore::assemble_with_profile(
-            crate::EngineProfile::local(temp.path()).unwrap(),
-            std::sync::Arc::new(HarnessRegistry::new()),
-            HarnessId::Codex,
-            None,
-        )
-        .unwrap();
-        let rpc = core.rpc_service();
-        let lease = rpc.voice.reserve("voice-origin").unwrap();
-        let owner = rpc.voice.own(lease).unwrap();
-        for method in [methods::QUEUE_COMMAND, methods::QUEUE_MESSAGE] {
-            let error = match rpc.handle(method, serde_json::json!({"originChatId":"voice-origin","targetDeviceId":"remote","chatId":"other"})).await {
-                Err(error) => error,
-                Ok(_) => panic!("offline remote routing unexpectedly succeeded"),
-            };
-            assert!(
-                matches!(error, RpcError::Failed(ref message) if message == "cannot reach device remote: remote routing unavailable (offline)")
-            );
-        }
-        // Voice origin follows the same forwarding boundary as ordinary MCP
-        // calls; this fixture has no relay configured.
-        rpc.handle(
-            methods::MUTATE,
-            serde_json::json!({"op":"createChat", "chatId":"remote-grok",
-                "originChatId":"voice-origin", "deviceId":"remote",
-                "config":{"harness":"grok","sandbox":"workspace-write"}}),
-        )
-        .await
-        .unwrap();
-        let chat = core.workspace.chat("remote-grok").unwrap().unwrap();
-        assert_eq!(chat.device_id, "remote");
-        assert_eq!(chat.config.unwrap().harness, HarnessId::Grok);
-        drop(owner);
-        core.sessions.shutdown().await;
-    }
-
     // Each subprocess has private HOME/PATH/overrides, avoiding process-global test races.
-    #[cfg(unix)]
-    async fn installer_rpc_fixture(mode: &str) {
-        use std::{os::unix::fs::PermissionsExt, sync::Arc};
-        if std::env::var_os("ZUSE_INSTALL_FIXTURE_CHILD").is_none() {
-            let root = tempfile::tempdir().unwrap();
-            let bin = root.path().join("bin");
-            std::fs::create_dir(&bin).unwrap();
-            let script = match mode {
-                "success" => {
-                    "test -z \"$ZUSE_INSTALL_FIXTURE_CHILD\" && test -z \"$CLAUDECODE\" && printf '#!/bin/sh\\necho 99.0.0\\n' > \"$CODEX_EXECUTABLE\" && /bin/chmod +x \"$CODEX_EXECUTABLE\""
-                }
-                "failure" => "echo 'fixture failure api_key=private' >&2; exit 7",
-                "missing" => "exit 0",
-                "cancel" => "echo ready > \"$READY_FILE\"; sleep 60",
-                "npm" => "npm install -g @openai/codex",
-                _ => unreachable!(),
-            };
-            let test = format!("rpc::tests::installer_rpc_{mode}");
-            let output = tokio::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", &test, "--nocapture", "--include-ignored"])
-                .env("ZUSE_INSTALL_FIXTURE_CHILD", root.path())
-                .env("ZUSE_INSTALLER_COMMAND_CODEX", script)
-                .env("ZUSE_NO_LOGIN_SHELL", "1")
-                .env("HOME", root.path())
-                .env("XDG_CONFIG_HOME", root.path().join("config"))
-                .env("CODEX_EXECUTABLE", bin.join("codex"))
-                .env("CLAUDECODE", "nested-test")
-                .env("READY_FILE", root.path().join("ready"))
-                .env("npm_config_prefix", root.path())
-                .env("npm_config_cache", root.path().join("npm-cache"))
-                .env(
-                    "PATH",
-                    std::env::join_paths(
-                        std::iter::once(bin)
-                            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-                    )
-                    .unwrap(),
-                )
-                .output()
-                .await
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            println!("{}", String::from_utf8_lossy(&output.stdout));
-            return;
-        }
-        let root =
-            std::path::PathBuf::from(std::env::var_os("ZUSE_INSTALL_FIXTURE_CHILD").unwrap());
-        let registry = Arc::new(HarnessRegistry::new());
-        registry.register(Arc::new(zuse_providers::CodexHarness::new()));
-        registry.register(Arc::new(zuse_providers::ClaudeHarness::new()));
-        std::fs::create_dir_all(root.join("engine/agent-accounts")).unwrap();
-        std::fs::write(
-            root.join("engine/agent-accounts/claude-connection.json"),
-            r#"{"proxy":{"baseUrl":"http://127.0.0.1:9"}}"#,
-        )
-        .unwrap();
-        let core = crate::EngineCore::assemble(
-            &root.join("engine"),
-            registry.clone(),
-            HarnessId::Codex,
-            None,
-        )
-        .unwrap();
-        let rpc = core.rpc_service();
-        let params = serde_json::json!({"harness": "codex"});
-        assert!(!registry.descriptors()[0].installed);
-        assert_eq!(registry.descriptors()[0].enabled, Some(false));
-        let result = if mode == "cancel" {
-            let rpc = rpc.clone();
-            let task = tokio::spawn(async move {
-                rpc.handle(
-                    methods::INSTALL_HARNESS,
-                    serde_json::json!({"harness": "codex"}),
-                )
-                .await
-            });
-            tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                while !root.join("ready").exists() {
-                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                }
-            })
-            .await
-            .unwrap();
-            // A second service for the same device must share the in-flight guard.
-            let other = core.rpc_service();
-            assert!(
-                matches!(other.handle(methods::INSTALL_HARNESS, params.clone()).await, Err(RpcError::Failed(e)) if e == "already installing")
-            );
-            other.handle(methods::CANCEL_INSTALL, params).await.unwrap();
-            tokio::time::timeout(std::time::Duration::from_secs(5), task)
-                .await
-                .unwrap()
-                .unwrap()
-        } else {
-            rpc.handle(methods::INSTALL_HARNESS, params).await
-        };
-        match mode {
-            "success" | "npm" => {
-                let RpcReply::Value(value) = result.unwrap() else {
-                    panic!("expected descriptors");
-                };
-                let RpcReply::Value(listed) = rpc
-                    .handle(methods::LIST_HARNESSES, serde_json::json!({}))
-                    .await
-                    .unwrap()
-                else {
-                    panic!("expected descriptors");
-                };
-                assert_eq!(
-                    value, listed,
-                    "an install answers with the agents ListHarnesses lists"
-                );
-                let list: Vec<crate::registry::HarnessDescriptor> =
-                    serde_json::from_value(value).unwrap();
-                assert!(list.iter().any(|d| d.id == HarnessId::ClaudeProxy));
-                assert!(list[0].installed);
-                assert_eq!(list[0].enabled, Some(true));
-                assert!(list[0].can_install);
-                let path = root.join("bin/codex");
-                assert!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o111 != 0);
-                println!(
-                    "InstallHarness ({mode}): installed=false/enabled=false -> installed=true/enabled=true; {}",
-                    path.display()
-                );
-            }
-            "failure" => assert!(
-                matches!(result, Err(RpcError::Failed(e)) if e.contains("fixture failure") && e.contains("[REDACTED]") && !e.contains("private"))
-            ),
-            "missing" => assert!(
-                matches!(result, Err(RpcError::Failed(e)) if e.contains("installer finished but `codex` was not found on PATH"))
-            ),
-            "cancel" => {
-                assert!(matches!(result, Err(RpcError::Failed(e)) if e.contains("cancelled")));
-                assert!(registry.installs.begin(HarnessId::Codex).is_ok());
-            }
-            _ => unreachable!(),
-        }
-        assert!(forwardable(methods::CANCEL_INSTALL));
-        core.shutdown().await;
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn installer_rpc_success() {
-        installer_rpc_fixture("success").await;
-    }
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn installer_rpc_failure() {
-        installer_rpc_fixture("failure").await;
-    }
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn installer_rpc_missing() {
-        installer_rpc_fixture("missing").await;
-    }
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn installer_rpc_cancel() {
-        installer_rpc_fixture("cancel").await;
-    }
-    #[cfg(unix)]
-    #[tokio::test]
-    #[ignore = "downloads the official npm package into an isolated temporary prefix"]
-    async fn installer_rpc_npm() {
-        installer_rpc_fixture("npm").await;
-    }
 
     #[tokio::test]
     async fn explicit_install_rpc_verifies_archive_and_refreshes_descriptors() {
@@ -7810,11 +7083,6 @@ mod tests {
             .await
             .is_err()
         );
-        assert!(forwardable(methods::INSTALL_HARNESS));
-        assert_eq!(
-            forward_deadline(methods::INSTALL_HARNESS),
-            std::time::Duration::from_secs(15 * 60)
-        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -7901,24 +7169,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn antigravity_disable_does_not_launch_the_server() {
-        let registry = HarnessRegistry::new();
-        let executable = std::env::current_exe().unwrap();
-        registry.register(std::sync::Arc::new(
-            zuse_providers::AcpHarness::grok().with_executable(executable.clone()),
-        ));
-        registry.register(std::sync::Arc::new(
-            zuse_providers::AcpHarness::antigravity().with_executable(executable),
-        ));
-        registry.set_enabled(HarnessId::Antigravity, true).unwrap();
-
-        update_harness_enabled(&registry, HarnessId::Antigravity, false)
-            .await
-            .unwrap();
-        assert!(!registry.enabled_set().contains(&HarnessId::Antigravity));
-    }
-
-    #[tokio::test]
     async fn config_contract_rejects_stale_permissions_and_tracks_only_selected_configuration() {
         let temp = tempfile::tempdir().unwrap();
         let core = crate::EngineCore::assemble_with_profile(
@@ -8001,591 +7251,6 @@ mod tests {
             serde_json::json!({"chatId":"selected","missing":true})
         );
         core.sessions.shutdown().await;
-    }
-
-    #[test]
-    fn config_contract_routes_only_conditional_config_mutations() {
-        let conditional = serde_json::json!({"op":"setChatConfig","expectedConfig":{"deviceId":"remote","config":null}});
-        assert!(super::forwardable_request(methods::MUTATE, &conditional));
-        assert!(!super::forwardable_request(
-            methods::MUTATE,
-            &serde_json::json!({"op":"setChatConfig"})
-        ));
-        assert!(!super::forwardable_request(
-            methods::MUTATE,
-            &serde_json::json!({"op":"deleteChat","expectedConfig":{}})
-        ));
-    }
-
-    #[test]
-    fn list_models_force_is_optional_and_backward_compatible() {
-        let old: ListModelsParams =
-            serde_json::from_value(serde_json::json!({"harness":"codex"})).unwrap();
-        assert!(!old.force);
-        let forced: ListModelsParams =
-            serde_json::from_value(serde_json::json!({"harness":"codex","force":true})).unwrap();
-        assert!(forced.force);
-    }
-
-    /// Switch/Forget sends both id fields; accountId is authoritative.
-    #[test]
-    fn agent_account_params_accept_ui_shape() {
-        let p: AgentAccountParams = parse_params(serde_json::json!({
-            "id": "acct-1",
-            "accountId": "acct-1",
-            "harness": "claude-code",
-            "targetDeviceId": "dev-2",
-        }))
-        .expect("ui param shape");
-        assert_eq!(p.account_id, "acct-1");
-        assert_eq!(p.harness, HarnessId::ClaudeCode);
-    }
-
-    #[test]
-    fn sidebar_preferences_mutation_accepts_desktop_wire_shape() {
-        let p: MutateParams = parse_params(serde_json::json!({
-            "op": "changeSidebarPin",
-            "change": {"action":"move","sessionId":"chat-b","before":"chat-a","after":null},
-        }))
-        .expect("sidebar preferences params");
-        assert!(matches!(
-            p,
-            MutateParams::ChangeSidebarPin { change: zuse_protocol::SidebarPinChange::Move { session_id, before, .. } }
-                if session_id == "chat-b" && before.as_deref() == Some("chat-a")
-        ));
-    }
-
-    #[test]
-    fn local_device_is_not_forwardable() {
-        for method in [
-            methods::LOCAL_DEVICE,
-            methods::FOCUS_CHAT,
-            methods::ENGINE_INFO,
-            methods::ENGINE_READY,
-        ] {
-            assert!(!forwardable(method), "{method}");
-        }
-        assert!(forwardable(methods::QUEUE_COMMAND));
-        assert!(is_stream_method(methods::WATCH_WORKSPACE_FILES));
-        assert!(!is_stream_method(methods::READ_WORKSPACE_FILE));
-    }
-
-    #[test]
-    fn open_terminal_cwd_prefers_explicit_then_chat_then_space_then_home() {
-        let home = crate::repos::session_home_dir()
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
-        assert_eq!(
-            resolve_open_terminal_cwd(
-                Some("/proj".into()),
-                Some("/chat".into()),
-                Some("/space".into()),
-                std::path::Path::new("/scratch")
-            )
-            .unwrap(),
-            "/proj"
-        );
-        assert_eq!(
-            resolve_open_terminal_cwd(
-                None,
-                Some("/chat".into()),
-                Some("/space".into()),
-                std::path::Path::new("/scratch")
-            )
-            .unwrap(),
-            "/chat"
-        );
-        assert_eq!(
-            resolve_open_terminal_cwd(
-                Some("~".into()),
-                None,
-                Some("/space".into()),
-                std::path::Path::new("/scratch")
-            )
-            .unwrap(),
-            "/space",
-            "tilde is a fallback, not an override of the selected project"
-        );
-        assert_eq!(
-            resolve_open_terminal_cwd(
-                None,
-                None,
-                Some("/space".into()),
-                std::path::Path::new("/scratch")
-            )
-            .unwrap(),
-            "/space"
-        );
-        assert_eq!(
-            resolve_open_terminal_cwd(None, None, None, std::path::Path::new("/scratch")).unwrap(),
-            home
-        );
-        assert_eq!(
-            resolve_open_terminal_cwd(
-                Some("~".into()),
-                Some("/chat".into()),
-                None,
-                std::path::Path::new("/scratch")
-            )
-            .unwrap(),
-            "/chat"
-        );
-        assert_eq!(
-            resolve_open_terminal_cwd(
-                Some("  ".into()),
-                Some("/chat".into()),
-                None,
-                std::path::Path::new("/scratch")
-            )
-            .unwrap(),
-            "/chat"
-        );
-        assert_eq!(canvas_space_id("space-canvas:s1"), Some("s1"));
-        assert_eq!(canvas_space_id("space-canvas:"), None);
-        assert_eq!(canvas_space_id("chat-1"), None);
-    }
-
-    #[test]
-    fn tool_file_paths_keep_workspace_activity_only() {
-        assert_eq!(
-            tool_file_path(&ToolCall::EditFile {
-                path: "src/main.rs".into(),
-                old_string: None,
-                new_string: None,
-            }),
-            Some("src/main.rs")
-        );
-        assert_eq!(
-            tool_file_path(&ToolCall::Exec {
-                command: "cargo test".into(),
-            }),
-            None
-        );
-    }
-}
-
-#[cfg(test)]
-mod context_usage_tests {
-    use super::*;
-    use futures::StreamExt;
-    use std::sync::Arc;
-
-    #[tokio::test]
-    async fn opening_reset_shares_the_published_entries() {
-        let entries = Arc::new(vec![
-            serde_json::from_value(serde_json::json!({
-                "id": "turn", "role": "assistant", "createdAt": 0, "deviceId": "host",
-                "parts": [{"kind": "text", "id": "part", "text": "Unicode λ"}]
-            }))
-            .unwrap(),
-        ]);
-        let (_tx, rx) = watch::channel(crate::doc_host::TranscriptSnapshot {
-            entries: entries.clone(),
-            replay_baseline: Arc::new(zuse_doc::TranscriptBaseline::default()),
-        });
-        let doc = Arc::new(zuse_doc::SessionDoc::init("shared-opening").unwrap());
-        let mut stream = doc_message_updates(rx, doc);
-        let update = stream.next().await.unwrap();
-        let zuse_doc::TranscriptFrame::Reset { reset } = update.frame else {
-            panic!("expected full opening reset")
-        };
-        assert_eq!(
-            entries.as_ptr(),
-            reset.as_ptr(),
-            "opening must not clone the full transcript"
-        );
-        assert_eq!(update.replay_baseline.unwrap().entries.len(), 1);
-    }
-
-    #[tokio::test]
-    async fn replay_cutoff_travels_with_coalesced_backfill_and_live_content() {
-        use crate::doc_host::{DocHost, DocHostConfig};
-        use zuse_sync::chat_client::ChatDocSink;
-        let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(zuse_sync::DocsStore::open(dir.path()).unwrap());
-        let host = DocHost::new(
-            store.clone(),
-            DocHostConfig {
-                device_id: "viewer".into(),
-                default_harness: zuse_protocol::HarnessId::Mock,
-                edge: None,
-            },
-        );
-        let handle = host.open("replay-chat").unwrap();
-        let sink = crate::chat2_host::EngineChatSink::new(&handle.doc_arc(), store, "replay-chat")
-            .with_handle(Arc::downgrade(&handle));
-        let mut stream = doc_messages_stream(handle.watch_messages(), handle.doc_arc());
-        let first: zuse_doc::TranscriptUpdate =
-            serde_json::from_value(stream.next().await.unwrap()).unwrap();
-        assert!(first.replay_baseline.unwrap().entries.is_empty());
-
-        let source = zuse_doc::SessionDoc::init("replay-chat").unwrap();
-        let append = |id: &str| {
-            source
-                .push_message(&zuse_doc::SessionMessageEntry {
-                    id: id.into(),
-                    role: zuse_doc::MessageRole::Assistant,
-                    parts: vec![zuse_doc::MessagePart::Text {
-                        id: "text".into(),
-                        text: id.into(),
-                    }],
-                    created_at: 0,
-                    device_id: "writer".into(),
-                    status: Some(zuse_doc::MessageStatus::Streaming),
-                    continuation_of: None,
-                    duration_ms: None,
-                })
-                .unwrap()
-        };
-        append("cached");
-        sink.apply_checkpoint(&source.export_snapshot().unwrap(), 0)
-            .unwrap();
-        let checkpoint: zuse_doc::TranscriptUpdate = serde_json::from_value(
-            tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
-                .await
-                .unwrap()
-                .unwrap(),
-        )
-        .unwrap();
-        assert!(
-            checkpoint
-                .replay_baseline
-                .unwrap()
-                .entries
-                .contains_key("cached")
-        );
-
-        let version = source.doc().oplog_vv();
-        append("away");
-        sink.apply_replay_row(
-            &source
-                .doc()
-                .export(loro::ExportMode::updates(&version))
-                .unwrap(),
-            1,
-        );
-        let version = source.doc().oplog_vv();
-        append("live");
-        sink.apply_row(
-            &source
-                .doc()
-                .export(loro::ExportMode::updates(&version))
-                .unwrap(),
-            2,
-        );
-        // Neither the doc worker nor the RPC consumer ran between these
-        // imports. They must not flatten their different presentation origins.
-        let update: zuse_doc::TranscriptUpdate = serde_json::from_value(
-            tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
-                .await
-                .unwrap()
-                .unwrap(),
-        )
-        .unwrap();
-        let cutoff = update.replay_baseline.unwrap();
-        assert!(cutoff.entries.contains_key("away"));
-        assert!(!cutoff.entries.contains_key("live"));
-        let mut entries = vec![];
-        zuse_doc::apply_transcript_frame(&mut entries, checkpoint.frame).unwrap();
-        zuse_doc::apply_transcript_frame(&mut entries, update.frame).unwrap();
-        assert_eq!(entries.len(), 3);
-
-        let version = source.doc().oplog_vv();
-        append("next-live");
-        sink.apply_row(
-            &source
-                .doc()
-                .export(loro::ExportMode::updates(&version))
-                .unwrap(),
-            3,
-        );
-        let update: zuse_doc::TranscriptUpdate = serde_json::from_value(
-            tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
-                .await
-                .unwrap()
-                .unwrap(),
-        )
-        .unwrap();
-        assert!(
-            update.replay_baseline.is_none(),
-            "live updates must not resend the history watermark"
-        );
-        let mut reopened = doc_messages_stream(handle.watch_messages(), handle.doc_arc());
-        let opening: zuse_doc::TranscriptUpdate =
-            serde_json::from_value(reopened.next().await.unwrap()).unwrap();
-        assert_eq!(
-            opening.replay_baseline.unwrap().entries.len(),
-            4,
-            "reopening includes all existing content as history"
-        );
-        host.shutdown_workers().await;
-    }
-
-    #[tokio::test]
-    async fn replay_metadata_and_backfill_leave_interleaved_local_content_live() {
-        use crate::doc_host::{DocHost, DocHostConfig};
-        use zuse_sync::chat_client::ChatDocSink;
-        let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(zuse_sync::DocsStore::open(dir.path()).unwrap());
-        let host = DocHost::new(
-            store.clone(),
-            DocHostConfig {
-                device_id: "host".into(),
-                default_harness: zuse_protocol::HarnessId::Mock,
-                edge: None,
-            },
-        );
-        let handle = host.open("interleaved").unwrap();
-        let sink = crate::chat2_host::EngineChatSink::new(&handle.doc_arc(), store, "interleaved")
-            .with_handle(Arc::downgrade(&handle));
-        let mut stream = doc_messages_stream(handle.watch_messages(), handle.doc_arc());
-        stream.next().await.unwrap();
-        let source = zuse_doc::SessionDoc::init("interleaved").unwrap();
-        sink.apply_checkpoint(&source.export_snapshot().unwrap(), 0)
-            .unwrap();
-        let entry = |id: &str| zuse_doc::SessionMessageEntry {
-            id: id.into(),
-            role: zuse_doc::MessageRole::Assistant,
-            parts: vec![zuse_doc::MessagePart::Text {
-                id: "text".into(),
-                text: id.into(),
-            }],
-            created_at: 0,
-            device_id: "host".into(),
-            status: Some(zuse_doc::MessageStatus::Streaming),
-            continuation_of: None,
-            duration_ms: None,
-        };
-        handle.doc().push_message(&entry("local-before")).unwrap();
-        source.update_context_usage(Some(10), Some(100)).unwrap();
-        sink.apply_replay_row(&source.export_snapshot().unwrap(), 1);
-        let update: zuse_doc::TranscriptUpdate = serde_json::from_value(
-            tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
-                .await
-                .unwrap()
-                .unwrap(),
-        )
-        .unwrap();
-        assert!(
-            update.replay_baseline.is_none(),
-            "metadata must not reset ongoing live animations"
-        );
-        let mut entries = vec![];
-        zuse_doc::apply_transcript_frame(&mut entries, update.frame).unwrap();
-        assert_eq!(entries[0].id, "local-before");
-        let version = source.doc().oplog_vv();
-        source.push_message(&entry("historical")).unwrap();
-        handle.doc().push_message(&entry("local-between")).unwrap();
-        sink.apply_replay_row(
-            &source
-                .doc()
-                .export(loro::ExportMode::updates(&version))
-                .unwrap(),
-            2,
-        );
-        handle.doc().push_message(&entry("local-after")).unwrap();
-        let update: zuse_doc::TranscriptUpdate = serde_json::from_value(
-            tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
-                .await
-                .unwrap()
-                .unwrap(),
-        )
-        .unwrap();
-        let baseline = update.replay_baseline.unwrap();
-        assert_eq!(baseline.entries.len(), 1);
-        assert!(baseline.entries.contains_key("historical"));
-        zuse_doc::apply_transcript_frame(&mut entries, update.frame).unwrap();
-        assert_eq!(entries.len(), 4);
-        host.shutdown_workers().await;
-    }
-
-    #[tokio::test]
-    async fn replay_preserves_each_watchers_opening_cutoff_without_consuming_live_text() {
-        use crate::doc_host::{DocHost, DocHostConfig};
-        use zuse_sync::chat_client::ChatDocSink;
-        let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(zuse_sync::DocsStore::open(dir.path()).unwrap());
-        let host = DocHost::new(
-            store.clone(),
-            DocHostConfig {
-                device_id: "viewer".into(),
-                default_harness: zuse_protocol::HarnessId::Mock,
-                edge: None,
-            },
-        );
-        let handle = host.open("cached-replay").unwrap();
-        let sink =
-            crate::chat2_host::EngineChatSink::new(&handle.doc_arc(), store, "cached-replay")
-                .with_handle(Arc::downgrade(&handle));
-        let source = zuse_doc::SessionDoc::init("cached-replay").unwrap();
-        let mut writer = zuse_doc::SegmentWriter::begin(&source, "reply", "host", 0).unwrap();
-        let text = |id: &str, value: &str| zuse_doc::MessagePart::Text {
-            id: id.into(),
-            text: value.into(),
-        };
-        let cached = text("body", "café histórico");
-        writer.sync(&[cached.clone()]).unwrap();
-        sink.apply_checkpoint(&source.export_snapshot().unwrap(), 0)
-            .unwrap();
-        // Cached content exists before the first watcher and never enters
-        // the changed-parts tracker. It may not have been painted yet.
-        let mut first = doc_messages_stream(handle.watch_messages(), handle.doc_arc());
-        let opening: zuse_doc::TranscriptUpdate =
-            serde_json::from_value(first.next().await.unwrap()).unwrap();
-        assert_eq!(
-            opening.replay_baseline.unwrap().entries["reply"]["body"],
-            "café histórico".len()
-        );
-
-        let live = text("body", "café histórico y nuevo");
-        writer.sync(&[live.clone()]).unwrap();
-        sink.apply_row(&source.export_snapshot().unwrap(), 1);
-        let update: zuse_doc::TranscriptUpdate = serde_json::from_value(
-            tokio::time::timeout(std::time::Duration::from_secs(2), first.next())
-                .await
-                .unwrap()
-                .unwrap(),
-        )
-        .unwrap();
-        assert!(update.replay_baseline.is_none());
-        // A later subscriber sees a longer historical prefix, but must not
-        // change the first subscriber's ongoing live animation.
-        let mut second = doc_messages_stream(handle.watch_messages(), handle.doc_arc());
-        let opening: zuse_doc::TranscriptUpdate =
-            serde_json::from_value(second.next().await.unwrap()).unwrap();
-        assert_eq!(
-            opening.replay_baseline.unwrap().entries["reply"]["body"],
-            "café histórico y nuevo".len()
-        );
-
-        let mut parts = vec![live];
-        for ix in 0..2 {
-            let id = format!("recovered-{ix}");
-            parts.push(text(&id, "otro bloque histórico"));
-            writer.sync(&parts).unwrap();
-            sink.apply_replay_row(&source.export_snapshot().unwrap(), 2 + ix);
-            for (stream, expected) in [
-                (&mut first, "café histórico".len()),
-                (&mut second, "café histórico y nuevo".len()),
-            ] {
-                let update: zuse_doc::TranscriptUpdate = serde_json::from_value(
-                    tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
-                        .await
-                        .unwrap()
-                        .unwrap(),
-                )
-                .unwrap();
-                let baseline = update.replay_baseline.unwrap();
-                assert_eq!(
-                    baseline.entries["reply"].get("body"),
-                    Some(&expected),
-                    "replay must retain this watcher's opening cutoff, excluding later live bytes"
-                );
-                assert_eq!(
-                    baseline.entries["reply"][&id],
-                    "otro bloque histórico".len()
-                );
-                assert_eq!(baseline.entries["reply"].len(), 2 + ix as usize);
-            }
-        }
-        host.shutdown_workers().await;
-    }
-
-    #[tokio::test]
-    async fn reopening_rearms_history_for_previously_live_text() {
-        use crate::doc_host::{DocHost, DocHostConfig};
-        use zuse_sync::chat_client::ChatDocSink;
-        let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(zuse_sync::DocsStore::open(dir.path()).unwrap());
-        let host = DocHost::new(
-            store.clone(),
-            DocHostConfig {
-                device_id: "viewer".into(),
-                default_harness: zuse_protocol::HarnessId::Mock,
-                edge: None,
-            },
-        );
-        let handle = host.open("reopen").unwrap();
-        let sink = crate::chat2_host::EngineChatSink::new(&handle.doc_arc(), store, "reopen")
-            .with_handle(Arc::downgrade(&handle));
-        let source = zuse_doc::SessionDoc::init("reopen").unwrap();
-        let mut writer = zuse_doc::SegmentWriter::begin(&source, "reply", "host", 0).unwrap();
-        let part = |text: &str| zuse_doc::MessagePart::Text {
-            id: "body".into(),
-            text: text.into(),
-        };
-        let mut stream = doc_messages_stream(handle.watch_messages(), handle.doc_arc());
-        stream.next().await.unwrap();
-        writer.sync(&[part("live")]).unwrap();
-        sink.apply_row(&source.export_snapshot().unwrap(), 1);
-        let _: serde_json::Value =
-            tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
-                .await
-                .unwrap()
-                .unwrap();
-        drop(stream);
-        // No unwatched commit clears provenance before the new attach.
-        let mut stream = doc_messages_stream(handle.watch_messages(), handle.doc_arc());
-        stream.next().await.unwrap();
-        writer.sync(&[part("live plus recovered")]).unwrap();
-        sink.apply_replay_row(&source.export_snapshot().unwrap(), 2);
-        let update: zuse_doc::TranscriptUpdate = serde_json::from_value(
-            tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
-                .await
-                .unwrap()
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            update.replay_baseline.unwrap().entries["reply"]["body"],
-            "live plus recovered".len()
-        );
-        host.shutdown_workers().await;
-    }
-
-    #[tokio::test]
-    async fn context_only_commits_reach_remote_watch_and_reconnect() {
-        let host = zuse_doc::SessionDoc::init("context-chat").unwrap();
-        host.update_context_usage(Some(42000), Some(200000))
-            .unwrap();
-        // The viewing engine reads a replicated document, with no harness process.
-        let remote = Arc::new(zuse_doc::SessionDoc::from_doc(loro::LoroDoc::new()));
-        remote
-            .doc()
-            .import(&host.export_snapshot().unwrap())
-            .unwrap();
-        let (tx, rx) = watch::channel(crate::doc_host::TranscriptSnapshot::default());
-        let mut stream = doc_messages_stream(rx, remote.clone());
-        let first = stream.next().await.unwrap();
-        assert_eq!(first["contextUsage"]["tokens"], 42000);
-        assert!(first.get("reset").is_some());
-        let version = host.doc().oplog_vv();
-        host.update_context_usage(Some(0), None).unwrap();
-        remote
-            .doc()
-            .import(
-                &host
-                    .doc()
-                    .export(loro::ExportMode::updates(&version))
-                    .unwrap(),
-            )
-            .unwrap();
-        tx.send_replace(crate::doc_host::TranscriptSnapshot::default());
-        let update = tokio::time::timeout(std::time::Duration::from_secs(1), stream.next())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(update["contextUsage"]["tokens"], 0);
-        assert_eq!(update["contextUsage"]["window"], 200000);
-        let mut reconnect = doc_messages_stream(tx.subscribe(), remote.clone());
-        assert_eq!(
-            reconnect.next().await.unwrap()["contextUsage"],
-            update["contextUsage"]
-        );
-        remote.clear_context_usage().unwrap();
-        tx.send_replace(crate::doc_host::TranscriptSnapshot::default());
-        assert!(stream.next().await.unwrap()["contextUsage"].is_null());
     }
 }
 

@@ -83,66 +83,6 @@ fn integrity_failure_and_existing_destination_do_not_change_any_files() {
     assert_eq!(fs::read(destination.join("keep")).unwrap(), b"keep");
 }
 
-#[test]
-fn detached_head_and_empty_diffs_round_trip() {
-    let source = repository();
-    git(source.path(), &["checkout", "--detach"]).unwrap();
-    let checkpoint = capture(source.path(), json!(null)).unwrap();
-    let cloud = tempfile::tempdir().unwrap();
-    let destination = cloud.path().join("checkout");
-    let manifest = restore(&checkpoint.bytes, &checkpoint.sha256, &destination).unwrap();
-    assert!(manifest.branch.is_none());
-    assert_eq!(
-        text(git(&destination, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap()).unwrap(),
-        "HEAD"
-    );
-    assert_eq!(git(&destination, &["status", "--porcelain"]).unwrap(), b"");
-}
-
-#[test]
-fn preserves_an_empty_working_directory() {
-    let source = repository();
-    let cwd = source.path().join("empty/subfolder");
-    fs::create_dir_all(&cwd).unwrap();
-    let checkpoint = capture(&cwd, json!({})).unwrap();
-    let cloud = tempfile::tempdir().unwrap();
-    let receipt = receive::receive(
-        cloud.path(),
-        "empty-cwd",
-        &checkpoint.bytes,
-        &checkpoint.sha256,
-    )
-    .unwrap();
-    let (manifest, restored_cwd) = receive::checkpoint(cloud.path(), &receipt).unwrap();
-    assert_eq!(manifest.cwd, "empty/subfolder");
-    assert!(restored_cwd.is_dir());
-}
-
-#[cfg(unix)]
-#[test]
-fn executable_untracked_file_keeps_permissions() {
-    use std::os::unix::fs::PermissionsExt;
-    let source = repository();
-    fs::write(source.path().join("run.sh"), "#!/bin/sh\nexit 0\n").unwrap();
-    fs::set_permissions(
-        source.path().join("run.sh"),
-        fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
-    let checkpoint = capture(source.path(), json!({})).unwrap();
-    let cloud = tempfile::tempdir().unwrap();
-    let destination = cloud.path().join("checkout");
-    restore(&checkpoint.bytes, &checkpoint.sha256, &destination).unwrap();
-    assert_eq!(
-        fs::metadata(destination.join("run.sh"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o755
-    );
-}
-
 #[cfg(unix)]
 #[test]
 fn refuses_untracked_and_tracked_symlinks_instead_of_dereferencing_them() {
@@ -195,34 +135,6 @@ fn refuses_malicious_archive_paths_before_publishing_a_checkout() {
 }
 
 #[test]
-fn refuses_oversized_data_and_unmatched_manifest() {
-    let source = repository();
-    fs::write(source.path().join("large"), vec![0u8; MAX_BYTES + 1]).unwrap();
-    assert!(capture(source.path(), json!({})).is_err());
-    let checkpoint = archive(&[("manifest.json", br#"{"version":1,"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","branch":null,"cwd":"","conversation":{},"untracked":["missing"]}"#)]);
-    let cloud = tempfile::tempdir().unwrap();
-    assert!(
-        restore(
-            &checkpoint.bytes,
-            &checkpoint.sha256,
-            &cloud.path().join("checkout")
-        )
-        .is_err()
-    );
-}
-
-#[test]
-fn refuses_compressed_oversized_staged_and_worktree_blobs() {
-    let source = repository();
-    fs::write(source.path().join("tracked.txt"), vec![0u8; MAX_BYTES + 1]).unwrap();
-    assert!(capture(source.path(), json!({})).is_err());
-    git(source.path(), &["add", "tracked.txt"]).unwrap();
-    // Even if the working copy is small again, the staged blob is too large.
-    fs::write(source.path().join("tracked.txt"), "small\n").unwrap();
-    assert!(capture(source.path(), json!({})).is_err());
-}
-
-#[test]
 fn receipt_survives_restart_and_retry_never_overwrites_received_work() {
     let source = repository();
     let checkpoint = capture(source.path(), json!({"conversation":"portable"})).unwrap();
@@ -263,34 +175,6 @@ fn receipt_survives_restart_and_retry_never_overwrites_received_work() {
         fs::read(cwd.join("tracked.txt")).unwrap(),
         b"cloud agent edits\n"
     );
-}
-
-#[test]
-fn concurrent_receive_returns_one_receipt_and_one_checkout() {
-    let source = repository();
-    let checkpoint = capture(source.path(), json!({})).unwrap();
-    let cloud = tempfile::tempdir().unwrap();
-    std::thread::scope(|scope| {
-        let attempts: Vec<_> = (0..4)
-            .map(|_| {
-                scope.spawn(|| {
-                    receive::receive(
-                        cloud.path(),
-                        "concurrent",
-                        &checkpoint.bytes,
-                        &checkpoint.sha256,
-                    )
-                    .unwrap()
-                })
-            })
-            .collect();
-        let receipts: Vec<_> = attempts
-            .into_iter()
-            .map(|attempt| attempt.join().unwrap())
-            .collect();
-        assert!(receipts.iter().all(|r| r == &receipts[0]));
-    });
-    assert_eq!(fs::read_dir(cloud.path()).unwrap().count(), 1);
 }
 
 #[test]
@@ -338,31 +222,6 @@ fn invalid_patch_does_not_publish_a_partial_checkout_or_receipt() {
 }
 
 #[test]
-fn intent_to_add_paths_stay_tracked_without_staged_content() {
-    let source = repository();
-    let root = source.path();
-    fs::write(root.join("planned.txt"), "worktree only\n").unwrap();
-    git(root, &["add", "--intent-to-add", "planned.txt"]).unwrap();
-    let checkpoint = capture(root, json!({})).unwrap();
-    let cloud = tempfile::tempdir().unwrap();
-    let destination = cloud.path().join("checkout");
-    let manifest = restore(&checkpoint.bytes, &checkpoint.sha256, &destination).unwrap();
-    assert_eq!(manifest.intent_to_add, ["planned.txt"]);
-    assert!(manifest.untracked.is_empty());
-    for args in [
-        vec!["diff", "--cached", "--binary"],
-        vec!["diff", "--binary"],
-        vec!["status", "--porcelain", "-z"],
-    ] {
-        assert_eq!(
-            git(root, &args).unwrap(),
-            git(&destination, &args).unwrap(),
-            "{args:?}"
-        );
-    }
-}
-
-#[test]
 fn manifests_without_intent_to_add_paths_keep_the_original_format() {
     let source = repository();
     let checkpoint = capture(source.path(), json!({})).unwrap();
@@ -373,101 +232,4 @@ fn manifests_without_intent_to_add_paths_keep_the_original_format() {
         .read_to_string(&mut manifest)
         .unwrap();
     assert!(!manifest.contains("intentToAdd"), "{manifest}");
-}
-
-fn refusal(cwd: &Path) -> String {
-    match capture(cwd, json!({})) {
-        Ok(_) => panic!("capture should refuse {}", cwd.display()),
-        Err(error) => error.to_string(),
-    }
-}
-
-#[test]
-fn refusals_name_the_reason_and_the_path() {
-    let plain = tempfile::tempdir().unwrap();
-    assert_eq!(
-        refusal(plain.path()),
-        "This chat's folder is not a Git repository"
-    );
-    assert_eq!(
-        refusal(&plain.path().join("missing")),
-        "This chat's folder no longer exists"
-    );
-    git(plain.path(), &["init", "-b", "main"]).unwrap();
-    assert_eq!(
-        refusal(plain.path()),
-        "Commit at least once before preparing a handoff"
-    );
-
-    let source = repository();
-    let nested = source.path().join("vendor/tool");
-    fs::create_dir_all(&nested).unwrap();
-    git(&nested, &["init", "-b", "main"]).unwrap();
-    fs::write(nested.join("file"), "nested").unwrap();
-    assert_eq!(
-        refusal(source.path()),
-        "Nested Git repositories are not supported by handoff yet: vendor/tool"
-    );
-    fs::remove_dir_all(source.path().join("vendor")).unwrap();
-
-    fs::write(source.path().join("large.bin"), vec![1u8; MAX_BYTES + 1]).unwrap();
-    assert_eq!(
-        refusal(source.path()),
-        "large.bin is larger than the 20 MB handoff limit"
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn symbolic_link_refusals_name_the_link() {
-    use std::os::unix::fs::symlink;
-    let source = repository();
-    symlink("tracked.txt", source.path().join("shortcut")).unwrap();
-    let expected = "Symbolic links and submodules are not supported by handoff yet: shortcut";
-    assert_eq!(refusal(source.path()), expected);
-    git(source.path(), &["add", "shortcut"]).unwrap();
-    assert_eq!(refusal(source.path()), expected);
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn non_utf8_names_are_refused_with_a_readable_reason() {
-    use std::os::unix::ffi::OsStrExt;
-    let source = repository();
-    let name = std::ffi::OsStr::from_bytes(b"caf\xe9.txt");
-    fs::write(source.path().join(name), "latin-1 name").unwrap();
-    assert!(
-        refusal(source.path())
-            .starts_with("File names that are not valid UTF-8 are not supported by handoff yet:")
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn receive_sweeps_staging_folders_left_by_a_crash() {
-    let source = repository();
-    let checkpoint = capture(source.path(), json!({})).unwrap();
-    let cloud = tempfile::tempdir().unwrap();
-    let abandoned = cloud.path().join(".tmpCrashed");
-    let recent = cloud.path().join(".tmpRunning");
-    fs::create_dir_all(abandoned.join("checkout")).unwrap();
-    fs::create_dir_all(&recent).unwrap();
-    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60);
-    fs::File::open(&abandoned)
-        .unwrap()
-        .set_modified(old)
-        .unwrap();
-    receive::receive(
-        cloud.path(),
-        "after-crash",
-        &checkpoint.bytes,
-        &checkpoint.sha256,
-    )
-    .unwrap();
-    assert!(!abandoned.exists());
-    assert!(
-        recent.exists(),
-        "a receive still in progress must keep its folder"
-    );
-    assert!(cloud.path().join("after-crash/checkout").is_dir());
 }

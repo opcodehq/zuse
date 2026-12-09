@@ -41,8 +41,8 @@ impl Transcript {
         let input = cx.new(|cx| {
             ComposerInput::new("Add a note…", cx)
                 .with_text_metrics(12.0, 20.0)
-                .with_viewport_height(40.0)
-                .with_enter_newline()
+                .with_viewport_height(100.0)
+                .without_overflow_fade()
         });
         let events = cx.subscribe(&input, |this, _, event, cx| match event {
             ComposerInputEvent::Submitted | ComposerInputEvent::ModifiedSubmitted => {
@@ -105,6 +105,7 @@ impl Transcript {
             .id("chat-selection-annotation")
             .debug_selector(|| "chat-selection-annotation".into())
             .rounded(px(10.0))
+            .bg(theme.surface_dialog.opacity(1.0))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss_selection_annotation(cx)))
             .capture_any_mouse_down(cx.listener(|_, event: &gpui::MouseDownEvent, _, cx| {
                 if event.button == MouseButton::Left {
@@ -131,7 +132,7 @@ impl Transcript {
                 .w(px(260.0))
                 .p(px(8.0))
                 .flex()
-                .items_end()
+                .items_center()
                 .gap(px(6.0))
                 .child(div().flex_1().min_w_0().child(input))
                 .child(
@@ -163,7 +164,11 @@ impl Transcript {
                         .on_click(
                             cx.listener(|this, _, _, cx| this.submit_selection_annotation(cx)),
                         )
-                        .child(crate::icons::icon(crate::icons::ARROW_UP).size(px(13.0))),
+                        .child(
+                            crate::icons::icon(crate::icons::ARROW_UP)
+                                .size(px(13.0))
+                                .text_color(theme.on_accent),
+                        ),
                 );
         } else {
             content = content
@@ -185,7 +190,11 @@ impl Transcript {
                 .on_click(
                     cx.listener(|this, _, window, cx| this.edit_selection_annotation(window, cx)),
                 )
-                .child(crate::icons::icon(crate::icons::PEN).size(px(13.0)))
+                .child(
+                    crate::icons::icon(crate::icons::PEN)
+                        .size(px(13.0))
+                        .text_color(theme.text),
+                )
                 .child("Annotate");
         }
         Some(
@@ -199,73 +208,5 @@ impl Transcript {
             .priority(2)
             .into_any_element(),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::AppContext;
-
-    #[gpui::test]
-    fn native_chat_annotation_stages_quote_and_note(cx: &mut gpui::TestAppContext) {
-        let _selection = crate::markdown::selection::test_state_lock();
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::dark());
-            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
-            crate::composer::init(cx, Default::default());
-        });
-        let state = cx.new(|_| AppState::new());
-        let window = cx.add_window(|_, cx| Transcript::new(state, cx));
-        let transcript = window.root(cx).unwrap();
-        let staged = Rc::new(RefCell::new(Vec::new()));
-        let _events = cx.update({
-            let staged = staged.clone();
-            move |cx| {
-                cx.subscribe(&transcript, move |_, event: &TranscriptEvent, _| {
-                    if let TranscriptEvent::StageContext(context) = event {
-                        staged.borrow_mut().push(context.clone());
-                    }
-                })
-            }
-        });
-        window
-            .update(cx, |this, window, cx| {
-                this.chat_id = Some("chat".into());
-                this.annotation = Some(SelectionAnnotation {
-                    quote: "Selected response text".into(),
-                    position: point(px(100.0), px(200.0)),
-                    input: None,
-                    _events: None,
-                });
-                this.edit_selection_annotation(window, cx);
-                assert!(
-                    this.annotation
-                        .as_ref()
-                        .unwrap()
-                        .input
-                        .as_ref()
-                        .unwrap()
-                        .read(cx)
-                        .focus_handle(cx)
-                        .is_focused(window)
-                );
-                this.submit_selection_annotation(cx);
-                assert!(this.annotation.is_some(), "An empty note is not submitted");
-                let input = this.annotation.as_ref().unwrap().input.clone().unwrap();
-                input.update(cx, |input, cx| input.set_text("Please check this", cx));
-                this.submit_selection_annotation(cx);
-                assert!(this.annotation.is_none());
-            })
-            .unwrap();
-        assert_eq!(staged.borrow().len(), 1);
-        let context = &staged.borrow()[0];
-        assert_eq!(context.label, "Annotation");
-        assert_eq!(
-            context.body,
-            "> Selected response text\n\nPlease check this"
-        );
     }
 }

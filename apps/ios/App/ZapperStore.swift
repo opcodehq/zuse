@@ -256,6 +256,7 @@ struct UnconfirmedZapperCommand: Identifiable, Equatable {
   /// throws a message to show in the New Zapper sheet. The draft's ID and command are fixed,
   /// so retrying after an unconfirmed answer resends the same envelope.
   func create(_ draft: ZapperDraft) async throws -> String {
+    try await AIConsent.shared.require()
     if preview {
       guard let config = draft.config(homeDeviceID: "preview-mac", repositoryDeviceID: "") else {
         throw ClientError("Add a name, project and model first.")
@@ -306,6 +307,9 @@ struct UnconfirmedZapperCommand: Identifiable, Equatable {
 
   private func send(_ command: ZapperCommand, label: String) async -> Bool {
     let id = command.zapperId
+    if command.action.sharesWithAI {
+      guard await AIConsent.shared.request() else { return false }
+    }
     guard busy[id] == nil else { return false }
     busy[id] = label
     defer { busy.removeValue(forKey: id) }

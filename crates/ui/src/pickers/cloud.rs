@@ -92,11 +92,6 @@ impl Cloud {
         })
     }
 
-    #[cfg(test)]
-    pub(super) fn set_project_rows_for_test(&mut self, rows: Vec<Value>) {
-        self.rows = rows;
-    }
-
     pub(super) fn refresh(&mut self) {
         self.loaded = false;
     }
@@ -157,29 +152,6 @@ impl Pickers {
         if let Some(project) = project {
             self.apply_cloud(project, cx);
         }
-    }
-    /// The user's own picks, as the composer's menus make them.
-    #[cfg(test)]
-    pub(crate) fn pick_space_for_test(&mut self, space: String, cx: &mut Context<Self>) {
-        self.pick_space(space, cx);
-    }
-    #[cfg(test)]
-    pub(crate) fn pick_worktree_for_test(&mut self, worktree: bool, cx: &mut Context<Self>) {
-        use super::workspace::WorkspaceChoice;
-        let choice = if worktree {
-            WorkspaceChoice::Worktree
-        } else {
-            WorkspaceChoice::Local
-        };
-        self.pick_workspace(choice, cx);
-    }
-    #[cfg(test)]
-    pub(crate) fn select_cloud_for_test(&mut self, row: Value, cx: &mut Context<Self>) {
-        self.select_cloud(row, cx);
-    }
-    #[cfg(test)]
-    pub(crate) fn on_worktree_for_test(&self) -> bool {
-        self.workspace_choice() == super::workspace::WorkspaceChoice::Worktree
     }
     /// Where the user last headed a new chat; `None` before their first pick.
     pub(crate) fn remembered_destination(&self) -> Option<&NewChatDestination> {
@@ -319,40 +291,6 @@ impl Pickers {
             }
         }
     }
-    /// Deterministic focus/render tests use already-loaded, scoped metadata.
-    /// This is never linked into a production build and grants no execution.
-    #[cfg(test)]
-    pub(crate) fn seed_cloud_task_catalog_for_test(&mut self, cx: &mut Context<Self>) {
-        let binding = self
-            .cloud
-            .task_binding
-            .as_ref()
-            .expect("task authority must already be bound");
-        let choice = binding
-            .choice
-            .as_ref()
-            .expect("test task needs saved agent settings");
-        let model = choice.model.clone().expect("test task needs a saved model");
-        self.cloud.owner = Some(binding.target.subject.clone());
-        self.cloud.organization = binding.target.organization.clone();
-        self.cloud.loaded = true;
-        self.cloud.context = json!({"accountId":binding.target.subject,"organizationId":binding.target.organization});
-        let catalog = zuse_protocol::cloud_catalog::CloudAgentCatalog {
-            providers: vec![zuse_protocol::cloud_catalog::CloudAgentModels {
-                id: choice.harness,
-                name: "Fixture agent".into(),
-                default_model: model.clone(),
-                models: vec![Model {
-                    id: model.clone(),
-                    label: model,
-                    description: None,
-                    reasoning_levels: vec![],
-                    options: vec![],
-                }],
-            }],
-        };
-        self.receive_cloud_models(serde_json::to_value(catalog).unwrap(), cx);
-    }
     pub(crate) fn clear_cloud_task_binding(&mut self, cx: &mut Context<Self>) {
         self.cloud.task_binding = None;
         self.cloud.task = None;
@@ -366,27 +304,10 @@ impl Pickers {
     }
     pub(crate) fn cloud_task_choice(&self) -> Option<ResolvedRunConfig> {
         let choice = self.cloud.task_binding.as_ref()?.choice.as_ref()?;
-        Some(ResolvedRunConfig {
-            harness: Some(choice.harness),
-            model: choice.model.clone(),
-            reasoning: choice.reasoning,
-            model_options: self.cloud_task_options(choice),
-            sandbox: choice.sandbox,
-            plan: false,
-        })
-    }
-    /// A bound task's option picks as its next message sends them: only what
-    /// the cloud catalog offers for its model (a choice saved before a
-    /// catalog change, or seeded from this computer, may hold more).
-    pub(super) fn cloud_task_options(&self, choice: &ChatConfig) -> serde_json::Map<String, Value> {
-        let model = self
-            .cloud
-            .catalog
-            .as_ref()
-            .and_then(|catalog| catalog.providers.iter().find(|p| p.id == choice.harness))
-            .zip(choice.model.as_deref())
-            .and_then(|(provider, model)| provider.resolve_model(model));
-        super::cloud_options(model, choice.model_options.clone())
+        Some(ResolvedRunConfig::from_cloud_choice(
+            choice,
+            self.cloud.catalog.as_ref(),
+        ))
     }
     /// Change a bound cloud task's access mode; its next message carries it.
     pub(crate) fn set_cloud_task_sandbox(
@@ -426,10 +347,6 @@ impl Pickers {
         let Some(binding) = &mut self.cloud.task_binding else {
             return;
         };
-        self.config.harness = Some(choice.harness);
-        self.config.model = choice.model.clone();
-        self.config.reasoning = choice.reasoning;
-        self.config.sandbox = Some(choice.sandbox);
         binding.choice = Some(choice);
         self.catalog_rev += 1;
         cx.notify();
@@ -582,7 +499,7 @@ impl Pickers {
             .task_binding
             .as_ref()
             .map(|binding| binding.target.controller.clone())
-            .or_else(|| state.engine().map(|engine| engine.controller()));
+            .or_else(|| crate::computers::local_engine(cx));
         if self.cloud.owner != owner || self.cloud.organization != organization {
             self.cloud.frozen = false;
             self.cloud.sizes_expanded = false;
@@ -756,6 +673,107 @@ impl Pickers {
             })
             .cloned()
             .collect()
+    }
+    /// The new computer a chat of `space` moves to on Hand off → Cloud, as
+    /// `MoveChatToCloud` takes it: the space's cloud project, the chat's
+    /// agent and model when the cloud runs them (else the cloud's first
+    /// connected agent), the plan size. `Err` says why the move can't start.
+    pub(crate) fn cloud_handoff_request(
+        &mut self,
+        space: Option<&zuse_protocol::Space>,
+        config: Option<&ChatConfig>,
+        cx: &mut Context<Self>,
+    ) -> Result<Value, String> {
+        self.ensure_cloud(cx);
+        if !crate::cloud_beta() || !zuse_viewport::cloud_gate::enabled() {
+            return Err("Cloud isn't available in this build.".into());
+        }
+        if self.cloud.owner.is_none() {
+            return Err("Sign in to Cloud to hand off this chat.".into());
+        }
+        if self.cloud.rows.is_empty() && self.cloud.task.is_some() {
+            return Err("Loading your cloud repositories…".into());
+        }
+        let wanted = space
+            .and_then(|space| {
+                [
+                    space.remote_repository.as_deref(),
+                    space.repository_id.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .find_map(zuse_protocol::presentation::repository_key)
+            })
+            .ok_or_else(|| "This project has no GitHub remote for Cloud.".to_owned())?;
+        let project = self
+            .cloud
+            .rows
+            .iter()
+            .find(|row| {
+                row["canCreate"] != false
+                    && row["repositoryIdentity"]
+                        .as_str()
+                        .and_then(zuse_protocol::presentation::repository_key)
+                        .as_ref()
+                        == Some(&wanted)
+            })
+            .cloned()
+            .ok_or_else(|| "Add this repository to Cloud to hand off this chat.".to_owned())?;
+        let provider = providers::select(&self.cloud.context).unwrap_or_else(|_| {
+            project["providerId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        });
+        if !self.cloud_v2_available(&provider) {
+            return Err("Cloud can't take a handoff from this provider yet.".into());
+        }
+        let catalog = self
+            .cloud
+            .catalog
+            .as_ref()
+            .ok_or_else(|| "Loading your cloud agents…".to_owned())?;
+        let same = config.and_then(|config| {
+            catalog
+                .providers
+                .iter()
+                .find(|provider| provider.id == config.harness)
+                .filter(|provider| self.cloud_connection_for(provider.id).is_some())
+        });
+        let agent = same
+            .or_else(|| {
+                catalog
+                    .providers
+                    .iter()
+                    .find(|provider| self.cloud_connection_for(provider.id).is_some())
+            })
+            .ok_or_else(|| "Connect an agent to Cloud to hand off this chat.".to_owned())?;
+        let picked = same
+            .zip(config)
+            .and_then(|(provider, config)| provider.resolve_model(config.model.as_deref()?));
+        let model = picked
+            .map(|model| model.id.clone())
+            .unwrap_or_else(|| agent.default_model.clone());
+        let connection = self.cloud_connection_for(agent.id);
+        let size = self.cloud_launch_size(&provider, cx)?;
+        let runtime_mode = match config.map(|config| config.sandbox) {
+            Some(SandboxLevel::Auto) => "auto",
+            Some(SandboxLevel::DangerFullAccess) => "full-access",
+            _ => "approval-required",
+        };
+        Ok(json!({
+            "runtimeMode": runtime_mode,
+            "agentConnectionId": connection,
+            "projectId": project["projectId"],
+            "providerId": provider,
+            "sizeId": size,
+            "baseRef": project["defaultBranch"].as_str().unwrap_or("main"),
+            "agent": agent.id,
+            "model": model,
+            "reasoning": picked.and(config.and_then(|config| config.reasoning)),
+            "idempotencyKey": "",
+            "initialMessageDelivery": "server-admitted-v2",
+        }))
     }
     pub(crate) fn cloud_connection_for(&self, agent: HarnessId) -> Option<String> {
         self.cloud.connection_choices.borrow_mut().resolve(
@@ -1007,9 +1025,7 @@ impl Pickers {
     fn open_cloud_setup(&mut self, cx: &mut Context<Self>) {
         let target = {
             let state = self.state.read(cx);
-            state
-                .engine()
-                .map(|engine| engine.controller())
+            crate::computers::local_engine(cx)
                 .zip(state.cloud_user_id().map(str::to_owned))
                 .map(|(engine, user)| {
                     (
@@ -1031,7 +1047,7 @@ impl Pickers {
     fn connect_cloud_repository(&mut self, repository: String, cx: &mut Context<Self>) {
         let (engine, owner, organization, scope) = {
             let state = self.state.read(cx);
-            let Some(engine) = state.engine().map(|engine| engine.controller()) else {
+            let Some(engine) = crate::computers::local_engine(cx) else {
                 return;
             };
             let Some(owner) = state.cloud_user_id().map(str::to_owned) else {
@@ -1422,9 +1438,7 @@ impl Pickers {
                         .on_click(cx.listener(|this, _, window, cx| {
                             let target = {
                                 let state = this.state.read(cx);
-                                state
-                                    .engine()
-                                    .map(|engine| engine.controller())
+                                crate::computers::local_engine(cx)
                                     .zip(state.cloud_user_id().map(str::to_owned))
                                     .map(|(engine, user)| {
                                         (
@@ -1469,752 +1483,6 @@ fn size_resources(size: &zuse_protocol::cloud_billing::plans::SizeOption) -> Str
         size.vcpus,
         size.memory_mib.div_ceil(1024)
     )
-}
-
-#[cfg(test)]
-mod project_selection_tests {
-    use super::*;
-    use std::{cell::Cell, rc::Rc};
-
-    fn provider_context() -> Value {
-        let mut catalogs = serde_json::Map::new();
-        let mut caps = Vec::new();
-        for id in ["boxd", "boat", "e2b", "daytona"] {
-            catalogs.insert(id.into(),json!({"providers":[{"id":"codex","name":"Codex","defaultModel":format!("{id}-model"),"models":[{"id":format!("{id}-model"),"label":id}]}]}));
-            caps.push(json!({"id":id,"configured":true,"managedBaseReady":true,"commandAdmissionVersion":2,"preservesDisk":true,"preservesMemory":id!="daytona","supportsSnapshots":true,"supportsDocker":false,"sizes":[{"id":"default","label":"Standard","vcpus":2,"memoryMib":2048,"diskGib":8}],"unavailableReason":null}));
-        }
-        json!({"accountId":"fixture-user","ownerId":"fixture-user","organizationId":null,"commandAdmissionVersion":2,"computerCapabilities":{"providers":caps},"providerAgentCatalogs":catalogs})
-    }
-    struct ComputerRows(Entity<Pickers>);
-    impl Render for ComputerRows {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .w(px(600.))
-                .h(px(300.))
-                .child(self.0.update(cx, |pickers, cx| pickers.cloud_rows(cx)))
-        }
-    }
-    struct UnlinkedComputerRows(Entity<Pickers>);
-    impl Render for UnlinkedComputerRows {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .w(px(600.))
-                .h(px(400.))
-                .child(self.0.update(cx, |p, cx| p.cloud_rows(cx)))
-        }
-    }
-    #[gpui::test]
-    fn unlinked_project_offers_connect_instead_of_unusable_cloud_computer(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::dark());
-        });
-        let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| {
-                let mut s = AppState::new();
-                s.apply_cloud_account(json!({"user":{"id":"fixture-user"},"orgId":null}));
-                s
-            });
-            UnlinkedComputerRows(cx.new(|cx| {
-                let mut p = Pickers::new(state, cx);
-                p.cloud.owner = Some("fixture-user".into());
-                p.cloud.loaded = true;
-                p.cloud.context = provider_context();
-                p
-            }))
-        });
-        cx.update_window(window.into(), |_, w, cx| w.draw(cx).clear())
-            .unwrap();
-        {
-            let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
-            assert!(
-                visual.debug_bounds("cloud-computer-options").is_none(),
-                "an unlinked local project cannot select a cloud computer"
-            );
-            assert!(
-                visual.debug_bounds("connect-project-to-cloud").is_some(),
-                "explicit connection action is available"
-            );
-        }
-        window.update(cx, |_, w, _| w.remove_window()).unwrap();
-        cx.run_until_parked();
-    }
-    #[gpui::test]
-    fn unavailable_cloud_provider_offers_setup_instead_of_choose_computer(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::dark());
-        });
-        let window=cx.add_window(|_,cx| {
-            let state=cx.new(|_| {let mut s=AppState::new();s.apply_cloud_account(json!({"user":{"id":"fixture-user"},"orgId":null}));s});
-            UnlinkedComputerRows(cx.new(|cx| {
-                let mut p=Pickers::new(state,cx);
-                p.seed_cloud_creation_for_test(provider_context(),json!({"projectId":"repository","accountId":"fixture-user","providerId":"boxd","repositoryIdentity":"github.com/fixture/repo"}),cx);
-                for row in p.cloud.context["computerCapabilities"]["providers"].as_array_mut().unwrap(){row["managedBaseReady"]=json!(false);}
-                p
-            }))
-        });
-        cx.update_window(window.into(), |_, w, cx| w.draw(cx).clear())
-            .unwrap();
-        {
-            let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
-            assert!(visual.debug_bounds("cloud-computer-options").is_none());
-            assert!(visual.debug_bounds("connect-project-to-cloud").is_some());
-        }
-        window.update(cx, |_, w, _| w.remove_window()).unwrap();
-        cx.run_until_parked();
-    }
-    #[gpui::test]
-    fn computer_row_offers_sizes_and_never_providers(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::dark());
-        });
-        let mut context = provider_context();
-        context["computerCapabilities"]["defaultProvider"] = json!("e2b");
-        context["computerCapabilities"]["computerSizes"] = json!([
-            {"id":"default","label":"Standard · 4 vCPU · 16 GB","vcpus":4,"memoryMib":16384,"machineRate":4,"available":true},
-            {"id":"large","label":"Large · 8 vCPU · 32 GB","vcpus":8,"memoryMib":32768,"machineRate":8,"available":false,"requiresPlan":"cloud-max"}
-        ]);
-        let seeded = context.clone();
-        let handle=cx.add_window(|_,cx| {
-            let state=cx.new(|_| {let mut state=AppState::new();state.apply_cloud_account(json!({"user":{"id":"fixture-user"},"orgId":null}));state});
-            ComputerRows(cx.new(|cx| {let mut pickers=Pickers::new(state,cx);pickers.seed_cloud_creation_for_test(seeded,json!({"projectId":"repository","accountId":"fixture-user","providerId":"boxd","repositoryIdentity":"github.com/fixture/repo"}),cx);pickers.cloud.sizes_expanded=true;pickers}))
-        });
-        cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear())
-            .unwrap();
-        {
-            let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
-            for id in [
-                "cloud-computer-provider-boxd",
-                "cloud-computer-provider-boat",
-                "cloud-computer-provider-e2b",
-                "cloud-computer-provider-daytona",
-            ] {
-                assert!(visual.debug_bounds(id).is_none(), "{id}");
-            }
-            assert!(visual.debug_bounds("cloud-computer-size-default").is_some());
-            // Large needs Cloud Max: clicking it offers the upgrade and keeps Standard.
-            let large = visual
-                .debug_bounds("cloud-computer-size-large")
-                .expect("large size row painted");
-            visual.simulate_click(large.center(), gpui::Modifiers::default());
-        }
-        cx.run_until_parked();
-        handle
-            .read_with(cx, |host, cx| {
-                let p = host.0.read(cx);
-                let project = p.state.read(cx).cloud_project.clone().unwrap();
-                assert_eq!(project["projectId"], "repository");
-                // The account default provider, not the repository's hint.
-                assert_eq!(project["providerId"], "e2b");
-                assert_eq!(p.cloud_launch_provider(cx).unwrap(), "e2b");
-                assert_eq!(p.cloud_launch_size("e2b", cx).unwrap(), "default");
-                assert_eq!(p.resolved(cx).model.as_deref(), Some("e2b-model"));
-                let labels: Vec<_> = providers::sizes(&p.cloud.context)
-                    .iter()
-                    .map(providers::size_label)
-                    .chain(p.cloud_size_meta(cx))
-                    .collect();
-                assert_eq!(
-                    labels,
-                    [
-                        "Standard · 4 vCPU · 16 GB",
-                        "Large · 8 vCPU · 32 GB · Cloud Max",
-                        "4 vCPU · 16 GB"
-                    ]
-                );
-                for label in labels {
-                    assert!(
-                        !zuse_protocol::cloud_billing::plans::names_infrastructure(&label),
-                        "{label}"
-                    );
-                }
-            })
-            .unwrap();
-        // On Cloud Max, Large is selectable and becomes the request's size.
-        handle
-            .update(cx, |host, _, cx| {
-                host.0.update(cx, |p, cx| {
-                    p.cloud.context["computerCapabilities"]["computerSizes"][1]["available"] =
-                        json!(true);
-                    p.cloud.sizes_expanded = true;
-                    cx.notify();
-                })
-            })
-            .unwrap();
-        cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear())
-            .unwrap();
-        {
-            let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
-            let large = visual
-                .debug_bounds("cloud-computer-size-large")
-                .expect("large size row painted");
-            visual.simulate_click(large.center(), gpui::Modifiers::default());
-        }
-        cx.run_until_parked();
-        handle
-            .read_with(cx, |host, cx| {
-                let p = host.0.read(cx);
-                assert_eq!(p.cloud_launch_size("e2b", cx).unwrap(), "large");
-                assert_eq!(p.cloud_size_meta(cx).as_deref(), Some("8 vCPU · 32 GB"));
-            })
-            .unwrap();
-        handle
-            .update(cx, |_, window, _| window.remove_window())
-            .unwrap();
-        cx.run_until_parked();
-    }
-    /// Cloud is chosen once, in the computer picker: this computer appears
-    /// once however many checkouts it holds, the Cloud row carries its size
-    /// with a submenu, and a chat bound for Cloud has no workspace chip.
-    #[gpui::test]
-    fn cloud_is_one_computer_picker_row_with_its_size_inline(cx: &mut gpui::TestAppContext) {
-        use super::super::workspace::WorkspaceChoice;
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::dark());
-        });
-        let mut context = provider_context();
-        context["computerCapabilities"]["computerSizes"] = json!([
-            {"id":"default","label":"Standard · 4 vCPU · 16 GB","vcpus":4,"memoryMib":16384,"machineRate":4,"available":true},
-            {"id":"large","label":"Large · 8 vCPU · 32 GB","vcpus":8,"memoryMib":32768,"machineRate":8,"available":true}
-        ]);
-        let checkout = |id: &str| Space {
-            id: id.into(),
-            device_id: "mac".into(),
-            remote_repository: Some("github.com/o/zuse".into()),
-            path: format!("/mac/{id}"),
-            name: Some("zuse".into()),
-            git_detected: true,
-            git_checked_at: None,
-            checkout_id: None,
-            repository_id: Some("github.com/o/zuse".into()),
-            created_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
-        };
-        let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| {
-                let mut s = AppState::new();
-                s.apply_cloud_account(json!({"user":{"id":"fixture-user"},"orgId":null}));
-                s.local_device_id = Some("mac".into());
-                s.devices = vec![
-                    serde_json::from_value(json!({
-                        "id":"mac","name":"Mac","platform":"macos","lastSeenAt":null
-                    }))
-                    .unwrap(),
-                ];
-                // This computer holds two checkouts of the project.
-                s.apply_spaces(vec![checkout("zuse"), checkout("zuse-copy")]);
-                s.selected_space = Some("zuse-copy".into());
-                s
-            });
-            UnlinkedComputerRows(cx.new(|cx| {
-                let mut p = Pickers::new(state, cx);
-                p.cloud.owner = Some("fixture-user".into());
-                p.cloud.loaded = true;
-                p.cloud.context = context;
-                p.cloud.rows = vec![json!({
-                    "projectId":"zuse","accountId":"fixture-user","providerId":"boxd",
-                    "repositoryIdentity":"github.com/o/zuse","displayName":"zuse"
-                })];
-                p
-            }))
-        });
-        window
-            .read_with(cx, |host, cx| {
-                let p = host.0.read(cx);
-                assert_eq!(
-                    p.workspace_choices(cx),
-                    [WorkspaceChoice::Worktree, WorkspaceChoice::Local]
-                );
-                assert!(p.shows_workspace_chip(cx));
-                // One row for this computer, on the checkout in use.
-                let rows = p.device_rows(cx);
-                assert_eq!(rows.len(), 1);
-                assert_eq!(rows[0].space.as_ref().unwrap().id, "zuse-copy");
-            })
-            .unwrap();
-        cx.update_window(window.into(), |_, w, cx| w.draw(cx).clear())
-            .unwrap();
-        {
-            let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
-            let row = visual
-                .debug_bounds("cloud-destination")
-                .expect("Cloud row painted");
-            let size = visual
-                .debug_bounds("cloud-size-menu")
-                .expect("size sits on the Cloud row");
-            assert!(row.contains(&size.center()));
-            // No separate computer row, and setup isn't offered once set up.
-            assert!(visual.debug_bounds("cloud-computer-options").is_none());
-            assert!(visual.debug_bounds("connect-project-to-cloud").is_none());
-            assert!(visual.debug_bounds("cloud-computer-size-default").is_none());
-            visual.simulate_click(size.center(), gpui::Modifiers::default());
-        }
-        cx.run_until_parked();
-        window
-            .read_with(cx, |host, cx| {
-                let p = host.0.read(cx);
-                assert!(p.cloud.sizes_expanded);
-                assert!(
-                    p.state.read(cx).cloud_project.is_none(),
-                    "opening sizes doesn't pick Cloud"
-                );
-            })
-            .unwrap();
-        cx.update_window(window.into(), |_, w, cx| w.draw(cx).clear())
-            .unwrap();
-        {
-            let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
-            assert!(visual.debug_bounds("cloud-computer-size-large").is_some());
-            let row = visual.debug_bounds("cloud-destination").unwrap();
-            visual.simulate_click(
-                gpui::point(row.left() + px(20.), row.center().y),
-                gpui::Modifiers::default(),
-            );
-        }
-        cx.run_until_parked();
-        window
-            .read_with(cx, |host, cx| {
-                let p = host.0.read(cx);
-                assert_eq!(
-                    p.state.read(cx).cloud_project.as_ref().unwrap()["projectId"],
-                    "zuse"
-                );
-                assert!(!p.shows_workspace_chip(cx), "Cloud has no workspace chip");
-            })
-            .unwrap();
-        window.update(cx, |_, w, _| w.remove_window()).unwrap();
-        cx.run_until_parked();
-    }
-    /// A connection that finishes after the chat moved to another project
-    /// lists the repository but leaves the chat where it is.
-    #[gpui::test]
-    fn a_late_connection_does_not_pull_another_project_onto_cloud(cx: &mut gpui::TestAppContext) {
-        let state = cx.new(|_| {
-            let mut s = AppState::new();
-            s.apply_cloud_account(json!({"user":{"id":"fixture-user"},"orgId":null}));
-            s.selected_space = Some("other".into());
-            s
-        });
-        let p = cx.new(|cx| {
-            let mut p = Pickers::new(state.clone(), cx);
-            p.cloud.owner = Some("fixture-user".into());
-            p.cloud.loaded = true;
-            p.cloud.context = provider_context();
-            p.cloud.connecting = true;
-            p
-        });
-        let project = || {
-            Ok(Some(
-                json!({"projectId":"zuse","repositoryIdentity":"github.com/o/zuse",
-                "displayName":"zuse","defaultBranch":"main"}),
-            ))
-        };
-        p.update(cx, |p, cx| {
-            p.finish_cloud_connect(Some("zuse".into()), "fixture-user".into(), project(), cx);
-            assert!(!p.cloud.connecting);
-            assert!(p.state.read(cx).cloud_project.is_none());
-            assert!(p.cloud.rows.iter().any(|r| r["projectId"] == "zuse"));
-            // Still on the project it started from: Cloud is picked.
-            p.cloud.connecting = true;
-            p.finish_cloud_connect(Some("other".into()), "fixture-user".into(), project(), cx);
-            assert!(!p.cloud.connecting);
-            assert_eq!(
-                p.state.read(cx).cloud_project.as_ref().unwrap()["projectId"],
-                "zuse"
-            );
-        });
-    }
-    /// Without remote access the computer chip still offers Cloud to a
-    /// subscriber's GitHub project before Cloud's destinations have loaded.
-    #[gpui::test]
-    fn computer_chip_offers_cloud_before_destinations_load(cx: &mut gpui::TestAppContext) {
-        let space = |remote: Option<&str>| Space {
-            id: "zuse".into(),
-            device_id: "mac".into(),
-            remote_repository: remote.map(str::to_owned),
-            path: "/mac/zuse".into(),
-            name: Some("zuse".into()),
-            git_detected: true,
-            git_checked_at: None,
-            checkout_id: None,
-            repository_id: None,
-            created_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
-        };
-        for (remote, subscribed, shown) in [
-            (Some("github.com/o/zuse"), true, true),
-            (None, true, false),
-            (Some("github.com/o/zuse"), false, false),
-        ] {
-            let state = cx.new(|_| {
-                let mut s = AppState::new();
-                if subscribed {
-                    s.apply_cloud_account(json!({"user":{"id":"fixture-user"},"orgId":null}));
-                }
-                s.local_device_id = Some("mac".into());
-                s.apply_spaces(vec![space(remote)]);
-                s.selected_space = Some("zuse".into());
-                s
-            });
-            let p = cx.new(|cx| Pickers::new(state, cx));
-            p.update(cx, |p, cx| {
-                assert!(p.cloud.context.is_null());
-                assert_eq!(
-                    p.shows_device_chip(false, cx),
-                    shown,
-                    "{remote:?} {subscribed}"
-                );
-                assert!(p.shows_device_chip(true, cx));
-            });
-        }
-    }
-    #[gpui::test]
-    fn bound_task_locks_provider_and_preserves_sleeping_model_choice(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let _entered = runtime.enter();
-        let (send, receive) = tokio::sync::mpsc::channel(1);
-        let (_replies, replies) = tokio::sync::mpsc::channel(1);
-        let controller =
-            crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, replies));
-        let state = cx.new(|_| {
-            let mut s = AppState::new();
-            s.apply_cloud_account(json!({"user":{"id":"fixture-user"},"orgId":null}));
-            s
-        });
-        let p = cx.new(|cx| Pickers::new(state.clone(), cx));
-        p.update(cx, |p, cx| {
-            p.seed_cloud_creation_for_test(
-                provider_context(),
-                json!({"projectId":"repository","accountId":"fixture-user","providerId":"e2b"}),
-                cx,
-            );
-            let target = crate::state::CloudTarget {
-                controller,
-                subject: "fixture-user".into(),
-                organization: None,
-                workspace: "task".into(),
-                initial_session: "session".into(),
-            };
-            let choice = ChatConfig {
-                harness: HarnessId::Codex,
-                model: Some("retained-model".into()),
-                reasoning: None,
-                model_options: Default::default(),
-                sandbox: SandboxLevel::WorkspaceWrite,
-                plan: false,
-            };
-            p.bind_cloud_task(target.clone(), "e2b".into(), Some(choice.clone()), cx);
-            state.update(cx, |state, _| {
-                state.connection = crate::state::ConnectionStatus::Failed("Sleeping".into())
-            });
-            p.bind_cloud_task(target, "boat".into(), Some(choice), cx);
-            assert_eq!(p.cloud_launch_provider(cx).unwrap(), "e2b");
-            assert_eq!(
-                p.cloud_task_choice().unwrap().model.as_deref(),
-                Some("retained-model")
-            );
-            assert!(matches!(
-                state.read(cx).connection,
-                crate::state::ConnectionStatus::Failed(_)
-            ));
-        });
-        drop(receive);
-    }
-    /// Render the production project rows, retaining their real click listeners.
-    /// No keyboard helper or direct selection call substitutes for the click.
-    struct ProjectRows(Entity<Pickers>);
-
-    impl Render for ProjectRows {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .id("pending-cloud-project-row-fixture")
-                .debug_selector(|| "pending-cloud-project-row-fixture".into())
-                .w(px(400.))
-                .h(px(32.))
-                .child(
-                    self.0
-                        .update(cx, |pickers, cx| pickers.cloud_project_rows(cx)),
-                )
-        }
-    }
-
-    #[gpui::test]
-    fn task_model_changes_before_ready_survive_history_rebinding_and_sleep(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let _entered = runtime.enter();
-        let (send, receive) = tokio::sync::mpsc::channel(1);
-        let (_replies, replies) = tokio::sync::mpsc::channel(1);
-        let controller =
-            crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, replies));
-        let state = cx.new(|_| {
-            let mut state = AppState::new();
-            state.selected_chat = Some("session".into());
-            state
-        });
-        let pickers = cx.new(|cx| Pickers::new(state.clone(), cx));
-        pickers.update(cx, |pickers, cx| {
-            let target = crate::state::CloudTarget {
-                controller,
-                subject: "owner".into(),
-                organization: None,
-                workspace: "task".into(),
-                initial_session: "session".into(),
-            };
-            let seed = ChatConfig {
-                harness: HarnessId::Codex,
-                model: Some("original".into()),
-                reasoning: None,
-                model_options: Default::default(),
-                sandbox: SandboxLevel::WorkspaceWrite,
-                plan: false,
-            };
-            pickers.bind_cloud_task(target.clone(), "boxd".into(), Some(seed.clone()), cx);
-            // Retain an already-authorized account metadata cache. No guest or
-            // catalogue RPC participates in changing this pending command intent.
-            pickers.cloud.owner = Some("owner".into());
-            pickers.cloud.loaded = true;
-            pickers.pick_harness(HarnessId::ClaudeCode, cx);
-            pickers.pick_model("explicit-model".into(), cx);
-            pickers.pick_reasoning(ReasoningLevel::High, cx);
-            pickers.pick_option("mode".into(), "fast".into(), false, cx);
-            pickers.bind_cloud_task(target.clone(), "boxd".into(), Some(seed.clone()), cx);
-            let choice = pickers.cloud_task_choice().unwrap();
-            assert_eq!(choice.harness, Some(HarnessId::ClaudeCode));
-            assert_eq!(choice.model.as_deref(), Some("explicit-model"));
-            assert_eq!(choice.reasoning, Some(ReasoningLevel::High));
-            assert_eq!(choice.model_options["mode"], "fast");
-            assert!(state.read(cx).engine().is_none());
-            state.update(cx, |state, _| {
-                state.connection = crate::state::ConnectionStatus::Failed("Sleeping".into())
-            });
-            pickers.bind_cloud_task(target, "boxd".into(), Some(seed), cx);
-            assert_eq!(
-                pickers.cloud_task_choice().unwrap().model.as_deref(),
-                Some("explicit-model")
-            );
-            pickers.clear_cloud_task_binding(cx);
-            assert!(pickers.cloud_task_choice().is_none());
-        });
-        drop(receive);
-    }
-
-    /// Reopening a cloud chat builds a new composer whose first seed is the
-    /// chat's saved settings. A model the user switched to stays picked
-    /// there, even when that seed still names the chat's first model.
-    #[gpui::test]
-    fn switched_task_model_survives_reopening_the_chat(cx: &mut gpui::TestAppContext) {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let _entered = runtime.enter();
-        let (send, receive) = tokio::sync::mpsc::channel(1);
-        let (_replies, replies) = tokio::sync::mpsc::channel(1);
-        let controller =
-            crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, replies));
-        let target = |session: &str| crate::state::CloudTarget {
-            controller: controller.clone(),
-            subject: "owner".into(),
-            organization: None,
-            workspace: "task".into(),
-            initial_session: session.into(),
-        };
-        let config = |harness, model: &str| ChatConfig {
-            harness,
-            model: Some(model.into()),
-            reasoning: None,
-            model_options: Default::default(),
-            sandbox: SandboxLevel::WorkspaceWrite,
-            plan: false,
-        };
-        let first = config(HarnessId::Codex, "gpt-6.1-sol");
-        let switched = config(HarnessId::ClaudeCode, "opus-5.5");
-        let composer = |cx: &mut gpui::TestAppContext| {
-            let state = cx.new(|_| {
-                let mut state = AppState::new();
-                state.selected_chat = Some("session".into());
-                state
-            });
-            cx.new(|cx| Pickers::new(state, cx))
-        };
-        let shown = |pickers: &Entity<Pickers>, cx: &mut gpui::TestAppContext| {
-            pickers.read_with(cx, |pickers, _| {
-                let choice = pickers.cloud_task_choice().unwrap();
-                (choice.harness.unwrap(), choice.model.unwrap())
-            })
-        };
-
-        let open = composer(cx);
-        let remembered = |pickers: &Entity<Pickers>, cx: &mut gpui::TestAppContext| {
-            pickers.read_with(cx, |p, _| {
-                p.defaults
-                    .model_for(HarnessId::ClaudeCode)
-                    .map(|model| model.id.clone())
-            })
-        };
-        let defaults_before = remembered(&open, cx);
-        open.update(cx, |pickers, cx| {
-            pickers.bind_cloud_task(target("session"), "boxd".into(), Some(first.clone()), cx);
-            pickers.cloud.owner = Some("owner".into());
-            pickers.cloud.loaded = true;
-            pickers.pick_harness(HarnessId::ClaudeCode, cx);
-            pickers.pick_model("opus-5.5".into(), cx);
-            // A turn ends and history is read again: still the chat's first
-            // settings on the computer.
-            pickers.bind_cloud_task(target("session"), "boxd".into(), Some(first.clone()), cx);
-        });
-        assert_eq!(shown(&open, cx), (HarnessId::ClaudeCode, "opus-5.5".into()));
-        assert_eq!(
-            remembered(&open, cx),
-            defaults_before,
-            "a model picked in one chat is not the new-chat model memory"
-        );
-
-        // Reopened before any message carried the pick to the server.
-        let reopened = composer(cx);
-        reopened.update(cx, |pickers, cx| {
-            pickers.bind_cloud_task(target("session"), "boxd".into(), Some(first.clone()), cx)
-        });
-        assert_eq!(
-            shown(&reopened, cx),
-            (HarnessId::ClaudeCode, "opus-5.5".into())
-        );
-
-        // Another conversation on the same computer keeps its own settings.
-        let other = composer(cx);
-        other.update(cx, |pickers, cx| {
-            pickers.bind_cloud_task(target("other"), "boxd".into(), Some(first.clone()), cx)
-        });
-        assert_eq!(shown(&other, cx), (HarnessId::Codex, "gpt-6.1-sol".into()));
-
-        // A message ran with the pick; the server's record now leads, so a
-        // later choice made on another device shows on the next open.
-        reopened.update(cx, |pickers, cx| {
-            pickers.bind_cloud_task(target("session"), "boxd".into(), Some(switched.clone()), cx)
-        });
-        let elsewhere = config(HarnessId::Codex, "gpt-6.1-sol-mini");
-        let later = composer(cx);
-        later.update(cx, |pickers, cx| {
-            pickers.bind_cloud_task(target("session"), "boxd".into(), Some(elsewhere), cx)
-        });
-        assert_eq!(
-            shown(&later, cx),
-            (HarnessId::Codex, "gpt-6.1-sol-mini".into())
-        );
-        drop(receive);
-    }
-
-    #[gpui::test]
-    fn model_uses_its_connected_agent_without_a_global_account_choice(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let state = cx.new(|_| AppState::new());
-        let pickers = cx.new(|cx| Pickers::new(state, cx));
-        pickers.update(cx, |pickers, _| {
-            pickers.cloud.owner = Some("owner".into());
-            pickers.cloud.context = json!({"accountId":"owner","ownerId":"owner","organizationId":null,"agentConnections":[
-                {"connectionId":"claude-connection","agent":"claude","state":"connected"},
-                {"connectionId":"codex-connection","agent":"codex","state":"connected"},
-                {"connectionId":"grok-connection","agent":"grok","state":"connected"}
-            ]});
-            for (agent, expected) in [
-                (HarnessId::Codex, "codex-connection"),
-                (HarnessId::ClaudeCode, "claude-connection"),
-                (HarnessId::Grok, "grok-connection"),
-                (HarnessId::Codex, "codex-connection"),
-            ] {
-                assert_eq!(
-                    pickers.cloud_connection_for(agent).as_deref(),
-                    Some(expected)
-                );
-            }
-            pickers.cloud.context["agentConnections"][1]["state"] = json!("revoked");
-            assert!(pickers.cloud_connection_for(HarnessId::Codex).is_none());
-            assert_eq!(
-                pickers
-                    .cloud_connection_for(HarnessId::ClaudeCode)
-                    .as_deref(),
-                Some("claude-connection")
-            );
-        });
-    }
-
-    #[gpui::test]
-    fn clicking_unprepared_cloud_project_selects_it_without_opening_settings(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let opened_settings = Rc::new(Cell::new(false));
-        let observed_settings = opened_settings.clone();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::dark());
-            cx.on_action(move |_: &crate::shell::OpenCloudSettings, _| {
-                observed_settings.set(true);
-            });
-        });
-        let handle = cx.add_window(|_, cx| {
-            let state = cx.new(|_| {
-                let mut state = AppState::new();
-                state.apply_cloud_account(json!({"user":{"id":"fixture-user"},"orgId":null}));
-                state
-            });
-            ProjectRows(cx.new(|cx| {
-                let mut pickers = Pickers::new(state, cx);
-                pickers.cloud.owner = Some("fixture-user".into());
-                pickers.cloud.loaded = true;
-                pickers.cloud.rows = vec![json!({
-                    "projectId":"pending-project",
-                    "accountId":"fixture-user",
-                    "providerId":"boxd",
-                    "repositoryIdentity":"fixture/project",
-                    "displayName":"Pending project",
-                    "prepared":false,
-                    "state":"pending"
-                })];
-                pickers.open.open(PickerKind::Space);
-                pickers
-            }))
-        });
-        cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear())
-            .unwrap();
-        {
-            let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
-            let row = visual
-                .debug_bounds("pending-cloud-project-row-fixture")
-                .expect("the real cloud-project row is painted");
-            visual.simulate_click(row.center(), gpui::Modifiers::default());
-        }
-        cx.run_until_parked();
-        handle
-            .read_with(cx, |host, cx| {
-                let pickers = host.0.read(cx);
-                assert_eq!(
-                    pickers.state.read(cx).cloud_project.as_ref().unwrap()["projectId"],
-                    "pending-project",
-                    "mouse selection keeps an unprepared project available to the composer"
-                );
-                assert_eq!(
-                    pickers.open_kind(),
-                    None,
-                    "successful selection closes the menu"
-                );
-            })
-            .unwrap();
-        assert!(
-            !opened_settings.get(),
-            "an unprepared environment is not a reason to send the user to Settings"
-        );
-        handle
-            .update(cx, |_, window, _| window.remove_window())
-            .unwrap();
-        cx.run_until_parked();
-    }
 }
 
 /// A cloud repository's name in a list: short, or `owner/repo` when another

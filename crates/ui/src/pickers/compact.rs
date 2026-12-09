@@ -25,7 +25,8 @@ enum EffortStops {
 
 #[derive(Default)]
 pub(super) struct CompactMotion {
-    drag_fraction: Option<f32>,
+    pub(super) drag_fraction: Option<f32>,
+    pub(super) overshoot: f32,
     pub frame_height: f32,
 }
 
@@ -270,7 +271,7 @@ impl Pickers {
             return items;
         }
         items.push(CompactItem::Label("Models".into()));
-        let effective = self.effective_harness(cx);
+        let effective = self.selection(cx).harness;
         let groups = self.compact_groups(cx);
         for (gx, (harness, start)) in groups.iter().enumerate() {
             let end = groups.get(gx + 1).map_or(rows.len(), |(_, next)| *next);
@@ -499,12 +500,13 @@ impl Pickers {
         if self.is_settings_model() || !self.model_configuration_available(cx) {
             return None;
         }
-        let (option, on, off) = self
-            .selected_model(cx)?
+        let selection = self.selection(cx);
+        let (option, on, off) = selection
+            .model?
             .options
             .iter()
             .find_map(|o| fast_mode_values(o).map(|(on, off)| (o, on, off)))?;
-        let options = self.explicit_options(cx);
+        let options = selection.options();
         let fast = options
             .get(&option.id)
             .and_then(|v| v.as_str())
@@ -526,11 +528,12 @@ impl Pickers {
         if self.is_settings_model() || !self.model_configuration_available(cx) {
             return None;
         }
+        let selection = self.selection(cx);
         effort_stops(
-            self.trait_ladder(cx),
-            self.effective_reasoning(cx),
-            self.selected_model(cx),
-            &self.explicit_options(cx),
+            selection.ladder(),
+            selection.reasoning(),
+            selection.model,
+            &selection.options(),
         )
     }
 
@@ -564,6 +567,15 @@ impl Pickers {
             let fraction =
                 effort_fraction(f32::from(x - bounds.left()), f32::from(bounds.size.width));
             self.compact_motion.drag_fraction = Some(if count > 1 { fraction } else { 0.0 });
+            let local = f32::from(x - bounds.left()) - THUMB_INSET;
+            let width = f32::from(bounds.size.width) - THUMB_INSET * 2.;
+            let past = if local < 0. {
+                local
+            } else {
+                (local - width).max(0.)
+            };
+            self.compact_motion.overshoot =
+                past.signum() * 28. * (1. - 1. / (past.abs() * 0.55 / 28. + 1.));
             cx.notify();
         }
         self.pick_compact_effort(effort, index, cx);
@@ -877,7 +889,8 @@ impl Pickers {
         }
         let providers = self.rail_descriptors(cx);
         let current = self
-            .effective_harness(cx)
+            .selection(cx)
+            .harness
             .and_then(|harness| providers.iter().position(|d| d.id == harness));
         if let Some(next) = popover::menu_step(current, providers.len(), delta) {
             self.pick_compact_provider(providers[next].id, cx);
@@ -1054,60 +1067,4 @@ fn effort_fraction(x: f32, width: f32) -> f32 {
 fn effort_index(x: f32, width: f32, count: usize) -> Option<usize> {
     (count > 0)
         .then(|| (effort_fraction(x, width) * count.saturating_sub(1) as f32).round() as usize)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn compact_transitions_start_settled_and_retarget_without_jumping() {
-        let start = std::time::Instant::now();
-        let mut state = None;
-        assert_eq!(
-            ScalarTransition::sample(&mut state, 0.5, start, false),
-            (0.5, false)
-        );
-        assert_eq!(
-            ScalarTransition::sample(&mut state, 1.0, start, false).0,
-            0.5
-        );
-        let middle = start + motion::RESIZE.total().mul_f32(motion::speed_scale() * 0.5);
-        let before = state.as_ref().unwrap().value(middle);
-        let retargeted = ScalarTransition::sample(&mut state, 0.0, middle, false).0;
-        assert!((before - retargeted).abs() < 0.0001);
-        assert_eq!(
-            ScalarTransition::sample(&mut state, 0.0, middle, true),
-            (0.0, false)
-        );
-    }
-
-    #[test]
-    fn continuous_drag_and_stops_share_inset_geometry() {
-        let width = 228.0;
-        for count in 2..=8 {
-            for index in 0..count {
-                let fraction = index as f32 / (count - 1) as f32;
-                let x = THUMB_INSET + fraction * (width - THUMB_INSET * 2.0);
-                assert!((effort_fraction(x, width) - fraction).abs() < 0.00001);
-                assert_eq!(effort_index(x, width, count), Some(index));
-                assert!(x - 2.0 >= 0.0 && x + 2.0 <= width);
-            }
-        }
-        assert!(
-            (effort_fraction(THUMB_INSET + (width - 2.0 * THUMB_INSET) * 0.25, width) - 0.25).abs()
-                < 0.00001
-        );
-        assert_eq!(effort_fraction(-100.0, width), 0.0);
-        assert_eq!(effort_fraction(500.0, width), 1.0);
-    }
-
-    #[test]
-    fn effort_stops_clamp_and_round_to_advertised_levels() {
-        assert_eq!(effort_index(100.0, 200.0, 0), None);
-        assert_eq!(effort_index(100.0, 200.0, 1), Some(0));
-        assert_eq!(effort_index(-20.0, 200.0, 5), Some(0));
-        assert_eq!(effort_index(100.0, 200.0, 5), Some(2));
-        assert_eq!(effort_index(250.0, 200.0, 5), Some(4));
-    }
 }

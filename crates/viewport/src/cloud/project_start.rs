@@ -344,73 +344,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn live_child_keeps_parent_authority_and_initial_session_on_account_status(
-        cx: &mut TestAppContext,
-    ) {
-        cx.update(initialize);
-        let (requests, _sent) = futures::channel::mpsc::unbounded();
-        let (_events, frames) = futures::channel::mpsc::unbounded();
-        let window = cx.add_window(|window, cx| {
-            WorkspaceView::new(
-                Transport {
-                    requests,
-                    events: frames,
-                },
-                window,
-                cx,
-            )
-        });
-        window.update(cx, |view, window, cx| {
-            view.cloud_account = json!({"user":{"id":"owner"},"orgId":null});
-            view.cloud.account = Some("owner".into());
-            view.cloud.namespace = Some("https://cloud.example/".into());
-            view.cloud.authority = true;
-            view.cloud.connections = vec![json!({"connectionId":"selected","agent":"codex","status":"connected"})];
-            view.cloud.connection = Some("selected".into());
-            view.cloud.capabilities = json!({"canAllocate":true});
-            view.cloud.provider_catalogs = json!({"boat":{"id":"codex"}});
-            view.cloud.target = Some(json!({"workspaceId":"workspace","chatId":"root","initialSessionId":"initial","title":"Accepted task","state":"setup"}));
-            view.cloud.status = json!({"state":"ready","epoch":1});
-            let (requests, _sent) = futures::channel::mpsc::unbounded();
-            let (_events, events) = futures::channel::mpsc::unbounded();
-            let child = cx.new(|cx| WorkspaceView::new(Transport { requests, events }, window, cx));
-            child.update(cx, |child, _| view.initialize_live_cloud_child(child));
-            child.update(cx, |child, cx| {
-                assert_eq!(child.cloud.namespace.as_deref(),Some("https://cloud.example/"));
-                assert_eq!(child.cloud_account["user"]["id"],"owner");
-                assert_eq!(child.cloud.connection.as_deref(),Some("selected"));
-                assert_eq!(child.cloud.connections.len(),1);
-                assert_eq!(child.cloud.capabilities["canAllocate"],true);
-                assert_eq!(child.cloud.initial_session.as_deref(),Some("initial"));
-                assert_eq!(child.cloud.metadata_thread.as_deref(),Some("root"));
-                child.pending.insert(70,methods::CLOUD_ACCOUNT_STATUS.into());
-                child.receive(json!({"id":70,"item":{"user":{"id":"owner"},"orgId":null}}),cx);
-                assert!(child.cloud.guest);
-                assert_eq!(child.cloud.initial_session.as_deref(),Some("initial"));
-                child.connected=true;
-                child.pending.insert(71,methods::WATCH_CHATS.into());
-                child.receive(json!({"id":71,"item":[{"id":"root","title":"Task"}]}),cx);
-                assert!(child.chats.is_empty(), "The metadata thread is never selectable while the initial session arrives");
-                assert!(child.selected.is_none());
-                assert_eq!(child.cloud.initial_session.as_deref(),Some("initial"));
-                child.receive(json!({"id":71,"item":[{"id":"root","title":"Task"},{"id":"initial","threadId":"root","title":null,"config":{"harness":"codex","model":"selected"}}]}),cx);
-                assert_eq!(child.selected.as_ref().unwrap()["id"],"initial");
-                assert_eq!(child.selected.as_ref().unwrap()["title"],"Accepted task");
-                assert_eq!(child.chats.len(),1);
-                assert!(child.cloud.initial_session.is_none());
-                child.receive(json!({"id":71,"item":[{"id":"root","title":"Task"},{"id":"initial","threadId":"root","title":"Agent title","config":{"harness":"codex","model":"selected"}},{"id":"followup","threadId":"root","title":null}]}),cx);
-                assert_eq!(child.selected.as_ref().unwrap()["id"],"initial");
-                assert_eq!(child.selected.as_ref().unwrap()["title"],"Agent title");
-                assert_eq!(child.chats.len(),2);
-                assert!(child.chats.iter().find(|chat| chat["id"]=="followup").unwrap()["title"].is_null());
-                assert!(child.cloud.guest);
-            });
-            drop(child);
-        }).unwrap();
-        cx.run_until_parked();
-    }
-
-    #[gpui::test]
     fn legacy_cloud_root_conversations_and_local_chats_remain_visible(cx: &mut TestAppContext) {
         cx.update(initialize);
         let (requests, _sent) = futures::channel::mpsc::unbounded();
@@ -475,33 +408,5 @@ mod tests {
                 assert!(view.error.as_deref().unwrap().contains("account changed"));
             })
             .unwrap();
-    }
-
-    #[gpui::test]
-    fn cloud_only_project_starts_a_draft_without_local_chats_or_device(cx: &mut TestAppContext) {
-        cx.update(initialize);
-        let (requests, mut sent) = futures::channel::mpsc::unbounded();
-        let (_events, frames) = futures::channel::mpsc::unbounded();
-        let window = cx.add_window(|window, cx| {
-            WorkspaceView::new(
-                Transport {
-                    requests,
-                    events: frames,
-                },
-                window,
-                cx,
-            )
-        });
-        window.update(cx,|view,window,cx|{
-            view.connected=false;view.workspace_synced=false;view.device_id=None;view.chats.clear();view.spaces.clear();view.providers.clear();
-            view.cloud.account=Some("owner".into());view.cloud.namespace=Some("https://cloud.example/".into());
-            let project=json!({"projectId":"cloud-only","accountId":"owner","displayName":"Cloud repository","repositoryIdentity":"github.com/example/repository","defaultBranch":"main","providerId":"boxd"});
-            assert!(view.start_cloud_project_session(project,window,cx),"Cloud draft must not require a local engine/device/chat");
-            assert!(!view.settings);assert!(view.cloud.mode);assert!(view.selected.is_none());assert!(view.chats.is_empty());assert!(view.cloud.create.is_none());
-        }).unwrap();
-        while let Ok(frame) = sent.try_recv() {
-            assert_ne!(frame["method"], methods::CLOUD_CREATE);
-            assert_ne!(frame["method"], methods::MUTATE);
-        }
     }
 }

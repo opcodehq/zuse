@@ -5,7 +5,7 @@ pub const SIDEBAR_DEFAULT: f32 = 232.;
 pub const SIDEBAR_MIN: f32 = 200.;
 pub const SIDEBAR_MAX: f32 = 300.;
 pub const GUTTER: f32 = 4.;
-pub const RADIUS: f32 = 8.;
+pub const RADIUS: f32 = 18.;
 
 pub fn column() -> Div {
     div()

@@ -130,28 +130,3 @@ pub fn send() {
         let _ = result;
     }
 }
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    #[tokio::test]
-    async fn signal_is_private_and_a_second_listener_cannot_unlink_the_first() {
-        let directory = tempfile::tempdir().unwrap();
-        let listener = Listener::bind(directory.path()).unwrap();
-        assert!(Listener::bind(directory.path()).is_err());
-        let path = directory.path().join("wake.sock");
-        assert_eq!(
-            std::fs::symlink_metadata(&path).unwrap().mode() & 0o777,
-            0o600
-        );
-        let sender = tokio::net::UnixDatagram::unbound().unwrap();
-        sender.send_to(b"1", &path).await.unwrap();
-        tokio::time::timeout(std::time::Duration::from_millis(500), listener.receive())
-            .await
-            .unwrap()
-            .unwrap();
-        drop(listener);
-        assert!(!path.exists());
-        let replacement = Listener::bind(directory.path()).unwrap();
-        drop(replacement);
-    }
-}

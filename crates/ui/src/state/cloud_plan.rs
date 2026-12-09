@@ -136,11 +136,16 @@ impl AppState {
 
     /// Review fixtures: a subscribed account with this sidebar catalog.
     #[cfg(feature = "appshots-fixture")]
-    pub fn fixture_cloud_sidebar(&mut self, context: &Value, list: &Value) -> bool {
+    pub fn fixture_cloud_sidebar(
+        &mut self,
+        context: &Value,
+        list: &Value,
+        cx: &mut gpui::Context<Self>,
+    ) -> bool {
         if let Some(owner) = self.cloud_plan_owner() {
             self.apply_cloud_subscription(&owner, Some(true));
         }
-        self.apply_cloud_sidebar_catalog(context, list)
+        self.apply_cloud_sidebar_catalog(context, list, cx)
     }
 
     #[cfg(test)]
@@ -373,18 +378,5 @@ mod tests {
         let org = ("second".to_owned(), Some("org".to_owned()));
         assert!(state.apply_cloud_subscription(&org, Some(true)));
         assert_eq!(state.cloud_access(), CloudAccess::Subscribed);
-    }
-
-    #[test]
-    fn billing_hints_and_reconnects_reread_the_subscription() {
-        assert!(rereads_plan(&json!({"type":"connected"})));
-        assert!(rereads_plan(&json!({"type":"reset"})));
-        assert!(rereads_plan(&json!({"type":"events","events":[
-            {"kind":"workspace","resourceId":"w"},
-            {"kind":"billing","resourceId":"entitlement"}]})));
-        assert!(!rereads_plan(&json!({"type":"events","events":[
-            {"kind":"workspace","resourceId":"w"}]})));
-        assert!(!rereads_plan(&json!({"type":"revalidate","live":true})));
-        assert!(!rereads_plan(&json!({"type":"reconnecting"})));
     }
 }

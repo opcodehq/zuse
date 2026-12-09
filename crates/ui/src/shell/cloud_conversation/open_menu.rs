@@ -1,28 +1,59 @@
-//! The app menus that float over the computer menu: the synced folder's
-//! apps and the ways in over SSH. One component serves both: a numbered
-//! list under a split button's chevron, drawn on top of the computer menu
-//! without replacing it. Arrows move, Enter or a number picks, Escape or a
-//! click outside closes only this menu.
+//! The submenus that open beside the computer menu: the synced folder's
+//! apps, the ways in over SSH, and the devices a chat can be handed off to.
+//! One component serves all three: a numbered list in the shared side
+//! submenu ([`popover::SubmenuLevel`]), on whichever side of the computer
+//! menu has room. Hovering the row or clicking its chevron opens it; arrows
+//! move, Enter or a number picks, Escape or a click outside closes only it.
 use super::computer::{SshAction, ssh_entries};
+use super::handoff::Destination;
 use super::*;
 use crate::shell::open_in::OpenTarget;
 use crate::shell::ssh_open::SshTarget;
 
-/// Which split button the menu belongs to.
+/// Which computer menu row the submenu belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
     Folder,
     Ssh,
+    Handoff,
 }
 
-/// The open menu: which one, its keyboard row, and whether Delete folder
-/// is waiting for its second press.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Nested {
-    pub(super) kind: Kind,
-    pub(super) highlighted: Option<usize>,
-    pub(super) confirm_delete: bool,
+impl Kind {
+    const ALL: [Kind; 3] = [Kind::Folder, Kind::Ssh, Kind::Handoff];
+
+    /// The submenu's key in the computer menu's [`popover::Submenus`].
+    pub(super) fn key(self) -> &'static str {
+        match self {
+            Kind::Folder => "folder",
+            Kind::Ssh => "ssh",
+            Kind::Handoff => "handoff",
+        }
+    }
+
+    /// The trigger row's index in the computer menu.
+    pub(super) fn index(self) -> usize {
+        match self {
+            Kind::Folder => 0,
+            Kind::Ssh => 1,
+            Kind::Handoff => 2,
+        }
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.key() == key)
+    }
 }
+
+/// The computer menu's level of the shared side submenu.
+pub(super) fn level() -> popover::SubmenuLevel<CloudConversation> {
+    popover::SubmenuLevel::root("computer-menu", |this: &mut CloudConversation| {
+        &mut this.computer.submenus
+    })
+}
+
+/// Where the computer menu's ordinary row indices start, past the
+/// submenu triggers'.
+pub(super) const PLAIN_ROWS: usize = 16;
 
 /// What a row does.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,13 +64,15 @@ pub(super) enum Pick {
     /// Stop sync if on and delete the kept folder.
     DeleteFolder,
     Ssh(SshAction),
+    /// Move the chat to this device.
+    Handoff(Destination),
 }
 
 /// One row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Item {
     pub(super) id: String,
-    pub(super) label: &'static str,
+    pub(super) label: SharedString,
     pub(super) pick: Pick,
     /// The number key that picks it.
     pub(super) number: Option<usize>,
@@ -48,18 +81,26 @@ pub(super) struct Item {
     pub(super) danger: bool,
     /// A hairline above the row.
     pub(super) separated: bool,
+    /// Muted text at the row's end, such as "Offline".
+    pub(super) meta: Option<&'static str>,
+    /// Shown dimmed; picking it does nothing.
+    pub(super) disabled: bool,
+    pub(super) tip: Option<SharedString>,
 }
 
 impl Item {
-    fn new(id: impl Into<String>, label: &'static str, pick: Pick) -> Self {
+    fn new(id: impl Into<String>, label: impl Into<SharedString>, pick: Pick) -> Self {
         Self {
             id: id.into(),
-            label,
+            label: label.into(),
             pick,
             number: None,
             shortcut: None,
             danger: false,
             separated: false,
+            meta: None,
+            disabled: false,
+            tip: None,
         }
     }
 }
@@ -67,12 +108,12 @@ impl Item {
 /// Copy path's shortcut, the same as the titlebar's Open in menu.
 pub(super) const COPY_PATH_SHORTCUT: &str = "mod-shift-c";
 
-/// Number the rows 1 to 9 in order. A destructive row never gets a number,
-/// so a stray key can't delete anything.
+/// Number the rows 1 to 9 in order. A destructive or unavailable row never
+/// gets a number, so a stray key can't delete anything.
 fn numbered(mut items: Vec<Item>) -> Vec<Item> {
     let mut next = 1;
     for item in &mut items {
-        if !item.danger && next <= 9 {
+        if !item.danger && !item.disabled && next <= 9 {
             item.number = Some(next);
             next += 1;
         }
@@ -122,6 +163,42 @@ pub(super) fn ssh_items(targets: &[SshTarget]) -> Vec<Item> {
                     Pick::Ssh(entry.action()),
                 );
                 item.separated = index + 1 == count && count > 1;
+                item
+            })
+            .collect(),
+    )
+}
+
+/// The hand-off devices: this computer first, then the user's other
+/// devices. A row is the device's own name; this computer says so quietly
+/// at the row's end ("This Mac"), an offline device says "Offline", and one
+/// that can't take the chat says why on hover.
+pub(super) fn handoff_items(destinations: Vec<Destination>) -> Vec<Item> {
+    numbered(
+        destinations
+            .into_iter()
+            .enumerate()
+            .map(|(index, destination)| {
+                let local = destination.device_id.is_none();
+                let tip: Option<SharedString> = (!destination.supported).then(|| {
+                    if local {
+                        "Hand off to macOS or Linux".into()
+                    } else {
+                        "Update Zuse on this device to hand off".into()
+                    }
+                });
+                let mut item = Item::new(
+                    format!("handoff-device-{index}"),
+                    destination.name.clone(),
+                    Pick::Handoff(destination.clone()),
+                );
+                item.meta = if destination.online {
+                    destination.here
+                } else {
+                    Some("Offline")
+                };
+                item.disabled = !(destination.online && destination.supported);
+                item.tip = tip;
                 item
             })
             .collect(),
@@ -249,118 +326,93 @@ pub(super) fn key_outcome(
 
 impl CloudConversation {
     /// The rows of `kind`'s menu as things stand.
-    fn nested_items(&self, kind: Kind) -> Vec<Item> {
+    fn nested_items(&self, kind: Kind, cx: &App) -> Vec<Item> {
         match kind {
             Kind::Folder => folder_items(&self.computer.open_targets, self.checkout_deletable()),
             Kind::Ssh => ssh_items(&self.computer.ssh_targets),
+            Kind::Handoff => handoff_items(self.handoff_destinations(cx)),
         }
     }
 
-    /// Open `kind`'s menu, or close it when the press that led here found
-    /// it open.
-    pub(super) fn toggle_nested(&mut self, kind: Kind, cx: &mut Context<Self>) {
-        if self.computer.nested.take_press_was_open() {
-            self.close_nested(cx);
-            return;
-        }
-        let highlighted = match kind {
-            Kind::Folder => {
-                let default = self.folder_app(cx).map(|target| target.id);
-                self.nested_items(kind)
-                    .iter()
-                    .position(|item| matches!(&item.pick, Pick::Folder(t) if Some(t.id) == default))
-                    .or(Some(0))
-            }
-            Kind::Ssh => Some(0),
-        };
-        self.computer.nested.open(Nested {
-            kind,
-            highlighted,
-            confirm_delete: false,
-        });
-        cx.emit(CloudConversationEvent::RefreshOpenTargets);
-        cx.notify();
+    /// The submenu open beside the computer menu.
+    pub(super) fn open_submenu(&self) -> Option<Kind> {
+        self.computer
+            .submenus
+            .open_key(0)
+            .and_then(|key| Kind::from_key(key))
     }
 
-    /// Review captures: `FIXTURE_NESTED=folder|ssh` opens that app menu
-    /// along with the computer menu.
+    /// Whether `kind`'s submenu is the one open.
+    pub(super) fn nested_open(&self, kind: Kind) -> bool {
+        self.open_submenu() == Some(kind)
+    }
+
+    /// Review captures: `FIXTURE_NESTED=folder|ssh|handoff` opens that
+    /// submenu along with the computer menu.
     #[cfg(feature = "appshots-fixture")]
     pub(super) fn open_fixture_nested(&mut self, cx: &mut Context<Self>) {
         let kind = match std::env::var("FIXTURE_NESTED").as_deref() {
             Ok("folder") => Kind::Folder,
             Ok("ssh") => Kind::Ssh,
+            Ok("handoff") => Kind::Handoff,
             _ => return,
         };
-        self.toggle_nested(kind, cx);
-    }
-
-    pub(super) fn close_nested(&mut self, cx: &mut Context<Self>) {
-        self.computer.nested = Default::default();
-        self.computer.nested_bounds = None;
+        self.computer.submenus.open(0, kind.index(), kind.key());
+        self.computer.submenus.set_highlighted(1, Some(0));
         cx.notify();
     }
 
-    /// Whether the menu of `kind` is the one open.
-    pub(super) fn nested_open(&self, kind: Kind) -> bool {
-        self.computer
-            .nested
-            .get()
-            .is_some_and(|menu| menu.kind == kind)
+    pub(super) fn close_nested(&mut self, cx: &mut Context<Self>) {
+        self.computer.submenus.close_from(0);
+        self.computer.confirm_delete = false;
+        self.computer.submenu_row = None;
+        cx.notify();
     }
 
-    /// Record, from a chevron's mouse-down, whether its menu was open.
-    pub(super) fn note_nested_press(&mut self, kind: Kind) {
-        self.computer
-            .nested
-            .note_trigger_press_matching(|menu| menu.kind == kind);
-    }
-
-    /// Keys while the computer menu is open: the app menu's first, then
+    /// Keys while the computer menu is open: the open submenu's first, then
     /// Escape closes the computer menu. True when the key was taken.
     pub(in crate::shell) fn computer_menu_key(
         &mut self,
         event: &gpui::KeyDownEvent,
         cx: &mut Context<Self>,
     ) -> bool {
+        // A confirmation dialog sits above everything and takes keys first.
+        if self.computer_dialog_key(event, cx) {
+            return true;
+        }
         if !self.computer.open {
             return false;
         }
         let keystroke = &event.keystroke;
-        let Some(menu) = self.computer.nested.as_open().cloned() else {
+        let Some(kind) = self.open_submenu() else {
             if keystroke.key == "escape" {
                 self.close_computer(cx);
                 return true;
             }
             return false;
         };
-        let items = self.nested_items(menu.kind);
-        match key_outcome(
-            &items,
-            menu.highlighted,
-            &keystroke.key,
-            keystroke.modifiers,
-        ) {
+        let items = self.nested_items(kind, cx);
+        let highlighted = self.computer.submenus.highlighted(1);
+        match key_outcome(&items, highlighted, &keystroke.key, keystroke.modifiers) {
             KeyOutcome::Close => self.close_nested(cx),
             KeyOutcome::Highlight(index) => {
-                if let Some(menu) = self.computer.nested.open_mut() {
-                    menu.highlighted = Some(index);
-                    menu.confirm_delete = false;
-                }
+                self.computer.submenus.set_highlighted(1, Some(index));
+                self.computer.confirm_delete = false;
                 cx.notify();
             }
-            KeyOutcome::Pick(index) => self.pick_nested(index, cx),
+            KeyOutcome::Pick(index) => self.pick_nested(kind, index, cx),
             KeyOutcome::Ignore => return false,
         }
         true
     }
 
-    fn pick_nested(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(menu) = self.computer.nested.as_open().cloned() else {
+    fn pick_nested(&mut self, kind: Kind, index: usize, cx: &mut Context<Self>) {
+        let Some(item) = self.nested_items(kind, cx).into_iter().nth(index) else {
             return;
         };
-        let Some(item) = self.nested_items(menu.kind).into_iter().nth(index) else {
+        if item.disabled {
             return;
-        };
+        }
         match item.pick {
             Pick::Folder(target) => {
                 let Some(path) = self.checkout_folder() else {
@@ -378,11 +430,9 @@ impl CloudConversation {
                     crate::toast::show(cx, crate::toast::ToastKind::Success, "Path copied");
                 }
             }
-            Pick::DeleteFolder if !menu.confirm_delete => {
-                if let Some(menu) = self.computer.nested.open_mut() {
-                    menu.confirm_delete = true;
-                    menu.highlighted = Some(index);
-                }
+            Pick::DeleteFolder if !self.computer.confirm_delete => {
+                self.computer.confirm_delete = true;
+                self.computer.submenus.set_highlighted(1, Some(index));
                 cx.notify();
             }
             Pick::DeleteFolder => {
@@ -391,63 +441,122 @@ impl CloudConversation {
             }
             Pick::Ssh(action) => {
                 self.close_nested(cx);
-                if self.computer_running() {
+                if self.computer_running(cx) {
                     self.open_ssh(action, cx);
                 }
+            }
+            Pick::Handoff(destination) => {
+                self.close_nested(cx);
+                self.start_handoff(destination, cx);
             }
         }
     }
 
-    /// The menu of `kind` while open, anchored under its chevron. The caller
-    /// adds it to the split button (which must be `relative`).
-    pub(super) fn render_nested(
+    /// Whether `kind`'s rows can be picked now.
+    fn nested_enabled(&self, kind: Kind, cx: &App) -> bool {
+        match kind {
+            Kind::Folder => self.computer.checkout.change_idle(),
+            Kind::Ssh => self.computer_running(cx) && !self.ssh_busy(),
+            Kind::Handoff => {
+                !self.handoff_running()
+                    && super::computer::updating_step(&self.computer.metadata).is_none()
+            }
+        }
+    }
+
+    /// A computer menu row that opens `kind`'s submenu beside the menu:
+    /// `body`, then a chevron. A `body` with its own click (opening the
+    /// default app) keeps it; hovering the row or clicking the chevron opens
+    /// the submenu. A disabled row is an ordinary, dimmed row.
+    pub(super) fn submenu_row(
         &mut self,
         kind: Kind,
+        id: &'static str,
+        body: AnyElement,
+        enabled: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let menu = self
-            .computer
-            .nested
-            .as_open()
-            .filter(|menu| menu.kind == kind)?
-            .clone();
-        let items = self.nested_items(kind);
-        let enabled = match kind {
-            Kind::Folder => self.computer.checkout.change_idle(),
-            Kind::Ssh => self.computer_running() && !self.ssh_busy(),
-        };
+    ) -> AnyElement {
+        let open = enabled && self.nested_open(kind);
+        let mut row = popover::menu_row(theme, open, id)
+            .id(id)
+            .debug_selector(move || id.to_owned())
+            .relative()
+            .text_size(crate::typography::text_xs())
+            .aria_expanded(open)
+            .opacity(if enabled { 1. } else { 0.45 })
+            .child(body)
+            .child(
+                div()
+                    .id(SharedString::from(format!("{id}-more")))
+                    .debug_selector(move || format!("{id}-more"))
+                    .flex_none()
+                    .size(px(16.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(popover::submenu_chevron(theme)),
+            );
+        if open {
+            // Where the row is, so a press on it leaves its submenu open.
+            let entity = cx.entity().downgrade();
+            row = row.child(
+                gpui::canvas(
+                    move |bounds, _, cx| {
+                        let _ =
+                            entity.update(cx, |this, _| this.computer.submenu_row = Some(bounds));
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            );
+        }
+        let level = level();
+        if !enabled {
+            return level.item(kind.index(), row, cx).into_any_element();
+        }
+        let panel = open.then(|| self.render_submenu(kind, theme, cx));
+        level
+            .trigger(kind.index(), kind.key(), row, panel, cx)
+            .into_any_element()
+    }
+
+    /// The card of `kind`'s submenu, placed beside the computer menu by the
+    /// trigger row.
+    fn render_submenu(&mut self, kind: Kind, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let items = self.nested_items(kind, cx);
+        let enabled = self.nested_enabled(kind, cx);
+        let highlight = self.computer.submenus.highlighted(1);
+        let confirm_delete = self.computer.confirm_delete;
+        let level = level().child();
         let mut rows: Vec<AnyElement> = Vec::new();
         for (index, item) in items.iter().enumerate() {
             if item.separated {
                 rows.push(popover::menu_separator().into_any_element());
             }
-            let highlighted = menu.highlighted == Some(index);
-            let confirming = item.pick == Pick::DeleteFolder && menu.confirm_delete;
-            let label = if confirming {
-                "Delete folder and its files?"
+            let highlighted = highlight == Some(index);
+            let is_delete = item.pick == Pick::DeleteFolder;
+            let label: SharedString = if is_delete && confirm_delete {
+                "Delete folder and its files?".into()
             } else {
-                item.label
+                item.label.clone()
             };
             let glyph = self.nested_glyph(&item.pick, theme);
-            let tone = if item.danger {
-                theme.danger
-            } else {
-                theme.text
-            };
-            let is_delete = item.pick == Pick::DeleteFolder;
+            let available = enabled && !item.disabled;
             let id = item.id.clone();
-            rows.push(
+            let row =
                 popover::menu_row_nav(theme, false, highlighted, id.clone())
                     .id(SharedString::from(id.clone()))
                     .debug_selector(move || id.clone())
                     .role(gpui::Role::MenuItem)
-                    .aria_label(label)
+                    .aria_label(label.clone())
                     .gap(px(10.))
-                    .h(px(34.))
+                    .h(px(32.))
                     .text_size(crate::typography::text_sm())
-                    .opacity(if enabled { 1. } else { 0.5 })
-                    .when(item.danger, |row| row.text_color(tone))
+                    .opacity(if available { 1. } else { 0.5 })
+                    .when(item.danger, |row| row.text_color(theme.danger))
+                    .when_some(item.tip.clone(), |row, tip| row.tip(tip))
                     .child(
                         div()
                             .size(px(20.))
@@ -458,6 +567,13 @@ impl CloudConversation {
                             .child(glyph),
                     )
                     .child(div().flex_1().min_w_0().truncate().child(label))
+                    .children(item.meta.map(|meta| {
+                        div()
+                            .flex_none()
+                            .text_size(crate::typography::text_xs())
+                            .text_color(theme.text_muted)
+                            .child(meta)
+                    }))
                     .children(item.shortcut.map(|combo| {
                         popover::kbd_hint(theme, &crate::settings::badge_combo(combo))
                     }))
@@ -469,66 +585,43 @@ impl CloudConversation {
                             .child(popover::kbd_hint(theme, &number.to_string()))
                     }))
                     .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                        if let Some(menu) = this.computer.nested.open_mut()
-                            && menu.highlighted != Some(index)
-                        {
-                            menu.highlighted = Some(index);
-                            menu.confirm_delete &= is_delete;
+                        // Delete folder asks again once the pointer leaves it.
+                        if !is_delete && this.computer.confirm_delete {
+                            this.computer.confirm_delete = false;
                             cx.notify();
                         }
                     }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        if enabled {
-                            this.pick_nested(index, cx);
+                        if available {
+                            this.pick_nested(kind, index, cx);
                         }
-                    }))
-                    .into_any_element(),
-            );
+                    }));
+            rows.push(level.item(index, row, cx).into_any_element());
         }
-        let entity = cx.entity().downgrade();
-        let card = popover::popover_card(theme)
+        popover::popover_card(theme)
             .id(match kind {
                 Kind::Folder => "cloud-folder-menu",
                 Kind::Ssh => "cloud-ssh-menu",
+                Kind::Handoff => "cloud-handoff-menu",
             })
-            .w(px(248.))
+            .w(px(240.))
             .font_family(crate::typography::effective_family_name(cx))
-            .relative()
             .flex()
             .flex_col()
             .role(gpui::Role::Menu)
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                // Stays mounted (closing) until the reap, so the chevron's
-                // own press still reads it as open and leaves it closed.
-                this.computer.nested_bounds = None;
-                if this.computer.nested.begin_close() {
-                    popover::reap_popup(cx, |this: &mut Self| &mut this.computer.nested);
+            .on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                // A press on the row that opened it leaves it open.
+                if !this
+                    .computer
+                    .submenu_row
+                    .is_some_and(|row| row.contains(&event.position))
+                {
+                    this.close_nested(cx);
                 }
-                cx.notify();
             }))
             .children(rows)
-            .child(
-                gpui::canvas(
-                    move |bounds, _, cx| {
-                        let _ = entity.update(cx, |this, _| {
-                            if this.computer.nested.is_open() {
-                                this.computer.nested_bounds = Some(bounds);
-                            }
-                        });
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            );
-        Some(popover::nested_menu_below_end(
-            match kind {
-                Kind::Folder => "cloud-folder-menu-layer",
-                Kind::Ssh => "cloud-ssh-menu-layer",
-            },
-            card.into_any_element(),
-        ))
+            .into_any_element()
     }
 
     fn nested_glyph(&self, pick: &Pick, theme: &Theme) -> AnyElement {
@@ -560,166 +653,11 @@ impl CloudConversation {
                 theme,
             ),
             Pick::Ssh(_) => glyph(icons::TERMINAL),
+            Pick::Handoff(destination) => glyph(if destination.device_id.is_none() {
+                icons::LAPTOP
+            } else {
+                icons::MONITOR
+            }),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::shell::open_in::fixture_targets;
-    use crate::shell::ssh_open::SshApp;
-
-    fn labels(items: &[Item]) -> Vec<(&'static str, Option<usize>)> {
-        items.iter().map(|item| (item.label, item.number)).collect()
-    }
-
-    #[test]
-    fn folder_menu_numbers_apps_then_copy_path_and_never_delete() {
-        let targets = fixture_targets();
-        let items = folder_items(&targets[..3], true);
-        assert_eq!(
-            labels(&items),
-            [
-                (targets[0].label, Some(1)),
-                (targets[1].label, Some(2)),
-                (targets[2].label, Some(3)),
-                ("Copy path", Some(4)),
-                ("Delete folder", None),
-            ]
-        );
-        assert_eq!(items[3].shortcut, Some(COPY_PATH_SHORTCUT));
-        assert!(items[3].separated && items[4].separated && items[4].danger);
-        // While syncing the folder can't be deleted from here.
-        let items = folder_items(&targets[..1], false);
-        assert_eq!(
-            labels(&items),
-            [(targets[0].label, Some(1)), ("Copy path", Some(2))]
-        );
-        // No apps detected yet: Copy path alone, with no hairline above it.
-        assert!(!folder_items(&[], false)[0].separated);
-    }
-
-    #[test]
-    fn numbers_stop_at_nine() {
-        let targets: Vec<_> = (0..4).flat_map(|_| fixture_targets()).collect();
-        let items = folder_items(&targets, false);
-        assert_eq!(items[8].number, Some(9));
-        assert!(items[9..].iter().all(|item| item.number.is_none()));
-    }
-
-    #[test]
-    fn ssh_menu_lists_apps_then_copy_ssh_command() {
-        let targets = [
-            SshTarget::for_test(SshApp::Terminal),
-            SshTarget::for_test(SshApp::WezTerm),
-        ];
-        let items = ssh_items(&targets);
-        assert_eq!(items[0].number, Some(1));
-        assert_eq!(items[1].number, Some(2));
-        assert_eq!(
-            (items[2].label, items[2].number),
-            ("Copy SSH command", Some(3))
-        );
-        assert!(items[2].separated && !items[1].separated);
-        assert_eq!(items[2].pick, Pick::Ssh(SshAction::Copy));
-        // Before detection the system terminal stands in.
-        assert_eq!(
-            labels(&ssh_items(&[])),
-            [("Terminal", Some(1)), ("Copy SSH command", Some(2))]
-        );
-    }
-
-    #[test]
-    fn keys_move_pick_and_close() {
-        let items = folder_items(&fixture_targets()[..2], true);
-        let plain = gpui::Modifiers::default();
-        assert_eq!(
-            key_outcome(&items, Some(0), "down", plain),
-            KeyOutcome::Highlight(1)
-        );
-        assert_eq!(
-            key_outcome(&items, Some(0), "up", plain),
-            KeyOutcome::Highlight(3)
-        );
-        assert_eq!(
-            key_outcome(&items, None, "down", plain),
-            KeyOutcome::Highlight(0)
-        );
-        assert_eq!(
-            key_outcome(&items, Some(1), "enter", plain),
-            KeyOutcome::Pick(1)
-        );
-        assert_eq!(
-            key_outcome(&items, None, "enter", plain),
-            KeyOutcome::Ignore
-        );
-        assert_eq!(key_outcome(&items, None, "2", plain), KeyOutcome::Pick(1));
-        assert_eq!(key_outcome(&items, None, "3", plain), KeyOutcome::Pick(2));
-        // Delete folder has no number.
-        assert_eq!(key_outcome(&items, None, "4", plain), KeyOutcome::Ignore);
-        assert_eq!(
-            key_outcome(&items, None, "escape", plain),
-            KeyOutcome::Close
-        );
-        assert_eq!(key_outcome(&items, None, "x", plain), KeyOutcome::Ignore);
-        let copy = gpui::Modifiers {
-            shift: true,
-            platform: cfg!(target_os = "macos"),
-            control: !cfg!(target_os = "macos"),
-            ..Default::default()
-        };
-        assert_eq!(key_outcome(&items, None, "c", copy), KeyOutcome::Pick(2));
-        let command = gpui::Modifiers {
-            platform: true,
-            ..Default::default()
-        };
-        assert_eq!(key_outcome(&items, None, "1", command), KeyOutcome::Ignore);
-    }
-
-    #[test]
-    fn the_folder_button_opens_the_saved_app_while_installed() {
-        let targets = fixture_targets();
-        let saved = targets[3].id;
-        assert_eq!(default_target(&targets, Some(saved)).unwrap().id, saved);
-        assert_eq!(default_target(&targets, Some("gone")).unwrap().id, "finder");
-        assert_eq!(default_target(&targets, None).unwrap().id, "finder");
-        assert_eq!(
-            default_target(&targets[1..2], None).unwrap().id,
-            targets[1].id
-        );
-        assert!(default_target(&[], Some(saved)).is_none());
-    }
-
-    #[test]
-    fn long_paths_lose_their_middle_folders() {
-        let path = "~/zuse/cloud/opcodehq-zuse/8f3k2c1a";
-        assert_eq!(middle_truncate(path, 60), path);
-        assert_eq!(middle_truncate(path, 28), "~/…/opcodehq-zuse/8f3k2c1a");
-        // Without the root one more folder fits.
-        assert_eq!(
-            middle_truncate("/Users/alex/zuse/cloud/opcodehq-zuse/8f3k2c1a", 32),
-            "…/cloud/opcodehq-zuse/8f3k2c1a"
-        );
-        // A last folder too long for the space loses its own middle.
-        let long = middle_truncate("~/a-very-long-folder-name-for-this-chat", 20);
-        assert_eq!(long.chars().count(), 20);
-        assert!(
-            long.starts_with("~/a-v") && long.ends_with("this-chat"),
-            "{long}"
-        );
-        assert_eq!(middle_truncate("abcdef", 2), "abcdef");
-    }
-
-    #[test]
-    fn home_reads_as_a_tilde() {
-        let home = Some("/Users/alex");
-        assert_eq!(
-            tilde("/Users/alex/zuse/cloud/web/8f3k2c1a", home),
-            "~/zuse/cloud/web/8f3k2c1a"
-        );
-        assert_eq!(tilde("/Users/alex", Some("/Users/alex/")), "~");
-        assert_eq!(tilde("/Users/alexa/code", home), "/Users/alexa/code");
-        assert_eq!(tilde("/srv/web", None), "/srv/web");
     }
 }

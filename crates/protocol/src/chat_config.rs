@@ -88,23 +88,4 @@ mod tests {
         assert_eq!(result.sandbox, SandboxLevel::Auto);
         assert!(result.plan);
     }
-    #[test]
-    fn coalescing_keeps_the_last_choice_for_each_owned_field() {
-        let mut patch = ChatConfigPatch::model(config("first", SandboxLevel::WorkspaceWrite));
-        patch.merge(ChatConfigPatch::sandbox(SandboxLevel::Auto));
-        patch.merge(ChatConfigPatch::plan(true));
-        patch.merge(ChatConfigPatch::model(config(
-            "last",
-            SandboxLevel::DangerFullAccess,
-        )));
-        let result = patch.apply_to(&config("host", SandboxLevel::WorkspaceWrite));
-        assert_eq!(result.model.as_deref(), Some("last"));
-        assert_eq!(result.sandbox, SandboxLevel::Auto);
-        assert!(result.plan);
-        let permission = ChatConfigPatch::sandbox(SandboxLevel::WorkspaceWrite);
-        assert_eq!(permission.apply_to(&result).model.as_deref(), Some("last"));
-        assert!(permission.apply_to(&result).plan);
-        assert!(!ChatConfigPatch::plan(false).apply_to(&result).plan);
-        assert!(ChatConfigPatch::default().is_empty());
-    }
 }

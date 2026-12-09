@@ -44,7 +44,7 @@ Output is deterministic: rerunning it without source changes leaves
 
 | Command | Runs |
 | --- | --- |
-| `bash apps/ios/scripts/check.sh` | swift-format lint, project consistency, `ZuseCore` tests against the RPC fixture, Mac and iOS Simulator builds |
+| `bash apps/ios/scripts/check.sh` | swift-format lint, project consistency, `ZuseCore` tests, Mac and iOS Simulator builds |
 | `bash apps/ios/scripts/test-simulator.sh [destination]` | iOS UI tests (defaults to iPhone 17 Pro) |
 | `bash apps/ios/scripts/validate-apple.sh` | Everything above plus Mac, iPhone and iPad UI tests, with logs under `.context/native-apple-validation/` |
 | `bash apps/ios/scripts/test-portable.sh` | `ZuseCore` tests that also run on Linux |
@@ -152,7 +152,3 @@ Debug arguments for every state, offline with `--native-preview` (add `--zapper-
 | `--pane-keyboard` | The terminal's keyboard and key bar |
 | `--terminal-type=<command>` | Types a command and Return into the terminal once it is live |
 | `--pane-hint` | The one-time "Swipe or pinch" hint, which `--panes-preview` otherwise skips |
-
-`ChatPanesTests` covers paging, the overview, closing a pane and the picker offline;
-`testLiveFilesAndTerminal` runs against a computer when `TEST_RUNNER_ZUSE_PANES_PAIR_LINK`
-and `TEST_RUNNER_ZUSE_PANES_CHAT` are set.

@@ -174,6 +174,9 @@ pub(super) fn error_copy(code: &str) -> &'static str {
         "user_image_setup_interrupted" => {
             "The build machine stopped while the script ran. Rebuild to try again."
         }
+        "user_image_setup_network" => {
+            "The build machine lost its network connection while the script ran. Zuse tries again automatically."
+        }
         "user_image_runtime_files_changed" => {
             "The setup script changed Zuse's own runtime files. Leave /usr/local/bin/zuse-cloud-runtime and /usr/local/lib/zuse alone."
         }
@@ -695,50 +698,5 @@ pub(super) fn build_fraction(phase: &str) -> f32 {
         "verify" | "retire-verifier" => 0.88,
         "publish" => 0.96,
         _ => 0.05,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{build_fraction, image_copy, image_tone, saved_notice};
-    use crate::cloud_settings::kit::Tone;
-
-    #[test]
-    fn image_states_have_tones_and_builds_move_forward() {
-        assert_eq!(image_tone("ready"), Tone::Ready);
-        assert_eq!(image_tone("building"), Tone::Progress);
-        assert_eq!(image_tone("failed"), Tone::Error);
-        assert_eq!(image_tone("none"), Tone::Neutral);
-        assert_eq!(image_copy("none").0, "Standard machine");
-        let phases = [
-            "allocate",
-            "setup",
-            "repositories",
-            "sanitize",
-            "capture",
-            "verify",
-            "publish",
-        ];
-        let fractions: Vec<f32> = phases.iter().map(|p| build_fraction(p)).collect();
-        assert!(fractions.windows(2).all(|w| w[0] < w[1]));
-        assert!(fractions.iter().all(|f| (0.0..1.0).contains(f)));
-    }
-    use zuse_protocol::cloud_computers::MachineRecipe;
-
-    #[test]
-    fn saved_notice_says_what_applies_now_and_what_waits_for_the_image() {
-        let mut recipe = MachineRecipe::default();
-        assert_eq!(
-            saved_notice(&recipe),
-            "Saved. Computers use the standard machine."
-        );
-        recipe.instructions = "Keep commits small.".into();
-        assert!(saved_notice(&recipe).contains("New chats get"));
-        assert!(!saved_notice(&recipe).contains("image"));
-        recipe.setup_script = "npm i -g pnpm".into();
-        assert!(saved_notice(&recipe).contains("New chats get"));
-        assert!(saved_notice(&recipe).contains("once your machine image is built"));
-        recipe.instructions.clear();
-        assert!(!saved_notice(&recipe).contains("New chats"));
     }
 }

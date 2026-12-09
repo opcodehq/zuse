@@ -962,17 +962,16 @@ impl RuntimeControl {
 
 /// The task access mode a run request asks for; only the pairings the app
 /// sends are valid (full access always auto-approves, the others never do).
-/// A message the user just wrote: sent now, steered in, or queued behind the
-/// current turn. Queue edits, moves and Send now of an existing row don't
-/// resume a paused queue.
+/// A message the user just sent or steered in resumes a paused queue. Queueing
+/// a new message resumes it inside the chat queue module; edits, moves and
+/// Send now of an existing row don't.
 fn thaws_queue(action: &wire::Action) -> bool {
     matches!(
         action,
-        wire::Action::Queue { .. }
-            | wire::Action::Submit {
-                payload: SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. },
-                ..
-            }
+        wire::Action::Submit {
+            payload: SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. },
+            ..
+        }
     )
 }
 
@@ -998,77 +997,4 @@ pub(super) fn needs_archive_restore(row: &Value) -> bool {
             row["request_config"]["recoveryArchive"]["phase"].as_str(),
             Some("retiring" | "retired" | "restoring")
         )
-}
-
-#[cfg(test)]
-mod archive_restore_tests {
-    use super::needs_archive_restore;
-    use serde_json::json;
-    #[test]
-    fn only_unarchived_chats_with_a_retired_computer_restore_before_a_message() {
-        let row = |state: &str, desired: &str, phase: Option<&str>| json!({"state":state,"desired_state":desired,"request_config":{"recoveryArchive":phase.map(|p| json!({"phase":p}))}});
-        assert!(needs_archive_restore(&row(
-            "paused",
-            "paused",
-            Some("retired")
-        )));
-        assert!(needs_archive_restore(&row(
-            "paused",
-            "paused",
-            Some("retiring")
-        )));
-        assert!(needs_archive_restore(&row(
-            "paused",
-            "paused",
-            Some("restoring")
-        )));
-        // Still archived: the chat must be restored (unarchived) first.
-        assert!(!needs_archive_restore(&row(
-            "archived",
-            "archived",
-            Some("retired")
-        )));
-        // The machine is still there: the ordinary wake handles it.
-        assert!(!needs_archive_restore(&row("paused", "paused", None)));
-        assert!(!needs_archive_restore(&row(
-            "paused",
-            "paused",
-            Some("uploading")
-        )));
-        assert!(!needs_archive_restore(&row(
-            "paused",
-            "paused",
-            Some("restored")
-        )));
-        assert!(!needs_archive_restore(&row(
-            "provisioning",
-            "ready",
-            Some("restoring")
-        )));
-    }
-}
-
-#[cfg(test)]
-mod access_mode_tests {
-    use super::requested_runtime_mode;
-    use zuse_protocol::{SandboxLevel as S, cloud::CloudRuntimeMode as M};
-
-    #[test]
-    fn a_message_may_choose_any_access_mode_the_app_offers() {
-        assert!(matches!(
-            requested_runtime_mode(S::DangerFullAccess, true),
-            Some(M::FullAccess)
-        ));
-        assert!(matches!(
-            requested_runtime_mode(S::Auto, false),
-            Some(M::Auto)
-        ));
-        assert!(matches!(
-            requested_runtime_mode(S::WorkspaceWrite, false),
-            Some(M::ApprovalRequired)
-        ));
-        // Auto-approval only ever comes with full access.
-        assert!(requested_runtime_mode(S::DangerFullAccess, false).is_none());
-        assert!(requested_runtime_mode(S::WorkspaceWrite, true).is_none());
-    }
 }

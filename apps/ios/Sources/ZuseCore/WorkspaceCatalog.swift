@@ -7,9 +7,11 @@ public struct SessionRow: Codable, Identifiable, Hashable, Sendable {
   public let providerId: String
   public let model: String
   public let worktreeId: String?
+  /// The chat this is a further session of, sharing its checkout: one of desktop's chat tabs.
+  public let threadId: String?
   public init(
     id: String, projectId: String, title: String, providerId: String, model: String,
-    worktreeId: String?
+    worktreeId: String?, threadId: String? = nil
   ) {
     self.id = id
     self.projectId = projectId
@@ -17,6 +19,12 @@ public struct SessionRow: Codable, Identifiable, Hashable, Sendable {
     self.providerId = providerId
     self.model = model
     self.worktreeId = worktreeId
+    self.threadId = threadId
+  }
+  public func with(providerId: String, model: String) -> SessionRow {
+    SessionRow(
+      id: id, projectId: projectId, title: title, providerId: providerId, model: model,
+      worktreeId: worktreeId, threadId: threadId)
   }
 }
 public struct ProjectRow: Codable, Identifiable, Hashable, Sendable {

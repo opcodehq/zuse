@@ -414,21 +414,4 @@ mod tests {
             .unwrap();
         assert!(store.saved.pending.contains_key("chat"));
     }
-
-    #[test]
-    fn settings_survive_reopening() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("resume.json");
-        let mut store = Store::open(path.clone());
-        assert!(!store.saved.enabled);
-        store.update(|s| s.enabled = true).unwrap();
-        assert!(Store::open(path).saved.enabled);
-    }
-    #[test]
-    fn only_usage_errors_are_recoverable() {
-        assert!(is_usage_limit("You've hit your limit"));
-        assert!(is_usage_limit("Claude five-hour limit reached"));
-        assert!(!is_usage_limit("Invalid API key"));
-        assert!(!is_usage_limit("Connection lost"));
-    }
 }

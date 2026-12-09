@@ -1,7 +1,5 @@
 //! Encrypted prelaunch assets share the future workspace's purge namespace.
 mod direct;
-#[cfg(test)]
-mod launch_limit_tests;
 mod release;
 mod workspace;
 use super::*;

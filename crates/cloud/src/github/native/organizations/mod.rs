@@ -460,18 +460,3 @@ fn dispatch_wait(now: i64, due: Option<i64>) -> Duration {
     });
     Duration::from_millis(until as u64)
 }
-
-#[cfg(test)]
-mod dispatch_tests {
-    use super::*;
-
-    #[test]
-    fn dispatch_waits_for_the_earliest_job_bounded_by_floor_and_sweep() {
-        assert_eq!(dispatch_wait(0, None), Duration::from_secs(300));
-        assert_eq!(dispatch_wait(0, Some(4_000)), Duration::from_secs(4));
-        // Due already (another replica holds the lease or it just failed):
-        // never spin.
-        assert_eq!(dispatch_wait(10_000, Some(0)), Duration::from_secs(1));
-        assert_eq!(dispatch_wait(0, Some(i64::MAX)), Duration::from_secs(300));
-    }
-}

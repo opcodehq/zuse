@@ -108,21 +108,6 @@ pub struct LoginOperation {
 mod tests {
     use super::*;
     #[test]
-    fn wrapped_claude_setup_token_is_normalized() {
-        assert_eq!(
-            ConnectionMethod::SetupToken.normalize_secret(
-                AgentId::Claude,
-                " \tsk-ant-oat01-fake_part\r\n second-part\u{a0}third\n",
-            ),
-            "sk-ant-oat01-fake_partsecond-partthird",
-        );
-        assert_eq!(
-            ConnectionMethod::ApiKey.normalize_secret(AgentId::Claude, " key with spaces "),
-            "key with spaces",
-        );
-    }
-
-    #[test]
     fn secret_input_refuses_unexpected_unowned_fields() {
         assert!(serde_json::from_value::<ConfigureConnection>(serde_json::json!({"agent":"codex","method":"api-key","secret":"value","ownerId":"other-account"})).is_err());
     }

@@ -9,6 +9,27 @@ import { chatProvider, CONNECTION, toWire, wireHarness, without } from "@/ui/har
 import { createEffect, createRoot, createStore, reconcile, untrack } from "solid-js";
 
 export const ACCOUNT_OPTION = "zuseAgentAccount";
+export const pickerLabelKey = (harness: string, account?: string) => account ? `${harness}/${account}` : harness;
+const [labels, setLabels] = createStore<Record<string, Loadable<Record<string,string>>>>({});
+export function pickerLabels(device: string | null | undefined) {
+  const key = isLocal(device) ? "local" : device!;
+  const request = `labels:${key}`;
+  if (state.connection.kind === "connected" && !requested.has(request)) {
+    requested.add(request);
+    const epoch = state.epoch;
+    queueMicrotask(() => { void rpc.call<Record<string,string>>(M.LIST_PICKER_LABELS, targetParams(device)).then(
+      value => {if(state.epoch === epoch) setLabels(d => {d[key] = {status:"ready",value};});},
+      error => {if(state.epoch === epoch) setLabels(d => {d[key] = {status:"error",message:errorText(error)};});}
+    ); });
+  }
+  return labels[key];
+}
+export async function setPickerLabel(key: string, label: string) {
+  const device = targetDeviceId();
+  const value = await rpc.call<Record<string,string>>(M.SET_PICKER_LABEL, {key,label,...targetParams(device)});
+  setLabels(d => {d[isLocal(device) ? "local" : device!] = {status:"ready",value};});
+}
+
 export interface ChatAccount { id: string; harness: string; email?: string | null; displayName?: string | null; organization?: string | null; active: boolean; switchable?: boolean }
 export const accountLabel = (account: ChatAccount) => {
   const name = account.email || account.displayName || `Account ${account.id.slice(0, 6)}`;
@@ -227,7 +248,7 @@ export function offeredOptions(model: Model | undefined, picks: Record<string, u
 
 /** "Approve for me" needs the agent's own automatic approver. */
 export function automaticReviewSupported(harness: string | undefined) {
-  return !harness || ["claude-code", "codex", "mock"].includes(wireHarness(harness));
+  return !harness || ["claude-code", "codex", "antigravity", "mock"].includes(wireHarness(harness));
 }
 export function effectiveSandbox(level: Sandbox, harness: string | undefined): Sandbox {
   return level === "auto" && !automaticReviewSupported(harness) ? "workspace-write" : level;

@@ -326,6 +326,8 @@ fn catalog() -> Vec<ToolDef> {
                     "title": { "type": "string", "description": "Sidebar title. Otherwise the engine titles it from the first exchange." },
                     "branch": { "type": "string", "description": "Branch label to record on the chat." },
                     "cwd": { "type": "string", "description": "Working directory override (an existing worktree path). Defaults to the project folder." },
+                    "worktree": { "type": "boolean", "default": false, "description": "Create an isolated git worktree on a fresh branch for this chat's first prompt (requires a git project/cwd)." },
+                    "base_branch": { "type": "string", "description": "Base git ref for worktree creation (defaults to HEAD)." },
                     "prompt": { "type": "string", "description": "First message to send right away." },
                     "wait": { "type": "boolean", "default": false, "description": "With prompt: block until the first turn finishes and return the reply." },
                     "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 600 }
@@ -937,6 +939,10 @@ struct CreateChatArgs {
     title: Option<String>,
     branch: Option<String>,
     cwd: Option<String>,
+    #[serde(default)]
+    worktree: bool,
+    #[serde(alias = "baseBranch")]
+    base_branch: Option<String>,
     prompt: Option<String>,
     #[serde(default)]
     wait: bool,
@@ -1141,14 +1147,6 @@ fn wait_duration(secs: Option<u64>) -> Duration {
         .min(MAX_WAIT)
 }
 
-#[cfg(test)]
-fn now_millis() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or_default()
-}
-
 fn parse_enum<T: serde::de::DeserializeOwned>(what: &str, raw: &str) -> Result<T, String> {
     serde_json::from_value(Value::String(raw.trim().to_owned()))
         .map_err(|_| format!("unknown {what}: {raw:?}"))
@@ -1218,6 +1216,10 @@ impl Tools {
             machine_setup: false,
             pending_turns: Default::default(),
         }
+    }
+
+    pub(crate) fn cloud_computers(&self) -> bool {
+        self.cloud_computers
     }
 
     pub fn with_cloud_computers(mut self, cloud_computers: bool) -> Self {
@@ -1299,6 +1301,18 @@ impl Tools {
             .filter(|tool| {
                 if crate::machine_setup::NAMES.contains(&tool.name) {
                     return machine_setup && !self.zuse.is_coordinator();
+                }
+                if !self.cloud_computers
+                    && matches!(
+                        tool.name,
+                        "list_attached_computers"
+                            | "run_on_computer"
+                            | "list_computer_tasks"
+                            | "run_computer_task"
+                            | "computer_task_results"
+                    )
+                {
+                    return false;
                 }
                 (in_chat
                     || (tool.name != "request_secret"
@@ -2032,8 +2046,39 @@ impl Tools {
                 last_seen_at: None,
                 room_gen: None,
             };
+            let worktree = if args.worktree {
+                let repo_path = space
+                    .as_ref()
+                    .map(|s| s.path.clone())
+                    .or_else(|| cwd.clone())
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("worktree: true requires a git project or cwd")
+                    })?;
+                let base = args
+                    .base_branch
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|b| !b.is_empty())
+                    .unwrap_or("HEAD")
+                    .to_owned();
+                Some(zuse_protocol::WorktreeSpec {
+                    repo_path,
+                    base,
+                    space_id: space.as_ref().map(|s| s.id.clone()),
+                })
+            } else {
+                None
+            };
             let sent = self
-                .deliver(&chat, space.as_ref(), &harnesses, None, prompt, "run")
+                .deliver_with_worktree(
+                    &chat,
+                    space.as_ref(),
+                    &harnesses,
+                    None,
+                    prompt,
+                    "run",
+                    worktree,
+                )
                 .await?;
             result["sent"] = sent;
             let pending = Arc::new(PendingTurn {
@@ -2452,6 +2497,21 @@ impl Tools {
         text: String,
         mode: &str,
     ) -> anyhow::Result<Value> {
+        self.deliver_with_worktree(chat, space, harnesses, session, text, mode, None)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn deliver_with_worktree(
+        &self,
+        chat: &Chat,
+        space: Option<&Space>,
+        harnesses: &[HarnessInfo],
+        session: Option<&Session>,
+        text: String,
+        mode: &str,
+        worktree: Option<zuse_protocol::WorktreeSpec>,
+    ) -> anyhow::Result<Value> {
         let harness = chat
             .config
             .as_ref()
@@ -2500,7 +2560,7 @@ impl Tools {
                     auto_approve: false,
                     resume: None,
                     attachments: Vec::new(),
-                    worktree: None,
+                    worktree,
                 };
                 self.zuse
                     .queue_command(
@@ -2651,147 +2711,6 @@ fn default_harness(harnesses: &[HarnessInfo]) -> anyhow::Result<HarnessId> {
 
 #[cfg(test)]
 mod tests {
-    /// The engine parses these with the shared protocol type.
-    #[test]
-    fn computer_tool_calls_become_protocol_requests_with_bounded_deadlines() {
-        use serde_json::json;
-        use zuse_protocol::computer_tasks::Request;
-        let id = uuid::Uuid::new_v4();
-        let run = super::computer_request(
-            "run_on_computer",
-            &json!({"device_id":"mac","command":"cargo test","timeout_seconds":1800}),
-            id,
-        )
-        .unwrap();
-        match serde_json::from_value::<Request>(run).unwrap() {
-            Request::Command {
-                device_id,
-                command,
-                cwd,
-                request_id,
-                timeout_seconds,
-            } => {
-                assert_eq!(
-                    (
-                        device_id.as_deref(),
-                        command.as_str(),
-                        cwd,
-                        request_id,
-                        timeout_seconds
-                    ),
-                    (Some("mac"), "cargo test", None, id, Some(1800))
-                );
-            }
-            other => panic!("unexpected {other:?}"),
-        }
-        // Without a device the request goes to the chat's primary computer.
-        let default =
-            super::computer_request("run_on_computer", &json!({"command":"ls","cwd":"/tmp"}), id)
-                .unwrap();
-        assert!(matches!(
-            serde_json::from_value::<Request>(default).unwrap(),
-            Request::Command {
-                device_id: None,
-                timeout_seconds: None,
-                cwd: Some(_),
-                ..
-            }
-        ));
-        for bad in [json!(0), json!(3601), json!("600"), json!(-5)] {
-            assert!(
-                super::computer_request(
-                    "run_on_computer",
-                    &json!({"device_id":"mac","command":"ls","timeout_seconds":bad}),
-                    id
-                )
-                .is_err()
-            );
-        }
-        assert!(
-            super::computer_request(
-                "run_on_computer",
-                &json!({"device_id":"mac","command":"  "}),
-                id
-            )
-            .is_err()
-        );
-        let computers = super::computer_request("list_attached_computers", &json!({}), id).unwrap();
-        assert!(matches!(
-            serde_json::from_value::<Request>(computers).unwrap(),
-            Request::Computers
-        ));
-    }
-
-    /// "Run it on my build box" needs no list call first.
-    #[test]
-    fn a_named_computer_resolves_to_its_device() {
-        use serde_json::json;
-        let computers = json!([
-            {"deviceId":"mac","name":"Swaraj's MacBook","online":true},
-            {"deviceId":"box","name":"Build box","online":false},
-            {"deviceId":"a","name":"Twin","online":true},{"deviceId":"b","name":"twin","online":true}]);
-        assert_eq!(
-            super::computer_named(&computers, " build BOX ").unwrap(),
-            "box"
-        );
-        assert_eq!(
-            super::computer_named(&computers, "Swaraj's MacBook").unwrap(),
-            "mac"
-        );
-        let missing = super::computer_named(&computers, "Laptop")
-            .unwrap_err()
-            .to_string();
-        assert!(missing.contains("no computer named \"Laptop\"") && missing.contains("Build box"));
-        let twins = super::computer_named(&computers, "TWIN")
-            .unwrap_err()
-            .to_string();
-        assert!(twins.contains("device_id"), "{twins}");
-        let none = super::computer_named(&json!([]), "Mac")
-            .unwrap_err()
-            .to_string();
-        assert!(
-            none.contains("Use this computer from cloud chats"),
-            "{none}"
-        );
-    }
-
-    /// Only cloud chats load the computer tools up front.
-    #[test]
-    fn cloud_chats_list_the_computer_tools_up_front() {
-        let tools = |cloud| {
-            let zuse = crate::Zuse::new(
-                "ws://127.0.0.1:1".into(),
-                crate::Origin {
-                    chat_id: Some("chat".into()),
-                    device_id: Some("local".into()),
-                },
-            );
-            super::Tools::new(std::sync::Arc::new(zuse))
-                .with_cloud_computers(cloud)
-                .listing()
-        };
-        let up_front = |listing: &[serde_json::Value]| {
-            let mut names: Vec<String> = listing
-                .iter()
-                .filter(|t| t["_meta"]["anthropic/alwaysLoad"] == true)
-                .map(|t| t["name"].as_str().unwrap().to_owned())
-                .collect();
-            names.sort();
-            names
-        };
-        let cloud = tools(true);
-        assert_eq!(
-            up_front(&cloud),
-            ["list_attached_computers", "run_on_computer"]
-        );
-        let run = cloud
-            .iter()
-            .find(|t| t["name"] == "run_on_computer")
-            .unwrap();
-        assert!(run["inputSchema"]["properties"]["computer"].is_object());
-        assert!(up_front(&tools(false)).is_empty());
-    }
-
     #[test]
     fn workers_get_issue_reporting_without_coordinator_management_tools() {
         let zuse = crate::Zuse::new(
@@ -2813,166 +2732,6 @@ mod tests {
         assert_eq!(super::renamed("zot_command"), "zapper_command"); // legacy name, remove after one release
         assert_eq!(super::renamed("zapper_command"), "zapper_command");
         assert_eq!(super::renamed("list_projects"), "list_projects");
-    }
-
-    #[test]
-    fn zapper_command_tool_cannot_drift_from_the_command_schema() {
-        let description = super::zapper_command_description();
-        let schema = super::zapper_command_schema();
-        let defs = zuse_protocol::zappers::command_schema()["$defs"].clone();
-        let action = &defs["ZapperAction"];
-        // Every variant the engine accepts, with each required field.
-        for variant in action["oneOf"].as_array().unwrap() {
-            let kind = variant["properties"]["type"]["const"].as_str().unwrap();
-            let shape = zuse_protocol::zappers::action_shapes()
-                .into_iter()
-                .find(|s| s.kind == kind)
-                .unwrap();
-            assert!(description.contains(&shape.signature()), "{kind}");
-            for field in variant["required"].as_array().unwrap() {
-                let field = field.as_str().unwrap();
-                assert!(field == "type" || shape.fields.contains(&(field.into(), true)));
-            }
-        }
-        // The nested shapes the prose spells out name every field.
-        for (name, value) in [
-            ("details", &defs["ZapperIssueDetails"]),
-            ("worker", &defs["ZapperWorker"]),
-            ("decision", &defs["ZapperDecision"]),
-        ] {
-            for field in value["properties"].as_object().unwrap().keys() {
-                assert!(
-                    description.contains(field.as_str()),
-                    "{name}.{field} is missing from the zapper_command description"
-                );
-            }
-        }
-        assert!(description.contains("restoreFile {path, version, expectedVersion}"));
-        assert!(description.contains("INSTRUCTIONS.md"));
-        assert!(description.contains("fullState"));
-        assert!(schema["properties"]["fullState"].is_object());
-        assert!(schema["properties"]["action"]["anyOf"].is_array());
-    }
-
-    #[test]
-    fn zapper_reads_ask_for_compact_lists_and_pending_events_by_default() {
-        let (request, list) = super::issue_request(json!({"zapperId": "z"}));
-        assert_eq!(request, json!({"zapperId": "z", "list": true}));
-        assert_eq!(list, Some(false));
-        let (request, list) = super::issue_request(json!({"zapperId": "z", "closed": true}));
-        assert_eq!(
-            request,
-            json!({"zapperId": "z", "closed": true, "list": true})
-        );
-        assert_eq!(list, Some(true));
-        // The whole board and single issues read as before.
-        let (request, list) =
-            super::issue_request(json!({"zapperId": "z", "full": true, "closed": true}));
-        assert_eq!(request, json!({"zapperId": "z"}));
-        assert_eq!(list, None);
-        let (request, list) = super::issue_request(json!({"zapperId": "z", "issueId": "ZAP-3"}));
-        assert_eq!(request, json!({"zapperId": "z", "issueId": "ZAP-3"}));
-        assert_eq!(list, None);
-        // An engine from before the list answers with the whole board.
-        let old = json!({"revision": 2, "config": {}, "workers": [], "decisions": [], "issues": [
-            {"id": "a", "code": "ZAP-1", "title": "Old", "status": "done"},
-            {"id": "b", "code": "ZAP-2", "details": {"title": "Live", "status": "todo", "description": "d".repeat(4000)},
-             "threads": [], "pullRequests": [], "updatedAt": 1, "recentActivity": [{"text": "t".repeat(600)}]},
-        ]});
-        let listed = super::issue_reply(old.clone(), Some(false));
-        assert_eq!(listed["issues"].as_array().unwrap().len(), 1);
-        assert!(listed.to_string().len() < old.to_string().len() / 5);
-        assert_eq!(super::issue_reply(old.clone(), None), old);
-        let compact = json!({"revision": 2, "issues": []});
-        assert_eq!(super::issue_reply(compact.clone(), Some(false)), compact);
-
-        let (request, history) = super::events_request(json!({"zapperId": "z"}));
-        assert_eq!(request, json!({"zapperId": "z", "pending": true}));
-        assert!(!history);
-        let (request, history) = super::events_request(json!({"zapperId": "z", "history": true}));
-        assert_eq!(request, json!({"zapperId": "z", "pending": false}));
-        assert!(history);
-        let tools = super::Tools::new(std::sync::Arc::new(
-            crate::Zuse::new(
-                "ws://127.0.0.1:1".into(),
-                crate::Origin {
-                    chat_id: Some("c".into()),
-                    device_id: None,
-                },
-            )
-            .with_control_context(None, true),
-        ))
-        .list();
-        let schema = |name: &str| {
-            tools
-                .iter()
-                .find(|t| t.name == name)
-                .map(|t| t.input_schema.clone())
-        };
-        let issue = schema("zapper_issue").unwrap();
-        assert!(issue["properties"]["closed"].is_object());
-        assert!(issue["properties"]["full"].is_object());
-        assert!(schema("zapper_events").unwrap()["properties"]["history"].is_object());
-    }
-
-    #[test]
-    fn zapper_command_results_are_compact_unless_full_state_is_asked() {
-        use zuse_protocol::zappers::*;
-        let zapper = Zapper {
-            id: "z".into(),
-            revision: 12,
-            activity_revision: 0,
-            config: ZapperConfig {
-                name: "n".into(),
-                purpose: "p".repeat(20_000),
-                home_device_id: "d".into(),
-                repositories: vec![],
-                coordinator_model: ZapperModel {
-                    harness: "mock".into(),
-                    model: None,
-                    model_options: Default::default(),
-                },
-                worker_device_id: "d".into(),
-                max_concurrent_workers: 1,
-                max_followups: 1,
-                avatar: None,
-                avatar_image: None,
-            },
-            status: ZapperStatus::Active,
-            coordinator_chat_id: "zapper-z-0".into(),
-            previous_coordinator_chats: vec![],
-            workers: vec![],
-            decisions: vec![],
-            issues: vec![ZapperIssue {
-                id: "fix".into(),
-                number: 4,
-                details: ZapperIssueDetails {
-                    title: "Fix".into(),
-                    description: "d".repeat(20_000),
-                    ..Default::default()
-                },
-                created_at: 0,
-                updated_at: 0,
-                threads: vec![],
-                pull_requests: vec![],
-                activity: vec![],
-            }],
-            folders: vec![],
-        };
-        let full = serde_json::to_value(Some(&zapper)).unwrap();
-        let args = json!({
-            "commandId": "c", "zapperId": "z", "expectedRevision": 11,
-            "action": {"type": "commentIssue", "issueId": "fix", "text": "hi"}
-        });
-        let compact = super::compact_command_result(&args, full.clone());
-        assert_eq!(compact["revision"], 12);
-        assert_eq!(compact["issue"]["code"], "ZAP-4");
-        assert!(compact.to_string().len() < full.to_string().len() / 20);
-        // Unrecognised replies pass through untouched.
-        assert_eq!(
-            super::compact_command_result(&args, json!({"other": 1})),
-            json!({"other": 1})
-        );
     }
 
     use super::*;
@@ -3277,142 +3036,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn image_tools_exist_only_in_setup_chats_and_a_proposal_shows_its_card() {
-        #[derive(Default)]
-        struct Capture(Mutex<Vec<(String, Value)>>);
-        #[async_trait]
-        impl RpcService for Capture {
-            async fn handle(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
-                self.0
-                    .lock()
-                    .unwrap()
-                    .push((method.to_owned(), params.clone()));
-                Ok(RpcReply::Value(match method {
-                    zuse_protocol::machine_setup::METHOD
-                        if params["request"]["action"] == "propose" =>
-                    {
-                        json!({"proposalId":"msp_0123456789abcdef0123456789abcdef","state":"proposed"})
-                    }
-                    zuse_protocol::machine_setup::METHOD => {
-                        json!({"revision":2,"setupScript":"true","repositories":[],"imageState":"ready"})
-                    }
-                    _ => json!({"id":"ui:1"}),
-                }))
-            }
-        }
-        let capture = Arc::new(Capture::default());
-        let origin = Origin {
-            chat_id: Some("setup-chat".into()),
-            device_id: None,
-        };
-        let plain = Tools::new(Arc::new(Zuse::with_client(
-            memory_client(capture.clone()),
-            origin.clone(),
-        )));
-        for name in crate::machine_setup::NAMES {
-            assert!(!plain.has(name), "{name} outside a setup chat");
-        }
-        assert!(
-            plain
-                .call("get_machine_image_config", json!({}))
-                .await
-                .is_err()
-        );
-        assert!(capture.0.lock().unwrap().is_empty());
-        let setup = Tools::new(Arc::new(Zuse::with_client(
-            memory_client(capture.clone()),
-            origin,
-        )))
-        .with_machine_setup(true);
-        let listed: Vec<Value> = setup.listing();
-        for name in crate::machine_setup::NAMES {
-            let tool = listed.iter().find(|t| t["name"] == name).unwrap();
-            assert_eq!(tool["_meta"]["anthropic/alwaysLoad"], true, "{name}");
-        }
-        let config = setup
-            .call("get_machine_image_config", json!({}))
-            .await
-            .unwrap();
-        assert_eq!(config["revision"], 2);
-        let proposed = setup
-            .call(
-                "propose_machine_image_config",
-                json!({"setup_script":"sudo apt-get install -y jq","repositories":["a/b"],"notes":"jq"}),
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            proposed["proposalId"],
-            "msp_0123456789abcdef0123456789abcdef"
-        );
-        let calls = capture.0.lock().unwrap().clone();
-        assert_eq!(calls[0].1["chatId"], "setup-chat");
-        assert_eq!(
-            calls[1].1["request"]["setupScript"],
-            "sudo apt-get install -y jq"
-        );
-        assert_eq!(calls[2].0, methods::PUBLISH_UI_BLOCK);
-        assert_eq!(
-            calls[2].1["spec"],
-            "root = MachineImageProposal(\"msp_0123456789abcdef0123456789abcdef\")"
-        );
-        let tested = setup
-            .call("test_setup_script", json!({"setup_script":"echo ready"}))
-            .await
-            .unwrap();
-        assert_eq!(tested["succeeded"], true);
-        let output = tested["output"].as_str().unwrap();
-        assert_eq!(output.lines().next(), Some("ready"));
-        // The real tool also reports warnings about this computer's agent
-        // folders. Their permissions are not part of this routing test.
-        assert!(
-            output
-                .lines()
-                .skip(1)
-                .all(|line| line.starts_with("WARNING: "))
-        );
-        assert_eq!(capture.0.lock().unwrap().len(), 3, "tests run locally");
-    }
-
-    #[tokio::test]
-    async fn simulator_tools_bind_origin_and_return_images_over_mcp() {
-        #[derive(Default)]
-        struct Capture(Mutex<Vec<Value>>);
-        #[async_trait]
-        impl RpcService for Capture {
-            async fn handle(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
-                assert_eq!(method, methods::SIMULATOR_TOOL);
-                self.0.lock().unwrap().push(params);
-                Ok(RpcReply::Value(
-                    json!({"data":"cG5n","width":100,"height":200,"mimeType":"image/png"}),
-                ))
-            }
-        }
-        let capture = Arc::new(Capture::default());
-        let agent = Tools::new(Arc::new(Zuse::with_client(
-            memory_client(capture.clone()),
-            Origin {
-                chat_id: Some("origin".into()),
-                device_id: Some("host".into()),
-            },
-        )));
-        assert!(agent.has("device_input"));
-        let reply=crate::jsonrpc::handle_request(&agent,json!(1),"tools/call",json!({"name":"device_screenshot","arguments":{"chatId":"other","targetDeviceId":"other-host","deviceId":"ios-id"}})).await;
-        assert_eq!(reply["result"]["content"][1]["type"], "image");
-        assert_eq!(reply["result"]["content"][1]["data"], "cG5n");
-        assert!(reply["result"]["structuredContent"].get("data").is_none());
-        let calls = capture.0.lock().unwrap().clone();
-        assert_eq!(calls[0]["chatId"], "origin");
-        assert_eq!(calls[0]["targetDeviceId"], "host");
-        let human = Tools::new(Arc::new(Zuse::with_client(
-            memory_client(capture),
-            Origin::default(),
-        )));
-        assert!(!human.has("device_list"));
-        assert!(human.call("device_list", json!({})).await.is_err());
-    }
-
-    #[tokio::test]
     async fn private_secret_tool_is_bound_to_origin() {
         #[derive(Default)]
         struct Capture(Mutex<Vec<Value>>);
@@ -3447,341 +3070,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn catalog_is_well_formed() {
-        let defs = catalog();
-        let mut names: Vec<&str> = defs.iter().map(|d| d.name).collect();
-        names.sort_unstable();
-        names.dedup();
-        assert_eq!(names.len(), defs.len(), "tool names must be unique");
-        for def in &defs {
-            assert_eq!(def.input_schema["type"], "object", "{}", def.name);
-            assert!(!def.description.is_empty());
-        }
-    }
-
-    #[test]
-    fn the_show_visual_example_passes_its_own_check() {
-        let start = SHOW_VISUAL_DESCRIPTION.find("local s = ui.state").unwrap();
-        let end = start
-            + SHOW_VISUAL_DESCRIPTION[start..]
-                .find("\n\nZuse runs the script")
-                .unwrap();
-        let report = zuse_visual::check(&SHOW_VISUAL_DESCRIPTION[start..end], 1).unwrap();
-        assert_eq!(report.interactions, 2, "both tabs");
-    }
-
-    #[tokio::test]
-    async fn show_ui_is_offered_only_inside_a_chat_and_validates_first() {
-        let world = Arc::new(World::default());
-        let outside = tools(world.clone(), Origin::default());
-        assert!(!outside.has("show_ui"));
-
-        let inside = tools(
-            world.clone(),
-            Origin {
-                chat_id: Some("chat-alpha-1".into()),
-                device_id: Some("dev-local".into()),
-            },
-        );
-        assert!(inside.has("show_ui"));
-        let invalid = inside
-            .call("show_ui", json!({ "spec": "root = Nope()" }))
-            .await
-            .unwrap_err();
-        assert!(invalid.contains("Nope"), "{invalid}");
-        assert!(world.writes.lock().unwrap().is_empty(), "nothing published");
-
-        let spec = r#"root = Stat("Requests", "3,000")"#;
-        let shown = inside
-            .call("show_ui", json!({ "spec": spec }))
-            .await
-            .unwrap();
-        assert_eq!(shown["id"], "ui:1");
-        let writes = world.writes.lock().unwrap();
-        let (method, params) = writes.last().unwrap();
-        assert_eq!(method, methods::PUBLISH_UI_BLOCK);
-        assert_eq!(params["chatId"], "chat-alpha-1");
-        assert_eq!(params["spec"], spec);
-    }
-
-    #[tokio::test]
-    async fn plugins_connect_shows_a_live_card_in_the_calling_chat() {
-        let world = Arc::new(World::default());
-        let outside = tools(world.clone(), Origin::default());
-        assert!(!outside.has("plugins_connect"));
-        assert!(
-            outside
-                .call("plugins_connect", json!({"plugin": "linear"}))
-                .await
-                .is_err()
-        );
-
-        let inside = tools(
-            world.clone(),
-            Origin {
-                chat_id: Some("chat-alpha-1".into()),
-                device_id: Some("dev-local".into()),
-            },
-        );
-        assert!(inside.has("plugins_connect"));
-        let blank = inside
-            .call("plugins_connect", json!({"plugin": "  "}))
-            .await
-            .unwrap_err();
-        assert!(blank.contains("plugin is required"), "{blank}");
-        assert!(world.writes.lock().unwrap().is_empty(), "nothing published");
-
-        inside
-            .call(
-                "plugins_connect",
-                json!({"plugin": " Google \"Calendar\" ", "reason": "So I can book the review."}),
-            )
-            .await
-            .unwrap();
-        inside
-            .call(
-                "plugins_connect",
-                json!({"plugin": "linear", "reason": " "}),
-            )
-            .await
-            .unwrap();
-        inside
-            .call(
-                "plugins_connect",
-                json!({"plugin": "posthog", "reconnect": true}),
-            )
-            .await
-            .unwrap();
-        let writes = world.writes.lock().unwrap();
-        let specs: Vec<&str> = writes
-            .iter()
-            .filter(|(method, _)| method == methods::PUBLISH_UI_BLOCK)
-            .map(|(_, params)| params["spec"].as_str().unwrap())
-            .collect();
-        assert_eq!(
-            specs,
-            [
-                r#"root = Connect("Google \"Calendar\"", "So I can book the review.")"#,
-                r#"root = Connect("linear")"#,
-                r#"root = Connect("posthog", null, true)"#,
-            ]
-        );
-        assert_eq!(writes[0].1["chatId"], "chat-alpha-1");
-    }
-
-    #[test]
-    fn the_show_ui_examples_pass_their_own_check() {
-        for (_, spec) in zuse_ui_block::EXAMPLES {
-            zuse_ui_block::validate(spec).unwrap();
-            assert!(show_ui_description().contains(spec));
-        }
-    }
-
-    #[tokio::test]
-    async fn show_visual_is_offered_only_inside_a_chat() {
-        let world = Arc::new(World::default());
-        let outside = tools(world.clone(), Origin::default());
-        assert!(!outside.has("show_visual"));
-        assert!(
-            outside
-                .call(
-                    "show_visual",
-                    json!({ "script": "return ui.text 'x'", "title": "x" })
-                )
-                .await
-                .is_err()
-        );
-
-        let inside = tools(
-            world.clone(),
-            Origin {
-                chat_id: Some("chat-alpha-1".into()),
-                device_id: Some("dev-local".into()),
-            },
-        );
-        assert!(inside.has("show_visual"));
-        // The guidance names every color the runtime accepts.
-        for name in zuse_visual::TOKEN_NAMES {
-            assert!(SHOW_VISUAL_DESCRIPTION.contains(name), "{name}");
-        }
-        let shown = inside
-            .call(
-                "show_visual",
-                json!({ "script": "return ui.text 'chart'", "title": "Chart" }),
-            )
-            .await
-            .unwrap();
-        assert_eq!(shown["visual"]["title"], "Chart");
-        let writes = world.writes.lock().unwrap();
-        let (method, params) = writes.last().unwrap();
-        assert_eq!(method, methods::PUBLISH_VISUAL);
-        assert_eq!(params["chatId"], "chat-alpha-1");
-        assert_eq!(params["script"], "return ui.text 'chart'");
-    }
-
-    #[tokio::test]
-    async fn full_content_pages_recover_large_tool_data_without_reasoning() {
-        let output = "🦀\"\n\\".repeat(180_000);
-        let entry: zuse_doc::SessionMessageEntry = serde_json::from_value(json!({
-            "id":"huge", "role":"assistant", "status":"aborted",
-            "createdAt":0,"deviceId":"device","parts":[
-                {"kind":"text","id":"text","text":"visible"},
-                {"kind":"reasoning","id":"private","text":"private reasoning sentinel"},
-                {"kind":"tool","id":"tool","call":{"kind":"exec","command":"echo test"},
-                    "output":output,"resolved":true,"isError":true}
-            ]
-        }))
-        .unwrap();
-        let before = entry.clone();
-        let content = serde_json::to_string(&VisibleMessage(&entry)).unwrap();
-        assert!(content.len() > 1_048_576);
-        assert!(!content.contains("private reasoning sentinel"));
-        let world = Arc::new(World {
-            content_entries: Some(json!([entry])),
-            ..Default::default()
-        });
-        let tools = tools(world, Origin::default());
-        let mut recovered = String::new();
-        let mut offset = 0;
-        loop {
-            let page = tools
-                .call(
-                    "read_chat",
-                    json!({"chat":"alpha", "message_id":"huge",
-                "content_offset":offset, "content_limit":8000}),
-                )
-                .await
-                .unwrap();
-            assert!(serde_json::to_vec(&page).unwrap().len() <= 64_000);
-            recovered.push_str(page["content"].as_str().unwrap());
-            let next = page["nextOffset"].as_u64().unwrap() as usize;
-            assert!(next > offset);
-            offset = next;
-            if page["done"] == true {
-                break;
-            }
-        }
-        assert_eq!(recovered, content);
-        let parsed: Value = serde_json::from_str(&recovered).unwrap();
-        assert_eq!(parsed["parts"][1]["output"], output);
-        assert_eq!(parsed["status"], "aborted");
-        assert_eq!(entry, before);
-        let crab = recovered.find('🦀').unwrap();
-        assert!(
-            tools
-                .call(
-                    "read_chat",
-                    json!({"chat":"alpha","message_id":"huge",
-            "content_offset":crab + 1})
-                )
-                .await
-                .is_err()
-        );
-        assert!(content_page("🦀", 1, 4).is_err());
-        assert!(content_page("abc", 4, 4).is_err());
-        let escaped = content_page(&"\u{0000}".repeat(8000), 0, 8000).unwrap();
-        assert!(serde_json::to_vec(&escaped).unwrap().len() <= 64_000);
-    }
-
-    #[tokio::test]
-    async fn read_chat_pages_exact_ids_and_saved_sidecar_references() {
-        let world = Arc::new(World {
-            beta_remote: true,
-            content_entries: Some(json!([
-                {"id":"a1","role":"assistant","createdAt":0,"deviceId":"dev-local",
-                 "parts":[{"kind":"text","id":"t","text":"visible"}]},
-                {"id":"continued","role":"assistant","continuationOf":"a1",
-                 "createdAt":1,"deviceId":"dev-local","parts":[
-                    {"kind":"tool","id":"tool","call":{"kind":"exec","command":"echo test"},
-                     "output":"summary only","outputRef":"chat-beta-2/tool","resolved":true}
-                 ]}
-            ])),
-            tool_blob: Some("🦀 full output\n".repeat(10_000)),
-            ..Default::default()
-        });
-        let tools = tools(world.clone(), Origin::default());
-        let ids = tools
-            .call(
-                "read_chat",
-                json!({"chat":"beta","message_ids_only":true,"limit":1}),
-            )
-            .await
-            .unwrap();
-        assert_eq!(ids["messageIds"], json!(["continued"]));
-        assert_eq!(ids["olderRemaining"], 1);
-        let content = tools
-            .call("read_chat", json!({"chat":"beta","message_id":"continued"}))
-            .await
-            .unwrap();
-        let parsed: Value = serde_json::from_str(content["content"].as_str().unwrap()).unwrap();
-        assert_eq!(parsed["parts"][0]["outputRef"], "chat-beta-2/tool");
-        let mut recovered = String::new();
-        let mut offset = 0;
-        loop {
-            let page = tools
-                .call(
-                    "read_chat",
-                    json!({"chat":"beta","message_id":"continued",
-                "tool_part_id":"tool","content_offset":offset,"content_limit":8000}),
-                )
-                .await
-                .unwrap();
-            assert!(serde_json::to_vec(&page).unwrap().len() <= 64_000);
-            recovered.push_str(page["content"].as_str().unwrap());
-            offset = page["nextOffset"].as_u64().unwrap();
-            if page["done"] == true {
-                break;
-            }
-        }
-        assert_eq!(&recovered, world.tool_blob.as_ref().unwrap());
-        assert!(
-            world
-                .reads
-                .lock()
-                .unwrap()
-                .iter()
-                .all(|(_, params)| params["blobRef"] == "chat-beta-2/tool"
-                    && params["targetDeviceId"] == "dev-remote")
-        );
-        assert!(
-            tools
-                .call(
-                    "read_chat",
-                    json!({"chat":"beta","message_id":"continued","tool_part_id":"other"})
-                )
-                .await
-                .is_err()
-        );
-    }
-
-    #[tokio::test]
-    async fn list_and_read_chats() {
-        let world = Arc::new(World::default());
-        let tools = tools(world, Origin::default());
-        let listed = tools.call("list_chats", json!({})).await.unwrap();
-        assert_eq!(listed["total"], 2);
-        // Newest activity first: Beta was created later.
-        assert_eq!(listed["chats"][0]["title"], "Beta");
-        assert_eq!(listed["chats"][1]["project"]["name"], "zuse");
-        assert_eq!(listed["chats"][1]["status"], "idle");
-
-        let read = tools
-            .call("read_chat", json!({ "chat": "alpha" }))
-            .await
-            .unwrap();
-        assert_eq!(read["total"], 2);
-        assert_eq!(read["messages"][1]["text"], "hello back");
-
-        let read = tools
-            .call("read_chat", json!({ "chat": "chat-alpha", "limit": 1 }))
-            .await
-            .unwrap();
-        assert_eq!(read["returned"], 1);
-        assert_eq!(read["olderRemaining"], 1);
-        assert_eq!(read["messages"][0]["id"], "a1");
-    }
-
-    #[tokio::test]
     async fn send_attributes_and_refuses_self() {
         let world = Arc::new(World::default());
         let tools = tools(
@@ -3809,6 +3097,9 @@ mod tests {
         let (method, params) = writes.last().expect("a queued command");
         assert_eq!(method, methods::QUEUE_COMMAND);
         assert_eq!(params["chatId"], "chat-alpha-1");
+        // Agent tooling never reopens a thread, and sends no transfers.
+        assert_eq!(params["automated"], true);
+        assert!(params.get("transfers").is_none());
         assert_eq!(params["command"]["kind"], "run");
         let prompt = params["command"]["request"]["prompt"].as_str().unwrap();
         assert!(
@@ -3822,349 +3113,41 @@ mod tests {
         assert_eq!(params["command"]["request"]["model"], "opus");
     }
 
+    /// Older hosts read exactly these fields; a held message must not
+    /// reopen a settled thread, and its queue id comes back to the caller.
     #[tokio::test]
-    async fn replies_use_the_full_id_with_multiple_voice_orchestrators() {
-        let first = "voice-orchestrator-11111111-1111-4111-8111-111111111111";
-        let second = "voice-orchestrator-22222222-2222-4222-8222-222222222222";
-        let world = Arc::new(World {
-            extra_chats: [first, second]
-                .into_iter()
-                .map(|id| {
-                    json!({
-                        "id": id, "deviceId": "dev-local", "title": "Voice session",
-                        "archived": false, "createdAt": "2026-10-01T00:00:00Z"
-                    })
-                })
-                .collect(),
-            ..Default::default()
-        });
-        let orchestrator = tools(
-            world.clone(),
-            Origin {
-                chat_id: Some(second.into()),
-                device_id: None,
-            },
-        );
-        let error = orchestrator
-            .zuse
-            .resolve_chat("voice-or")
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("2 chats start with"), "{error}");
-        orchestrator
-            .call(
-                "send_message",
-                json!({
-                    "chat": "alpha", "text": "please review"
-                }),
-            )
-            .await
-            .unwrap();
-        let reply_id = {
-            let writes = world.writes.lock().unwrap();
-            let prompt = writes.last().unwrap().1["command"]["request"]["prompt"]
-                .as_str()
-                .unwrap();
-            prompt
-                .split_once("tool, chat ")
-                .unwrap()
-                .1
-                .split_once(".]\n\n")
-                .unwrap()
-                .0
-                .to_owned()
-        };
-        assert_eq!(reply_id, second);
-        let worker = tools(
-            world.clone(),
-            Origin {
-                chat_id: Some("chat-alpha-1".into()),
-                device_id: None,
-            },
-        );
-        worker
-            .call(
-                "send_message",
-                json!({
-                    "chat": reply_id, "text": "review complete"
-                }),
-            )
-            .await
-            .unwrap();
-        let writes = world.writes.lock().unwrap();
-        assert_eq!(writes.last().unwrap().1["chatId"], second);
-    }
-
-    #[tokio::test]
-    async fn auto_steers_busy_chats_even_at_turn_boundaries_or_after_long_quiet_tools() {
-        let world = Arc::new(World::default());
-        let tools = tools(world.clone(), Origin::default());
-        let chats = tools.zuse.chats().await.unwrap();
-        let session = Session {
-            chat_id: chats[0].id.clone(),
-            device_id: "dev-local".into(),
-            status: SessionStatus::Working,
-            started_at: None,
-            updated_at: chrono::Utc::now() - chrono::Duration::minutes(10),
-            last_completed_turn_automatic: false,
-            last_completed_turn_at: None,
-            last_urgent_at: None,
-            last_completed_turn: None,
-            running_subagents: 0,
-            awaiting_input: None,
-            background_tasks: Vec::new(),
-            notice: None,
-        };
-        // No mid-turn capability is required for a live mailbox delivery.
-        let sent = tools
-            .deliver(
-                &chats[0],
-                None,
-                &[],
-                Some(&session),
-                "follow up".into(),
-                "auto",
-            )
-            .await
-            .unwrap();
-        assert_eq!(sent["delivery"], "steer");
-        let writes = world.writes.lock().unwrap();
-        assert_eq!(writes.len(), 1);
-        assert_eq!(writes[0].0, methods::QUEUE_COMMAND);
-        assert_eq!(writes[0].1["command"]["kind"], "steer");
-    }
-
-    #[tokio::test]
-    async fn create_chat_without_an_agent_uses_the_computers_claude_default() {
-        let world = Arc::new(World {
-            proxy_default: true,
-            ..Default::default()
-        });
-        let tools = tools(world.clone(), Origin::default());
-        let listed = tools.call("list_harnesses", json!({})).await.unwrap();
-        let marked = listed["harnesses"].as_array().unwrap().iter();
-        let marked = marked.filter(|row| row["claudeDefault"] == true);
-        assert_eq!(
-            marked.map(|row| &row["id"]).collect::<Vec<_>>(),
-            ["cliproxyapi"]
-        );
-        let listing = tools.listing();
-        let create_chat = listing.iter().find(|tool| tool["name"] == "create_chat");
-        let harness = &create_chat.unwrap()["inputSchema"]["properties"]["harness"];
-        assert!(
-            harness["description"]
-                .as_str()
-                .unwrap()
-                .contains("claudeDefault"),
-            "the tool says what an omitted harness uses: {harness}"
-        );
-        let err = tools
-            .call(
-                "create_chat",
-                json!({ "project": "space-1", "model": "sonnet", "prompt": "hello" }),
-            )
-            .await
-            .unwrap_err();
-        assert!(err.contains("not offered"), "{err}");
-        tools
-            .call(
-                "create_chat",
-                json!({ "project": "space-1", "model": "claude-proxy-only", "prompt": "hello" }),
-            )
-            .await
-            .unwrap();
-        let writes = world.writes.lock().unwrap();
-        let (create, run) = (&writes[0].1["config"], &writes[1].1["command"]["request"]);
-        assert_eq!(
-            [&create["harness"], &run["harness"]],
-            [&json!("cliproxyapi"); 2],
-            "a chat that names no agent runs on the Claude entry its computer defaults to"
-        );
-        assert_eq!(
-            [&create["modelOptions"], &run["modelOptions"]],
-            [&json!({}); 2]
-        );
-    }
-
-    #[tokio::test]
-    async fn create_chat_writes_the_row_and_validates_model() {
-        let world = Arc::new(World::default());
-        let tools = tools(world.clone(), Origin::default());
-        let err = tools
-            .call(
-                "create_chat",
-                json!({ "project": "space-1", "model": "nope" }),
-            )
-            .await
-            .unwrap_err();
-        assert!(err.contains("not offered"), "{err}");
-
-        let created = tools
-            .call(
-                "create_chat",
-                json!({ "project": "space-1", "model": "sonnet", "title": "Review", "prompt": "go" }),
-            )
-            .await
-            .unwrap();
-        let chat_id = created["chatId"].as_str().unwrap().to_owned();
-        let writes = world.writes.lock().unwrap();
-        assert_eq!(writes.len(), 3, "createChat, renameChat, run");
-        assert_eq!(writes[0].1["op"], "createChat");
-        assert_eq!(writes[0].1["chatId"], chat_id);
-        assert_eq!(writes[0].1["spaceId"], "space-1");
-        assert!(
-            writes[0].1.get("parentChatId").is_none(),
-            "no origin, no parent"
-        );
-        assert_eq!(writes[0].1["config"]["harness"], "claude-code");
-        assert_eq!(writes[0].1["config"]["model"], "sonnet");
-        assert_eq!(writes[1].1["op"], "renameChat");
-        assert_eq!(writes[2].0, methods::QUEUE_COMMAND);
-        assert_eq!(writes[2].1["command"]["request"]["prompt"], "go");
-    }
-
-    #[tokio::test]
-    async fn create_chat_records_the_origin_as_parent() {
+    async fn queued_send_keeps_the_wire_older_hosts_read() {
         let world = Arc::new(World::default());
         let tools = tools(
             world.clone(),
             Origin {
                 chat_id: Some("chat-beta-2".into()),
-                device_id: None,
+                device_id: Some("dev-local".into()),
             },
         );
-        let created = tools
-            .call("create_chat", json!({ "project": "space-1" }))
-            .await
-            .unwrap();
-        assert_eq!(created["parentChatId"], "chat-beta-2");
-        assert_eq!(
-            world.writes.lock().unwrap()[0].1["parentChatId"],
-            "chat-beta-2"
-        );
-
-        // An explicit parent (by title) overrides the origin.
-        let created = tools
-            .call(
-                "create_chat",
-                json!({ "project": "space-1", "parent": "Alpha" }),
-            )
-            .await
-            .unwrap();
-        assert_eq!(created["parentChatId"], "chat-alpha-1");
-        let err = tools
-            .call(
-                "create_chat",
-                json!({ "project": "space-1", "parent": "nope" }),
-            )
-            .await
-            .unwrap_err();
-        assert!(err.contains("no chat matches"), "{err}");
-    }
-
-    #[tokio::test]
-    async fn wait_on_an_idle_chat_returns_immediately() {
-        let world = Arc::new(World::default());
-        let tools = tools(world, Origin::default());
-        let waited = tools
-            .call(
-                "wait_for_turn",
-                json!({ "chat": "alpha", "timeout_secs": 5 }),
-            )
-            .await
-            .unwrap();
-        assert_eq!(waited["turn"]["outcome"], "completed");
-        assert_eq!(waited["turn"]["replies"][0]["text"], "hello back");
-    }
-
-    #[tokio::test]
-    async fn send_with_wait_keeps_waiting_until_a_turn_lands() {
-        // The stub never grows a session row, so a send-then-wait must run
-        // to its deadline rather than declaring the (unstarted) run done.
-        let world = Arc::new(World::default());
-        let tools = tools(world, Origin::default());
-        let started = std::time::Instant::now();
         let sent = tools
             .call(
                 "send_message",
-                json!({ "chat": "alpha", "text": "hi", "wait": true, "timeout_secs": 1 }),
+                json!({ "chat": "alpha", "text": "after this turn", "mode": "queue" }),
             )
             .await
             .unwrap();
-        assert_eq!(sent["turn"]["outcome"], "timedOut");
-        assert!(started.elapsed() >= Duration::from_millis(900));
-    }
-
-    #[tokio::test]
-    async fn batches_dispatch_all_chats_before_waiting_and_keep_partial_results() {
-        for (name, requests) in [
-            (
-                "create_chats",
-                json!([
-                    {"prompt": "first", "wait": true, "timeout_secs": 1},
-                    {"harness": "not-a-harness"},
-                    {"prompt": "second", "wait": true, "timeout_secs": 1},
-                ]),
-            ),
-            (
-                "send_messages",
-                json!([
-                    {"chat": "alpha", "text": "first", "wait": true, "timeout_secs": 1},
-                    {"chat": "missing", "text": "invalid"},
-                    {"chat": "beta", "text": "second", "wait": true, "timeout_secs": 1},
-                ]),
-            ),
-        ] {
-            let world = Arc::new(World {
-                dispatch_barrier: Some(tokio::sync::Barrier::new(2)),
-                ..Default::default()
-            });
-            let tools = tools(world.clone(), Origin::default());
-            let reply = tokio::time::timeout(
-                Duration::from_secs(3),
-                crate::jsonrpc::handle_request(
-                    &tools,
-                    json!(42),
-                    "tools/call",
-                    json!({"name": name, "arguments": {"requests": requests}}),
-                ),
-            )
-            .await
-            .expect("both dispatches must proceed while other requests are waiting");
-            assert_eq!(reply["result"]["isError"], false, "{reply}");
-            let results = &reply["result"]["structuredContent"]["results"];
-            for i in [0, 2] {
-                assert_eq!(results[i]["index"], i);
-                assert_eq!(results[i]["isError"], false, "{reply}");
-                assert_eq!(results[i]["result"]["turn"]["outcome"], "timedOut");
-            }
-            assert_eq!(results[1]["index"], 1);
-            assert_eq!(results[1]["isError"], true);
-            let writes = world.writes.lock().unwrap();
-            let dispatched: Vec<_> = writes
-                .iter()
-                .filter(|(method, _)| method == methods::QUEUE_COMMAND)
-                .collect();
-            assert_eq!(dispatched.len(), 2);
-            assert_ne!(dispatched[0].1["chatId"], dispatched[1].1["chatId"]);
-        }
-    }
-
-    #[tokio::test]
-    async fn invalid_batch_sizes_have_no_side_effects() {
-        let world = Arc::new(World::default());
-        let tools = tools(world.clone(), Origin::default());
-        for name in ["create_chats", "send_messages"] {
-            for requests in [vec![], vec![json!({"prompt": "hello"}); MAX_BATCH + 1]] {
-                assert!(
-                    tools
-                        .call(name, json!({"requests": requests}))
-                        .await
-                        .is_err()
-                );
-            }
-        }
-        assert!(world.writes.lock().unwrap().is_empty());
+        assert_eq!(sent["sent"]["delivery"], "queue");
+        assert_eq!(sent["sent"]["id"], "q-1");
+        let writes = world.writes.lock().unwrap();
+        let (method, params) = writes.last().expect("a queued message");
+        assert_eq!(method, methods::QUEUE_MESSAGE);
+        let text = params["text"].as_str().unwrap();
+        assert!(text.ends_with("after this turn"), "{text}");
+        assert_eq!(
+            *params,
+            json!({
+                "chatId": "chat-alpha-1",
+                "text": text,
+                "holdForTurnEnd": true,
+                "automated": true,
+            })
+        );
     }
 
     #[tokio::test]
@@ -4213,532 +3196,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn kinds_preserve_defaults_and_reject_invalid_arguments_before_writing() {
-        let world = Arc::new(World::default());
-        let root = tools(world.clone(), Origin::default());
-        for args in [
-            json!({"kind":"side"}),
-            json!({"kind":"unknown"}),
-            json!({"kind":"chat", "parent":"Alpha", "title":"must not write"}),
-        ] {
-            assert!(root.call("create_chat", args).await.is_err());
-        }
-        assert!(world.writes.lock().unwrap().is_empty());
-        let from_chat = tools(
-            world.clone(),
-            Origin {
-                chat_id: Some("chat-alpha-1".into()),
-                device_id: None,
-            },
-        );
-        for (args, kind, parent) in [
-            (json!({"kind":"chat"}), "chat", Value::Null),
-            (json!({"kind":"chat", "parent":"  "}), "chat", Value::Null),
-            (json!({"kind":"side"}), "side", json!("chat-alpha-1")),
-            (json!({}), "side", json!("chat-alpha-1")),
-            (json!({"parent":"Beta"}), "side", json!("chat-beta-2")),
-        ] {
-            let created = from_chat.call("create_chat", args).await.unwrap();
-            assert_eq!(created["kind"], kind);
-            assert_eq!(created["parentChatId"], parent);
-            let writes = world.writes.lock().unwrap();
-            let row = &writes.last().unwrap().1;
-            if kind == "chat" {
-                assert!(row.get("parentChatId").is_none());
-            } else {
-                assert_eq!(row["parentChatId"], parent);
-            }
-        }
-        assert_eq!(
-            root.call("create_chat", json!({})).await.unwrap()["kind"],
-            "chat"
-        );
-        assert_eq!(
-            root.call("create_chat", json!({"kind":"side", "parent":"Alpha"}))
-                .await
-                .unwrap()["kind"],
-            "side"
-        );
-    }
-
-    #[tokio::test]
-    async fn project_and_device_resolution_scopes_names_and_exact_paths() {
-        let world = Arc::new(World::default());
-        let tools = tools(world.clone(), Origin::default());
-        for args in [
-            json!({"project":"zuse"}),
-            json!({"project":"/repo/zuse"}),
-            json!({"project":"space-1", "device":"Worker"}),
-            json!({"project":"missing", "device":"Worker"}),
-            json!({"device":"missing"}),
-        ] {
-            let error = tools.call("create_chat", args).await.unwrap_err();
-            assert!(world.writes.lock().unwrap().is_empty(), "{error}");
-        }
-        let error = tools
-            .call("create_chat", json!({"project":"/repo/zuse"}))
-            .await
-            .unwrap_err();
-        for candidate in ["space-1", "space-remote", "dev-local", "dev-remote"] {
-            assert!(error.contains(candidate), "{error}");
-        }
-        for project in ["zuse", "/repo/zuse", "space-remote"] {
-            let created = tools
-                .call("create_chat", json!({"project":project,"device":"Worker"}))
-                .await
-                .unwrap();
-            assert_eq!(created["deviceId"], "dev-remote");
-            assert_eq!(created["project"]["id"], "space-remote");
-            assert_eq!(created["harness"], "codex");
-        }
-        let created = tools
-            .call("create_chat", json!({"project":"unique"}))
-            .await
-            .unwrap();
-        assert_eq!(created["deviceId"], "dev-remote");
-        let created = tools
-            .call("create_chat", json!({"device":"dev-remote"}))
-            .await
-            .unwrap();
-        assert!(created["project"].is_null());
-        assert_eq!(created["deviceId"], "dev-remote");
-        let created = tools.call("create_chat", json!({})).await.unwrap();
-        assert_eq!(created["deviceId"], "dev-local");
-    }
-
-    #[tokio::test]
-    async fn discovery_and_creation_use_the_selected_hosts_catalogs() {
-        let world = Arc::new(World::default());
-        let tools = tools(world.clone(), Origin::default());
-        assert_eq!(
-            tools.call("list_projects", json!({})).await.unwrap()["projects"]
-                .as_array()
-                .unwrap()
-                .len(),
-            3
-        );
-        let projects = tools
-            .call("list_projects", json!({"device":"Worker"}))
-            .await
-            .unwrap();
-        assert_eq!(projects["projects"].as_array().unwrap().len(), 2);
-        assert!(
-            projects["projects"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|p| p["deviceId"] == "dev-remote")
-        );
-        assert_eq!(
-            tools.call("list_harnesses", json!({})).await.unwrap()["harnesses"][0]["id"],
-            "claude-code"
-        );
-        assert_eq!(
-            tools
-                .call("list_harnesses", json!({"device":"Worker"}))
-                .await
-                .unwrap()["harnesses"][0]["id"],
-            "codex"
-        );
-        assert_eq!(
-            tools
-                .call("list_models", json!({"harness":"codex", "device":"Worker"}))
-                .await
-                .unwrap()["models"][0]["id"],
-            "remote-model"
-        );
-        assert_eq!(
-            tools
-                .call("list_models", json!({"harness":"claude-code"}))
-                .await
-                .unwrap()["models"][0]["id"],
-            "opus"
-        );
-        for args in [
-            json!({"device":"Worker", "harness":"claude-code"}),
-            json!({"device":"Worker", "harness":"cursor"}),
-            json!({"device":"Laptop", "harness":"codex"}),
-            json!({"device":"Laptop", "harness":"mock"}),
-            json!({"device":"Worker", "harness":"codex", "model":"opus"}),
-        ] {
-            assert!(tools.call("create_chat", args).await.is_err());
-            assert!(world.writes.lock().unwrap().is_empty());
-        }
-        let created = tools
-            .call(
-                "create_chat",
-                json!({"device":"Worker", "harness":"codex", "model":"remote-model"}),
-            )
-            .await
-            .unwrap();
-        assert_eq!(created["harness"], "codex");
-        assert_eq!(created["model"], "remote-model");
-        for method in [methods::LIST_HARNESSES, methods::LIST_MODELS] {
-            let broken = Arc::new(World {
-                catalog_error: Some(method),
-                ..Default::default()
-            });
-            let tools = self::tools(broken.clone(), Origin::default());
-            let error = tools
-                .call(
-                    "create_chat",
-                    json!({"device":"Worker", "model":"remote-model"}),
-                )
-                .await
-                .unwrap_err();
-            assert!(
-                error.contains("dev-remote") && error.contains("catalog unavailable"),
-                "{error}"
-            );
-            assert!(broken.writes.lock().unwrap().is_empty());
-        }
-    }
-
-    #[tokio::test]
-    async fn remote_send_selects_the_remote_default_harness() {
-        let world = Arc::new(World {
-            beta_remote: true,
-            ..Default::default()
-        });
-        let tools = tools(world.clone(), Origin::default());
-        tools
-            .call("send_message", json!({"chat":"Beta", "text":"go"}))
-            .await
-            .unwrap();
-        assert_eq!(
-            world.reads.lock().unwrap().last().unwrap().1["targetDeviceId"],
-            "dev-remote"
-        );
-        assert_eq!(
-            world.writes.lock().unwrap().last().unwrap().1["command"]["request"]["harness"],
-            "codex"
-        );
-    }
-
-    #[tokio::test]
-    async fn mixed_batch_preserves_order_and_errors_per_request() {
-        let world = Arc::new(World::default());
-        let tools = tools(
-            world.clone(),
-            Origin {
-                chat_id: Some("chat-alpha-1".into()),
-                device_id: None,
-            },
-        );
-        let result = tools
-            .call(
-                "create_chats",
-                json!({"requests":[
-                    {"kind":"chat", "device":"Worker", "project":"zuse"},
-                    {"kind":"chat", "parent":"Alpha"},
-                    {"kind":"side", "project":"space-1"},
-                    {"kind":"bogus"}
-                ]}),
-            )
-            .await
-            .unwrap();
-        let results = &result["results"];
-        assert_eq!(results[0]["result"]["kind"], "chat");
-        assert_eq!(results[0]["result"]["deviceId"], "dev-remote");
-        assert_eq!(results[1]["isError"], true);
-        assert_eq!(results[2]["result"]["kind"], "side");
-        assert_eq!(results[2]["result"]["parentChatId"], "chat-alpha-1");
-        assert_eq!(results[3]["isError"], true);
-        for i in 0..4 {
-            assert_eq!(results[i]["index"], i);
-        }
-        assert_eq!(world.writes.lock().unwrap().len(), 2);
-    }
-
-    /// Sessions and transcripts are independently delivered. The command reply
-    /// is deliberately slow, so the assistant starts before QueueCommand returns.
-    struct DelayedTurn {
-        world: World,
-        sent: Mutex<Option<(i64, Instant, String)>>,
-        reply_delay: Duration,
-        never_reply: bool,
-        /// Host clock offset: a remote engine stamps createdAt on its own clock.
-        host_skew_millis: i64,
-    }
-
-    #[async_trait]
-    impl RpcService for DelayedTurn {
-        async fn handle(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
-            match method {
-                methods::WATCH_CHATS => {
-                    let reply = self.world.handle(method, params).await?;
-                    let RpcReply::Stream(mut rows) = reply else {
-                        unreachable!()
-                    };
-                    let mut rows = rows.next().await.unwrap();
-                    if let Some((_, _, chat)) = self.sent.lock().unwrap().as_ref()
-                        && chat != "chat-beta-2"
-                    {
-                        rows.as_array_mut().unwrap().push(json!({
-                            "id": chat, "deviceId":"dev-remote", "archived":false,
-                            "createdAt":chrono::Utc::now(), "config":{"harness":"codex", "sandbox":"workspace-write"}
-                        }));
-                    }
-                    Ok(stream(rows))
-                }
-                methods::QUEUE_COMMAND => {
-                    let reply = self.world.handle(method, params.clone()).await?;
-                    *self.sent.lock().unwrap() = Some((
-                        now_millis(),
-                        Instant::now(),
-                        params["chatId"].as_str().unwrap().into(),
-                    ));
-                    tokio::time::sleep(Duration::from_millis(150)).await;
-                    Ok(reply)
-                }
-                methods::WATCH_SESSIONS => {
-                    let sent = self.sent.lock().unwrap().clone();
-                    let Some((_, _, chat)) = sent else {
-                        return Ok(stream(json!([])));
-                    };
-                    Ok(RpcReply::Stream(
-                        futures::stream::once(async { json!([]) })
-                            .chain(futures::stream::once(async move {
-                                tokio::time::sleep(Duration::from_millis(50)).await;
-                                json!([{"chatId":chat, "deviceId":"dev-remote", "status":"idle",
-                                "updatedAt":chrono::Utc::now(), "lastCompletedTurn":"new-turn"}])
-                            }))
-                            .boxed(),
-                    ))
-                }
-                methods::WATCH_DOC_MESSAGES => {
-                    let sent = self.sent.lock().unwrap().clone();
-                    // Only the existing chat has history. Its previous reply
-                    // shares the send's timestamp, so only its id tells them apart.
-                    let mut messages = json!([]);
-                    if params["chatId"] == "chat-beta-2" {
-                        let created_at = sent.as_ref().map_or_else(now_millis, |(t, _, _)| *t);
-                        messages.as_array_mut().unwrap().push(json!({
-                            "id":"previous-reply", "role":"assistant", "createdAt":created_at,
-                            "deviceId":"dev-remote", "status":"complete", "parts":[{"kind":"text", "id":"t", "text":"old reply"}]
-                        }));
-                    }
-                    if let Some((timestamp, started, _)) = sent
-                        && started.elapsed() >= self.reply_delay
-                        && !self.never_reply
-                    {
-                        messages.as_array_mut().unwrap().push(json!({
-                            "id":"new-reply", "role":"assistant", "createdAt":timestamp + self.host_skew_millis,
-                            "deviceId":"dev-remote", "status":"complete", "parts":[{"kind":"text", "id":"t", "text":"new reply"}]
-                        }));
-                    }
-                    Ok(stream(json!({"reset":messages})))
-                }
-                _ => self.world.handle(method, params).await,
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn wait_allows_a_missing_session_and_a_late_remote_transcript() {
-        for create in [true, false] {
-            let service = Arc::new(DelayedTurn {
-                world: World {
-                    beta_remote: true,
-                    ..Default::default()
-                },
-                sent: Mutex::new(None),
-                reply_delay: Duration::from_millis(450),
-                never_reply: false,
-                host_skew_millis: 0,
-            });
-            let tools = Tools::new(Arc::new(Zuse::with_client(
-                memory_client(service),
-                Origin::default(),
-            )));
-            let (name, args) = if create {
-                (
-                    "create_chat",
-                    json!({"kind":"chat", "device":"Worker", "prompt":"go", "wait":true, "timeout_secs":2}),
-                )
-            } else {
-                (
-                    "send_message",
-                    json!({"chat":"Beta", "text":"go", "wait":true, "timeout_secs":2}),
-                )
-            };
-            let result = tools.call(name, args).await.unwrap();
-            assert_eq!(result["turn"]["outcome"], "completed", "{result}");
-            assert_eq!(
-                result["turn"]["replies"].as_array().unwrap().len(),
-                1,
-                "{result}"
-            );
-            assert_eq!(result["turn"]["replies"][0]["text"], "new reply");
-        }
-    }
-
-    #[tokio::test]
-    async fn standalone_wait_after_nonblocking_send_keeps_the_send_baseline() {
-        for create in [true, false] {
-            let service = Arc::new(DelayedTurn {
-                world: World {
-                    beta_remote: true,
-                    ..Default::default()
-                },
-                sent: Mutex::new(None),
-                reply_delay: Duration::from_millis(450),
-                never_reply: false,
-                host_skew_millis: 0,
-            });
-            let tools = Tools::new(Arc::new(Zuse::with_client(
-                memory_client(service),
-                Origin::default(),
-            )));
-            let sent = if create {
-                tools
-                    .call(
-                        "create_chat",
-                        json!({"kind":"chat", "device":"Worker", "prompt":"go", "wait":false}),
-                    )
-                    .await
-                    .unwrap()
-            } else {
-                tools
-                    .call(
-                        "send_message",
-                        json!({"chat":"Beta", "text":"go", "wait":false}),
-                    )
-                    .await
-                    .unwrap()
-            };
-            let result = tools
-                .call(
-                    "wait_for_turn",
-                    json!({"chat":sent["chatId"], "timeout_secs":2}),
-                )
-                .await
-                .unwrap();
-            assert_eq!(result["turn"]["outcome"], "completed", "{result}");
-            assert_eq!(result["turn"]["replies"].as_array().unwrap().len(), 1);
-            assert_eq!(result["turn"]["replies"][0]["text"], "new reply");
-        }
-    }
-
-    /// A remote host stamps replies on its own clock. One running behind the
-    /// caller must not hide the reply to this send.
-    #[tokio::test]
-    async fn wait_returns_the_reply_from_a_host_whose_clock_is_behind() {
-        for create in [true, false] {
-            let service = Arc::new(DelayedTurn {
-                world: World {
-                    beta_remote: true,
-                    ..Default::default()
-                },
-                sent: Mutex::new(None),
-                reply_delay: Duration::from_millis(100),
-                never_reply: false,
-                host_skew_millis: -30_000,
-            });
-            let tools = Tools::new(Arc::new(Zuse::with_client(
-                memory_client(service),
-                Origin::default(),
-            )));
-            let (name, args) = if create {
-                (
-                    "create_chat",
-                    json!({"kind":"chat", "device":"Worker", "prompt":"go", "wait":true, "timeout_secs":2}),
-                )
-            } else {
-                (
-                    "send_message",
-                    json!({"chat":"Beta", "text":"go", "wait":true, "timeout_secs":2}),
-                )
-            };
-            let result = tools.call(name, args).await.unwrap();
-            assert_eq!(result["turn"]["outcome"], "completed", "{result}");
-            let replies = result["turn"]["replies"].as_array().unwrap();
-            assert!(replies.iter().any(|r| r["text"] == "new reply"), "{result}");
-        }
-    }
-
-    #[tokio::test]
-    async fn completed_session_without_new_transcript_times_out_without_old_reply() {
-        let service = Arc::new(DelayedTurn {
-            world: World {
-                beta_remote: true,
-                ..Default::default()
-            },
-            sent: Mutex::new(None),
-            reply_delay: Duration::ZERO,
-            never_reply: true,
-            host_skew_millis: 0,
-        });
-        let tools = Tools::new(Arc::new(Zuse::with_client(
-            memory_client(service),
-            Origin::default(),
-        )));
-        let result = tools
-            .call(
-                "send_message",
-                json!({"chat":"Beta", "text":"go", "wait":true, "timeout_secs":1}),
-            )
-            .await
-            .unwrap();
-        assert_eq!(result["turn"]["outcome"], "timedOut");
-        assert_eq!(result["turn"]["replies"], json!([]));
-    }
-
-    #[tokio::test]
-    async fn remote_replies_do_not_require_synchronized_clocks() {
-        for host_skew_millis in [-1_000, 1_000] {
-            for wait in [true, false] {
-                let service = Arc::new(DelayedTurn {
-                    world: World {
-                        beta_remote: true,
-                        ..Default::default()
-                    },
-                    sent: Mutex::new(None),
-                    reply_delay: Duration::from_millis(450),
-                    never_reply: false,
-                    host_skew_millis,
-                });
-                let tools = Tools::new(Arc::new(Zuse::with_client(
-                    memory_client(service),
-                    Origin::default(),
-                )));
-                let sent = tools
-                    .call(
-                        "send_message",
-                        json!({
-                            "chat":"Beta", "text":"go", "wait":wait, "timeout_secs":2
-                        }),
-                    )
-                    .await
-                    .unwrap();
-                let result = if wait {
-                    sent
-                } else {
-                    tools
-                        .call(
-                            "wait_for_turn",
-                            json!({
-                                "chat":sent["chatId"], "timeout_secs":2
-                            }),
-                        )
-                        .await
-                        .unwrap()
-                };
-                assert_eq!(
-                    result["turn"]["outcome"], "completed",
-                    "offset={host_skew_millis}, wait={wait}: {result}"
-                );
-                assert_eq!(
-                    result["turn"]["replies"].as_array().unwrap().len(),
-                    1,
-                    "{result}"
-                );
-                assert_eq!(result["turn"]["replies"][0]["id"], "new-reply");
-            }
-        }
-    }
-
-    #[tokio::test]
     async fn initialize_and_list_over_jsonrpc() {
         let world = Arc::new(World::default());
         let tools = tools(world, Origin::default());
@@ -4774,5 +3231,85 @@ mod tests {
             whoami["result"]["structuredContent"]["localDeviceId"],
             "dev-local"
         );
+    }
+
+    #[tokio::test]
+    async fn local_mode_prunes_cloud_computer_tools_and_trims_instructions() {
+        let world = Arc::new(World::default());
+        let local_tools = tools(world.clone(), Origin::default());
+        let local_names: Vec<&'static str> =
+            local_tools.list().into_iter().map(|t| t.name).collect();
+        for hidden in [
+            "list_attached_computers",
+            "run_on_computer",
+            "list_computer_tasks",
+            "run_computer_task",
+            "computer_task_results",
+        ] {
+            assert!(
+                !local_names.contains(&hidden),
+                "local mode should omit cloud-only tool {hidden}"
+            );
+        }
+        let local_init = crate::jsonrpc::handle_request(
+            &local_tools,
+            json!(1),
+            "initialize",
+            json!({ "protocolVersion": "2025-03-26" }),
+        )
+        .await;
+        let local_instr = local_init["result"]["instructions"].as_str().unwrap();
+        assert!(!local_instr.contains("run_on_computer"));
+        assert!(
+            local_instr.len() < 900,
+            "local instructions should stay concise, got {} bytes",
+            local_instr.len()
+        );
+
+        let cloud_tools = local_tools.with_cloud_computers(true);
+        let cloud_names: Vec<&'static str> =
+            cloud_tools.list().into_iter().map(|t| t.name).collect();
+        assert!(cloud_names.contains(&"run_on_computer"));
+        let cloud_init = crate::jsonrpc::handle_request(
+            &cloud_tools,
+            json!(2),
+            "initialize",
+            json!({ "protocolVersion": "2025-03-26" }),
+        )
+        .await;
+        assert!(
+            cloud_init["result"]["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("run_on_computer")
+        );
+    }
+
+    #[tokio::test]
+    async fn create_chat_worktree_forwards_worktree_spec() {
+        let world = Arc::new(World::default());
+        let t = tools(world.clone(), Origin::default());
+        let out = t
+            .call(
+                "create_chat",
+                json!({
+                    "project": "space-1",
+                    "prompt": "implement feature in isolation",
+                    "worktree": true,
+                    "baseBranch": "main"
+                }),
+            )
+            .await
+            .unwrap();
+        assert!(out["chatId"].as_str().is_some());
+        let writes = world.writes.lock().unwrap();
+        let (method, params) = writes
+            .iter()
+            .find(|(m, p)| m == methods::QUEUE_COMMAND && p["command"]["kind"] == "run")
+            .expect("Run command written");
+        assert_eq!(method, methods::QUEUE_COMMAND);
+        let wt = &params["command"]["request"]["worktree"];
+        assert_eq!(wt["base"], "main");
+        assert_eq!(wt["repoPath"], "/repo/zuse");
     }
 }

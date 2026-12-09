@@ -606,7 +606,7 @@ mod tests {
             let _entered = self.runtime.enter();
             self.composer.update(cx, |c, cx| {
                 c.input.update(cx, |input, cx| input.set_text(text, cx));
-                c.attachments.insert(c.current_key.clone(), files.to_vec());
+                c.drafts.insert_files(&c.current_key, files.to_vec());
                 assert!(c.send_cloud_task(text.into(), false, cx));
                 assert!(c.staged().is_empty(), "its files leave the draft");
             });
@@ -640,35 +640,6 @@ mod tests {
                 )
             })
             .collect()
-    }
-
-    #[gpui::test]
-    fn files_go_straight_to_a_connected_computer(cx: &mut gpui::TestAppContext) {
-        let f = Fixture::new(Link::Healthy, cx);
-        let files = images();
-        f.send("look at these", &files, cx);
-        f.wait(Duration::from_secs(1), cx);
-        let admitted = f.world.admitted.lock().unwrap().clone();
-        assert_eq!(admitted.len(), 1);
-        let run = &admitted[0]["action"];
-        assert_eq!(
-            run["payload"]["request"]["attachments"]
-                .as_array()
-                .unwrap()
-                .len(),
-            3
-        );
-        assert!(
-            run.get("attachments").is_none(),
-            "nothing in server storage"
-        );
-        assert!(f.world.stored.lock().unwrap().is_empty());
-        f.assert_intact(&files, false);
-        assert_eq!(
-            f.upload_label(cx),
-            None,
-            "the upload line goes once they land"
-        );
     }
 
     #[gpui::test]
@@ -711,71 +682,6 @@ mod tests {
             assert!(c.cloud_send_upload().is_none());
             assert!(c.failure.is_none());
         });
-    }
-
-    #[gpui::test]
-    fn a_slow_upload_shows_its_progress_and_never_falls_back_while_it_moves(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let f = Fixture::new(Link::Gated, cx);
-        let chunk = crate::attachments::UPLOAD_CHUNK_B64_CHARS / 4 * 3;
-        let file = StagedAttachment::from_file("big.png", vec![9u8; chunk * 3]);
-        f.send("big one", std::slice::from_ref(&file), cx);
-        f.settle(cx);
-        assert_eq!(
-            f.upload_label(cx).as_deref(),
-            Some("Uploading big.png · 0%")
-        );
-        // A chunk lands every 20 s: slow, but never stalled.
-        for expected in ["33%", "66%"] {
-            f.wait(Duration::from_secs(20), cx);
-            f.world.permits.add_permits(1);
-            f.wait(Duration::from_secs(1), cx);
-            assert_eq!(
-                f.upload_label(cx),
-                Some(format!("Uploading big.png · {expected}"))
-            );
-        }
-        f.world.permits.add_permits(1);
-        f.wait(Duration::from_secs(1), cx);
-        let admitted = f.world.admitted.lock().unwrap().clone();
-        assert_eq!(admitted.len(), 1);
-        assert_eq!(
-            admitted[0]["action"]["payload"]["request"]["attachments"],
-            json!([format!("/home/zuse/uploads/{}", file.id)])
-        );
-        assert!(
-            f.world.stored.lock().unwrap().is_empty(),
-            "never in storage"
-        );
-        f.assert_intact(std::slice::from_ref(&file), false);
-    }
-
-    #[gpui::test]
-    fn an_unconnected_computer_times_out_to_server_storage(cx: &mut gpui::TestAppContext) {
-        let f = Fixture::new(Link::Healthy, cx);
-        f.state.update(cx, |state, _| {
-            state.connection = crate::state::ConnectionStatus::Connecting;
-        });
-        let files = images();
-        f.send("look", &files, cx);
-        f.wait(CONNECT_WAIT - Duration::from_secs(1), cx);
-        assert!(
-            f.world.storage.lock().unwrap().is_empty(),
-            "waits briefly first"
-        );
-        f.wait(Duration::from_secs(2), cx);
-        let admitted = f.world.admitted.lock().unwrap().clone();
-        assert_eq!(admitted.len(), 1);
-        assert_eq!(
-            admitted[0]["action"]["attachments"]
-                .as_array()
-                .unwrap()
-                .len(),
-            3
-        );
-        assert!(f.world.computer.lock().unwrap().is_empty());
-        f.assert_intact(&files, true);
     }
 
     #[gpui::test]

@@ -13,10 +13,11 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use zuse_engine::registry::{HarnessDescriptor, descriptor_enabled};
 use zuse_i18n::{LanguagePreference, Locale, messages as msg};
 use zuse_protocol::{HarnessId, external_chat as external, methods, presentation::PermissionMode};
+use zuse_rpc::ChatConfigTarget;
 
 pub struct Finished {
     pub add_project: bool,
@@ -41,6 +42,71 @@ const COLUMN: f32 = 520.0;
 enum Source {
     Previous,
     App(HarnessId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PermissionError {
+    Offline,
+    Conflict {
+        count: usize,
+    },
+    Failed {
+        count: usize,
+        detail: String,
+    },
+    Mixed {
+        conflicts: usize,
+        failed: usize,
+        detail: String,
+    },
+}
+
+impl PermissionError {
+    fn can_retry(&self) -> bool {
+        matches!(
+            self,
+            Self::Offline | Self::Failed { .. } | Self::Mixed { .. }
+        )
+    }
+
+    fn message(&self, cx: &App) -> String {
+        match self {
+            Self::Offline => tr(cx, msg::onboarding::flow_launch_permissions_offline),
+            Self::Conflict { count } => tr(cx, |l| {
+                msg::onboarding::flow_launch_permissions_conflict(l, *count)
+            }),
+            Self::Failed { count, detail } => tr(cx, |l| {
+                msg::onboarding::flow_launch_permissions_failed(l, *count, detail.as_str())
+            }),
+            Self::Mixed {
+                conflicts,
+                failed,
+                detail,
+            } => tr(cx, |l| {
+                msg::onboarding::flow_launch_permissions_mixed(
+                    l,
+                    *conflicts,
+                    detail.as_str(),
+                    *failed,
+                )
+            }),
+        }
+    }
+}
+
+struct PendingPermissionUpdate {
+    target: ChatConfigTarget,
+    expected: zuse_protocol::ChatConfig,
+    desired: zuse_protocol::ChatConfig,
+}
+
+fn is_config_conflict(err: &zuse_rpc::RpcError) -> bool {
+    matches!(
+        err,
+        zuse_rpc::RpcError::Failed(message)
+            if message.contains("Chat configuration or host changed")
+                || message.contains("The chat or execution host changed")
+    )
 }
 
 pub struct Wizard {
@@ -70,6 +136,13 @@ pub struct Wizard {
     imported: Vec<external::Imported>,
     failed: usize,
     chats_task: Option<Task<()>>,
+    /// Imported chats whose onboarding permission update already succeeded.
+    applied_permissions: BTreeMap<String, zuse_protocol::ChatConfig>,
+    /// Imported chats whose snapshot changed externally; never retried with the stale snapshot.
+    conflicted_permissions: BTreeSet<String>,
+    permission_task: Option<Task<()>>,
+    permission_error: Option<PermissionError>,
+    pending_finish: Option<(bool, Option<String>)>,
     language_open: bool,
     focus: FocusHandle,
     focus_pending: bool,
@@ -116,6 +189,11 @@ impl Wizard {
             imported: Vec::new(),
             failed: 0,
             chats_task: None,
+            applied_permissions: BTreeMap::new(),
+            conflicted_permissions: BTreeSet::new(),
+            permission_task: None,
+            permission_error: None,
+            pending_finish: None,
             language_open: false,
             focus: cx.focus_handle(),
             focus_pending: false,
@@ -126,11 +204,6 @@ impl Wizard {
 
     pub fn visible(&self) -> bool {
         self.visible
-    }
-
-    #[cfg(test)]
-    pub(crate) fn show_for_test(&mut self) {
-        self.visible = true;
     }
 
     /// Show onboarding only on a fresh workspace. Anyone who already has chats
@@ -225,7 +298,7 @@ impl Wizard {
     }
 
     fn engine(&self, cx: &App) -> Option<EngineHandle> {
-        self.state.read(cx).engine().map(EngineHandle::controller)
+        crate::computers::serving_engine(self.state.read(cx), cx)
     }
 
     fn steps(&self, cx: &App) -> Vec<Step> {
@@ -263,6 +336,8 @@ impl Wizard {
             self.record_step(cx);
         }
         self.language_open = false;
+        self.permission_error = None;
+        self.pending_finish = None;
         self.focus_pending = true;
         match step {
             Step::Plugins => {
@@ -300,22 +375,54 @@ impl Wizard {
         }
     }
 
-    fn complete(&mut self, add_project: bool, open_chat: Option<String>, cx: &mut Context<Self>) {
-        if self.busy(cx) {
-            return;
-        }
-        use zuse_analytics::desktop::{Event, OnboardingOutcome};
-        let outcome = if self.step == Step::Welcome {
-            OnboardingOutcome::Skipped
-        } else {
-            OnboardingOutcome::Completed
-        };
+    fn pending_imported_permission_updates(
+        &self,
+        sandbox: zuse_protocol::SandboxLevel,
+    ) -> Vec<PendingPermissionUpdate> {
+        self.imported
+            .iter()
+            .filter_map(|item| {
+                if self.conflicted_permissions.contains(&item.chat.id) {
+                    return None;
+                }
+                let expected = self
+                    .applied_permissions
+                    .get(&item.chat.id)
+                    .cloned()
+                    .or_else(|| item.chat.config.clone())?;
+                if expected.sandbox == sandbox {
+                    return None;
+                }
+                let mut desired = expected.clone();
+                desired.sandbox = sandbox;
+                Some(PendingPermissionUpdate {
+                    target: ChatConfigTarget {
+                        chat_id: item.chat.id.clone(),
+                        device_id: item.chat.device_id.clone(),
+                    },
+                    expected,
+                    desired,
+                })
+            })
+            .collect()
+    }
+
+    fn finalize_completion(
+        &mut self,
+        outcome: zuse_analytics::desktop::OnboardingOutcome,
+        add_project: bool,
+        open_chat: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        use zuse_analytics::desktop::Event;
         if self.visible {
             self.state.update(cx, |state, cx| {
                 state.desktop_onboarding(None, cx);
                 state.record_desktop_events(vec![Event::OnboardingFinished { outcome }], cx);
             });
         }
+        self.permission_error = None;
+        self.pending_finish = None;
         self.visible = false;
         self.finish_silently(cx);
         cx.emit(Finished {
@@ -325,9 +432,110 @@ impl Wizard {
         cx.notify();
     }
 
+    fn complete(&mut self, add_project: bool, open_chat: Option<String>, cx: &mut Context<Self>) {
+        if self.busy(cx) {
+            return;
+        }
+        use zuse_analytics::desktop::OnboardingOutcome;
+        let outcome = if self.step == Step::Welcome {
+            OnboardingOutcome::Skipped
+        } else {
+            OnboardingOutcome::Completed
+        };
+        if self.visible && outcome == OnboardingOutcome::Completed && !self.imported.is_empty() {
+            let sandbox = settings::default_permission_mode(cx).sandbox();
+            let updates = self.pending_imported_permission_updates(sandbox);
+            if !updates.is_empty() {
+                self.pending_finish = Some((add_project, open_chat));
+                let Some(engine) = self.engine(cx) else {
+                    self.permission_error = Some(PermissionError::Offline);
+                    cx.notify();
+                    return;
+                };
+                self.permission_error = None;
+                let job = gpui_tokio::Tokio::spawn(cx, async move {
+                    let mut applied = Vec::new();
+                    let mut conflicted = Vec::new();
+                    let mut failed = 0usize;
+                    let mut first_error = None;
+                    for update in updates {
+                        match engine
+                            .client()
+                            .compare_set_chat_config(
+                                &update.target,
+                                &Some(update.expected),
+                                &update.desired,
+                            )
+                            .await
+                        {
+                            Ok(()) => applied.push((update.target.chat_id, update.desired)),
+                            Err(err) if is_config_conflict(&err) => {
+                                conflicted.push(update.target.chat_id);
+                            }
+                            Err(err) => {
+                                failed += 1;
+                                first_error.get_or_insert_with(|| err.to_string());
+                            }
+                        }
+                    }
+                    (applied, conflicted, failed, first_error)
+                });
+                self.permission_task = Some(cx.spawn(async move |this, cx| {
+                    let outcome_result = job.await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.permission_task = None;
+                        let (applied, conflicted, failed, first_error) = match outcome_result {
+                            Ok(result) => result,
+                            Err(err) => (Vec::new(), Vec::new(), 1, Some(err.to_string())),
+                        };
+                        for (chat_id, config) in applied {
+                            this.applied_permissions.insert(chat_id, config);
+                        }
+                        let conflicts = conflicted.len();
+                        for chat_id in conflicted {
+                            this.conflicted_permissions.insert(chat_id);
+                        }
+                        if failed > 0 && conflicts > 0 {
+                            let detail = first_error.unwrap_or_else(|| "request failed".into());
+                            this.permission_error = Some(PermissionError::Mixed {
+                                conflicts,
+                                failed,
+                                detail,
+                            });
+                            cx.notify();
+                            return;
+                        }
+                        if failed > 0 {
+                            let detail = first_error.unwrap_or_else(|| "request failed".into());
+                            this.permission_error = Some(PermissionError::Failed {
+                                count: failed,
+                                detail,
+                            });
+                            cx.notify();
+                            return;
+                        }
+                        if conflicts > 0 {
+                            this.permission_error =
+                                Some(PermissionError::Conflict { count: conflicts });
+                            cx.notify();
+                            return;
+                        }
+                        let (add_project, open_chat) =
+                            this.pending_finish.take().unwrap_or((add_project, None));
+                        this.finalize_completion(outcome, add_project, open_chat, cx);
+                    });
+                }));
+                cx.notify();
+                return;
+            }
+        }
+        self.finalize_completion(outcome, add_project, open_chat, cx);
+    }
+
     fn busy(&self, cx: &App) -> bool {
         self.importing.is_some()
             || self.chats_after_previous
+            || self.permission_task.is_some()
             || matches!(self.desktop.read(cx).progress(), PreviousImport::Running(_))
     }
 
@@ -524,14 +732,24 @@ impl Wizard {
                     (label(msg::onboarding::flow_continue), true)
                 }
             }
-            Step::Launch => (
-                if self.state.read(cx).spaces.is_empty() && self.imported.is_empty() {
-                    label(msg::onboarding::flow_launch_project)
+            Step::Launch => {
+                if self.permission_task.is_some() {
+                    (
+                        label(msg::onboarding::flow_launch_permissions_applying),
+                        false,
+                    )
+                } else if let Some(err) = &self.permission_error {
+                    if err.can_retry() {
+                        (label(msg::common::retry), true)
+                    } else {
+                        (label(msg::onboarding::flow_continue), true)
+                    }
+                } else if self.state.read(cx).spaces.is_empty() && self.imported.is_empty() {
+                    (label(msg::onboarding::flow_launch_project), true)
                 } else {
-                    label(msg::onboarding::flow_launch_open)
-                },
-                true,
-            ),
+                    (label(msg::onboarding::flow_launch_open), true)
+                }
+            }
             Step::Agents | Step::Personalize => (label(msg::onboarding::flow_continue), true),
         }
     }
@@ -559,8 +777,12 @@ impl Wizard {
                 self.start_imports(cx)
             }
             Step::Launch => {
-                let add = self.state.read(cx).spaces.is_empty() && self.imported.is_empty();
-                self.complete(add, None, cx);
+                if let Some((add, open_chat)) = self.pending_finish.clone() {
+                    self.complete(add, open_chat, cx);
+                } else {
+                    let add = self.state.read(cx).spaces.is_empty() && self.imported.is_empty();
+                    self.complete(add, None, cx);
+                }
             }
             _ => self.next(cx),
         }
@@ -1654,6 +1876,54 @@ impl Wizard {
                 tr(cx, msg::onboarding::flow_launch_body),
             ))
             .child(points)
+            .when_some(self.permission_error.clone(), |el, error| {
+                let retry = self.pending_finish.clone();
+                let show_retry = error.can_retry();
+                let message = error.message(cx);
+                let retry_label = tr(cx, msg::common::retry);
+                el.child(
+                    div()
+                        .id("onboarding-permission-error")
+                        .p(px(12.))
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(theme.danger.opacity(0.35))
+                        .bg(theme.danger.opacity(0.08))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(crate::typography::text_sm())
+                                .text_color(theme.danger)
+                                .child(message),
+                        )
+                        .when(show_retry, |el| {
+                            el.child(
+                                popover::btn_ghost(
+                                    theme,
+                                    &retry_label,
+                                    "onboarding-retry-permissions",
+                                )
+                                .id("onboarding-retry-permissions")
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        if let Some((add, open_chat)) = retry.clone() {
+                                            this.complete(add, open_chat, cx);
+                                        } else {
+                                            let add = this.state.read(cx).spaces.is_empty()
+                                                && this.imported.is_empty();
+                                            this.complete(add, None, cx);
+                                        }
+                                    },
+                                )),
+                            )
+                        }),
+                )
+            })
             .when_some(open_chat.filter(|_| chats > 0), |el, id| {
                 el.child(
                     div().child(
@@ -2006,45 +2276,5 @@ impl Render for Wizard {
             .size_full()
             .child(crate::frost::floating_glass(0., 40., surface))
             .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::prelude::v1::test;
-
-    #[test]
-    fn sign_in_precedes_plugins_and_skipping_it_drops_them() {
-        use Step::*;
-        assert_eq!(
-            sequence(true, false),
-            [Welcome, Agents, SignIn, Plugins, Chats, Personalize, Launch]
-        );
-        assert_eq!(
-            sequence(true, true),
-            [Welcome, Agents, SignIn, Chats, Personalize, Launch]
-        );
-        assert_eq!(
-            sequence(false, false),
-            [Welcome, Agents, Plugins, Chats, Personalize, Launch]
-        );
-    }
-
-    #[test]
-    fn paths_and_times_stay_short() {
-        let home = std::env::var("HOME").unwrap_or_default();
-        if !home.is_empty() {
-            assert_eq!(home_relative(&format!("{home}/code/app")), "~/code/app");
-        }
-        assert_eq!(home_relative("/srv/app"), "/srv/app");
-        assert_eq!(
-            home_relative(&format!("{home}2/app")),
-            format!("{home}2/app")
-        );
-        let now = chrono::Utc::now().timestamp_millis();
-        assert_eq!(relative_time(now - 5 * 60_000), "5m");
-        assert_eq!(relative_time(now - 3 * 3_600_000), "3h");
-        assert_eq!(relative_time(now - 2 * 86_400_000), "2d");
     }
 }

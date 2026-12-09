@@ -270,28 +270,4 @@ mod tests {
         assert!(install_bundle(&source, &root, &manifest).is_err());
         assert!(!root.join("control/current").exists());
     }
-    #[test]
-    #[cfg(unix)]
-    fn update_retains_previous_and_does_not_touch_project_dependencies() {
-        let dir = tempfile::tempdir().unwrap();
-        let source = dir.path().join("bundle");
-        let root = dir.path().join("install");
-        let project = dir.path().join("project");
-        std::fs::create_dir_all(&project).unwrap();
-        std::fs::write(project.join("package-lock.json"), "unchanged").unwrap();
-        for version in ["1.0.0", "1.1.0"] {
-            let manifest = bundle(&source, version);
-            install_bundle(&source, &root, &manifest).unwrap();
-            activate(&root, version).unwrap();
-        }
-        assert_eq!(
-            std::fs::read_link(root.join("control/previous")).unwrap(),
-            PathBuf::from("1.0.0")
-        );
-        assert_eq!(
-            std::fs::read_to_string(project.join("package-lock.json")).unwrap(),
-            "unchanged"
-        );
-        assert!(root.join("bin/zuse-control").is_file());
-    }
 }

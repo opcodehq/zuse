@@ -10,12 +10,11 @@ mod bridge_tasks;
 #[cfg(test)]
 mod bridge_tests;
 mod cloud_orchestration;
-#[cfg(test)]
-mod github_browser_policy_test;
 mod github_organizations;
 mod github_pull_request_links;
 mod handoffs;
 mod machine_setup;
+mod provider_connections;
 mod recreations;
 mod refusal_log;
 mod task_commands;
@@ -212,6 +211,7 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
                 || state.store.connections.is_some()
                 || state.store.computers.is_some()
                 || state.store.plugins.is_some()
+                || state.store.provider_connections.is_some()
             {
                 vec![Method::GET, Method::POST, Method::PUT, Method::DELETE]
             } else {
@@ -243,6 +243,7 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
         .merge(automations::routes())
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
+        .route("/v1/account", axum::routing::delete(delete_account))
         .route("/v1/environments", get(environments))
         .route(
             "/v1/client/environment-links",
@@ -466,6 +467,10 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             post(github_pull_request).layer(DefaultBodyLimit::max(70 * 1024)),
         )
         .route(
+            "/v1/cloud/github/reviews",
+            post(github_code_review).layer(DefaultBodyLimit::max(1024 * 1024)),
+        )
+        .route(
             "/v1/cloud/workspaces/{id}/runtime/github/grant",
             post(runtime_github_grant).layer(DefaultBodyLimit::max(24 * 1024)),
         )
@@ -592,6 +597,9 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             "/v1/cloud/workspaces/{id}/archive-status",
             get(archive_status),
         );
+    if state.store.provider_connections.is_some() {
+        app = provider_connections::routes(app);
+    }
     if state.store.transcripts_enabled() {
         app = app
             .route(
@@ -2412,6 +2420,38 @@ async fn archive_object_put(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
+/// Asks for the signed-in person's account to be permanently deleted. Answers
+/// once that is certain to happen; clearing their computers takes longer.
+async fn delete_account(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let accepted = || (StatusCode::ACCEPTED, Json(json!({"cleanupPending":true}))).into_response();
+    let deletions = state
+        .store
+        .account_deletions
+        .as_ref()
+        .ok_or_else(|| ApiError::unavailable("account_deletion_unavailable"))?;
+    let token = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split_once(' '))
+        .filter(|(scheme, token)| scheme.eq_ignore_ascii_case("bearer") && !token.is_empty())
+        .map(|(_, token)| token)
+        .ok_or_else(|| ApiError::unauthorized("missing_bearer"))?;
+    let account = match state.identity.verify(token).await {
+        Ok(principal) => principal.account_id,
+        // Asked before, and the first answer may have been lost.
+        Err(error) if error.code == crate::account_deletion::DELETED => return Ok(accepted()),
+        Err(error) => return Err(error),
+    };
+    deletions
+        .request(&account, chrono::Utc::now().timestamp_millis())
+        .await?;
+    state.identity.refuse(&account);
+    Ok(accepted())
+}
+
 async fn workspace_delete(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -3382,6 +3422,20 @@ async fn github_pull_request(
                 &request.body,
                 request.draft,
             )
+            .await?,
+    ))
+}
+
+/// A Zuse Review run on the user's device, posted as the Zuse GitHub App.
+async fn github_code_review(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(plan): Json<crate::github::native::ReviewPlan>,
+) -> Result<Json<Value>, ApiError> {
+    let access = state.access(&headers, AccessKind::Content).await?;
+    Ok(Json(
+        native_github(&state)?
+            .post_code_review(&access, &plan)
             .await?,
     ))
 }

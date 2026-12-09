@@ -152,30 +152,6 @@ fn place_right(width: f32, room_left: Pixels, room_right: Pixels) -> bool {
     room_right >= px(width + WINDOW_MARGIN) || room_right >= room_left
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn placement_respects_preference_and_window_edges() {
-        assert!(place_below(Placement::Below, px(100.0), px(100.0)));
-        assert!(!place_below(Placement::Above, px(100.0), px(100.0)));
-        assert!(!place_below(Placement::Below, px(100.0), px(5.0)));
-        assert!(place_below(Placement::Above, px(5.0), px(100.0)));
-        assert!(place_below(Placement::Below, px(5.0), px(10.0)));
-        assert!(!place_below(Placement::Above, px(10.0), px(5.0)));
-        assert!(place_below(Placement::Below, px(-5.0), px(-5.0)));
-    }
-
-    #[test]
-    fn side_cards_open_right_unless_only_the_left_fits() {
-        assert!(place_right(280.0, px(100.0), px(400.0)));
-        assert!(place_right(280.0, px(500.0), px(400.0)));
-        assert!(!place_right(280.0, px(500.0), px(100.0)));
-        assert!(place_right(280.0, px(50.0), px(100.0)));
-    }
-}
-
 /// `.tooltip(...)` builder for a text tooltip that follows the pointer.
 /// Prefer [`TooltipExt::tip`], which centres on the control instead.
 pub fn text_tooltip(

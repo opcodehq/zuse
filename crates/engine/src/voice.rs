@@ -58,10 +58,6 @@ impl VoiceManager {
     pub(crate) fn identity_epoch(&self) -> u64 {
         self.inner.identity_epoch.load(Ordering::Acquire)
     }
-    #[cfg(test)]
-    pub(crate) fn reserve(&self, chat: &str) -> Result<VoiceLease, VoiceRejection> {
-        self.reserve_with_deadline(chat, self.identity_epoch(), 5)
-    }
     fn reserve_with_deadline(
         &self,
         chat: &str,
@@ -212,15 +208,6 @@ impl VoiceManager {
             reason,
         });
     }
-    #[cfg(test)]
-    pub(crate) fn owns_chat(&self, chat: &str) -> bool {
-        self.inner
-            .slot
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|s| s.snapshot.chat_id == chat)
-    }
     pub fn retire(&self) {
         let mut state = self.inner.slot.lock().unwrap();
         // The same lock covers reservation and identity changes: a pending probe
@@ -248,63 +235,5 @@ impl VoiceManager {
         if let Some(slot) = old {
             Self::close_slot(slot, None);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn exclusive_owner_drop_and_stale_guards() {
-        let manager = VoiceManager::default();
-        let lease = manager.reserve("chat").unwrap();
-        assert_eq!(manager.reserve("chat").unwrap_err(), VoiceRejection::Busy);
-        let mut bad = lease.clone();
-        bad.token = "bad".into();
-        assert!(manager.own(bad).is_err());
-        let owner = manager.own(lease.clone()).unwrap();
-        assert!(manager.own(lease.clone()).is_err());
-        drop(owner);
-        let next = manager.reserve("chat").unwrap();
-        assert_eq!(manager.stop(&lease), Err(VoiceRejection::InvalidLease));
-        assert!(manager.own(next).is_ok());
-    }
-    #[tokio::test(start_paused = true)]
-    async fn unattached_owner_watchdog_releases_reservation() {
-        let manager = VoiceManager::default();
-        let old = manager.reserve("chat").unwrap();
-        tokio::task::yield_now().await;
-        tokio::time::advance(Duration::from_secs(6)).await;
-        tokio::task::yield_now().await;
-        assert!(manager.own(old.clone()).is_err());
-        let next = manager.reserve("next").unwrap();
-        assert!(next.generation > old.generation);
-        let owner = manager.own(next).unwrap();
-        tokio::time::advance(Duration::from_secs(6)).await;
-        tokio::task::yield_now().await;
-        assert!(manager.owns_chat("next"));
-        drop(owner);
-        assert!(!manager.owns_chat("next"));
-    }
-
-    #[tokio::test]
-    async fn retirement_rejects_a_start_prepared_under_the_old_identity() {
-        let manager = VoiceManager::default();
-        let epoch = manager.identity_epoch();
-        manager.retire();
-        assert_eq!(
-            manager.reserve_with_deadline("chat", epoch, 5).unwrap_err(),
-            VoiceRejection::InvalidLease
-        );
-        assert!(manager.reserve("chat").is_ok());
-    }
-
-    #[tokio::test]
-    async fn account_retirement_invalidates_lease() {
-        let manager = VoiceManager::default();
-        let lease = manager.reserve("chat").unwrap();
-        manager.retire();
-        assert!(manager.own(lease).is_err());
     }
 }

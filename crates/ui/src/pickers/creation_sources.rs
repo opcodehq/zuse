@@ -9,7 +9,7 @@ impl Pickers {
         let picker = cx.new(SourcePicker::new);
         cx.observe(&picker, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&picker, |this, picker, event: &Request, cx| {
-            let Some(engine) = this.state.read(cx).engine().map(|e| e.controller()) else {
+            let Some(engine) = crate::computers::serving_engine(this.state.read(cx), cx) else {
                 picker.update(cx, |p, cx| {
                     p.receive(
                         event.id,

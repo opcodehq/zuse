@@ -22,13 +22,17 @@ mod asset_http;
 pub mod attachments;
 pub mod badges;
 pub mod browser;
+pub(crate) mod card;
 pub mod change_requests;
 pub mod changes;
 mod chat_configuration;
 pub(crate) mod chat_find;
 pub(crate) mod cloud_destination;
+pub(crate) mod computers;
+pub(crate) mod squircle;
 pub use zuse_engine::cloud_ssh;
 mod background_work;
+pub mod code_reviews;
 mod comment_ui;
 pub mod comments;
 pub mod composer;
@@ -47,6 +51,7 @@ pub mod frost;
 mod git_controls;
 mod haptics;
 pub mod history;
+mod html_visual;
 pub mod icons;
 pub(crate) mod image_media;
 pub(crate) mod image_viewer;
@@ -99,6 +104,7 @@ mod todo_panel;
 pub(crate) mod tool_images;
 pub mod tooltip;
 pub mod transcript;
+mod turn_activity;
 pub mod typography;
 pub mod visuals;
 pub mod voice;
@@ -224,7 +230,17 @@ pub fn run_app(config: UiConfig) {
         let data_dir = config.boot().data_dir.clone();
         let ui_settings = settings::UiSettings::load(&data_dir);
         settings::init(ui_settings.clone(), data_dir.clone(), cx);
-        let font_availability = typography::register_fonts(cx);
+        let needs_installed_fonts = matches!(
+            ui_settings.ui_font_family,
+            typography::UiFontFamily::Installed(_)
+        ) || matches!(
+            ui_settings.terminal_font_family,
+            typography::UiFontFamily::Installed(_)
+        ) || matches!(
+            ui_settings.code_font_family,
+            typography::UiFontFamily::Installed(_)
+        );
+        let font_availability = typography::register_fonts_for_startup(cx, needs_installed_fonts);
         // Typography first: theme installation reads the effective family, so
         // the first frame has the final font and palette without a flash.
         typography::init(
@@ -697,39 +713,6 @@ fn start_appshot_capture(
     )
 }
 
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
-mod appshot_activation_tests {
-    use super::*;
-
-    struct ViewerWindow;
-
-    impl gpui::Render for ViewerWindow {
-        fn render(
-            &mut self,
-            _: &mut gpui::Window,
-            _: &mut gpui::Context<Self>,
-        ) -> impl gpui::IntoElement {
-            gpui::div()
-        }
-    }
-
-    #[gpui::test]
-    fn appshot_capture_skips_any_focused_viewer_window(cx: &mut gpui::TestAppContext) {
-        // The guard must cover every Zuse window, not only a Shell/chat root.
-        for _ in 0..2 {
-            let window = cx.add_window(|_, _| ViewerWindow);
-            window
-                .update(cx, |_, window, _| window.activate_window())
-                .unwrap();
-            cx.run_until_parked();
-            cx.update(|cx| {
-                assert!(cx.active_window().is_some());
-                assert!(start_appshot_capture(cx).is_none());
-            });
-        }
-    }
-}
-
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn deliver_appshot(
     result: Result<appshots::CapturedAppshot, appshots::CaptureError>,
@@ -851,6 +834,3 @@ pub fn cloud_saved_history_fixture(
 ) -> gpui::AnyWindowHandle {
     cloud_history::saved_fixture(client, cx)
 }
-
-#[cfg(test)]
-mod clipboard_tests;

@@ -1,0 +1,108 @@
+---
+title: "Conductor alternative: options for Windows, Linux and open source"
+seoTitle: "A Workspace for Parallel Coding Agents"
+description: "Looking for a Conductor (conductor.build) alternative? What Conductor does well, what changed with Meta, and how Zuse, T3 Code, Orca, Synara and Capy compare. Updated 3 Dec 2026."
+date: "2026-12-03"
+category: "Guide"
+related: ["t3-code-alternative", "best-cloud-coding-agents", "git-worktrees-for-every-chat"]
+timeToRead: "10 min read"
+authorName: "Zuse team"
+authorRole: "Product and engineering"
+authorAvatar: "/app-icon.png"
+labels: [{ name: "Comparison", hex: "#c9f34e" }]
+faq:
+  - q: "Is Conductor available for Windows or Linux?"
+    a: "No. Conductor's installation docs say it is not available for Windows or Linux yet. Zuse, T3 Code, Orca, Synara, Emdash Classic and Capy all ship desktop apps for macOS, Windows and Linux."
+  - q: "Is Conductor shutting down?"
+    a: "No. Conductor announced on 4 November 2026 that it was joining Meta and that Conductor Cloud would shut down on 20 November. On 13 November 2026 (version 0.94.2) it said Conductor is not shutting down, and its announcement page now says it will keep developing Conductor."
+  - q: "Is Conductor free?"
+    a: "The local Mac app is free. Cloud workspaces need a Pro, Teams or Enterprise plan; Conductor's Cloud FAQ says there is no extra compute fee right now but usage-based pricing is planned. We could not find a published Pro price."
+  - q: "What is the best open-source Conductor alternative?"
+    a: "For a free local app on any OS, T3 Code (MIT), Orca (MIT), Synara (MIT) and Emdash Classic (Apache-2.0) are the closest. Zuse (AGPL-3.0) is the closest if you also want hosted cloud computers with published prices."
+  - q: "Can I move my Conductor workspaces to another tool?"
+    a: "Yes. Conductor workspaces are Git worktrees and branches, so any worktree-based tool can open the same repository. Push branches you want to keep, and use Conductor's Settings → Account → Export data if you want your chat history."
+---
+
+**Short answer:** Conductor is a polished Mac app for running Claude Code, Codex, Cursor, OpenCode and now Muse Code in parallel Git worktrees, and the local app is free. Look for an alternative if you are on **Windows or Linux** (Conductor is Mac-only), want **open source** after its [move to Meta](https://www.conductor.build/changelog/0.93.0-conductor-is-joining-meta), or want **cloud workspaces with a published price** or outside GitHub. [Zuse](/) is the closest match if you want the same parallel-worktree workflow on macOS, Windows or Linux plus optional cloud computers that Zuse runs, from $1 for the first week. T3 Code, Orca and Synara are good free, open-source local options.
+
+We build Zuse, so read this as a vendor's guide and follow the links. Conductor details link to [conductor.build](https://www.conductor.build), its [docs](https://www.conductor.build/docs) and [changelog](https://www.conductor.build/changelog). Updated 3 December 2026. "Conductor" here means the conductor.build Mac app, not other projects with the same name.
+
+## What Conductor is good at
+
+- **Parallel agents in isolated workspaces.** Each workspace is its own Git worktree and branch, with setup scripts, checkpoints and diff review.
+- **Your own subscriptions.** "Bring your own subscriptions and keys." Its [FAQ](https://www.conductor.build/docs/faq) says Conductor uses the Claude Code login already on your machine, whether that is an API key or Claude Pro or Max.
+- **Several agents.** Claude Code, Codex, Cursor and OpenCode, plus Muse Code since [0.102.0 on 1 December 2026](https://www.conductor.build/changelog).
+- **Cloud workspaces and multiplayer.** On Pro, Teams or Enterprise plans, workspaces can run in the cloud, and teammates in the same organization can share a workspace and prompt agents together ([Cloud FAQ](https://www.conductor.build/docs/cloud/faq)).
+- **Mobile and API.** An iOS app and the Conductor API ([home page](https://www.conductor.build)).
+- **Speed of shipping.** The changelog has new releases almost daily.
+
+If you are on a Mac and happy with it, there is no urgent reason to switch.
+
+## Why people look for a Conductor alternative
+
+1. **Mac only.** The [installation docs](https://www.conductor.build/docs/installation) say "Conductor is not available for Windows or Linux yet."
+2. **Ownership changed, twice in nine days.** On 4 November 2026 Conductor [announced it was joining Meta](https://www.conductor.build/changelog/0.93.0-conductor-is-joining-meta) and that Cloud would go read-only on 13 November and shut down on 20 November. On 13 November it [reversed course](https://www.conductor.build/changelog/0.94.2-conductor-is-back): "Conductor isn't shutting down." The [announcement page](https://www.conductor.build/announcement) now says "Plans have changed! We'll still be developing Conductor," and the footer reads "Conductor from Meta." That may be fine for you, but some teams want a roadmap they can read in source.
+3. **Closed source.** You cannot self-build or audit it.
+4. **Cloud pricing is not published.** The [Cloud FAQ](https://www.conductor.build/docs/cloud/faq) says Cloud needs Pro, Teams or Enterprise, there is no extra compute fee "right now," and usage-based pricing is planned. We could not find a Pro price on the site. Its general FAQ still says "Right now we don't" make money, written before the Meta news.
+5. **Cloud limits.** Cloud workspaces run in Vercel sandboxes with 4 vCPUs, 8 GB RAM and 32 GB of ephemeral storage, in us-east-1, for GitHub repositories, and cloud chat messages are stored on Conductor's servers ([Cloud FAQ](https://www.conductor.build/docs/cloud/faq)).
+
+## The alternatives
+
+### Zuse: the same workflow on any desktop, with optional cloud computers
+
+[Zuse](/) is an [AGPL-3.0](https://github.com/opcodehq/zuse) workspace for the coding agents you already use: Claude Code, Codex, Cursor, OpenCode, Muse Code, Devin, Grok, Kiro, Pi and more, plus any ACP agent ([providers](https://docs.zuse.sh/providers)). Desktop builds cover macOS (Apple silicon and Intel), Windows x64 and Linux x64 and ARM64 ([install](https://docs.zuse.sh/start/install)). Local use is free during the beta.
+
+How it maps to Conductor's model: in Zuse, a **chat** owns one checkout. Before the first message you choose **Worktree** for a fresh isolated branch, **Local** for the project folder, or **Cloud**. Extra conversation tabs inside a chat share that checkout, which is useful for a second agent's review ([projects, chats and sessions](https://docs.zuse.sh/concepts/project-chat-session)). So "one Conductor workspace" is roughly "one Zuse chat with a worktree." More on that in [Git worktrees for every chat](/blog/git-worktrees-for-every-chat) and [parallel agents without collisions](/blog/parallel-agents-without-collisions).
+
+**Zuse Cloud** runs a chat on a computer Zuse runs and bills, with prices on the [pricing page](/pricing): $1 for the first week (8,400 machine minutes), then $20/month (33,600 minutes, about 140 hours on a Standard 4 vCPU / 16 GB computer); Cloud Max $50/month (84,000 minutes, Large 8 vCPU / 32 GB). Zuse never charges for model tokens. Cloud chats use a Codex, Claude or Grok account and need the Zuse GitHub App ([cloud setup](https://docs.zuse.sh/how-to/cloud-start-chat)).
+
+Where Conductor is ahead of Zuse, honestly: live multiplayer workspaces, a more polished Mac experience, an iOS app in the App Store (Zuse's iPhone and Android clients are not part of its desktop releases, per the [mobile docs](https://docs.zuse.sh/mobile)), and Cursor and OpenCode in cloud workspaces (Zuse Cloud supports Codex, Claude and Grok).
+
+### T3 Code: free, open source, every desktop
+
+[T3 Code](https://t3.codes) is MIT-licensed and free. It drives Claude Code, Codex, Cursor, OpenCode, Grok Build and more on macOS, Windows, Linux, the web, iOS and Android, with remote access through T3 Connect, LAN, Tailscale or SSH ([README](https://github.com/pingdotgg/t3code)). Its README names Conductor among its inspirations. There are no hosted machines: your host has to stay on. See our [T3 Code alternative guide](/blog/t3-code-alternative).
+
+### Orca: chat or terminal, remote servers
+
+[Orca](https://orca.dev) is MIT-licensed and "free and open source for macOS, Windows, and Linux," with iOS and Android companion apps. You can run agents in a chat view or a terminal, and pair a remote Orca server, any SSH host, or a cloud VM per worktree ([repo](https://github.com/stablyai/orca)).
+
+### Synara and Emdash Classic
+
+[Synara](https://www.trysynara.com) (MIT, free locally, Alto $9.99/month for remote access) runs ten agents, with worktrees, terminals, browser checks and pull requests. It has its own [Conductor comparison](https://www.trysynara.com/compare/conductor). [Emdash Classic](https://github.com/generalaction/emdash) (Apache-2.0) runs agents in separate worktrees on macOS, Windows or Linux, locally or over SSH.
+
+### Capy: for teams that want one shared plan
+
+[Capy](https://capy.ai) is closed source, but it covers what Conductor's paid tiers aim at with published prices: free on your own computers, Lite $1 for the first week then $20/month, Pro $100, Max $200, unlimited members at $0 a seat, cloud microVMs, Captain orchestrator agents and code review ([pricing](https://capy.ai/pricing)). It runs its own agents on many models rather than the first-party Claude Code or Codex CLIs. See our [Capy alternative guide](/blog/capy-alternative).
+
+## Comparison table
+
+Updated 3 December 2026.
+
+| | Conductor | Zuse | T3 Code | Orca | Capy |
+| --- | --- | --- | --- | --- | --- |
+| Desktop | macOS only | macOS, Windows x64, Linux x64/ARM64 | macOS, Windows, Linux | macOS, Windows, Linux | macOS, Windows, Linux |
+| License | Proprietary | AGPL-3.0 | MIT | MIT | Proprietary |
+| Local app | Free | Free (beta) | Free | Free | Free on your computers |
+| Cloud | Pro/Teams/Enterprise, price not published | $1 first week, then $20/mo; Max $50/mo | None hosted | Cloud VM per worktree | Lite $20/mo and up |
+| Cloud machine | 4 vCPU / 8 GB, Vercel sandbox | 4 vCPU / 16 GB (Large 8 / 32 on Max) | n/a | See Orca docs | Up to 4 CPU / 16 GB on Lite |
+| Agents | Claude Code, Codex, Cursor, OpenCode, Muse Code | 12 built-in + Zuse agent + ACP | 10 named + ACP | Claude Code, Codex, any CLI | Capy's agents on many models |
+| Team features | Multiplayer on Teams | Not a focus yet | Not documented | Agent bots | Unlimited members |
+| Owner | Meta | Zuse team | T3 Tools, Inc. | Stably AI | Scrapybara, Inc. |
+
+## Moving from Conductor to Zuse
+
+1. **Push what you want to keep.** Conductor workspaces are Git worktrees and branches. Push them, or merge them, before you switch.
+2. **Export chat history if you need it.** Conductor's [announcement FAQ](https://www.conductor.build/announcement) points to Settings → Account → Export data, and cloud workspaces can be transferred to local.
+3. **Open the same repository in Zuse.** Add the folder as a project; your agent CLIs and logins are reused ([provider setup](https://docs.zuse.sh/providers/setup)).
+4. **Recreate setup scripts.** Zuse projects have their own setup actions ([project scripts](https://docs.zuse.sh/projects/scripts)). Copy the commands from your Conductor setup script.
+5. **Start one chat per branch** with **Worktree** selected, and use **Archive** when a branch is merged. Zuse reclaims a worktree it created when you archive the chat ([worktrees](https://docs.zuse.sh/projects/worktrees)).
+6. **Try Cloud on one task** if you used Conductor Cloud: $1 for the first week, on a GitHub repository with a Codex, Claude or Grok account.
+
+## Bottom line
+
+- **Stay on Conductor** if you are on a Mac, like its polish and multiplayer, and the Meta ownership doesn't bother you.
+- **Pick Zuse** for the same worktree-per-task model on Windows, Linux or macOS, open source, and cloud computers with a published price.
+- **Pick T3 Code, Orca or Synara** for a free, open-source local app.
+- **Pick Capy** if you want a team platform with unlimited seats.
+
+See all the options side by side in the [cloud coding agents directory](/cloud-coding-agents), or read [the best cloud coding agents in 2026](/blog/best-cloud-coding-agents).

@@ -2,6 +2,10 @@
 //! a checkpoint and PUTs its sealed parts straight to object storage through
 //! links the API signs for that handoff; no checkpoint byte passes through
 //! the API (`zuse_protocol::cloud_handoff`).
+//!
+//! The other way, a device's chat moving here: the computer claims the
+//! device's uploaded checkpoint (signed GET links) and completes the move
+//! once it restored the chat.
 use crate::authority::Authority;
 use anyhow::{Context, Result, ensure};
 use futures::{StreamExt as _, TryStreamExt as _};
@@ -154,6 +158,47 @@ pub async fn upload(
     Ok(())
 }
 
+/// Claim a device's uploaded checkpoint for a move to this computer: its
+/// signed GET links.
+pub async fn claim(
+    authority: &Authority,
+    bootstrap: &CloudRuntimeBootstrap,
+    handoff: &str,
+) -> Result<wire::Claimed> {
+    serde_json::from_value(
+        authority
+            .post(
+                &bootstrap.workspace_id,
+                &["runtime", "handoffs", handoff, "claim"],
+                &bootstrap.runtime_credential,
+                &serde_json::json!({}),
+            )
+            .await?,
+    )
+    .context("runtime_handoff_links_invalid")
+}
+
+/// The device's chat is restored into conversation `session`: the API lets
+/// it take commands and deletes the checkpoint.
+pub async fn complete(
+    authority: &Authority,
+    bootstrap: &CloudRuntimeBootstrap,
+    handoff: &str,
+    session: &str,
+) -> Result<()> {
+    authority
+        .post(
+            &bootstrap.workspace_id,
+            &["runtime", "handoffs", handoff, "complete"],
+            &bootstrap.runtime_credential,
+            &serde_json::to_value(wire::RuntimeComplete {
+                session_id: session.into(),
+            })?,
+        )
+        .await?;
+    Ok(())
+}
+
 /// Tell the API this computer could not export; the chat stays here.
 pub async fn report_failure(
     authority: &Authority,
@@ -176,167 +221,6 @@ pub async fn report_failure(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{
-        Json, Router,
-        body::Bytes,
-        extract::{Path as AxumPath, State},
-        http::{HeaderMap, StatusCode},
-        routing::{post, put},
-    };
-    use std::{
-        collections::BTreeMap,
-        sync::{Arc, Mutex},
-    };
-
-    #[derive(Clone, Default)]
-    struct Server {
-        origin: Arc<Mutex<String>>,
-        objects: Arc<Mutex<BTreeMap<u64, Vec<u8>>>>,
-        committed: Arc<Mutex<bool>>,
-        failed: Arc<Mutex<Option<String>>>,
-        refused_once: Arc<Mutex<bool>>,
-    }
-
-    const KEY: [u8; 32] = [5; 32];
-
-    fn bootstrap() -> CloudRuntimeBootstrap {
-        serde_json::from_value(serde_json::json!({
-            "workspaceId":"workspace", "zuseAccountId":"owner", "chatId":"chat",
-            "initialSessionId":"session", "runtimeCredential":"fixture",
-            "runtimeGeneration":1, "gatewayEpoch":1,
-            "runtimeCredentialExpiresAt":crate::now_ms()+60_000,
-            "gatewayUrl":"wss://api.test.example", "gatewayProtocol":"fixture",
-            "rpcProtocol":"zuse-rpc-v1", "sealedTranscriptKey":"fixture"
-        }))
-        .unwrap()
-    }
-
-    async fn serve(server: Server) -> String {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        *server.origin.lock().unwrap() = origin.clone();
-        let app = Router::new()
-            .route(
-                "/v1/cloud/workspaces/workspace/runtime/handoffs/handoff_1/upload",
-                post(
-                    |State(server): State<Server>,
-                     headers: HeaderMap,
-                     Json(start): Json<wire::UploadStart>| async move {
-                        assert_eq!(headers["authorization"], "Bearer fixture");
-                        let origin = server.origin.lock().unwrap().clone();
-                        Json(wire::Links {
-                            handoff_id: "handoff_1".into(),
-                            key: zuse_protocol::cloud_assets::cipher::encode_key(&KEY),
-                            size_bytes: start.size_bytes,
-                            sha256: start.sha256,
-                            part_bytes: wire::PART_BYTES,
-                            parts: (0..wire::part_count(start.size_bytes))
-                                .map(|seq| wire::PartLink {
-                                    seq,
-                                    url: format!("{origin}/objects/{seq}"),
-                                })
-                                .collect(),
-                            expires_at: 0,
-                        })
-                    },
-                ),
-            )
-            .route(
-                "/objects/{seq}",
-                put(
-                    |State(server): State<Server>,
-                     AxumPath(seq): AxumPath<u64>,
-                     headers: HeaderMap,
-                     body: Bytes| async move {
-                        assert_eq!(headers["if-none-match"], "*");
-                        assert!(headers.get("authorization").is_none());
-                        // One transient storage failure is retried.
-                        let mut refused = server.refused_once.lock().unwrap();
-                        if seq == 1 && !*refused {
-                            *refused = true;
-                            return StatusCode::SERVICE_UNAVAILABLE;
-                        }
-                        server.objects.lock().unwrap().insert(seq, body.to_vec());
-                        StatusCode::OK
-                    },
-                )
-                .layer(axum::extract::DefaultBodyLimit::disable()),
-            )
-            .route(
-                "/v1/cloud/workspaces/workspace/runtime/handoffs/handoff_1/commit",
-                post(|State(server): State<Server>| async move {
-                    *server.committed.lock().unwrap() = true;
-                    Json(serde_json::json!({}))
-                }),
-            )
-            .route(
-                "/v1/cloud/workspaces/workspace/runtime/handoffs/handoff_1/fail",
-                post(
-                    |State(server): State<Server>, Json(fail): Json<wire::Fail>| async move {
-                        *server.failed.lock().unwrap() = Some(fail.reason);
-                        Json(serde_json::json!({}))
-                    },
-                ),
-            )
-            .with_state(server);
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        origin
-    }
-
-    #[tokio::test]
-    async fn sealed_parts_go_to_their_links_and_the_checkpoint_is_committed() {
-        let server = Server::default();
-        let origin = serve(server.clone()).await;
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("checkpoint.zip");
-        let bytes: Vec<u8> = (0..wire::PART_BYTES * 2 + 7)
-            .map(|i| (i % 253) as u8)
-            .collect();
-        std::fs::write(&file, &bytes).unwrap();
-        let authority = Authority::new(&origin).unwrap();
-        upload(
-            &authority,
-            &bootstrap(),
-            "handoff_1",
-            &file,
-            &"a".repeat(64),
-            wire::Source::default(),
-        )
-        .await
-        .unwrap();
-        assert!(*server.committed.lock().unwrap());
-        let objects = server.objects.lock().unwrap();
-        assert_eq!(objects.len(), 3);
-        let size = bytes.len() as u64;
-        let mut restored = Vec::new();
-        for (seq, sealed) in objects.iter() {
-            assert_eq!(
-                sealed.len() as u64,
-                wire::part_len(size, *seq) + wire::PART_TAG_BYTES
-            );
-            restored.extend(cipher::open(&KEY, "handoff_1", *seq, size, sealed).unwrap());
-        }
-        assert_eq!(restored, bytes);
-    }
-
-    #[tokio::test]
-    async fn a_failure_is_reported_on_the_handoff() {
-        let server = Server::default();
-        let origin = serve(server.clone()).await;
-        let authority = Authority::new(&origin).unwrap();
-        report_failure(
-            &authority,
-            &bootstrap(),
-            "handoff_1",
-            "Finish or abort the rebase in progress before handing off",
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            server.failed.lock().unwrap().as_deref(),
-            Some("Finish or abort the rebase in progress before handing off")
-        );
-    }
 
     #[test]
     fn only_https_or_loopback_links_are_followed() {

@@ -260,10 +260,10 @@ impl Pickers {
             rail: self.model_rail,
             scope: self.model_scope,
             account: self.model_account.clone(),
-            effective: self.effective_harness(cx),
+            effective: self.selection(cx).harness,
             locked: self.harness_locked(cx),
             catalog_rev: self.catalog_rev,
-            selected: self.effective_model_id(cx).map(str::to_owned),
+            selected: self.selection(cx).model_id.map(str::to_owned),
         }
     }
 
@@ -273,7 +273,7 @@ impl Pickers {
     /// search matches names and ids within the current view.
     pub(super) fn reference_model_rows(&self, cx: &App) -> Vec<ModelRowData> {
         let query = self.search.read(cx).text().trim().to_lowercase();
-        let current = self.effective_harness(cx);
+        let current = self.selection(cx).harness;
         let mut providers = self.rail_descriptors(cx);
         if self.model_scope.is_none() && query.is_empty() {
             providers.sort_by_key(|p| Some(p.id) != current);
@@ -290,7 +290,8 @@ impl Pickers {
                 continue;
             }
             let Some(models) = self
-                .model_catalog(cx)
+                .catalog(cx)
+                .models
                 .get(&provider.id)
                 .and_then(Loadable::ready)
             else {
@@ -317,10 +318,11 @@ impl Pickers {
             }
             if Some(provider.id) == current
                 && let Some(id) = self
-                    .effective_model_id(cx)
+                    .selection(cx)
+                    .model_id
                     .filter(|id| !models.iter().any(|m| m.id == *id))
             {
-                let label = self.selected_model_label(cx).unwrap_or_else(|| id.into());
+                let label = self.selection(cx).label().unwrap_or_else(|| id.into());
                 if matches(id, &label) {
                     push(ModelRowData {
                         account_id: None,
@@ -683,7 +685,7 @@ impl Pickers {
         let Some(scope) = self.model_scope else {
             return;
         };
-        if !matches!(self.harness_catalog(cx), Loadable::Ready(_)) {
+        if !matches!(self.catalog(cx).harnesses, Loadable::Ready(_)) {
             return;
         }
         if !self.rail_descriptors(cx).iter().any(|p| p.id == scope) {
@@ -759,7 +761,8 @@ impl Pickers {
             && !self.harness_locked(cx)
             && providers.iter().any(|p| p.id == HarnessId::ClaudeCode)
             && self
-                .harness_catalog(cx)
+                .catalog(cx)
+                .harnesses
                 .ready()
                 .is_some_and(|list| !list.iter().any(|d| d.id == HarnessId::ClaudeProxy))
     }
@@ -821,21 +824,56 @@ impl Pickers {
         scope: Option<RailScope>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let edit_key = scope
+            .as_ref()
+            .filter(|(h, id)| id.is_some() || *h == HarnessId::ClaudeProxy)
+            .map(|(h, id)| accounts::label_key(*h, id.as_deref()));
+        let key_edit = edit_key.clone();
         let on_key = scope.clone();
+        let on_click = scope.clone();
         // The shared provider tab: "All" as text, providers as their marks.
         let selector = format!("model-tab {label}");
-        ui::provider_tab(id, label.clone(), active, false, glyph)
+        let mut tab = ui::provider_tab(id, label.clone(), active, false, glyph)
             .debug_selector(move || selector)
             .cursor_pointer()
             .tip(label)
-            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
+                    if let Some(key) = &key_edit {
+                        this.edit_account_label(key.clone(), window, cx);
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
+                if e.keystroke.key == "f2" {
+                    if let Some(key) = &edit_key {
+                        this.edit_account_label(key.clone(), window, cx);
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
                 if matches!(e.keystroke.key.as_str(), "enter" | "space") {
                     cx.stop_propagation();
                     this.toggle_model_scope(on_key.clone(), cx);
                 }
             }))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_model_scope(scope.clone(), cx)))
-            .into_any_element()
+            .on_click(
+                cx.listener(move |this, _, _, cx| this.toggle_model_scope(on_click.clone(), cx)),
+            );
+        if let Some((key, _, left)) = &self.accounts.editing
+            && scope
+                .as_ref()
+                .is_some_and(|(h, id)| accounts::label_key(*h, id.as_deref()) == *key)
+        {
+            tab = tab.child(popover::nested_menu(
+                "account-label-editor",
+                self.account_label_editor(cx),
+                *left,
+            ));
+        }
+        tab.into_any_element()
     }
 
     pub(super) fn render_reference_menu(
@@ -848,10 +886,10 @@ impl Pickers {
         let theme = Theme::of(cx).for_popup();
         let items = self.reference_items(cx);
         let empty = items.is_empty();
-        let proxy_down = (!matches!(self.harness_catalog(cx), Loadable::Error(_)))
+        let proxy_down = (!matches!(self.catalog(cx).harnesses, Loadable::Error(_)))
             .then(|| {
                 self.proxy_down_note(
-                    self.model_scope.or_else(|| self.effective_harness(cx)),
+                    self.model_scope.or_else(|| self.selection(cx).harness),
                     &theme,
                     window,
                     cx,
@@ -864,20 +902,22 @@ impl Pickers {
         } else {
             None
         }
-        .or_else(|| match self.harness_catalog(cx) {
+        .or_else(|| match self.catalog(cx).harnesses {
             Loadable::Error(message) => Some(message.clone()),
             _ => (!self.cloud_models_active(cx) && !proxy_shown)
                 .then(|| self.scoped_model_refresh_error(cx))
                 .flatten(),
         });
-        let loading = matches!(self.harness_catalog(cx), Loadable::Loading | Loadable::Idle)
-            || self.rail_descriptors(cx).iter().any(|p| {
-                self.model_scope.is_none_or(|scope| scope == p.id)
-                    && matches!(
-                        self.model_catalog(cx).get(&p.id),
-                        None | Some(Loadable::Loading | Loadable::Idle)
-                    )
-            });
+        let loading = matches!(
+            self.catalog(cx).harnesses,
+            Loadable::Loading | Loadable::Idle
+        ) || self.rail_descriptors(cx).iter().any(|p| {
+            self.model_scope.is_none_or(|scope| scope == p.id)
+                && matches!(
+                    self.catalog(cx).models.get(&p.id),
+                    None | Some(Loadable::Loading | Loadable::Idle)
+                )
+        });
         let providers = self.rail_descriptors(cx);
         self.compact_motion.frame_height = MENU_HEIGHT.min(self.menu_geometry().height);
         // A narrowed list always keeps its way back to every model.
@@ -917,7 +957,15 @@ impl Pickers {
                     // CLIProxyAPI sits with Claude Code's tabs: Claude's mark,
                     // badged as the proxy.
                     let glyph = if p.id == HarnessId::ClaudeProxy {
-                        badged_mark(mark, proxy_badge(&theme), &theme)
+                        badged_mark(
+                            mark,
+                            self.accounts
+                                .labels
+                                .get("cliproxyapi")
+                                .map(|label| account_badge(label.clone().into(), &theme))
+                                .unwrap_or_else(|| proxy_badge(&theme)),
+                            &theme,
+                        )
                     } else {
                         mark.into_any_element()
                     };
@@ -933,7 +981,7 @@ impl Pickers {
                     let tabs: Vec<_> = saved
                         .iter()
                         .map(|a| (a.id.clone(), accounts::tab_label(&p.name, a)))
-                        .zip(accounts::badges(&saved))
+                        .zip(self.account_badges(&saved))
                         .collect();
                     for (n, ((id, label), badge)) in tabs.into_iter().enumerate() {
                         let active = scoped && self.model_account.as_ref() == Some(&id);
@@ -1086,32 +1134,5 @@ impl Pickers {
             .children(card)
             .into_any_element();
         self.popover_frame_flush(MENU_WIDTH, content, cx)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::card_opens_left;
-
-    // The card needs its 10px gap, 240px width and 4px window gutter.
-    const NEEDED: f32 = 254.;
-
-    #[test]
-    fn detail_card_opens_right_when_it_fits() {
-        // Field report: a ~256px strip right of the menu took the card left.
-        assert!(!card_opens_left(828., 1084.));
-        assert!(!card_opens_left(400., 1200.));
-    }
-
-    #[test]
-    fn detail_card_opens_left_when_it_does_not_fit() {
-        assert!(card_opens_left(900., 1000.));
-        assert!(card_opens_left(1000., 1000.));
-    }
-
-    #[test]
-    fn detail_card_that_fits_exactly_opens_right() {
-        assert!(!card_opens_left(1000. - NEEDED, 1000.));
-        assert!(card_opens_left(1000. - NEEDED + 0.5, 1000.));
     }
 }

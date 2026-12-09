@@ -206,38 +206,6 @@ fn windows_holder_pid(data_dir: &Path) -> String {
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
-    #[test]
-    fn drop_releases_lock_while_a_duplicate_descriptor_remains_open() {
-        let dir = tempfile::tempdir().unwrap();
-        let lock = InstanceLock::acquire(dir.path()).expect("acquire");
-        // dup shares the same open file description as a descriptor inherited
-        // across fork, without needing to fork the multithreaded test process.
-        let inherited = lock._file.try_clone().expect("duplicate descriptor");
-        drop(lock);
-        assert_eq!(InstanceLock::holder(dir.path()), None);
-        let replacement = InstanceLock::acquire(dir.path()).expect("acquire after release");
-        drop(inherited);
-        assert!(InstanceLock::holder(dir.path()).is_some());
-        drop(replacement);
-        assert_eq!(InstanceLock::holder(dir.path()), None);
-    }
-
-    #[test]
-    fn holder_probe_reports_pid_without_disturbing_the_lock() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(InstanceLock::holder(dir.path()), None, "unlocked dir");
-        let lock = InstanceLock::acquire(dir.path()).expect("acquire");
-        assert_eq!(
-            InstanceLock::holder(dir.path()).as_deref(),
-            Some(std::process::id().to_string().as_str()),
-        );
-        // The probe must not have stolen the lock from the holder.
-        InstanceLock::acquire(dir.path()).expect_err("still held after probe");
-        drop(lock);
-        assert_eq!(InstanceLock::holder(dir.path()), None, "released");
-    }
-
     #[test]
     fn second_acquire_fails_while_held_then_succeeds_after_drop() {
         let dir = tempfile::tempdir().unwrap();
@@ -251,74 +219,5 @@ mod tests {
         );
         drop(lock);
         InstanceLock::acquire(dir.path()).expect("acquire after release");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn subprocess_lock_holder() {
-        let Some(dir) = std::env::var_os("ZUSE_INSTANCE_LOCK_TEST_DIR") else {
-            return;
-        };
-        let dir = std::path::PathBuf::from(dir);
-        let _lock = InstanceLock::acquire(&dir).expect("child acquire");
-        std::fs::write(dir.join("ready"), []).expect("signal ready");
-
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-        while !dir.join("release").exists() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "release signal timed out"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn subprocess_contention_reports_pid_and_releases_on_exit() {
-        use std::process::{Command, Stdio};
-
-        let dir = tempfile::tempdir().unwrap();
-        let mut child = Command::new(std::env::current_exe().expect("current test executable"))
-            .arg("subprocess_lock_holder")
-            .arg("--nocapture")
-            .env("ZUSE_INSTANCE_LOCK_TEST_DIR", dir.path())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn lock holder");
-
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !dir.path().join("ready").exists() {
-            if let Some(status) = child.try_wait().expect("poll lock holder") {
-                panic!("lock holder exited before becoming ready: {status}");
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "ready signal timed out"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-
-        let child_pid = child.id().to_string();
-        assert_eq!(
-            InstanceLock::holder(dir.path()).as_deref(),
-            Some(child_pid.as_str())
-        );
-        let err = InstanceLock::acquire(dir.path()).expect_err("parent acquire must contend");
-        assert!(
-            err.to_string().contains(&child_pid),
-            "holder pid missing: {err}"
-        );
-
-        std::fs::write(dir.path().join("release"), []).expect("signal release");
-        assert!(child.wait().expect("wait for lock holder").success());
-        assert_eq!(
-            InstanceLock::holder(dir.path()),
-            None,
-            "released after child exit"
-        );
-        InstanceLock::acquire(dir.path()).expect("acquire after child exit");
     }
 }

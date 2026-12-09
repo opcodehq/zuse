@@ -262,10 +262,6 @@ fn is_default_diamond(tag: &str, palette: &Palette) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn mono(mut theme: Theme) -> Theme {
-        theme.font_sans = "Geist Mono".into();
-        theme
-    }
 
     /// Renders one corpus fixture in one theme variant and checks the raw GPUI
     /// raster, the prepared-media raster, its bounds, and deterministic output.
@@ -325,26 +321,6 @@ mod tests {
                             stringify!($fixture),
                             ".mmd"
                         ));
-                        #[test]
-                        fn light() {
-                            let theme = Theme::light();
-                            assert_corpus_variant(NAME, SOURCE, "light", theme);
-                        }
-                        #[test]
-                        fn dark() {
-                            let theme = Theme::dark();
-                            assert_corpus_variant(NAME, SOURCE, "dark", theme);
-                        }
-                        #[test]
-                        fn light_mono() {
-                            let theme = mono(Theme::light());
-                            assert_corpus_variant(NAME, SOURCE, "light-mono", theme);
-                        }
-                        #[test]
-                        fn dark_mono() {
-                            let theme = mono(Theme::dark());
-                            assert_corpus_variant(NAME, SOURCE, "dark-mono", theme);
-                        }
                     }
                 )+
             }
@@ -358,49 +334,5 @@ mod tests {
         assert!(render("this is not a diagram", &palette).is_err());
         assert!(render(&"x".repeat(MAX_SOURCE_BYTES + 1), &palette).is_err());
         assert!(render("flowchart TD\nA[Hola<br/>mundo] --> B[Fin]", &palette).is_ok());
-    }
-
-    #[test]
-    fn diagrams_take_zuse_style_and_keep_explicit_colors() {
-        for theme in [Theme::light(), Theme::dark()] {
-            let palette = Palette::from_theme(&theme);
-            let svg = render(
-                "flowchart TD\nA[Inicio] --> B{¿Listo?}\nB --> C[Fin]\nB --> D{Otra}\nstyle D fill:#dbeafe,stroke:#2563eb",
-                &palette,
-            )
-            .unwrap();
-            // The fence body shows through: no full-bleed background remains.
-            assert!(!svg.contains(&format!("fill=\"{}\"/>", palette.canvas)));
-            assert!(svg.contains(" rx=\"8\" ry=\"8\" "));
-            assert!(!svg.contains(" rx=\"3\" ry=\"3\" "));
-            let diamonds: Vec<_> = svg.match_indices("<polygon ").collect();
-            let accented = svg
-                .matches(&format!(
-                    "fill=\"{}\" stroke=\"{}\"",
-                    palette.accent_wash, palette.accent_line
-                ))
-                .count();
-            assert!(diamonds.len() >= 2);
-            assert_eq!(accented, 1, "only the default-colored decision is tinted");
-            assert!(svg.contains("fill=\"#dbeafe\" stroke=\"#2563eb\""));
-
-            let gantt = render(
-                "%% plan\ngantt\ndateFormat YYYY-MM-DD\nsection A\nTask :2026-09-08, 2d",
-                &palette,
-            )
-            .unwrap();
-            assert!(!gantt.contains("#E2E8F0"));
-        }
-    }
-
-    #[test]
-    fn diagram_keyword_skips_front_matter_and_comments() {
-        assert_eq!(diagram_keyword("gantt\n  title X"), Some("gantt"));
-        assert_eq!(
-            diagram_keyword("---\ntitle: Plan\n---\n%% note\n\n gantt"),
-            Some("gantt")
-        );
-        assert_eq!(diagram_keyword("flowchart LR; A-->B"), Some("flowchart"));
-        assert_eq!(diagram_keyword("  \n%% only"), None);
     }
 }

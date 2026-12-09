@@ -285,10 +285,6 @@ impl Host {
             lock(&self.0.state).runtime_error=Some("The saved managed connection needs browser app files and an available loopback listener. Check the installation before restarting access.".into());
         }
     }
-    #[cfg(test)]
-    pub(super) fn fixture_binary(&self, path: PathBuf) {
-        lock(&self.0.state).fixture_binary = Some(path);
-    }
     pub fn status(&self) -> Status {
         let state = lock(&self.0.state);
         let Some(saved) = &state.saved else {

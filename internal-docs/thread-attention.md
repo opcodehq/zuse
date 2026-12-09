@@ -239,12 +239,6 @@ attention/Activity/connected-computer tests, and viewport notification tests.
 Run native tests with `RUST_MIN_STACK=16777216` and a single test thread;
 use a canonical temporary directory for socket tests.
 
-`apps/web-solid/e2e/attention.mjs` runs the disposable browser flow: explicit
-Snooze/Settle and recovery, expiry and urgent wake, automatic Working/return,
-drag intent, layout persistence, and the original Zappers section in both
-layouts. Browser fixtures do not establish installed-desktop, live-provider,
-mobile or server-side push behavior.
-
 ### Cue selection
 
 Cue priority is Attention, then Request, then Done: a newly observed question

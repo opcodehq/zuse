@@ -1,21 +1,95 @@
 import SwiftUI
 import ZuseCore
 
+enum NewChatSheet: String, Identifiable {
+  case add, model, repository
+  var id: String { rawValue }
+}
+
+/// The message being written. It outlives switching computers and leaving the page, so nothing
+/// typed or added is lost.
+@MainActor @Observable
+final class NewChatDraft {
+  static let shared = NewChatDraft()
+  var text = ""
+  var files: [ComposerFile] = []
+  var plan = false
+  /// The sheet that is open. The page presents it: SwiftUI rebuilds a sheet presented from inside
+  /// the page's stacks on every update, which closes whatever it presents (the photo picker).
+  var sheet: NewChatSheet?
+  /// Why a file couldn't be added.
+  var problem: String?
+  private(set) var addingFiles = false
+  /// The keyboard was up, so the composer that replaces this one takes it.
+  var writing = false
+  /// The page's first composer has taken the keyboard; later ones wait to be tapped.
+  var focusedOnce = false
+
+  func add(_ load: @escaping @MainActor () async throws -> [ComposerFile]) {
+    guard !addingFiles else { return }
+    addingFiles = true
+    problem = nil
+    Task {
+      defer { addingFiles = false }
+      do {
+        let added = try await load()
+        withAnimation(.snappy(duration: 0.25)) { files += added }
+      } catch { problem = error.localizedDescription }
+    }
+  }
+  /// What was being written when a saved message took its place.
+  @ObservationIgnored private var setAside: (text: String, files: [ComposerFile])?
+
+  /// Shows a message that didn't go through, to send again.
+  func show(saved message: String) {
+    func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    guard trimmed(text) != trimmed(message) else { return }
+    if setAside == nil, !trimmed(text).isEmpty || !files.isEmpty { setAside = (text, files) }
+    text = message
+    files = []
+  }
+  /// Brings back what `show(saved:)` replaced, once that message is discarded.
+  func restore() {
+    guard let setAside else { return }
+    (text, files) = setAside
+    self.setAside = nil
+  }
+  /// Starts the next message.
+  func clear() {
+    (text, files) = setAside ?? ("", [])
+    setAside = nil
+    plan = false
+    problem = nil
+  }
+  /// Signing out leaves nothing behind for the next account.
+  func erase() {
+    setAside = nil
+    clear()
+    reset()
+  }
+  /// A page opens with the keyboard and sheets down.
+  func reset() {
+    sheet = nil
+    problem = nil
+    writing = false
+    focusedOnce = false
+  }
+}
+
 struct NewChatView: View {
   let workspace: WorkspaceModel
-  var destination: AnyView? = nil
-  var prompt: Binding<String> = .constant("")
+  let draft: NewChatDraft
+  let destination: AnyView
   var busyChanged: (Bool) -> Void = { _ in }
   var finish: () -> Void = {}
   @State private var project = ""
-  @State private var provider = ""
-  @State private var model = ""
+  @State private var provider = NewChatMemory.shared.choices.agent ?? ""
+  @State private var model = NewChatMemory.shared.choices.model ?? ""
   @State private var modelOptions: [String: String] = [:]
-  @State private var mode = "main"
+  @State private var mode = NewChatMemory.shared.choices.freshWorktree ? "fresh" : "main"
   @State private var branch = ""
   @State private var worktree = ""
-  @State private var runtimeMode = AccessLevel.ask
-  @State private var permissionMode = "default"
+  @State private var access = NewChatMemory.shared.choices.access ?? AccessLevel.ask
   @State private var catalog: [ModelProvider] = []
   @State private var branches: [GitBranch] = []
   @State private var worktrees: [JSONValue] = []
@@ -26,14 +100,21 @@ struct NewChatView: View {
   @State private var scope: String?
   @State private var intent: ChatCreation?
   @State private var uncertainBranch = false
-  @State private var showProject = false
-  @State private var showOptions = false
-  private var selectedProvider: ModelProvider? { catalog.first { $0.id == provider } }
+  /// Files already on this computer, so a retry doesn't send them again.
+  @State private var uploaded: [String: JSONValue] = [:]
+  @State private var uploading = false
+  private var memory: NewChatMemory { .shared }
   private var intentKey: String? {
     scope.map { "create-chat:" + ArchiveStore.storageID($0) }
   }
   private var connected: Bool {
     scope == workspace.operationScope && workspace.connectionState == "Connected"
+  }
+  private var runtimeMode: String {
+    AccessLevel.choices(for: provider).contains(access) ? access : AccessLevel.ask
+  }
+  private var repositories: [RepositoryChoice] {
+    RepositoryChoice.projects(workspace.projects)
   }
   private var creationProgress: NewChatProgress? {
     guard creating else { return nil }
@@ -43,165 +124,220 @@ struct NewChatView: View {
       case "branch": "Checking out " + (branches.first { $0.id == branch }?.name ?? "the branch")
       default: nil
       }
+    var steps = [
+      NewChatProgress.Step(
+        id: "chat", title: "Starting chat", detail: detail, state: uploading ? .pending : .active)
+    ]
+    if !draft.files.isEmpty {
+      steps.insert(
+        .init(id: "files", title: "Adding files", state: uploading ? .active : .done), at: 0)
+    }
     return NewChatProgress(
-      title: "Setting up your chat",
-      steps: [.init(id: "chat", title: "Starting chat", detail: detail, state: .active)],
-      prompt: prompt.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines))
+      title: "Setting up your chat", steps: steps,
+      prompt: draft.text.trimmingCharacters(in: .whitespacesAndNewlines))
   }
   var body: some View {
-    NewChatPage(
-      subtitle: workspace.projects.first { $0.id == project }?.name, progress: creationProgress
-    ) {
-      if let failure { Text(failure).font(.caption).foregroundStyle(.red).padding(.bottom, 8) }
-      if let destination { destination }
-      Menu {
-        Picker("Project", selection: $project) {
-          Text("Choose a project").tag("")
-          ForEach(workspace.projects) { Text($0.name).tag($0.id) }
-        }
-        Button("Add a project", systemImage: "folder.badge.plus") { showProject = true }
-      } label: {
-        SetupSelectorLabel(
-          icon: "folder",
-          title: workspace.projects.first { $0.id == project }?.name ?? "Choose a project")
-      }.disabled(intent != nil || creating)
-      Menu {
-        Picker("Work in", selection: $mode) {
-          Text("Main checkout").tag("main")
-          Text("New worktree").tag("fresh")
-          Text("Existing branch").tag("branch")
-          Text("Existing worktree").tag("existing")
-        }
-      } label: {
-        SetupSelectorLabel(icon: "desktopcomputer", title: workspaceLabel)
+    NewChatPage(progress: creationProgress) {
+      if let failure = failure ?? draft.problem { NewChatNotice(text: failure, failed: true) }
+      if workspace.connectionIssue {
+        NewChatNotice(text: workspace.connectionProblem ?? "Reconnecting to your computer…")
       }
-      .disabled(intent != nil || creating)
-      Menu {
-        if mode == "existing" {
-          Picker("Worktree", selection: $worktree) {
-            Text("Choose a worktree").tag("")
-            ForEach(worktrees, id: \.["id"].string) { row in
-              Text(row["branch"].string ?? row["name"].string ?? "Worktree").tag(
-                row["id"].string ?? "")
-            }
-          }
-        } else {
-          Picker("Branch", selection: $branch) {
-            Text("Choose a branch").tag("")
-            ForEach(branches.filter { !$0.current }) { Text($0.name).tag($0.id) }
-          }
-        }
-      } label: {
-        SetupSelectorLabel(icon: "arrow.triangle.branch", title: branchLabel)
-      }
-      .disabled(
-        intent != nil || creating || loadingSources || mode == "main" || mode == "fresh")
-      if loadingSources { ProgressView().controlSize(.mini).padding(.leading, 6) }
       if let sourceFailure {
-        HStack {
-          Text(sourceFailure).lineLimit(2)
-          Button("Retry") { Task { await loadSources() } }
-        }.font(.caption).foregroundStyle(.secondary)
+        NewChatNotice(text: sourceFailure, action: ("Retry", { Task { await loadSources() } }))
       }
-      if intent != nil {
-        HStack {
-          Text("A saved chat request is ready to retry.")
-          Button("Discard", role: .destructive) {
-            do {
-              if let intentKey { try Vault.write(nil, key: intentKey) }
-              intent = nil
-            } catch { failure = error.localizedDescription }
-          }
-        }.font(.caption).padding(.vertical, 4)
+      if intent != nil, !creating {
+        NewChatNotice(
+          text: "Your last message didn’t go through. Send it again?", action: ("Discard", discard))
+      }
+    } selectors: {
+      destination
+      RepositoryChip(
+        title: "Project", choices: repositories, selected: project,
+        placeholder: "Choose a project", draft: draft
+      )
+      .disabled(intent != nil || creating)
+      if mode == "branch" || mode == "existing" {
+        sourceMenu { SetupChip(icon: "arrow.triangle.branch", title: sourceLabel) }
+          .buttonStyle(.plain)
       }
     } composer: {
-      NewChatDraftComposer(
-        text: prompt, enabled: canCreate, busy: creating, editable: intent == nil,
-        options: AnyView(
-          Button("Chat options", systemImage: "slider.horizontal.3") { showOptions = true }),
-        models: AnyView(modelMenu)
-      ) { Task { await create() } }
+      NewChatComposer(
+        draft: draft, enabled: canCreate, busy: creating, editable: intent == nil,
+        access: runtimeMode
+      ) {
+        modelButton
+      } submit: {
+        Task { await create() }
+      }
     }
-    .sheet(isPresented: $showProject) { AddProjectView(workspace: workspace) }
-    .sheet(isPresented: $showOptions) { options }
+    .newChatSheet(draft) { sheet in
+      switch sheet {
+      case .add:
+        AddToMessageSheet(hasRows: true, add: draft.add) {
+          Section {
+            ChatOptionRow(icon: "arrow.triangle.branch", title: "Work in") {
+              sourceMenu { OptionValue(title: sourceLabel) }
+            }
+            ChatOptionRow(icon: AccessLevel.icon(runtimeMode), title: "Permissions") {
+              AccessMenu(agent: provider, access: Binding(get: { runtimeMode }, set: chooseAccess))
+            }
+            PlanModeRow(draft: draft)
+          }
+        }
+      case .model: models.sheet
+      case .repository:
+        RepositorySheet(
+          title: "Project", choices: repositories, selected: project, select: choose
+        ) { AddProjectView(workspace: workspace) }
+      }
+    }
     .onChange(of: creating) { _, value in busyChanged(value) }
-    .task { await load() }
+    .onChange(of: workspace.projects) { pickProject() }
+    .task(id: workspace.connectionState == "Connected") {
+      if workspace.rpc != nil, catalog.isEmpty { await load() }
+    }
     .task(id: project) { await loadSources() }
   }
-  private var workspaceLabel: String {
-    switch mode {
-    case "fresh": "New worktree"
-    case "branch": "Existing branch"
-    case "existing": "Existing worktree"
-    default: "Main checkout"
-    }
-  }
-  private var branchLabel: String {
-    if mode == "existing" {
-      return worktrees.first { $0["id"].string == worktree }?["branch"].string
-        ?? "Choose a worktree"
-    }
-    if mode == "branch" { return branches.first { $0.id == branch }?.name ?? "Choose a branch" }
-    return branches.first { $0.current }?.name ?? "Current branch"
-  }
-  private var modelMenu: some View {
-    ModelPickerButton(
-      catalog: catalog, providerID: provider, modelID: model, modelOptions: $modelOptions
-    ) {
-      providerID, modelID in
+  private var models: ModelPicker {
+    ModelPicker(
+      catalog: catalog, providerID: provider, modelID: model, newChat: true,
+      modelOptions: $modelOptions
+    ) { providerID, modelID in
       provider = providerID
       model = modelID
-    }.disabled(intent != nil || creating || catalog.isEmpty)
+    }
   }
-  private var options: some View {
-    NavigationStack {
-      Form {
-        Picker("Permissions", selection: $runtimeMode) {
-          ForEach(AccessLevel.choices(for: provider), id: \.self) { level in
-            Text(AccessLevel.label(level)).tag(level)
-          }
+  private var modelButton: some View {
+    models.button { draft.sheet = .model }
+      .disabled(intent != nil || creating || catalog.isEmpty)
+  }
+
+  // MARK: Where the chat works
+
+  private var sourceLabel: String {
+    switch mode {
+    case "fresh": "New worktree"
+    case "branch": branches.first { $0.id == branch }?.name ?? "Choose a branch"
+    case "existing":
+      worktrees.first { $0["id"].string == worktree }.map(Self.name) ?? "Choose a worktree"
+    default: branches.first { $0.current }?.name ?? "Main checkout"
+    }
+  }
+  private func sourceMenu(@ViewBuilder label: () -> some View) -> some View {
+    let current = branches.first { $0.current }?.name
+    return Menu {
+      Picker("Work in", selection: source) {
+        Text(current.map { "Main checkout (\($0))" } ?? "Main checkout").tag("main")
+        if project != CanonicalWorkspace.projectless { Text("New worktree").tag("fresh") }
+      }.pickerStyle(.inline).labelsHidden()
+      let others = branches.filter { !$0.current }
+      if !others.isEmpty {
+        Menu("Branch", systemImage: "arrow.triangle.branch") {
+          Picker("Branch", selection: source) {
+            ForEach(others) { Text($0.name).tag("branch|" + $0.id) }
+          }.pickerStyle(.inline).labelsHidden()
         }
-        Toggle(
-          "Plan mode",
-          isOn: Binding(
-            get: { permissionMode == "plan" }, set: { permissionMode = $0 ? "plan" : "default" }))
-      }.settingsList().disabled(intent != nil).navigationTitle("Chat options")
-        .compactNavigationTitle()
-        .toolbar {
-          ToolbarItem(placement: .sheetClose) {
-            SheetCloseButton { showOptions = false }
-          }
+      }
+      if !worktrees.isEmpty {
+        Menu("Worktree", systemImage: "square.split.2x1") {
+          Picker("Worktree", selection: source) {
+            ForEach(worktrees, id: \.["id"].string) { row in
+              Text(Self.name(row)).tag("existing|" + (row["id"].string ?? ""))
+            }
+          }.pickerStyle(.inline).labelsHidden()
         }
-    }.nativeSheetSize(width: 400, height: 320).presentationDetents([.medium])
+      }
+    } label: {
+      label()
+    }.disabled(intent != nil || creating || loadingSources)
+  }
+  private static func name(_ worktree: JSONValue) -> String {
+    worktree["branch"].string ?? worktree["name"].string ?? "Worktree"
+  }
+  /// `mode`, with the chosen branch or worktree after a bar.
+  private var source: Binding<String> {
+    Binding {
+      switch mode {
+      case "branch": "branch|" + branch
+      case "existing": "existing|" + worktree
+      default: mode
+      }
+    } set: { value in
+      let parts = value.split(separator: "|", maxSplits: 1).map(String.init)
+      mode = parts[0]
+      switch mode {
+      case "branch": branch = parts.count > 1 ? parts[1] : ""
+      case "existing": worktree = parts.count > 1 ? parts[1] : ""
+      default: memory.choices.freshWorktree = mode == "fresh"
+      }
+    }
+  }
+
+  // MARK: Choices
+
+  private func choose(_ id: String) {
+    project = id
+    rememberProject()
+  }
+  private func chooseAccess(_ level: String) {
+    access = level
+    memory.choices.access = level
+  }
+  private func rememberProject() {
+    guard let row = workspace.projects.first(where: { $0.id == project }), let scope else { return }
+    memory.choices.pick(
+      project: row.id, repository: row.remoteRepository ?? row.repositoryId, place: scope)
+  }
+  /// The last repository when this computer has it, else the project last used here.
+  private func pickProject() {
+    guard intent == nil, !workspace.projects.contains(where: { $0.id == project }) else { return }
+    let rows = workspace.projects.map {
+      (id: $0.id, repository: $0.remoteRepository ?? $0.repositoryId)
+    }
+    project =
+      memory.choices.project(in: rows, place: scope ?? "")
+      ?? workspace.selectedProject.flatMap { picked in rows.first { $0.id == picked.id }?.id }
+      ?? rows.first?.id ?? ""
+  }
+  private func discard() {
+    do {
+      if let intentKey { try Vault.write(nil, key: intentKey) }
+      intent = nil
+      draft.restore()
+    } catch { failure = error.localizedDescription }
   }
   private var canCreate: Bool {
-    connected && !creating && !project.isEmpty && !model.isEmpty && !provider.isEmpty
+    connected && !creating && !draft.addingFiles && !project.isEmpty && !model.isEmpty
+      && catalog.contains { $0.id == provider }
       && (intent != nil
         || ((mode != "branch" || (!branch.isEmpty && !uncertainBranch))
           && (mode != "existing" || !worktree.isEmpty)))
   }
   private func load() async {
     failure = nil
-    catalog = []
     scope = workspace.operationScope
-    project = workspace.selectedProject?.id ?? workspace.projects.first?.id ?? ""
+    pickProject()
     let requestedScope = scope
     do {
       guard let rpc = workspace.rpc else { throw ClientError("Connect to a computer first.") }
       let loaded = try await ModelProvider.load(rpc)
       guard workspace.operationScope == requestedScope, !Task.isCancelled else { return }
       catalog = loaded
-      provider = catalog.first?.id ?? ""
-      model = selectedProvider?.defaultModel ?? ""
+      if let agent = memory.choices.agent(in: loaded) {
+        provider = agent.id
+        model = memory.choices.model(in: agent)
+        modelOptions = memory.choices.options(in: agent, model: model)
+      }
       if let intentKey, let data = try Vault.read(intentKey) {
         intent = try JSONDecoder().decode(ChatCreation.self, from: data)
         if let intent {
           project = intent.projectID
           provider = intent.providerID
           model = intent.model
-          runtimeMode = intent.runtimeMode
-          permissionMode = intent.permissionMode
-          prompt.wrappedValue = intent.initialPrompt ?? ""
+          modelOptions = intent.modelOptions ?? [:]
+          access = AccessLevel.sandbox(intent.runtimeMode)
+          draft.plan = intent.permissionMode == "plan"
+          draft.show(saved: intent.initialPrompt ?? "")
           mode = intent.freshWorktree ? "fresh" : intent.worktreeID == nil ? "main" : "existing"
           worktree = intent.worktreeID ?? ""
         }
@@ -215,7 +351,12 @@ struct NewChatView: View {
   private func loadSources() async {
     branches = []
     worktrees = []
-    if intent == nil { worktree = "" }
+    if intent == nil {
+      worktree = ""
+      if mode == "branch" || mode == "existing" {
+        mode = memory.choices.freshWorktree ? "fresh" : "main"
+      }
+    }
     branch = ""
     sourceFailure = nil
     guard !project.isEmpty, let rpc = workspace.rpc else { return }
@@ -243,12 +384,18 @@ struct NewChatView: View {
     }
   }
   private func create() async {
+    let opening = intent?.initialPrompt ?? draft.text
+    if canCreate, !opening.allSatisfy(\.isWhitespace) || !draft.files.isEmpty {
+      guard await AIConsent.shared.request() else { return }
+    }
     guard canCreate, let rpc = workspace.rpc, let intentKey else { return }
     creating = true
     failure = nil
     defer { creating = false }
     do {
       if intent == nil {
+        let files = try await uploadFiles(rpc)
+        guard connected else { throw CancellationError() }
         var treeID = mode == "existing" ? worktree : nil
         if mode == "branch" {
           guard let selected = branches.first(where: { $0.id == branch }) else { return }
@@ -275,17 +422,21 @@ struct NewChatView: View {
         }
         let creation = ChatCreation(
           projectID: project, providerID: provider, model: model,
-          runtimeMode: runtimeMode, permissionMode: permissionMode,
-          freshWorktree: mode == "fresh", worktreeID: treeID,
-          initialPrompt: prompt.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines),
-          modelOptions: modelOptions)
+          runtimeMode: runtimeMode, permissionMode: draft.plan ? "plan" : "default",
+          freshWorktree: mode == "fresh" && project != CanonicalWorkspace.projectless,
+          worktreeID: treeID,
+          initialPrompt: draft.text.trimmingCharacters(in: .whitespacesAndNewlines),
+          modelOptions: modelOptions, attachments: files.isEmpty ? nil : files)
         try Vault.write(JSONEncoder().encode(creation), key: intentKey)
         intent = creation
       }
       guard let intent else { return }
       try await workspace.createChat(intent)
       try Vault.write(nil, key: intentKey)
-      prompt.wrappedValue = ""
+      rememberProject()
+      memory.choices.pick(agent: provider, model: model)
+      memory.choices.cloud = false
+      draft.clear()
       finish()
     } catch {
       failure =
@@ -293,6 +444,28 @@ struct NewChatView: View {
         ? "The branch checkout result is unconfirmed. Reload and choose its existing worktree before creating a chat."
         : error.localizedDescription
     }
+  }
+  /// The computer keeps these until the chat that uses them starts, so they go first.
+  private func uploadFiles(_ rpc: RPCClient) async throws -> [JSONValue] {
+    guard !draft.files.isEmpty else { return [] }
+    guard await rpc.canonical else {
+      throw ClientError("Update Zuse on your computer to add files to a new chat.")
+    }
+    uploading = true
+    defer { uploading = false }
+    var references: [JSONValue] = []
+    for file in draft.files {
+      let reference: JSONValue
+      if let done = uploaded[file.id] {
+        reference = done
+      } else {
+        reference = try await Attachments.upload(
+          file.data, name: file.name, mimeType: file.mimeType, sessionID: "", rpc: rpc)
+        uploaded[file.id] = reference
+      }
+      references.append(reference)
+    }
+    return references
   }
 }
 
@@ -307,15 +480,27 @@ struct NewChatSetupView: View {
     self.workspace = workspace
     self.showsClose = showsClose
     self.close = close
-    _draft = State(initialValue: initialPrompt)
+    self.initialPrompt = initialPrompt
+    var cloud = initialCloud
+    if workspace.account.signedIn {
+      // Where the last chat ran, or the only place there is.
+      cloud =
+        cloud || NewChatMemory.shared.choices.cloud || workspace.isCloudActive
+        || (workspace.savedConnections.isEmpty && workspace.environments.isEmpty
+          && workspace.rpc == nil)
+    }
     #if DEBUG
-      _cloud = State(initialValue: initialCloud || CloudPreview.enabled)
-    #else
-      _cloud = State(initialValue: initialCloud)
+      cloud = cloud || CloudPreview.enabled
     #endif
+    _cloud = State(initialValue: cloud)
   }
-  @State private var cloud = false
-  @State private var draft = ""
+  @State private var cloud: Bool
+  private let initialPrompt: String
+  private var draft: NewChatDraft { .shared }
+  @State private var opened = false
+  /// The computer whose page is up. It stays through a dropped connection.
+  @State private var openedScope: String?
+  private var memory: NewChatMemory { .shared }
   @State private var busy = false
   @State private var method: ConnectionMethod?
   @State private var sampleModel = "sample-balanced"
@@ -325,51 +510,53 @@ struct NewChatSetupView: View {
   }
   private var destinationMenu: some View {
     Menu {
-      Section("Run on") {
-        Button("Computer", systemImage: "laptopcomputer") { cloud = false }
-        Button("Cloud", systemImage: "cloud") { cloud = true }
+      Button {
+        cloud = true
+        memory.choices.cloud = true
+      } label: {
+        Label("Cloud", systemImage: cloud ? "checkmark" : "cloud")
       }
-      if !workspace.savedConnections.isEmpty {
+      if !workspace.savedConnections.isEmpty || !workspace.environments.isEmpty {
         Section("Computers") {
           ForEach(workspace.savedConnections) { connection in
+            let active = !cloud && workspace.activeConnectionID == connection.id
             Button {
-              cloud = false
-              workspace.openRemote(connection)
+              chooseComputer(active: workspace.activeConnectionID == connection.id) {
+                workspace.openRemote(connection)
+              }
             } label: {
-              Label(
-                connection.displayName,
-                systemImage: workspace.activeConnectionID == connection.id
-                  ? "checkmark" : "laptopcomputer")
+              Label(connection.displayName, systemImage: active ? "checkmark" : "laptopcomputer")
             }
           }
-        }
-      }
-      if !workspace.environments.isEmpty {
-        Section("Zuse account") {
           ForEach(workspace.environments) { environment in
+            let active = !cloud && workspace.activeEnvironmentID == environment.id
             Button {
-              cloud = false
-              workspace.openEnvironment(environment)
+              chooseComputer(active: workspace.activeEnvironmentID == environment.id) {
+                workspace.openEnvironment(environment)
+              }
             } label: {
               Label(
                 environment.label ?? "Computer",
-                systemImage: workspace.activeEnvironmentID == environment.id
-                  ? "checkmark" : "desktopcomputer")
+                systemImage: active ? "checkmark" : "desktopcomputer")
             }
           }
         }
       }
       Section {
-        Button("Add computer", systemImage: "plus") {
-          cloud = false
-          method = .add
-        }
+        Button("Add computer", systemImage: "plus") { method = .add }
       }
     } label: {
-      SetupSelectorLabel(icon: cloud ? "cloud" : "laptopcomputer", title: machineLabel)
+      SetupChip(icon: cloud ? "cloud" : "laptopcomputer", title: machineLabel)
     }
+    .buttonStyle(.plain)
     .accessibilityIdentifier("new-chat-destination").accessibilityLabel("Run on: " + machineLabel)
     .disabled(busy).menuOrder(.fixed)
+  }
+  private func chooseComputer(active: Bool, open: () -> Void) {
+    cloud = false
+    memory.choices.cloud = false
+    // Opening the computer already in use would only reconnect it.
+    if !active { open() }
   }
   @ViewBuilder private var fallbackModelPicker: some View {
     #if DEBUG
@@ -383,11 +570,17 @@ struct NewChatSetupView: View {
           modelID: sampleModel, sample: true, modelOptions: $sampleModelOptions
         ) { _, model in sampleModel = model }
       } else {
-        Text("Choose agent").font(.caption).foregroundStyle(.tertiary)
+        lastModel
       }
     #else
-      Text("Choose agent").font(.caption).foregroundStyle(.tertiary)
+      lastModel
     #endif
+  }
+  /// What the chat will use, while there is no computer yet to list the models.
+  private var lastModel: some View {
+    ModelPickerButton(
+      catalog: [], providerID: memory.choices.agent ?? "", modelID: memory.choices.model ?? ""
+    ) { _, _ in }.disabled(true)
   }
   private var sampleProgress: NewChatProgress? {
     #if DEBUG
@@ -409,16 +602,23 @@ struct NewChatSetupView: View {
     Group {
       if cloud && workspace.account.signedIn {
         CloudLaunchView(
-          workspace: workspace, prompt: $draft, destination: AnyView(destinationMenu),
+          workspace: workspace, draft: draft, destination: AnyView(destinationMenu),
           busyChanged: { busy = $0 })
-      } else if !cloud && workspace.rpc != nil {
+      } else if !cloud, let scope = workspace.operationScope,
+        workspace.rpc != nil || openedScope == scope
+      {
         NewChatView(
-          workspace: workspace, destination: AnyView(destinationMenu), prompt: $draft,
+          workspace: workspace, draft: draft, destination: AnyView(destinationMenu),
           busyChanged: { busy = $0 }, finish: close
         )
-        .id(workspace.operationScope)
+        .id(scope)
+        .onAppear { openedScope = scope }
       } else {
         NewChatPage(progress: sampleProgress) {
+          if let problem = draft.problem ?? (cloud ? nil : workspace.connectionProblem) {
+            NewChatNotice(text: problem)
+          }
+        } selectors: {
           destinationMenu
           if cloud {
             Button {
@@ -428,34 +628,29 @@ struct NewChatSetupView: View {
                 }
               }
             } label: {
-              SetupSelectorLabel(
-                icon: "person.crop.circle", title: "Sign in to choose a repository")
+              SetupChip(icon: "person.crop.circle", title: "Sign in", menu: false)
             }
             .buttonStyle(.plain).accessibilityLabel("Sign in to Zuse")
-          } else {
+          } else if workspace.loading {
+            SetupChip(
+              icon: "folder", title: memory.choices.repositoryName ?? "Connecting…", menu: false
+            )
+            .opacity(0.5)
+          } else if workspace.connectedComputer == nil {
             Button {
               method = .add
             } label: {
-              SetupSelectorLabel(icon: "folder", title: "Connect to choose a project")
+              SetupChip(icon: "plus", title: "Add computer", menu: false)
             }.buttonStyle(.plain)
           }
-          if workspace.loading {
-            ProgressView("Connecting…").font(.caption).padding(.vertical, 6).padding(.leading, 6)
-          }
-          if let problem = workspace.connectionProblem {
-            Text(problem).font(.caption).foregroundStyle(.secondary).padding(.leading, 6)
-          }
         } composer: {
-          NewChatDraftComposer(
-            text: $draft, enabled: false, busy: false,
-            options: AnyView(
-              Menu {
-                Button("Add computer", systemImage: "desktopcomputer") { method = .add }
-              } label: {
-                Image(systemName: "plus").frame(width: 36, height: 40)
-              }),
-            models: AnyView(fallbackModelPicker)
-          ) {}
+          NewChatComposer(draft: draft, enabled: false, busy: false) {
+            fallbackModelPicker
+          } submit: {
+          }
+        }
+        .newChatSheet(draft) { sheet in
+          if sheet == .add { AddToMessageSheet(add: draft.add) }
         }
       }
     }
@@ -469,11 +664,18 @@ struct NewChatSetupView: View {
       }
     }
     .connectionFlow($method, workspace: workspace)
-    .onAppear { if !cloud { workspace.preferReachableComputer() } }
+    .onAppear {
+      if !opened {
+        opened = true
+        draft.reset()
+        if !initialPrompt.isEmpty { draft.text = initialPrompt }
+      }
+      if !cloud { workspace.preferReachableComputer() }
+    }
   }
 }
 
-/// Shared new-chat page: an empty canvas with setup selectors and the composer at the bottom.
+/// How far setting up a chat has come.
 struct NewChatProgress {
   enum StepState { case done, active, pending }
   struct Step: Identifiable {
@@ -489,49 +691,88 @@ struct NewChatProgress {
   var retry: (() -> Void)? = nil
 }
 
-/// Shared new-chat page: a prompt canvas with setup selectors and the composer at the bottom.
+/// Shared new-chat page: a prompt canvas with where the chat runs and the composer at the bottom.
 /// Once a chat is submitted the page shows live setup progress until the chat opens.
-struct NewChatPage<Selectors: View, Composer: View>: View {
-  var subtitle: String? = nil
+struct NewChatPage<Notices: View, Selectors: View, Composer: View>: View {
   var progress: NewChatProgress? = nil
+  @ViewBuilder let notices: Notices
   @ViewBuilder let selectors: Selectors
   @ViewBuilder let composer: Composer
+  @State private var keyboard = false
   var body: some View {
-    ZStack {
-      AppTheme.surface.ignoresSafeArea()
-      if let progress {
-        NewChatProgressView(progress: progress).transition(.opacity)
-      } else {
-        VStack(spacing: 6) {
-          Text("What should we work on?").font(.title2.weight(.semibold))
-          if let subtitle {
-            Text(subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-          }
-        }
-        .multilineTextAlignment(.center).padding(.horizontal, 32).padding(.bottom, 80)
-        .transition(.opacity)
-      }
+    VStack(spacing: 0) {
+      canvas.frame(maxWidth: .infinity, maxHeight: .infinity)
+      controls
+        .frame(maxWidth: 720).frame(maxWidth: .infinity)
+        // The keyboard's rounded top needs more room than the bottom of the screen.
+        .padding(.horizontal, 12).padding(.top, 12).padding(.bottom, keyboard ? 14 : 8)
     }
-    .safeAreaInset(edge: .bottom, spacing: 0) {
-      Group {
-        if let progress {
-          if !progress.prompt.isEmpty {
-            Text(progress.prompt).font(.body).lineLimit(4)
-              .padding(.horizontal, 14).padding(.vertical, 10)
-              .background(AppTheme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-              .frame(maxWidth: .infinity, alignment: .trailing)
-          }
-        } else {
-          VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 0) { selectors }.tint(.primary)
-            composer.padding(.top, 14)
-          }
-        }
-      }
-      .frame(maxWidth: 720).frame(maxWidth: .infinity)
-      .padding(.horizontal, 12).padding(.top, 12).padding(.bottom, 8)
-    }
+    .background(AppTheme.surface.ignoresSafeArea())
     .animation(.snappy(duration: 0.25), value: progress == nil)
+    #if os(iOS)
+      .onReceive(
+        NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)
+      ) { _ in keyboard = true }
+      .onReceive(
+        NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)
+      ) { _ in keyboard = false }
+    #endif
+  }
+  @ViewBuilder private var canvas: some View {
+    if let progress {
+      NewChatProgressView(progress: progress).transition(.opacity)
+    } else {
+      // What the composer and keyboard leave free; the title goes when that isn't enough.
+      GeometryReader { space in
+        Text("What should we work on?").font(.title2.weight(.semibold))
+          .multilineTextAlignment(.center).padding(.horizontal, 32)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .opacity(space.size.height > 120 ? 1 : 0)
+      }
+      .contentShape(Rectangle()).onTapGesture { dismissKeyboard() }
+      .transition(.opacity)
+    }
+  }
+  @ViewBuilder private var controls: some View {
+    if let progress {
+      if !progress.prompt.isEmpty {
+        Text(progress.prompt).font(.body).lineLimit(4)
+          .padding(.horizontal, 14).padding(.vertical, 10)
+          .background(AppTheme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+          .frame(maxWidth: .infinity, alignment: .trailing)
+      }
+    } else {
+      VStack(alignment: .leading, spacing: 8) {
+        notices
+        HStack(spacing: 8) { selectors }.padding(.horizontal, 2)
+        composer
+      }
+    }
+  }
+  private func dismissKeyboard() {
+    #if os(iOS)
+      UIApplication.shared.sendAction(
+        #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    #endif
+  }
+}
+
+/// Something to know or fix before sending, above the composer.
+struct NewChatNotice: View {
+  let text: String
+  var icon: String? = nil
+  var failed = false
+  var action: (title: String, run: () -> Void)? = nil
+  var body: some View {
+    HStack(alignment: .firstTextBaseline, spacing: 8) {
+      if let icon { Image(systemName: icon) }
+      Text(text).lineLimit(4).frame(maxWidth: .infinity, alignment: .leading)
+      if let action {
+        Button(action.title, action: action.run).fontWeight(.medium).tint(AppTheme.accent)
+      }
+    }
+    .font(.footnote).foregroundStyle(failed ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+    .padding(.horizontal, 6)
   }
 }
 
@@ -582,55 +823,206 @@ private struct NewChatProgressView: View {
   }
 }
 
-struct SetupSelectorLabel: View {
-  let icon: String
+/// One choice in the row above the composer.
+struct SetupChip<Icon: View>: View {
   let title: String
+  var menu = true
+  @ViewBuilder let icon: Icon
   var body: some View {
-    HStack(spacing: 10) {
-      Image(systemName: icon).font(.system(size: 17)).foregroundStyle(.secondary).frame(width: 24)
-      Text(title).font(.system(size: 17)).lineLimit(1).foregroundStyle(.primary)
-      Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold))
-        .foregroundStyle(.tertiary)
-      Spacer(minLength: 0)
-    }.frame(minHeight: 44).padding(.horizontal, 6).contentShape(Rectangle())
+    HStack(spacing: 6) {
+      icon.frame(width: 18, height: 18)
+      Text(title).font(.system(size: 15, weight: .medium)).lineLimit(1).truncationMode(.middle)
+      if menu {
+        Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
+          .foregroundStyle(.tertiary)
+      }
+    }
+    .foregroundStyle(.primary)
+    .padding(.horizontal, 12).frame(height: 36)
+    .background(AppTheme.card, in: Capsule())
+    .overlay { Capsule().strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5) }
+    .frame(minHeight: 44).contentShape(Rectangle())
   }
 }
 
-struct NewChatDraftComposer: View {
-  @FocusState private var focused: Bool
-  @Binding var text: String
+extension SetupChip where Icon == ChipSymbol {
+  init(icon: String, title: String, menu: Bool = true) {
+    self.init(title: title, menu: menu) { ChipSymbol(name: icon) }
+  }
+}
+
+struct ChipSymbol: View {
+  let name: String
+  var body: some View {
+    Image(systemName: name).font(.system(size: 14, weight: .medium)).foregroundStyle(.secondary)
+  }
+}
+
+/// One choice in the composer's "+" sheet.
+struct ChatOptionRow<Value: View>: View {
+  let icon: String
+  let title: String
+  @ViewBuilder let value: Value
+  var body: some View {
+    HStack(spacing: 12) {
+      Image(systemName: icon).font(.system(size: 16)).foregroundStyle(.secondary).frame(width: 24)
+      Text(title).layoutPriority(1)
+      Spacer(minLength: 12)
+      value.tint(.secondary)
+    }
+  }
+}
+
+struct PlanModeRow: View {
+  @Bindable var draft: NewChatDraft
+  var body: some View {
+    ChatOptionRow(icon: "list.bullet.clipboard", title: "Plan first") {
+      Toggle("Plan first", isOn: $draft.plan).labelsHidden().tint(AppTheme.accent)
+    }
+  }
+}
+
+/// A menu's current choice at the end of a row.
+struct OptionValue: View {
+  let title: String
+  var body: some View {
+    HStack(spacing: 5) {
+      Text(title).font(.subheadline).lineLimit(1)
+      Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold))
+        .foregroundStyle(.tertiary)
+    }
+    .foregroundStyle(.secondary)
+  }
+}
+
+struct AccessMenu: View {
+  let agent: String
+  @Binding var access: String
+  var body: some View {
+    Menu {
+      Picker("Permissions", selection: $access) {
+        ForEach(AccessLevel.choices(for: agent), id: \.self) { level in
+          Label(AccessLevel.label(level), systemImage: AccessLevel.icon(level)).tag(level)
+        }
+      }.pickerStyle(.inline).labelsHidden()
+    } label: {
+      OptionValue(title: AccessLevel.label(access))
+    }.accessibilityIdentifier("new-chat-permissions")
+  }
+}
+
+extension View {
+  func newChatSheet(
+    _ draft: NewChatDraft, @ViewBuilder content: @escaping (NewChatSheet) -> some View
+  ) -> some View {
+    sheet(item: Binding(get: { draft.sheet }, set: { draft.sheet = $0 }), content: content)
+  }
+}
+
+struct NewChatComposer<Models: View>: View {
+  @Bindable var draft: NewChatDraft
   let enabled: Bool
   let busy: Bool
   var editable = true
-  let options: AnyView
-  let models: AnyView
+  /// Shown beside "+" when the chat won't ask before acting.
+  var access = AccessLevel.ask
+  @ViewBuilder let models: Models
   let submit: () -> Void
+  @FocusState private var focused: Bool
+  @State private var dictation = Dictation()
   @Environment(\.focusesNewChatComposer) private var focusesOnAppear
   var body: some View {
     VStack(spacing: 0) {
-      TextField("Ask Zuse", text: $text, axis: .vertical)
-        .focused($focused).font(.system(size: 17)).lineLimit(2...6).padding(.horizontal, 8)
-        .padding(.top, 10)
-        .padding(.bottom, 4).disabled(busy || !editable).accessibilityIdentifier("new-chat-prompt")
-      HStack(spacing: 6) {
-        options.buttonStyle(.plain).font(.system(size: 19)).frame(minWidth: 44, minHeight: 44)
-          .foregroundStyle(.secondary).accessibilityLabel("Chat options")
-        Spacer(minLength: 4)
-        models
+      if !draft.files.isEmpty {
+        ComposerFileStrip(files: $draft.files, editable: editable && !busy).padding(.top, 6)
+      }
+      TextField(
+        dictation.phase == .listening ? "Listening…" : "Ask Zuse", text: $draft.text,
+        axis: .vertical
+      )
+      .focused($focused).font(.system(size: 17)).lineLimit(2...6).padding(.horizontal, 8)
+      .padding(.top, 10)
+      .padding(.bottom, 4).disabled(busy || !editable).accessibilityIdentifier("new-chat-prompt")
+      HStack(spacing: 2) {
+        if dictation.active {
+          DictationBar(dictation: dictation)
+        } else {
+          options
+        }
         Button {
+          dictation.end()
           focused = false
+          draft.sheet = nil
           submit()
         } label: {
           ComposerSendGlyph(enabled: enabled, busy: busy)
-        }.buttonStyle(.plain).disabled(!enabled || busy)
+        }.disabled(!enabled || busy)
           .accessibilityIdentifier("new-chat-create").accessibilityLabel("Create chat")
-      }
+      }.buttonStyle(.plain)
     }.padding(8).composerGlass()
+      .dictationProblem(dictation)
+      .onDisappear { dictation.end() }
+      .onChange(of: focused) { _, value in draft.writing = value }
       .task {
-        guard focusesOnAppear, editable, !busy else { return }
-        // After the push settles, so the keyboard rises with the page in place.
-        try? await Task.sleep(for: .milliseconds(450))
-        focused = true
+        guard editable, !busy else { return }
+        if draft.writing {
+          // Another computer's composer had the keyboard.
+          focused = true
+        } else if focusesOnAppear, !draft.focusedOnce {
+          draft.focusedOnce = true
+          // After the push settles, so the keyboard rises with the page in place.
+          try? await Task.sleep(for: .milliseconds(450))
+          focused = true
+        }
+        #if DEBUG && os(iOS)
+          let arguments = ProcessInfo.processInfo.arguments
+          if arguments.contains("--add-sheet-preview") { draft.sheet = .add }
+          if arguments.contains("--model-sheet-preview") { draft.sheet = .model }
+          if arguments.contains("--repository-preview") { draft.sheet = .repository }
+          if arguments.contains("--files-preview"), draft.files.isEmpty,
+            let icon = UIImage(named: "provider-claude")?.pngData()
+          {
+            draft.add {
+              let notes = Data("notes".utf8)
+              return [
+                try await ComposerFile.load(icon, name: "Photo 1.png"),
+                try await ComposerFile.load(notes, name: "release-notes.md"),
+              ]
+            }
+          }
+        #endif
       }
+  }
+  @ViewBuilder private var options: some View {
+    Button {
+      draft.sheet = .add
+    } label: {
+      Group {
+        if draft.addingFiles {
+          ProgressView()
+        } else {
+          Image(systemName: "plus").font(.system(size: 20))
+        }
+      }.frame(width: 44, height: 44).contentShape(Rectangle())
+    }
+    .foregroundStyle(.secondary).disabled(busy || !editable || draft.addingFiles)
+    .accessibilityLabel("Add files and options").accessibilityIdentifier("new-chat-add")
+    if access != AccessLevel.ask {
+      badge(
+        AccessLevel.icon(access), AccessLevel.label(access), full: access == AccessLevel.full)
+    }
+    if draft.plan { badge("list.bullet.clipboard", "Plan first") }
+    Spacer(minLength: 4)
+    models
+    DictationButton(dictation: dictation, text: $draft.text).disabled(busy || !editable)
+  }
+  private func badge(_ icon: String, _ label: String, full: Bool = false) -> some View {
+    Button {
+      draft.sheet = .add
+    } label: {
+      Image(systemName: icon).font(.system(size: 16))
+        .foregroundStyle(full ? AnyShapeStyle(.orange) : AnyShapeStyle(AppTheme.accent))
+        .frame(width: 34, height: 44).contentShape(Rectangle())
+    }.disabled(busy || !editable).accessibilityLabel(label)
   }
 }

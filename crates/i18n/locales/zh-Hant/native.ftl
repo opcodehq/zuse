@@ -1298,3 +1298,6 @@ native-background_work_collapse = 隱藏背景工作
 
 # Context: composer tray, accessible label of a running subagent row; opens its transcript.
 native-background_work_open_agent = 開啟代理程式
+
+# Context: composer, caption under an attached context card's title (for example a pull request under review).
+native-context_for_message = 此訊息的上下文

@@ -25,3 +25,25 @@
 **Computer connection**: Everything a phone holds for one computer: its connection, its live lists and how it is doing. Each saved computer has one, side by side.
 
 **Focus**: The computer connection the open conversation uses. Opening a conversation on another computer moves it there.
+
+**Provider**: A company whose machines run cloud computers (Boxd, Boat, E2B, Daytona, Prized). Each has a stable id such as `boxd`, stored on every workspace.
+
+**Provider adapter**: The code that drives one provider's machines through the shared provider interface (create, sleep, wake, delete, run commands). Nothing outside it talks to the provider directly.
+
+**Manifest**: The static description each provider adapter publishes: what a connection needs, where the runtime lives on its machines, how it sleeps and starts, and which worker paths it takes part in. Code asks the manifest instead of comparing provider ids.
+
+**Plugin**: One provider's constructor: it turns a validated connection config into a live provider adapter, and into that provider's own image builder and project preparation where its manifest says it has them.
+
+**Managed connection**: Our own account with a provider, configured from worker settings. A workspace that names no connection runs here.
+
+**Provider connection**: An account's own provider account and API key, stored sealed and verified by the worker. A workspace may name one; the controller does not yet create or delete computers on it.
+
+**Controller path**: How the provider controller treats a workspace: on a managed connection, on a provider connection, or legacy (not on the controller at all). Decided from the workspace's provider and settings alone.
+
+**Resolver**: The one module that decides a workspace's controller path and finds the provider adapter for it (managed or the account's own connection), and lists the adapters the worker's sweeps visit.
+
+**Computer surface**: Another computer's chat as the main pane shows it: its conversation, tabs and side panels, built on that computer's engine, beneath this window's own sidebar and controls.
+
+**Chat reference**: A chat id together with the key of the computer it belongs to. Saved without a computer, it means this computer.
+
+**Run on**: The composer's choice of computer for a new chat. It defaults to the computer last used for the project and never swaps an offline one for another silently.

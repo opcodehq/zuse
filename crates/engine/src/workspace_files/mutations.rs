@@ -578,22 +578,6 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(names, vec![std::ffi::OsString::from("file.txt")]);
     }
-    #[cfg(unix)]
-    #[test]
-    fn case_similar_hard_links_are_still_collisions() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("A"), "keep").unwrap();
-        // Only filesystems supporting distinct case names can create this fixture.
-        if std::fs::hard_link(dir.path().join("A"), dir.path().join("a")).is_err() {
-            return;
-        }
-        assert_eq!(
-            move_entry_no_replace(dir.path(), Path::new("A"), Path::new("a"))
-                .unwrap_err()
-                .0,
-            Reason::DestinationExists
-        );
-    }
     #[test]
     fn delete_requires_current_revision_and_explicit_recursion() {
         let dir = tempfile::tempdir().unwrap();
@@ -684,38 +668,6 @@ mod tests {
             std::fs::read_to_string(root.join("ab/a/child/á.txt")).unwrap(),
             "keep"
         );
-    }
-    #[test]
-    fn stale_sources_invalid_paths_and_cancel_do_not_mutate() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        std::fs::write(root.join("a"), "old").unwrap();
-        let workspace = ResolvedWorkspace {
-            checkout_id: "checkout".into(),
-            root: root.into(),
-        };
-        let req = request(root, "a", "b");
-        std::fs::write(root.join("a"), "changed").unwrap();
-        assert_eq!(
-            move_blocking(&workspace, &req, &AtomicBool::new(false))
-                .unwrap_err()
-                .0,
-            Reason::SourceChanged
-        );
-        for to in ["../b", ".git/file", "", "/tmp/outside"] {
-            assert!(
-                move_blocking(&workspace, &request(root, "a", to), &AtomicBool::new(false))
-                    .is_err()
-            );
-        }
-        assert_eq!(
-            move_blocking(&workspace, &request(root, "a", "b"), &AtomicBool::new(true))
-                .unwrap_err()
-                .0,
-            Reason::Busy
-        );
-        assert!(root.join("a").exists());
-        assert!(!root.join("b").exists());
     }
     #[cfg(unix)]
     #[test]

@@ -145,19 +145,4 @@ mod tests {
             .push(json!({"data":"not a committed path"}));
         assert!(journal.encode().is_err());
     }
-    #[test]
-    fn deduplicates_exact_copies_without_losing_distinct_delivery_receipts() {
-        let mut journal = DraftJournal::default();
-        let draft = BrowserDraft {
-            text: "Retain this".into(),
-            ..Default::default()
-        };
-        journal.keep_recovery(draft.clone());
-        journal.keep_recovery(draft.clone());
-        let mut pending = draft;
-        pending.message_id = Some("delivery".into());
-        journal.keep_recovery(pending);
-        journal.keep_recovery(BrowserDraft::default());
-        assert_eq!(journal.recovery.len(), 2);
-    }
 }

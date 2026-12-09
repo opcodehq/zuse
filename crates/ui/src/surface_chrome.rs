@@ -68,7 +68,7 @@ pub(crate) fn tab_frame(
         .id(id)
         .h(px(CONTROL_SIZE))
         .flex_none()
-        .rounded(px(CONTROL_RADIUS))
+        .rounded(px(8.0))
         .flex()
         .items_center()
         .gap(px(CONTROL_GAP))
@@ -83,13 +83,8 @@ pub(crate) fn tab_frame(
             theme.text_muted
         })
         .focus_visible(|style| style.border_2().border_color(theme.accent))
-        // The active tab is one of the few raised, embossed surfaces.
-        .when(selected, |el| {
-            el.relative()
-                .bg(theme.emboss_fill())
-                .shadow(theme.emboss_shadow())
-                .child(emboss_rim(CONTROL_RADIUS, theme))
-        })
+        // The active tab is a pill on the shared fill; no rim or shadow.
+        .when(selected, |el| el.relative().bg(theme.pill_bg()))
 }
 
 /// A lit top edge over a raised control, matching its corner radius.
@@ -119,16 +114,26 @@ pub(crate) fn workspace_tab(
     selected: bool,
     theme: &Theme,
 ) -> gpui::Stateful<Div> {
-    let hover = theme.glass_hover();
+    // The shared pill fill when selected; no ring or shadow. Over an opaque
+    // card the selected tab's corners are carved to a squircle; otherwise
+    // (and on hover) a soft radius stands in.
+    let fill = theme.pill_bg();
+    let hover = fill.opacity(0.6);
     let hover_text = theme.text;
-    let (fill, ring) = workspace_tab_selected_paint(theme);
     div()
         .id(id)
-        .rounded(px(7.0))
-        .bg(if selected { fill } else { hover.opacity(0.0) })
-        .when(selected, |tab| tab.shadow(ring))
+        .relative()
+        .rounded(px(TAB_RADIUS))
+        .bg(if selected { fill } else { fill.opacity(0.0) })
         .when(!selected, |tab| {
             tab.hover(move |style| style.bg(hover).text_color(hover_text))
+        })
+        .when(selected && !theme.is_glass(), |tab| {
+            tab.child(crate::squircle::corners(
+                TAB_SQUIRCLE,
+                theme.panel_bg(),
+                None,
+            ))
         })
 }
 
@@ -166,18 +171,11 @@ pub(crate) fn workspace_tab_selected_paint(theme: &Theme) -> (gpui::Hsla, Vec<gp
 pub(crate) const GROUP_HEIGHT: f32 = 28.0;
 pub(crate) const GROUP_BUTTON: f32 = 24.0;
 
-/// A grouped-control capsule: one quiet plate (faint fill, hairline ring)
-/// holding related toolbar buttons, so a toolbar reads as a few calm
+/// A grouped-control capsule: one quiet pill on the shared fill holding
+/// related toolbar buttons, so a toolbar reads as a few calm
 /// clusters instead of a row of loose glyphs.
 pub(crate) fn control_group(theme: &Theme) -> Div {
-    let (fill, ring) = if theme.appearance.is_dark() {
-        (crate::theme::wash(0.035), crate::theme::hairline(0.07))
-    } else {
-        (
-            gpui::hsla(0.0, 0.0, 0.0, 0.025),
-            gpui::hsla(0.0, 0.0, 0.0, 0.07),
-        )
-    };
+    // The shared pill fill; no ring.
     div()
         .flex_none()
         .h(px(GROUP_HEIGHT))
@@ -186,15 +184,8 @@ pub(crate) fn control_group(theme: &Theme) -> Div {
         .flex_row()
         .items_center()
         .gap(px(1.0))
-        .rounded(px(8.0))
-        .bg(fill)
-        .shadow(vec![gpui::BoxShadow {
-            color: ring,
-            offset: gpui::point(px(0.0), px(0.0)),
-            blur_radius: px(0.0),
-            spread_radius: px(1.0),
-            inset: true,
-        }])
+        .rounded_full()
+        .bg(theme.pill_bg())
 }
 
 /// One icon button inside a [`control_group`]. `active` latches it on the
@@ -215,7 +206,7 @@ pub(crate) fn group_button(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(6.0))
+        .rounded_full()
         .cursor_pointer()
         .role(gpui::Role::Button)
         .when(active, |el| el.bg(fill).shadow(ring))
@@ -231,10 +222,15 @@ pub(crate) fn group_button(
         )
 }
 
+/// A tab's corner: a soft radius, and the squircle the selected tab's corners
+/// are carved to on an opaque card (equivalent depth; see `crate::squircle`).
+const TAB_RADIUS: f32 = 9.0;
+const TAB_SQUIRCLE: f32 = 7.0;
+
 /// Fixed pane tab width. Drag reordering (drop-index quantisation and slide
 /// offsets) assumes uniform chips.
-pub(crate) const TAB_CHIP_WIDTH: f32 = 112.0;
-pub(crate) const TAB_CHIP_HEIGHT: f32 = 24.0;
+pub(crate) const TAB_CHIP_WIDTH: f32 = 132.0;
+pub(crate) const TAB_CHIP_HEIGHT: f32 = 30.0;
 /// A chip plus the strip's own gap.
 pub(crate) const TAB_CHIP_SLOT: f32 = TAB_CHIP_WIDTH + CONTROL_GAP;
 /// Width of the fade over tabs scrolled out of a strip.
@@ -254,6 +250,13 @@ pub(crate) struct TabChip {
     pub dirty: bool,
     /// The leading 18px slot's content, usually [`tab_chip_icon`].
     pub leading: gpui::AnyElement,
+    /// On hover the leading glyph steps aside, giving a short title (a pull
+    /// request's number) its room beside the close button.
+    pub leading_yields_on_hover: bool,
+    /// The pointer is over this chip (tracked by the caller, since a hover
+    /// style cannot change layout): with `leading_yields_on_hover` the
+    /// leading slot is dropped and the close button shown.
+    pub hovered: bool,
 }
 
 /// A pane tab (reference workspace-panel-tab: 24px tall, `px-1.5`, 11px
@@ -275,7 +278,10 @@ pub(crate) fn tab_chip(
         title,
         dirty,
         leading,
+        leading_yields_on_hover,
+        hovered,
     } = chip;
+    let yielded = leading_yields_on_hover && hovered;
     let group: gpui::SharedString = format!("{id}-{ix}").into();
     let selector = group.clone();
     let frame = if workspace_style {
@@ -297,12 +303,12 @@ pub(crate) fn tab_chip(
         .h(px(TAB_CHIP_HEIGHT))
         .w(px(TAB_CHIP_WIDTH))
         .flex_none()
-        .px(px(6.0))
-        .rounded(px(if workspace_style { 7.0 } else { 4.0 }))
+        .px(px(10.0))
+        .rounded(px(TAB_RADIUS))
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(4.0))
+        .gap(px(6.0))
         .cursor_pointer()
         .role(gpui::Role::Button)
         // The old session-tab strip's solved carve-out: NOT `.occlude()` — a
@@ -314,24 +320,40 @@ pub(crate) fn tab_chip(
         .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
             window.prevent_default()
         })
+        .when(!yielded, |chip| {
+            chip.child(
+                div()
+                    .flex_none()
+                    .size(px(14.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(leading),
+            )
+        })
         .child(
             div()
-                .flex_none()
-                .size(px(14.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(leading),
-        )
-        .child(
-            div()
+                .ml(px(2.0))
+                // Bounded either way: a number fits the chip (its caller
+                // sizes chips to the longest), while a long title elides
+                // rather than pushing the close button out of the chip.
                 .flex_1()
                 .min_w_0()
-                .ml(px(2.0))
                 .truncate()
+                // Hovered, a number centres in the room left of the close
+                // button rather than hugging the edge.
+                .when(yielded, |label| label.text_center())
                 .text_size(crate::typography::text_xs())
                 .when(active && workspace_style, |label| {
                     label.font_weight(gpui::FontWeight::MEDIUM)
+                })
+                // A number label: one size and weight whether or not the
+                // chip is hovered or selected.
+                .when(leading_yields_on_hover, |label| {
+                    label
+                        .text_size(crate::typography::text_sm())
+                        .line_height(px(16.0))
+                        .font_weight(gpui::FontWeight::MEDIUM)
                 })
                 .child(title),
         )
@@ -342,8 +364,9 @@ pub(crate) fn tab_chip(
                 .id((close_id, ix))
                 .debug_selector(move || format!("{close_id}-{ix}"))
                 .flex_none()
+                .when(leading_yields_on_hover, |slot| slot.ml_auto())
                 .h(px(16.0))
-                .w(px(if dirty { 16.0 } else { 0.0 }))
+                .w(px(if dirty || yielded { 16.0 } else { 0.0 }))
                 .overflow_hidden()
                 .group_hover(group.clone(), |s| s.w(px(16.0)))
                 .rounded(px(4.0))
@@ -382,7 +405,7 @@ pub(crate) fn tab_chip(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .opacity(0.0)
+                        .opacity(if yielded { 1.0 } else { 0.0 })
                         .group_hover(group, |s| s.opacity(1.0))
                         .child(
                             crate::icons::icon(crate::icons::CLOSE)

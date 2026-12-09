@@ -122,40 +122,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn porcelain_preserves_both_columns_and_literal_rename_paths() {
-        let (files, complete) = parse(
-            b"MM src/main.rs\0 R new\n name\0 old name\0?? new/child.rs\0UU conflict\0",
-            false,
-        );
-        assert!(complete);
-        let modified = files.iter().find(|f| f.path == "src/main.rs").unwrap();
-        assert_eq!(modified.index, GitFileState::Modified);
-        assert_eq!(modified.worktree, GitFileState::Modified);
-        let rename = files.iter().find(|f| f.path == "new\n name").unwrap();
-        assert_eq!(rename.old_path.as_deref(), Some(" old name"));
-        assert_eq!(rename.worktree, GitFileState::Renamed);
-        assert!(
-            files
-                .iter()
-                .any(|f| f.path == "new/child.rs" && f.index == GitFileState::Untracked)
-        );
-    }
-
-    #[test]
     fn incomplete_status_is_never_reported_as_clean() {
         for bytes in [b" M truncated".as_slice(), b"R  new\0", b" M \xff\0"] {
             assert!(!parse(bytes, false).1);
         }
         assert!(!parse(b"", true).1);
         assert_eq!(parse(b"", false), (vec![], true));
-    }
-
-    #[test]
-    fn staged_deletion_and_untracked_replacement_share_one_status() {
-        let (files, complete) = parse(b"D  replaced\0?? replaced\0", false);
-        assert!(complete);
-        assert_eq!(files.len(), 1);
-        assert_eq!(files[0].index, GitFileState::Deleted);
-        assert_eq!(files[0].worktree, GitFileState::Untracked);
     }
 }

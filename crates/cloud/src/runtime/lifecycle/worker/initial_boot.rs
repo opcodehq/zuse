@@ -5,11 +5,17 @@ pub(super) fn request(row: &Value, directive: &Directive) -> Result<Option<Reque
     let Some(spec) = InitialRuntimeBootstrap::from_config(&row["request_config"])? else {
         return Ok(None);
     };
-    // Boxd's stopped memory snapshot opt-in does not change retained behavior.
-    if row["provider"] != "boat" {
+    // Only guest-start providers resume a retained disk here; Boxd's stopped
+    // memory snapshot opt-in does not change retained behavior.
+    let Some(provider) = row["provider"]
+        .as_str()
+        .and_then(crate::providers::manifest::by_name)
+        .filter(|m| m.guest_start())
+        .map(|m| m.id)
+    else {
         return Ok(None);
-    }
-    if !spec.valid(zuse_protocol::cloud_computers::ProviderId::Boat)
+    };
+    if !spec.valid(provider)
         || row["request_config"]["rustProviderControllerVersion"] != 1
         || row["request_config"]["managedReleaseId"]
             .as_str()
@@ -24,7 +30,7 @@ pub(super) fn request(row: &Value, directive: &Directive) -> Result<Option<Reque
     }
     let request = Request {
         version: 1,
-        provider: zuse_protocol::cloud_computers::ProviderId::Boat,
+        provider,
         purpose: Purpose::RetainedResume,
         operation_id: directive.operation_id.clone(),
         workspace_id: required(row, "workspace_id")?.into(),
@@ -40,6 +46,3 @@ pub(super) fn request(row: &Value, directive: &Directive) -> Result<Option<Reque
     }
     Ok(Some(request))
 }
-
-#[cfg(test)]
-mod tests;

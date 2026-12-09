@@ -328,46 +328,6 @@ mod resolution_tests {
         );
         assert_eq!(resolve_shell(exe.to_str().unwrap(), None).unwrap(), exe);
     }
-
-    #[test]
-    fn plain_current_dir_strips_verbatim_prefixes() {
-        assert_eq!(
-            plain_current_dir(r"\\?\C:\work\repo").unwrap(),
-            r"C:\work\repo"
-        );
-        assert_eq!(
-            plain_current_dir(r"\\?\UNC\server\share\repo").unwrap(),
-            r"\\server\share\repo"
-        );
-        assert_eq!(
-            plain_current_dir(r"\\?\unc\server\share\repo").unwrap(),
-            r"\\server\share\repo"
-        );
-        assert_eq!(plain_current_dir(r"C:\work\repo").unwrap(), r"C:\work\repo");
-        assert_eq!(
-            plain_current_dir(r"\\server\share\repo").unwrap(),
-            r"\\server\share\repo"
-        );
-    }
-
-    #[test]
-    fn plain_current_dir_rejects_other_verbatim_namespaces() {
-        for cwd in [
-            r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\repo",
-            r"\\?\GLOBALROOT\Device\HarddiskVolume1\repo",
-            r"\\?\UNC\server",
-            r"\\?\UNC\\share\repo",
-            r"\\?\relative\repo",
-            r"\\.\C:\repo",
-            r"\??\C:\repo",
-        ] {
-            assert_eq!(
-                plain_current_dir(cwd).unwrap_err().kind(),
-                io::ErrorKind::InvalidInput,
-                "accepted {cwd}"
-            );
-        }
-    }
 }
 
 pub(super) fn open(

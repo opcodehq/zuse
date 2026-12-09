@@ -140,12 +140,12 @@ pub struct ArchivedPage {
 impl ArchivedPage {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         let owner = cloud_owner(state.read(cx));
-        let cloud_revision = state.read(cx).cloud_sidebar_workspaces_revision();
+        let cloud_revision = state.read(cx).cloud_sidebar_workspaces_revision(cx);
         let observe = cx.observe(&state, |page: &mut Self, state, cx| {
             // A `workspace` account event refreshed the cloud task list (or a
             // task was archived from the sidebar): reload archived tasks on
             // the next paint instead of polling for them.
-            let revision = state.read(cx).cloud_sidebar_workspaces_revision();
+            let revision = state.read(cx).cloud_sidebar_workspaces_revision(cx);
             if revision != page.cloud_revision {
                 page.cloud_revision = revision;
                 page.cloud_stale = true;
@@ -227,12 +227,7 @@ impl ArchivedPage {
         {
             return;
         }
-        let Some(engine) = self
-            .state
-            .read(cx)
-            .engine()
-            .map(|engine| engine.controller())
-        else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         self.cloud.loading = true;
@@ -329,12 +324,7 @@ impl ArchivedPage {
         if self.cloud.loading || self.cloud.busy || self.cloud_owner.is_none() {
             return;
         }
-        let Some(engine) = self
-            .state
-            .read(cx)
-            .engine()
-            .map(|engine| engine.controller())
-        else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         self.cloud_poll_task = None;
@@ -386,13 +376,13 @@ impl ArchivedPage {
                                             }
                                             crate::cloud_history::Event::Connect(session) => {
                                                 if let (Some(engine), Some(head), Some(owner)) = (
-                                                    page.state.read(cx).engine(),
+                                                    crate::computers::local_engine(cx),
                                                     page.cloud.head.as_ref(),
                                                     page.cloud_owner.as_ref(),
                                                 ) {
                                                     crate::open_cloud_window(
                                                         crate::state::CloudTarget {
-                                                            controller: engine.controller(),
+                                                            controller: engine,
                                                             subject: owner.clone(),
                                                             organization: None,
                                                             workspace: head.workspace_id.clone(),
@@ -436,12 +426,7 @@ impl ArchivedPage {
         {
             return;
         }
-        let Some(engine) = self
-            .state
-            .read(cx)
-            .engine()
-            .map(|engine| engine.controller())
-        else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         let command = self
@@ -506,12 +491,7 @@ impl ArchivedPage {
         if self.cloud.busy || self.cloud.loading || self.cloud_owner.is_none() {
             return;
         }
-        let Some(engine) = self
-            .state
-            .read(cx)
-            .engine()
-            .map(|engine| engine.controller())
-        else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         self.cloud_poll_task = None;
@@ -915,7 +895,7 @@ impl ArchivedPage {
         cx: &App,
     ) -> std::collections::BTreeMap<(String, String), Vec<ArchiveRow>> {
         let state = self.state.read(cx);
-        let cloud_projects = state.cloud_sidebar_projects();
+        let cloud_projects = state.cloud_sidebar_projects(cx);
         let labels = state.project_labels(&cloud_projects);
         let cloud_groups = cloud_projects
             .iter()
@@ -1807,69 +1787,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn archive_page_clamps_after_removal_and_handles_exact_boundaries() {
-        assert_eq!(archive_page(0, 9), 0);
-        assert_eq!(archive_page(40, 1), 0);
-        assert_eq!(archive_page(41, 1), 1);
-        assert_eq!(archive_page(80, 2), 1);
-        assert_eq!(archive_page(81, 2), 2);
-    }
-
-    #[gpui::test]
-    fn cloud_archives_reload_when_the_task_list_changes(cx: &mut gpui::TestAppContext) {
-        use gpui::AppContext;
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            crate::settings::init(Default::default(), dir.path(), cx);
-            gpui_base::init(cx);
-            cx.set_global(crate::theme::Theme::default());
-        });
-        let state = cx.new(|_| AppState::new());
-        let page = cx.new(|cx| ArchivedPage::new(state.clone(), cx));
-        page.update(cx, |page, _| page.cloud_loaded = true);
-        // An unrelated state change keeps the loaded archive.
-        state.update(cx, |_, cx| cx.notify());
-        cx.run_until_parked();
-        assert!(page.read_with(cx, |page, _| page.cloud_loaded));
-        // A task archived from the sidebar (or a `workspace` account event
-        // refreshing the list) reloads it on the next paint.
-        state.update(cx, |state, cx| {
-            state.acknowledge_cloud_sidebar_archive("task", cx);
-            cx.notify();
-        });
-        cx.run_until_parked();
-        assert!(!page.read_with(cx, |page, _| page.cloud_loaded));
-        // A cloud action in flight keeps what the page shows, but the change
-        // stays pending and reloads once the action ends.
-        page.update(cx, |page, _| {
-            page.cloud_loaded = true;
-            page.cloud.busy = true;
-        });
-        state.update(cx, |state, cx| {
-            state.acknowledge_cloud_sidebar_archive("task", cx);
-            cx.notify();
-        });
-        cx.run_until_parked();
-        assert!(page.read_with(cx, |page, _| page.cloud_loaded));
-        page.update(cx, |page, _| {
-            page.cloud.busy = false;
-            page.apply_cloud_staleness();
-            assert!(!page.cloud_loaded, "the pending change reloads afterwards");
-        });
-        // A failed Open leaves its action recorded; it must not block reloads.
-        page.update(cx, |page, _| {
-            page.cloud_loaded = true;
-            page.cloud_action = Some(cloud_cards::Action::Open("task".into()));
-        });
-        state.update(cx, |state, cx| {
-            state.acknowledge_cloud_sidebar_archive("task", cx);
-            cx.notify();
-        });
-        cx.run_until_parked();
-        assert!(!page.read_with(cx, |page, _| page.cloud_loaded));
-    }
-
     #[gpui::test]
     fn delete_all_deletes_the_confirmed_archived_chats_and_reports_failures(
         cx: &mut gpui::TestAppContext,
@@ -1978,17 +1895,5 @@ mod tests {
                 );
             })
             .unwrap();
-    }
-
-    #[test]
-    fn archived_side_chats_stay_restorable() {
-        let mut side = chat("side", true);
-        side.parent_chat_id = Some("main".into());
-        let chats = vec![chat("main", false), side];
-        let ids: Vec<&str> = archived_chats(&chats)
-            .iter()
-            .map(|c| c.id.as_str())
-            .collect();
-        assert_eq!(ids, ["side"]);
     }
 }

@@ -18,10 +18,10 @@ use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use tokio::sync::watch;
 use zuse_doc::{
-    CommandBasedOn, MessagePart, MessageRole, MessageStatus, QueueDeliveryGate, QueuedMessage,
-    SessionCommandEntry, SessionCommandPayload, SessionCommandStatus, SessionDoc,
-    SessionMessageEntry,
+    CommandBasedOn, MessagePart, MessageRole, MessageStatus, QueuedMessage, SessionCommandEntry,
+    SessionCommandPayload, SessionCommandStatus, SessionDoc, SessionMessageEntry,
 };
+use zuse_protocol::chat_queue::QueueDeliveryGate;
 use zuse_protocol::{
     ChatIndicator, ContextUsage, RunRequest, SandboxLevel, UserInputAnswer, WorktreeSpec,
 };

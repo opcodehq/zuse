@@ -1,0 +1,331 @@
+//! One answer per chat to "is a turn running, and what does the line under
+//! the messages say". Two adapters feed it: a chat on an engine reads its
+//! session row and the send in flight ([`Local`]); a cloud chat adds its
+//! composer's outbox, the server's command records and its computer
+//! ([`cloud`]). The transcript's working line, the composer's Stop and Queue
+//! and the sidebar row all read the value; nothing pushes it into them.
+use chrono::{DateTime, Utc};
+use gpui::SharedString;
+use zuse_protocol::ChatIndicator;
+
+use crate::state::{AppState, Indicator};
+
+pub(crate) mod cloud;
+
+/// A chat's turn activity.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct TurnActivity {
+    /// What the line under the messages says.
+    pub line: Line,
+    pub turn: Turn,
+}
+
+/// Where the chat's turn stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Turn {
+    #[default]
+    Idle,
+    /// A message is on its way and no turn runs for it yet (a cloud chat's
+    /// outbox): the sidebar row spins, the composer still sends.
+    Sending,
+    /// The agent's turn runs. A send the host holds for it counts: the
+    /// queued command is as good as running.
+    Running,
+    /// The turn waits on the user.
+    AwaitingInput,
+}
+
+/// The line under the messages.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) enum Line {
+    #[default]
+    None,
+    /// A send the host hasn't taken yet, inside its grace window. No timer:
+    /// the session row still carries the previous turn.
+    Sending { since: DateTime<Utc> },
+    /// A send waiting on a degraded delivery path; it goes on its own.
+    Queued { since: DateTime<Utc> },
+    /// The turn runs: a rolling word (or the agent's notice) and a timer
+    /// from `since`.
+    Working {
+        since: Option<DateTime<Utc>>,
+        notice: Option<String>,
+    },
+    /// The turn settled but subagents it spawned still run; the agent
+    /// resumes when they report.
+    Subagents {
+        count: u32,
+        since: Option<DateTime<Utc>>,
+    },
+    /// A send sat unadopted past its grace window: the line is its Retry.
+    NotDelivered,
+    /// A cloud chat's newest messages the server never took: the line is
+    /// their Retry and Remove, never a turn starting for them.
+    NotSent,
+    /// A cloud chat's message its computer refused is back in the draft.
+    Refused,
+    /// A stage the cloud outbox, the server or the computer reports.
+    Stage(SharedString),
+}
+
+impl TurnActivity {
+    /// A chat on an engine, from its session row and the send in flight.
+    pub(crate) fn local(state: &AppState, chat: &str, now: DateTime<Utc>) -> Self {
+        Local::read(state, chat, now).activity()
+    }
+
+    /// The composer offers Stop and queues new messages instead of starting
+    /// a turn.
+    pub(crate) fn running(&self) -> bool {
+        matches!(self.turn, Turn::Running | Turn::AwaitingInput)
+    }
+
+    /// The live status a sidebar row or tab shows, when there is one.
+    pub(crate) fn indicator(&self) -> Option<ChatIndicator> {
+        match self.turn {
+            Turn::Idle => None,
+            Turn::Sending | Turn::Running => Some(ChatIndicator::Working),
+            Turn::AwaitingInput => Some(ChatIndicator::AwaitingInput),
+        }
+    }
+}
+
+/// What the app state knows about a chat on an engine.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Local {
+    /// The session's staleness-checked indicator; a send in flight reads as
+    /// Working.
+    pub indicator: Indicator,
+    /// A send sat unadopted past its grace window.
+    pub undelivered: bool,
+    /// When the send in flight (inside its grace window, or held on a
+    /// degraded path) was fired.
+    pub send_started: Option<DateTime<Utc>>,
+    /// The session row's turn start, which belongs to the previous turn
+    /// until the host takes a new send.
+    pub turn_started: Option<DateTime<Utc>>,
+    /// The send in flight waits on a degraded delivery path.
+    pub degraded: bool,
+    /// Subagents still running under the chat.
+    pub subagents: u32,
+    /// A transient status the agent reported (a model reconnect).
+    pub notice: Option<String>,
+}
+
+impl Default for Local {
+    fn default() -> Self {
+        Self {
+            indicator: Indicator::None,
+            undelivered: false,
+            send_started: None,
+            turn_started: None,
+            degraded: false,
+            subagents: 0,
+            notice: None,
+        }
+    }
+}
+
+impl Local {
+    pub(crate) fn read(state: &AppState, chat: &str, now: DateTime<Utc>) -> Self {
+        let session = state.session_for(chat);
+        let send_started = state.pending_send_started(chat, now);
+        Self {
+            indicator: state.indicator_for(chat, now),
+            undelivered: state.send_undelivered(chat, now),
+            send_started,
+            turn_started: session.and_then(|session| session.started_at),
+            degraded: send_started.is_some() && state.chat_delivery_degraded(chat),
+            subagents: crate::state::running_subagents(session, now),
+            notice: session.and_then(|session| session.notice.clone()),
+        }
+    }
+
+    pub(crate) fn activity(&self) -> TurnActivity {
+        let turn = match self.indicator {
+            Indicator::Working => Turn::Running,
+            Indicator::AwaitingInput => Turn::AwaitingInput,
+            _ => Turn::Idle,
+        };
+        let line = if self.undelivered {
+            Line::NotDelivered
+        } else if self.indicator != Indicator::Working {
+            if self.subagents > 0 {
+                Line::Subagents {
+                    count: self.subagents,
+                    since: self.turn_started,
+                }
+            } else {
+                Line::None
+            }
+        } else {
+            match self.bridged_send() {
+                Some(since) if self.degraded => Line::Queued { since },
+                Some(since) => Line::Sending { since },
+                None => Line::Working {
+                    since: self.turn_started,
+                    notice: self.notice.clone(),
+                },
+            }
+        };
+        TurnActivity { line, turn }
+    }
+
+    /// The send in flight while it is fresher than the session row's turn
+    /// start: a timer then would count the send's round trip and restart
+    /// when the turn actually begins.
+    fn bridged_send(&self) -> Option<DateTime<Utc>> {
+        let send = self.send_started?;
+        self.turn_started
+            .is_none_or(|turn| turn <= send)
+            .then_some(send)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeDelta;
+
+    fn at(secs: i64) -> DateTime<Utc> {
+        DateTime::from_timestamp(1_800_000_000 + secs, 0).unwrap()
+    }
+
+    /// A local send in its grace window reads Sending with no timer, while
+    /// the session row still carries the previous turn; once the host's turn
+    /// starts after the send, the word and timer start from that turn.
+    #[test]
+    fn a_local_send_bridges_as_sending_until_its_turn_starts() {
+        let mut chat = Local {
+            indicator: Indicator::Working,
+            send_started: Some(at(100)),
+            turn_started: Some(at(10)),
+            ..Local::default()
+        };
+        assert_eq!(
+            chat.activity(),
+            TurnActivity {
+                line: Line::Sending { since: at(100) },
+                turn: Turn::Running,
+            },
+            "the previous turn's start never times the send"
+        );
+        assert!(chat.activity().running(), "a held send queues the next one");
+        chat.turn_started = Some(at(100));
+        assert_eq!(
+            chat.activity().line,
+            Line::Sending { since: at(100) },
+            "a turn that started with the send still bridges"
+        );
+        chat.turn_started = Some(at(101));
+        chat.send_started = None;
+        assert_eq!(
+            chat.activity().line,
+            Line::Working {
+                since: Some(at(101)),
+                notice: None,
+            }
+        );
+        chat.turn_started = None;
+        chat.send_started = Some(at(100));
+        assert_eq!(
+            chat.activity().line,
+            Line::Sending { since: at(100) },
+            "a first send has no turn to time yet"
+        );
+    }
+
+    /// The degraded path says Queued instead of faking progress; past the
+    /// grace window the line is the Retry, whatever the indicator says.
+    #[test]
+    fn a_degraded_send_reads_queued_and_an_unadopted_one_not_delivered() {
+        let mut chat = Local {
+            indicator: Indicator::Working,
+            send_started: Some(at(100)),
+            degraded: true,
+            ..Local::default()
+        };
+        assert_eq!(chat.activity().line, Line::Queued { since: at(100) });
+        chat.undelivered = true;
+        assert_eq!(chat.activity().line, Line::NotDelivered);
+        assert_eq!(
+            chat.activity().turn,
+            Turn::Running,
+            "the sidebar still spins while the degraded path holds the send"
+        );
+        chat.indicator = Indicator::None;
+        chat.send_started = None;
+        assert_eq!(
+            chat.activity(),
+            TurnActivity {
+                line: Line::NotDelivered,
+                turn: Turn::Idle,
+            }
+        );
+    }
+
+    /// A settled turn whose subagents still run waits for them instead of
+    /// reading done; a turn waiting on the user shows no line but still
+    /// counts as running for the composer.
+    #[test]
+    fn subagents_hold_the_line_and_input_requests_hold_the_turn() {
+        let mut chat = Local {
+            indicator: Indicator::None,
+            turn_started: Some(at(5)),
+            subagents: 2,
+            ..Local::default()
+        };
+        assert_eq!(
+            chat.activity(),
+            TurnActivity {
+                line: Line::Subagents {
+                    count: 2,
+                    since: Some(at(5)),
+                },
+                turn: Turn::Idle,
+            }
+        );
+        assert!(!chat.activity().running());
+        chat.subagents = 0;
+        chat.indicator = Indicator::AwaitingInput;
+        assert_eq!(
+            chat.activity(),
+            TurnActivity {
+                line: Line::None,
+                turn: Turn::AwaitingInput,
+            }
+        );
+        assert!(chat.activity().running());
+        assert_eq!(
+            chat.activity().indicator(),
+            Some(ChatIndicator::AwaitingInput)
+        );
+        chat.indicator = Indicator::Errored;
+        assert_eq!(chat.activity(), TurnActivity::default());
+    }
+
+    /// The adapter reads the app state's own clocks: a send fresh inside its
+    /// grace window is Sending, and the same send past it is Not delivered
+    /// with nothing running.
+    #[test]
+    fn the_local_adapter_follows_the_pending_send_clock() {
+        let mut state = AppState::new();
+        let now = Utc::now();
+        state.begin_pending_send("chat", "message", now);
+        assert_eq!(
+            TurnActivity::local(&state, "chat", now),
+            TurnActivity {
+                line: Line::Sending { since: now },
+                turn: Turn::Running,
+            }
+        );
+        let later = now + TimeDelta::minutes(5);
+        assert_eq!(
+            TurnActivity::local(&state, "chat", later),
+            TurnActivity {
+                line: Line::NotDelivered,
+                turn: Turn::Idle,
+            }
+        );
+    }
+}

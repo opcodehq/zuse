@@ -22,6 +22,8 @@ struct ChatActionsSheet: View {
   let showChanges: () -> Void
   /// Zooms out to every pane beside the chat.
   let showPanes: () -> Void
+  /// Adds a session to the chat.
+  let newSession: () -> Void
   /// The chat or Zapper left the screen (archived or deleted).
   let left: () -> Void
   @Environment(\.dismiss) private var dismiss
@@ -146,6 +148,14 @@ struct ChatActionsSheet: View {
   }
   @ViewBuilder private func chatActions(_ session: SessionRow) -> some View {
     Section {
+      Button {
+        dismiss()
+        newSession()
+      } label: {
+        ActionRow(title: "New session", icon: "plus")
+      }
+      .disabled(workspace.connectionState != "Connected")
+      .accessibilityIdentifier("chat-actions-new-session")
       panesButton
       Button {
         dismiss()

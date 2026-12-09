@@ -1,0 +1,123 @@
+{
+	"metaTitle": "定價：本機與雲端程式開發代理",
+	"metaDescription": "Beta 期間本機使用免費。Cloud 首週 1 美元，之後每月 20 美元；Cloud Max 每月 50 美元。沿用你自己的代理訂閱。",
+	"eyebrow": "定價 / 自帶代理",
+	"titleLine": "Beta 期間本機使用免費。",
+	"titleAccent": "Cloud 首週 $1，之後 $20/月；Cloud Max $50/月。",
+	"description": "機器分鐘只用於雲端電腦。沿用你自己的代理訂閱，Zuse 從不收取模型 Token 費用。",
+	"plans": [
+		{
+			"name": "Free",
+			"audience": "在你自己的電腦上使用",
+			"price": "$0",
+			"period": "Beta 期間",
+			"features": [
+				"在你自己的電腦上執行代理",
+				"使用你自己的訂閱和金鑰",
+				"並行會話與 Git worktree",
+				"本機檔案、終端和 diff 審查",
+				"開源桌面應用程式"
+			],
+			"cta": "免費下載",
+			"note": "macOS、Windows 和 Linux",
+			"featured": false
+		},
+		{
+			"name": "Cloud",
+			"audience": "適合入門",
+			"price": "$1",
+			"period": "首週，之後 $20/月",
+			"features": [
+				"首週 8,400 機器分鐘",
+				"之後每月 33,600 機器分鐘（約 140 小時）",
+				"Standard 電腦，4 vCPU / 16 GB",
+				"超出後按相同費率依用量付費",
+				"預設每月上限 $25，可自行調整"
+			],
+			"cta": "$1 開始使用",
+			"note": "下載後在 App 內訂閱",
+			"featured": true
+		},
+		{
+			"name": "Cloud Max",
+			"audience": "適合大量並行使用",
+			"price": "$50",
+			"period": "/ 月",
+			"features": [
+				"每月 84,000 機器分鐘（約 350 小時）",
+				"Standard 和 Large 電腦，最高 8 vCPU / 32 GB",
+				"超出後按相同費率依用量付費",
+				"預設每月上限 $25，可自行調整"
+			],
+			"cta": "訂閱 Cloud Max",
+			"note": "下載後在 App 內訂閱",
+			"featured": false
+		}
+	],
+	"badge": "首週 $1",
+	"enterpriseEyebrow": "面向團隊",
+	"enterpriseTitle": "Enterprise",
+	"enterpriseBody": "為你的團隊提供更多機器分鐘、更大的電腦、發票和支援服務。",
+	"enterpriseCta": "預約通話",
+	"costsTitle": "費用構成",
+	"costs": [
+		{
+			"title": "AI Token $0",
+			"body": "使用你自己的 Claude、ChatGPT 等訂閱或 API 金鑰。機器分鐘從不包含模型 Token。"
+		},
+		{
+			"title": "0% 加價",
+			"body": "超出額度的分鐘與方案內分鐘價格相同：每 33,600 分鐘 $20。"
+		},
+		{
+			"title": "只計算喚醒時間",
+			"body": "電腦空閒約 10 分鐘後進入休眠，你傳送訊息時自動喚醒。休眠中的電腦不消耗分鐘。"
+		}
+	],
+	"minuteNote": "1 機器分鐘等於一台 1 vCPU / 4 GB 電腦執行 1 分鐘。Standard 4 vCPU / 16 GB 電腦每喚醒 1 分鐘消耗 4 機器分鐘，Large 8 vCPU / 32 GB 電腦消耗 8 機器分鐘。Cloud 價格以美元計，不含適用稅費。",
+	"planLabel": "方案",
+	"columns": [
+		"Free",
+		"Cloud",
+		"Cloud Max",
+		"Enterprise"
+	],
+	"comparison": [
+		[
+			"每月機器分鐘",
+			"—",
+			"33,600",
+			"84,000",
+			"更多"
+		],
+		[
+			"首週 $1",
+			"—",
+			"是",
+			"—",
+			"—"
+		],
+		[
+			"最大機型",
+			"你自己的電腦",
+			"4 vCPU / 16 GB",
+			"8 vCPU / 32 GB",
+			"更大"
+		],
+		[
+			"依用量付費",
+			"—",
+			"是",
+			"是",
+			"是"
+		],
+		[
+			"發票結算",
+			"—",
+			"—",
+			"—",
+			"是"
+		]
+	],
+	"breadcrumb": "定價"
+}

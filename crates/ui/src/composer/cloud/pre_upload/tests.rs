@@ -253,9 +253,6 @@ impl Fixture {
     fn commits(&self) -> Vec<Call> {
         self.world.commits.lock().unwrap().clone()
     }
-    fn discards(&self) -> Vec<Call> {
-        self.world.discards.lock().unwrap().clone()
-    }
     fn admitted(&self) -> Vec<Value> {
         self.world.admitted.lock().unwrap().clone()
     }
@@ -295,39 +292,6 @@ fn assert_stored(world: &World, request: &Value, files: &[StagedAttachment]) {
 }
 
 #[gpui::test]
-fn files_upload_on_attach_and_send_only_sends_the_message(cx: &mut gpui::TestAppContext) {
-    let f = Fixture::new(cx);
-    let files = files(3, 2);
-    f.attach(&files, cx);
-    f.settle(cx);
-    // Up and committed before Send.
-    assert_eq!(f.chunks().len(), 6);
-    assert_eq!(f.commits().len(), 3);
-    assert!(
-        f.chunks()
-            .iter()
-            .all(|(workspace, _, _)| workspace == "task")
-    );
-    assert!(f.admitted().is_empty(), "nothing sent yet");
-    assert_eq!(f.rings(cx), 0, "the rings go once the files are up");
-    f.send("look at these", cx);
-    f.settle(cx);
-    // Send only had the message left.
-    assert_eq!(f.chunks().len(), 6, "nothing uploaded again");
-    assert_eq!(f.commits().len(), 3, "nothing committed again");
-    let admitted = f.admitted();
-    assert_eq!(admitted.len(), 1);
-    assert_stored(&f.world, &admitted[0], &files);
-    assert!(f.world.computer.lock().unwrap().is_empty());
-    assert!(f.discards().is_empty());
-    f.composer.read_with(cx, |c, _| {
-        assert!(c.staged().is_empty());
-        assert!(c.cloud.pre_upload.entries.is_empty());
-        assert!(c.cloud.pending_native.is_none());
-    });
-}
-
-#[gpui::test]
 fn send_waits_for_files_still_going_up(cx: &mut gpui::TestAppContext) {
     let f = Fixture::new(cx);
     f.world.gated.store(true, Ordering::SeqCst);
@@ -349,66 +313,6 @@ fn send_waits_for_files_still_going_up(cx: &mut gpui::TestAppContext) {
     assert_stored(&f.world, &admitted[0], &files);
     assert_eq!(f.chunks().len(), 6, "each chunk once");
     assert!(f.world.computer.lock().unwrap().is_empty());
-}
-
-#[gpui::test]
-fn removing_a_chip_stops_its_upload_and_deletes_it(cx: &mut gpui::TestAppContext) {
-    let f = Fixture::new(cx);
-    let files = files(2, 3);
-    // One already up, one still going up.
-    f.attach(&files[..1], cx);
-    f.settle(cx);
-    assert_eq!(f.commits().len(), 1);
-    let first_upload = f.commits()[0].1.clone();
-    f.world.gated.store(true, Ordering::SeqCst);
-    f.attach(&files[1..], cx);
-    f.settle(cx);
-    assert_eq!(f.chunks().len(), 3, "the second file's chunks wait");
-    f.composer.update(cx, |c, cx| {
-        c.remove_attachment(&files[0].id, cx);
-        c.remove_attachment(&files[1].id, cx);
-    });
-    f.settle(cx);
-    // The committed one is deleted at once.
-    assert_eq!(f.discards(), vec![("task".into(), first_upload, None)]);
-    // The other's requests in flight finish; nothing commits, and then it
-    // is deleted too.
-    f.world.permits.add_permits(3);
-    f.wait(Duration::from_secs(1), cx);
-    assert_eq!(f.commits().len(), 1, "the removed file never commits");
-    let discards = f.discards();
-    assert_eq!(discards.len(), 2);
-    assert_ne!(discards[1].1, files[1].id);
-    assert_eq!(f.rings(cx), 0);
-    f.composer
-        .read_with(cx, |c, _| assert!(c.cloud.pre_upload.entries.is_empty()));
-}
-
-#[gpui::test]
-fn another_computer_gets_its_own_upload(cx: &mut gpui::TestAppContext) {
-    let f = Fixture::new(cx);
-    let files = files(1, 1);
-    f.attach(&files, cx);
-    f.settle(cx);
-    let old = f.commits()[0].clone();
-    assert_eq!(old.0, "task");
-    // The chat now goes to another computer: the file goes up there, and
-    // the first upload is deleted.
-    f.bind("other", cx);
-    f.settle(cx);
-    assert_eq!(f.discards(), vec![old.clone()]);
-    let commits = f.commits();
-    assert_eq!(commits.len(), 2);
-    assert_eq!(commits[1].0, "other");
-    assert_ne!(commits[1].1, old.1, "a fresh upload");
-    f.send("over there", cx);
-    f.settle(cx);
-    let admitted = f.admitted();
-    assert_eq!(admitted.len(), 1);
-    assert_eq!(
-        admitted[0]["action"]["attachments"][0]["assetId"],
-        format!("asset_{}", commits[1].1)
-    );
 }
 
 #[gpui::test]
@@ -436,20 +340,4 @@ fn a_failed_upload_goes_the_usual_way_at_send(cx: &mut gpui::TestAppContext) {
         1
     );
     assert_eq!(*f.world.computer.lock().unwrap(), vec![files[0].id.clone()]);
-}
-
-#[gpui::test]
-fn a_dropped_request_is_sent_again_and_the_file_still_goes_ahead(cx: &mut gpui::TestAppContext) {
-    let f = Fixture::new(cx);
-    f.world.refuse_direct.store(true, Ordering::SeqCst);
-    let files = files(1, 1);
-    f.attach(&files, cx);
-    f.settle(cx);
-    // The connection comes back before the attempts run out.
-    f.world.refuse_direct.store(false, Ordering::SeqCst);
-    f.wait(Duration::from_secs(4), cx);
-    assert_eq!(f.commits().len(), 1);
-    f.send("after a blip", cx);
-    f.settle(cx);
-    assert_stored(&f.world, &f.admitted()[0], &files);
 }

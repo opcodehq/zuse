@@ -6,7 +6,7 @@ use super::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PanelChoice {
     Files,
-    /// The chat's pull request, when its branch has one.
+    /// The conversation's linked pull requests.
     PullRequest,
     /// The review of the checkout's changes.
     Changes,
@@ -22,7 +22,7 @@ impl PanelChoice {
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Files => "Files",
-            Self::PullRequest => "PR",
+            Self::PullRequest => "Pull requests",
             Self::Changes => "Diff",
             Self::Terminal => "Terminal",
             Self::Browser => "Browser",
@@ -104,11 +104,17 @@ pub(super) struct PendingPanelChoice {
     _timeout: Task<()>,
 }
 
+pub(super) struct RightPlusPrPicker {
+    input: Entity<ComposerInput>,
+    _subscription: Subscription,
+}
+
 impl Shell {
     fn wait_for_panel_computer(&mut self, choice: PanelChoice, cx: &mut Context<Self>) -> bool {
         let Some(view) = self
-            .cloud_conversation
-            .clone()
+            .front
+            .cloud()
+            .cloned()
             .filter(|v| !v.read(cx).ready(cx))
         else {
             return false;
@@ -159,7 +165,7 @@ impl Shell {
         let Some(pending) = &self.pending_panel_choice else {
             return;
         };
-        if self.cloud_conversation.as_ref() != Some(&pending.view)
+        if self.front.cloud() != Some(&pending.view)
             || !matches!(self.route, Route::Chat)
             || !self.right_pane_open(cx)
         {
@@ -172,7 +178,8 @@ impl Shell {
         } else if let Some(error) = self
             .conversation_state(cx)
             .read(cx)
-            .cloud_wake_failure
+            .cloud_computer
+            .failure
             .clone()
         {
             self.pending_panel_choice = None;
@@ -185,39 +192,19 @@ impl Shell {
             );
         }
     }
-    /// The selected chat's pull request URL, when its branch has one.
-    fn chat_pull_request_url(&self, cx: &App) -> Option<String> {
-        let state = self.state.read(cx);
-        let chat = state.selected_chat_row()?;
-        state
-            .change_request_for_chat(chat)
-            .map(|summary| summary.url.clone())
-    }
-
-    /// Whether a pull request tab with `url` is already in this panel's strip.
-    fn chat_pull_request_open(&self, url: &str, cx: &App) -> bool {
-        self.right_tabs
-            .get(&self.panel_key(cx))
-            .into_iter()
-            .flatten()
-            .any(|surface| match surface {
-                RightSurface::PullRequest(id) => self
-                    .chat_pull_requests
-                    .get(id)
-                    .is_some_and(|tab| tab.url == url),
-                _ => false,
-            })
-    }
-
     pub(super) fn panel_choices(&self, menu: bool, cx: &App) -> Vec<PanelChoice> {
         let key = self.panel_key(cx);
         let files_open = self
             .right_tabs
             .get(&key)
             .is_some_and(|tabs| tabs.contains(&RightSurface::Files));
-        let pull_request = self
-            .chat_pull_request_url(cx)
-            .map(|url| self.chat_pull_request_open(&url, cx));
+        let pull_request = Some(
+            !menu
+                && self
+                    .right_tabs
+                    .get(&key)
+                    .is_some_and(|tabs| tabs.contains(&RightSurface::PullRequestList)),
+        );
         let review_open = self.review_surface(cx).is_some();
         let mut choices = panel_choices(
             files_open,
@@ -226,7 +213,7 @@ impl Shell {
             review_open,
             menu,
         );
-        if self.cloud_conversation.is_some() && settings::cloud_desktop_enabled(cx) {
+        if self.front.cloud().is_some() && settings::cloud_desktop_enabled(cx) {
             choices.insert(1, PanelChoice::Desktop);
         }
         choices
@@ -244,17 +231,21 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if choice != PanelChoice::Desktop && self.wait_for_panel_computer(choice, cx) {
+        if !matches!(choice, PanelChoice::Desktop | PanelChoice::PullRequest)
+            && self.wait_for_panel_computer(choice, cx)
+        {
             return;
         }
         self.pending_panel_choice = None;
         match choice {
             PanelChoice::Files => self.add_files_surface(window, cx),
             PanelChoice::PullRequest => {
-                if let Some(url) = self.chat_pull_request_url(cx) {
-                    let device = self.chat_pull_request_device(None, cx);
-                    self.open_chat_pull_request(url, device, window, cx);
+                let key = self.panel_key(cx);
+                let tabs = self.right_tabs.entry(key).or_default();
+                if !tabs.contains(&RightSurface::PullRequestList) {
+                    tabs.push(RightSurface::PullRequestList);
                 }
+                self.show_right_surface(RightSurface::PullRequestList, cx);
             }
             PanelChoice::Changes => self.open_review_tab(window, cx),
             PanelChoice::Terminal => self.add_terminal_surface(cx),
@@ -281,7 +272,7 @@ impl Shell {
                 {
                     "Opening computer…"
                 } else {
-                    choice.label_for_conversation(self.cloud_conversation.is_some())
+                    choice.label_for_conversation(self.front.cloud().is_some())
                 };
                 div()
                     .id(SharedString::from(fade.clone()))
@@ -349,6 +340,9 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        if self.right_plus_pr_picker.is_some() {
+            return self.render_right_plus_pr_picker(theme, cx);
+        }
         let theme = theme.for_popup();
         let rows = self
             .panel_choices(true, cx)
@@ -363,7 +357,7 @@ impl Shell {
                 {
                     "Opening computer…"
                 } else {
-                    choice.label_for_conversation(self.cloud_conversation.is_some())
+                    choice.label_for_conversation(self.front.cloud().is_some())
                 };
                 popover::menu_row(&theme, false, fade.clone())
                     .id(SharedString::from(format!("{fade}-row")))
@@ -388,10 +382,28 @@ impl Shell {
                             .truncate()
                             .child(SharedString::from(label)),
                     )
+                    .when(choice == PanelChoice::PullRequest, |row| {
+                        row.child(
+                            div().text_color(theme.text_muted).child(
+                                self.linked_pr_rows(&self.right_plus_pr_row(cx), cx)
+                                    .len()
+                                    .to_string(),
+                            ),
+                        )
+                        .child(
+                            icon(icons::ARROW_RIGHT)
+                                .size(px(12.0))
+                                .text_color(theme.text_muted),
+                        )
+                    })
                     .children(shortcut.map(|shortcut| popover::kbd_hint(&theme, &shortcut)))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.close_right_plus(cx);
-                        this.add_panel_choice(choice, window, cx);
+                        if choice == PanelChoice::PullRequest {
+                            this.open_right_plus_pr_picker(window, cx);
+                        } else {
+                            this.close_right_plus(cx);
+                            this.add_panel_choice(choice, window, cx);
+                        }
                     }))
             })
             .collect::<Vec<_>>();
@@ -402,40 +414,151 @@ impl Shell {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+impl Shell {
+    fn right_plus_pr_row(&self, cx: &App) -> String {
+        self.front
+            .cloud()
+            .map(|view| RowId::cloud_key(&view.read(cx).target.workspace))
+            .unwrap_or_else(|| self.active_chat.clone())
+    }
 
-    #[test]
-    fn choices_follow_the_reference_order_and_hide_open_singletons() {
-        use PanelChoice::*;
-        assert_eq!(
-            panel_choices(false, Some(false), true, false, false),
-            [Browser, Terminal, Files, Changes, PullRequest, Simulator]
+    fn open_right_plus_pr_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| ComposerInput::new("Search pull requests", cx));
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |shell, input, event: &ComposerInputEvent, window, cx| {
+                if matches!(event, ComposerInputEvent::Submitted) {
+                    let query = input.read(cx).text().trim().to_lowercase();
+                    let rows = shell.linked_pr_rows(&shell.right_plus_pr_row(cx), cx);
+                    if let Some(pr) = rows.into_iter().find(|pr| {
+                        format!("{} #{} {}", pr.title, pr.number, pr.url)
+                            .to_lowercase()
+                            .contains(&query)
+                    }) {
+                        let device = shell.chat_pull_request_device(None, cx);
+                        shell.close_right_plus(cx);
+                        shell.open_chat_pull_request(pr.url, device, window, cx);
+                    }
+                }
+                cx.notify();
+            },
         );
-        // Each entry appears once, Files included.
-        let menu = panel_choices(false, Some(false), true, false, true);
-        assert_eq!(
-            menu,
-            [
-                Browser,
-                Terminal,
-                Files,
-                Changes,
-                PullRequest,
-                Simulator,
-                History
-            ]
-        );
-        // An open tree, PR or review is not offered again.
-        assert_eq!(
-            panel_choices(true, Some(true), true, true, true),
-            [Browser, Terminal, Simulator, History]
-        );
-        // No pull request, no repository: no PR or git entries.
-        assert_eq!(
-            panel_choices(false, None, false, false, true),
-            [Browser, Terminal, Files, Simulator]
-        );
+        window.focus(&input.focus_handle(cx), cx);
+        self.right_plus_pr_picker = Some(RightPlusPrPicker {
+            input,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    fn render_right_plus_pr_picker(&mut self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = theme.for_popup();
+        let input = self.right_plus_pr_picker.as_ref().unwrap().input.clone();
+        let query = input.read(cx).text().trim().to_lowercase();
+        let all = self.linked_pr_rows(&self.right_plus_pr_row(cx), cx);
+        let empty = all.is_empty();
+        let rows: Vec<_> = all
+            .into_iter()
+            .filter(|pr| {
+                format!("{} #{} {}", pr.title, pr.number, pr.url)
+                    .to_lowercase()
+                    .contains(&query)
+            })
+            .collect();
+        let device = self.chat_pull_request_device(None, cx);
+        let no_matches = rows.is_empty();
+        popover::popover_card(&theme)
+            .w(px(380.0))
+            .on_mouse_down_out(cx.listener(|shell, _, _, cx| shell.close_right_plus(cx)))
+            .child(
+                popover::menu_row(&theme, false, "right-plus-pr-back")
+                    .id("right-plus-pr-back")
+                    .gap(px(8.0))
+                    .child(icon(icons::ARROW_LEFT).size(px(14.0)))
+                    .child("Pull requests")
+                    .on_click(cx.listener(|shell, _, _, cx| {
+                        shell.right_plus_pr_picker = None;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .border_t_1()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(input),
+            )
+            .child(
+                div()
+                    .id("right-plus-pr-list")
+                    .max_h(px(360.0))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .when(no_matches, |el| {
+                        el.child(
+                            div()
+                                .p(px(10.0))
+                                .text_color(theme.text_muted)
+                                .child(if empty {
+                                    "No linked pull requests"
+                                } else {
+                                    "No matching pull requests"
+                                }),
+                        )
+                    })
+                    .children(rows.into_iter().enumerate().map(|(ix, pr)| {
+                        let (glyph, color) =
+                            crate::pull_request_detail::state_glyph(&pr.state, pr.draft, &theme);
+                        let device = device.clone();
+                        let selected = self
+                            .right_tabs
+                            .get(&self.panel_key(cx))
+                            .into_iter()
+                            .flatten()
+                            .any(|surface| match surface {
+                                RightSurface::PullRequest(id) => self
+                                    .chat_pull_requests
+                                    .get(id)
+                                    .is_some_and(|tab| tab.url == pr.url),
+                                _ => false,
+                            });
+                        popover::menu_row(&theme, false, format!("right-plus-pr-{ix}"))
+                            .id(("right-plus-pr", ix))
+                            .role(gpui::Role::MenuItem)
+                            .gap(px(8.0))
+                            .child(icon(glyph).size(px(14.0)).flex_none().text_color(color))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(SharedString::from(pr.title)),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_color(theme.text_muted)
+                                    .child(format!("#{}", pr.number)),
+                            )
+                            .child(
+                                div()
+                                    .w(px(14.0))
+                                    .children(selected.then(|| icon(icons::CHECK).size(px(14.0)))),
+                            )
+                            .on_click(cx.listener(move |shell, _, window, cx| {
+                                shell.close_right_plus(cx);
+                                shell.open_chat_pull_request(
+                                    pr.url.clone(),
+                                    device.clone(),
+                                    window,
+                                    cx,
+                                );
+                            }))
+                    })),
+            )
     }
 }

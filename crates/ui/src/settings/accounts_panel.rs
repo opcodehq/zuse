@@ -661,7 +661,7 @@ impl HarnessesPage {
                 div().into_any_element()
             };
             actions = actions.child(div().w(px(64.)).flex().justify_end().child(status));
-            if switches && account.switchable {
+            if account.switchable || account.harness == HarnessId::Antigravity {
                 actions = actions.child(
                     div()
                         .id(("account-remove", ix))

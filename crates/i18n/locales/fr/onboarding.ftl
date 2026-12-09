@@ -272,3 +272,16 @@ onboarding-flow_source_picked =
        *[other] { $picked } discussions sur { $count }
     }
 onboarding-flow_chats_hint = Les applications basées sur ces agents enregistrent leurs discussions au même endroit : elles apparaissent aussi ici.
+onboarding-flow_launch_permissions_applying = Application des autorisations…
+onboarding-flow_launch_permissions_offline = Impossible de mettre à jour les autorisations des discussions importées hors ligne. Réessayez une fois connecté.
+onboarding-flow_launch_permissions_conflict =
+    { $count ->
+        [one] 1 discussion importée a été modifiée après l'importation et a conservé ses paramètres plus récents.
+       *[other] { $count } discussions importées ont été modifiées après l'importation et ont conservé leurs paramètres plus récents.
+    }
+onboarding-flow_launch_permissions_failed =
+    { $count ->
+        [one] Impossible d'appliquer les autorisations à 1 discussion importée : { $detail }
+       *[other] Impossible d'appliquer les autorisations à { $count } discussions importées : { $detail }
+    }
+onboarding-flow_launch_permissions_mixed = Impossible d'appliquer les autorisations à { $failed } discussion(s) importée(s) ({ $detail }) ; { $conflicts } modifiée(s) après l'importation ont conservé leurs paramètres plus récents.

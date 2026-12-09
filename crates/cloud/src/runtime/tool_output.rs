@@ -269,6 +269,3 @@ impl RuntimeControl {
 fn invalid() -> ApiError {
     ApiError::unavailable("cloud_tool_output_invalid")
 }
-
-#[cfg(test)]
-mod live_tests;

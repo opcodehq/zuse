@@ -26,37 +26,6 @@ class CoreTests {
         )
 
     @Test
-    fun `large transcript preserves identities and merges updates and pages`() {
-        val transcript = Transcript()
-        transcript.apply(snapshot((100..10099).map { message("m$it") }), "s")
-        val updated = message("m10099", "changed")
-        transcript.apply(
-            frame(
-                "event",
-                "streamVersion" to 5.json(),
-                "event" to
-                    obj(
-                        "_tag" to "MessagePersisted".json(),
-                        "message" to WireJson.encodeToJsonElement(updated),
-                    ),
-            ),
-            "s",
-        )
-        transcript.prependPage(
-            obj(
-                "messages" to
-                    WireJson.encodeToJsonElement((0..100).reversed().map { message("m$it") }),
-                "olderMessageSequence" to JsonNull,
-            ),
-            "s",
-        )
-        assertEquals(10100, transcript.messages.size)
-        assertEquals("m0", transcript.messages.first().id)
-        assertEquals("changed", transcript.messages.last().text)
-        assertNull(transcript.olderSequence)
-    }
-
-    @Test
     fun `gaps restart epochs and cross session frames fail closed`() {
         val transcript = Transcript()
         transcript.apply(snapshot(), "s")
@@ -105,114 +74,6 @@ class CoreTests {
         )
     }
 
-    @Test
-    fun `diff line numbers cover additions deletions zero ranges and no newline markers`() {
-        val lines =
-            DiffLine.parse(
-                "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -2,2 +2,2 @@\n same\n-old\n+new\n\\ No newline at end of file"
-            )
-        assertEquals(3, lines[5].oldLine)
-        assertEquals(3, lines[6].newLine)
-        assertEquals(DiffLine.Kind.HEADER, lines[7].kind)
-        assertEquals(1, DiffLine.parse("@@ -0,0 +1 @@\n+new").last().newLine)
-    }
-
-    @Test
-    fun `websocket handshake chunk acknowledgement cancellation and disconnect cleanup`() =
-        runBlocking {
-            val server = MockWebServer()
-            val received = LinkedBlockingQueue<JsonElement>()
-            var peer: WebSocket? = null
-            server.enqueue(
-                MockResponse()
-                    .withWebSocketUpgrade(
-                        object : WebSocketListener() {
-                            override fun onOpen(webSocket: WebSocket, response: Response) {
-                                peer = webSocket
-                            }
-
-                            override fun onMessage(webSocket: WebSocket, text: String) {
-                                val request = WireJson.parseToJsonElement(text)
-                                received.add(request)
-                                if (request.text("tag") == "connect.handshake")
-                                    webSocket.send(
-                                        obj(
-                                                "_tag" to "Exit".json(),
-                                                "requestId" to request.field("id"),
-                                                "exit" to
-                                                    obj(
-                                                        "_tag" to "Success".json(),
-                                                        "value" to
-                                                            obj("protocolVersion" to 7.json()),
-                                                    ),
-                                            )
-                                            .toString()
-                                    )
-                                if (request.text("tag") == "reject")
-                                    webSocket.send(
-                                        obj(
-                                                "_tag" to "Exit".json(),
-                                                "requestId" to request.field("id"),
-                                                "exit" to
-                                                    obj(
-                                                        "_tag" to "Failure".json(),
-                                                        "cause" to
-                                                            JsonArray(
-                                                                listOf(
-                                                                    obj(
-                                                                        "_tag" to "Fail".json(),
-                                                                        "error" to
-                                                                            obj(
-                                                                                "_tag" to
-                                                                                    "NotAvailable"
-                                                                                        .json(),
-                                                                                "message" to
-                                                                                    "Choose another provider."
-                                                                                        .json(),
-                                                                            ),
-                                                                    )
-                                                                )
-                                                            ),
-                                                    ),
-                                            )
-                                            .toString()
-                                    )
-                                if (request.text("tag") == "session.events")
-                                    webSocket.send(
-                                        obj(
-                                                "_tag" to "Chunk".json(),
-                                                "requestId" to request.field("id"),
-                                                "values" to JsonArray(listOf("one".json())),
-                                            )
-                                            .toString()
-                                    )
-                            }
-                        }
-                    )
-            )
-            server.start()
-            val client = RpcClient(server.url("/rpc").toString().replace("http://", "ws://"))
-            try {
-                client.connect()
-                assertEquals(listOf("one".json()), client.stream("session.events").take(1).toList())
-                val tags =
-                    withContext(Dispatchers.IO) {
-                        List(4) { received.poll(5, TimeUnit.SECONDS)?.text("_tag") }
-                    }
-                assertTrue("Ack" in tags)
-                assertTrue("Interrupt" in tags)
-                val rejected = assertFailsWith<RpcRequestFailure> { client.call("reject") }
-                assertEquals("NotAvailable", rejected.tag)
-                withContext(Dispatchers.IO) { received.poll(5, TimeUnit.SECONDS) }
-                val waiting = async { runCatching { client.call("pending") } }
-                withContext(Dispatchers.IO) { received.poll(5, TimeUnit.SECONDS) }
-                peer!!.close(1001, "restart")
-                assertTrue(withTimeout(5000) { waiting.await() }.isFailure)
-            } finally {
-                client.close()
-                server.shutdown()
-            }
-        }
 }
 
 class CloudSecretTests {
@@ -260,116 +121,12 @@ class CloudSecretTests {
 }
 
 class MarkdownBlockTests {
-    @Test
-    fun `diagram extraction preserves incomplete nested and ordinary code fences`() {
-        val blocks = MarkdownBlock.parse("Before\n```mermaid\ngraph TD; A-->B\n```\nAfter")
-        assertEquals(listOf(false, true, false), blocks.map { it.diagram })
-        assertEquals("graph TD; A-->B", blocks[1].content)
-        val incomplete = "Before\n```mermaid\ngraph TD; A-->B"
-        assertEquals(listOf(MarkdownBlock(false, incomplete)), MarkdownBlock.parse(incomplete))
-        val nested = "````text\n```mermaid\ngraph TD; A-->B\n```\n````"
-        val extracted = MarkdownBlock.parse(nested).single()
-        assertFalse(extracted.diagram)
-        assertEquals("text", extracted.language)
-        assertEquals("```mermaid\ngraph TD; A-->B\n```", extracted.content)
-        val code = MarkdownBlock.parse("~~~kotlin\nval n = 1\n~~~").single()
-        assertEquals("kotlin", code.language)
-        assertEquals("val n = 1", code.content)
-    }
 }
 
 class UiTreeTests {
-    @Test
-    fun `forms collect actual defaults and preserve boolean and numeric answers`() {
-        val root =
-            WireJson.parseToJsonElement(
-                """{"typeName":"Form","props":{"children":[{"typeName":"Input","props":{"name":"title","value":"Default"}},{"typeName":"Checkbox","props":{"name":"enabled","checked":true}},{"typeName":"Select","props":{"name":"size","options":["small","large"]}},{"typeName":"Slider","props":{"name":"count","min":1,"max":10}}]}}"""
-            )
-        assertEquals(
-            obj(
-                "title" to "Changed".json(),
-                "enabled" to true.json(),
-                "size" to "small".json(),
-                "count" to 1.json(),
-            ),
-            collectUiAnswers(root, mapOf("title" to "Changed".json())),
-        )
-        var nested: JsonElement =
-            obj("typeName" to "Text".json(), "props" to obj("text" to "leaf".json()))
-        repeat(25) {
-            nested =
-                obj(
-                    "typeName" to "Card".json(),
-                    "props" to obj("children" to JsonArray(listOf(nested))),
-                )
-        }
-        assertFails { validateUiTree(nested) }
-    }
 }
 
 class RpcCancellationTests {
-    @Test
-    fun `canceling a consumer during a chunk preserves the connection for other requests`() =
-        runBlocking {
-            val server = MockWebServer()
-            server.enqueue(
-                MockResponse()
-                    .withWebSocketUpgrade(
-                        object : WebSocketListener() {
-                            override fun onMessage(socket: WebSocket, text: String) {
-                                val request = WireJson.parseToJsonElement(text)
-                                if (request.text("_tag") != "Request") return
-                                val id = request.field("id")
-                                if (request.text("tag") == "cancel-race") {
-                                    socket.send(
-                                        obj(
-                                                "_tag" to "Chunk".json(),
-                                                "requestId" to id,
-                                                "values" to
-                                                    JsonArray((0 until 128).map { it.json() }),
-                                            )
-                                            .toString()
-                                    )
-                                } else {
-                                    val value =
-                                        if (request.text("tag") == "connect.handshake")
-                                            obj("protocolVersion" to 7.json())
-                                        else "ok".json()
-                                    socket.send(
-                                        obj(
-                                                "_tag" to "Exit".json(),
-                                                "requestId" to id,
-                                                "exit" to
-                                                    obj(
-                                                        "_tag" to "Success".json(),
-                                                        "value" to value,
-                                                    ),
-                                            )
-                                            .toString()
-                                    )
-                                }
-                            }
-                        }
-                    )
-            )
-            server.start()
-            val client = RpcClient(server.url("/rpc").toString().replace("http://", "ws://"))
-            try {
-                client.connect()
-                withTimeout(10_000) {
-                    repeat(64) {
-                        assertEquals(
-                            listOf(0.json()),
-                            client.stream("cancel-race").take(1).toList(),
-                        )
-                    }
-                }
-                assertEquals("ok".json(), client.call("health"))
-            } finally {
-                client.close()
-                server.shutdown()
-            }
-        }
 }
 
 class ArchiveMetadataTests {

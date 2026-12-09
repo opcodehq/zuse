@@ -562,7 +562,7 @@ struct BranchLead: View {
 
 /// A project's picture: its repository owner's GitHub picture, rounded like the desktop's, or
 /// a folder (a cloud for a Zuse Cloud repository) when there is none or it can't load.
-private struct ProjectAvatar: View {
+struct ProjectAvatar: View {
   let url: URL?
   let cloud: Bool
   var size: CGFloat = ChatsMetrics.avatar

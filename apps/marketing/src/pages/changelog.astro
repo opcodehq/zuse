@@ -1,0 +1,75 @@
+---
+import ReleaseNotes from "@/components/changelog/ReleaseNotes.astro";
+import Base from "@/layouts/Base.astro";
+import { getReleases } from "@/lib/changelog";
+import { changelogPath, formatReleaseDate } from "@/lib/changelog-routes";
+import { getSEO } from "@/lib/seo";
+import { RELEASES_URL } from "@/lib/site";
+import { createPageStructuredData } from "@/lib/structured-data/page-structured-data";
+
+const releases = getReleases();
+const TITLE = "Change Log";
+const DESCRIPTION =
+	"Explore Zuse release notes, new features, improvements, and bug fixes for local and cloud coding agents, grouped by product version.";
+const seo = getSEO({ title: TITLE, description: DESCRIPTION, path: "/changelog" });
+const structuredData = [
+	createPageStructuredData({ type: "CollectionPage", path: "/changelog", name: `${TITLE} | Zuse`, description: DESCRIPTION }),
+];
+---
+
+<Base seo={seo} structuredData={structuredData}>
+	<main class="container-page pt-16 pb-28 md:pt-24">
+		<div class="grid gap-6 md:grid-cols-[1fr_auto] md:items-end">
+			<div>
+				<h1 class="text-5xl md:text-[72px]">Changelog.</h1>
+				<p class="text-ink-2 mt-4 max-w-[52ch] text-lg">
+					What changed in each release of Zuse, newest first.
+				</p>
+			</div>
+			<a href={RELEASES_URL} target="_blank" rel="noopener noreferrer" class="btn btn-secondary w-fit">
+				All downloads on GitHub
+			</a>
+		</div>
+
+		<div class="mt-16">
+			{
+				releases.map((release, i) => {
+					const body = <ReleaseNotes release={release} />;
+					const count = release.sections.reduce((n, s) => n + s.items.length, 0);
+					return i < 3 ? (
+						<section id={`v${release.version}`} class="border-line grid scroll-mt-24 gap-6 border-t py-12 md:grid-cols-[220px_minmax(0,1fr)] md:gap-12">
+							<div>
+								<div class="md:sticky md:top-24">
+									<a href={changelogPath(release.version)} class="text-ink text-2xl font-medium tracking-tight hover:underline hover:underline-offset-4">
+										{release.version}
+									</a>
+									<p class="text-muted mt-1 text-sm">{formatReleaseDate(release.date)}</p>
+									{i === 0 && (
+										<span class="bg-accent text-accent-ink mt-3 inline-block rounded-md px-2 py-0.5 text-xs font-medium">Latest</span>
+									)}
+								</div>
+							</div>
+							{body}
+						</section>
+					) : (
+						<details id={`v${release.version}`} class="release group border-line scroll-mt-24 border-t">
+							<summary class="grid cursor-pointer list-none items-center gap-2 py-6 md:grid-cols-[220px_minmax(0,1fr)_auto] md:gap-12 [&::-webkit-details-marker]:hidden">
+								<a href={changelogPath(release.version)} class="text-ink w-fit text-xl font-medium tracking-tight hover:underline hover:underline-offset-4">
+									{release.version}
+								</a>
+								<span class="text-muted text-sm">
+									{formatReleaseDate(release.date)} · {count} {count === 1 ? "change" : "changes"} ·{" "}
+									{release.sections.map((s) => s.title).join(", ")}
+								</span>
+								<span aria-hidden="true" class="text-muted hidden size-6 place-items-center transition-transform group-open:rotate-45 md:grid">
+									<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3v10M3 8h10" /></svg>
+								</span>
+							</summary>
+							<div class="pb-12 md:pl-[268px]">{body}</div>
+						</details>
+					);
+				})
+			}
+		</div>
+	</main>
+</Base>

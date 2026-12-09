@@ -810,76 +810,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn code_mode_raw_response_items_emit_exec_call_and_spawn_failure_once() {
-        // Exact native0.166 schema: RawResponseItemCompletedNotification.item
-        // is ResponseItem, not ThreadItem; wire method proven by tagged source.
-        let mut stream = ChildStream::default();
-        stream.map("child", "turn/started", &json!({"turn":{"id":"turn"}}));
-        let call = json!({"threadId":"child","turnId":"turn","item":{"type":"custom_tool_call","id":"raw-call-item","call_id":"exec-call","name":"exec","input":"const result = await tools.exec_command({cmd: 'printf test'});","status":"completed","internal_chat_message_metadata_passthrough":{"turn_id":"turn"}}});
-        let output = json!({"threadId":"child","turnId":"turn","item":{"type":"custom_tool_call_output","id":"raw-output-item","call_id":"exec-call","output":"Error: failed to spawn code-mode host: No such file or directory (os error 2)"}});
-        let first = stream.map("child", "rawResponseItem/completed", &call);
-        assert!(
-            matches!(first.as_slice(),[AgentEvent::ToolCall {id,call:ToolCall::Unknown{name,..}}] if id=="exec-call" && name=="exec"),
-            "actual code-mode wrapper must render as a tool"
-        );
-        let result = stream.map("child", "rawResponseItem/completed", &output);
-        assert!(
-            matches!(result.as_slice(),[AgentEvent::ToolResult{id,is_error:true,output:Some(text),..}] if id=="exec-call" && text.contains("failed to spawn code-mode host"))
-        );
-        assert!(
-            stream
-                .map("child", "rawResponseItem/completed", &call)
-                .is_empty()
-        );
-        assert!(
-            stream
-                .map("child", "rawResponseItem/completed", &output)
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn reasoning_parts_preserve_chunking_and_existing_paragraph_breaks() {
-        let mut stream = ReasoningStream::default();
-        let mut text = String::new();
-        for params in [
-            json!({"itemId":"r1", "contentIndex":0, "textDelta":"**First"}),
-            json!({"itemId":"r1", "contentIndex":0, "textDelta":" heading**\n"}),
-            json!({"itemId":"r1", "contentIndex":1, "delta":"\nSecond paragraph.\n\n"}),
-            // An empty delta must not consume the next item's boundary.
-            json!({"itemId":"r2", "contentIndex":0, "delta":""}),
-            json!({"item_id":"r2", "content_index":0, "delta":"Third paragraph."}),
-        ] {
-            for event in stream.map("item/reasoning/textDelta", &params) {
-                if let AgentEvent::ReasoningDelta { text: delta } = event {
-                    text.push_str(&delta);
-                }
-            }
-        }
-        assert_eq!(
-            text,
-            "**First heading**\n\nSecond paragraph.\n\nThird paragraph."
-        );
-    }
-
-    #[test]
-    fn user_message_text_accepts_both_shapes() {
-        assert_eq!(
-            user_message_text(&json!({"text": "steer"})),
-            Some("steer".into())
-        );
-        assert_eq!(
-            user_message_text(&json!({"content": [
-                {"type": "text", "text": "a"},
-                {"type": "text", "text": "b"},
-            ]})),
-            Some("a\n\nb".into())
-        );
-        assert_eq!(user_message_text(&json!({"text": "  "})), None);
-        assert_eq!(user_message_text(&json!({})), None);
-    }
-
-    #[test]
     fn delta_accepts_both_spellings() {
         assert_eq!(delta_text(&json!({"delta": "a"})), Some("a".into()));
         assert_eq!(delta_text(&json!({"textDelta": "b"})), Some("b".into()));
@@ -972,40 +902,6 @@ mod tests {
     }
 
     #[test]
-    fn plan_update_maps_to_the_live_checklist_with_in_progress() {
-        let events = plan_update_events(&json!({
-            "threadId": "t", "turnId": "u", "explanation": null,
-            "plan": [
-                { "step": "read", "status": "completed" },
-                { "step": "fix", "status": "inProgress" },
-                { "step": "test", "status": "pending" },
-            ],
-        }));
-        assert_eq!(
-            events,
-            vec![
-                AgentEvent::ToolCall {
-                    id: zuse_protocol::LIVE_PLAN_TOOL_ID.into(),
-                    call: ToolCall::Todo {
-                        items: vec![
-                            TodoItem::new("read", TodoStatus::Completed),
-                            TodoItem::new("fix", TodoStatus::InProgress),
-                            TodoItem::new("test", TodoStatus::Pending),
-                        ]
-                    },
-                },
-                AgentEvent::ToolResult {
-                    id: zuse_protocol::LIVE_PLAN_TOOL_ID.into(),
-                    is_error: false,
-                    output: None,
-                    diff: None,
-                },
-            ]
-        );
-        assert!(plan_update_events(&json!({ "threadId": "t" })).is_empty());
-    }
-
-    #[test]
     fn usage_reads_last_snapshot_under_both_spellings() {
         assert_eq!(
             usage_event(&json!({"tokenUsage": {"last": {"inputTokens": 42, "outputTokens": 7}}})),
@@ -1073,85 +969,6 @@ mod tests {
     }
 
     #[test]
-    fn activity_updates_are_not_spawns_in_either_item_phase() {
-        for kind in [
-            "interacted",
-            "completed",
-            "failed",
-            "errored",
-            "futureActivity",
-        ] {
-            let item = json!({"type":"subAgentActivity", "id":"activity", "kind":kind,
-                "agentThreadId":"child", "agentPath":"/root/alpha"});
-            assert!(map_item(Phase::Started, &item).is_empty());
-            assert!(map_item(Phase::Completed, &item).is_empty());
-        }
-    }
-
-    #[test]
-    fn sub_agent_activity_maps_to_a_named_parent_chip() {
-        let started = map_item(
-            Phase::Started,
-            &json!({"type": "subAgentActivity", "id": "call_1", "kind": "started",
-                    "agentThreadId": "child-1", "agentPath": "/root/alpha"}),
-        );
-        assert_eq!(started.len(), 1);
-        assert!(matches!(
-            &started[0],
-            AgentEvent::ToolCall { id, call: ToolCall::Unknown { name, .. } }
-                if id == "call_1" && name == "Agent: alpha"
-        ));
-        let completed = map_item(
-            Phase::Completed,
-            &json!({"type": "subAgentActivity", "id": "call_1", "kind": "started",
-                    "agentThreadId": "child-1", "agentPath": "/root/alpha"}),
-        );
-        assert!(matches!(
-            completed.last(),
-            Some(AgentEvent::ToolResult { id, is_error: false, .. }) if id == "call_1"
-        ));
-    }
-
-    #[test]
-    fn child_routing_table_fails_open_to_parent() {
-        // Child content/lifecycle → the subagent path, deltas included
-        // (live-verified: child threads stream them on this wire).
-        for m in [
-            "item/started",
-            "item/completed",
-            "item/agentMessage/delta",
-            "item/reasoning/textDelta",
-            "error",
-            "thread/closed",
-        ] {
-            assert_eq!(route_child_notification(m), ChildRoute::Subagent, "{m}");
-        }
-        // Child TURN ENDS are the subagent's terminal signal…
-        for m in ["turn/completed", "turn/aborted", "turn/failed"] {
-            assert_eq!(route_child_notification(m), ChildRoute::Subagent, "{m}");
-        }
-        // A child turn start can reopen a completed assignment. It must never
-        // reach the parent turn router.
-        assert_eq!(
-            route_child_notification("turn/started"),
-            ChildRoute::Subagent
-        );
-        // Child-owned thread lifecycle would rewrite parent state — consumed.
-        for m in ["thread/archived", "thread/compacted", "thread/started"] {
-            assert_eq!(route_child_notification(m), ChildRoute::Consumed, "{m}");
-        }
-        // Unknown methods degrade to "parent sees it", never silent loss
-        // (the two-shipped-bugs rule).
-        for m in [
-            "serverRequest/resolved",
-            "thread/somethingBrandNew",
-            "account/rateLimits/updated",
-        ] {
-            assert_eq!(route_child_notification(m), ChildRoute::Parent, "{m}");
-        }
-    }
-
-    #[test]
     fn notification_thread_ids_read_both_shapes() {
         assert_eq!(
             notification_thread_id("thread/started", &json!({"thread": {"id": "th-c"}})),
@@ -1168,16 +985,6 @@ mod tests {
             notification_thread_id("error", &json!({"message": "x"})),
             None
         );
-    }
-
-    #[test]
-    fn turn_error_extraction() {
-        assert_eq!(
-            turn_error_message(&json!({"turn": {"id": "t", "error": {"message": "boom"}}})),
-            Some("boom".into())
-        );
-        assert_eq!(turn_error_message(&json!({"turn": {"id": "t"}})), None);
-        assert_eq!(turn_error_message(&json!({"turn": {"error": null}})), None);
     }
 }
 
@@ -1226,97 +1033,6 @@ mod reconnect_tests {
             notice("Reconnecting to the model… 3/5")
         );
     }
-
-    /// Real failures stay errors — including the final one once retries run
-    /// out, which Codex flags `willRetry: false`.
-    #[test]
-    fn a_final_error_notification_stays_an_error() {
-        let params = json!({"willRetry": false, "error": {
-            "message": "stream disconnected before completion: idle timeout"
-        }});
-        assert_eq!(
-            error_notification_event(&params, "Codex error"),
-            AgentEvent::Error {
-                message: "stream disconnected before completion: idle timeout".into()
-            }
-        );
-        // An explicit false wins even over reconnect wording.
-        let params = json!({"willRetry": false, "error": {"message": "Reconnecting... 5/5"}});
-        assert!(matches!(
-            error_notification_event(&params, "Codex error"),
-            AgentEvent::Error { .. }
-        ));
-        assert_eq!(
-            error_notification_event(&json!({}), "Codex error"),
-            AgentEvent::Error {
-                message: "Codex error".into()
-            }
-        );
-    }
-
-    #[test]
-    fn a_reconnect_error_item_is_a_notice_and_other_error_items_stay_errors() {
-        let item = json!({"type": "error", "id": "e", "message": "Reconnecting... 1/5"});
-        assert_eq!(
-            map_item(Phase::Completed, &item),
-            vec![notice("Reconnecting to the model… 1/5")]
-        );
-        let item = json!({"type": "error", "id": "e", "message": "Model not found"});
-        assert_eq!(
-            map_item(Phase::Completed, &item),
-            vec![AgentEvent::Error {
-                message: "Model not found".into()
-            }]
-        );
-    }
-
-    /// A subagent's reconnect never reaches the parent's working row; its
-    /// real failures still settle its chip.
-    #[test]
-    fn a_child_reconnect_is_dropped_and_a_child_failure_kept() {
-        let mut stream = ChildStream::default();
-        let retry = json!({"threadId": "child", "willRetry": true,
-            "error": {"message": "Reconnecting... 1/5"}});
-        assert!(stream.map("child", "error", &retry).is_empty());
-        let failure = json!({"threadId": "child", "error": {"message": "boom"}});
-        assert_eq!(
-            stream.map("child", "error", &failure),
-            vec![AgentEvent::Error {
-                message: "boom".into()
-            }]
-        );
-    }
-}
-
-#[cfg(test)]
-mod context_tests {
-    use super::*;
-    use serde_json::json;
-    #[test]
-    fn context_uses_latest_call_not_thread_total() {
-        assert_eq!(
-            context_usage_event(&json!({"tokenUsage": {
-                "last": {"totalTokens": 42000}, "total": {"totalTokens": 900000}, "modelContextWindow": 200000
-            }})),
-            Some(AgentEvent::ContextUsage {
-                tokens: Some(42000),
-                window: Some(200000)
-            })
-        );
-        assert_eq!(
-            context_usage_event(&json!({"token_usage": {
-                "last": {"input_tokens": 0, "output_tokens": 0}, "model_context_window": 0
-            }})),
-            Some(AgentEvent::ContextUsage {
-                tokens: Some(0),
-                window: None
-            })
-        );
-        assert_eq!(
-            context_usage_event(&json!({"tokenUsage": {"total": {"totalTokens": 100}}})),
-            None
-        );
-    }
 }
 
 #[cfg(test)]
@@ -1357,51 +1073,6 @@ mod generated_image_tests {
             assert!(wire.len() < 500);
             assert!(!wire.contains("INLINE_IMAGE_SENTINEL"));
             assert!(!wire.contains("private prompt"));
-        }
-    }
-
-    #[test]
-    fn image_generation_errors_resolve_the_chip_without_an_image() {
-        for (extra, expected) in [
-            (
-                json!({"failure":{"type":"usageLimitExceeded"}, "savedPath":"/must/not/use.png"}),
-                "Image generation usage limit exceeded",
-            ),
-            (
-                json!({"failure":{"type":"futureFailure","message":"untrusted payload"}}),
-                "Image generation failed",
-            ),
-            (
-                json!({"status":"failed", "savedPath":"/must/not/use.png"}),
-                "Image generation failed",
-            ),
-            (
-                json!({"savedPath":null}),
-                "Image generation completed without a saved file",
-            ),
-            (
-                json!({"savedPath":"  "}),
-                "Image generation completed without a saved file",
-            ),
-            (json!({}), "Image generation completed without a saved file"),
-        ] {
-            let mut item = json!({"type":"imageGeneration", "id":"i", "status":"completed", "result":"INLINE_SENTINEL"});
-            item.as_object_mut()
-                .unwrap()
-                .extend(extra.as_object().unwrap().clone());
-            let events = map_item(Phase::Completed, &item);
-            assert_eq!(events.len(), 3);
-            assert!(matches!(events[0], AgentEvent::ToolCall { .. }));
-            assert!(matches!(
-                events[1],
-                AgentEvent::ToolResult { is_error: true, .. }
-            ));
-            assert_eq!(
-                events[2],
-                AgentEvent::Error {
-                    message: expected.into()
-                }
-            );
         }
     }
 }

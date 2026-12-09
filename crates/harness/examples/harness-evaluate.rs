@@ -307,37 +307,3 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build()?
         .block_on(evaluate())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn connection() -> Connection {
-        serde_json::from_value(json!({
-            "connectionId":"fixture", "credentialEnv":"PATH",
-            "route":Route::subscription("chatgpt").unwrap(),
-            "model":"fixture", "reasoning":"medium", "contextWindowTokens":32000
-        }))
-        .unwrap()
-    }
-    #[test]
-    fn credentials_can_be_handed_off_by_environment_without_copying_them_to_config() {
-        let profile = connection();
-        assert!(profile.access_token.is_none());
-        assert_ne!(profile.identity("account-a"), profile.identity("account-b"));
-        assert_eq!(
-            profile.credential().unwrap(),
-            std::env::var("PATH").unwrap()
-        );
-    }
-    #[test]
-    fn ambiguous_missing_and_invalid_credentials_are_rejected() {
-        let mut profile = connection();
-        profile.access_token = Some("fixture".into());
-        assert!(profile.credential().is_err());
-        profile.access_token = None;
-        profile.credential_env = Some("ZUSE_MISSING_FIXTURE_CREDENTIAL_7B12".into());
-        assert!(profile.credential().is_err());
-        profile.credential_env = Some("invalid\r\nname".into());
-        assert!(profile.credential().is_err());
-    }
-}

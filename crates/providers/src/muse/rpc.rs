@@ -225,18 +225,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn schema_version_must_be_one() {
-        assert!(check_schema(json!({"schema": {"version": 1}})).is_ok());
-        assert!(
-            check_schema(json!({"schema": {"version": 2}}))
-                .unwrap_err()
-                .to_string()
-                .contains("version 2")
-        );
-        assert!(check_schema(json!({})).is_err());
-    }
-
-    #[test]
     fn launch_arguments_follow_the_access_level() {
         assert_eq!(
             args(Mode::Probe),

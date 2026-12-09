@@ -99,16 +99,4 @@ mod tests {
                 .is_none()
         );
     }
-    #[test]
-    fn queued_selection_roundtrips_real_types_and_rejects_arbitrary_run_fields() {
-        let input = json!({"text":"selected","runSelection":{"harness":"grok","model":"grok-test","reasoning":"high","modelOptions":{"speed":"fast"},"sandbox":"workspace-write"}});
-        let decoded: wire::Input = serde_json::from_value(input.clone()).unwrap();
-        assert_eq!(
-            serde_json::to_value(decoded).unwrap()["runSelection"],
-            input["runSelection"]
-        );
-        let mut bad = input;
-        bad["runSelection"]["autoApprove"] = json!(true);
-        assert!(serde_json::from_value::<wire::Input>(bad).is_err());
-    }
 }

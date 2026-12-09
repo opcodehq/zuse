@@ -35,7 +35,7 @@ impl Shell {
         let Some(target) = self.cloud_info_target(cx) else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().map(|e| e.controller()) else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         self.cloud_info.menu.open(());
@@ -142,7 +142,7 @@ impl Shell {
         let Some(target) = self.cloud_info_target(cx) else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().map(|e| e.controller()) else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         let body = json!({"expectedAccountId":target.0,"workspaceId":target.1,"enabled":enabled,"localPath":path});
@@ -214,7 +214,7 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if let Some(conversation) = self.cloud_conversation.clone() {
+        if let Some(conversation) = self.front.cloud().cloned() {
             // The menu can open the synced folder, or the computer over SSH, in
             // this computer's apps.
             self.ensure_open_targets(cx);
@@ -234,8 +234,10 @@ impl Shell {
                     })
                     .collect::<Vec<_>>()
             };
+            let account = self.state.clone();
             return Some(conversation.update(cx, |view, cx| {
                 view.set_open_targets(targets, ssh_targets);
+                view.set_account_state(&account);
                 view.set_local_checkouts(checkouts);
                 view.render_header_control(cx)
             }));
@@ -332,11 +334,11 @@ impl Shell {
             .to_owned();
         // One Cloud option: the infrastructure behind it is never shown.
         let environment = "Cloud".to_owned();
-        let status = match metadata["state"].as_str() {
-            Some("ready") => "Running",
-            Some("paused") => "Paused",
-            Some("pausing") => "Pausing…",
-            Some("failed") => "Failed",
+        let status = match crate::state::Lifecycle::of_row(metadata) {
+            crate::state::Lifecycle::Running | crate::state::Lifecycle::Offline => "Running",
+            crate::state::Lifecycle::Asleep | crate::state::Lifecycle::Archived => "Paused",
+            crate::state::Lifecycle::Pausing => "Pausing…",
+            crate::state::Lifecycle::Failed => "Failed",
             _ => "Starting…",
         }
         .to_owned();

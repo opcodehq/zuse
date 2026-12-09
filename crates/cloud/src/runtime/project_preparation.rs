@@ -195,8 +195,20 @@ impl RuntimeControl {
                 Ok(())
             };
         }
-        let (boxd_owned,source_owned):(bool,bool)=sqlx::query_as("SELECT EXISTS(SELECT 1 FROM zuse_rust_project_cache_operations WHERE provider='boxd' AND state IN('queued','running','uncertain','cleaning','ready')),EXISTS(SELECT 1 FROM zuse_rust_project_source_bundles)").fetch_one(&self.pool).await?;
-        if !enabled && !boxd_owned && !source_owned {
+        use crate::providers::plugin::{ConfigError, PLUGINS, ProviderConfig};
+        // Providers whose plugin prepares projects, and which of them still
+        // own live operations (their cleanup needs the provider even when
+        // preparation is off).
+        let preparing: Vec<_> = PLUGINS
+            .iter()
+            .filter_map(|plugin| Some((*plugin, plugin.manifest().project_preparation.as_ref()?)))
+            .collect();
+        let names: Vec<&str> = preparing
+            .iter()
+            .map(|(plugin, _)| plugin.manifest().id.as_str())
+            .collect();
+        let (owned,source_owned):(Vec<String>,bool)=sqlx::query_as("SELECT ARRAY(SELECT DISTINCT provider FROM zuse_rust_project_cache_operations WHERE provider=ANY($1) AND state IN('queued','running','uncertain','cleaning','ready')),EXISTS(SELECT 1 FROM zuse_rust_project_source_bundles)").bind(&names).fetch_one(&self.pool).await?;
+        if !enabled && owned.is_empty() && !source_owned {
             return Ok(());
         }
         let objects = self
@@ -224,25 +236,26 @@ impl RuntimeControl {
             .with_cipher(authority.clone()),
         );
         let mut backend = crate::project_caches::backends::Registry::new(bundles.clone());
-        if enabled || boxd_owned {
-            let key = std::env::var("BOXD_API_KEY")
-                .map_err(|_| ApiError::unavailable("project_preparation_boxd_not_configured"))?;
-            let mut provider =
-                crate::providers::boxd::Boxd::new(key, std::env::var("BOXD_ORG").ok())
-                    .map_err(|_| ApiError::unavailable("project_preparation_provider_invalid"))?;
-            if let Ok(base) = std::env::var("BOXD_BASE_URL") {
-                provider = provider
-                    .with_base_url(&base)
-                    .map_err(|_| ApiError::unavailable("project_preparation_provider_invalid"))?;
+        let context = crate::project_caches::worker::PreparationContext {
+            pool: self.pool.clone(),
+            bundles,
+        };
+        let invalid = || ApiError::unavailable("project_preparation_provider_invalid");
+        for (plugin, preparation) in preparing {
+            let manifest = plugin.manifest();
+            if !enabled && !owned.iter().any(|name| name == manifest.id.as_str()) {
+                continue;
             }
-            backend.register(
-                zuse_protocol::cloud_computers::ProviderId::Boxd,
-                Arc::new(crate::project_caches::boxd::BoxdPreparation::new(
-                    self.pool.clone(),
-                    Arc::new(provider),
-                    bundles,
-                )),
-            )?;
+            let config = ProviderConfig::managed(manifest).map_err(|error| match error {
+                ConfigError::Missing(_) => ApiError::unavailable(preparation.not_configured),
+                ConfigError::Empty(_) | ConfigError::Unknown => invalid(),
+            })?;
+            if let Some(prepares) = plugin
+                .project_preparation(&config, &context)
+                .map_err(|_| invalid())?
+            {
+                backend.register(manifest.id, prepares)?;
+            }
         }
         self.project_cache_control
             .install_mode(authority, Arc::new(backend), enabled)

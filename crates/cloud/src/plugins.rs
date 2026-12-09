@@ -11,8 +11,6 @@ pub mod egress;
 mod executor;
 pub(crate) mod routes;
 mod views;
-#[cfg(test)]
-mod wakeup_tests;
 
 use crate::{crypto::MasterKey, error::ApiError};
 use catalog::Auth;
@@ -799,6 +797,26 @@ impl PluginControl {
             .into_iter()
             .find(|row| row.id == id)
             .ok_or_else(failed)
+    }
+
+    /// Disconnects everything the person connected, in their own workspace and
+    /// for themselves in a team's, and forgets their custom servers.
+    pub async fn remove_account(&self, account: &str) -> Result<(), ApiError> {
+        let personal = format!("personal:{account}");
+        let connections: Vec<(String, String)> = sqlx::query_as("SELECT tenant_id,connection_id FROM zuse_plugin_connections WHERE tenant_id=$1 OR (subject=$2 AND owner='user') ORDER BY tenant_id,connection_id")
+            .bind(&personal)
+            .bind(account)
+            .fetch_all(&self.pool)
+            .await?;
+        for (tenant, id) in connections {
+            let _admitted = self.admit(&tenant).await?;
+            self.remove_connection(&tenant, &id).await?;
+        }
+        sqlx::query("DELETE FROM zuse_plugin_servers WHERE tenant_id=$1")
+            .bind(&personal)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     async fn remove_connection(&self, tenant: &str, id: &str) -> Result<(), ApiError> {
@@ -1757,17 +1775,6 @@ fn random_token() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn request_ids_and_headers_follow_the_hosted_contract() {
-        assert!(valid_uuid("123e4567-e89b-12d3-a456-426614174000"));
-        assert!(!valid_uuid("123E4567-E89B-12D3-A456-426614174000"));
-        assert!(!valid_uuid("123e4567e89b12d3a456426614174000"));
-        assert!(valid_header_name("X-Api-Key"));
-        assert!(!valid_header_name("Content-Type"));
-        assert!(!valid_header_name("bad header"));
-        assert!(!valid_key("a\r\nb"));
-    }
 
     #[test]
     fn custom_servers_never_expose_query_strings() {

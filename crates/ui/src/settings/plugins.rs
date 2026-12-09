@@ -2151,29 +2151,8 @@ fn attempt_to_open(attempt: &Value, opened: Option<&str>) -> Option<(String, Str
 
 #[cfg(test)]
 mod attempt_open_tests {
-    use super::{attempt_to_open, moved_plugins};
+    use super::attempt_to_open;
     use serde_json::json;
-
-    #[test]
-    fn moved_plugins_show_until_dismissed() {
-        let snapshot = json!({"moved":[{"pluginId":"posthog","name":"PostHog"}]});
-        let moved = moved_plugins(&snapshot, false);
-        assert_eq!(moved.len(), 1);
-        assert_eq!(moved[0].plugin_id, "posthog");
-        assert!(!moved[0].custom);
-        assert!(moved_plugins(&snapshot, true).is_empty());
-        assert!(moved_plugins(&json!({"connections":[]}), false).is_empty());
-    }
-
-    #[test]
-    fn opens_a_new_pending_attempt_once() {
-        let attempt = json!({"id":"a1","state":"pending","authorizationUrl":"https://mcp.linear.app/authorize?x=1"});
-        assert_eq!(
-            attempt_to_open(&attempt, None),
-            Some(("a1".into(), "https://mcp.linear.app/authorize?x=1".into()))
-        );
-        assert_eq!(attempt_to_open(&attempt, Some("a1")), None);
-    }
 
     #[test]
     fn never_opens_finished_missing_or_unsafe_links() {

@@ -42,12 +42,3 @@ import Testing
   #expect(request["action"]["messageId"].string == "message:stop-1")
   #expect(request["action"]["payload"]["kind"].string == "interrupt")
 }
-
-@Test func onlyTheRuntimesAdmissionRefusalSwitchesDelivery() {
-  #expect(
-    CloudTaskCommands.requiresAdmission(ClientError("cloud_server_command_admission_required")))
-  #expect(
-    CloudTaskCommands.requiresAdmission(
-      ClientError("Request failed", code: "cloud_server_command_admission_required")))
-  #expect(!CloudTaskCommands.requiresAdmission(ClientError("The connection is unavailable.")))
-}

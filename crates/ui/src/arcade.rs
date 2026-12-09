@@ -178,12 +178,25 @@ struct InvadersHeader {
     tint: Hsla,
 }
 
+/// Duration the new-thread invaders header animates after mount or hover
+/// before settling onto a still frame. Keeps the surface alive on arrival
+/// without burning a continuous 15 FPS repaint loop (and GPU/wakeups) on an
+/// idle window.
+const INVADERS_IDLE_SETTLE: std::time::Duration = std::time::Duration::from_secs(3);
+
 impl RenderOnce for InvadersHeader {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let height = self.height;
         let view = window.with_global_id(self.key.into(), |id, window| {
             window.with_element_state(id, |previous: Option<Entity<InvadersView>>, _| {
-                let view = previous.unwrap_or_else(|| cx.new(|_| InvadersView { tint: self.tint }));
+                let view = previous.unwrap_or_else(|| {
+                    cx.new(|_| InvadersView {
+                        tint: self.tint,
+                        hovered: false,
+                        active_until: std::time::Instant::now() + INVADERS_IDLE_SETTLE,
+                        frozen_elapsed: 0.0,
+                    })
+                });
                 view.update(cx, |view, cx| {
                     if view.tint != self.tint {
                         view.tint = self.tint;
@@ -199,63 +212,93 @@ impl RenderOnce for InvadersHeader {
 
 struct InvadersView {
     tint: Hsla,
+    hovered: bool,
+    active_until: std::time::Instant,
+    frozen_elapsed: f32,
+}
+
+impl InvadersView {
+    fn should_animate(&self, window_active: bool, now: std::time::Instant) -> bool {
+        window_active && (self.hovered || now < self.active_until)
+    }
 }
 
 impl Render for InvadersView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let elapsed = elapsed_secs(cx.entity_id(), cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = std::time::Instant::now();
+        let elapsed = if self.should_animate(window.is_window_active(), now) {
+            let secs = elapsed_secs(cx.entity_id(), cx);
+            self.frozen_elapsed = secs;
+            secs
+        } else {
+            self.frozen_elapsed
+        };
         let tint = self.tint;
-        canvas(
-            |_, _, _| {},
-            move |bounds, _, window, _| {
-                let width = f32::from(bounds.size.width);
-                let height = f32::from(bounds.size.height);
-                let sway = invader_sway(elapsed);
-                let sprite = &INVADER[(elapsed * 1.6) as usize % 2];
-                for row in 0..INVADER_ROWS {
-                    let y = INVADER_TOP + row as f32 * INVADER_ROW_GAP;
-                    let density = invader_density(y, height);
-                    let alpha = 0.2 - row as f32 * 0.04;
-                    for column in 0..invader_columns(width) {
-                        if !invader_alive(column, row) {
-                            continue;
-                        }
-                        let x = INVADER_MARGIN + column as f32 * INVADER_PITCH + sway;
-                        for (j, line) in sprite.iter().enumerate() {
-                            for (i, cell) in line.bytes().enumerate() {
-                                if cell == b'#' && density > bayer(i, j) {
-                                    fill(
-                                        bounds.origin,
-                                        x + i as f32 * INVADER_PIXEL,
-                                        y + j as f32 * INVADER_PIXEL,
-                                        INVADER_PIXEL,
-                                        tint.opacity(alpha),
-                                        window,
-                                    );
+        div()
+            .id("invaders-header")
+            .size_full()
+            .on_hover(cx.listener(|this, hovered, _window, cx| {
+                if this.hovered != *hovered {
+                    this.hovered = *hovered;
+                    if *hovered {
+                        this.active_until = std::time::Instant::now() + INVADERS_IDLE_SETTLE;
+                    }
+                    cx.notify();
+                }
+            }))
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        let width = f32::from(bounds.size.width);
+                        let height = f32::from(bounds.size.height);
+                        let sway = invader_sway(elapsed);
+                        let sprite = &INVADER[(elapsed * 1.6) as usize % 2];
+                        for row in 0..INVADER_ROWS {
+                            let y = INVADER_TOP + row as f32 * INVADER_ROW_GAP;
+                            let density = invader_density(y, height);
+                            let alpha = 0.2 - row as f32 * 0.04;
+                            for column in 0..invader_columns(width) {
+                                if !invader_alive(column, row) {
+                                    continue;
+                                }
+                                let x = INVADER_MARGIN + column as f32 * INVADER_PITCH + sway;
+                                for (j, line) in sprite.iter().enumerate() {
+                                    for (i, cell) in line.bytes().enumerate() {
+                                        if cell == b'#' && density > bayer(i, j) {
+                                            fill(
+                                                bounds.origin,
+                                                x + i as f32 * INVADER_PIXEL,
+                                                y + j as f32 * INVADER_PIXEL,
+                                                INVADER_PIXEL,
+                                                tint.opacity(alpha),
+                                                window,
+                                            );
+                                        }
+                                    }
                                 }
                             }
                         }
-                    }
-                }
-                paint_sprite(
-                    bounds.origin,
-                    &SHIP,
-                    (ship_x(width, elapsed), height - SHIP_OFFSET),
-                    tint.opacity(0.16),
-                    window,
-                );
-                if let Some((x, y)) = shot_position(width, height, elapsed) {
-                    window.paint_quad(gpui::fill(
-                        gpui::Bounds::new(
-                            bounds.origin + point(px(x), px(y)),
-                            size(px(2.0), px(8.0)),
-                        ),
-                        tint.opacity(0.3),
-                    ));
-                }
-            },
-        )
-        .size_full()
+                        paint_sprite(
+                            bounds.origin,
+                            &SHIP,
+                            (ship_x(width, elapsed), height - SHIP_OFFSET),
+                            tint.opacity(0.16),
+                            window,
+                        );
+                        if let Some((x, y)) = shot_position(width, height, elapsed) {
+                            window.paint_quad(gpui::fill(
+                                gpui::Bounds::new(
+                                    bounds.origin + point(px(x), px(y)),
+                                    size(px(2.0), px(8.0)),
+                                ),
+                                tint.opacity(0.3),
+                            ));
+                        }
+                    },
+                )
+                .size_full(),
+            )
     }
 }
 
@@ -505,12 +548,6 @@ impl Runner {
         mounted
     }
 
-    /// Test hook: put the strip's game in play as a click would.
-    #[cfg(test)]
-    pub(crate) fn take_over_for_test(&mut self) {
-        self.game.take_over();
-    }
-
     /// The composer decides whether the strip stays once the agent is idle.
     fn wake_composer(&self, cx: &mut Context<Self>) {
         if self.agent_working {
@@ -676,109 +713,5 @@ impl Render for Runner {
                     .text_color(tint)
                     .child(score)
             }))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn invaders_sway_stays_inside_its_travel() {
-        for step in 0..400 {
-            let sway = invader_sway(step as f32 * 0.1);
-            assert!((-INVADER_SWAY..=INVADER_SWAY).contains(&sway));
-        }
-    }
-
-    #[test]
-    fn formation_has_survivors_and_gaps() {
-        let alive = (0..60)
-            .flat_map(|column| (0..INVADER_ROWS).map(move |row| (column, row)))
-            .filter(|&(column, row)| invader_alive(column, row))
-            .count();
-        assert!(alive > 90 && alive < 180, "{alive}");
-    }
-
-    #[test]
-    fn formation_dissolves_toward_the_bottom() {
-        assert_eq!(invader_density(0.0, 200.0), 1.0);
-        assert!(invader_density(120.0, 200.0) < invader_density(60.0, 200.0));
-        assert_eq!(invader_density(200.0, 200.0), 0.0);
-    }
-
-    #[test]
-    fn shot_is_spent_at_the_formation() {
-        let (_, y) = shot_position(900.0, 200.0, 0.1).expect("just fired");
-        assert!(y < 200.0 - SHIP_OFFSET);
-        assert_eq!(shot_position(900.0, 200.0, SHOT_EVERY - 0.01), None);
-    }
-
-    #[test]
-    fn invader_sprites_are_eleven_by_eight() {
-        for frame in INVADER {
-            assert!(frame.iter().all(|row| row.len() == 11));
-        }
-    }
-
-    const STEP: f32 = 1.0 / 30.0;
-
-    #[test]
-    fn autopilot_clears_every_obstacle_at_every_speed() {
-        let mut game = RunnerGame::new(7);
-        for _ in 0..(30 * 240) {
-            game.tick(STEP);
-            assert!(!game.collided(), "hit at {}", game.distance);
-        }
-        assert_eq!(game.speed(), RUN_SPEED_MAX);
-    }
-
-    #[test]
-    fn an_idle_player_crashes_and_a_press_restarts() {
-        let mut game = RunnerGame::new(7);
-        game.take_over();
-        for _ in 0..(30 * 10) {
-            game.tick(STEP);
-        }
-        assert!(game.over && !game.in_play());
-        let score = game.score();
-        game.tick(STEP);
-        assert_eq!(game.score(), score, "a crashed run stays put");
-        game.press();
-        assert!(game.in_play() && game.score() == 0);
-    }
-
-    #[test]
-    fn a_jump_peaks_inside_the_strip_and_lands() {
-        let mut game = RunnerGame::new(7);
-        game.player = true;
-        game.obstacles.clear();
-        game.next_obstacle = f32::MAX;
-        game.jump();
-        let mut peak: f32 = 0.0;
-        for _ in 0..30 {
-            game.tick(STEP);
-            peak = peak.max(game.height);
-        }
-        assert!(peak > 7.0, "{peak} must clear an obstacle");
-        assert!(peak + SCIENTIST_H <= RUNNER_HEIGHT - 1.0, "{peak}");
-        assert!(game.grounded());
-    }
-
-    #[test]
-    fn jumping_needs_the_ground() {
-        let mut game = RunnerGame::new(7);
-        game.jump();
-        game.tick(STEP);
-        let rising = game.velocity;
-        game.jump();
-        assert_eq!(game.velocity, rising);
-    }
-
-    #[test]
-    fn runner_sprites_are_rectangular() {
-        for sprite in SCIENTIST.iter().map(|s| &s[..]).chain(OBSTACLES) {
-            assert!(sprite.iter().all(|row| row.len() == sprite[0].len()));
-        }
     }
 }

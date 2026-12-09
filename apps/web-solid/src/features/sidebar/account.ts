@@ -24,6 +24,7 @@ export const PROVIDERS = [
   { harness: "claude-code", name: "Claude", icon: "claude-mark" },
   { harness: "codex", name: "Codex", icon: "openai-mark" },
   { harness: "grok", name: "Grok", icon: "grok-mark" },
+  { harness: "antigravity", name: "Antigravity", icon: "antigravity-mark" },
   { harness: "gemini", name: "Gemini", icon: "gemini-mark" },
   { harness: "kiro", name: "Kiro", icon: "kiro-mark" },
 ] as const;
@@ -178,7 +179,7 @@ export function loadUsage(force = false) {
     !!account.usageError ||
     PROVIDERS.some((p) => {
       const a = providerAccount(p.harness);
-      return !a || !a.usageWindows.length || !!a.usageError;
+      return !!a && (!!a.usageError || !a.usageWindows.length);
     });
   const stale = Date.now() - account.usageLoadedAt >= (missing ? 5_000 : 60_000);
   if (!stale && !force) return;

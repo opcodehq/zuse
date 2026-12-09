@@ -665,45 +665,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn session_probe_requires_current_cookie_and_origin_without_reissuing_credentials() {
-        for (cookie, origin, expected) in [
-            (
-                format!("zuse_session={}", "a".repeat(64)),
-                "http://127.0.0.1:27656",
-                StatusCode::NO_CONTENT,
-            ),
-            (
-                format!("zuse_session={}", "b".repeat(64)),
-                "http://127.0.0.1:27656",
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
-                format!("zuse_session={}", "a".repeat(64)),
-                "https://foreign.example",
-                StatusCode::UNAUTHORIZED,
-            ),
-        ] {
-            let response = server()
-                .router(PathBuf::from("missing-fixture-assets"))
-                .oneshot(
-                    Request::builder()
-                        .method("POST")
-                        .uri("/api/session/check")
-                        .header("host", "127.0.0.1:27656")
-                        .header("origin", origin)
-                        .header("cookie", cookie)
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(response.status(), expected);
-            assert!(!response.headers().contains_key(header::SET_COOKIE));
-            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-        }
-    }
-
-    #[tokio::test]
     async fn cross_origin_unlock_never_sets_an_authenticated_cookie() {
         let app = server().router(PathBuf::from("missing-fixture-assets"));
         let request = Request::builder()

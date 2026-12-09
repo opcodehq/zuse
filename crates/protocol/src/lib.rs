@@ -10,6 +10,7 @@ pub mod branch_graph;
 pub mod change_request_assessment;
 pub mod chat_config;
 pub mod chat_mentions;
+pub mod chat_queue;
 pub mod cloud;
 pub mod cloud_billing;
 pub mod cloud_catalog;
@@ -20,14 +21,17 @@ pub mod cloud_gateway;
 pub mod cloud_handoff;
 pub mod cloud_orchestration;
 pub mod cloud_task_commands;
+pub mod code_review;
 pub mod control;
 pub mod creation_source;
 pub mod custom_acp;
 pub mod device_paths;
 pub mod entities;
 pub mod external_chat;
+pub mod failure_class;
 pub mod file_mentions;
 pub mod git_workspace;
+pub mod github;
 pub mod handoff;
 pub mod input_answers;
 pub mod invocation;
@@ -122,3 +126,5 @@ pub use attention::{
     AttentionChange, AttentionEntry, AttentionPolicy, AttentionRequest, AttentionState,
     AttentionTarget, AttentionView, ZapperBinding, ZapperRole,
 };
+
+pub mod usage_limit;

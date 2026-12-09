@@ -23,7 +23,7 @@ impl Shell {
     ) -> AnyElement {
         let id = id.to_owned();
         let row_id = format!("chat-{id}");
-        let cloud = id.starts_with(CLOUD_ROW_PREFIX);
+        let cloud = RowId::parse(&id).is_cloud();
         let archive_allowed =
             !cloud || (!archived && self.state.read(cx).cloud_organization_id().is_none());
         let activity_target =
@@ -210,8 +210,8 @@ impl Shell {
         ];
         let mut rows = Vec::with_capacity(actions.len() + 6);
         let id_for_attention = id.to_owned();
-        let archive_available = !id.starts_with(CLOUD_ROW_PREFIX)
-            || self.state.read(cx).cloud_organization_id().is_none();
+        let archive_available =
+            !RowId::parse(id).is_cloud() || self.state.read(cx).cloud_organization_id().is_none();
         for (action, label, glyph) in actions {
             if action == "archive" && !archive_available {
                 continue;
@@ -246,7 +246,7 @@ impl Shell {
                             "share" => this.copy_zuse_conversation_link(&id, cx),
                             "new-tab" => this.open_sidebar_thread_tab(id.clone(), cx),
                             "rename" => {
-                                if let Some(workspace) = id.strip_prefix(CLOUD_ROW_PREFIX) {
+                                if let Some(workspace) = RowId::parse(&id).workspace() {
                                     this.open_cloud_thread_rename(workspace, window, cx);
                                 } else {
                                     this.open_rename_chat(id.clone(), cx);
@@ -271,11 +271,8 @@ impl Shell {
     }
 
     pub(super) fn current_sidebar_thread(&self, cx: &App) -> Option<String> {
-        if let Some(view) = &self.cloud_conversation {
-            return Some(format!(
-                "{CLOUD_ROW_PREFIX}{}",
-                view.read(cx).target.workspace
-            ));
+        if let Some(view) = self.front.cloud() {
+            return Some(RowId::cloud_key(&view.read(cx).target.workspace));
         }
         self.state
             .read(cx)
@@ -284,12 +281,12 @@ impl Shell {
     }
 
     fn select_sidebar_thread(&mut self, id: String, cx: &mut Context<Self>) {
-        if let Some(workspace) = id.strip_prefix(CLOUD_ROW_PREFIX) {
+        if let Some(workspace) = RowId::parse(&id).workspace() {
             // Preserve an already open conversation when returning to a tab.
             if self.current_sidebar_thread(cx).as_deref() == Some(id.as_str()) {
                 self.activate_main_tab(None, cx);
             } else {
-                self.open_cloud_sidebar_row(&format!("{CLOUD_ROW_PREFIX}{workspace}"), cx);
+                self.open_cloud_workspace(workspace, cx);
             }
         } else {
             self.open_chat(id, cx);
@@ -315,8 +312,8 @@ impl Shell {
         cx: &'a App,
     ) -> Option<(&'a str, &'static str)> {
         let state = self.state.read(cx);
-        if let Some(workspace) = id.strip_prefix(CLOUD_ROW_PREFIX) {
-            let row = state.cloud_sidebar_workspace(workspace)?;
+        if let Some(workspace) = RowId::parse(id).workspace() {
+            let row = state.cloud_sidebar_workspace(workspace, cx)?;
             Some((
                 row["title"].as_str().unwrap_or("Cloud chat"),
                 icons::DITHER_CLOUD,
@@ -424,9 +421,8 @@ impl Shell {
         workspace: &str,
         cx: &App,
     ) -> Option<(crate::state::CloudTarget, serde_json::Value)> {
-        let state = self.state.read(cx);
-        let row = state.cloud_sidebar_workspace(workspace)?.clone();
-        Some((self.cloud_row_target(&row, cx)?, row))
+        let row = self.cloud_sidebar_row(workspace, cx)?;
+        Some((self.cloud_row_target(&row, cx)?, row.raw))
     }
 
     fn open_cloud_thread_rename(
@@ -562,7 +558,7 @@ impl Shell {
         let Some((target, _)) = self.sidebar_cloud_thread(workspace, cx) else {
             return;
         };
-        let id = format!("{CLOUD_ROW_PREFIX}{workspace}");
+        let id = RowId::cloud_key(workspace);
         let command = self
             .cloud_delete_commands
             .entry(id.clone())
@@ -586,12 +582,16 @@ impl Shell {
                             if state.cloud_user_id() == Some(target.subject.as_str())
                                 && state.cloud_organization_id() == target.organization.as_deref()
                             {
-                                state.begin_cloud_sidebar_archive(&target.workspace);
-                                state.acknowledge_cloud_sidebar_archive(&target.workspace, cx);
+                                if let Some(archive) =
+                                    state.begin_cloud_sidebar_archive(&target.workspace, cx)
+                                {
+                                    archive.settle(true, cx);
+                                }
+                                state.retry_cloud_sidebar(cx);
                                 cx.notify();
                             }
                         });
-                        if shell.cloud_conversation.as_ref().is_some_and(|view| {
+                        if shell.front.cloud().is_some_and(|view| {
                             let view = view.read(cx);
                             view.target.workspace == target.workspace
                                 && view.target.subject == target.subject

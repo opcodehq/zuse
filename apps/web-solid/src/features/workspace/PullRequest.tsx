@@ -1,6 +1,5 @@
-// Pull requests for the chat's repository: the branch's own pull request when it has one, the
-// repository's list otherwise, and a detail view with checks, discussion, files, diff and status
-// actions. Reads follow crates/ui/src/pull_request_detail.rs; updates are explicit and never resent.
+// Linked pull requests for a conversation, the repository board, and PR details with checks,
+// discussion, files, diffs and status actions. Reads follow crates/ui/src/pull_request_detail.rs; updates are explicit and never resent.
 import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { RpcError } from "@/core/rpc";
@@ -20,9 +19,11 @@ import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from
 import { createAvatar } from "@/core/avatar";
 import { parsePatch } from "./diff";
 import { addPrompt, checksSummary, checksTone, checkTone, cleanBody, fixAllPrompt, fixPrompt, groupFeedback, sortChecks, statusLine, type CheckTone, type FeedbackItem } from "./feedback";
-import { DiffView } from "./DiffView";
+import { type DiffFocus } from "./placement";
+import { PatchDiff } from "./PatchDiff";
+import { PullRequestReview } from "../reviews/PullRequestReview";
 import { Banner, DiffStat, Empty, PrStateIcon } from "./parts";
-import { errorText, linkRoute, liveSubscribe, readErrorText, setWorkspace, workspace, type Target } from "./store";
+import { errorText, linkedPrMetadataFor, linkedPullRequests, linkRoute, liveSubscribe, readErrorText, setWorkspace, workspace, type Target } from "./store";
 import type { PullRequestEventAction, PullRequestPolicy } from "./types";
 import type { ChangeRequestCheck, ChangeRequestComment, ChangeRequestDetail, ChangeRequestListItem, ChangeRequestPage, ChangeRequestUpdate, SourceControlFrame } from "./types";
 import { copyText, plural, timeAgo } from "./util";
@@ -45,10 +46,9 @@ const openExternal = (url: string) => window.open(url, "_blank", "noopener,noref
 export function PullRequest(props: { target: Target; active: boolean; url?: string; onBack?: ()=>void; listFirst?: boolean; repository?: string }) {
   const own = () => workspace.changeRequests[props.target.chatId]?.changeRequest ?? null;
   const [picked, setPicked] = createSignal<string | null>(null);
-  // The branch's pull request shows by default; the list is one step back.
-  const [browsing, setBrowsing] = createSignal(props.listFirst ?? false);
+  // Start with every linked PR; explicit links can still open a detail directly.
   const focus = () => workspace.pullRequestFocus[props.target.chatId] ?? null;
-  const url = () => props.url ?? picked() ?? focus() ?? (browsing() ? null : own()?.url ?? null);
+  const url = () => props.url ?? focus() ?? picked();
   const clearFocus = () => {
     const chatId = props.target.chatId;
     if (focus()) setWorkspace(draft => { draft["pullRequestFocus"]![chatId] = null; });
@@ -60,16 +60,17 @@ export function PullRequest(props: { target: Target; active: boolean; url?: stri
         when={url()}
         keyed
         fallback={
-          <PullRequestList
-            target={props.target}
-            active={props.active}
-            ownUrl={own()?.url ?? null}
-            repository={props.repository}
-            onOpen={(next) => {
-              setPicked(next === own()?.url ? null : next);
-              setBrowsing(false);
-            }}
-          />
+          <Show when={!props.listFirst} fallback={
+            <PullRequestList
+              target={props.target}
+              active={props.active}
+              ownUrl={own()?.url ?? null}
+              repository={props.repository}
+              onOpen={setPicked}
+            />
+          }>
+            <LinkedPullRequestList target={props.target} onOpen={setPicked} />
+          </Show>
         }
       >
         {(current) => (
@@ -81,13 +82,32 @@ export function PullRequest(props: { target: Target; active: boolean; url?: stri
               if(props.url) {props.onBack?.();return;}
               setPicked(null);
               clearFocus();
-              setBrowsing(true);
             }}
           />
         )}
       </Show>
     </div>
   );
+}
+
+function LinkedPullRequestList(props: { target: Target; onOpen: (url: string) => void }) {
+  const rows = () => linkedPullRequests(props.target.chatId, props.target.deviceId);
+  return <>
+    <div class="ws-pr-list ws-linked-pr-list" role="list" aria-label="Linked pull requests">
+      <For each={rows()} fallback={<Empty icon="pull-request" title="No linked pull requests" detail="Pull requests linked to this conversation appear here." />}>
+        {pr => <div role="listitem">
+          <button type="button" class="ws-pr-row ws-linked-pr-row"
+            title={`${pr.title} · ${pr.url} · ${pr.isDraft ? "Draft" : pr.state}`}
+            onClick={() => props.onOpen(pr.url)}>
+            <PrStateIcon state={pr.state} draft={pr.isDraft} />
+            <span class="ws-linked-pr-number">#{pr.number}</span>
+            <span class="ws-linked-pr-title">{pr.title}</span>
+            <Show when={linkedPrMetadataFor(pr.url, props.target.deviceId)}>{detail => <DiffStat additions={detail().additions} deletions={detail().deletions} />}</Show>
+          </button>
+        </div>}
+      </For>
+    </div>
+  </>;
 }
 
 function PullRequestList(props: { target: Target; active: boolean; ownUrl: string | null; repository?: string; onOpen: (url: string) => void }) {
@@ -330,6 +350,7 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
   const [notice, setNotice] = createSignal<string | null>(uncertain.has(props.url) ? "Comment delivery was uncertain. Check the discussion before posting again." : null);
   const [loading, setLoading] = createSignal(false);
   const [tab, setTab] = createSignal<DetailTab>("overview");
+  const [diffFocus, setDiffFocus] = createSignal<DiffFocus | null>(null);
   const [updating, setUpdating] = createSignal<string | null>(null);
   const [patch, setPatch] = createSignal<string | null>(null);
   const [patchError, setPatchError] = createSignal<string | null>(null);
@@ -479,7 +500,9 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
 
   /** Puts a fix prompt into the linked chat's composer, or the current chat's, without sending it. */
   const addToChat = (text: string, what: string, replaces: string[] = []) => {
-    const chatId = chat()?.id ?? "";
+    const linked = workspace.ownedPullRequests.find(pr => pr.url.replace(/\/$/, "") === props.url.replace(/\/$/, ""))?.chatKey;
+    const linkedId = linked?.startsWith("chat:") ? linked.slice(5) : undefined;
+    const chatId = (linkedId && state.chats[linkedId] ? linkedId : chat()?.id) ?? "";
     setDraft(chatId, { text: addPrompt(draftFor(chatId).text, text, replaces) });
     if (chatId) openChat(chatId);
     else {
@@ -619,6 +642,17 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
                   <Show when={d().statusCheckRollup.length}>
                     <ChecksSection checks={d().statusCheckRollup} />
                   </Show>
+                  <PullRequestReview
+                    url={props.url}
+                    deviceId={props.target.deviceId}
+                    head={d().headRefOid}
+                    threads={d().reviewThreads}
+                    onPosted={() => read(true)}
+                    onOpenFinding={(f) => {
+                      setDiffFocus({ path: f.path, line: f.startLine, end: f.endLine, side: f.side, key: Date.now() });
+                      setTab("files");
+                    }}
+                  />
                   <FeedbackSection detail={d()} onAdd={addToChat} />
                 </div>
               </Match>
@@ -660,7 +694,7 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
                   <Banner tone="danger" actions={<Button size="sm" variant="ghost" onClick={loadPatch}>Retry</Button>}>{patchError()}</Banner>
                 </Show>
                 <Show when={patch() !== null} fallback={<Show when={!patchError()}><div class="ws-empty"><Spinner label="Loading diff" /></div></Show>}>
-                  <PatchView patch={patch() ?? ""} label={`${plural(d().files.length, "changed file")}`} />
+                  <PatchView patch={patch() ?? ""} label={`${plural(d().files.length, "changed file")}`} threads={d().reviewThreads} focus={diffFocus()} />
                 </Show>
               </Match>
             </Switch>
@@ -671,11 +705,11 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
   );
 }
 
-function PatchView(props: { patch: string; label: string }) {
-  const files = createMemo(() => parsePatch(props.patch));
+function PatchView(props: { patch: string; label: string; threads?: ChangeRequestDetail["reviewThreads"]; focus?: DiffFocus | null }) {
+  const empty = createMemo(() => parsePatch(props.patch).length === 0);
   return (
-    <Show when={files().length} fallback={<Empty icon="document" title="No file changes" />}>
-      <DiffView files={files()} label={props.label} />
+    <Show when={!empty()} fallback={<Empty icon="document" title="No file changes" />}>
+      <PatchDiff patch={props.patch} label={props.label} threads={props.threads} focus={props.focus} />
     </Show>
   );
 }

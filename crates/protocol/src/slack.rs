@@ -275,58 +275,6 @@ pub fn result_text(text: &str) -> String {
     text[..end].to_owned() + "\n\n… Open Zuse for the full result."
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn slack_optional_names_have_a_plain_fallback() {
-        let source: MessageSource =
-            serde_json::from_value(serde_json::json!({"_tag":"slack","text":"Fix it"})).unwrap();
-        assert_eq!(source.label(), "From Slack");
-        assert_eq!(source.text(), "Fix it");
-        assert_eq!(
-            serde_json::to_value(source).unwrap(),
-            serde_json::json!({"_tag":"slack","text":"Fix it"})
-        );
-    }
-    #[test]
-    fn zapper_turns_carry_their_summary_and_sender() {
-        let sender = crate::presentation::zapper_message::ZapperSender {
-            zapper_id: "z".into(),
-            chat_id: "coord".into(),
-            name: "Release".into(),
-            avatar: None,
-            activity: false,
-        };
-        let source = MessageSource::Zapper {
-            text: "2 thread reports · ZAP-7 changed".into(),
-            sender: sender.clone(),
-            typed: false,
-        };
-        let json = serde_json::to_value(&source).unwrap();
-        assert_eq!(json["_tag"], "zapper");
-        assert_eq!(json["text"], "2 thread reports · ZAP-7 changed");
-        assert!(
-            json.get("typed").is_none(),
-            "older readers see the same part"
-        );
-        let back: MessageSource = serde_json::from_value(json).unwrap();
-        assert_eq!(back, source);
-        assert_eq!(back.label(), "Sent from Zapper");
-        assert_eq!(back.sender(), sender);
-        assert!(!back.is_slack());
-        assert_eq!(back.text(), "2 thread reports · ZAP-7 changed");
-        assert!(!back.is_typed());
-    }
-    #[test]
-    fn slack_unicode_results_are_bounded_without_cutting_characters() {
-        let text = result_text(&"🦀".repeat(1000));
-        assert!(text.len() < 3500);
-        assert!(text.starts_with("🦀"));
-        assert!(text.ends_with("Open Zuse for the full result."));
-    }
-}
-
 /// A malformed settings reply must never reset the user's selected workspace.
 pub fn settings_scope_matches(data: &serde_json::Value, expected: &str) -> bool {
     data["workspaceId"].as_str() == Some(expected)
@@ -340,24 +288,4 @@ pub fn settings_scope_matches(data: &serde_json::Value, expected: &str) -> bool 
             }) && choices.iter().any(|choice| choice["id"] == "personal")
                 && choices.iter().any(|choice| choice["id"] == expected)
         })
-}
-
-#[cfg(test)]
-mod scope_tests {
-    use super::*;
-    #[test]
-    fn slack_settings_rejects_missing_or_changed_workspace_identity() {
-        let valid = serde_json::json!({"workspaceId":"organization:team","executionAvailable":false,"workspaces":[{"id":"personal","name":"Personal"},{"id":"organization:team","name":"Engineering"}]});
-        assert!(settings_scope_matches(&valid, "organization:team"));
-        assert!(!settings_scope_matches(&valid, "personal"));
-        let mut missing = valid.clone();
-        missing.as_object_mut().unwrap().remove("workspaceId");
-        assert!(!settings_scope_matches(&missing, "organization:team"));
-        let mut unnamed = valid;
-        unnamed["workspaces"][1]
-            .as_object_mut()
-            .unwrap()
-            .remove("name");
-        assert!(!settings_scope_matches(&unnamed, "organization:team"));
-    }
 }

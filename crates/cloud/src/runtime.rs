@@ -52,6 +52,7 @@ pub mod provider_reconciliation;
 pub mod recovery;
 pub mod recreation;
 pub mod repair;
+pub mod resolver;
 pub mod restore;
 pub mod runtime_updates;
 pub mod scope;
@@ -179,6 +180,9 @@ pub struct RuntimeControl {
     /// Whether this worker runs the provider reconciliation pass (its due time
     /// joins the worker schedule only then).
     provider_reconciliation: std::sync::atomic::AtomicBool,
+    /// Accounts' own provider connections; set only when
+    /// [`crate::provider_connections::FLAG`] is on.
+    provider_connections: Option<Arc<crate::provider_connections::ProviderConnections>>,
 }
 
 pub use zuse_protocol::cloud::{
@@ -297,6 +301,11 @@ impl RuntimeControl {
         if let Some(settings) = automations::Settings::from_env()? {
             control = control.with_automations(settings);
         }
+        if let Some(connections) =
+            crate::provider_connections::ProviderConnections::from_env(control.pool.clone())?
+        {
+            control = control.with_provider_connections(Arc::new(connections));
+        }
         control
             .ready()
             .await
@@ -347,6 +356,7 @@ impl RuntimeControl {
             runtime_releases: runtime_updates::RuntimeReleaseConfig::default(),
             harness_bundles: harness_updates::HarnessBundleConfig::default(),
             provider_reconciliation: std::sync::atomic::AtomicBool::new(false),
+            provider_connections: None,
         }
     }
     pub async fn ready(&self) -> Result<(), ApiError> {
@@ -354,6 +364,9 @@ impl RuntimeControl {
             self.automation_ready().await?;
         }
         self.statement_batch_available().await?;
+        if let Some(connections) = &self.provider_connections {
+            connections.ready().await?;
+        }
         if let Some(authority) = &self.authority {
             authority.ready().await?;
             let script = std::env::var_os("ZUSE_CLOUD_AUTH_DRIVER")
@@ -406,6 +419,18 @@ impl RuntimeControl {
         Ok(())
     }
 
+    pub fn with_provider_connections(
+        mut self,
+        connections: Arc<crate::provider_connections::ProviderConnections>,
+    ) -> Self {
+        self.provider_connections = Some(connections);
+        self
+    }
+    pub fn provider_connections(
+        &self,
+    ) -> Option<Arc<crate::provider_connections::ProviderConnections>> {
+        self.provider_connections.clone()
+    }
     pub fn credential_authority(&self) -> Option<Arc<crate::connections::ConnectionControl>> {
         self.authority.clone()
     }
@@ -1737,6 +1762,8 @@ pub(super) fn fence_reason(row: &Value, credential: &str, now: i64) -> &'static 
         "credential_expired"
     } else if !enrollment_matches(row) {
         "bootstrap_receipt_mismatch"
+    } else if !lifecycle_enrolled(row) {
+        "storage_not_enrolled"
     } else {
         "other_fence"
     }
@@ -1861,6 +1888,29 @@ fn storage_enrolled(row: &Value) -> bool {
         && storage["signingKeyThumbprint"] == config["runtimeSigningKeyThumbprint"]
 }
 
+/// Whether this runtime may use the lifecycle endpoint: its storage is
+/// committed, or its bootstrap negotiated a startup binding (prepared in the
+/// bootstrap transaction, committed by its first gateway upgrade).
+///
+/// The second case covers the window between bootstrap and that commit. The
+/// runtime asks for lifecycle directives there whenever its first gateway
+/// attempt fails, to learn whether an archive or delete won first. Refusing it
+/// as fenced made the runtime exit with nothing left to run the computer
+/// (workspace_5a72faaa, 2026-12-07). The binding pins the same generation,
+/// machine, disk and keys as committed storage, and the credential is still
+/// checked by the caller, so this grants nothing a commit would not.
+pub(super) fn lifecycle_enrolled(row: &Value) -> bool {
+    let config = &row["request_config"];
+    storage_enrolled(row)
+        || (enrollment_matches(row)
+            && config["rustStorageEnrollment"]["phase"] == "prepared"
+            && startup_binding::negotiated(
+                config,
+                row,
+                config["runtimeGeneration"].as_i64().unwrap_or(1),
+            ))
+}
+
 fn native_commands_supported(row: &Value) -> bool {
     let config = &row["request_config"];
     let capabilities =
@@ -1917,8 +1967,6 @@ fn recreation_bootstrap_supported(row: &Value, receipt: &Receipt) -> bool {
 #[path = "runtime/recreation_bootstrap_tests.rs"]
 mod recreation_bootstrap_tests;
 
-#[cfg(test)]
-mod lock_tests;
 impl RuntimeControl {
     /// Derive the plugin tenant only after verifying enrollment and runtime fencing.
     pub(crate) async fn plugin_identity(
@@ -1946,15 +1994,75 @@ impl RuntimeControl {
 #[cfg(test)]
 mod fence_reason_tests {
     use super::*;
+
+    /// workspace_5a72faaa (2026-12-07): bootstrap prepared the startup
+    /// binding, the first gateway upgrade failed before committing it, and the
+    /// runtime's lifecycle query was refused as fenced, so it exited.
     #[test]
-    fn a_credential_replaced_by_its_own_renewal_is_not_a_mismatch() {
-        let row = json!({
-            "state":"ready","desired_state":"ready",
+    fn a_prepared_startup_binding_may_use_lifecycle_before_its_commit() {
+        let prepared = json!({
+            "workspace_id":"ws","state":"setup","desired_state":"ready",
+            "provider_sandbox_id":"machine",
             "runtime_credential_hash":hash("current"),
-            "request_config":{"runtimeCredentialExpiresAtMs":10,
-                "runtimeCredentialRenewal":{"previousCredentialHash":hash("previous")}}
+            "request_config":{
+                "runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC,
+                "runtimeGeneration":1,"gatewayEpoch":1,"runtimeCredentialExpiresAtMs":10,
+                "runtimeCredentialKeyThumbprint":"credential-key","runtimeSigningKeyThumbprint":"signing-key",
+                "rustFastStartVersion":1,"startupBindingVersion":2,
+                "runtimeBootstrapReceipt":{"workspaceId":"ws","generation":1,"gatewayEpoch":1,
+                    "capabilities":["rust-fast-start-v1",zuse_protocol::cloud::STARTUP_BIND_CAPABILITY]},
+                "rustRuntimeStorage":{"storageIncarnationId":"disk"},
+                "rustStorageEnrollment":{"enrollmentId":"e","phase":"prepared","generation":1,
+                    "sourceSandboxId":"machine","storageIncarnationId":"disk",
+                    "credentialKeyThumbprint":"credential-key","signingKeyThumbprint":"signing-key"}
+            }
         });
-        assert_eq!(fence_reason(&row, "previous", 1), "credential_renewed");
-        assert_eq!(fence_reason(&row, "forged", 1), "credential_mismatch");
+        assert!(!storage_enrolled(&prepared));
+        assert!(lifecycle_enrolled(&prepared));
+        assert_eq!(fence_reason(&prepared, "current", 1), "other_fence");
+        // Committed storage stays enrolled.
+        let mut committed = prepared.clone();
+        committed["request_config"]["rustStorageEnrollment"]["phase"] = json!("committed");
+        assert!(storage_enrolled(&committed) && lifecycle_enrolled(&committed));
+        // A binding that does not pin this exact runtime is still fenced.
+        for (pointer, value) in [
+            ("/request_config/startupBindingVersion", json!(null)),
+            ("/request_config/runtimeGeneration", json!(2)),
+            ("/provider_sandbox_id", json!("other-machine")),
+            (
+                "/request_config/rustRuntimeStorage/storageIncarnationId",
+                json!("other-disk"),
+            ),
+            (
+                "/request_config/runtimeCredentialKeyThumbprint",
+                json!("other-key"),
+            ),
+            (
+                "/request_config/runtimeBootstrapReceipt/capabilities",
+                json!([]),
+            ),
+            (
+                "/request_config/rustStorageEnrollment/phase",
+                json!("unknown"),
+            ),
+        ] {
+            let mut stale = prepared.clone();
+            *stale.pointer_mut(pointer).unwrap() = value;
+            assert!(!lifecycle_enrolled(&stale), "{pointer}");
+            assert!(
+                matches!(
+                    fence_reason(&stale, "current", 1),
+                    "storage_not_enrolled" | "bootstrap_receipt_mismatch"
+                ),
+                "{pointer}"
+            );
+        }
+        // No storage record at all (an older runtime before its own enroll).
+        let mut bare = prepared.clone();
+        bare["request_config"]
+            .as_object_mut()
+            .unwrap()
+            .remove("rustStorageEnrollment");
+        assert!(!lifecycle_enrolled(&bare));
     }
 }

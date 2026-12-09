@@ -1,0 +1,16 @@
+---
+import { DitherEditor } from "@/components/studio/dither/DitherEditor";
+import Studio from "@/layouts/Studio.astro";
+import { getSEO } from "@/lib/seo";
+
+const seo = getSEO({
+	absoluteTitle: "Dither studio — Zuse",
+	description:
+		"Create a dithered wallpaper with local image processing, color palettes, and PNG export. Free, private, and entirely in your browser.",
+	path: "/tools/dither",
+});
+---
+
+<Studio seo={seo}>
+	<DitherEditor client:load />
+</Studio>

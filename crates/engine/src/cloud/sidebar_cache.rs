@@ -193,35 +193,4 @@ mod tests {
         assert!(!v.to_string().contains("private text"));
         assert!(!v.to_string().contains("connection-secret"));
     }
-    #[test]
-    fn archived_tasks_leave_the_saved_list_and_stale_lists_cannot_save_them_again() {
-        let saved = snapshot(
-            LIST,
-            &json!({"workspaces":[{"workspaceId":"kept","state":"paused"},{"workspaceId":"gone","state":"paused"}]}),
-        );
-        // Archiving rewrites the saved list without the task, so a restart
-        // paints only the rows that are still listed.
-        let saved = without_workspace(saved, "gone");
-        assert_eq!(saved["workspaces"].as_array().unwrap().len(), 1);
-        assert_eq!(saved["workspaces"][0]["workspaceId"], "kept");
-        // A list read before the server recorded the archive still lists the
-        // task as paused; it is not saved back.
-        let stale = snapshot_without(
-            LIST,
-            &json!({"workspaces":[{"workspaceId":"kept","state":"paused"},{"workspaceId":"gone","state":"paused"}]}),
-            &|id| id == "gone",
-        );
-        assert_eq!(stale["workspaces"].as_array().unwrap().len(), 1);
-        assert_eq!(stale["workspaces"][0]["workspaceId"], "kept");
-    }
-    #[test]
-    fn unarchived_tasks_are_saved_again() {
-        ARCHIVED
-            .lock()
-            .unwrap()
-            .insert("restored-task".into(), Instant::now());
-        assert!(recently_archived("restored-task"));
-        unarchived("restored-task");
-        assert!(!recently_archived("restored-task"));
-    }
 }

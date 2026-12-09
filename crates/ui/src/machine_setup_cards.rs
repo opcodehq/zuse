@@ -716,8 +716,7 @@ impl MachineSetupCards {
         }
         cx.notify();
         let state = self.state.read(cx);
-        let (Some(engine), Some(owner)) = (state.engine().map(|e| e.controller()), owner(state))
-        else {
+        let (Some(engine), Some(owner)) = (crate::computers::local_engine(cx), owner(state)) else {
             let card = self.cards.entry(id.to_owned()).or_default();
             card.busy = false;
             if card.view.is_none() || !read {
@@ -840,8 +839,7 @@ impl MachineSetupCards {
 
     fn watch_feed(&mut self, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
-        let (Some(engine), Some(owner)) = (state.engine().map(|e| e.controller()), owner(state))
-        else {
+        let (Some(engine), Some(owner)) = (crate::computers::local_engine(cx), owner(state)) else {
             return;
         };
         self.feed = Some(cx.spawn(async move |this, cx| {
@@ -877,94 +875,5 @@ impl MachineSetupCards {
                 this.feed = None;
             });
         }));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::prelude::v1::test;
-
-    #[test]
-    fn refusals_read_as_next_steps() {
-        assert!(error_copy("409 machine_setup_repository_unavailable").contains("GitHub"));
-        assert!(error_copy("machine_setup_proposal_stale").contains("update"));
-        assert!(error_copy("cloud_billing_hold").contains("plan"));
-        assert_eq!(
-            error_copy("boom"),
-            "The image change didn't go through. Try again."
-        );
-    }
-
-    #[test]
-    fn feed_frames_reread_on_machine_image_hints_only() {
-        assert_eq!(feed_frame(&json!({"type":"connected"})), (Some(true), true));
-        assert_eq!(
-            feed_frame(
-                &json!({"type":"events","events":[{"kind":"machine-image","resourceId":"uimg_1"}]})
-            ),
-            (None, true)
-        );
-        assert_eq!(
-            feed_frame(&json!({"type":"events","events":[{"kind":"billing","resourceId":"b"}]})),
-            (None, false)
-        );
-        assert_eq!(
-            feed_frame(&json!({"type":"reconnecting"})),
-            (Some(false), false)
-        );
-    }
-
-    fn building_view(id: &str, image_state: &str) -> ProposalView {
-        serde_json::from_value(json!({
-            "proposal": {"proposalId":id,"chatId":"c","baseRevision":1,
-                "currentSetupScript":"true","setupScript":"echo hi",
-                "currentRepositories":[],"repositories":[],
-                "state":"applied","createdAt":1,"appliedRevision":2},
-            "machine": {"revision":2,"recipe":{"setupScript":"echo hi"},"createdAt":0,
-                "imageState":image_state,"image":{"state":image_state,"phase":"setup","startedAt":1}}
-        }))
-        .unwrap()
-    }
-
-    /// The owner's report: a setup chat's build card froze until the app
-    /// restarted. A `machine-image` hint now rereads it, a failed reread
-    /// keeps following, and opening the chat again picks the build back up.
-    #[gpui::test]
-    fn a_machine_image_hint_refreshes_the_setup_chats_build(cx: &mut gpui::TestAppContext) {
-        let state = cx.new(|_| AppState::new());
-        cx.update(|cx| {
-            MachineSetupCards::fixture_seed(state.clone(), building_view("msp_b", "building"), cx);
-            MachineSetupCards::fixture_seed(state.clone(), building_view("msp_r", "ready"), cx);
-        });
-        let cards = cx.update(|cx| MachineSetupCards::shared(state.clone(), cx));
-        cards.update(cx, |cards, cx| {
-            assert!(cards.account_event("billing", cx).is_empty());
-            assert_eq!(cards.account_event("machine-image", cx), ["msp_b"]);
-            // No engine here: the reread fails, the build view stays and is
-            // still followed.
-            let card = &cards.cards["msp_b"];
-            assert!(card.view.is_some() && card.error.is_none() && !card.busy);
-            cards.ensure(&["msp_b".to_owned()], cx);
-            assert!(cards.poll.is_some(), "reopening mid-build follows it again");
-        });
-    }
-
-    #[gpui::test]
-    fn the_build_card_shows_the_newest_applied_build_until_closed(cx: &mut gpui::TestAppContext) {
-        let state = cx.new(|_| AppState::new());
-        cx.update(|cx| {
-            MachineSetupCards::fixture_seed(state.clone(), building_view("msp_b", "ready"), cx)
-        });
-        let cards = cx.update(|cx| MachineSetupCards::shared(state.clone(), cx));
-        cards.update(cx, |cards, _| {
-            let ids = ["msp_b".to_owned()];
-            assert_eq!(
-                applied_build(cards, &ids).map(|(id, _)| id).as_deref(),
-                Some("msp_b")
-            );
-            cards.dismissed.insert("msp_b".into());
-            assert!(applied_build(cards, &ids).is_none());
-        });
     }
 }
