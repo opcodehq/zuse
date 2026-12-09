@@ -2014,6 +2014,7 @@ fn forward_deadline(method: &str) -> std::time::Duration {
             Duration::from_secs(15 * 60)
         }
         methods::REQUEST_PRIVATE_OPERATION => Duration::from_secs(11 * 60),
+        methods::PUBLISH_OUTPUT => Duration::from_secs(15 * 60),
         // The GitHub download may take its full 40 seconds, then the
         // checkout's filesystem work and the relayed response follow.
         methods::PROJECT_SKILL_CATALOG => Duration::from_secs(75),
@@ -2083,6 +2084,7 @@ fn forwardable(method: &str) -> bool {
             | zuse_protocol::creation_source::LIST | zuse_protocol::creation_source::RESOLVE
             | zuse_protocol::external_chat::LIST | zuse_protocol::external_chat::IMPORT
             | methods::OPEN_VISUAL | methods::CONTROL_VISUAL | methods::DRAW_VISUAL
+            | methods::PUBLISH_OUTPUT | methods::LIST_PUBLICATIONS | methods::UNPUBLISH_OUTPUT | methods::CONFIGURE_PREVIEW | methods::LIST_PREVIEWS
             | methods::FORK_SIDE_CHAT
             | methods::CREATE_THREAD_SESSION
             | methods::LIST_HARNESSES

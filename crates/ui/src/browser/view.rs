@@ -262,7 +262,9 @@ impl BrowserSurface {
     fn preview_body(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let snapshot = &self.previews;
         let available = snapshot.error.is_none();
-        let subtitle = if snapshot.remote {
+        let subtitle = if snapshot.services.iter().any(|s| s.url.is_some()) {
+            "Running in the cloud"
+        } else if snapshot.remote {
             "Running on your device"
         } else {
             "Running locally"
@@ -298,10 +300,18 @@ impl BrowserSurface {
                     .child(subtitle),
             );
         for service in &snapshot.services {
+            let available = available || service.url.is_some();
             let url = service.url(snapshot.proxy_port);
             let row_url = url.clone();
+            let cloud_url = service
+                .url
+                .as_deref()
+                .and_then(|value| super::model::normalize_address(value).ok())
+                .filter(|value| value.starts_with("https://"));
             let border_strong = theme.border_strong;
-            let label = if snapshot.remote {
+            let label = if service.url.is_some() {
+                "Private cloud preview".to_owned()
+            } else if snapshot.remote {
                 format!("{} · localhost:{}", service.device_name, service.port)
             } else {
                 format!("localhost:{}", service.port)
@@ -330,7 +340,11 @@ impl BrowserSurface {
                                     .border_color(border_strong)
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.navigate(&row_url, window, cx)
+                                if let Some(url) = &cloud_url {
+                                    cx.open_url(url);
+                                } else {
+                                    this.navigate(&row_url, window, cx);
+                                }
                             }))
                     })
                     .child(

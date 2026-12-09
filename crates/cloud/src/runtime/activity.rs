@@ -37,7 +37,10 @@ pub(crate) fn meaningful_rpc(payload: &zuse_protocol::cloud_gateway::Payload) ->
                 && request.method.as_deref().is_some_and(|method| {
                     matches!(
                         method,
-                        m::QUEUE_COMMAND
+                        m::CONFIGURE_PREVIEW
+                            | m::PUBLISH_OUTPUT
+                            | m::UNPUBLISH_OUTPUT
+                            | m::QUEUE_COMMAND
                             | m::RELAY_COMMAND
                             | m::QUEUE_MESSAGE
                             | m::UPDATE_QUEUED_MESSAGE
@@ -136,6 +139,8 @@ mod tests {
             "WriteWorkspaceFile",
             "SwitchRef",
             "RunProjectAction",
+            "PublishOutput",
+            "UnpublishOutput",
             "FocusChat",
         ] {
             let wire =
@@ -154,6 +159,7 @@ mod tests {
             "WatchChatConfig",
             "WatchWorkspaceFiles",
             "WatchPreviews",
+            "ListPublications",
             "CloudHistory",
             "ListTerminals",
             "ReadWorkspaceFile",

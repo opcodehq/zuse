@@ -311,6 +311,7 @@ export type ChangeRequestUpdate =
   | { kind: "reopen" };
 
 export interface PreviewService {
+  url?: string | null;
   id: string;
   projectId: string;
   projectName: string;
@@ -343,4 +344,46 @@ export interface BackgroundTask {
   endedAt?: string | null;
   outcome?: string | null;
   stoppable?: boolean;
+}
+
+/** Durable output served independently of the source computer's lifecycle. */
+export interface Publication {
+  id: string;
+  name: string;
+  url: string;
+  visibility: "private" | "public";
+  state: string;
+  revision: number;
+  versionId?: string | null;
+  sourceWorkspaceId?: string | null;
+  recipients?: string[];
+  versions?: { id: string; createdAt?: string | null }[];
+}
+
+export interface PublicationVersion {
+  versionId: string;
+  state: string;
+  createdAt?: string | null;
+  committedAt?: string | null;
+  sizeBytes: number;
+}
+
+export interface CloudPreviewService {
+  id: string;
+  name: string;
+  url: string;
+  state: "ready" | "sleeping" | "starting" | "stopped" | "revoked" | "unavailable";
+  port: number;
+  visibility: "private" | "public";
+  revision: number;
+  startCommand?: string | null;
+  relativeCwd?: string | null;
+}
+
+export interface CloudPreviewList {
+  workspaceId: string;
+  state: string;
+  revision: number;
+  recipients: string[];
+  services: CloudPreviewService[];
 }

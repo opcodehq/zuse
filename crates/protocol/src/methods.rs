@@ -305,6 +305,16 @@ pub const CLOUD_CREATE: &str = "CloudCreate";
 pub const CLOUD_ENVIRONMENT: &str = "CloudEnvironment";
 pub const CLOUD_RPC: &str = "CloudRpc";
 pub const CLOUD_WORKSPACES: &str = "CloudWorkspaces";
+pub const CLOUD_LIST_PUBLICATIONS: &str = "CloudListPublications";
+pub const CLOUD_SET_PUBLICATION_VISIBILITY: &str = "CloudSetPublicationVisibility";
+pub const CLOUD_UNPUBLISH_OUTPUT: &str = "CloudUnpublishOutput";
+pub const CLOUD_LIST_PUBLICATION_VERSIONS: &str = "CloudListPublicationVersions";
+pub const CLOUD_ACTIVATE_PUBLICATION_VERSION: &str = "CloudActivatePublicationVersion";
+pub const CLOUD_LIST_PREVIEWS: &str = "CloudListPreviews";
+pub const CLOUD_WAKE_PREVIEW: &str = "CloudWakePreview";
+pub const CLOUD_STOP_PREVIEW: &str = "CloudStopPreview";
+pub const CLOUD_CONFIGURE_PREVIEW: &str = "CloudConfigurePreview";
+pub const CLOUD_SET_PREVIEW_ACCESS: &str = "CloudSetPreviewAccess";
 pub const CLOUD_HISTORY: &str = "CloudHistory";
 /// CPU, memory and disk of the machine the engine runs on.
 pub const MACHINE_RESOURCES: &str = "MachineResources";
@@ -373,7 +383,9 @@ pub const RESOLVE_RECOVERY: &str = "ResolveRecovery";
 pub fn retryable_read(method: &str, params: &serde_json::Value) -> bool {
     match method {
         PROJECT_SKILL_CATALOG => params["action"] == "list",
-        GET_ANALYTICS_SETTINGS
+        LIST_PREVIEWS
+        | LIST_PUBLICATIONS
+        | GET_ANALYTICS_SETTINGS
         | GET_GIT_WORKSPACE
         | GET_USAGE_RESUME
         | WATCH_GIT_WORKSPACE
@@ -413,6 +425,9 @@ pub fn retryable_read(method: &str, params: &serde_json::Value) -> bool {
         | USAGE_SUMMARY
         | ZAPPER_USAGE_SUMMARY
         | CLOUD_WORKSPACES
+        | CLOUD_LIST_PUBLICATIONS
+        | CLOUD_LIST_PUBLICATION_VERSIONS
+        | CLOUD_LIST_PREVIEWS
         | CLOUD_HISTORY
         | CLOUD_WORKSPACE
         | CLOUD_SYNC_STATUS
@@ -674,3 +689,11 @@ pub const SLACK_CHAT_LINK_CREATE: &str = "SlackChatLinkCreate";
 pub const SLACK_CHAT_LINK_UPDATE: &str = "SlackChatLinkUpdate";
 /// Unlink a chat from its Slack thread (`{chatId}`).
 pub const SLACK_CHAT_LINK_REMOVE: &str = "SlackChatLinkRemove";
+
+pub const PUBLISH_OUTPUT: &str = "PublishOutput";
+pub const LIST_PUBLICATIONS: &str = "ListPublications";
+pub const UNPUBLISH_OUTPUT: &str = "UnpublishOutput";
+
+pub const CONFIGURE_PREVIEW: &str = "ConfigurePreview";
+
+pub const LIST_PREVIEWS: &str = "ListPreviews";

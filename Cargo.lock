@@ -14913,6 +14913,7 @@ dependencies = [
  "zuse-cloud-projection",
  "zuse-doc",
  "zuse-engine",
+ "zuse-preview",
  "zuse-protocol",
  "zuse-providers",
  "zuse-rpc",
@@ -15238,6 +15239,7 @@ version = "0.27.17"
 dependencies = [
  "anyhow",
  "async-trait",
+ "base64 0.22.1",
  "bytes",
  "chrono",
  "futures",

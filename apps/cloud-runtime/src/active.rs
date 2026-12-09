@@ -25,7 +25,10 @@ pub async fn run(
     broker: Option<&zuse_cloud_runtime::grants::ProviderBrokers>,
     progress: Option<&Arc<zuse_cloud_runtime::task_progress::Publisher>>,
     runtime_updates: Option<&RuntimeUpdates>,
+    preview_startup: bool,
 ) -> Result<()> {
+    #[cfg(not(target_os = "linux"))]
+    let _ = preview_startup;
     loop {
         let boot = identity
             .bootstrap()
@@ -35,6 +38,16 @@ pub async fn run(
         let mailbox = mailbox(
             core, authority, identity, &boot, database, checkout, allow_test, updates, progress,
         )?;
+        #[cfg(target_os = "linux")]
+        let preview_startup_task = preview_startup.then(|| {
+            AbortOnDropHandle::new(tokio::spawn(zuse_cloud_runtime::preview_startup::run(
+                core.clone(),
+                authority.clone(),
+                updates.clone(),
+                checkout.to_path_buf(),
+                cycle.clone(),
+            )))
+        });
         let projection = publisher.map(|publisher| {
             let publisher = publisher.clone();
             let core = core.clone();
@@ -75,6 +88,10 @@ pub async fn run(
             }
         };
         cycle.cancel();
+        #[cfg(target_os = "linux")]
+        if let Some(task) = preview_startup_task {
+            let _ = task.await;
+        }
         if let Some(mut projection) = projection {
             let _ = (&mut projection).await;
         }

@@ -522,3 +522,16 @@
 .ws-pdf-page canvas { display: block; max-width: 100%; height: auto; margin: 0 auto; }
 
 .ws-download-error { color: var(--danger); font-size: 12px; max-width: 250px; overflow-wrap: anywhere; }
+
+.ws-publications { flex-shrink: 0; display: flex; flex-direction: column; gap: 8px; padding: 10px; max-height: 42%; overflow-y: auto; border-bottom: 1px solid var(--border); }
+.ws-publications-heading, .ws-publication-description, .ws-publication-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ws-publications-heading { justify-content: space-between; }
+.ws-publish-form { display: flex; gap: 6px; flex-wrap: wrap; }
+.ws-publish-form input { flex: 1 1 140px; min-width: 0; border: 1px solid var(--border); border-radius: 5px; padding: 5px 7px; }
+.ws-publication-row { display: flex; flex-direction: column; gap: 3px; padding-top: 7px; border-top: 1px solid var(--border); }
+.ws-publication-description strong { max-width: 100%; }
+.ws-publication-badge { font-size: 11px; color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; padding: 1px 4px; }
+.ws-cloud-previews { flex-shrink: 0; display: flex; flex-direction: column; gap: 6px; padding: 10px; max-height: 25%; overflow-y: auto; border-bottom: 1px solid var(--border); }
+.ws-publication-versions { display: flex; flex-direction: column; gap: 4px; padding: 4px 6px; background: var(--shell); border-radius: 4px; }
+.pc-page .ws-publications { max-height: none; border: 1px solid var(--border); border-radius: 6px; }
+.pc-page .ws-cloud-previews { max-height: none; border: 1px solid var(--border); border-radius: 6px; }

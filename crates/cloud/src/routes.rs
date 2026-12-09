@@ -16,6 +16,8 @@ mod github_organizations;
 mod github_pull_request_links;
 mod handoffs;
 mod machine_setup;
+mod preview_controls;
+mod publications;
 mod recreations;
 mod refusal_log;
 mod task_commands;
@@ -343,6 +345,10 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
         .route(
             "/v1/cloud/workspaces/{id}/runtime/workload-secrets/grant",
             post(workload_secret_grant),
+        )
+        .route(
+            "/v1/cloud/workspaces/{id}/runtime/previews",
+            post(runtime_previews).layer(DefaultBodyLimit::max(8192)),
         )
         .route("/v1/cloud/agents", get(agent_connections))
         .route(
@@ -812,6 +818,8 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
         .merge(crate::plugins::routes::router(origins.clone()))
         .layer(middleware::map_response(private_response))
         .layer(cors)
+        .merge(publications::register(Router::new()))
+        .merge(preview_controls::register(Router::new()))
         .with_state(state)
 }
 
@@ -1094,6 +1102,21 @@ async fn runtime_ack(
         .await?;
     Ok(Json(json!({"acknowledged":true})))
 }
+async fn runtime_previews(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Result<Json<zuse_protocol::cloud_previews::ProvisionRequest>, JsonRejection>,
+) -> Result<Json<zuse_protocol::cloud_previews::ProvisionResponse>, ApiError> {
+    let token = runtime_bearer(&headers)?;
+    let Json(request) = body.map_err(|_| ApiError::bad_request("invalid_cloud_previews"))?;
+    let runtime = state
+        .runtime
+        .as_ref()
+        .ok_or_else(|| ApiError::unavailable("cloud_runtime_disabled"))?;
+    Ok(Json(runtime.provision_previews(&id, token, request).await?))
+}
+
 pub(crate) fn runtime_bearer(headers: &HeaderMap) -> Result<&str, ApiError> {
     headers
         .get("authorization")

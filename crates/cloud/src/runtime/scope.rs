@@ -501,3 +501,134 @@ mod tests {
         admin.close().await;
     }
 }
+
+impl RuntimeControl {
+    pub(super) async fn preview_subjects(&self, row: &Value) -> Result<Vec<String>, ApiError> {
+        let owner = required(row, "account_id")?;
+        let mut subjects = Vec::new();
+        if let Some(org) = owner.strip_prefix("organization:") {
+            let authority = self
+                .scope_authority
+                .get()
+                .ok_or_else(|| ApiError::forbidden("workspace_scope_authority_required"))?;
+            if !authority.organizations.iter().any(|s| s == org) {
+                return Err(ApiError::forbidden("organization_workspaces_disabled"));
+            }
+            for member in authority.identity.organization_members(org).await? {
+                if member.status != "active" || member.organization_id != org {
+                    continue;
+                }
+                let access = Access {
+                    actor: crate::auth::Principal {
+                        account_id: member.user_id.clone(),
+                    },
+                    scope: Scope::Organization {
+                        organization_id: org.into(),
+                    },
+                    owner_id: owner.into(),
+                    membership: Some(member),
+                };
+                if access
+                    .workspace_permission(owner, &row["request_config"])
+                    .is_ok()
+                {
+                    subjects.push(access.actor.account_id)
+                }
+            }
+        } else {
+            subjects.push(owner.into())
+        }
+        if let Some(recipients) = row["request_config"]["cloudPreviews"]["recipients"].as_array() {
+            subjects.extend(
+                recipients
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned)),
+            );
+        }
+        subjects.sort();
+        subjects.dedup();
+        if subjects.is_empty()
+            || subjects.len() > 128
+            || subjects.iter().any(|s| {
+                s.is_empty()
+                    || s.len() > 128
+                    || !s
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            })
+        {
+            return Err(ApiError::forbidden("invalid_preview_audience"));
+        }
+        Ok(subjects)
+    }
+}
+
+#[cfg(test)]
+mod preview_audience_tests {
+    use super::*;
+    use base64::Engine as _;
+    struct Members(tokio::sync::Mutex<Vec<crate::auth::Membership>>);
+    #[async_trait::async_trait]
+    impl Identity for Members {
+        async fn verify(&self, _: &str) -> Result<crate::auth::Principal, ApiError> {
+            unreachable!()
+        }
+        async fn membership(&self, _: &str, _: &str) -> Result<crate::auth::Membership, ApiError> {
+            unreachable!()
+        }
+        async fn organization_members(
+            &self,
+            _: &str,
+        ) -> Result<Vec<crate::auth::Membership>, ApiError> {
+            Ok(self.0.lock().await.clone())
+        }
+    }
+    fn control() -> RuntimeControl {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://unused:unused@127.0.0.1:1/unused")
+            .unwrap();
+        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let signing = ed25519_dalek::SigningKey::from_bytes(&[49; 32]);
+        let jwk = json!({"kty":"OKP","crv":"Ed25519","d":b64.encode([49u8;32]),"x":b64.encode(signing.verifying_key().as_bytes())});
+        RuntimeControl::from_pool(
+            pool,
+            MasterKey::parse(&b64.encode([48u8; 32])).unwrap(),
+            TicketSigner::from_jwk(&jwk.to_string(), "https://api.example.test").unwrap(),
+        )
+    }
+    fn member(user: &str, id: &str, role: &str, status: &str) -> crate::auth::Membership {
+        serde_json::from_value(json!({"id":id,"user_id":user,"organization_id":"org-test","status":status,"role":{"slug":role}})).unwrap()
+    }
+    #[tokio::test]
+    async fn preview_audiences_follow_live_membership_and_workspace_grants() {
+        let control = control();
+        let identity = Arc::new(Members(tokio::sync::Mutex::new(vec![
+            member("user-admin", "mem-admin", "admin", "active"),
+            member("user-granted", "mem-granted", "member", "active"),
+            member("user-denied", "mem-denied", "member", "active"),
+            member("user-departed", "mem-departed", "admin", "inactive"),
+        ])));
+        let row = json!({"account_id":"organization:org-test","request_config":{"sharingPolicy":{"audience":"private","permission":"view","creatorSubject":"user-creator","creatorMembershipId":"mem-creator","grants":[{"membershipId":"mem-granted","permission":"view"}]},"cloudPreviews":{"recipients":["user-invited"]}}});
+        assert_eq!(
+            control.preview_subjects(&row).await.unwrap_err().code,
+            "workspace_scope_authority_required"
+        );
+        control
+            .configure_scope_authority(identity.clone(), None, vec!["org-test".into()])
+            .unwrap();
+        assert_eq!(
+            control.preview_subjects(&row).await.unwrap(),
+            vec!["user-admin", "user-granted", "user-invited"]
+        );
+        identity
+            .0
+            .lock()
+            .await
+            .retain(|m| m.user_id != "user-granted");
+        assert_eq!(
+            control.preview_subjects(&row).await.unwrap(),
+            vec!["user-admin", "user-invited"]
+        );
+        assert_eq!(control.preview_subjects(&json!({"account_id":"user-owner","request_config":{"cloudPreviews":{"recipients":["user-invited","user-owner"]}}})).await.unwrap(),vec!["user-invited","user-owner"]);
+    }
+}

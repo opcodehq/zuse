@@ -46,9 +46,13 @@ pub mod mailbox;
 mod object_writes;
 mod orchestration_creation;
 pub mod preparation;
+pub mod preview_controls;
+pub mod previews;
 mod project_preparation;
 pub mod provider;
 pub mod provider_reconciliation;
+mod publication_routes;
+mod publications;
 pub mod recovery;
 pub mod recreation;
 pub mod repair;
@@ -137,9 +141,12 @@ impl RuntimeConfig {
 pub(crate) const GATEWAY_LEASE_MS: i64 = 25_000;
 
 pub struct RuntimeControl {
+    preview_provider: Option<crate::tunnels::previews::PreviewProvider>,
+    preview_gate: tokio::sync::Semaphore,
+    preview_cache: std::sync::Mutex<std::collections::HashMap<String, previews::Cached>>,
     pub(crate) staging_candidate: Option<Arc<crate::managed_bases::candidate::StagingBasePin>>,
     scope_authority: std::sync::OnceLock<Arc<scope::ScopeAuthority>>,
-    pool: PgPool,
+    pub(crate) pool: PgPool,
     admission_batch_schema: tokio::sync::OnceCell<bool>,
     /// Set once the attachment release schema is seen; never cached as absent.
     asset_release_schema: std::sync::atomic::AtomicBool,
@@ -159,6 +166,8 @@ pub struct RuntimeControl {
     grant_issuer: Option<Arc<dyn grants::GrantIssuer>>,
     authority: Option<Arc<crate::connections::ConnectionControl>>,
     transcript_objects: Option<Arc<dyn crate::objects::Objects>>,
+    pub(crate) publications: Option<crate::publications::Config>,
+    pub(crate) publication_verifications: tokio::sync::Semaphore,
     recovery_enabled: bool,
     recovery_workspaces: Vec<String>,
     object_writes: Arc<tokio::sync::Semaphore>,
@@ -258,7 +267,9 @@ impl RuntimeControl {
         let policy = crate::access_policy::AccessPolicy::from_env()?;
         let fast_start_accounts = policy.accounts_from_env("ZUSE_CLOUD_FAST_START_ACCOUNTS");
         let mut control = Self::from_pool(pool, config.master, config.signer);
+        control.preview_provider = crate::tunnels::previews::PreviewProvider::from_env()?;
         control.transcript_objects = crate::objects::R2::from_env()?;
+        control.publications = crate::publications::Config::from_env()?;
         control.runtime_releases = runtime_updates::RuntimeReleaseConfig::from_env()?;
         control.harness_bundles = harness_updates::HarnessBundleConfig::from_env()?;
         control.idle_ms = config.idle_ms;
@@ -309,6 +320,9 @@ impl RuntimeControl {
     }
     pub fn from_pool(pool: PgPool, master: MasterKey, signer: TicketSigner) -> Self {
         Self {
+            preview_provider: None,
+            preview_gate: tokio::sync::Semaphore::new(4),
+            preview_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
             project_cache_inflight: std::sync::atomic::AtomicBool::new(false),
             project_cache_control: crate::project_caches::worker::CacheControl::from_pool(
                 pool.clone(),
@@ -337,6 +351,8 @@ impl RuntimeControl {
             grant_issuer: None,
             authority: None,
             transcript_objects: None,
+            publications: None,
+            publication_verifications: tokio::sync::Semaphore::new(2),
             object_writes: Arc::new(tokio::sync::Semaphore::new(1)),
             asset_writes: Arc::new(tokio::sync::Semaphore::new(4)),
             mailbox_changes: tokio::sync::broadcast::channel(128).0,
@@ -817,6 +833,7 @@ impl RuntimeControl {
             "codexAuthMode":auth_mode(&config["codexAuthMode"]),"providerAuthMode":auth_mode(&config["providerAuthMode"]),
             "runtimeGeneration":generation,"gatewayEpoch":epoch,"runtimeCredentialExpiresAt":receipt.runtime_credential_expires_at_ms,
             "sealedTranscriptKey":receipt.sealed_transcript_key});
+        response["cloudPreviewsEnabled"] = json!(self.preview_provider.is_some());
         response["actorId"] = config["rustActorId"]
             .as_str()
             .or_else(|| (!owner.starts_with("organization:")).then_some(owner))

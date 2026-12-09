@@ -77,7 +77,7 @@ async fn server(stop: CancellationToken, active: Arc<AtomicUsize>) -> u16 {
                                 Response::new(StreamBody::new(body).boxed_unsync())
                             }
                             "/headers" => {
-                                let values = serde_json::json!({"host":request.headers()["host"].to_str().unwrap(), "forwarded":request.headers()["x-forwarded-host"].to_str().unwrap(), "hop":request.headers().contains_key("x-hop"), "origin":request.headers().get("origin").and_then(|v|v.to_str().ok()), "query":request.uri().query()});
+                                let values = serde_json::json!({"host":request.headers()["host"].to_str().unwrap(), "forwarded":request.headers()["x-forwarded-host"].to_str().unwrap(), "hop":request.headers().contains_key("x-hop"), "origin":request.headers().get("origin").and_then(|v|v.to_str().ok()), "query":request.uri().query(), "proto":request.headers().get("x-forwarded-proto").and_then(|v|v.to_str().ok()), "cookie":request.headers().get("cookie").and_then(|v|v.to_str().ok()), "access":request.headers().get("cf-access-jwt-assertion").and_then(|v|v.to_str().ok()), "accessEmail":request.headers().get("cf-access-authenticated-user-email").and_then(|v|v.to_str().ok())});
                                 let mut response = Response::new(full(values.to_string()));
                                 response
                                     .headers_mut()
@@ -339,4 +339,184 @@ async fn streaming_headers_websocket_cancellation_and_restart() {
     })
     .await
     .expect("proxy test stalled");
+}
+
+fn access_token(actor: &str, seconds: i64) -> String {
+    use base64::Engine as _;
+    let encode = |value: serde_json::Value| {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(&value).unwrap())
+    };
+    format!(
+        "{}.{}.signature",
+        encode(serde_json::json!({"alg":"RS256"})),
+        encode(
+            serde_json::json!({"iss":"https://team.cloudflareaccess.com","aud":["audience"],"exp":chrono::Utc::now().timestamp()+seconds,"type":"app","custom":{"sub":actor}})
+        )
+    )
+}
+
+#[tokio::test]
+async fn cloud_ingress_scopes_hosts_strips_access_credentials_and_retires_streams() {
+    let temp = tempfile::tempdir().unwrap();
+    let catalog = Catalog::open(
+        temp.path().join("names.json"),
+        "local".into(),
+        "Cloud".into(),
+    )
+    .unwrap();
+    let stop = CancellationToken::new();
+    let backend_stop = stop.child_token();
+    let backend_port = server(backend_stop, Arc::new(AtomicUsize::new(0))).await;
+    observe(&catalog, backend_port, 1);
+    let service = catalog.snapshot().services[0].clone();
+    let connector = Arc::new(Backend(catalog.clone()));
+    let local = mux::local(connector.clone(), stop.clone());
+    let (peers, _) = Peers::new("local".into(), connector, stop.clone());
+    let port = proxy::serve_cloud(
+        Router {
+            catalog: catalog.clone(),
+            local,
+            peers,
+        },
+        service.id.clone(),
+        stop.clone(),
+    )
+    .await
+    .unwrap();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let base = format!("http://127.0.0.1:{port}");
+    assert_eq!(
+        client
+            .get(&base)
+            .header("host", "app.preview.example")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        502
+    );
+    catalog
+        .set_cloud_url(&service.id, Some("https://app.preview.example".into()))
+        .unwrap();
+    catalog.set_cloud_access(
+        &service.id,
+        zuse_protocol::cloud_previews::AccessScope {
+            subjects: vec!["user-owner".into()],
+            audience: "audience".into(),
+            issuer: "https://team.cloudflareaccess.com".into(),
+        },
+    );
+    let jwt = access_token("user-owner", 600);
+    assert_eq!(
+        client
+            .get(&base)
+            .header("host", "app.preview.example")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        502
+    );
+    assert_eq!(
+        client
+            .get(&base)
+            .header("host", "app.preview.example")
+            .header("cf-access-jwt-assertion", access_token("user-other", 600))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        502
+    );
+
+    assert_eq!(
+        client
+            .get(&base)
+            .header("host", "other.preview.example")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        502
+    );
+    assert_eq!(
+        client
+            .request(reqwest::Method::CONNECT, &base)
+            .header("host", "app.preview.example")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        502
+    );
+    let headers = client
+        .get(format!("{base}/headers"))
+        .header("host", "app.preview.example")
+        .header("cf-access-jwt-assertion", &jwt)
+        .header("origin", "https://app.preview.example")
+        .header("cf-access-authenticated-user-email", "private-email")
+        .header(
+            "cookie",
+            "CF_Authorization=private-cookie; app_session=keep",
+        )
+        .header("x-forwarded-proto", "http")
+        .header("x-forwarded-host", "attacker.example")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let forwarded: serde_json::Value = serde_json::from_str(&headers).unwrap();
+    assert_eq!(forwarded["host"], format!("localhost:{backend_port}"));
+    assert_eq!(forwarded["forwarded"], "app.preview.example");
+    assert_eq!(forwarded["origin"], "https://app.preview.example");
+    assert!(forwarded["access"].is_null());
+    assert!(forwarded["accessEmail"].is_null());
+    assert!(headers.contains("app.preview.example"), "{headers}");
+    assert!(headers.contains("https"), "{headers}");
+    assert!(!headers.contains("private-"), "{headers}");
+    assert!(!headers.contains("attacker.example"), "{headers}");
+    assert!(headers.contains("app_session=keep"), "{headers}");
+    let response = client
+        .get(format!("{base}/redirect"))
+        .header("cf-access-jwt-assertion", &jwt)
+        .header("host", "app.preview.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        response.headers()["location"],
+        "https://app.preview.example/headers?q=yes"
+    );
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    observe(&catalog, backend_port, 1);
+    assert_eq!(
+        catalog.snapshot().services[0].url.as_deref(),
+        Some("https://app.preview.example")
+    );
+    let mut request = format!("ws://127.0.0.1:{port}/ws")
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("host", "app.preview.example".parse().unwrap());
+    request
+        .headers_mut()
+        .insert("cf-access-jwt-assertion", jwt.parse().unwrap());
+    let (mut websocket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    websocket.send(Message::Text("live".into())).await.unwrap();
+    assert_eq!(
+        websocket.next().await.unwrap().unwrap(),
+        Message::Text("live".into())
+    );
+    stop.cancel();
+    let ended = tokio::time::timeout(Duration::from_secs(2), websocket.next())
+        .await
+        .unwrap();
+    assert!(ended.is_none_or(|result| result.is_err() || matches!(result, Ok(Message::Close(_)))));
 }

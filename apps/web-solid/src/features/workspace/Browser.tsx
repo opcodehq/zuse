@@ -6,6 +6,8 @@ import { Icon } from "@/ui/Icon";
 import { Button, IconButton, Spinner } from "@/ui/primitives";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Banner, Empty } from "./parts";
+import { Publications } from "./Publications";
+import { LivePreviews } from "./LivePreviews";
 import { workspace, type Target } from "./store";
 import type { PreviewService } from "./types";
 
@@ -27,7 +29,7 @@ function normalize(text: string): URL {
 }
 
 export function previewUrl(service: PreviewService, proxyPort: number) {
-  return `http://${service.hostname}:${proxyPort}`;
+  return service.url ?? `http://${service.hostname}:${proxyPort}`;
 }
 
 export function Browser(props: { target: Target }) {
@@ -114,7 +116,18 @@ export function Browser(props: { target: Target }) {
                   class="ws-preview-chip"
                   data-current={url()?.startsWith(previewUrl(service, previews()!.proxyPort)) ? "true" : undefined}
                   title={`${service.name} on port ${service.port}${service.deviceName ? ` · ${service.deviceName}` : ""}`}
-                  onClick={() => navigate(previewUrl(service, previews()!.proxyPort), true)}
+                  onClick={() => {
+                    const next = previewUrl(service, previews()!.proxyPort);
+                    if (service.url) {
+                      try {
+                        const published = normalize(next);
+                        if (published.protocol !== "https:") throw new Error("Cloud previews require HTTPS.");
+                        window.open(published.href, "_blank", "noopener,noreferrer");
+                      } catch (error) {
+                        setInvalid(error instanceof Error ? error.message : "The preview could not open.");
+                      }
+                    } else navigate(next, true);
+                  }}
                 >
                   <span class="ws-dot" data-tone="success" aria-hidden="true" />
                   <span class="ws-truncate">{service.name}</span>
@@ -125,6 +138,8 @@ export function Browser(props: { target: Target }) {
           </For>
         </div>
       </Show>
+      <LivePreviews />
+      <Publications target={props.target} />
       <Show when={previews()?.error || previews()?.failed}>
         <Banner tone="warning">{previews()?.error || previews()?.failed}</Banner>
       </Show>

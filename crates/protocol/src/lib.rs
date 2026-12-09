@@ -19,6 +19,7 @@ pub mod cloud_connections;
 pub mod cloud_gateway;
 pub mod cloud_handoff;
 pub mod cloud_orchestration;
+pub mod cloud_previews;
 pub mod cloud_task_commands;
 pub mod control;
 pub mod creation_source;
@@ -122,3 +123,5 @@ pub use attention::{
     AttentionChange, AttentionEntry, AttentionPolicy, AttentionRequest, AttentionState,
     AttentionTarget, AttentionView, ZapperBinding, ZapperRole,
 };
+
+pub mod publications;
