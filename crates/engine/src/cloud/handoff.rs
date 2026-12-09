@@ -245,7 +245,14 @@ impl Server for Api {
             )
             .await?;
         let row = metadata.get("workspace").unwrap_or(&metadata);
-        checkout_sync::repository(&self.api, &self.auth, &self.account, row).await
+        checkout_sync::repository(
+            &self.api,
+            &self.auth,
+            &self.account,
+            self.organization.as_deref(),
+            row,
+        )
+        .await
     }
 
     async fn read_file(&self, path: &str) -> Result<(String, Vec<u8>)> {
