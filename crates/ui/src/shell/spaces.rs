@@ -4088,6 +4088,13 @@ impl Shell {
         // device's sessions name only their project.
         let local = state.local_device_id.as_deref() == Some(chat.device_id.as_str());
         let folder = match (project, state.device_name(&chat.device_id)) {
+            // Its computer's own chat, in a list holding several computers.
+            (Some(project), _) if local && self.row_computer.is_some() => {
+                format!("{project} @ {}", self.row_computer.as_deref().unwrap_or(""))
+            }
+            (None, _) if local && self.row_computer.is_some() => {
+                self.row_computer.clone().unwrap_or_default()
+            }
             (Some(project), Some(_)) if local => project,
             (Some(project), Some(_)) => format!("{project} @ {device}"),
             (Some(project), None) => project,

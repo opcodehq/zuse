@@ -10255,7 +10255,9 @@ impl Composer {
             archived: state.selected_chat_row().is_some_and(|chat| chat.archived),
             access_unconfirmed: self.permission_blocked(cx),
             references: self.reference_delivery_supported(cx),
-            connected: engine.is_some(),
+            // An offline computer's chat keeps its draft: nothing sends
+            // until the computer is back, even over a reconnecting engine.
+            connected: engine.is_some() && !state.computer_offline(),
             queues: queues(capabilities::MESSAGE_QUEUE_V1),
             queues_files: queues(capabilities::MESSAGE_QUEUE_ATTACHMENTS_V1),
         }

@@ -6,7 +6,7 @@ use super::*;
 use crate::computers::{ComputerSource, Recipe, RemoteComputer};
 mod registry;
 
-pub(super) fn shared_project_key(space: &zuse_protocol::Space) -> String {
+pub(crate) fn shared_project_key(space: &zuse_protocol::Space) -> String {
     if let Some(repository) = &space.repository_id {
         format!("repo:{repository}")
     } else if let Some(remote) = &space.remote_repository {
@@ -47,6 +47,32 @@ struct SharedComputerRows {
     headers: std::collections::HashMap<String, (String, AnyElement)>,
     keep: std::collections::HashSet<RowId>,
     moving: Option<AnyElement>,
+}
+
+/// How the sidebar lists chats from several computers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ComputerLayout {
+    /// One list (Pinned, Active, Settled), whatever computer a chat is on.
+    OneList,
+    /// Projects, each listed once however many computers hold it.
+    Projects,
+    /// One group per computer, when the sidebar is organized by device.
+    Groups,
+}
+
+pub(super) fn computer_layout(activity: bool, organization: SidebarOrganization) -> ComputerLayout {
+    match organization {
+        _ if activity => ComputerLayout::OneList,
+        SidebarOrganization::ByProject => ComputerLayout::Projects,
+        SidebarOrganization::ByDevice => ComputerLayout::Groups,
+        SidebarOrganization::InOneList => ComputerLayout::OneList,
+    }
+}
+
+/// A row names its computer only when the list holds chats from more than
+/// one computer. `listed` is how many chats each computer lists.
+pub(super) fn rows_name_computers(listed: impl IntoIterator<Item = usize>) -> bool {
+    listed.into_iter().filter(|count| *count > 0).count() > 1
 }
 
 pub(super) fn project_filter_id(space: &zuse_protocol::Space) -> String {
@@ -99,6 +125,17 @@ impl Shell {
                 {
                     return None;
                 }
+                let often_offline = self
+                    .computers
+                    .iter()
+                    .find(|computer| computer.key == source.key)
+                    .is_some_and(|computer| computer.often_offline());
+                let projects = state
+                    .spaces
+                    .iter()
+                    .filter(|space| &space.device_id == device)
+                    .map(shared_project_key)
+                    .collect();
                 Some(crate::pickers::ComputerChoice {
                     key: source.key.clone(),
                     device_id: device.clone(),
@@ -111,6 +148,8 @@ impl Shell {
                             .to_owned()
                     },
                     online: matches!(state.connection, ConnectionStatus::Ready),
+                    often_offline,
+                    projects,
                 })
             })
             .collect()
@@ -212,21 +251,45 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let project = shared_project_key(&space);
-        let mut sources = self.computer_sources(cx);
-        sources.sort_by_key(|source| {
-            source.state.read(cx).local_device_id.as_deref() != Some(space.device_id.as_str())
-        });
-        let destination = sources.into_iter().find_map(|source| {
-            let state = source.state.read(cx);
-            state
-                .spaces
-                .iter()
-                .find(|own| {
+        // Every computer holding the project, this computer first; the new
+        // chat goes to the project's default computer (see `run_on`).
+        let holders: Vec<_> = self
+            .computer_sources(cx)
+            .into_iter()
+            .filter_map(|source| {
+                let state = source.state.read(cx);
+                let own = state.spaces.iter().find(|own| {
                     Some(own.device_id.as_str()) == state.local_device_id.as_deref()
                         && shared_project_key(own) == project
-                })
-                .map(|own| (source.key.clone(), own.id.clone()))
-        });
+                })?;
+                let candidate = crate::computers::run_on::Candidate {
+                    key: source.key.clone(),
+                    device: state.local_device_id.clone(),
+                    online: crate::computers::Health::of(state)
+                        == crate::computers::Health::Connected,
+                    often_offline: self
+                        .computers
+                        .iter()
+                        .find(|computer| computer.key == source.key)
+                        .is_some_and(|computer| computer.often_offline()),
+                };
+                Some((candidate, own.id.clone()))
+            })
+            .collect();
+        let last = self
+            .composer
+            .read(cx)
+            .pickers()
+            .read(cx)
+            .last_computer_for(&project);
+        let candidates: Vec<_> = holders.iter().map(|(c, _)| c.clone()).collect();
+        let destination = crate::computers::run_on::default_for(&candidates, last.as_deref())
+            .and_then(|run_on| {
+                holders
+                    .iter()
+                    .find(|(candidate, _)| candidate.key == run_on.key)
+                    .map(|(candidate, space)| (candidate.key.clone(), space.clone()))
+            });
         if let Some((key, space)) = destination {
             if let Some(from) = from {
                 self.open_computer_canvas(key, Some(project), from, cx);
@@ -545,6 +608,95 @@ impl Shell {
         }
     }
 
+    /// The surface of the other computer whose chat is in front, if any.
+    pub(super) fn front_surface(&self) -> Option<Entity<Shell>> {
+        if self.sidebar_owner.is_some() {
+            return None;
+        }
+        self.computers.focused().map(|remote| remote.shell.clone())
+    }
+
+    /// The chat page with another computer's chat in front: that computer's
+    /// surface (conversation, its tabs and side panels, built on its own
+    /// engine) beneath this window's sidebar, controls and dialogs.
+    pub(super) fn render_surface_page(
+        &mut self,
+        surface: Entity<Shell>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let sidebar_width = self.sidebar_now();
+        surface.update(cx, |surface, _| {
+            surface.surface_sidebar.set(Some(sidebar_width))
+        });
+        let sidebar = self.render_sidebar(cx);
+        let gutter = self.workspace_gutter();
+        let handle = (sidebar_width > 0.5).then(|| {
+            self.resize_handle(
+                "sidebar-resize",
+                PaneResizeKind::Sidebar,
+                || SidebarResize,
+                |shell, cx| shell.reset_panel_widths(PaneResizeKind::Sidebar, cx),
+                cx,
+            )
+            .left(px(-PANE_RESIZE_HITBOX_HALF_WIDTH))
+        });
+        let seam = div()
+            .w(px(gutter))
+            .h_full()
+            .flex_none()
+            .relative()
+            .children(handle);
+        let voice_stage = self.render_voice_stage(window, cx);
+        let overlays = self.render_overlays(window.viewport_size(), window, cx);
+        div()
+            .size_full()
+            .relative()
+            .child(
+                div()
+                    .id("computer-surface")
+                    .debug_selector(|| "computer-surface".into())
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .child(surface),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .h_full()
+                    .flex()
+                    .flex_row()
+                    .child(sidebar)
+                    .child(seam),
+            )
+            .children(voice_stage)
+            .when(gutter == 0. || sidebar_width < 1., |view| {
+                view.child(self.render_titlebar_cluster(cx))
+                    .children(self.render_sidebar_options_titlebar(cx))
+            })
+            .child(self.workspace_sidebar_header(cx))
+            .children(overlays)
+    }
+
+    /// Record another computer's chat in front in this window's history, so
+    /// Back and Forward cross computers. This computer's chats record
+    /// themselves as they open.
+    pub(super) fn record_front_history(&mut self, cx: &App) {
+        if self.sidebar_owner.is_some()
+            || self.computers.focused().is_none()
+            || !matches!(self.route, Route::Chat)
+        {
+            return;
+        }
+        if let Some(front) = self.computers.front(cx) {
+            self.nav.push(NavEntry::ComputerChat(front));
+        }
+    }
+
     pub(super) fn navigate_computer_chat(
         &mut self,
         forward: bool,
@@ -697,10 +849,19 @@ impl Shell {
         Some(thread_search::rank(ranked, limit))
     }
 
+    /// How the sidebar lists chats once there is more than one computer.
+    fn computer_layout(&self) -> ComputerLayout {
+        computer_layout(self.sidebar_activity(), self.settings.sidebar_organization)
+    }
+
     /// The multi-computer sidebar groups projects across computers.
     fn shared_project_layout(&self) -> bool {
-        !self.sidebar_activity()
-            && self.settings.sidebar_organization == SidebarOrganization::ByProject
+        self.computer_layout() == ComputerLayout::Projects
+    }
+
+    /// Every computer's chats share one list.
+    fn one_computer_list(&self) -> bool {
+        self.computer_layout() == ComputerLayout::OneList
     }
 
     /// Every row a jump or cycle reaches across computers, top to bottom,
@@ -738,7 +899,7 @@ impl Shell {
                 &keep,
             ));
         }
-        if self.sidebar_activity() {
+        if self.one_computer_list() {
             let entries = std::iter::once((None, self))
                 .chain(
                     self.computers
@@ -1168,6 +1329,7 @@ impl Shell {
         let shared_scroll = self.sidebar_scroll.clone();
         let shell = cx.new(|cx| {
             let mut shell = Shell::new(state.clone(), boot, cx);
+            shell.computer_key = key.clone();
             shell.follow_sidebar_owner(owner, shared_sidebar, shared_scroll);
             shell
         });
@@ -1323,7 +1485,7 @@ impl Shell {
                 shell.pull_settings(cx);
                 shell.settings.sidebar_layout = layout;
                 shell.settings.sidebar_show_working = self.settings.sidebar_show_working;
-                if self.sidebar_activity() {
+                if self.one_computer_list() {
                     shell.settings.sidebar_collapsed_shelves =
                         self.settings.sidebar_collapsed_shelves.clone();
                     shell.pinned_open = self.pinned_open;
@@ -1478,16 +1640,65 @@ impl Shell {
             .into_any_element()
     }
 
+    /// The name a row uses for its computer: the computer's own device name,
+    /// else its label.
+    fn computer_row_label(shell: &Shell, fallback: &str, cx: &App) -> String {
+        let state = shell.state.read(cx);
+        state
+            .local_device_id
+            .as_deref()
+            .and_then(|device| state.device_name(device))
+            .unwrap_or(fallback)
+            .to_owned()
+    }
+
+    /// Rows name their computer only while the list holds chats from more
+    /// than one computer and does not already group them by computer.
+    fn sync_row_computer_names(&mut self, cx: &mut Context<Self>) {
+        let now = Utc::now();
+        let filter = self.settings.space_filter.clone();
+        let shells = std::iter::once(self as &Shell)
+            .chain(
+                self.computers
+                    .remote()
+                    .iter()
+                    .filter(|remote| !remote.removed)
+                    .map(|remote| remote.shell.read(cx)),
+            )
+            .collect::<Vec<_>>();
+        let names = self.computer_layout() != ComputerLayout::Groups
+            && rows_name_computers(shells.iter().map(|shell| {
+                let state = shell.state.read(cx);
+                shell
+                    .computer_sidebar_chats(state, now, filter.as_deref(), cx)
+                    .len()
+            }));
+        let local = names.then(|| Self::computer_row_label(self, "This computer", cx));
+        self.row_computer = local;
+        let remotes: Vec<_> = self
+            .computers
+            .remote()
+            .iter()
+            .map(|remote| (remote.shell.clone(), remote.label.clone()))
+            .collect();
+        for (shell, label) in remotes {
+            shell.update(cx, |shell, cx| {
+                shell.row_computer = names.then(|| Self::computer_row_label(shell, &label, cx));
+            });
+        }
+    }
+
     pub(super) fn render_multi_computer_sidebar(
         &mut self,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.sync_computer_sidebar_layout(cx);
+        self.sync_row_computer_names(cx);
         if self.shared_project_layout() {
             return self.render_shared_projects(theme, cx);
         }
-        let groups = if self.sidebar_activity() {
+        let groups = if self.one_computer_list() {
             vec![self.render_shared_activity(theme, cx)]
         } else {
             self.render_computer_groups(theme, cx)

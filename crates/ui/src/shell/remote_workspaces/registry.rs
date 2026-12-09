@@ -59,6 +59,7 @@ impl Shell {
                 continue;
             };
             let active = self.computers.focus();
+            let saved_offline = saved.snapshot.seen_at.is_some();
             self.open_remote_workspace(target, cx);
             if let Some(workspace) = self
                 .computers
@@ -82,6 +83,14 @@ impl Shell {
                         cx.notify();
                     });
                 });
+            }
+            if saved_offline
+                && let Some(remote) = self
+                    .computers
+                    .position(&saved.key)
+                    .and_then(|index| self.computers.remote_mut(index))
+            {
+                remote.offline_drops = remote.offline_drops.max(1);
             }
             if self.computers.saved.active.as_deref() != Some(saved.key.as_str()) {
                 self.computers.set_focus(active);

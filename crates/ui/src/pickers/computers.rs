@@ -7,6 +7,11 @@ pub(crate) struct ComputerChoice {
     pub device_id: String,
     pub label: String,
     pub online: bool,
+    /// It goes offline now and then; never picked on its own.
+    pub often_offline: bool,
+    /// The projects it holds, by repository identity
+    /// (`remote_workspaces::shared_project_key`).
+    pub projects: Vec<String>,
 }
 
 pub(crate) struct ComputerPicked(pub String);

@@ -84,6 +84,7 @@ use crate::popover::{self, Loadable, MenuKey};
 use crate::settings::composer::{ComposerDefaults, NewChatDestination};
 use crate::state::{AppState, EngineHandle};
 use crate::theme::Theme;
+use crate::tooltip::TooltipExt as _;
 
 /// Dev/testing knob: `ZUSE_SLOW_CATALOG_MS=<ms>` delays every harness and
 /// model catalog result app-side — the chip/tab/list loading states are
@@ -2863,6 +2864,10 @@ impl Pickers {
         });
         self.remember_target(cx);
         self.close(cx);
+        // The project's chats run where it was last used, even offline.
+        if let Some(computer) = self.default_computer_elsewhere(cx) {
+            cx.emit(ComputerPicked(computer));
+        }
     }
 
     fn pick_no_project(&mut self, cx: &mut Context<Self>) {
@@ -2908,11 +2913,108 @@ impl Pickers {
         }
     }
 
+    /// The selected project's repository identity, matched across computers.
+    fn selected_project_key(&self, cx: &App) -> Option<String> {
+        let state = self.state.read(cx);
+        if state.cloud_project.is_some() {
+            return None;
+        }
+        state
+            .selected_space_row()
+            .map(crate::shell::shared_project_key)
+    }
+
+    /// The computers a new chat for the selected project can run on, this
+    /// computer first (see [`crate::computers::run_on`]).
+    pub(crate) fn run_on_candidates(&self, cx: &App) -> Vec<crate::computers::run_on::Candidate> {
+        use crate::computers::run_on::Candidate;
+        let state = self.state.read(cx);
+        let now = chrono::Utc::now();
+        self.device_rows(cx)
+            .into_iter()
+            .map(|row| {
+                let computer = self.computers.iter().find(|c| c.device_id == row.device_id);
+                Candidate {
+                    key: row
+                        .computer
+                        .clone()
+                        .unwrap_or_else(|| row.device_id.clone()),
+                    device: Some(row.device_id.clone()),
+                    online: computer.map_or_else(
+                        || {
+                            state.local_device_id.as_deref() == Some(row.device_id.as_str())
+                                && !state.computer_offline()
+                                || state.device_online(&row.device_id, now)
+                        },
+                        |c| c.online,
+                    ),
+                    often_offline: computer.is_some_and(|c| c.often_offline),
+                }
+            })
+            .collect()
+    }
+
+    /// The selected project is on one computer only: nothing to choose.
+    fn project_on_one_computer(&self, cx: &App) -> bool {
+        self.selected_project_key(cx).is_some() && self.device_rows(cx).len() <= 1
+    }
+
+    /// The computer (device id) last used for a project, by repository identity.
+    pub(crate) fn last_computer_for(&self, project: &str) -> Option<String> {
+        self.defaults.computer_by_project.get(project).cloned()
+    }
+
+    /// The computer last used for the selected project, by device id.
+    fn last_computer_for_project(&self, cx: &App) -> Option<String> {
+        let project = self.selected_project_key(cx)?;
+        self.defaults.computer_by_project.get(&project).cloned()
+    }
+
+    /// Remember `device` as the computer last used for the selected project.
+    fn remember_project_computer(&mut self, device: String, cx: &App) {
+        let Some(project) = self.selected_project_key(cx) else {
+            return;
+        };
+        if self.defaults.computer_by_project.get(&project) == Some(&device) {
+            return;
+        }
+        // Other windows' pickers write this file too: start from what it holds.
+        self.reload_defaults();
+        self.defaults.computer_by_project.insert(project, device);
+        self.save_defaults();
+    }
+
+    /// The selected project's default computer, when it is another computer
+    /// than the one this picker's canvas is on. The caller moves the canvas
+    /// there; an offline default stays the default.
+    pub(crate) fn default_computer_elsewhere(&self, cx: &App) -> Option<String> {
+        let last = self.last_computer_for_project(cx);
+        let run_on =
+            crate::computers::run_on::default_for(&self.run_on_candidates(cx), last.as_deref())?;
+        let here = self.state.read(cx).effective_device_id();
+        let computer = self
+            .computers
+            .iter()
+            .find(|c| c.key == run_on.key || c.device_id == run_on.key)?;
+        (here.as_deref() != Some(computer.device_id.as_str())
+            && self.state.read(cx).local_device_id.as_deref() != Some(computer.device_id.as_str()))
+        .then(|| computer.key.clone())
+    }
+
     /// Every known computer, keeping a matching project checkout when present.
     fn device_rows(&self, cx: &App) -> Vec<DeviceRow> {
         let mut rows = self.engine_device_rows(cx);
         let local = self.state.read(cx).local_device_id.as_deref();
+        let project = self.selected_project_key(cx);
         for computer in &self.computers {
+            // For a project, only the computers holding it can take the chat.
+            if local != Some(computer.device_id.as_str())
+                && project
+                    .as_ref()
+                    .is_some_and(|project| !computer.projects.contains(project))
+            {
+                continue;
+            }
             if local == Some(computer.device_id.as_str()) {
                 if !rows.iter().any(|row| row.device_id == computer.device_id) {
                     rows.push(DeviceRow {
@@ -3027,6 +3129,7 @@ impl Pickers {
     /// A device row picks the project's checkout there, or — without a
     /// project — the device itself.
     fn pick_device_row(&mut self, row: DeviceRow, cx: &mut Context<Self>) {
+        self.remember_project_computer(row.device_id.clone(), cx);
         if let Some(computer) = row.computer {
             self.dismiss(cx);
             cx.emit(ComputerPicked(computer));
@@ -3827,6 +3930,11 @@ impl Pickers {
             );
             offline = false;
         }
+        let chip_tip = if offline {
+            crate::computers::run_on::offline_note(&device_label)
+        } else {
+            format!("Run on {device_label}")
+        };
         let device_chip = self
             .tray_chip(
                 PickerKind::Device,
@@ -3841,6 +3949,7 @@ impl Pickers {
                 cx,
             )
             .when(offline, |el| el.text_color(theme.warning.opacity(0.8)))
+            .tip(chip_tip)
             .debug_selector(|| "picker-device".into());
         let show_device_chip =
             self.shows_device_chip(zuse_viewport::cloud_gate::remote_enabled(), cx);
@@ -3888,7 +3997,9 @@ impl Pickers {
     /// doesn't wait for a picker to open, and until they arrive a
     /// subscriber's GitHub project already counts as able to use Cloud.
     fn shows_device_chip(&mut self, remote: bool, cx: &mut Context<Self>) -> bool {
-        if remote || self.state.read(cx).cloud_project.is_some() {
+        if self.state.read(cx).cloud_project.is_some()
+            || (remote && !self.project_on_one_computer(cx))
+        {
             return true;
         }
         self.ensure_cloud(cx);

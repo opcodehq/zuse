@@ -633,6 +633,47 @@ mod tests {
         });
     }
 
+    /// An offline computer's chat keeps what was written and sends nothing,
+    /// even while its engine is still attached and reconnecting; the tray
+    /// says the computer is offline instead of a failure notice.
+    #[gpui::test]
+    fn an_offline_computer_keeps_the_draft_and_does_not_send(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let (send, mut requests) = tokio::sync::mpsc::channel(4);
+        let (_reply, receive) = tokio::sync::mpsc::channel(1);
+        let engine =
+            crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, receive));
+        let state = cx.new(|_| {
+            let mut state = crate::state::AppState::new();
+            state.set_test_engine(engine);
+            state.remote_reconnecting = true;
+            state.local_device_id = Some("desk".into());
+            state
+        });
+        let composer = cx.new(|cx| Composer::new(state.clone(), cx));
+        composer.update(cx, |c, cx| {
+            // A new chat on the offline computer.
+            c.input.update(cx, |input, cx| {
+                input.set_text("finish the release notes", cx)
+            });
+            assert!(!c.send("finish the release notes".into(), false, false, false, cx));
+            assert_eq!(c.input.read(cx).text(), "finish the release notes");
+            assert_eq!(c.visible_failure(), None, "the tray already says why");
+        });
+        assert!(requests.try_recv().is_err(), "nothing reached the engine");
+        let name = state.read_with(cx, |state, _| {
+            super::super::tray::offline_computer_name(state)
+        });
+        assert_eq!(
+            crate::computers::run_on::offline_note(&name),
+            "This computer is offline"
+        );
+    }
+
     #[gpui::test]
     fn a_returned_draft_never_overwrites_a_newer_one(cx: &mut gpui::TestAppContext) {
         let state = cx.new(|_| crate::state::AppState::new());

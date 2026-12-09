@@ -1120,7 +1120,11 @@ impl Composer {
             let pill = match state.computer_refusal() {
                 Some(reason) => TrayPill::new("tray-device-offline", "Couldn't connect")
                     .subtitle(reason.to_owned()),
-                None => TrayPill::new("tray-device-offline", "Device offline"),
+                None => TrayPill::new(
+                    "tray-device-offline",
+                    crate::computers::run_on::offline_note(&offline_computer_name(state)),
+                )
+                .subtitle(crate::computers::run_on::KEEPS_DRAFT),
             };
             return Some(pill.glyph(icons::WIFI_OFF).action(action));
         }
@@ -3444,4 +3448,14 @@ mod tests {
             text: text.into(),
         }
     }
+}
+
+/// What an offline computer's tray row calls it: its own device name.
+pub(crate) fn offline_computer_name(state: &crate::state::AppState) -> String {
+    state
+        .local_device_id
+        .as_deref()
+        .and_then(|device| state.device_name(device))
+        .unwrap_or("This computer")
+        .to_owned()
 }
