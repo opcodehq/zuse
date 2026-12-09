@@ -133,12 +133,13 @@ impl Shell {
                     .iter()
                     .find(|computer| computer.key == source.key)
                     .is_some_and(|computer| computer.often_offline());
-                let projects = state
+                let project_names: Vec<(String, String)> = state
                     .spaces
                     .iter()
                     .filter(|space| &space.device_id == device)
-                    .map(shared_project_key)
+                    .map(|space| (shared_project_key(space), space.display_name().to_string()))
                     .collect();
+                let projects = project_names.iter().map(|(key, _)| key.clone()).collect();
                 Some(crate::pickers::ComputerChoice {
                     key: source.key.clone(),
                     device_id: device.clone(),
@@ -153,6 +154,7 @@ impl Shell {
                     online: matches!(state.connection, ConnectionStatus::Ready),
                     often_offline,
                     projects,
+                    project_names,
                 })
             })
             .collect()
@@ -1325,6 +1327,7 @@ impl Shell {
         boot.target = Some(crate::state::RemoteTarget::Routes(routes));
         let state = cx.new(|cx| {
             let mut state = AppState::new();
+            state.computer_label = Some(label.clone());
             state.watch_clock_transitions(cx);
             state
         });
@@ -2549,6 +2552,54 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(prompt(&root, cx), "Carry this prompt");
         root.update(cx, |root, cx| assert!(!root.undo_sidebar_change(cx)));
+    }
+
+    /// Under one heading per computer, a computer's own chats get no second
+    /// heading naming its device, and the open chat's title row names its
+    /// computer.
+    #[gpui::test]
+    fn computer_groups_name_each_computer_once(cx: &mut TestAppContext) {
+        let (_dir, _runtime, _, root, mut cx) = saved_computers_fixture(cx);
+        let _guard = _runtime.enter();
+        let cx = &mut cx;
+        let server = root.read_with(cx, |root, _| root.computers.remote()[1].surface.clone());
+        seed_server_chat(&server, cx);
+        root.update(cx, |root, cx| {
+            root.settings.sidebar_organization = SidebarOrganization::ByDevice;
+            let key = root.computers.remote()[1].key.clone();
+            let on = root.row_computer(&key).unwrap();
+            let state = on.state.read(cx);
+            let chat = state
+                .chats
+                .iter()
+                .find(|chat| chat.id == "server-chat")
+                .unwrap();
+            assert_eq!(root.sidebar_group(state, chat), None);
+            // A chat of another device keeps its device heading.
+            let mut elsewhere = chat.clone();
+            elsewhere.device_id = "studio".into();
+            assert!(root.sidebar_group(state, &elsewhere).is_some());
+        });
+        server.read_with(cx, |server, cx| {
+            assert_eq!(server.front_computer_name(cx).as_deref(), Some("Server"));
+        });
+    }
+
+    /// Settings open on the front chat's computer only while it is connected.
+    #[gpui::test]
+    fn settings_open_on_an_offline_front_computer_start_on_this_one(cx: &mut TestAppContext) {
+        let (_dir, _runtime, _, root, mut cx) = saved_computers_fixture(cx);
+        let _guard = _runtime.enter();
+        let cx = &mut cx;
+        root.update(cx, |root, cx| {
+            root.computers.set_focus(Some(1));
+            // The fixture's computers never connect.
+            root.reset_settings_target(cx);
+            assert_eq!(
+                root.settings_target,
+                super::super::settings_computers::SettingsTarget::This
+            );
+        });
     }
 
     #[gpui::test]

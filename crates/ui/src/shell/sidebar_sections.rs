@@ -28,14 +28,14 @@ impl Shell {
         } else {
             on.state.read(cx).sidebar_preferences.sections.clone()
         };
-        if !local && self.optimistic_sidebar_pins(on, cx).is_some() {
-            if let Some(pending) = self
+        if !local
+            && self.optimistic_sidebar_pins(on, cx).is_some()
+            && let Some(pending) = self
                 .rows_ref(&on.key)
                 .and_then(|rows| rows.pin_write.as_ref())
-            {
-                for change in &pending.queue {
-                    change.project_sections(&mut sections);
-                }
+        {
+            for change in &pending.queue {
+                change.project_sections(&mut sections);
             }
         }
         sections
@@ -205,9 +205,6 @@ impl Shell {
             return;
         };
         let on = &on;
-        let Some(dialog) = self.section_dialog.as_ref() else {
-            return;
-        };
         if self.active_sidebar_pin_profile_key(on, cx).as_ref() != Some(&dialog.profile) {
             self.section_dialog = None;
             cx.notify();

@@ -78,6 +78,9 @@ impl Shell {
                     state.spaces = saved.snapshot.spaces;
                     state.chats = saved.snapshot.chats;
                     state.selected_chat = saved.snapshot.selected;
+                    if state.devices.is_empty() {
+                        state.devices = saved.snapshot.devices;
+                    }
                     if let Some(cached) = cached {
                         state.show_cached_transcript(cached.entries);
                     }

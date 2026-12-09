@@ -1337,6 +1337,7 @@ impl Shell {
                 // in the environment summary.
                 .when(!on_canvas, |row| {
                     row.children(self.render_conversation_strip(cx))
+                        .children(self.render_front_computer_name(&theme, cx))
                 })
                 .into_any_element()
         });

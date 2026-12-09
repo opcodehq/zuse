@@ -103,7 +103,7 @@ mod session_handoff;
 mod session_info;
 mod settings_cloud;
 mod settings_computers;
-use computer_rows::RowComputer;
+use computer_rows::{RowComputer, offline_dot};
 pub(crate) use remote_workspaces::shared_project_key;
 pub(crate) use settings_cloud::SETUP_PROJECT_FLAG;
 mod agent_usage;
@@ -2980,11 +2980,12 @@ impl Shell {
         let computer_picker_events = cx.subscribe(
             &computer_picker,
             |this: &mut Shell, _, event: &crate::pickers::ComputerPicked, cx| {
-                let project = this
-                    .state
-                    .read(cx)
-                    .selected_space_row()
-                    .map(remote_workspaces::shared_project_key);
+                let project = event.1.clone().or_else(|| {
+                    this.state
+                        .read(cx)
+                        .selected_space_row()
+                        .map(remote_workspaces::shared_project_key)
+                });
                 let from = this.composer.clone();
                 this.open_computer_canvas(event.0.clone(), project, from, cx);
             },
@@ -6809,7 +6810,7 @@ impl Shell {
             self.settings_focus_pending = true;
             self.settings_return_route = self.route;
             // Settings open on the computer of the chat in front.
-            self.reset_settings_target();
+            self.reset_settings_target(cx);
         }
         self.set_route(Route::Settings(section), cx);
         self.remember_settings_section(section, cx);
@@ -9666,7 +9667,7 @@ impl Shell {
         settings::widgets::set_sidebar_width(sidebar_width, cx);
         let nav = self.render_settings_nav(section, &theme, window, cx);
         // Settings that live on a computer say which one they edit.
-        let picker = self.render_settings_computer_picker(section, cx);
+        let picker = self.render_settings_computer_picker(section, window, cx);
         let outlet = self.settings_outlet(section, window, cx);
         let outlet = match picker {
             Some(picker) => div()
@@ -10037,12 +10038,17 @@ impl Shell {
             .map(str::to_owned);
         let pr_device = chat.map(|chat| chat.device_id.clone());
         let diff_stat = sidebar.then(|| self.linked_pr_diff_stat(&id, cx)).flatten();
-        // A connected shell calls its own engine local. The sidebar describes
-        // location relative to the computer displaying the shared list.
+        // The sidebar describes location relative to this computer: every
+        // chat of another computer runs elsewhere.
         let remote = chat.is_some_and(|chat| {
-            self.sidebar_owner.is_some()
-                || state.local_device_id.as_deref() != Some(chat.device_id.as_str())
+            !on.is_local() || state.local_device_id.as_deref() != Some(chat.device_id.as_str())
         });
+        // In a list naming several computers, an offline one's rows say so.
+        let computer_offline = on.name.is_some()
+            && matches!(
+                crate::computers::Health::of(state),
+                crate::computers::Health::Offline | crate::computers::Health::Blocked(_)
+            );
         // A cloud task row opens its account conversation. Pending launches
         // have no workspace yet, and organization tasks have no restore list.
         let row = RowId::parse(&id);
@@ -10994,10 +11000,13 @@ impl Shell {
                             .items_center()
                             .gap(px(6.0))
                             .children(repo_avatar)
+                            .children(computer_offline.then(|| offline_dot(&row_id, theme)))
                             .child(sidebar_faded_label(
                                 format!("chat-device-{content_id}").into(),
                                 true,
-                                div().child(space_name),
+                                div()
+                                    .when(computer_offline, |label| label.opacity(0.6))
+                                    .child(space_name),
                             )),
                     )
                     .children(change_request.clone().map(|summary| {
@@ -11084,10 +11093,12 @@ impl Shell {
                             .flex_row()
                             .items_center()
                             .gap(px(Theme::SPACE_SM))
+                            .children(computer_offline.then(|| offline_dot(&row_id, theme)))
                             .child(sidebar_faded_label(
                                 format!("chat-device-{content_id}").into(),
                                 true,
                                 div()
+                                    .when(computer_offline, |label| label.opacity(0.6))
                                     .text_size(crate::typography::text_xs())
                                     .line_height(px(14.0))
                                     .text_color(subline)

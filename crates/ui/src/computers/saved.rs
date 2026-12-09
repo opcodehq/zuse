@@ -51,6 +51,9 @@ pub(crate) struct Snapshot {
     pub(crate) spaces: Vec<zuse_protocol::Space>,
     pub(crate) chats: Vec<zuse_protocol::Chat>,
     pub(crate) selected: Option<String>,
+    /// The devices it knew, so an offline computer's rows keep their names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) devices: Vec<zuse_protocol::Device>,
     /// When this was last live, for a computer that was offline when saved.
     /// Absent for one that was connected: it was live until the file was
     /// written (see [`Registry::saved_at`]).
@@ -516,6 +519,7 @@ impl ComputerConnection {
             spaces: state.spaces.clone(),
             chats: state.chats.clone(),
             selected: state.selected_chat.clone(),
+            devices: state.devices.clone(),
             seen_at: match super::Freshness::of(state) {
                 super::Freshness::Live => None,
                 super::Freshness::Cached { as_of } => as_of,
@@ -676,6 +680,19 @@ mod tests {
         let saved = r#"{"version":1,"active":"account:s:e","computers":[{"key":"account:s:e","label":"Desk","recipe":{"kind":"account","subject":"s","environment":"e","label":"Desk","controller":"local"},"snapshot":{"device":"d","spaces":[],"chats":[],"selected":null}}]}"#;
         let parsed: Saved = serde_json::from_str(saved).unwrap();
         assert_eq!(serde_json::to_string(&parsed).unwrap(), saved);
+    }
+
+    /// A computer offline at launch keeps its device names: they are saved
+    /// with its snapshot, so its rows never read "Unknown device".
+    #[test]
+    fn a_snapshot_keeps_its_device_names() {
+        let saved = r#"{"version":1,"active":null,"computers":[{"key":"account:s:e","label":"Studio","recipe":{"kind":"account","subject":"s","environment":"e","label":"Studio","controller":"local"},"snapshot":{"device":"d","spaces":[],"chats":[],"selected":null,"devices":[{"id":"d","name":"Studio","platform":"macos","lastSeenAt":null}]}}]}"#;
+        let parsed: Saved = serde_json::from_str(saved).unwrap();
+        let snapshot = &parsed.computers[0].snapshot;
+        assert_eq!(snapshot.devices.len(), 1);
+        assert_eq!(snapshot.devices[0].name, "Studio");
+        let again: Saved = serde_json::from_str(&serde_json::to_string(&parsed).unwrap()).unwrap();
+        assert_eq!(again.computers[0].snapshot.devices[0].id, "d");
     }
 
     /// Files written before chats carried a computer id still say which chat

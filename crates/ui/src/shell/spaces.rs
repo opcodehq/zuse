@@ -3905,6 +3905,14 @@ impl Shell {
         chat: &zuse_protocol::Chat,
     ) -> Option<(String, String)> {
         match self.settings.sidebar_organization {
+            // Under one heading per computer, a computer's own chats need no
+            // second heading naming its device.
+            SidebarOrganization::ByDevice
+                if !self.computers.remote().is_empty()
+                    && state.local_device_id.as_deref() == Some(chat.device_id.as_str()) =>
+            {
+                None
+            }
             SidebarOrganization::ByDevice => Some((
                 chat.device_id.clone(),
                 state

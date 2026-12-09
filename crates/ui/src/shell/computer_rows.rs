@@ -27,6 +27,21 @@ impl RowComputer {
     }
 }
 
+/// The small mark before an offline computer's row details.
+pub(super) fn offline_dot(row_id: &str, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(SharedString::from(format!("{row_id}-offline")))
+        .debug_selector({
+            let row_id = row_id.to_owned();
+            move || format!("chat-offline-{row_id}")
+        })
+        .flex_none()
+        .size(px(5.0))
+        .rounded_full()
+        .bg(theme.text_muted.opacity(0.7))
+        .aria_label("Its computer is offline")
+}
+
 /// What the sidebar keeps for one computer's rows between frames.
 #[derive(Default)]
 pub(super) struct ComputerRows {
@@ -143,11 +158,9 @@ impl Shell {
         } else {
             self.computers.position(&on.key)
         };
-        if on.is_local() || focus.is_some() {
-            if self.computers.focus() != focus {
-                self.computers.set_focus(focus);
-                cx.notify();
-            }
+        if (on.is_local() || focus.is_some()) && self.computers.focus() != focus {
+            self.computers.set_focus(focus);
+            cx.notify();
         }
     }
 
@@ -181,6 +194,41 @@ impl Shell {
 }
 
 impl Shell {
+    /// The computer the open chat runs on, named beside its title once
+    /// there is more than one computer.
+    pub(super) fn front_computer_name(&self, cx: &App) -> Option<String> {
+        if self.sidebar_owner.is_none() && self.computers.remote().is_empty() {
+            return None;
+        }
+        let state = self.state.read(cx);
+        state.selected_chat.as_ref()?;
+        if self.computer_key == crate::computers::LOCAL {
+            return Some("This computer".into());
+        }
+        let device = state.local_device_id.as_deref();
+        Some(
+            device
+                .and_then(|device| state.device_name(device))
+                .or(state.computer_label.as_deref())
+                .unwrap_or("Another computer")
+                .to_owned(),
+        )
+    }
+
+    pub(super) fn render_front_computer_name(&self, theme: &Theme, cx: &App) -> Option<AnyElement> {
+        let name = self.front_computer_name(cx)?;
+        Some(
+            div()
+                .id("front-computer-name")
+                .debug_selector(|| "front-computer-name".into())
+                .flex_none()
+                .text_size(crate::typography::text_xs())
+                .text_color(theme.text_muted)
+                .child(name)
+                .into_any_element(),
+        )
+    }
+
     /// Run a chat action where `on`'s chats live: this shell for this
     /// computer, that computer's surface for another.
     pub(super) fn on_chat_surface(

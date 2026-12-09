@@ -10284,6 +10284,11 @@ impl Composer {
         if !back {
             return;
         }
+        // Back, but its chat's configuration is still being read again:
+        // keep holding until the message can go as written.
+        if self.pending_held_send(cx).is_some() && self.send_block(cx) == Some(None) {
+            return;
+        }
         let pending = self.pending_held_send(cx).is_some();
         self.held_send = None;
         if pending {
@@ -10302,14 +10307,17 @@ impl Composer {
                     && state.chat_host_supports(chat, capability)
             })
         };
+        // An offline computer's chat keeps its draft: nothing sends until the
+        // computer is back, even over a reconnecting engine. The message is
+        // held, and what it needs from the computer (the chat's confirmed
+        // access, its references support) is checked again when it goes.
+        let offline = state.computer_offline();
         Target::Engine {
             new: chat.is_none(),
             archived: state.selected_chat_row().is_some_and(|chat| chat.archived),
-            access_unconfirmed: self.permission_blocked(cx),
-            references: self.reference_delivery_supported(cx),
-            // An offline computer's chat keeps its draft: nothing sends
-            // until the computer is back, even over a reconnecting engine.
-            connected: engine.is_some() && !state.computer_offline(),
+            access_unconfirmed: !offline && self.permission_blocked(cx),
+            references: offline || self.reference_delivery_supported(cx),
+            connected: engine.is_some() && !offline,
             queues: queues(capabilities::MESSAGE_QUEUE_V1),
             queues_files: queues(capabilities::MESSAGE_QUEUE_ATTACHMENTS_V1),
         }
@@ -10378,7 +10386,12 @@ impl Composer {
         // A cloud task needs no configuration read from its (perhaps sleeping)
         // computer, but an access change still saving must land first, or the
         // message could carry the previous mode.
-        if state.configuration_blocked()
+        // An offline computer's chat holds the message instead: losing the
+        // connection drops the chat's confirmed configuration, and it is read
+        // again before the held message goes (see `release_held_send`).
+        let held_offline = state.computer_offline() && !self.native_cloud_task();
+        if !held_offline
+            && state.configuration_blocked()
             && (!self.native_cloud_task() || state.configuration_write_unsettled())
         {
             return Some(None);

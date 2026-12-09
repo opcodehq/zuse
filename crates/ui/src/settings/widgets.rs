@@ -848,6 +848,18 @@ const SWITCH_THUMB_WIDTH: f32 = 14.0;
 /// Zuse’s 32 by 20 switch with its 14px sliding thumb.
 /// The caller owns activation and accessibility; only the thumb interpolates.
 pub fn toggle_switch(theme: &Theme, on: bool, key: impl Into<SharedString>) -> gpui::Div {
+    toggle_switch_mixed(theme, on, false, key)
+}
+
+/// [`toggle_switch`] that can also be neither: `mixed` draws a neutral
+/// track with the thumb in the middle, for a value that differs between the
+/// computers it edits. A press then sets `!on` everywhere.
+pub fn toggle_switch_mixed(
+    theme: &Theme,
+    on: bool,
+    mixed: bool,
+    key: impl Into<SharedString>,
+) -> gpui::Div {
     let key: SharedString = key.into();
     div()
         .flex_none()
@@ -855,7 +867,8 @@ pub fn toggle_switch(theme: &Theme, on: bool, key: impl Into<SharedString>) -> g
         .h(px(SWITCH_HEIGHT))
         .child(SwitchVisual {
             theme: theme.clone(),
-            on,
+            on: on && !mixed,
+            mixed,
             key: format!("settings-switch-{key}").into(),
         })
 }
@@ -864,6 +877,7 @@ pub fn toggle_switch(theme: &Theme, on: bool, key: impl Into<SharedString>) -> g
 struct SwitchVisual {
     theme: Theme,
     on: bool,
+    mixed: bool,
     key: SharedString,
 }
 
@@ -883,7 +897,13 @@ impl SwitchTravel {
 impl RenderOnce for SwitchVisual {
     fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
         let now = std::time::Instant::now();
-        let target = if self.on { 1.0 } else { 0.0 };
+        let target = if self.mixed {
+            0.5
+        } else if self.on {
+            1.0
+        } else {
+            0.0
+        };
         let reduced = crate::motion::reduced_motion(cx);
         let position = window.with_global_id(self.key.into(), |id, window| {
             window.with_element_state(id, |previous: Option<SwitchTravel>, _| {
@@ -1183,6 +1203,7 @@ pub struct SelectOption {
     label: SharedString,
     leading: Option<Rc<dyn Fn() -> AnyElement>>,
     detail: Option<SharedString>,
+    note: Option<SharedString>,
 }
 
 impl SelectOption {
@@ -1191,6 +1212,7 @@ impl SelectOption {
             label: label.into(),
             leading: None,
             detail: None,
+            note: None,
         }
     }
 
@@ -1204,6 +1226,13 @@ impl SelectOption {
     /// A quiet note after the label, in the row only.
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
         self.detail = Some(detail.into());
+        self
+    }
+
+    /// A quiet second line under the label, in the row only, for a note
+    /// too long to sit beside it.
+    pub fn note(mut self, note: impl Into<SharedString>) -> Self {
+        self.note = Some(note.into());
         self
     }
 }
@@ -1455,7 +1484,21 @@ impl<V: 'static> Select<V> {
                         commit_select(view, ix, &reach, &on_select, window, cx);
                     }))
                     .children(option.leading.map(|leading| leading()))
-                    .child(div().flex_1().min_w_0().truncate().child(option.label))
+                    .child(match option.note {
+                        None => div().flex_1().min_w_0().truncate().child(option.label),
+                        Some(note) => div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().truncate().child(option.label))
+                            .child(
+                                div()
+                                    .text_size(crate::typography::text_xs())
+                                    .text_color(theme.text_muted)
+                                    .child(note),
+                            ),
+                    })
                     .when_some(option.detail, |row, detail| {
                         row.child(
                             div()
