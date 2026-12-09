@@ -200,7 +200,7 @@ impl Shell {
             RowId::Launch(_) => None,
             RowId::Chat(_) => {
                 let mut peek = local_peek(on.state.read(cx), id, status, time_ago)?;
-                if self.sidebar_owner.is_some() {
+                if !on.is_local() {
                     let state = on.state.read(cx);
                     let device = state
                         .local_device_id

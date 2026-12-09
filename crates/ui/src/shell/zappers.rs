@@ -944,6 +944,7 @@ impl Shell {
                             cx.notify();
                         }));
                     use super::slack_link::{SubmenuHost, ZAPPER_MENU_ROW_SLACK};
+                    self.slack_links.set_computer(crate::computers::LOCAL);
                     let slack = self.render_slack_trigger(
                         SubmenuHost::Zapper,
                         &zapper.coordinator_chat_id,

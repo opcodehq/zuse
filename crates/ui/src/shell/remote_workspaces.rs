@@ -2725,14 +2725,22 @@ mod tests {
             );
         });
 
-        // Rename, pin and archive, as the row's menu sends them.
+        // Rename, pin and archive, as the root's row and menu send them.
         server.update(cx, |server, cx| {
-            server.mutate(&server.own_rows(),
+            server
+                .state
+                .update(cx, |state, _| state.sidebar_preferences.synced = true)
+        });
+        root.update(cx, |root, cx| {
+            let on = root.row_computer("server").expect("the server's rows");
+            assert!(!on.is_local());
+            root.mutate(
+                &on,
                 serde_json::json!({"op": "renameChat", "chatId": "server-chat", "title": "Renamed"}),
                 cx,
             );
-            server.set_chat_pinned(&server.own_rows(), "server-chat".into(), true, cx);
-            server.archive_chat(&server.own_rows(), "server-chat".into(), cx);
+            root.set_chat_pinned(&on, "server-chat".into(), true, cx);
+            root.archive_chat(&on, "server-chat".into(), cx);
         });
         settings_redraw(cx);
         let sent = drain(&mut on_server);
@@ -2747,6 +2755,22 @@ mod tests {
             !mentions_chat(&drain(&mut on_root)),
             "nothing about the other computer's chat reaches this computer"
         );
+        // A local profile keeps pins in this app's settings: the pin is the
+        // server's, under its own profile, never this computer's.
+        root.read_with(cx, |root, cx| {
+            let on = root.row_computer("server").unwrap();
+            let profile = root.active_sidebar_pin_profile_key(&on, cx).unwrap();
+            assert_eq!(profile, "local:computer:server");
+            assert!(
+                root.raw_sidebar_pins(&on, cx)
+                    .contains(&"server-chat".to_owned())
+            );
+            assert!(
+                !root
+                    .raw_sidebar_pins(&root.own_rows(), cx)
+                    .contains(&"server-chat".to_owned())
+            );
+        });
 
         // A side panel on that chat reads through its computer too.
         cx.update(|window, cx| {
@@ -2755,6 +2779,66 @@ mod tests {
         settings_redraw(cx);
         let _ = drain(&mut on_server);
         assert!(!mentions_chat(&drain(&mut on_root)));
+    }
+
+    /// Moving the chat in front between computers keeps each computer's
+    /// own tabs and side panels as they were.
+    #[gpui::test]
+    fn switching_computers_keeps_each_ones_panels(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        cx.update(gpui_tokio::init);
+        let (_dir, root, server, cx) = composer_menu_fixture(cx);
+        seed_server_chat(&server, cx);
+        let (_on_server, _server_replies) = hold_server_engine(&server, cx);
+        let open_server = |cx: &mut gpui::VisualTestContext| {
+            root.update(cx, |root, cx| {
+                root.open_computer_chat(
+                    ComputerRow {
+                        computer: "server".into(),
+                        row: RowId::Chat("server-chat".into()),
+                    },
+                    cx,
+                )
+            });
+            settings_redraw(cx);
+        };
+        open_server(cx);
+        cx.update(|window, cx| {
+            server.update(cx, |server, cx| server.toggle_files_panel(window, cx))
+        });
+        settings_redraw(cx);
+        let shown = |shell: &Entity<Shell>, cx: &mut gpui::VisualTestContext| {
+            shell.read_with(cx, |shell, cx| shell.files_tab_shown(cx))
+        };
+        assert!(shown(&server, cx));
+        let root_before = shown(&root, cx);
+
+        // This computer in front: the server keeps its panel, and this
+        // computer's panels are as they were.
+        root.update(cx, |root, cx| {
+            let on = root.own_rows();
+            root.focus_row_computer(&on, cx);
+        });
+        settings_redraw(cx);
+        root.read_with(cx, |root, _| assert_eq!(root.computers.focus(), None));
+        assert!(shown(&server, cx));
+        assert_eq!(shown(&root, cx), root_before);
+
+        // And back.
+        open_server(cx);
+        root.read_with(cx, |root, _| assert_eq!(root.computers.focus(), Some(1)));
+        assert!(shown(&server, cx));
+        assert_eq!(shown(&root, cx), root_before);
+        server.read_with(cx, |server, cx| {
+            assert_eq!(
+                server.state.read(cx).selected_chat.as_deref(),
+                Some("server-chat")
+            );
+        });
     }
 
     #[gpui::test]

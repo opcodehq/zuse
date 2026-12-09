@@ -6580,11 +6580,12 @@ impl Shell {
     /// The Copy submenu's card: what can be copied for this chat.
     fn render_chat_copy_submenu(
         &mut self,
+        on: &RowComputer,
         chat_id: &str,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let chat = self
+        let chat = on
             .state
             .read(cx)
             .chats
@@ -6622,27 +6623,47 @@ impl Shell {
             .flex_col()
             .gap(px(2.0))
             .when(has_path, |menu| {
-                menu.child(item("chat-copy-path", "Path".into()).on_click(
-                    cx.listener(move |this, _, _, cx| this.copy_chat_path(&path_chat_id, cx)),
-                ))
+                menu.child(item("chat-copy-path", "Path".into()).on_click(cx.listener({
+                    let computer = on.key.clone();
+                    move |this, _, _, cx| {
+                        this.on_row_computer(&computer, cx, |this, on, cx| {
+                            this.copy_chat_path(on, &path_chat_id, cx)
+                        })
+                    }
+                })))
             })
             .child(
-                item("chat-copy-zuse", "Zuse conversation link".into()).on_click(cx.listener(
-                    move |this, _, _, cx| this.copy_zuse_conversation_link(&zuse_id, cx),
-                )),
+                item("chat-copy-zuse", "Zuse conversation link".into()).on_click(cx.listener({
+                    let computer = on.key.clone();
+                    move |this, _, _, cx| {
+                        this.on_row_computer(&computer, cx, |this, on, cx| {
+                            this.copy_zuse_conversation_link(on, &zuse_id, cx)
+                        })
+                    }
+                })),
             )
             .when_some(harness_link, |menu, link| {
                 menu.child(
-                    item("chat-copy-harness", link.label.into()).on_click(cx.listener(
-                        move |this, _, _, cx| this.copy_harness_conversation_link(&harness_id, cx),
-                    )),
+                    item("chat-copy-harness", link.label.into()).on_click(cx.listener({
+                        let computer = on.key.clone();
+                        move |this, _, _, cx| {
+                            this.on_row_computer(&computer, cx, |this, on, cx| {
+                                this.copy_harness_conversation_link(on, &harness_id, cx)
+                            })
+                        }
+                    })),
                 )
             })
             .when(session_id, |menu| {
                 menu.child(
-                    item("chat-copy-session", "Harness session ID".into()).on_click(cx.listener(
-                        move |this, _, _, cx| this.copy_harness_session_id(&session_chat_id, cx),
-                    )),
+                    item("chat-copy-session", "Harness session ID".into()).on_click(cx.listener({
+                        let computer = on.key.clone();
+                        move |this, _, _, cx| {
+                            this.on_row_computer(&computer, cx, |this, on, cx| {
+                                this.copy_harness_session_id(on, &session_chat_id, cx)
+                            })
+                        }
+                    })),
                 )
             })
             .child(
@@ -6659,9 +6680,14 @@ impl Shell {
             .into_any_element()
     }
 
-    fn copy_zuse_conversation_link(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+    fn copy_zuse_conversation_link(
+        &mut self,
+        on: &RowComputer,
+        chat_id: &str,
+        cx: &mut Context<Self>,
+    ) {
         let link = {
-            let state = self.state.read(cx);
+            let state = on.state.read(cx);
             let workspace = if RowId::parse(chat_id).is_cloud() {
                 state.cloud_user_id().map(|account| {
                     crate::links::cloud_workspace_locator(account, state.cloud_organization_id())
@@ -6693,8 +6719,13 @@ impl Shell {
         cx.notify();
     }
 
-    fn copy_harness_conversation_link(&mut self, chat_id: &str, cx: &mut Context<Self>) {
-        let link = self
+    fn copy_harness_conversation_link(
+        &mut self,
+        on: &RowComputer,
+        chat_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let link = on
             .state
             .read(cx)
             .chats
@@ -6713,8 +6744,8 @@ impl Shell {
         cx.notify();
     }
 
-    fn copy_harness_session_id(&mut self, chat_id: &str, cx: &mut Context<Self>) {
-        let id = self
+    fn copy_harness_session_id(&mut self, on: &RowComputer, chat_id: &str, cx: &mut Context<Self>) {
+        let id = on
             .state
             .read(cx)
             .chats
@@ -6733,8 +6764,8 @@ impl Shell {
         cx.notify();
     }
 
-    fn copy_chat_path(&mut self, chat_id: &str, cx: &mut Context<Self>) {
-        let path = self
+    fn copy_chat_path(&mut self, on: &RowComputer, chat_id: &str, cx: &mut Context<Self>) {
+        let path = on
             .state
             .read(cx)
             .chats
@@ -7629,7 +7660,7 @@ impl Shell {
         )?;
         // Local profiles on different computers can have the same chat ids;
         // their pins and drag payloads must stay scoped to their computer.
-        if self.sidebar_owner.is_some() && state.workspace_scope == Some(WorkspaceScope::Local) {
+        if !on.is_local() && state.workspace_scope == Some(WorkspaceScope::Local) {
             Some(format!(
                 "{key}:computer:{}",
                 state.local_device_id.as_deref()?
@@ -13612,9 +13643,16 @@ impl Shell {
                             self.open_rename_space(&on, project, cx);
                         }
                     }
-                    1 => self.open_project_archives(project, window, cx),
-                    2 => self.open_usage(Some(project), true, cx),
-                    3 => self.open_automations(project, cx),
+                    1 => {
+                        if let Some(on) = self.row_computer(&computer) {
+                            self.open_project_archives(&on, project, window, cx);
+                        }
+                    }
+                    2 if computer == crate::computers::LOCAL => {
+                        self.open_usage(Some(project), true, cx)
+                    }
+                    3 if computer == crate::computers::LOCAL => self.open_automations(project, cx),
+                    2 | 3 => {}
                     _ => {
                         self.close_space_menu(cx);
                         self.delete_space_confirm = Some((computer, project));
@@ -13873,7 +13911,8 @@ impl Shell {
                                     .text_color(theme.text_muted),
                             )
                             .child(SharedString::from("Archive"));
-                    let copy = self.render_chat_copy_trigger(&chat_id, copy_open, &theme, cx);
+                    let copy = self.render_chat_copy_trigger(on, &chat_id, copy_open, &theme, cx);
+                    self.slack_links.set_computer(&on.key);
                     let slack = self.render_slack_trigger(
                         slack_link::SubmenuHost::Chat,
                         &chat_id,

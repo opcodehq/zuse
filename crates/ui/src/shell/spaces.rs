@@ -6706,6 +6706,10 @@ impl Shell {
                     .text_size(crate::typography::text_xs())
             };
             let automation_id = space_id.clone();
+            let archive_computer = computer.clone();
+            // Usage and Automations are recorded and run by this computer;
+            // another computer's project offers neither.
+            let local = computer == crate::computers::LOCAL;
             let menu = popover::popover_card(&theme)
                 .w(px(184.0))
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -6747,7 +6751,9 @@ impl Shell {
                     )
                     .child(tr(cx, msg::chat::archived_chats_page_archived_chats))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_project_archives(archive_id.clone(), window, cx)
+                        if let Some(on) = this.row_computer(&archive_computer) {
+                            this.open_project_archives(&on, archive_id.clone(), window, cx)
+                        }
                     })),
                 )
                 .child(
@@ -6766,9 +6772,15 @@ impl Shell {
                             .text_color(theme.text_muted),
                     )
                     .child(tr(cx, msg::usage::usage_dashboard_usage))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_usage(Some(usage_id.clone()), true, cx)
-                    })),
+                    .when(!local, |row| {
+                        row.opacity(0.5)
+                            .tip("Usage is kept for this computer's projects")
+                    })
+                    .when(local, |row| {
+                        row.on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_usage(Some(usage_id.clone()), true, cx)
+                        }))
+                    }),
                 )
                 .child(
                     compact(popover::menu_row(
@@ -6786,9 +6798,15 @@ impl Shell {
                             .text_color(theme.text_muted),
                     )
                     .child("Automations")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_automations(automation_id.clone(), cx)
-                    })),
+                    .when(!local, |row| {
+                        row.opacity(0.5)
+                            .tip("Automations run on this computer's projects")
+                    })
+                    .when(local, |row| {
+                        row.on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_automations(automation_id.clone(), cx)
+                        }))
+                    }),
                 )
                 .child(
                     div()

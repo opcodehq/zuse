@@ -109,9 +109,24 @@ pub(super) struct SlackLinks {
     mutation: Option<Task<()>>,
     search: Option<(Entity<ComposerInput>, Subscription)>,
     scroll: gpui::ScrollHandle,
+    /// The computer whose chat the open menu is for; its engine answers.
+    /// `None` is this computer.
+    computer: Option<String>,
 }
 
 impl SlackLinks {
+    /// Point Slack requests at `computer`'s engine, the one holding the
+    /// chat whose menu is open.
+    pub(super) fn set_computer(&mut self, computer: &str) {
+        let computer = (computer != crate::computers::LOCAL).then(|| computer.to_owned());
+        if self.computer != computer {
+            self.computer = computer;
+            // Another engine may know other channels.
+            self.channels_fresh = false;
+            self.channels = Loadable::Idle;
+        }
+    }
+
     /// Keep what was loaded so the next menu shows it at once, but reload it.
     pub(super) fn menu_closed(&mut self) {
         self.fresh.clear();
@@ -408,12 +423,13 @@ impl Shell {
     /// The chat menu's Copy row and, when open, its submenu.
     pub(super) fn render_chat_copy_trigger(
         &mut self,
+        on: &RowComputer,
         chat_id: &str,
         open: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let submenu = open.then(|| self.render_chat_copy_submenu(chat_id, theme, cx));
+        let submenu = open.then(|| self.render_chat_copy_submenu(on, chat_id, theme, cx));
         self.render_submenu_trigger(
             Trigger {
                 host: SubmenuHost::Chat,
@@ -487,7 +503,13 @@ impl Shell {
         cx: &mut Context<Self>,
         apply: impl FnOnce(&mut Self, Result<serde_json::Value, String>, &mut Context<Self>) + 'static,
     ) -> Task<()> {
-        let engine = crate::computers::serving_engine(self.state.read(cx), cx);
+        let state = self
+            .slack_links
+            .computer
+            .as_deref()
+            .and_then(|key| self.row_computer(key))
+            .map_or_else(|| self.state.clone(), |on| on.state);
+        let engine = crate::computers::serving_engine(state.read(cx), cx);
         let unavailable = tr(cx, msg::shell::slack_link_unavailable);
         let job = engine.map(|engine| {
             Tokio::spawn(cx, async move {

@@ -259,10 +259,7 @@ impl Shell {
                         match action {
                             "pin" => this.set_chat_pinned(on, id.clone(), !pinned, cx),
                             "share" => {
-                                let id = id.clone();
-                                this.on_chat_surface(on, cx, move |surface, cx| {
-                                    surface.copy_zuse_conversation_link(&id, cx)
-                                });
+                                this.copy_zuse_conversation_link(on, &id, cx);
                             }
                             "new-tab" => {
                                 let id = id.clone();
