@@ -17,7 +17,7 @@ use zuse_plugins::{
 };
 use zuse_protocol::plugins::{
     MovedPlugin, PluginConnectionState, PluginRequest, PluginResponse, PluginReturnTo,
-    PluginToolRequest, is_local_server,
+    PluginToolRequest, is_local_server, plugin_name_key,
 };
 
 #[async_trait]
@@ -76,6 +76,7 @@ pub struct Plugins {
     api_origin: String,
     runtime: Arc<std::sync::RwLock<Option<Arc<dyn RuntimePlugins>>>>,
     workspace: WorkspaceHost,
+    workspace_scope: Option<(String, String)>,
     bindings: Arc<Mutex<Connection>>,
     callback: Arc<tokio::sync::Mutex<Option<crate::plugin_callback::PluginCallback>>>,
     client: Arc<tokio::sync::Mutex<Option<(String, PluginClient)>>>,
@@ -101,6 +102,7 @@ impl Plugins {
             api_origin,
             runtime: Arc::new(std::sync::RwLock::new(None)),
             workspace,
+            workspace_scope: None,
             bindings: Arc::new(Mutex::new(db)),
             callback: Arc::new(tokio::sync::Mutex::new(None)),
             client: Arc::new(tokio::sync::Mutex::new(None)),
@@ -109,6 +111,17 @@ impl Plugins {
             local: Arc::new(tokio::sync::Mutex::new(None)),
             previous: Arc::default(),
         })
+    }
+    pub fn with_workspace_scope(mut self, organization: &str, user: &str) -> Self {
+        self.workspace_scope = Some((format!("organization:{organization}"), user.to_owned()));
+        self
+    }
+    fn checked_scope(&self, subject: &str) -> Result<Option<&str>, PluginError> {
+        match &self.workspace_scope {
+            Some((tenant, user)) if user == subject => Ok(Some(tenant)),
+            Some(_) => Err(PluginError::AccountChanged),
+            None => Ok(None),
+        }
     }
     /// One store per account; switching accounts stops the previous account's servers.
     async fn local(&self, subject: &str) -> Result<Arc<LocalServers>, PluginError> {
@@ -344,6 +357,17 @@ impl Plugins {
     pub async fn request(&self, request: &PluginRequest) -> Result<PluginResponse, PluginError> {
         let cancel = self.account.session_cancellation();
         let credential = PluginCredentials::current(&self.account).await?;
+        let scope = self.checked_scope(&credential.subject)?;
+        // A workspace profile manages its workspace's plugins and the
+        // account's personal ones (listed together in its snapshot).
+        let personal = format!("personal:{}", credential.subject);
+        if !targets_local(request)
+            && request.tenant_id().is_some_and(|tenant| {
+                tenant != personal && scope.is_some_and(|expected| expected != tenant)
+            })
+        {
+            return Err(PluginError::InvalidWorkspace);
+        }
         if let Some(response) = self.local_request(request, &credential.subject).await? {
             return Ok(response);
         }
@@ -351,10 +375,13 @@ impl Plugins {
         let mut request = request.clone();
         if let PluginRequest::List { tenant_id } = &mut request {
             if tenant_id.is_none() {
-                *tenant_id = Some(selected(
-                    &self.bindings.lock().unwrap_or_else(|e| e.into_inner()),
-                    &credential.subject,
-                )?);
+                *tenant_id = Some(match scope {
+                    Some(scope) => scope.to_owned(),
+                    None => selected(
+                        &self.bindings.lock().unwrap_or_else(|e| e.into_inner()),
+                        &credential.subject,
+                    )?,
+                });
             }
         }
         if let PluginRequest::Connect { return_to, .. }
@@ -414,11 +441,22 @@ impl Plugins {
         {
             let previous = self.previous(&credential.subject, tenant_id).await;
             *moved = not_reconnected(previous, catalog, connections);
-            if *tenant_id == format!("personal:{}", credential.subject) && self.local_root.is_some()
+            if self.local_root.is_some()
+                && (*tenant_id == personal || tenant_id.starts_with("organization:"))
             {
-                // An unreadable local file hides local rows; hosted plugins stay usable.
+                // Local servers are personal: a workspace snapshot lists them
+                // with the personal tenant that manages them. An unreadable
+                // local file hides local rows; hosted plugins stay usable.
+                let workspace = *tenant_id != personal;
                 match self.local(&credential.subject).await?.snapshot().await {
-                    Ok((local_catalog, local_connections)) => {
+                    Ok((local_catalog, mut local_connections)) => {
+                        if workspace {
+                            for row in &mut local_connections {
+                                row.tenant_id = Some(personal.clone());
+                                row.can_remove = true;
+                            }
+                            shadow_workspace_rows(connections, &local_connections);
+                        }
                         catalog.splice(0..0, local_catalog);
                         connections.splice(0..0, local_connections);
                     }
@@ -529,15 +567,20 @@ impl Plugins {
         let credential = self.account.credential().await?;
         let tenant = {
             let db = self.bindings.lock().unwrap_or_else(|e| e.into_inner());
-            bind(&db, chat_id, &credential.subject)?
+            match self.checked_scope(&credential.subject)? {
+                Some(scope) => {
+                    bind_workspace_with_legacy(&db, chat_id, &credential.subject, scope, true)?
+                }
+                None => bind(&db, chat_id, &credential.subject)?,
+            }
         };
-        // Local servers join chats bound to this account's Personal workspace.
-        let local =
-            if tenant == format!("personal:{}", credential.subject) && self.local_root.is_some() {
-                Some(self.local(&credential.subject).await?)
-            } else {
-                None
-            };
+        let workspace_chat = tenant.starts_with("organization:");
+        // Local servers remain owned by this user/device, including org chats.
+        let local = if self.local_root.is_some() {
+            Some(self.local(&credential.subject).await?)
+        } else {
+            None
+        };
         let hosted = async {
             self.client(&credential.subject)
                 .await?
@@ -554,14 +597,23 @@ impl Plugins {
                 Ok(local.tools(request).await?)
             }
             PluginToolRequest::List | PluginToolRequest::Search { .. } if local.is_some() => {
-                let local = local.as_ref().map(|local| local.tools(request));
-                let (hosted, local) = tokio::join!(hosted, async {
-                    match local {
-                        Some(local) => Some(local.await),
-                        None => None,
+                let local = local.as_ref().expect("local servers");
+                let (hosted, found, names) = tokio::join!(hosted, local.tools(request), async {
+                    // Local servers are personal and win over workspace plugins
+                    // with the same name, like hosted personal plugins.
+                    if !workspace_chat {
+                        return Vec::new();
+                    }
+                    match local.snapshot().await {
+                        Ok((_, rows)) => rows
+                            .into_iter()
+                            .filter(|row| row.enabled)
+                            .map(|row| row.label)
+                            .collect(),
+                        Err(_) => Vec::new(),
                     }
                 });
-                Ok(merge(hosted, local)?)
+                Ok(merge(without_shadowed(hosted, &names), Some(found))?)
             }
             _ => Ok(hosted.await?),
         }
@@ -643,33 +695,9 @@ fn targets_local(request: &PluginRequest) -> bool {
     }
 }
 
-/// Discovery succeeds when either source answers; an error surfaces only when
-/// neither contributed a result.
-fn merge(
-    hosted: Result<serde_json::Value, PluginError>,
-    local: Option<Result<serde_json::Value, PluginError>>,
-) -> Result<serde_json::Value, PluginError> {
-    let mut results = vec![];
-    for value in [
-        hosted.as_ref().ok(),
-        local.as_ref().and_then(|r| r.as_ref().ok()),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        results.extend(value.as_array().cloned().unwrap_or_default());
-    }
-    if results.is_empty() {
-        if let Err(error) = hosted {
-            return Err(error);
-        }
-        if let Some(Err(error)) = local {
-            return Err(error);
-        }
-    }
-    Ok(serde_json::Value::Array(results))
-}
-
+/// Marks workspace rows that a personal row with the same name overrides.
+mod projection;
+use projection::{merge, shadow_workspace_rows, without_shadowed};
 /// Local servers see the user's login-shell PATH, like other launched tools.
 fn local_environment() -> BTreeMap<String, String> {
     let mut environment = local::base_environment();
@@ -691,58 +719,10 @@ fn local_environment() -> BTreeMap<String, String> {
     environment
 }
 
-fn open_bindings(root: &Path) -> anyhow::Result<Connection> {
-    let db = Connection::open(root.join("plugin-sessions.sqlite"))?;
-    db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS bindings(chat_id TEXT PRIMARY KEY, subject TEXT NOT NULL);")?;
-    let has_tenant = db
-        .prepare("PRAGMA table_info(bindings)")?
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<Result<Vec<_>, _>>()?
-        .iter()
-        .any(|name| name == "tenant");
-    if !has_tenant {
-        db.execute_batch("ALTER TABLE bindings ADD COLUMN tenant TEXT;")?;
-    }
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS preferences(subject TEXT PRIMARY KEY, tenant TEXT NOT NULL);",
-    )?;
-    Ok(db)
-}
-fn selected(db: &Connection, subject: &str) -> Result<String, PluginError> {
-    db.query_row(
-        "SELECT tenant FROM preferences WHERE subject=?1",
-        [subject],
-        |row| row.get(0),
-    )
-    .optional()
-    .map(|tenant| tenant.unwrap_or_else(|| format!("personal:{subject}")))
-    .map_err(|_| PluginError::Unavailable)
-}
-fn bind(db: &Connection, chat_id: &str, subject: &str) -> anyhow::Result<String> {
-    let selected = selected(db, subject)?;
-    // The transaction also fences independent database readers during migration.
-    let tx = db.unchecked_transaction()?;
-    tx.execute(
-        "INSERT OR IGNORE INTO bindings(chat_id,subject,tenant) VALUES (?1,?2,?3)",
-        params![chat_id, subject, selected],
-    )?;
-    let (owner, tenant): (String, Option<String>) = tx.query_row(
-        "SELECT subject,tenant FROM bindings WHERE chat_id=?1",
-        [chat_id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
-    if owner != subject {
-        return Err(PluginError::AccountChanged.into());
-    }
-    // Historical sessions used Personal. Never relabel one after a workspace switch.
-    let tenant = tenant.unwrap_or_else(|| format!("personal:{owner}"));
-    tx.execute(
-        "UPDATE bindings SET tenant=?2 WHERE chat_id=?1 AND tenant IS NULL",
-        params![chat_id, tenant],
-    )?;
-    tx.commit()?;
-    Ok(tenant)
-}
+mod bindings;
+#[cfg(test)]
+use bindings::bind_workspace;
+use bindings::{bind, bind_workspace_with_legacy, open_bindings, selected};
 struct BoundAccount {
     account: Account,
     subject: String,
@@ -897,6 +877,40 @@ mod tests {
         assert!(bind(&db, "chat-b", "user-b").is_err());
     }
     #[test]
+    fn app_workspace_overrides_preferences_without_relabeling_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open_bindings(dir.path()).unwrap();
+        db.execute(
+            "INSERT INTO preferences VALUES ('user','organization:wrong')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            bind_workspace(&db, "new", "user", "organization:active").unwrap(),
+            "organization:active"
+        );
+        assert!(bind_workspace(&db, "new", "user", "organization:other").is_err());
+        assert!(bind_workspace(&db, "new", "someone-else", "organization:active").is_err());
+        bind(&db, "historical", "user").unwrap();
+        assert!(bind_workspace(&db, "historical", "user", "organization:active").is_err());
+        db.execute("INSERT INTO bindings(chat_id,subject,tenant) VALUES('legacy-personal','user','personal:user')",[]).unwrap();
+        assert_eq!(
+            bind_workspace_with_legacy(&db, "legacy-personal", "user", "organization:active", true)
+                .unwrap(),
+            "personal:user"
+        );
+        let tenant: String = db
+            .query_row(
+                "SELECT tenant FROM bindings WHERE chat_id='legacy-personal'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tenant, "personal:user");
+        let receipts:i64=db.query_row("SELECT count(*) FROM legacy_workspace_bindings WHERE chat_id='legacy-personal' AND workspace='organization:active'",[],|r|r.get(0)).unwrap();
+        assert_eq!(receipts, 1);
+    }
+    #[test]
     fn existing_sessions_keep_workspace_and_legacy_sessions_stay_personal() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("plugin-sessions.sqlite");
@@ -905,6 +919,12 @@ mod tests {
         drop(db);
         let db = open_bindings(dir.path()).unwrap();
         assert_eq!(bind(&db, "personal-chat", "user").unwrap(), "personal:user");
+        // A chat bound to a selected workspace before plugins had owners.
+        db.execute(
+            "INSERT INTO bindings(chat_id,subject,tenant) VALUES('team-chat','user','organization:team')",
+            [],
+        )
+        .unwrap();
         db.execute(
             "INSERT INTO preferences VALUES (?1,?2)",
             params!["user", "organization:team"],
@@ -922,10 +942,8 @@ mod tests {
         drop(db);
         let db = Connection::open(path).unwrap();
         assert_eq!(bind(&db, "team-chat", "user").unwrap(), "organization:team");
-        assert_eq!(
-            bind(&db, "next-chat", "user").unwrap(),
-            "organization:other"
-        );
+        // The plugin workspace selection no longer binds new chats.
+        assert_eq!(bind(&db, "next-chat", "user").unwrap(), "personal:user");
         assert_eq!(
             bind(&db, "other-account", "other").unwrap(),
             "personal:other"
@@ -941,5 +959,40 @@ mod tests {
                 .keys()
                 .all(|key| local::base_environment().contains_key(key))
         );
+    }
+
+    #[test]
+    fn plugin_local_servers_shadow_workspace_plugins_with_the_same_name() {
+        let hosted = Ok(serde_json::json!([
+            {"address":"tools.linear.user.c1.list","plugin":"Linear","owner":"workspace"},
+            {"address":"tools.notion.user.c2.find","plugin":"Notion","owner":"workspace"},
+            {"address":"tools.linear.user.c3.list","plugin":"linear","owner":"personal"},
+            {"connectionId":"c4","label":"Files ","owner":"workspace"},
+        ]));
+        let kept = without_shadowed(hosted, &["LINEAR".into(), "files".into()]).unwrap();
+        let addresses: Vec<_> = kept
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["address"].as_str().unwrap_or_default().to_owned())
+            .collect();
+        assert_eq!(
+            addresses,
+            ["tools.notion.user.c2.find", "tools.linear.user.c3.list"]
+        );
+        let row = |label: &str, owner: &str| {
+            zuse_protocol::plugins::PluginConnection::new(
+                label.into(),
+                "p".into(),
+                label.into(),
+                owner,
+                zuse_protocol::plugins::PluginConnectionState::Connected,
+                0.,
+                true,
+            )
+        };
+        let mut rows = vec![row("Linear", "organization"), row("Notion", "organization")];
+        shadow_workspace_rows(&mut rows, &[row("linear", "user")]);
+        assert!(rows[0].shadowed && !rows[1].shadowed);
     }
 }

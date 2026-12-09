@@ -144,6 +144,22 @@ pub(crate) async fn fence_tx(
     }))
 }
 
+/// Hold the sharing policy while an incoming checkpoint still contains private history.
+pub(crate) async fn incoming_pending(
+    tx: &mut Transaction<'_, Postgres>,
+    workspace: &str,
+) -> Result<bool, ApiError> {
+    if !crate::db::schema::present_in(tx, TO_CLOUD_SCHEMA).await? {
+        return Ok(false);
+    }
+    Ok(sqlx::query_scalar(&format!(
+        "SELECT EXISTS(SELECT 1 FROM zuse_rust_chat_handoffs WHERE workspace_id=$1 AND direction='to-cloud' AND state IN {ACTIVE})"
+    ))
+    .bind(workspace)
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
 impl RuntimeControl {
     async fn handoff_schema(&self) -> Result<(), ApiError> {
         if !crate::db::schema::present(&self.pool, SCHEMA).await? {
@@ -232,6 +248,8 @@ impl RuntimeControl {
         self.handoff_schema().await?;
         self.transcript_objects.as_ref().ok_or_else(failed)?;
         let early = self.workspace_asset_authorize(id, access, true).await?;
+        crate::access::WorkspaceChat::from_row(&early)?
+            .authorize(access, crate::access::ChatOperation::Handoff)?;
         let fence = super::mailbox::destruction_fence(&early);
         let digest = self.master.digest_api(
             &format!("chat-handoff:{}", access.owner_id),
@@ -241,9 +259,13 @@ impl RuntimeControl {
         let row = self
             .workspace_asset_locked(id, access, fence, &mut tx)
             .await?;
+        if !crate::access::WorkspaceChat::from_row(&early)?.same_revision(&row)? {
+            return Err(ApiError::conflict("workspace_sharing_changed"));
+        }
         let existing: Option<Value> = sqlx::query_scalar("SELECT to_jsonb(h) FROM zuse_rust_chat_handoffs h WHERE owner_id=$1 AND idempotency_digest=$2").bind(&access.owner_id).bind(&digest).fetch_optional(&mut *tx).await?;
         if let Some(existing) = existing {
-            if existing["workspace_id"] != id
+            if existing["actor_id"] != access.actor.account_id
+                || existing["workspace_id"] != id
                 || existing["session_id"] != request.session_id.as_str()
                 || existing["destination_device_id"] != request.destination_device_id.as_str()
             {
@@ -347,10 +369,11 @@ impl RuntimeControl {
         }
         self.handoff_schema().await?;
         let row: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(h) FROM zuse_rust_chat_handoffs h WHERE handoff_id=$1 AND owner_id=$2",
+            "SELECT to_jsonb(h) FROM zuse_rust_chat_handoffs h WHERE handoff_id=$1 AND owner_id=$2 AND actor_id=$3",
         )
         .bind(handoff)
         .bind(&access.owner_id)
+        .bind(&access.actor.account_id)
         .fetch_optional(&self.pool)
         .await?
         .ok_or_else(|| ApiError::not_found(wire::NOT_FOUND))?;
@@ -743,10 +766,14 @@ impl RuntimeControl {
         let row = self
             .workspace_asset_locked(id, access, fence, &mut tx)
             .await?;
+        let chat = crate::access::WorkspaceChat::from_row(&row)?;
+        chat.authorize(access, crate::access::ChatOperation::Handoff)?;
         let existing: Option<Value> = sqlx::query_scalar("SELECT to_jsonb(h) FROM zuse_rust_chat_handoffs h WHERE owner_id=$1 AND idempotency_digest=$2").bind(&access.owner_id).bind(&digest).fetch_optional(&mut *tx).await?;
         if let Some(existing) = existing {
-            if existing["workspace_id"] != id
+            if existing["actor_id"] != access.actor.account_id
+                || existing["workspace_id"] != id
                 || existing["session_id"] != request.session_id.as_str()
+                || existing["source_device_id"] != request.source_device_id.as_str()
                 || existing["source_chat_id"] != request.source_chat_id.as_str()
                 || existing["direction"] != "to-cloud"
                 || existing["sha256"] != sha256.as_str()
@@ -755,6 +782,13 @@ impl RuntimeControl {
             }
             tx.commit().await?;
             return self.handoff_started(&existing, now);
+        }
+        if access.membership.is_some()
+            && crate::access::SharingPolicy::parse(&row["request_config"])?.shared()
+        {
+            return Err(ApiError::conflict(
+                "workspace_handoff_requires_private_chat",
+            ));
         }
         // A computer that is up says what it can do; one still starting
         // runs the newest runtime, and an older one never claims the move.

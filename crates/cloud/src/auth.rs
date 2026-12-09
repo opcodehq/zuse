@@ -57,6 +57,7 @@ const KEY_TTL: Duration = Duration::from_secs(300);
 const UNKNOWN_KID_REFETCH_FLOOR: Duration = Duration::from_secs(30);
 pub struct WorkosIdentity {
     http: reqwest::Client,
+    directory_origin: reqwest::Url,
     issuer: String,
     client_id: String,
     jwks_url: reqwest::Url,
@@ -76,6 +77,16 @@ impl WorkosIdentity {
                 .timeout(Duration::from_secs(15))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?,
+            directory_origin: {
+                #[cfg(feature = "local-acceptance")]
+                {
+                    crate::local_acceptance::directory_origin()?
+                }
+                #[cfg(not(feature = "local-acceptance"))]
+                {
+                    reqwest::Url::parse("https://api.workos.com/").unwrap()
+                }
+            },
             issuer: config.workos_issuer.clone(),
             client_id: config.workos_client_id.clone(),
             jwks_url: config.workos_jwks_url.clone(),
@@ -239,7 +250,9 @@ impl Identity for WorkosIdentity {
             .api_key
             .as_ref()
             .ok_or_else(|| ApiError::unavailable("workos_auth_not_configured"))?;
-        let mut url = reqwest::Url::parse("https://api.workos.com/user_management/users/")
+        let mut url = self
+            .directory_origin
+            .join("user_management/users/")
             .map_err(|_| ApiError::unavailable("workos_auth_unavailable"))?;
         url.path_segments_mut()
             .map_err(|_| ApiError::unavailable("workos_auth_unavailable"))?
@@ -264,7 +277,9 @@ impl Identity for WorkosIdentity {
             .api_key
             .as_ref()
             .ok_or_else(|| ApiError::unavailable("workos_auth_not_configured"))?;
-        let mut url = reqwest::Url::parse("https://api.workos.com/organizations/")
+        let mut url = self
+            .directory_origin
+            .join("organizations/")
             .map_err(|_| ApiError::unavailable("workos_auth_unavailable"))?;
         url.path_segments_mut()
             .map_err(|_| ApiError::unavailable("workos_auth_unavailable"))?
@@ -295,7 +310,9 @@ impl Identity for WorkosIdentity {
         let Some(key) = self.api_key.as_ref() else {
             return Ok(None);
         };
-        let mut url = reqwest::Url::parse("https://api.workos.com/user_management/users/")
+        let mut url = self
+            .directory_origin
+            .join("user_management/users/")
             .map_err(|_| ApiError::unavailable("workos_auth_unavailable"))?;
         url.path_segments_mut()
             .map_err(|_| ApiError::unavailable("workos_auth_unavailable"))?
@@ -325,7 +342,11 @@ impl Identity for WorkosIdentity {
             .ok_or_else(|| ApiError::unavailable("workos_auth_not_configured"))?;
         let response = self
             .http
-            .get("https://api.workos.com/user_management/organization_memberships")
+            .get(
+                self.directory_origin
+                    .join("user_management/organization_memberships")
+                    .map_err(|_| ApiError::unavailable("workos_auth_unavailable"))?,
+            )
             .query(&[
                 ("user_id", account),
                 ("organization_id", organization),
@@ -417,6 +438,7 @@ mod tests {
             axum::serve(listener, app).await.unwrap();
         });
         let identity = WorkosIdentity {
+            directory_origin: reqwest::Url::parse("https://api.workos.com/").unwrap(),
             http: reqwest::Client::new(),
             issuer: "https://api.workos.com".into(),
             client_id: "client_fixture".into(),

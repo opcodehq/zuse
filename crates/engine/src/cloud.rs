@@ -35,6 +35,18 @@ use std::{
 };
 use zuse_model::cloud::{Head, Workspace};
 
+/// A catalog row adds activity relative to the signed-in workspace member.
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogWorkspace {
+    #[serde(flatten)]
+    workspace: Workspace,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_teammate_message_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_connection_id: Option<String>,
+}
+
 /// Keep HTTP status private until an authoritative route can give it domain meaning.
 /// A refusal from the cloud service: its HTTP status and the `error` code from its JSON
 /// body, when it gave one. A conflict keeps the server's error code: "busy" is only right
@@ -244,6 +256,12 @@ fn task_rejection(code: &str) -> Option<&'static str> {
         }
         "cloud_task_model_required" | "cloud_task_agent_required" => {
             "Choose an agent and model for this task, then send again."
+        }
+        "workspace_model_connection_required_for_shared_edit" => {
+            "Connect an account for this agent in Workspace settings, or ask an owner or admin to connect one."
+        }
+        "workspace_model_personal_history_requires_new_chat" => {
+            "Start a new cloud chat with a workspace connection before sharing Edit access."
         }
         "cloud_task_model_reasoning_invalid" => {
             "That reasoning level isn't available for this model. Pick another and send again."
@@ -764,6 +782,17 @@ impl CloudApi {
             .exchange(token, path, body, organization, query, verb)
             .await?;
         if !status.is_success() {
+            // Sharing outcomes are stable codes the client acts on (refresh on a
+            // stale revision, hide controls when not the creator).
+            if path.len() == 5 && path[2] == "workspaces" && path[4] == "sharing" {
+                let error: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                if let Some(code) = error["error"]
+                    .as_str()
+                    .filter(|code| code.starts_with("chat_sharing_"))
+                {
+                    return Err(zuse_rpc::RpcError::Capability(code.to_owned()).into());
+                }
+            }
             #[cfg(not(target_arch = "wasm32"))]
             if !self.hosted
                 && matches!(status.as_u16(), 401 | 403)
@@ -816,6 +845,56 @@ impl CloudApi {
                             "Agent connections are unavailable. Refresh to check the latest status.",
                     }
                 );
+            }
+            if path
+                .get(1)
+                .is_some_and(|segment| matches!(*segment, "workspace" | "workspaces"))
+            {
+                let error: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                let message = match error["error"].as_str() {
+                    Some("workspace_last_owner") => "Keep at least one owner in this workspace.",
+                    Some("workspace_owner_required") => {
+                        "Only a workspace owner can change ownership."
+                    }
+                    Some("organization_workspaces_disabled" | "organizations_not_configured") => {
+                        "Workspaces are not enabled on this service yet."
+                    }
+                    Some("workspace_agreement_expired") => {
+                        "This workspace agreement has expired. Contact the workspace owner."
+                    }
+                    Some("workspace_capability_unavailable") => {
+                        "Your workspace agreement does not include this capability."
+                    }
+                    Some("billing_seat_adapter_qualification_required") => {
+                        "Seat billing is not available for this agreement yet. Contact support before changing membership."
+                    }
+                    Some("workspace_membership_preview_changed") => {
+                        "The billing preview changed. Review a new preview before confirming."
+                    }
+                    Some("workspace_seat_payment_pending")
+                        if path.get(2) == Some(&"invitations") =>
+                    {
+                        "Your workspace seat is awaiting payment. Try again once payment completes."
+                    }
+                    Some("workspace_seat_payment_pending") => {
+                        "Seat payment is pending. Membership remains unchanged until payment completes."
+                    }
+                    Some("workspace_invitation_not_found" | "organization_resource_not_found")
+                        if path.get(2) == Some(&"invitations") =>
+                    {
+                        "This invitation is no longer available. Refresh invitations."
+                    }
+                    Some("workspace_member_not_found") => {
+                        "This member is no longer active. Refresh workspace settings."
+                    }
+                    Some("workspace_access_denied" | "organization_access_denied") => {
+                        "Your workspace permissions changed. Refresh before continuing."
+                    }
+                    _ => {
+                        "Workspace request could not be completed. Refresh to check its current status before retrying."
+                    }
+                };
+                anyhow::bail!(message);
             }
             if path.get(2) == Some(&"image") {
                 let error: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
@@ -880,6 +959,10 @@ impl CloudApi {
                     Some("staging_candidate_computer_limit") if creating => {
                         Some(CREATE_LIMIT_REJECTED)
                     }
+                    // Only this member's computers pause; teammates keep running.
+                    Some("cloud_member_limit_reached") => Some(
+                        "You've used your monthly machine minutes in this workspace. Your cloud computers stay paused until an owner, admin or billing member raises your limit, or the plan renews.",
+                    ),
                     Some(
                         "github_repository_access_denied"
                         | "github_installation_required"
@@ -949,6 +1032,9 @@ impl CloudApi {
                     Some("cloud_billing_subscription_required") => {
                         "An active cloud billing period is required."
                     }
+                    Some("billing_cap_unavailable") => {
+                        "This plan has no pay as you go, so there is no cap to change."
+                    }
                     Some("billing_cap_below_incurred") => {
                         "The cap cannot be lower than overage already incurred."
                     }
@@ -1001,14 +1087,20 @@ impl CloudApi {
                     Some("model_cost_reconciliation_required") => {
                         "This model request needs billing reconciliation. Its recorded payment will not be charged again."
                     }
-                    Some("shared_credit_exhausted") => {
-                        "Shared credits are exhausted. Add credits in workspace billing to continue compute and models."
+                    Some("cloud_member_limit_reached") => {
+                        "You reached your monthly machine-minute limit in this workspace. Ask an owner, admin or billing member to raise it."
                     }
-                    Some(
-                        "billing_shared_allowance_required"
-                        | "billing_shared_cutover_reconciliation_required",
-                    ) => {
-                        "Shared billing needs configuration or balance reconciliation. Contact support."
+                    Some("invalid_member_limits") => {
+                        "Enter member limits as whole machine minutes."
+                    }
+                    Some("member_limits_changed") => {
+                        "Member limits changed elsewhere. Refresh and try again."
+                    }
+                    Some("prepaid_credit_exhausted") => {
+                        "Prepaid credits for Zuse-billed models are used up. Add credits in billing to continue."
+                    }
+                    Some("billing_cutover_reconciliation_required") => {
+                        "Billing needs balance reconciliation before this change. Contact support."
                     }
                     Some("invalid_billing_cap") => "Enter a valid nonnegative monthly cap.",
                     _ => "Cloud billing is unavailable. Refresh and try again.",
@@ -1206,9 +1298,10 @@ impl CloudApi {
         }
         let mut result = match method {
             zuse_protocol::methods::CLOUD_COMPUTER_CONTROL => {
+                // Computers are the signed-in person's in every scope; a
+                // workspace's chats are reached with its scope.
                 ensure!(
-                    organization.is_none()
-                        && params["expectedAccountId"].as_str() == Some(account.as_str()),
+                    params["expectedAccountId"].as_str() == Some(account.as_str()),
                     "Reopen Computers after signing in"
                 );
                 let action = params["action"].as_str().unwrap_or("list");
@@ -1281,6 +1374,20 @@ impl CloudApi {
                             "chats",
                             text("chatId")?,
                             "computer-results",
+                        ],
+                        None,
+                        reqwest::Method::GET,
+                    ),
+                    // Whose computer teammates' commands in a shared chat ran on.
+                    "owners" => (
+                        vec![
+                            "v1",
+                            "cloud",
+                            "workspaces",
+                            text("workspaceId")?,
+                            "chats",
+                            text("chatId")?,
+                            "computer-owners",
                         ],
                         None,
                         reqwest::Method::GET,
@@ -1363,7 +1470,7 @@ impl CloudApi {
                     ),
                     _ => anyhow::bail!("Unknown computer action"),
                 };
-                self.request_scoped_verb(&token, &path, body, None, &[], verb)
+                self.request_scoped_verb(&token, &path, body, organization.as_deref(), &[], verb)
                     .await?
             }
 
@@ -1530,9 +1637,288 @@ impl CloudApi {
                     .await?;
                 json!({"accountId":account,"organizationId":org,"data":value})
             }
+            zuse_protocol::methods::CLOUD_WORKSPACE_TEAM
+            | zuse_protocol::methods::CLOUD_MODEL_POLICY
+            | zuse_protocol::methods::CLOUD_MODEL_POLICY_UPDATE
+            | zuse_protocol::methods::CLOUD_MODEL_PREFERENCES
+            | zuse_protocol::methods::CLOUD_MODEL_PREFERENCES_UPDATE
+            | zuse_protocol::methods::CLOUD_WORKSPACE_NAME_UPDATE
+            | zuse_protocol::methods::CLOUD_WORKSPACE_DEFAULTS_UPDATE
+            | zuse_protocol::methods::CLOUD_WORKSPACE_DELETION
+            | zuse_protocol::methods::CLOUD_WORKSPACE_DELETION_REQUEST
+            | zuse_protocol::methods::CLOUD_WORKSPACE_AUTOMATIONS
+            | zuse_protocol::methods::CLOUD_WORKSPACE_AUTOMATION_SAVE
+            | zuse_protocol::methods::CLOUD_WORKSPACE_AUTOMATION_TRIGGER
+            | zuse_protocol::methods::CLOUD_WORKSPACE_AUTOMATION_RUNS
+            | zuse_protocol::methods::CLOUD_WORKSPACE_MEMBER_UPDATE
+            | zuse_protocol::methods::CLOUD_WORKSPACE_INVITE
+            | zuse_protocol::methods::CLOUD_WORKSPACE_INVITE_RESEND
+            | zuse_protocol::methods::CLOUD_WORKSPACE_INVITE_REVOKE
+            | zuse_protocol::methods::CLOUD_WORKSPACE_CLEANUP
+            | zuse_protocol::methods::CLOUD_WORKSPACE_LIST
+            | zuse_protocol::methods::CLOUD_WORKSPACE_INVITATIONS_RECEIVED
+            | zuse_protocol::methods::CLOUD_WORKSPACE_INVITATION_ACCEPT
+            | zuse_protocol::methods::CLOUD_WORKSPACE_INVITATION_DECLINE
+            | zuse_protocol::methods::CLOUD_WORKSPACE_CREATE
+            | zuse_protocol::methods::CLOUD_WORKSPACE_DEFAULT
+            | zuse_protocol::methods::CLOUD_WORKSPACE_AGREEMENT
+            | zuse_protocol::methods::CLOUD_CHAT_SHARING
+            | zuse_protocol::methods::CLOUD_CHAT_SHARING_UPDATE => {
+                let mut params = params;
+                if let Some(object) = params.as_object_mut() {
+                    object.remove("expectedAccountId");
+                    object.remove("expectedOrganizationId");
+                }
+                let mut body = None;
+                let mut query = vec![];
+                let mut verb = reqwest::Method::GET;
+                let mut path = vec!["v1".to_owned(), "workspace".to_owned()];
+                match method {
+                    zuse_protocol::methods::CLOUD_WORKSPACE_TEAM => path.push("team".into()),
+                    zuse_protocol::methods::CLOUD_MODEL_POLICY => {
+                        path.push("model-policy".into());
+                        for key in ["scope", "projectId", "path", "versionId", "before", "limit"] {
+                            if let Some(value) = params.get(key).filter(|value| {
+                                value.is_string() || value.is_i64() || value.is_u64()
+                            }) {
+                                query.push((
+                                    key.to_owned(),
+                                    value
+                                        .as_str()
+                                        .map(str::to_owned)
+                                        .unwrap_or_else(|| value.to_string()),
+                                ));
+                            }
+                        }
+                    }
+                    zuse_protocol::methods::CLOUD_MODEL_POLICY_UPDATE => {
+                        path.push("model-policy".into());
+                        body = Some(params);
+                        verb = reqwest::Method::PUT;
+                    }
+                    zuse_protocol::methods::CLOUD_MODEL_PREFERENCES => {
+                        path.push("model-preferences".into());
+                        for key in ["scope", "projectId", "path", "versionId", "before", "limit"] {
+                            if let Some(value) = params.get(key).filter(|value| {
+                                value.is_string() || value.is_i64() || value.is_u64()
+                            }) {
+                                query.push((
+                                    key.to_owned(),
+                                    value
+                                        .as_str()
+                                        .map(str::to_owned)
+                                        .unwrap_or_else(|| value.to_string()),
+                                ));
+                            }
+                        }
+                    }
+                    zuse_protocol::methods::CLOUD_MODEL_PREFERENCES_UPDATE => {
+                        path.push("model-preferences".into());
+                        let id = params["connectionId"]
+                            .as_str()
+                            .filter(|id| !id.is_empty())
+                            .ok_or_else(|| anyhow::anyhow!("Choose a model connection."))?
+                            .to_owned();
+                        params.as_object_mut().unwrap().remove("connectionId");
+                        path.push(id);
+                        body = Some(params);
+                        verb = reqwest::Method::PUT;
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_NAME_UPDATE => {
+                        path.extend(["rename".into()]);
+                        body = Some(params);
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_DEFAULTS_UPDATE => {
+                        path.extend(["defaults".into()]);
+                        body = Some(params);
+                        verb = reqwest::Method::PUT;
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_DELETION => {
+                        path.extend(["deletion".into()]);
+                        for key in ["before", "limit"] {
+                            if let Some(value) = params
+                                .get(key)
+                                .filter(|value| value.is_i64() || value.is_u64())
+                            {
+                                query.push((key.to_owned(), value.to_string()));
+                            }
+                        }
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_DELETION_REQUEST => {
+                        path.extend(["deletion".into()]);
+                        body = Some(params);
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_AUTOMATIONS => {
+                        path.extend(["automations".into()]);
+                        for key in ["before", "limit"] {
+                            if let Some(value) = params
+                                .get(key)
+                                .filter(|value| value.is_i64() || value.is_u64())
+                            {
+                                query.push((key.to_owned(), value.to_string()));
+                            }
+                        }
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_AUTOMATION_SAVE => {
+                        path.extend(["automations".into()]);
+                        let id = params["automationId"]
+                            .as_str()
+                            .filter(|id| !id.is_empty())
+                            .ok_or_else(|| anyhow::anyhow!("Choose an automation."))?
+                            .to_owned();
+                        if let Some(object) = params.as_object_mut() {
+                            object.remove("automationId");
+                        }
+                        path.push(id);
+                        body = Some(params);
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_AUTOMATION_TRIGGER => {
+                        path.extend(["automations".into()]);
+                        let id = params["automationId"]
+                            .as_str()
+                            .filter(|id| !id.is_empty())
+                            .ok_or_else(|| anyhow::anyhow!("Choose an automation."))?
+                            .to_owned();
+                        if let Some(object) = params.as_object_mut() {
+                            object.remove("automationId");
+                        }
+                        path.push(id);
+                        path.push("events".into());
+                        body = Some(params);
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_AUTOMATION_RUNS => {
+                        path.extend(["automations".into()]);
+                        let id = params["automationId"]
+                            .as_str()
+                            .filter(|id| !id.is_empty())
+                            .ok_or_else(|| anyhow::anyhow!("Choose an automation."))?
+                            .to_owned();
+                        if let Some(object) = params.as_object_mut() {
+                            object.remove("automationId");
+                        }
+                        path.push(id);
+                        path.push("runs".into());
+                        for key in ["before", "limit"] {
+                            if let Some(value) = params
+                                .get(key)
+                                .filter(|value| value.is_i64() || value.is_u64())
+                            {
+                                query.push((key.to_owned(), value.to_string()));
+                            }
+                        }
+                    }
+
+                    zuse_protocol::methods::CLOUD_WORKSPACE_AGREEMENT => {
+                        path.push("agreement".into())
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_MEMBER_UPDATE => {
+                        path.extend(["members".into(), "update".into()]);
+                        body = Some(params);
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_INVITE => {
+                        path.push("invitations".into());
+                        body = Some(params);
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_INVITE_RESEND => {
+                        path.extend(["invitations".into(), "resend".into()]);
+                        body = Some(params);
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_INVITE_REVOKE => {
+                        path.extend(["invitations".into(), "revoke".into()]);
+                        body = Some(params);
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_CLEANUP => {
+                        let id = params["resourceId"]
+                            .as_str()
+                            .filter(|id| !id.is_empty())
+                            .ok_or_else(|| anyhow::anyhow!("Choose a resource to manage."))?
+                            .to_owned();
+                        path.extend(["resources".into(), id, "cleanup".into()]);
+                        body = Some(
+                            json!({"action":params["action"],"idempotencyKey":params["idempotencyKey"]}),
+                        );
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_LIST => {
+                        path[1] = "workspaces".into();
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_INVITATIONS_RECEIVED
+                    | zuse_protocol::methods::CLOUD_WORKSPACE_INVITATION_ACCEPT
+                    | zuse_protocol::methods::CLOUD_WORKSPACE_INVITATION_DECLINE => {
+                        use zuse_protocol::methods::*;
+                        path[1] = "workspaces".into();
+                        path.push("invitations".into());
+                        if method != CLOUD_WORKSPACE_INVITATIONS_RECEIVED {
+                            path.push(if method == CLOUD_WORKSPACE_INVITATION_ACCEPT {
+                                "accept".into()
+                            } else {
+                                "decline".into()
+                            });
+                            body = Some(params);
+                        }
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_CREATE => {
+                        path[1] = "workspaces".into();
+                        body = Some(params);
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_DEFAULT => {
+                        path[1] = "workspaces".into();
+                        path.push("default".into());
+                        body = Some(params);
+                    }
+                    zuse_protocol::methods::CLOUD_CHAT_SHARING
+                    | zuse_protocol::methods::CLOUD_CHAT_SHARING_UPDATE => {
+                        // A chat is shared inside the scope it was created in.
+                        ensure!(
+                            organization.is_some(),
+                            "Only workspace cloud chats can be shared."
+                        );
+                        let id = params["workspaceId"]
+                            .as_str()
+                            .filter(|id| !id.is_empty() && id.len() <= 512)
+                            .ok_or_else(|| anyhow::anyhow!("Select a cloud chat."))?
+                            .to_owned();
+                        path = vec![
+                            "v1".into(),
+                            "cloud".into(),
+                            "workspaces".into(),
+                            id,
+                            "sharing".into(),
+                        ];
+                        if method == zuse_protocol::methods::CLOUD_CHAT_SHARING_UPDATE {
+                            if let Some(object) = params.as_object_mut() {
+                                object.remove("workspaceId");
+                            }
+                            body = Some(params);
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+                if body.is_some() && verb == reqwest::Method::GET {
+                    verb = reqwest::Method::POST;
+                }
+                let parts: Vec<&str> = path.iter().map(String::as_str).collect();
+                let value = self
+                    .request_scoped_verb(
+                        &token,
+                        &parts,
+                        body,
+                        organization.as_deref(),
+                        &query,
+                        verb,
+                    )
+                    .await?;
+                json!({"accountId":account,"organizationId":organization,"data":value})
+            }
             zuse_protocol::methods::CLOUD_BILLING_ENTITLEMENTS
             | zuse_protocol::methods::CLOUD_BILLING_CHECKOUT => {
                 let org = organization.clone();
+                let query = if method == zuse_protocol::methods::CLOUD_BILLING_ENTITLEMENTS
+                    && params["subscriptionStatusOnly"] == true
+                {
+                    vec![("subscription_status_only".into(), "true".into())]
+                } else {
+                    Vec::new()
+                };
                 let (operation, body) = if method == zuse_protocol::methods::CLOUD_BILLING_CHECKOUT
                 {
                     let request: zuse_protocol::cloud_billing::BillingCheckoutRequest =
@@ -1547,7 +1933,7 @@ impl CloudApi {
                         &["v1", "billing", operation],
                         body,
                         org.as_deref(),
-                        &[],
+                        &query,
                     )
                     .await?;
                 json!({"accountId":account,"organizationId":org,"data":value})
@@ -1590,7 +1976,14 @@ impl CloudApi {
             }
             zuse_protocol::methods::CLOUD_BILLING_SUMMARY
             | zuse_protocol::methods::CLOUD_BILLING_USAGE
-            | zuse_protocol::methods::CLOUD_BILLING_CAP => {
+            | zuse_protocol::methods::CLOUD_BILLING_CAP
+            | zuse_protocol::methods::CLOUD_BILLING_MEMBER_LIMITS
+            | zuse_protocol::methods::CLOUD_BILLING_MEMBER_LIMITS_UPDATE => {
+                let mut params = params;
+                if let Some(fields) = params.as_object_mut() {
+                    fields.remove("expectedAccountId");
+                    fields.remove("expectedOrganizationId");
+                }
                 let mut query = Vec::new();
                 let mut body = None;
                 let operation = match method {
@@ -1611,6 +2004,13 @@ impl CloudApi {
                             serde_json::from_value(params)?;
                         body = Some(serde_json::to_value(request)?);
                         "cap"
+                    }
+                    zuse_protocol::methods::CLOUD_BILLING_MEMBER_LIMITS => "member-limits",
+                    zuse_protocol::methods::CLOUD_BILLING_MEMBER_LIMITS_UPDATE => {
+                        let request: zuse_protocol::cloud_billing::MemberLimitsUpdate =
+                            serde_json::from_value(params)?;
+                        body = Some(serde_json::to_value(request)?);
+                        "member-limits"
                     }
                     _ => "summary",
                 };
@@ -2104,7 +2504,7 @@ impl CloudApi {
                     )
                     .await?;
                 // One row this build can't read never hides the others.
-                let mut rows: Vec<Workspace> = value["workspaces"]
+                let mut rows: Vec<CatalogWorkspace> = value["workspaces"]
                     .as_array()
                     .ok_or_else(|| anyhow::anyhow!("Invalid cloud workspace list."))?
                     .iter()
@@ -2118,10 +2518,10 @@ impl CloudApi {
                     .collect();
                 for row in &mut rows {
                     if organization.is_none() {
-                        self.local_cleanup(&account, row, false);
+                        self.local_cleanup(&account, &mut row.workspace, false);
                     }
                 }
-                rows.retain(|row| row.rpc_protocol.as_deref() == Some("zuse-rpc-v1"));
+                rows.retain(|row| row.workspace.rpc_protocol.as_deref() == Some("zuse-rpc-v1"));
                 json!({"accountId":account,"organizationId":organization,"apiOrigin":self.origin.as_str(),"workspaces":rows})
             }
             zuse_protocol::methods::CLOUD_COMPUTER_RECREATION => {
@@ -2920,6 +3320,7 @@ pub async fn handle(auth: &Auth, method: &str, params: Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn credentials_require_a_valid_secure_cloud_origin() {
         for origin in [

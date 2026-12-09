@@ -5,6 +5,18 @@ use zuse_protocol::{
     cloud_runtime_updates as updates,
     session_commands::SessionCommandPayload,
 };
+
+fn human_message(action: &wire::Action) -> bool {
+    matches!(
+        action,
+        wire::Action::Submit {
+            payload: SessionCommandPayload::Run { .. }
+                | SessionCommandPayload::Steer { .. }
+                | SessionCommandPayload::ChatCommand { .. },
+            ..
+        } | wire::Action::Queue { .. }
+    )
+}
 /// How a client's message is admitted.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Submit {
@@ -150,12 +162,12 @@ impl RuntimeControl {
         }
         // External membership lookup is complete before the workspace lock.
         let fresh = self
-            .scope_access(id, Some(&access.actor.account_id), true)
+            .scope_chat_actor(id, access, crate::access::ChatOperation::Write)
             .await?;
         let mut tx = self.pool.begin().await?;
         let (row, _, _) = locked_workspace_with(&mut tx, id, WorkspaceLock::Command).await?;
         if let Some((_, sharing_policy)) = &fresh
-            && row["request_config"]["sharingPolicy"] != *sharing_policy
+            && !sharing_policy.matches(&row)
         {
             return Err(ApiError::conflict("workspace_sharing_changed"));
         }
@@ -223,10 +235,15 @@ impl RuntimeControl {
         if row["account_id"] != access.owner_id {
             return Err(ApiError::not_found("cloud_workspace_not_found"));
         }
-        let permission = access.workspace_permission(&access.owner_id, &row["request_config"])?;
-        if edit && permission != crate::access::Permission::Edit {
-            return Err(ApiError::forbidden("workspace_access_denied"));
-        }
+        use crate::access::{ChatOperation, WorkspaceChat};
+        WorkspaceChat::from_row(row)?.authorize(
+            access,
+            if edit {
+                ChatOperation::Write
+            } else {
+                ChatOperation::Read
+            },
+        )?;
         if !command_mode(row) {
             return Err(error("server_command_admission_update_required"));
         }
@@ -271,7 +288,12 @@ impl RuntimeControl {
         );
         if let Some(existing)=sqlx::query("SELECT actor_id,request_digest,acceptance FROM zuse_rust_task_command_actions WHERE workspace_id=$1 AND command_id=$2").bind(id).bind(&request.command_id).fetch_optional(&mut **tx).await? {
             if existing.get::<String,_>("actor_id")!=access.actor.account_id||existing.get::<String,_>("request_digest")!=digest {return Err(error("cloud_task_command_idempotency_conflict"));}
-            return Ok(existing.get("acceptance"));
+            let mut acceptance: Value = existing.get("acceptance");
+            if let Some(fields) = acceptance.as_object_mut() {
+                fields.remove("senderMembershipId");
+                fields.remove("viewerWake");
+            }
+            return Ok(acceptance);
         }
         // New user actions reset inactivity in the admission transaction. The
         // idempotent early return above never extends it from a replay.
@@ -298,6 +320,40 @@ impl RuntimeControl {
         }
         // A run that only has to wait for its computer is queued instead of
         // refused when the client shows server-queued messages.
+        if human_message(&request.action) {
+            crate::billing::require_member_capacity(
+                tx,
+                owner,
+                access.membership.as_ref().map(|m| m.id.as_str()),
+                now,
+            )
+            .await?;
+        }
+        if let wire::Action::Queue {
+            input, message_id, ..
+        } = &request.action
+            && crate::access::WorkspaceChat::from_row(row)?
+                .revision()?
+                .is_some_and(|policy| policy.has_other_editors())
+            && let SessionCommandPayload::Run {
+                request: queued, ..
+            } = self
+                .queued_run_tx(tx, row, &request.session_id, message_id, input)
+                .await?
+        {
+            // A missing connection is a refusal to this sender. Avoid
+            // admitting a queue item that will advertise a shared failure.
+            let missing =
+                || ApiError::conflict("workspace_model_connection_required_for_shared_edit");
+            let agent = queued
+                .harness
+                .as_ref()
+                .and_then(agents::agent)
+                .ok_or_else(missing)?;
+            self.bind_task_agent_tx(tx, row, agent)
+                .await?
+                .ok_or_else(missing)?;
+        }
         let waiting_run = options.queue_while_waiting
             && matches!(
                 &request.action,
@@ -546,7 +602,17 @@ impl RuntimeControl {
         acceptance: &Value,
         now: i64,
     ) -> Result<(), ApiError> {
-        sqlx::query("INSERT INTO zuse_rust_task_command_actions(workspace_id,command_id,session_id,actor_id,request_digest,action_kind,acceptance,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)").bind(id).bind(&request.command_id).bind(&request.session_id).bind(&access.actor.account_id).bind(digest).bind(serde_json::to_value(&request.action).ok().and_then(|v|v["type"].as_str().map(str::to_owned)).unwrap_or_default()).bind(&acceptance).bind(now).execute(&mut **tx).await?;
+        let mut receipt = acceptance.clone();
+        if let Some(member) = &access.membership {
+            receipt["senderMembershipId"] = json!(member.id);
+            if human_message(&request.action) {
+                receipt["viewerWake"] = json!(true);
+                sqlx::query("INSERT INTO zuse_rust_account_event_outbox(owner_id,kind,resource_id,workspace_id,payload,created_at)
+                             VALUES($1,'workspace',$2,$2,'{}'::jsonb,$3)")
+                    .bind(&access.owner_id).bind(id).bind(now).execute(&mut **tx).await?;
+            }
+        }
+        sqlx::query("INSERT INTO zuse_rust_task_command_actions(workspace_id,command_id,session_id,actor_id,request_digest,action_kind,acceptance,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)").bind(id).bind(&request.command_id).bind(&request.session_id).bind(&access.actor.account_id).bind(digest).bind(serde_json::to_value(&request.action).ok().and_then(|v|v["type"].as_str().map(str::to_owned)).unwrap_or_default()).bind(&receipt).bind(now).execute(&mut **tx).await?;
         Ok(())
     }
     pub(super) async fn task_seal_submit_tx(
@@ -635,6 +701,11 @@ impl RuntimeControl {
         {
             return Err(ApiError::conflict(code));
         }
+        let shared_edit = crate::access::WorkspaceChat::from_row(row)?
+            .revision()
+            .ok()
+            .flatten()
+            .is_some_and(|revision| revision.has_other_editors());
         let (policy, revision) = self.task_policy_tx(tx, row).await?;
         let run = matches!(payload, SessionCommandPayload::Run { .. });
         if let SessionCommandPayload::Run { request, .. } = payload {
@@ -735,8 +806,13 @@ impl RuntimeControl {
             } else {
                 &policy.agent
             };
-            if requested != initial {
-                self.bind_task_agent_tx(tx, row, requested).await?;
+            if requested != initial || shared_edit {
+                let binding = self.bind_task_agent_tx(tx, row, requested).await?;
+                if shared_edit && binding.is_none() {
+                    return Err(ApiError::forbidden(
+                        "workspace_model_connection_required_for_shared_edit",
+                    ));
+                }
             }
         } else if !assets.is_empty() {
             return Err(ApiError::bad_request(
@@ -792,6 +868,7 @@ impl RuntimeControl {
             payload: payload.clone(),
             based_on,
             expires_at: None,
+            author: None,
             runtime_binding: Some(wire::RuntimeBinding {
                 version: wire::VERSION,
                 policy_revision: revision,
@@ -861,6 +938,7 @@ impl RuntimeControl {
             ciphertext: String::new(),
             dependencies: vec![],
             actor: authorized_actor(access),
+            author: None,
         };
         let (iv, ciphertext) = key
             .encrypt(&envelope, &bytes)
@@ -891,6 +969,22 @@ impl RuntimeControl {
             }
             SessionCommandPayload::Steer { prompt, .. } => {
                 let selected = self.active_task_run_selection_tx(tx, row, session).await?;
+                if shared_edit {
+                    let missing = || {
+                        ApiError::forbidden("workspace_model_connection_required_for_shared_edit")
+                    };
+                    let agent = selected
+                        .as_ref()
+                        .and_then(|selection| agents::agent(&selection.harness))
+                        .ok_or_else(missing)?;
+                    let binding = super::super::grants::agents::selected(
+                        &row["request_config"],
+                        agent,
+                        owner,
+                    )?
+                    .ok_or_else(missing)?;
+                    self.require_shared_model_tx(tx, row, &binding).await?;
+                }
                 json!({"messageId":message,"text":prompt,"runSelection":selected})
             }
             _ => json!({}),

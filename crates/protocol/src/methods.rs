@@ -417,6 +417,25 @@ pub const WATCH_CHANGE_REQUEST: &str = "WatchChangeRequest";
 pub const GIT_WORKSPACE_ACTION: &str = "GitWorkspaceAction";
 
 /// Account-scoped cloud administration; handled by the host authority.
+pub const CLOUD_WORKSPACE_TEAM: &str = "CloudWorkspaceTeam";
+pub const CLOUD_WORKSPACE_INVITATIONS_RECEIVED: &str = "CloudWorkspaceInvitationsReceived";
+pub const CLOUD_WORKSPACE_INVITATION_ACCEPT: &str = "CloudWorkspaceInvitationAccept";
+pub const CLOUD_WORKSPACE_INVITATION_DECLINE: &str = "CloudWorkspaceInvitationDecline";
+pub const CLOUD_WORKSPACE_MEMBER_UPDATE: &str = "CloudWorkspaceMemberUpdate";
+pub const CLOUD_WORKSPACE_INVITE: &str = "CloudWorkspaceInvite";
+pub const CLOUD_WORKSPACE_INVITE_RESEND: &str = "CloudWorkspaceInviteResend";
+pub const CLOUD_WORKSPACE_INVITE_REVOKE: &str = "CloudWorkspaceInviteRevoke";
+pub const CLOUD_WORKSPACE_CLEANUP: &str = "CloudWorkspaceCleanup";
+pub const CLOUD_WORKSPACE_LIST: &str = "CloudWorkspaceList";
+pub const CLOUD_WORKSPACE_CREATE: &str = "CloudWorkspaceCreate";
+pub const CLOUD_WORKSPACE_DEFAULT: &str = "CloudWorkspaceDefault";
+pub const CLOUD_WORKSPACE_AGREEMENT: &str = "CloudWorkspaceAgreement";
+/// Owner/admin workspace defaults, e.g. `{newChatSharing, expectedRevision}`.
+/// The current values arrive with `CloudWorkspaceTeam` as `defaults`.
+pub const CLOUD_WORKSPACE_DEFAULTS_UPDATE: &str = "CloudWorkspaceDefaultsUpdate";
+/// Who else in the workspace can open a cloud chat; only its creator changes it.
+pub const CLOUD_CHAT_SHARING: &str = "CloudChatSharing";
+pub const CLOUD_CHAT_SHARING_UPDATE: &str = "CloudChatSharingUpdate";
 pub const CLOUD_BILLING_SUMMARY: &str = "CloudBillingSummary";
 pub const USAGE_SUMMARY: &str = "UsageSummary";
 pub const ZAPPER_USAGE_SUMMARY: &str = "ZapperUsageSummary";
@@ -428,6 +447,11 @@ pub const CLOUD_BILLING_ENTITLEMENTS: &str = "CloudBillingEntitlements";
 pub const CLOUD_BILLING_CHECKOUT: &str = "CloudBillingCheckout";
 pub const CLOUD_BILLING_PORTAL: &str = "CloudBillingPortal";
 pub const CLOUD_BILLING_CAP: &str = "CloudBillingSetCap";
+/// Per-member monthly machine-minute limits of a workspace and this period's
+/// usage against them.
+pub const CLOUD_BILLING_MEMBER_LIMITS: &str = "CloudBillingMemberLimits";
+/// Replace the per-member limits (owners, admins and billing members).
+pub const CLOUD_BILLING_MEMBER_LIMITS_UPDATE: &str = "CloudBillingMemberLimitsUpdate";
 
 pub const CLOUD_PROJECTS: &str = "CloudProjects";
 pub const CLOUD_PROJECT_CONNECT: &str = "CloudProjectConnect";
@@ -504,3 +528,19 @@ pub const LIST_CODE_REVIEWS: &str = "ListCodeReviews";
 pub const GET_CODE_REVIEW: &str = "GetCodeReview";
 pub const CANCEL_CODE_REVIEW: &str = "CancelCodeReview";
 pub const GET_CODE_REVIEW_SETUP: &str = "GetCodeReviewSetup";
+
+pub const CLOUD_WORKSPACE_NAME_UPDATE: &str = "CloudWorkspaceNameUpdate";
+pub const CLOUD_WORKSPACE_DELETION: &str = "CloudWorkspaceDeletion";
+pub const CLOUD_WORKSPACE_DELETION_REQUEST: &str = "CloudWorkspaceDeletionRequest";
+pub const CLOUD_WORKSPACE_AUTOMATIONS: &str = "CloudWorkspaceAutomations";
+pub const CLOUD_WORKSPACE_AUTOMATION_SAVE: &str = "CloudWorkspaceAutomationSave";
+pub const CLOUD_WORKSPACE_AUTOMATION_TRIGGER: &str = "CloudWorkspaceAutomationTrigger";
+pub const CLOUD_WORKSPACE_AUTOMATION_RUNS: &str = "CloudWorkspaceAutomationRuns";
+
+pub const CLOUD_MODEL_POLICY: &str = "CloudModelPolicy";
+pub const CLOUD_MODEL_POLICY_UPDATE: &str = "CloudModelPolicyUpdate";
+pub const CLOUD_MODEL_PREFERENCES: &str = "CloudModelPreferences";
+pub const CLOUD_MODEL_PREFERENCES_UPDATE: &str = "CloudModelPreferencesUpdate";
+
+/// Profile-pinned content eligibility; billing/account controls remain available.
+pub const WATCH_WORKSPACE_CONTENT_ACCESS: &str = "WatchWorkspaceContentAccess";

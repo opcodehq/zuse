@@ -55,6 +55,8 @@ pub struct SidebarControls {
     usage_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     menu_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     detail_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Workspace switcher shown in the account slot once signed in.
+    workspace: Option<(Entity<crate::workspace_team::TeamCard>, Subscription)>,
 }
 impl EventEmitter<Event> for SidebarControls {}
 impl SidebarControls {
@@ -85,6 +87,82 @@ impl SidebarControls {
             usage_bounds: Default::default(),
             menu_bounds: Default::default(),
             detail_bounds: Default::default(),
+            workspace: None,
+        }
+    }
+    /// Lend the host's workspace card to the footer. The account slot then
+    /// shows the workspace switcher, and plan actions move into its menu.
+    pub fn set_workspace_switcher(
+        &mut self,
+        card: Option<Entity<crate::workspace_team::TeamCard>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .workspace
+            .as_ref()
+            .map(|(current, _)| current.entity_id())
+            == card.as_ref().map(|card| card.entity_id())
+        {
+            return;
+        }
+        self.workspace = card.map(|card| {
+            let observed = cx.observe(&card, |_, _, cx| cx.notify());
+            (card, observed)
+        });
+        cx.notify();
+    }
+    /// Full-width workspace switcher for the footer's bottom row, once signed in.
+    /// Plan actions that the account button used to run live in its menu.
+    pub fn workspace_switcher(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let card = self.workspace_switcher_card()?;
+        if self.owner.is_none() || self.properties.account.is_none() {
+            return None;
+        }
+        let label = account_plan_label(true, self.subscribed, self.plan_error.is_some());
+        let upgrade = self.subscribed == Some(false) && self.plan_error.is_none();
+        let mut menu = self.account_menu(label, upgrade, cx);
+        if card.read(cx).billing_restricted() {
+            menu.plan = None;
+        }
+        Some(crate::workspace_team::TeamCard::switcher(&card, menu, cx))
+    }
+    pub(super) fn workspace_switcher_card(
+        &self,
+    ) -> Option<Entity<crate::workspace_team::TeamCard>> {
+        self.workspace.as_ref().map(|(card, _)| card.clone())
+    }
+    fn account_menu(
+        &self,
+        label: &str,
+        upgrade: bool,
+        cx: &mut Context<Self>,
+    ) -> crate::workspace_team::AccountMenu {
+        let user = self.properties.account.as_ref().map(|a| &a["user"]);
+        let email = user
+            .and_then(|u| u["email"].as_str())
+            .filter(|e| !e.is_empty())
+            .map(|e| SharedString::from(e.to_owned()));
+        let name = user
+            .and_then(|u| u["name"].as_str())
+            .filter(|n| !n.is_empty())
+            .map(|n| SharedString::from(n.to_owned()));
+        let plan_label = match label {
+            "Upgrade" => Some("Upgrade to Cloud"),
+            "Cloud" => Some("Cloud plan"),
+            "Account" => Some("Plan and billing"),
+            _ => None,
+        };
+        let entity = cx.entity().downgrade();
+        crate::workspace_team::AccountMenu {
+            identity: name.or_else(|| email.clone()),
+            email,
+            plan: plan_label.map(|label| {
+                let action: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |_, cx| {
+                    let _ = entity.update(cx, |this, cx| this.account_action(cx));
+                });
+                (SharedString::from(label), action)
+            }),
+            upgrade,
         }
     }
     pub fn set_properties(&mut self, properties: Properties, cx: &mut Context<Self>) {
@@ -259,6 +337,8 @@ impl SidebarControls {
         self.account_error = None;
         if self.owner.is_none() {
             self.request("signin", methods::CLOUD_ACCOUNT_SIGN_IN, json!({}), cx);
+        } else if self.owner.as_ref().is_some_and(|(_, org)| org.is_some()) {
+            cx.emit(Event::CloudSettings);
         } else if self.subscribed == Some(false) && self.plan_error.is_none() {
             self.request(
                 "checkout",
@@ -610,185 +690,8 @@ impl SidebarControls {
         .into_any_element()
     }
 }
-impl Render for SidebarControls {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if std::mem::take(&mut self.restore_usage_focus) {
-            window.focus(&self.usage_focus, cx);
-        }
-        let loading = self.properties.account.is_none();
-        let signed_in = self.owner.is_some();
-        let signing_in = self.pending("signin")
-            || self
-                .properties
-                .account
-                .as_ref()
-                .is_some_and(|a| a["login"].is_object());
-        let disabled = loading
-            || signing_in
-            || !self.properties.available
-            || self.pending("signin")
-            || self.pending("checkout")
-            || (signed_in && self.subscribed.is_none() && self.plan_error.is_none());
-        let label = if loading {
-            tr(cx, msg::native::loading_account)
-        } else if !self.properties.available {
-            tr(cx, msg::native::account_unavailable)
-        } else if signing_in {
-            "Signing in".to_owned()
-        } else {
-            account_plan_label(signed_in, self.subscribed, self.plan_error.is_some()).to_owned()
-        };
-        let upgrade = signed_in && self.subscribed == Some(false) && self.plan_error.is_none();
-        let tip = self
-            .account_error
-            .as_ref()
-            .or(self.plan_error.as_ref())
-            .cloned()
-            .unwrap_or_else(|| label.to_owned());
-        let account = footer_button("sidebar-account", label.clone())
-            .debug_selector(|| "sidebar-account".into())
-            .min_w_0()
-            .flex_shrink_1()
-            .aria_description(tip.clone())
-            .tip(tip.clone())
-            .track_focus(&self.account_focus.clone().tab_stop(!disabled))
-            .tab_index(if disabled { -1 } else { 0 })
-            .when(disabled, |v| v.opacity(0.5).cursor_default())
-            .when(signed_in, |v| {
-                v.px(px(8.))
-                    .gap(px(6.))
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::MEDIUM)
-            })
-            .when(upgrade, |v| {
-                v.relative()
-                    .overflow_hidden()
-                    .child(crate::dither::fill_color(
-                        cx.try_global::<PlanInk>()
-                            .map_or_else(|| palette::rgb(0x97b74c).into(), |ink| ink.0),
-                        7.,
-                    ))
-                    .text_color(white())
-                    .px(px(10.))
-                    .text_size(px(11.))
-            })
-            .when(!signed_in, |v| {
-                v.child(icon("login").size(px(16.)).flex_none())
-            })
-            .when(label == "Cloud", |v| {
-                v.child(icon("cloud-dither").size(px(14.)))
-            })
-            .child(div().relative().min_w_0().truncate().child(label))
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
-                if matches!(e.keystroke.key.as_str(), "enter" | "space") {
-                    this.account_action(cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .on_click(cx.listener(|this, _, _, cx| this.account_action(cx)));
-        let mut usage = footer_button("sidebar-usage", "Usage limits")
-            .debug_selector(|| "sidebar-usage".into())
-            .when(!self.usage_open, |v| v.tip("Usage limits"))
-            .w(px(28.))
-            .relative()
-            .track_focus(&self.usage_focus)
-            .aria_expanded(self.usage_open)
-            .child(icon("analytics").size(px(16.)))
-            .child({
-                let measured = self.usage_bounds.clone();
-                canvas(
-                    move |bounds, _, _| measured.set(Some(bounds)),
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0()
-            })
-            .on_hover(cx.listener(|this, hovered, _, cx| {
-                if *hovered {
-                    this.load_usage(false, cx);
-                }
-            }))
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                if matches!(e.keystroke.key.as_str(), "enter" | "space" | "up" | "down") {
-                    let opening = !this.usage_open;
-                    this.toggle(window, cx);
-                    if opening {
-                        this.active = if e.keystroke.key == "up" {
-                            usage_providers(&this.accounts).count() + 1
-                        } else {
-                            0
-                        };
-                    }
-                    cx.stop_propagation();
-                }
-            }))
-            .on_click(cx.listener(|this, _, window, cx| this.toggle(window, cx)));
-        if self.usage_open {
-            // Match the menu positioner's fallback alignment when the trailing
-            // anchor would put the popup outside the window's left edge.
-            let leading = self
-                .usage_bounds
-                .get()
-                .is_some_and(|bounds| f32::from(bounds.right()) < 296.);
-            usage = usage.child(
-                div()
-                    .absolute()
-                    .bottom_full()
-                    .when(leading, |v| v.left_0())
-                    .when(!leading, |v| v.right_0())
-                    .child(deferred(
-                        anchored()
-                            .anchor(if leading {
-                                Anchor::BottomLeft
-                            } else {
-                                Anchor::BottomRight
-                            })
-                            .offset(point(px(0.), px(-4.)))
-                            .snap_to_window_with_margin(px(8.))
-                            .child(self.usage_menu(cx)),
-                    )),
-            );
-        }
+mod render;
 
-        div()
-            .w_full()
-            .min_w_0()
-            .h(px(28.))
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .when(
-                crate::cloud_gate::enabled()
-                    && !(signed_in && self.subscribed.is_none() && self.plan_error.is_none()),
-                |v| v.child(account),
-            )
-            .child(div().flex_1())
-            .child(usage)
-            .child(
-                div()
-                    .id("sidebar-working-agents")
-                    .debug_selector(|| "sidebar-working-agents".into())
-                    .role(Role::Status)
-                    .aria_label(format!("{} agents working", self.properties.working))
-                    .h(px(28.))
-                    .flex_none()
-                    .min_w(px(28.))
-                    .px(px(6.))
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .text_size(px(14.))
-                    .line_height(px(14.))
-                    .text_color(palette::rgb(crate::shell::MUTED))
-                    .child(icon("bot").size(px(14.)))
-                    .child(if self.properties.available {
-                        self.properties.working.to_string()
-                    } else {
-                        "—".into()
-                    }),
-            )
-    }
-}
 fn usage_providers(
     accounts: &AgentAccountsSnapshot,
 ) -> impl Iterator<Item = (&'static str, &'static str, &AgentAccount)> {

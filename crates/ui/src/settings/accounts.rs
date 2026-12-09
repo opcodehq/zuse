@@ -442,7 +442,7 @@ impl LoginFlow {
 /// revalidates in place instead of flashing a skeleton.
 #[derive(Default)]
 pub(crate) struct AccountsSnapshotCache(
-    pub(crate) std::collections::HashMap<Option<String>, AgentAccountsSnapshot>,
+    pub(crate) std::collections::HashMap<(Option<String>, Option<String>), AgentAccountsSnapshot>,
 );
 
 impl gpui::Global for AccountsSnapshotCache {}
@@ -477,6 +477,8 @@ pub struct AccountsPage {
     /// relay-forwardable, CLI logins are per-device).
     target_device: Option<String>,
     snapshot: Loadable<AgentAccountsSnapshot>,
+    owner: Option<String>,
+    legacy_import_confirmation: bool,
     /// A list is in flight over an already-painted snapshot.
     refreshing: bool,
     /// Account id with an in-flight Switch/Forget.
@@ -518,7 +520,24 @@ impl AccountsPage {
         embedded_harness: Option<HarnessId>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let observe = cx.observe(&state, |_, _, cx| cx.notify());
+        let owner = state.read(cx).cloud_user_id().map(str::to_owned);
+        let observe = cx.observe(&state, |this: &mut Self, state, cx| {
+            let owner = state.read(cx).cloud_user_id().map(str::to_owned);
+            if owner != this.owner {
+                this.owner = owner;
+                this.load_task = None;
+                this.action_task = None;
+                this.poll_task = None;
+                this.snapshot = Loadable::Idle;
+                this.login = None;
+                this.busy_account = None;
+                this.refreshing = false;
+                this.error = None;
+                this.legacy_import_confirmation = false;
+                this.load(false, cx);
+            }
+            cx.notify();
+        });
         let code_input = cx.new(|cx| ComposerInput::new("Paste the authorization code", cx));
         let code_events = cx.subscribe(&code_input, |this: &mut Self, _, event, cx| {
             if matches!(event, ComposerInputEvent::Submitted) {
@@ -568,6 +587,8 @@ impl AccountsPage {
             scroll: widgets::PageScroll::default(),
             target_device,
             snapshot: Loadable::Idle,
+            owner,
+            legacy_import_confirmation: false,
             refreshing: false,
             busy_account: None,
             row_menu: popover::Popup::default(),
@@ -641,11 +662,14 @@ impl AccountsPage {
     /// engine's plain list (last known usage, no network) so rows appear at
     /// once, then the probed list replaces it.
     fn load(&mut self, force_usage: bool, cx: &mut Context<Self>) {
+        self.load_with_import(force_usage, false, cx);
+    }
+    fn load_with_import(&mut self, force_usage: bool, adopt_legacy: bool, cx: &mut Context<Self>) {
         let Some(engine) = self.state.read(cx).engine().cloned() else {
             self.snapshot = Loadable::Error("Engine not connected".into());
             return;
         };
-        let key = self.target_device.clone();
+        let key = (self.target_device.clone(), self.owner.clone());
         if !matches!(self.snapshot, Loadable::Ready(_)) {
             self.snapshot = match cx
                 .try_global::<AccountsSnapshotCache>()
@@ -657,7 +681,8 @@ impl AccountsPage {
         }
         let paint_first = force_usage && !matches!(self.snapshot, Loadable::Ready(_));
         self.refreshing = true;
-        let params = self.params(serde_json::json!({ "forceUsage": force_usage }));
+        let params = self
+            .params(serde_json::json!({ "forceUsage": force_usage,"adoptLegacy":adopt_legacy }));
         let plain = self.params(serde_json::json!({ "forceUsage": false }));
         self.load_task = Some(cx.spawn(async move |this, cx| {
             let fetch = |params: serde_json::Value| {
@@ -677,6 +702,9 @@ impl AccountsPage {
             if paint_first && let Ok(snapshot) = fetch(plain).await {
                 let key = key.clone();
                 this.update(cx, |page, cx| {
+                    if (page.target_device.clone(), page.owner.clone()) != key {
+                        return;
+                    }
                     cx.default_global::<AccountsSnapshotCache>()
                         .0
                         .insert(key, snapshot.clone());
@@ -687,6 +715,9 @@ impl AccountsPage {
             }
             let result = fetch(params).await;
             this.update(cx, |page, cx| {
+                if (page.target_device.clone(), page.owner.clone()) != key {
+                    return;
+                }
                 page.refreshing = false;
                 match result {
                     Ok(snapshot) => {
@@ -757,10 +788,11 @@ impl AccountsPage {
             "accountId": account.id,
             "harness": account.harness,
         }));
-        let key = self.target_device.clone();
+        let key = (self.target_device.clone(), self.owner.clone());
         self.action_task = Some(cx.spawn(async move |this, cx| {
             let result = engine.client().call(method, params).await;
             this.update(cx, |page, cx| {
+                if (page.target_device.clone(),page.owner.clone())!=key {return;}
                 page.busy_account = None;
                 match result.map(serde_json::from_value::<AgentAccountsSnapshot>) {
                     Ok(Ok(snapshot)) => {
@@ -1781,7 +1813,8 @@ impl AccountsPage {
 
     fn account_scope(&self) -> String {
         format!(
-            "{}:{:?}",
+            "{}:{}:{:?}",
+            self.owner.as_deref().unwrap_or("signed-out"),
             self.target_device.as_deref().unwrap_or("local"),
             self.embedded_harness
         )
@@ -2303,6 +2336,14 @@ impl Render for AccountsPage {
                                     .children(self.plugins.clone())
                                     .children(sections),
                             )
+                            .when(self.owner.is_some() && self.target_device.is_none(), |column| column.child(
+                                div().flex().flex_col().gap(px(8.)).mt(px(12.))
+                                    .child("Import this computer's existing provider logins into your account. They can belong to only one Zuse account.")
+                                    .child(widgets::ghost_action(&theme).id("import-device-credentials").child(if self.legacy_import_confirmation {"Confirm import"}else{"Import device logins"})
+                                        .on_click(cx.listener(|this,_,_,cx|{
+                                            if this.legacy_import_confirmation {this.legacy_import_confirmation=false;this.load_with_import(false,true,cx);}else{this.legacy_import_confirmation=true;cx.notify();}
+                                        })))
+                            ))
                             // Footer note (zuse: `mt-6 text-[12px] leading-relaxed
                             // text-muted-foreground/60`).
                             .child(

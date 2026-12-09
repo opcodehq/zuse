@@ -155,6 +155,42 @@ impl CloudRow {
         }
     }
 
+    pub(crate) fn attention(
+        &self,
+        entries: &[zuse_protocol::AttentionEntry],
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> zuse_protocol::AttentionState {
+        Self::viewer_attention(
+            entries,
+            &self.workspace,
+            now,
+            self.raw["lastTeammateMessageAt"].as_i64(),
+        )
+    }
+
+    pub(crate) fn viewer_attention(
+        entries: &[zuse_protocol::AttentionEntry],
+        workspace: &str,
+        now: chrono::DateTime<chrono::Utc>,
+        last_teammate_message_at: Option<i64>,
+    ) -> zuse_protocol::AttentionState {
+        use zuse_protocol::{AttentionPolicy, AttentionState, AttentionTarget};
+        let target = AttentionTarget::CloudWorkspace {
+            workspace_id: workspace.into(),
+        };
+        let Some(policy) = zuse_protocol::attention::policy_for(entries, &target) else {
+            return AttentionState::Active;
+        };
+        if let AttentionPolicy::Snoozed {
+            since: Some(since), ..
+        } = policy
+            && last_teammate_message_at.is_some_and(|at| at > since.timestamp_millis())
+        {
+            return AttentionState::Active;
+        }
+        policy.state(now)
+    }
+
     /// When it last changed, for its age.
     pub(crate) fn updated(&self) -> i64 {
         self.updated_at.unwrap_or(self.created_at)
@@ -723,6 +759,7 @@ pub(crate) fn jump_slots<'a>(
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
     fn chat(id: &str, time: i64, group: Option<&str>) -> Entry {

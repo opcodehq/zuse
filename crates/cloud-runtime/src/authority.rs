@@ -390,6 +390,7 @@ impl Authority {
                 "cloud_github_unavailable",
                 // Why a computer command can't be taken; the agent relays it.
                 "no_primary_computer",
+                "computer_sender_cannot_run",
                 "computer_offline",
                 "computer_not_found",
                 "task_offline_or_detached",
@@ -829,6 +830,27 @@ async fn fetch_part(
     cipher::open(&key, &asset, seq, size, &sealed)
         .filter(|plain| plain.len() == wire::part_len(size, seq))
         .ok_or_else(|| anyhow::anyhow!("runtime_asset_integrity_failed"))
+}
+
+impl Authority {
+    pub(crate) fn model_proxy_url(
+        &self,
+        provider: zuse_protocol::cloud_auth::CloudAuthProvider,
+        value: &str,
+    ) -> Result<reqwest::Url> {
+        let url = reqwest::Url::parse(value)?;
+        let expected = format!("/v1/runtime/models/{}", provider.id());
+        ensure!(
+            url.origin() == self.origin.origin()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.path() == expected
+                && url.query().is_none()
+                && url.fragment().is_none(),
+            "provider_proxy_origin_invalid"
+        );
+        Ok(url)
+    }
 }
 
 /// The authority returns safe codes, but an intermediary can return arbitrary bodies.

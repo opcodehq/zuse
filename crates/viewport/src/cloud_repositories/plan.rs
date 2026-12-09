@@ -56,7 +56,7 @@ fn tier_for_offer(offer: &str) -> Option<(Tier, bool)> {
     match offer {
         plans::CLOUD_MAX_OFFER => Some((Tier::CloudMax, false)),
         plans::CLOUD_TRIAL_OFFER => Some((Tier::Cloud, true)),
-        plans::CLOUD_OFFER | plans::LEGACY_OFFER => Some((Tier::Cloud, false)),
+        plans::CLOUD_OFFER => Some((Tier::Cloud, false)),
         _ => None,
     }
 }

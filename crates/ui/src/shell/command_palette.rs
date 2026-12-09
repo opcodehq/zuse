@@ -706,7 +706,7 @@ impl Shell {
         let recent_files = |limit| {
             let mut seen = std::collections::HashSet::new();
             let opened = self
-                .recent_files(&self.active_chat)
+                .recent_files(&self.active_chat, cx)
                 .map(|path| (path.clone(), false));
             let changed = palette
                 .files

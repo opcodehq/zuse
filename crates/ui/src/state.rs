@@ -214,6 +214,8 @@ trait EngineBackend: Send + Sync {
 
 /// Embedded engine: owns the [`EngineCore`] and an in-memory RPC loop.
 struct InProcessEngine {
+    ipc_port: u16,
+    host: Arc<std::sync::OnceLock<Arc<zuse_engine::runtime_host::NativeRuntimeHost>>>,
     service: Arc<dyn RpcService>,
     runtime: Arc<tokio::sync::Mutex<Option<EngineRuntime>>>,
     boot_task: tokio::task::JoinHandle<()>,
@@ -224,10 +226,19 @@ struct InProcessEngine {
     client: RpcClient,
 }
 
+fn embedded_owners()
+-> &'static std::sync::Mutex<std::collections::BTreeMap<u16, Arc<InProcessEngine>>> {
+    static OWNERS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::BTreeMap<u16, Arc<InProcessEngine>>>,
+    > = std::sync::OnceLock::new();
+    OWNERS.get_or_init(Default::default)
+}
 #[async_trait]
 impl EngineBackend for InProcessEngine {
     async fn media_client(&self) -> Result<RpcClient, RpcError> {
-        Ok(memory_client(self.service.clone()))
+        let client = memory_client(self.service.clone());
+        let _ = query_engine_info(&client).await?;
+        Ok(client)
     }
     fn client(&self) -> &RpcClient {
         &self.client
@@ -239,6 +250,9 @@ impl EngineBackend for InProcessEngine {
         true
     }
     fn prepare_update_restart(&self) -> Result<(), String> {
+        if let Some(host) = self.host.get() {
+            return host.checkpoint_for_update();
+        }
         let runtime = self
             .runtime
             .try_lock()
@@ -253,6 +267,9 @@ impl EngineBackend for InProcessEngine {
         Ok(())
     }
     fn interrupted_by_restart(&self) -> usize {
+        if let Some(host) = self.host.get() {
+            return host.active_turn_count_now();
+        }
         match self.runtime.try_lock() {
             Ok(runtime) => runtime
                 .as_ref()
@@ -262,6 +279,10 @@ impl EngineBackend for InProcessEngine {
         }
     }
     fn cancel_update_restart(&self) {
+        if let Some(host) = self.host.get() {
+            host.cancel_update_restart();
+            return;
+        }
         if let Ok(runtime) = self.runtime.try_lock()
             && let Some(runtime) = runtime.as_ref()
         {
@@ -279,10 +300,22 @@ impl EngineBackend for InProcessEngine {
             // listener is closed before bootstrap reports an assembly failure.
             let _ = ipc.await;
         }
+        if let Some(host) = self.host.get() {
+            host.shutdown().await;
+        }
         if let Some(runtime) = self.runtime.lock().await.take() {
             runtime.shutdown().await;
         }
         self.refresh_task.abort();
+        let mut owners = embedded_owners()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if owners
+            .get(&self.ipc_port)
+            .is_some_and(|owner| std::ptr::eq(owner.as_ref(), self))
+        {
+            owners.remove(&self.ipc_port);
+        }
     }
 }
 
@@ -305,8 +338,26 @@ struct DeferredEngineRpc {
 
 #[async_trait]
 impl RpcService for DeferredEngineRpc {
+    async fn capture_connection(&self) -> Result<Option<Arc<dyn RpcService>>, RpcError> {
+        match self.service.get() {
+            Some(service) => service.capture_connection().await,
+            None => Ok(None),
+        }
+    }
+    async fn capture_operation(
+        &self,
+        binding: Option<String>,
+    ) -> Result<Option<Arc<dyn RpcService>>, RpcError> {
+        self.service
+            .get()
+            .ok_or(RpcError::Closed)?
+            .capture_operation(binding)
+            .await
+    }
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
-        if method == methods::ENGINE_INFO {
+        if method == methods::ENGINE_INFO
+            && !matches!(*self.state.borrow(), DeferredEngineState::Ready)
+        {
             return RpcReply::value(&self.engine_info);
         }
         if method == methods::ENGINE_READY {
@@ -373,6 +424,7 @@ async fn wait_for_deferred_engine(
 
 /// External daemon over `ws://127.0.0.1:{port}`.
 struct RemoteEngine {
+    owner: Option<Arc<InProcessEngine>>,
     client: Arc<RpcClient>,
     url: String,
     lifecycle_task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -381,14 +433,34 @@ struct RemoteEngine {
 #[async_trait]
 impl EngineBackend for RemoteEngine {
     async fn media_client(&self) -> Result<RpcClient, RpcError> {
-        connect_ws(&self.url).await
+        let client = connect_ws(&self.url).await?;
+        query_engine_info(&client).await?;
+        Ok(client)
     }
     fn client(&self) -> &RpcClient {
         &self.client
     }
     fn mode(&self) -> EngineMode {
+        if self.owner.is_some() {
+            return EngineMode::InProcess;
+        }
         EngineMode::Remote {
             url: self.url.clone(),
+        }
+    }
+    fn prepare_update_restart(&self) -> Result<(), String> {
+        self.owner
+            .as_ref()
+            .map_or(Ok(()), |owner| owner.prepare_update_restart())
+    }
+    fn interrupted_by_restart(&self) -> usize {
+        self.owner
+            .as_ref()
+            .map_or(0, |owner| owner.interrupted_by_restart())
+    }
+    fn cancel_update_restart(&self) {
+        if let Some(owner) = &self.owner {
+            owner.cancel_update_restart();
         }
     }
     /// The daemon behind the local IPC port.
@@ -396,7 +468,10 @@ impl EngineBackend for RemoteEngine {
         true
     }
     async fn shutdown(&self) {
-        // The daemon outlives this viewport; only stop our readiness probe.
+        if let Some(owner) = &self.owner {
+            owner.shutdown().await;
+        }
+        // The external daemon outlives this viewport; stop our readiness probe.
         if let Some(task) = self.lifecycle_task.lock().await.take() {
             task.abort();
         }
@@ -496,8 +571,14 @@ impl EngineHandle {
         let auth = Engine::build_auth(&engine_config).await;
         let workspace_scope = Engine::initial_workspace_scope(&auth);
         let initial_profile = Engine::resolve_profile(&engine_config, &auth, workspace_scope)?;
+        let workspace_scope = initial_profile
+            .as_ref()
+            .map_or(workspace_scope, |profile| profile.scope());
         let profile_is_resolved = initial_profile.is_some();
-        let engine_info = Engine::engine_info(&engine_config, workspace_scope)?;
+        let mut engine_info = Engine::engine_info(&engine_config, workspace_scope)?;
+        engine_info
+            .capabilities
+            .push(zuse_engine::runtime_host::CAPABILITY.into());
         let refresh_task = auth.spawn_refresh_loop();
         let (state_tx, mut state_rx) = tokio::sync::watch::channel(DeferredEngineState::Waiting);
         let assembled_service = Arc::new(tokio::sync::OnceCell::new());
@@ -529,14 +610,16 @@ impl EngineHandle {
             }
         };
         let runtime = Arc::new(tokio::sync::Mutex::new(None));
-        let runtime_for_boot = runtime.clone();
+        let host = Arc::new(std::sync::OnceLock::new());
+        let host_for_boot = host.clone();
         let service_for_boot = assembled_service.clone();
         // Agents only learn a port THIS window serves: a lost bind race must
         // not point their injected MCP server at some other engine.
-        let served_ipc_port = ipc_task.as_ref().map(|_| engine_config.ipc_port);
+        // Each profile receives its own private IPC listener from the host.
         // The instance lock rides into the boot task and is consumed by
         // assembly — held through sign-in onboarding too, because this process
         // owns the data dir from the moment it decided to embed.
+        let owned_ipc_port = engine_config.ipc_port;
         let boot_task = tokio::spawn(async move {
             let profile = match initial_profile {
                 Some(profile) => profile,
@@ -566,22 +649,25 @@ impl EngineHandle {
                 }
             };
 
-            match Engine::assemble_runtime_with_lock(&engine_config, auth, profile, lock).await {
+            match Engine::assemble_runtime_with_lock(&engine_config, auth.clone(), profile, lock)
+                .await
+            {
                 Ok(engine_runtime) => {
-                    let service: Arc<dyn RpcService> = engine_runtime.core().rpc_service();
-                    if let Some(port) = served_ipc_port {
-                        engine_runtime.core().sessions.set_ipc_port(port);
-                    }
-                    engine_runtime
-                        .core()
-                        .managed_host
-                        .control()
-                        .restore_listener(
-                            &engine_runtime.core().browser_access.control(),
-                            service.clone(),
-                        )
-                        .await;
-                    *runtime_for_boot.lock().await = Some(engine_runtime);
+                    let runtime_host = match zuse_engine::runtime_host::NativeRuntimeHost::new(
+                        engine_config.clone(),
+                        auth.clone(),
+                        engine_runtime,
+                    )
+                    .await
+                    {
+                        Ok(host) => host,
+                        Err(error) => {
+                            state_tx.send_replace(DeferredEngineState::Failed(error.to_string()));
+                            return;
+                        }
+                    };
+                    let service: Arc<dyn RpcService> = runtime_host.clone();
+                    let _ = host_for_boot.set(runtime_host);
                     if service_for_boot.set(service).is_err() {
                         state_tx.send_replace(DeferredEngineState::Failed(
                             "embedded engine RPC service was assembled more than once".into(),
@@ -596,15 +682,22 @@ impl EngineHandle {
                 }
             }
         });
-        let handle = EngineHandle {
-            inner: Arc::new(InProcessEngine {
-                service,
-                runtime,
-                boot_task,
-                refresh_task,
-                ipc_task: tokio::sync::Mutex::new(ipc_task),
-                client,
-            }),
+        let owner = Arc::new(InProcessEngine {
+            ipc_port: owned_ipc_port,
+            service,
+            host,
+            runtime,
+            boot_task,
+            refresh_task,
+            ipc_task: tokio::sync::Mutex::new(ipc_task),
+            client,
+        });
+        embedded_owners()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(owned_ipc_port, owner.clone());
+        let mut handle = EngineHandle {
+            inner: owner,
             engine_info,
             deferred_state: Some(state_rx.clone()),
             connection_revision: 0,
@@ -616,6 +709,9 @@ impl EngineHandle {
         if profile_is_resolved && let Err(message) = wait_for_deferred_engine(&mut state_rx).await {
             handle.shutdown().await;
             return Err(anyhow::anyhow!(message));
+        }
+        if profile_is_resolved {
+            handle.engine_info = query_engine_info(handle.client()).await?;
         }
         Ok(handle)
     }
@@ -660,6 +756,11 @@ impl EngineHandle {
                     });
                     Some(EngineHandle {
                         inner: Arc::new(RemoteEngine {
+                            owner: embedded_owners()
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .get(&ipc_port)
+                                .cloned(),
                             client,
                             url,
                             lifecycle_task: tokio::sync::Mutex::new(Some(lifecycle_task)),
@@ -692,11 +793,13 @@ impl EngineHandle {
     pub(crate) fn from_test_client(client: RpcClient) -> Self {
         Self {
             inner: Arc::new(RemoteEngine {
+                owner: None,
                 client: Arc::new(client),
                 url: "memory://test".into(),
                 lifecycle_task: tokio::sync::Mutex::new(None),
             }),
             engine_info: EngineInfo {
+                profile_id: None,
                 device_id: "local".into(),
                 workspace_scope: WorkspaceScope::Local,
                 cursor_sdk_version: None,
@@ -746,6 +849,9 @@ impl EngineHandle {
         self.inner.link_status()?.borrow().clone()
     }
 
+    pub fn profile_id(&self) -> Option<&str> {
+        self.engine_info.profile_id.as_deref()
+    }
     pub fn engine_info(&self) -> &EngineInfo {
         &self.engine_info
     }
@@ -774,11 +880,20 @@ impl EngineHandle {
 /// Query the current protocol first, with a conservative fallback for daemons
 /// from before `EngineInfo` existed. Old daemons are always treated as synced.
 async fn query_engine_info(client: &RpcClient) -> Result<EngineInfo, RpcError> {
+    client.bind_workspace_profile(None);
     match client
         .call_as(methods::ENGINE_INFO, serde_json::json!({}))
         .await
     {
-        Ok(info) => Ok(info),
+        Ok(info) => {
+            let info: EngineInfo = info;
+            client.bind_workspace_profile(info.capabilities.iter().find_map(|value| {
+                value
+                    .strip_prefix("workspace-runtime-binding:")
+                    .map(str::to_owned)
+            }));
+            Ok(info)
+        }
         Err(RpcError::UnknownMethod(method)) if method == methods::ENGINE_INFO => {
             #[derive(serde::Deserialize)]
             #[serde(rename_all = "camelCase")]
@@ -789,6 +904,7 @@ async fn query_engine_info(client: &RpcClient) -> Result<EngineInfo, RpcError> {
                 .call_as(methods::LOCAL_DEVICE, serde_json::json!({}))
                 .await?;
             Ok(EngineInfo {
+                profile_id: None,
                 device_id: legacy.device_id,
                 workspace_scope: WorkspaceScope::Synced,
                 cursor_sdk_version: None,
@@ -987,6 +1103,8 @@ impl overlay::Record for Chat {
 /// are plain `&mut self` functions so tests construct the struct directly; gpui
 /// glue ([`Self::bootstrap`], [`Self::select_chat`]) layers subscriptions on top.
 pub struct AppState {
+    pub workspace_switch_requested: bool,
+    pub workspace_content_revoked: bool,
     pub zappers: Vec<zuse_protocol::zappers::Zapper>,
     zapper_watches: HashMap<String, Task<()>>,
     /// Devices whose Zapper list has arrived since the runtime started.
@@ -1301,6 +1419,8 @@ impl AppState {
             remote_reconnecting: false,
             boot_attempt: BootAttempt::default(),
             workspace_scope: None,
+            workspace_switch_requested: false,
+            workspace_content_revoked: false,
             auth: None,
             cloud_account: None,
             cloud_feed: Default::default(),
@@ -1958,6 +2078,9 @@ impl AppState {
     /// identical lists (presence and sync churn elsewhere in the doc), and
     /// each notify re-renders the whole shell.
     pub fn apply_chats(&mut self, mut chats: Vec<Chat>) -> bool {
+        if self.workspace_content_revoked {
+            return false;
+        }
         let mut changed = self.chat_changes.merge(&mut chats, true);
         self.overlay_chat_configuration(&mut chats);
         sort_chats(&mut chats);
@@ -2001,6 +2124,9 @@ impl AppState {
     }
 
     pub fn apply_sessions(&mut self, sessions: Vec<Session>) -> bool {
+        if self.workspace_content_revoked {
+            return false;
+        }
         self.apply_sessions_at(sessions, Utc::now())
     }
 
@@ -2066,6 +2192,9 @@ impl AppState {
 
     /// Returns whether the list or the healed selection changed.
     pub fn apply_spaces(&mut self, mut spaces: Vec<Space>) -> bool {
+        if self.workspace_content_revoked {
+            return false;
+        }
         sort_spaces(&mut spaces);
         let previous_selection = self.selected_space.clone();
         let mut changed = false;
@@ -2425,6 +2554,9 @@ impl AppState {
     }
 
     pub fn apply_devices(&mut self, devices: Vec<Device>) -> bool {
+        if self.workspace_content_revoked {
+            return false;
+        }
         self.apply_devices_at(devices, Utc::now())
     }
 
@@ -2546,6 +2678,13 @@ impl AppState {
             != Some((&value["user"]["id"], &value["orgId"]));
         if scope_changed {
             self.clear_cloud_sidebar();
+            if self
+                .cloud_account
+                .as_ref()
+                .is_some_and(|old| old["orgId"].is_string() || value["orgId"].is_string())
+            {
+                self.workspace_switch_requested = true;
+            }
         }
         self.cloud_account = Some(value);
         true
@@ -4201,6 +4340,13 @@ impl AppState {
         self.record_desktop_events(events, cx);
     }
 
+    pub fn has_workspace_runtime_host(&self) -> bool {
+        self.engine().is_some_and(|engine| {
+            engine
+                .engine_info()
+                .supports(zuse_engine::runtime_host::CAPABILITY)
+        })
+    }
     pub fn engine(&self) -> Option<&EngineHandle> {
         self.engine.as_ref()
     }
@@ -4208,6 +4354,61 @@ impl AppState {
     #[cfg(any(test, feature = "image-links-fixture"))]
     pub(crate) fn set_test_engine(&mut self, handle: EngineHandle) {
         self.engine = Some(handle);
+    }
+
+    pub fn apply_workspace_content_access(&mut self, value: serde_json::Value) -> bool {
+        match value["state"].as_str() {
+            Some("available") => {
+                let changed = self.workspace_content_revoked;
+                self.workspace_content_revoked = false;
+                changed
+            }
+            Some("revoked") if !self.workspace_content_revoked => {
+                self.workspace_content_revoked = true;
+                self.chats.clear();
+                self.spaces.clear();
+                self.devices.clear();
+                self.sessions.clear();
+                self.selected_chat = None;
+                self.selected_space = None;
+                self.selected_device = None;
+                self.canvas_target = None;
+                self.transcript_task = None;
+                self.queue_task = None;
+                self.transcript.clear();
+                self.transcript_baselines.clear();
+                self.transcript_cache.clear();
+                self.prepared_transcripts.clear();
+                self.transcript_history = NativeHistory::default();
+                self.transcript_revision = self.transcript_revision.wrapping_add(1);
+                self.transcript_replayed = false;
+                self.sub_watch_tasks.clear();
+                self.sub_transcripts.clear();
+                self.sub_history.clear();
+                self.echoes.clear();
+                self.pending_sends.clear();
+                self.context_usage = None;
+                self.upload_progress = None;
+                self.transfers.clear();
+                self.chat_changes.clear();
+                self.unsaved_side_chat = false;
+                self.change_request_tasks.clear();
+                self.diff_stat_tasks.clear();
+                self.checkout_diff_stats.clear();
+                self.change_requests = Default::default();
+                self.sidebar_preferences = Default::default();
+                self.session_presentation = None;
+                self.device_presentation = None;
+                self.session_presence_presentation.clear();
+                self.project_creation_watches.clear();
+                self.project_creations.clear();
+                self.zappers.clear();
+                self.zapper_watches.clear();
+                self.auto_selected = false;
+                true
+            }
+            _ => false, // A transport/5xx failure does not revoke previously authorized offline data.
+        }
     }
 
     /// Drop every account-scoped view and subscription after its runtime has
@@ -4219,6 +4420,8 @@ impl AppState {
             Self::retire_this_computer_engine(engine, cx);
         }
         self.cloud_watches = None;
+        self.workspace_switch_requested = false;
+        self.workspace_content_revoked = false;
         self.zappers.clear();
         self.zapper_watches.clear();
         self.zappers_loaded.clear();
@@ -4300,6 +4503,7 @@ impl AppState {
         let source = parent.read(cx);
         let engine = source.engine.clone();
         let mut state = Self::new();
+        state.workspace_content_revoked = source.workspace_content_revoked;
         state.chats = source.chats.clone();
         state.spaces = source.spaces.clone();
         state.devices = source.devices.clone();
@@ -4723,6 +4927,12 @@ impl AppState {
             }));
         }
         watch_tasks.extend([
+            spawn_watch(
+                cx,
+                handle.clone(),
+                methods::WATCH_WORKSPACE_CONTENT_ACCESS,
+                AppState::apply_workspace_content_access,
+            ),
             spawn_watch(
                 cx,
                 handle.clone(),
@@ -5322,6 +5532,13 @@ fn spawn_chats_watch(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<(
                         }
                     };
                 let alive = this.update(cx, |state, cx| {
+                    if state.workspace_content_revoked
+                        || !state
+                            .engine()
+                            .is_some_and(|current| current.same_connection(&handle))
+                    {
+                        return;
+                    }
                     // Identical re-published lists skip the re-sort fan-out:
                     // watch reconciliation and a whole-shell re-render.
                     let changed = state.apply_chats(parsed);
@@ -5547,6 +5764,23 @@ fn spawn_watch<T: DeserializeOwned + 'static>(
                     }
                 };
                 let alive = this.update(cx, |state, cx| {
+                    if !state
+                        .engine()
+                        .is_some_and(|current| current.same_connection(&handle))
+                    {
+                        return;
+                    }
+                    if state.workspace_content_revoked
+                        && matches!(
+                            method,
+                            methods::WATCH_SESSIONS
+                                | methods::WATCH_SPACES
+                                | methods::WATCH_DEVICES
+                                | methods::WATCH_SIDEBAR_PREFERENCES
+                        )
+                    {
+                        return;
+                    }
                     let changed = apply(state, parsed);
                     let linked = state.apply_pending_deep_link(cx);
                     if changed && matches!(method, methods::WATCH_SPACES | methods::WATCH_DEVICES) {
@@ -6064,6 +6298,7 @@ mod tests {
         let deferred = DeferredEngineRpc {
             auth: AuthRpc::new(auth),
             engine_info: EngineInfo {
+                profile_id: None,
                 device_id: "owner-device".into(),
                 workspace_scope: WorkspaceScope::Local,
                 cursor_sdk_version: None,
@@ -6961,5 +7196,36 @@ impl AppState {
 impl AppState {
     pub fn fixture_simulator_engine(&mut self, engine: EngineHandle) {
         self.engine = Some(engine);
+    }
+}
+#[cfg(test)]
+mod workspace_content_authority_tests {
+    use super::*;
+    #[test]
+    fn confirmed_billing_demotion_retires_content_but_unknown_preserves_offline_cache_and_identity()
+    {
+        let mut state = AppState::new();
+        state.cloud_account = Some(serde_json::json!({"user":{"id":"actor"},"orgId":"org"}));
+        state.workspace_scope = Some(WorkspaceScope::Local);
+        let chat:Chat=serde_json::from_value(serde_json::json!({"id":"private","deviceId":"device","archived":false,"cwd":"/workspace","createdAt":"2026-01-01T00:00:00Z"})).unwrap();
+        state.chats = vec![chat.clone()];
+        state.selected_chat = Some(chat.id.clone());
+        assert!(!state.apply_workspace_content_access(serde_json::json!({"state":"unknown"})));
+        assert_eq!(state.chats.len(), 1);
+        assert!(!state.workspace_content_revoked);
+        assert!(state.apply_workspace_content_access(serde_json::json!({"state":"revoked"})));
+        assert!(state.chats.is_empty());
+        assert!(state.selected_chat.is_none());
+        assert!(state.workspace_content_revoked);
+        assert_eq!(state.cloud_user_id(), Some("actor"));
+        assert_eq!(state.cloud_organization_id(), Some("org"));
+        assert_eq!(state.workspace_scope, Some(WorkspaceScope::Local));
+        assert!(!state.apply_chats(vec![chat.clone()]));
+        assert!(state.chats.is_empty());
+        assert!(!state.apply_workspace_content_access(serde_json::json!({"state":"unknown"})));
+        assert!(state.workspace_content_revoked);
+        assert!(state.apply_workspace_content_access(serde_json::json!({"state":"available"})));
+        assert!(!state.workspace_content_revoked);
+        assert!(state.apply_chats(vec![chat]));
     }
 }

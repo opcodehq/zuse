@@ -75,6 +75,9 @@ pub enum WorkspaceScope {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineInfo {
+    /// Opaque membership-qualified native profile identity, stable across switches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
     pub device_id: String,
     pub workspace_scope: WorkspaceScope,
     /// SDK selected by the owning engine, absent on older versions.

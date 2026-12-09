@@ -258,6 +258,9 @@ pub enum MessagePart {
         /// render this field either way, so the strip is invisible to them.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output: Option<String>,
+        /// The owner and device named by a completed computer bridge call.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        computer_label: Option<String>,
         /// Inline file diff — written by pre-strip app versions only; new
         /// folds persist [`Self::Tool::diff_stats`] + `diff_ref` instead.
         /// Kept so old docs render their diffs.
@@ -502,6 +505,7 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                     is_error: false,
                     resolved: false,
                     output: None,
+                    computer_label: None,
                     diff: None,
                     output_ref: None,
                     output_bytes: None,
@@ -524,7 +528,9 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                     id: pid,
                     is_error: e,
                     resolved,
+                    call,
                     output: out_slot,
+                    computer_label,
                     diff: diff_slot,
                     output_bytes,
                     diff_stats,
@@ -537,7 +543,9 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                     // Full output stays outside compact transcript snapshots.
                     // The host may persist a local payload and add a durable ref
                     // after this pure fold; raw text never enters this record.
-                    let _ = output;
+                    *computer_label = output
+                        .as_deref()
+                        .and_then(|output| computer_result_label(call, output));
                     *out_slot = None;
                     *output_bytes = None;
                     *diff_slot = None;
@@ -783,6 +791,41 @@ pub fn sanitize_tool_call(call: &ToolCall) -> ToolCall {
         },
         other => other.clone(),
     }
+}
+
+/// Read a bounded display label from a bridge result, including MCP-wrapped
+/// results. Do not retain the command or its output in the transcript part.
+pub fn computer_result_label(call: &ToolCall, output: &str) -> Option<String> {
+    let name = match call {
+        ToolCall::Mcp { tool, .. } => tool,
+        ToolCall::Unknown { name, .. } => name,
+        _ => return None,
+    };
+    if !matches!(
+        name.rsplit("__").next()?,
+        "run_on_computer" | "run_computer_task"
+    ) {
+        return None;
+    }
+    let output = output.trim();
+    let output = if let Some(fenced) = output.strip_prefix("```") {
+        fenced.split_once('\n')?.1.strip_suffix("```")?.trim()
+    } else {
+        output
+    };
+    let envelope: serde_json::Value = serde_json::from_str(output).ok()?;
+    let decoded = envelope["content"][0]["text"]
+        .as_str()
+        .or_else(|| envelope[0]["text"].as_str())
+        .and_then(|text| serde_json::from_str(text).ok());
+    let result = decoded.as_ref().unwrap_or(&envelope);
+    result["requestId"].as_str()?;
+    let label = |field: &str| {
+        let value = result[field].as_str()?.trim();
+        (!value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control))
+            .then_some(value)
+    };
+    Some(format!("{}'s {}", label("owner")?, label("computer")?))
 }
 
 /// Keep only the computer selector for transcript labels, never the command
@@ -1080,6 +1123,7 @@ mod tests {
                 diff: None,
                 output_ref: None,
                 output_bytes: None,
+                computer_label: None,
                 diff_ref: None,
                 diff_stats: None,
                 subagent_ref: None,

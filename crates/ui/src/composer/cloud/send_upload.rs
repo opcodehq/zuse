@@ -151,6 +151,8 @@ pub(super) async fn deliver(
     target: &crate::state::CloudTarget,
     request: &mut Value,
     staged: &[StagedAttachment],
+    profile_epoch: u64,
+    chat: &str,
 ) -> Result<(), Failed> {
     let message = request["action"]["messageId"]
         .as_str()
@@ -207,7 +209,7 @@ pub(super) async fn deliver(
             })
             .map_err(|_| Failed::Gone)?;
         let wait = if sleeping { WAKE_WAIT } else { CONNECT_WAIT };
-        if let Some(engine) = connected_computer(this, cx, wait).await? {
+        if let Some(engine) = connected_computer(this, cx, wait, profile_epoch, chat).await? {
             let progress = this
                 .update(cx, |this, cx| {
                     let progress = this.start_send_upload(&message, staged, false);
@@ -228,11 +230,14 @@ pub(super) async fn deliver(
     }
     let progress = this
         .update(cx, |this, cx| {
+            if this.profile_epoch != profile_epoch || this.current_key != chat {
+                return Err(Failed::Gone);
+            }
             let progress = this.start_send_upload(&message, staged, true);
             cx.notify();
-            progress
+            Ok(progress)
         })
-        .map_err(|_| Failed::Gone)?;
+        .map_err(|_| Failed::Gone)??;
     let executor = cx.background_executor().clone();
     let call = launch_upload::asset_call(
         &target.controller,
@@ -257,15 +262,20 @@ async fn connected_computer(
     this: &gpui::WeakEntity<Composer>,
     cx: &mut gpui::AsyncApp,
     wait: Duration,
+    profile_epoch: u64,
+    chat: &str,
 ) -> Result<Option<crate::state::EngineHandle>, Failed> {
     let ready = |cx: &mut gpui::AsyncApp| {
         this.read_with(cx, |this, cx| {
+            if this.profile_epoch != profile_epoch || this.current_key != chat {
+                return Err(Failed::Gone);
+            }
             let state = this.state.read(cx);
-            (state.connection == crate::state::ConnectionStatus::Ready)
+            Ok((state.connection == crate::state::ConnectionStatus::Ready)
                 .then(|| state.engine().cloned())
-                .flatten()
+                .flatten())
         })
-        .map_err(|_| Failed::Gone)
+        .map_err(|_| Failed::Gone)?
     };
     if let Some(engine) = ready(cx)? {
         return Ok(Some(engine));

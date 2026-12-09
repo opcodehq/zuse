@@ -198,3 +198,23 @@ impl ConnectionControl {
         }
     }
 }
+
+impl ConnectionControl {
+    /// Native inference never obtains subscription/setup-token grants or refresh material.
+    pub(crate) async fn native_api_key(
+        &self,
+        owner: &str,
+        id: &str,
+        agent: &str,
+    ) -> Result<ExecutionCredential, ApiError> {
+        let record = self.credential_record(owner, id, agent).await?;
+        if record.method != "api-key"
+            || record
+                .expires_at
+                .is_some_and(|end| end <= chrono::Utc::now().timestamp_millis())
+        {
+            return Err(reconnect());
+        }
+        self.execution_credential(owner, id, agent, record)
+    }
+}

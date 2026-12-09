@@ -96,6 +96,16 @@ async function loop() {
       await transport.open();
       const lost = new Promise<string>((resolve) => (transport.onClose = resolve));
       rpc.attach(transport);
+      try {
+        await Promise.race([
+          rpc.bindWorkspaceProfile(),
+          lost.then(reason => { throw new Error(reason); }),
+        ]);
+      } catch (error) {
+        transport.close();
+        rpc.detach("Could not initialize the engine connection");
+        throw error;
+      }
       attempt = 0;
       (() => {
         setState(draft => { draft["epoch"] = ((epoch) => epoch + 1)(draft["epoch"]); });

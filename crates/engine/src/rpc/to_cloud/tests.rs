@@ -389,6 +389,21 @@ fn request() -> MoveChatToCloudRequest {
     }
 }
 
+#[test]
+fn team_move_requests_an_empty_private_destination() {
+    let mut request = request();
+    assert!(computer_request(&request).unwrap().purpose.is_none());
+
+    request.expected_organization_id = Some("team".into());
+    let create = computer_request(&request).unwrap();
+    assert_eq!(
+        create.purpose.as_deref(),
+        Some(zuse_protocol::handoff::WORKSPACE_MOVE_PURPOSE)
+    );
+    assert!(create.first_message.is_none());
+    assert!(create.attachments.is_empty());
+}
+
 async fn run(world: &World) -> MoveProgress {
     let (sender, _receiver) = tokio::sync::watch::channel(MoveProgress::at(MoveStage::Preparing));
     world

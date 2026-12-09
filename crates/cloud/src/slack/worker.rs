@@ -370,6 +370,7 @@ impl Slack {
                 ciphertext: String::new(),
                 dependencies: vec![],
                 actor: None,
+                author: None,
             };
             (envelope.iv, envelope.ciphertext) = key
                 .encrypt(&envelope, &plaintext)

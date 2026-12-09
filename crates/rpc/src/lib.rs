@@ -172,6 +172,20 @@ impl RpcReply {
 #[async_trait]
 pub trait RpcService: Send + Sync + 'static {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError>;
+    /// Optional transport authority snapshots. Legacy profile-bound services
+    /// already have immutable routing and need no extra adapter.
+    fn connection_lifetime(&self) -> Option<tokio_util::sync::CancellationToken> {
+        None
+    }
+    async fn capture_connection(&self) -> Result<Option<std::sync::Arc<dyn RpcService>>, RpcError> {
+        Ok(None)
+    }
+    async fn capture_operation(
+        &self,
+        _profile_binding: Option<String>,
+    ) -> Result<Option<std::sync::Arc<dyn RpcService>>, RpcError> {
+        Ok(None)
+    }
 }
 
 /// Deserialize typed params out of the envelope's `params` value.

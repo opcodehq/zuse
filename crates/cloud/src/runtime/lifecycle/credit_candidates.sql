@@ -1,4 +1,4 @@
--- Online computers of accounts whose billing period is on hold.
+-- Billing holds apply to online computers even before their idle deadline.
 -- `/*HOLD*/` is replaced with the hold columns this schema has (see idle.rs).
 SELECT w.workspace_id
 FROM api_cloud_workspaces w
@@ -9,8 +9,7 @@ JOIN zuse_rust_control_owners o
 WHERE ($1::text[] IS NULL OR w.account_id=ANY($1))
   AND w.request_config->>'providerConnectionId' IS NULL
   AND w.state='ready' AND w.desired_state='ready' AND w.runtime_state='online'
-  AND w.next_action_at<=$3
-  AND w.request_config->>'commandDeliveryMode'=$4
+  AND w.request_config->>'commandDeliveryMode'=$3
   AND w.request_config->>'rustCommandAdmissionVersion'='2'
   AND w.request_config->>'rustCommandMailboxEnabled'='true'
   AND w.request_config->>'runtimeRpcProtocol'='zuse-rpc-v1'

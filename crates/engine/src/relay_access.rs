@@ -115,6 +115,8 @@ impl State {
     }
 }
 struct Shared {
+    services:
+        std::sync::RwLock<Option<(Arc<dyn zuse_rpc::RpcService>, Arc<dyn zuse_rpc::RpcService>)>>,
     profile: PathBuf,
     device: String,
     pairings: zuse_remote::authority::Authority,
@@ -144,6 +146,7 @@ impl Owner {
             Err(_) => State { error: Some("Saved relay settings could not be loaded. Enter the relay configuration again.".into()), ..Default::default() },
         };
         Self(RelayAccess(Arc::new(Shared {
+            services: std::sync::RwLock::new(None),
             profile,
             device,
             pairings,
@@ -177,6 +180,18 @@ impl Owner {
     }
 }
 impl RelayAccess {
+    pub(crate) fn set_services(
+        &self,
+        public: Arc<dyn zuse_rpc::RpcService>,
+        gateway: Arc<dyn zuse_rpc::RpcService>,
+    ) {
+        *self
+            .0
+            .services
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((public, gateway));
+    }
+
     pub async fn status(&self) -> Status {
         if self.0.closed.is_cancelled() {
             return Status::default();
@@ -209,11 +224,19 @@ impl RelayAccess {
         );
         let token = HostToken::read_file(&saved.host_token_file)?;
         let stop = self.0.closed.child_token();
+        let (service, gateway) = self
+            .0
+            .services
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .unwrap_or_else(|| (service.clone(), service));
         let browser = BrowserServer::new(
             service,
             BrowserServer::load_or_create_token(&self.0.profile)?,
             None,
         )?
+        .with_gateway_service(gateway)
         .with_pairings(self.0.pairings.clone(), self.0.device.clone())
         .with_pairing_slots(self.0.slots.clone())
         .with_paired_sessions(self.0.sessions.clone())

@@ -2420,8 +2420,9 @@ impl Composer {
             return false;
         };
         let target = self.login_target(cx);
+        let owner = self.state.read(cx).cloud_user_id().map(str::to_owned);
         cx.try_global::<crate::settings::accounts::AccountsSnapshotCache>()
-            .and_then(|cache| cache.0.get(&target))
+            .and_then(|cache| cache.0.get(&(target, owner)))
             .is_some_and(|snapshot| {
                 crate::settings::accounts::provider_accounts(snapshot, harness).len() > 1
             })
@@ -3203,6 +3204,7 @@ impl Composer {
                 diff: None,
                 output_ref: None,
                 output_bytes: None,
+                computer_label: None,
                 diff_ref: None,
                 diff_stats: None,
                 subagent_ref: None,

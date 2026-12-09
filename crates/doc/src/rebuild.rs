@@ -214,6 +214,7 @@ mod tests {
                     }),
                     output_ref: None,
                     output_bytes: None,
+                    computer_label: None,
                     diff_ref: None,
                     diff_stats: None,
                     subagent_ref: None,

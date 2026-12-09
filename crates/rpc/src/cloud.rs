@@ -471,11 +471,8 @@ pub async fn serve_guest_connected(
     cancel: CancellationToken,
     connected: Option<tokio::sync::oneshot::Sender<()>>,
 ) -> Result<(), RpcError> {
-    if owner.starts_with("organization:") {
-        return Err(RpcError::Capability(
-            "cloud.organization_access_unavailable".into(),
-        ));
-    }
+    // Organization runtimes use this authenticated connection for startup
+    // acknowledgement and mailbox hints. Client RPC still requires a personal owner.
     let (mut socket, compressed) = tokio::select! {biased; _=cancel.cancelled()=>return Ok(()),socket=dial(&grant,workspace)=>socket?};
     if let Some(connected) = connected {
         let _ = connected.send(());
@@ -502,6 +499,9 @@ pub async fn serve_guest_connected(
                 actor_id,
                 permission,
             } => {
+                if owner.starts_with("organization:") {
+                    return Ok(());
+                }
                 if connection_id.is_empty()
                     || connection_id.len() > 512
                     || actor_id != owner
@@ -601,6 +601,66 @@ pub async fn serve_guest_connected(
 #[cfg(test)]
 mod control_tests {
     use super::*;
+    struct NoDirectRpc;
+
+    #[async_trait::async_trait]
+    impl RpcService for NoDirectRpc {
+        async fn handle(&self, _: &str, _: serde_json::Value) -> Result<crate::RpcReply, RpcError> {
+            panic!("organization runtime accepted a direct RPC")
+        }
+    }
+
+    #[tokio::test]
+    async fn organization_guest_connects_without_opening_a_direct_rpc_peer() {
+        use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let workspace = "workspace-test";
+        let grant = Grant {
+            workspace_id: workspace.into(),
+            ws_url: format!(
+                "ws://{}/v1/cloud/workspaces/{workspace}/gateway",
+                listener.local_addr().unwrap()
+            ),
+            protocol: RUST_PROTOCOL.into(),
+            rpc_protocol: RUST_RPC.into(),
+            credential: "local-test".into(),
+            generation: 1,
+            gateway_epoch: 1,
+            expires_at: millis() + 10_000,
+            storage_binding: None,
+        };
+        let cancel = CancellationToken::new();
+        let (connected, connection) = tokio::sync::oneshot::channel();
+        let guest = tokio::spawn(serve_guest_connected(
+            Arc::new(NoDirectRpc),
+            grant,
+            workspace,
+            "organization:team",
+            cancel.clone(),
+            Some(connected),
+        ));
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_hdr_async(stream, |_: &Request, mut response: Response| {
+                response.headers_mut().insert("sec-websocket-protocol", RUST_PROTOCOL.parse().unwrap());
+                Ok(response)
+            }).await.unwrap();
+            connection.await.unwrap();
+            socket.send(Message::Text(r#"{"type":"client.open","connectionId":"test-peer","actorId":"user-member","permission":"edit"}"#.into())).await.unwrap();
+            let frame = Frame {
+                direction: Direction::Client,
+                connection_id: "test-peer".into(),
+                payload: Payload::Text(r#"{"id":1,"method":"EngineInfo","params":{}}"#.into()),
+            };
+            socket.send(Message::Binary(frame.encode().unwrap())).await.unwrap();
+            socket.send(Message::Ping(b"still-connected".to_vec().into())).await.unwrap();
+            let reply = socket.next().await.unwrap().unwrap();
+            assert_eq!(reply, Message::Pong(b"still-connected".to_vec().into()));
+            cancel.cancel();
+            guest.await.unwrap().unwrap();
+        }).await.unwrap();
+    }
+
     #[test]
     fn command_hint_control_parses_with_or_without_extra_fields() {
         for text in [

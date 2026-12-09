@@ -32,6 +32,8 @@ async fn connected_mode(pool: &PgPool, owner: &str, actor: &str, source: bool) -
     let app_reads = reads.clone();
     let repository_reads = reads.clone();
     let mut app = Router::new()
+        .route("/user",get(||async{Json(json!({"id":42,"login":"member"}))}))
+        .route("/user/memberships/orgs/example",get(||async{Json(json!({"state":"active","role":"admin"}))}))
         .route("/app/installations/9", get(move || {
             app_reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let metadata = observed.clone();

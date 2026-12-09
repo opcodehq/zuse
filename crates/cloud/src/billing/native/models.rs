@@ -30,11 +30,6 @@ impl BillingControl {
         total_micros: i64,
     ) -> Result<(), ApiError> {
         amount(total_micros)?;
-        self.settle_compute_credits(owner).await?;
-        let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_brokeboy_compute_charges WHERE account_id=$1 AND state IN ('pending','reconciliation'))").bind(owner).fetch_one(&self.pool).await?;
-        if pending {
-            return Err(ApiError::forbidden("shared_credit_exhausted"));
-        }
         self.drive_model_request(owner, request).await?;
         let mut tx = self.owned_transaction(owner).await?;
         let row: Value = sqlx::query_scalar("SELECT to_jsonb(r) FROM zuse_brokeboy_model_requests r WHERE account_id=$1 AND request_id=$2 FOR UPDATE").bind(owner).bind(request).fetch_optional(&mut *tx).await?.ok_or_else(||ApiError::not_found("model_request_not_found"))?;
@@ -68,15 +63,12 @@ impl BillingControl {
         {
             return Err(ApiError::bad_request("invalid_model_reservation"));
         }
+        self.require_workspace_capability(owner, "hosted-models", now)
+            .await?;
         amount(request.estimate_micros)?;
         self.native_for(owner)
             .await?
             .ok_or_else(|| ApiError::unavailable("embedded_billing_disabled"))?;
-        self.settle_compute_credits(owner).await?;
-        let pending:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_brokeboy_compute_charges WHERE account_id=$1 AND state IN ('pending','reconciliation'))").bind(owner).fetch_one(&self.pool).await?;
-        if pending {
-            return Err(ApiError::forbidden("shared_credit_exhausted"));
-        }
         let mut tx = self.owned_transaction(owner).await?;
         sqlx::query("INSERT INTO zuse_brokeboy_model_requests(account_id,request_id,chat_id,model,estimate_micros,held_micros,state,created_at,expires_at) VALUES($1,$2,$3,$4,$5,$5,'reserving',$6,$7) ON CONFLICT DO NOTHING").bind(owner).bind(&request.request_id).bind(&request.chat_id).bind(&request.model).bind(request.estimate_micros).bind(now).bind(now.checked_add(3_600_000).ok_or_else(||ApiError::bad_request("invalid_model_reservation"))?).execute(&mut *tx).await?;
         let row: Value = sqlx::query_scalar("SELECT to_jsonb(r) FROM zuse_brokeboy_model_requests r WHERE account_id=$1 AND request_id=$2 FOR UPDATE").bind(owner).bind(&request.request_id).fetch_one(&mut *tx).await?;
@@ -254,7 +246,6 @@ impl BillingControl {
             sqlx::query("UPDATE zuse_brokeboy_model_requests SET state=$3 WHERE account_id=$1 AND request_id=$2").bind(owner).bind(request).bind(if state=="settling" {"settled"} else {"released"}).execute(&mut *tx).await?;
         }
         tx.commit().await?;
-        self.sync_credit_capacity(owner).await?;
         Ok(())
     }
 }
@@ -277,7 +268,7 @@ impl Store {
             .await?
             .ok_or_else(|| ApiError::unavailable("embedded_billing_disabled"))?;
         let limit = limit.clamp(1, 100);
-        let rows:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('requestId',request_id,'chatId',chat_id,'model',model,'estimateMicros',estimate_micros,'actualMicros',actual_micros,'state',state,'createdAt',created_at,'expiresAt',expires_at) FROM zuse_brokeboy_model_requests WHERE account_id=$1 AND ($2::text IS NULL OR request_id>$2) ORDER BY request_id LIMIT $3").bind(owner).bind(cursor).bind((limit+1) as i64).fetch_all(&control.pool).await?;
+        let rows:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('requestId',m.request_id,'chatId',m.chat_id,'workspaceId',CASE WHEN m.account_id LIKE 'organization:%' THEN substr(m.account_id,14) ELSE NULL END,'creatorUserId',w.request_config#>>'{sharingPolicy,creatorSubject}','creatorMembershipId',w.request_config#>>'{sharingPolicy,creatorMembershipId}','model',m.model,'estimateMicros',m.estimate_micros,'actualMicros',m.actual_micros,'state',m.state,'createdAt',m.created_at,'expiresAt',m.expires_at) FROM zuse_brokeboy_model_requests m LEFT JOIN api_cloud_workspaces w ON w.account_id=m.account_id AND w.workspace_id=m.chat_id WHERE m.account_id=$1 AND ($2::text IS NULL OR m.request_id>$2) ORDER BY m.request_id LIMIT $3").bind(owner).bind(cursor).bind((limit+1) as i64).fetch_all(&control.pool).await?;
         let next = if rows.len() > limit {
             rows[limit - 1]["requestId"].clone()
         } else {

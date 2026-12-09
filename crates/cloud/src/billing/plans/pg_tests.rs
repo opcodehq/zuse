@@ -566,45 +566,6 @@ async fn machine_minute_plans_trials_metering_and_holds() {
         Some(PlanId::CloudMax)
     );
 
-    // The original $40 subscription gets Cloud's allowance; a period already
-    // on original terms keeps them until it renews.
-    sqlx::query("INSERT INTO api_cloud_billing_periods(period_id,account_id,provider_subscription_id,billing_provider,status,currency,period_start,period_end,base_price_micros,included_provider_cost_micros,markup_basis_points,price_catalog_version,overage_cap_micros,created_at,updated_at) VALUES('legacy-now','user-max','sub-legacy','stripe','active','USD',$1,$2,40000000,35000000,500,'provider-compute-v1',25000000,0,0)").bind(t0 + 40 * DAY).bind(t0 + 70 * DAY).execute(&pool).await.unwrap();
-    project(
-        &control,
-        &sub(
-            "user-max",
-            "sub-legacy",
-            plans::LEGACY_OFFER,
-            false,
-            t0 + 40 * DAY,
-            t0 + 70 * DAY,
-        ),
-        t0 + 40 * DAY,
-    )
-    .await;
-    let kept = period(&pool, "user-max", t0 + 41 * DAY).await;
-    assert_eq!(kept["price_catalog_version"], "provider-compute-v1");
-    assert!(plan_usage(&kept, 0, 0).is_none());
-    project(
-        &control,
-        &sub(
-            "user-max",
-            "sub-legacy",
-            plans::LEGACY_OFFER,
-            false,
-            t0 + 70 * DAY,
-            t0 + 100 * DAY,
-        ),
-        t0 + 70 * DAY,
-    )
-    .await;
-    let legacy = period(&pool, "user-max", t0 + 71 * DAY).await;
-    assert_eq!(legacy["plan_id"], "legacy");
-    assert_eq!(legacy["base_price_micros"], 40_000_000);
-    let usage = plan_usage(&legacy, 0, 0).unwrap();
-    assert_eq!(usage.included_machine_minutes, 33_600);
-    assert_eq!(usage.plan_name, "Cloud");
-
     pool.close().await;
     sqlx::raw_sql(&format!("DROP SCHEMA {} CASCADE", db.schema))
         .execute(&db.admin)

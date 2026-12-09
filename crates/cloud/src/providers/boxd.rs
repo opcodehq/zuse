@@ -240,6 +240,16 @@ impl Boxd {
         self.endpoint = endpoint;
     }
 
+    #[cfg(feature = "local-acceptance")]
+    pub fn with_local_usage_endpoint(mut self) -> anyhow::Result<Self> {
+        let directory = crate::local_acceptance::directory_origin()?;
+        let endpoint = directory.join("boxd/")?;
+        self.endpoint = endpoint.as_str().trim_end_matches('/').to_owned();
+        self.default_endpoint = self.endpoint.clone();
+        self.exchange_url = endpoint.join("token")?.into();
+        Ok(self)
+    }
+
     pub fn new(api_key: String, organization: Option<String>) -> Result<Self, ProviderError> {
         if api_key.is_empty() || api_key.len() > 4096 {
             return Err(ProviderError::Rejected);

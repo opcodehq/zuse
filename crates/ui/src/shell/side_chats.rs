@@ -183,6 +183,15 @@ impl Shell {
                         }
                         Err(error) => {
                             let _ = this.update(cx, |this, cx| {
+                                if this.state.read(cx).workspace_content_revoked
+                                    || !this
+                                        .state
+                                        .read(cx)
+                                        .engine()
+                                        .is_some_and(|current| current.same_connection(&engine))
+                                {
+                                    return;
+                                }
                                 this.side_chat_creating = false;
                                 this.show_side_chat_error(
                                     format!("Couldn't create a worktree for the fork: {error}"),
@@ -206,6 +215,15 @@ impl Shell {
                 .call_as::<zuse_protocol::Chat>(methods::FORK_SIDE_CHAT, params)
                 .await;
             let _ = this.update(cx, |this, cx| {
+                if this.state.read(cx).workspace_content_revoked
+                    || !this
+                        .state
+                        .read(cx)
+                        .engine()
+                        .is_some_and(|current| current.same_connection(&engine))
+                {
+                    return;
+                }
                 this.side_chat_creating = false;
                 match result {
                     // A host too old to place forks makes a side chat: show
@@ -348,6 +366,9 @@ impl Shell {
         unsaved: bool,
         cx: &mut Context<Self>,
     ) {
+        if !key.starts_with(&self.current_panel_cache_prefix(cx)) {
+            return;
+        }
         // A footer row or header button may land while the surface host is
         // closed (explorer-only pane, or hidden with its tabs kept): open it
         // beside the explorer first, for an existing tab too.

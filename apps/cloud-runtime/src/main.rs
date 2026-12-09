@@ -105,6 +105,20 @@ enum Command {
     },
 }
 fn main() -> Result<()> {
+    #[cfg(all(unix, feature = "local-acceptance"))]
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("local-github-cli-receipt"))
+    {
+        anyhow::ensure!(
+            std::env::var_os("ZUSE_LOCAL_GH_ROOT").is_some(),
+            "Local managed CLI root is required"
+        );
+        println!(
+            "{}",
+            serde_json::to_string(&zuse_cloud_runtime::github::managed_cli_receipt()?)?
+        );
+        return Ok(());
+    }
     if std::env::args_os().count() == 2
         && std::env::args_os().nth(1).as_deref()
             == Some(std::ffi::OsStr::new("bootstrap-capabilities"))
@@ -271,6 +285,10 @@ async fn run() -> Result<()> {
         )
         .init();
     let args = Args::parse();
+    #[cfg(all(unix, feature = "local-acceptance"))]
+    if args.command.is_none() {
+        zuse_cloud_runtime::github::validate_runtime_api(args.api_url.as_deref())?;
+    }
     if matches!(args.command, Some(Command::RuntimeCapabilities)) {
         println!(
             "{}",
@@ -1299,7 +1317,11 @@ async fn run() -> Result<()> {
             _ => anyhow::bail!("runtime_agent_unsupported"),
         }
         }
-        resume_brokers = Some(zuse_cloud_runtime::grants::ProviderBrokers::new(brokers));
+        let brokers = zuse_cloud_runtime::grants::ProviderBrokers::new(brokers);
+        if bootstrap.zuse_account_id.starts_with("organization:") {
+            brokers.bind_usage_resume(&core.sessions);
+        }
+        resume_brokers = Some(brokers);
         registry
     } else {
         default_registry()

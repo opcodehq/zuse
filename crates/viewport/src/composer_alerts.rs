@@ -786,7 +786,7 @@ impl WorkspaceView {
                 .h(px(34.))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.add_menu = false;
-                    this.pick_attachments();
+                    this.pick_attachments(cx);
                     cx.notify();
                 })),
             )
