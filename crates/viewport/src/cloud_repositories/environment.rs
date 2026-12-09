@@ -19,6 +19,7 @@ pub(super) struct EnvironmentView {
     adding_service: bool,
     pub error: Option<String>,
     notice: Option<String>,
+    needs_reload: bool,
 }
 impl EnvironmentView {
     pub(super) fn repository_managed(&self) -> bool {
@@ -111,6 +112,7 @@ impl EnvironmentView {
             adding_service: false,
             error: None,
             notice: None,
+            needs_reload: false,
         }
     }
     pub fn reset(&mut self, cx: &mut Context<RepositoryPanel>) {
@@ -122,6 +124,7 @@ impl EnvironmentView {
         self.recording = false;
         self.error = None;
         self.notice = None;
+        self.needs_reload = false;
         for input in [
             &self.initialize,
             &self.record_command,
@@ -137,9 +140,7 @@ impl EnvironmentView {
 impl RepositoryPanel {
     pub(super) fn environment_event(&mut self, project: &str, cx: &mut Context<Self>) {
         if self.environment.project.as_deref() == Some(project) {
-            self.environment.notice = Some(
-                "Saved project setup changed. Reload saved settings before changing it.".into(),
-            );
+            self.environment.needs_reload = true;
             if !self
                 .pending
                 .values()
@@ -225,7 +226,12 @@ impl RepositoryPanel {
         );
         cx.notify();
     }
-    pub(super) fn receive_environment(&mut self, data: Value, cx: &mut Context<Self>) {
+    pub(super) fn receive_environment(
+        &mut self,
+        data: Value,
+        restored: bool,
+        cx: &mut Context<Self>,
+    ) {
         match serde_json::from_value::<EnvironmentVersion>(data) {
             Ok(mut version) if Some(&version.project_id) == self.environment.project.as_ref() => {
                 // Save replies carry no history; keep the list until the
@@ -260,6 +266,10 @@ impl RepositoryPanel {
                 self.environment.saved = Some(version.recipe.clone());
                 self.environment.version = Some(version);
                 self.environment.error = None;
+                self.environment.needs_reload = false;
+                if restored {
+                    self.environment.notice = Some("Restored as a new version.".into());
+                }
             }
             Ok(_) => {}
             Err(_) => {
@@ -378,7 +388,7 @@ impl RepositoryPanel {
             "recipe": entry.recipe,
         });
         self.environment.error = None;
-        self.environment.notice = Some(format!("Restored version {revision} as a new version."));
+        self.environment.notice = None;
         self.call(
             "environment-restore",
             methods::CLOUD_PROJECT_ENVIRONMENT_SAVE,

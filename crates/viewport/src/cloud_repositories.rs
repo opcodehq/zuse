@@ -497,7 +497,7 @@ impl RepositoryPanel {
         }
         if pending.kind.starts_with("environment") {
             let saved = matches!(pending.kind, "environment-save" | "environment-restore");
-            self.receive_environment(data, cx);
+            self.receive_environment(data, pending.kind == "environment-restore", cx);
             // A save answers with the new version only; read it again for
             // its history.
             if let Some(project) = self.environment.project.clone().filter(|_| saved) {

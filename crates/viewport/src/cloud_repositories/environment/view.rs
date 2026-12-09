@@ -350,6 +350,28 @@ impl RepositoryPanel {
                 if let Some(error) = &self.environment.error {
                     root = root.child(form::message(error, true));
                 }
+                if self.environment.needs_reload {
+                    let label = if dirty {
+                        "Discard draft and reload"
+                    } else {
+                        "Reload saved setup"
+                    };
+                    let project = version.project_id.clone();
+                    root = root.child(
+                        row()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(form::message("Saved project setup changed.", false))
+                            .child(
+                                cs::button("reload-environment", label, false, busy, false)
+                                    .when(!busy, |button| {
+                                        button.on_click(cx.listener(move |this, _, _, cx| {
+                                            this.select_environment(project.clone(), cx);
+                                        }))
+                                    }),
+                            ),
+                    );
+                }
                 let _ = version;
                 return root.child(form::save_bar(
                     "cloud-environment",
