@@ -31,6 +31,25 @@ pub struct Head {
     pub queue_paused: bool,
     pub older_message_sequence: Option<i64>,
 }
+
+/// Overlay server-persisted chat settings onto a cached head when revalidating
+/// by cursor without re-downloading the full transcript payload.
+pub fn overlay_saved_config(head: &mut Head, session: &str, config: &serde_json::Value) {
+    if !config.is_object() {
+        return;
+    }
+    let Ok(parsed) = serde_json::from_value::<zuse_protocol::ChatConfig>(config.clone()) else {
+        return;
+    };
+    if head.chat.id == session {
+        head.chat.config = Some(parsed.clone());
+    }
+    for chat in &mut head.conversations {
+        if chat.id == session {
+            chat.config = Some(parsed.clone());
+        }
+    }
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Page {
