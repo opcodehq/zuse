@@ -2727,7 +2727,7 @@ mod tests {
 
         // Rename, pin and archive, as the row's menu sends them.
         server.update(cx, |server, cx| {
-            server.mutate(&server.own_rows(), 
+            server.mutate(&server.own_rows(),
                 serde_json::json!({"op": "renameChat", "chatId": "server-chat", "title": "Renamed"}),
                 cx,
             );
