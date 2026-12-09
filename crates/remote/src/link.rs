@@ -139,7 +139,7 @@ pub struct Link {
     table: RouteTable,
     resume: Resume,
     session: Option<String>,
-    compress: bool,
+    codec: session::Codec,
     mode: Mode,
     sockets: BTreeMap<SocketId, Socket>,
     next_socket: SocketId,
@@ -221,7 +221,7 @@ impl Link {
             table,
             resume: Resume::default(),
             session: None,
-            compress: false,
+            codec: session::Codec::None,
             mode: Mode::Connecting,
             sockets: BTreeMap::new(),
             next_socket: 1,
@@ -483,7 +483,7 @@ impl Link {
             "params": AttachRequest {
                 session: self.session.clone(),
                 received: self.resume.received(),
-                caps: vec![session::CAP_LZ4.into()],
+                caps: session::Codec::offered_caps(),
             },
         });
         if let Ok(bytes) = serde_json::to_vec(&frame) {
@@ -620,7 +620,7 @@ impl Link {
             self.unwritten.clear();
         } else {
             self.session = Some(reply.session);
-            self.compress = reply.caps.iter().any(|cap| cap == session::CAP_LZ4);
+            self.codec = session::Codec::negotiate(&reply.caps);
             self.effects.engine_info = reply.engine_info;
         }
         if takeover {
@@ -713,7 +713,7 @@ impl Link {
         if matches!(self.mode, Mode::Ended | Mode::Connecting) {
             return false;
         }
-        let wire = session::encode_message(message, self.compress);
+        let wire = session::encode_message_with_codec(message, self.codec);
         if self.session.is_none() {
             return self.current.is_some_and(|id| self.seal_to(id, &wire));
         }
@@ -1043,7 +1043,7 @@ impl Link {
             rtt_ms: route.as_ref().and_then(|route| self.table.rtt(route)),
             route,
             resumable: self.session.is_some(),
-            compressed: self.compress,
+            compressed: self.codec.is_compressed(),
             routes: self.table.reachability(),
         }
     }
@@ -1232,5 +1232,55 @@ mod tests {
         link.tick(21_000);
         let effects = link.tick(36_001);
         assert_eq!(effects.status.unwrap().state, LinkState::Reattaching);
+    }
+
+    #[test]
+    fn negotiates_deflate_dict_v1_and_falls_back_to_lz4() {
+        for (peer_caps, expected_codec, expected_tag) in [
+            (
+                vec![session::CAP_DEFLATE_DICT_V1.into()],
+                session::Codec::DeflateDictV1,
+                2u8,
+            ),
+            (vec![session::CAP_LZ4.into()], session::Codec::Lz4, 1u8),
+        ] {
+            let invitation = Invitation::generate().unwrap();
+            let (mut link, effects) = Link::open(relay(), invitation.clone(), None, "home", 0);
+            let id = effects.open[0].0;
+            let mut host = Host::new(&invitation);
+            let opened = link.socket_opened(id, 1);
+            let reply = host.handshake(&writes_to(&opened, id)[0]);
+            let flight = writes_to(&link.record(id, reply, 2), id);
+            let answer = heartbeat::response(&host.open(&flight[0]))
+                .unwrap()
+                .unwrap();
+            let req: serde_json::Value = serde_json::from_slice(&host.open(&flight[1])).unwrap();
+            let offered: Vec<String> =
+                serde_json::from_value(req["params"]["caps"].clone()).unwrap();
+            assert_eq!(offered, session::Codec::offered_caps());
+
+            let record = host.seal(&answer);
+            link.record(id, record, 3);
+            let attach_reply = AttachReply {
+                session: "s".into(),
+                resumed: false,
+                received: 0,
+                caps: peer_caps,
+                engine_info: None,
+                routes: vec![],
+            };
+            let frame = serde_json::json!({"id":session::ATTACH_ID,"ok":attach_reply});
+            let effects = link.record(id, host.seal(&serde_json::to_vec(&frame).unwrap()), 4);
+            assert!(effects.status.unwrap().compressed);
+            assert_eq!(link.codec, expected_codec);
+
+            let msg = br#"{"jsonrpc":"2.0","id":99,"method":"WatchChats","params":{"workspaceId":"ws-1","deviceId":"dev-1","chatId":"c-1","status":"working","archived":false,"plan":false,"title":"Fix compilation bugs in paired link","transcript":{"frame":{"append":[{"id":"m1","role":"assistant","parts":[{"kind":"text","id":"p1","text":"Running cargo test offline across all workspace crates."}]}]}}}}"#;
+            assert!(msg.len() >= 256);
+            let (accepted, send_effects) = link.send(msg, 10);
+            assert!(accepted);
+            let raw_wire = host.open(&writes_to(&send_effects, id)[0]);
+            assert_eq!(raw_wire[0], expected_tag);
+            assert_eq!(session::decode_message(raw_wire).unwrap(), msg);
+        }
     }
 }
