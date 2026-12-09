@@ -339,7 +339,7 @@ mod workspace_limit_tests {
             .append_pair("options", &format!("-csearch_path={schema}"));
         let pool = sqlx::PgPool::connect(scoped.as_str()).await.unwrap();
         sqlx::raw_sql("CREATE TABLE api_cloud_workspaces(workspace_id text PRIMARY KEY,account_id text,desired_state text,state text); CREATE TABLE api_cloud_billing_periods(period_id text,account_id text,period_start bigint,period_end bigint,status text,currency text,price_catalog_version text,plan_id text,usage_hold boolean); INSERT INTO api_cloud_billing_periods VALUES('p','organization:team',0,999999,'active','USD','machine-minutes-v1','cloud',false)").execute(&pool).await.unwrap();
-        sqlx::raw_sql(include_str!("../migrations/0069_workspace_agreements.sql"))
+        sqlx::raw_sql(include_str!("../migrations/0070_workspace_agreements.sql"))
             .execute(&pool)
             .await
             .unwrap();

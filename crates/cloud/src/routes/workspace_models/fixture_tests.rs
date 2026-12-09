@@ -141,9 +141,9 @@ async fn loopback_native_proxy_keeps_wallet_empty_and_revokes_live_byok() {
         include_str!("../../../migrations/0000_application.sql"),
         include_str!("../../../migrations/0001_control_plane.sql"),
         crate::billing::native::MIGRATION,
-        include_str!("../../../migrations/0069_workspace_agreements.sql"),
-        include_str!("../../../migrations/0070_workspace_memberships.sql"),
-        include_str!("../../../migrations/0073_workspace_commerce_controls.sql"),
+        include_str!("../../../migrations/0070_workspace_agreements.sql"),
+        include_str!("../../../migrations/0071_workspace_memberships.sql"),
+        include_str!("../../../migrations/0074_workspace_commerce_controls.sql"),
     ] {
         sqlx::raw_sql(sql).execute(&pool).await.unwrap();
     }

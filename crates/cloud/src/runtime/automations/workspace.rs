@@ -350,7 +350,7 @@ mod tests {
         let pool = PgPool::connect(scoped.as_str()).await.unwrap();
         for migration in [
             MIGRATION,
-            include_str!("../../../migrations/0074_workspace_automations.sql"),
+            include_str!("../../../migrations/0075_workspace_automations.sql"),
             "CREATE TABLE api_github_enrollments(organization_id text,account_id text,installation_id bigint,data jsonb);
              CREATE TABLE api_github_join_policies(organization_id text,installation_id bigint,data jsonb);",
         ] {

@@ -292,8 +292,8 @@ mod tests {
             MIGRATION,
             // Historical: 0057 alters a table that 0033 created.
             include_str!("../../../migrations/0033_shared_credits.sql"),
-            include_str!("../../../migrations/0069_workspace_agreements.sql"),
-            include_str!("../../../migrations/0071_workspace_financial_identity.sql"),
+            include_str!("../../../migrations/0070_workspace_agreements.sql"),
+            include_str!("../../../migrations/0072_workspace_financial_identity.sql"),
         ] {
             sqlx::raw_sql(sql).execute(&pool).await.unwrap();
         }

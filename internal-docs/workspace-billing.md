@@ -25,7 +25,7 @@ applies to every member; a per-member override replaces it, and an override with
 no minutes means "no limit" for that member. Reads and writes go through
 `GET` and `POST /v1/cloud/billing/member-limits` (RPC
 `CloudBillingMemberLimits` and `CloudBillingMemberLimitsUpdate`, with an
-expected revision). Migration `0076_member_minute_limits.sql` stores the
+expected revision). Migration `0077_member_minute_limits.sql` stores the
 limits and each member's machine time per period.
 
 Settlement adds every settled segment's machine time to its creator's period

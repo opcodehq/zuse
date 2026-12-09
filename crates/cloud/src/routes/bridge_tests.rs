@@ -91,7 +91,7 @@ async fn database() -> Option<PgPool> {
     .await
     .unwrap();
     sqlx::raw_sql(include_str!(
-        "../../migrations/0077_bridge_team_workspaces.sql"
+        "../../migrations/0078_bridge_team_workspaces.sql"
     ))
     .execute(&pool)
     .await

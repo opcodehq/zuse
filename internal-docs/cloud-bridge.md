@@ -94,7 +94,7 @@ A cloud chat's files can be put into the user's own checkout of the same reposit
 
 ## Deployment
 
-Migration 0077 adds the account scope to the standing grant key. It fills `api_bridge_always_grants.account_id` from `owner_id` for existing grants and legacy inserts. It also adds the nullable `api_bridge_requests.owner_name`. Current runtimes pass `computer_sender_cannot_run` to the agent. Older runtimes report a fenced call.
+Migration 0078 adds the account scope to the standing grant key. It fills `api_bridge_always_grants.account_id` from `owner_id` for existing grants and legacy inserts. It also adds the nullable `api_bridge_requests.owner_name`. Current runtimes pass `computer_sender_cannot_run` to the agent. Older runtimes report a fenced call.
 
 Sync into your checkout adds migration 0056 (additive: one nullable column, `api_bridge_attachments.synced_cwd`, and its column grant). It uses the existing snapshot RPC, so cloud runtimes need no update.
 
