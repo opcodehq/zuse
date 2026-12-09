@@ -230,10 +230,16 @@ impl TeamCard {
         let mut menu = kit::menu_surface()
             .id("workspace-switcher-menu")
             .role(Role::Menu)
-            .w(px(264.))
-            .max_h(px(480.));
+            .w(px(if state.incoming.rows.is_empty() { 264. } else { 326. }))
+            .max_h(px(480.))
+            .overflow_y_scroll();
         if let Some(email) = account.email.clone() {
             menu = menu.child(menu_caption(email)).child(kit::menu_separator());
+        }
+        if !state.incoming.rows.is_empty() {
+            menu = menu.child(menu_caption("Invitations"))
+                .child(state.invitation_rows(view, "switcher"))
+                .child(kit::menu_separator());
         }
         menu = menu.child(menu_caption("Workspaces"));
         for (index, row) in state.workspaces.iter().enumerate() {
@@ -300,13 +306,13 @@ impl TeamCard {
         if state.owner.is_none() {
             menu = menu.child(menu_caption("Sign in to create or join a workspace."));
         } else if state.workspaces.is_empty() {
-            menu = menu.child(menu_caption(if state.pending.is_some() {
+            menu = menu.child(menu_caption(if !state.workspaces_loaded && state.pending.is_some() {
                 "Loading workspaces…"
             } else {
                 "No workspaces yet."
             }));
         }
-        if let Some(error) = &state.error {
+        if let Some(error) = state.error.as_ref().or(state.incoming.error.as_ref()) {
             menu = menu.child(
                 div()
                     .px(px(8.))
@@ -354,7 +360,10 @@ impl TeamCard {
                 menu.child(
                     kit::menu_item("workspace-menu-create", "plus", "Create workspace", false)
                         .on_click(move |_, _, cx| {
-                            create_entity.update(cx, |view, cx| view.open_settings_request(cx))
+                            create_entity.update(cx, |view, cx| {
+                                view.onboarding = Some(incoming::Onboarding::Choose);
+                                view.open_settings_request(cx);
+                            })
                         }),
                 )
             })
@@ -780,7 +789,7 @@ impl TeamCard {
         )
     }
 
-    fn workspaces_section(&self, busy: bool, cx: &mut Context<Self>) -> Div {
+    fn workspaces_section(&self, cx: &mut Context<Self>) -> Div {
         let selected = self.selected_id().map(str::to_owned);
         let mut card = div().flex().flex_col();
         for (index, workspace) in self.workspaces.clone().into_iter().enumerate() {
@@ -816,38 +825,18 @@ impl TeamCard {
         }
         card = card.child(
             s::row(self.workspaces.is_empty())
-                .flex_nowrap()
-                .child(kit::icon_tile("plus", 28.))
-                .child(s::field().border_color(s::card_border()).child(div().flex_1().min_w_0().child(self.name.clone())))
-                .child(s::button("workspace-create", "Create").tab_index(0).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        let name = this.name.read(cx).value(cx).trim().to_owned();
-                        if name.is_empty() {
-                            return;
-                        }
-                        let key = match &this.create_intent {
-                            Some((previous, key)) if previous == &name => key.clone(),
-                            _ => format!("workspace-create:{}", uuid::Uuid::new_v4()),
-                        };
-                        this.create_intent = Some((name.clone(), key.clone()));
-                        this.send(
-                            Kind::Create,
-                            methods::CLOUD_WORKSPACE_CREATE,
-                            json!({"name":name,"idempotencyKey":key}),
-                            cx,
-                        );
-                    }),
-                )),
+                .child(kit::quiet_button("workspace-create-open", "Create workspace")
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.onboarding = Some(incoming::Onboarding::Choose);
+                        cx.notify();
+                    }))),
         );
+        let listing = matches!(self.pending, Some((_, Kind::List)));
         let refresh = kit::quiet_button(
             "workspace-team-refresh",
-            if busy { "Loading…" } else { "Refresh" },
+            if listing { "Loading…" } else { "Refresh" },
         )
-        .on_click(cx.listener(|this, _, _, cx| {
-            if this.pending.is_none() {
-                this.send(Kind::List, methods::CLOUD_WORKSPACE_LIST, json!({}), cx);
-            }
-        }))
+        .on_click(cx.listener(|this, _, _, cx| this.refresh_workspace_settings(cx)))
         .into_any_element();
         kit::section(
             "Your workspaces",
@@ -990,7 +979,6 @@ impl Render for TeamCard {
             self.automation = automation::Form::new(window, cx);
             self.reset_inputs = false;
         }
-        let busy = self.pending.is_some();
         let mut page = div().flex().flex_col().gap(px(kit::SECTION_GAP)).w_full();
         if self.owner.is_none() {
             return page
@@ -1007,11 +995,23 @@ impl Render for TeamCard {
                 ))
                 .into_any_element();
         }
-        let role = self.data["role"].as_str().unwrap_or("").to_owned();
-        let admin = matches!(role.as_str(), "owner" | "admin");
-        if let Some(error) = &self.error {
+        if let Some(error) = self.error.as_ref().or(self.incoming.error.as_ref()) {
             page = page.child(notice(error.clone()));
         }
+        if self.onboarding.is_some() || self.needs_team() {
+            let join_selected = self.onboarding == Some(incoming::Onboarding::Join);
+            return page.child(self.onboarding_section(cx))
+                .when_some(self.pending_invitations(cx).filter(|_| !join_selected), |page, section| page.child(section))
+                .into_any_element();
+        }
+        if let Some(invitations) = self.pending_invitations(cx) {
+            page = page.child(invitations);
+        }
+        let role = self.data["role"].as_str().or_else(|| {
+            let selected = self.selected_id()?;
+            self.workspaces.iter().find(|row| row["id"] == selected)?["role"].as_str()
+        }).unwrap_or("").to_owned();
+        let admin = matches!(role.as_str(), "owner" | "admin");
         page = page.child(self.overview_section(&role, cx));
         if !role.is_empty() {
             page = page.child(self.members_section(&role, cx));
@@ -1019,7 +1019,7 @@ impl Render for TeamCard {
         if let Some(defaults) = self.defaults_section(admin, cx) {
             page = page.child(defaults);
         }
-        page = page.child(self.workspaces_section(busy, cx));
+        page = page.child(self.workspaces_section(cx));
         if admin {
             if let Some(resources) = self.resources_section(cx) {
                 page = page.child(resources);

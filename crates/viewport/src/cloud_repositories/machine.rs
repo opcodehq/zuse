@@ -588,12 +588,14 @@ impl RepositoryPanel {
                 detail: "Default".into(),
                 selected: true,
                 locked: None,
+                action: None,
             },
             Choice {
                 title: LARGE_MACHINE.into(),
                 detail: "Uses minutes twice as fast".into(),
                 selected: false,
                 locked: Some(large_note),
+                action: None,
             },
         ]);
         let help = match tier {

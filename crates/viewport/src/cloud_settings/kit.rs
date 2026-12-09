@@ -676,6 +676,7 @@ pub struct Choice {
     pub detail: SharedString,
     pub selected: bool,
     pub locked: Option<SharedString>,
+    pub action: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
 }
 
 /// Side-by-side option cards. Selection is shown, never hidden; a locked
@@ -684,52 +685,63 @@ pub fn choice_cards(choices: Vec<Choice>) -> Div {
     let mut row = div().flex().gap(px(8.)).w_full();
     for choice in choices {
         let locked = choice.locked.is_some();
-        row = row.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .p(px(INSET))
-                .rounded(px(10.))
-                .border_1()
-                .border_color(if choice.selected {
-                    accent()
-                } else {
-                    palette::rgb(BORDER).into()
-                })
-                .when(choice.selected, |v| v.bg(accent().opacity(0.06)))
-                .when(locked, |v| v.opacity(0.7))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .font_family("Geist Mono")
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(palette::rgb(TEXT))
-                                .child(choice.title),
-                        )
-                        .when(choice.selected, |v| {
-                            v.child(icon("check").size(px(12.)).text_color(accent()))
-                        })
-                        .when_some(choice.locked.clone(), |v, note| {
-                            v.child(pill(note, Tone::Neutral))
-                        }),
-                )
-                .when(!choice.detail.is_empty(), |v| {
-                    v.child(s::description_text(choice.detail))
-                }),
-        );
+        let title = choice.title.clone();
+        let card = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .p(px(INSET))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(if choice.selected {
+                accent()
+            } else {
+                palette::rgb(BORDER).into()
+            })
+            .when(choice.selected, |v| v.bg(accent().opacity(0.06)))
+            .when(locked, |v| v.opacity(0.7))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .font_family("Geist Mono")
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(palette::rgb(TEXT))
+                            .child(choice.title),
+                    )
+                    .when(choice.selected, |v| {
+                        v.child(icon("check").size(px(12.)).text_color(accent()))
+                    })
+                    .when_some(choice.locked.clone(), |v, note| {
+                        v.child(pill(note, Tone::Neutral))
+                    }),
+            )
+            .when(!choice.detail.is_empty(), |v| {
+                v.child(s::description_text(choice.detail))
+            });
+        row = if let Some(action) = choice.action.filter(|_| !locked) {
+            row.child(
+                card.id(title.clone())
+                    .role(Role::Button)
+                    .aria_label(title)
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .hover(|card| card.border_color(accent()))
+                    .on_click(action),
+            )
+        } else {
+            row.child(card)
+        };
     }
     row
 }
-
 /// A quiet line of help with an info glyph, under a control or section.
 pub fn help(text: impl Into<SharedString>) -> Div {
     div()

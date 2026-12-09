@@ -25,6 +25,10 @@ async function serve() {
     {id:'developer',userId:'dana',displayName:'Dana Okafor',email:'dana@example.invalid',status:'active',role:'developer'},
   ];
   const invitations = [{id:'invite-erin',email:'erin@example.invalid',state:'pending'}];
+  const incomingInvitations = process.env.ZUSE_FIXTURE_WORKSPACE_INVITATION === '1'
+    ? [{id:'invite-alice',workspaceId:'invited-team',workspaceName:'Studio Team',
+        inviterName:'Bruno Silva',role:'member',expiresAt:new Date(Date.now()+86_400_000).toISOString()}]
+    : [];
   // Workspace defaults ("New chats start"), per organization.
   const workspaceDefaults = new Map();
   // Cloud chat sharing: Alice (owner) created every fixture chat. Mutable, revision-bumped policy.
@@ -142,7 +146,23 @@ async function serve() {
       case 'LocalDevice': case 'EngineInfo': ok({deviceId:'00000000-0000-4000-8000-000000000011',workspaceScope:'local',...profile(),capabilities:['workspace-runtime-host-v1',`workspace-runtime-binding:${profile().profileBinding}`]}); break;
       case 'CloudAccountStatus': accounts.get(socket).add(id); item(account()); break;
       case 'CloudWorkspaceList': ok(scoped({workspaces})); break;
-      case 'CloudWorkspaceTeam': ok(scoped({role:organization==='team'?cloudRole:'owner',membershipId:`membership-${organization}`,members:organization==='team'?members:members.slice(0,1),invitations:organization==='team'?invitations:[],resources:organization==='team'?[{resourceId:'machine-team-1',state:'ready',createdAt:Date.now()-5*86_400_000,providerCostMicros:4_820_000}]:[],defaults:workspaceDefaults.get(organization)??{newChatSharing:'private',revision:0,available:true}})); break;
+      case 'CloudWorkspaceInvitationsReceived': ok(scoped({invitations:incomingInvitations})); break;
+      case 'CloudWorkspaceInvitationAccept':
+      case 'CloudWorkspaceInvitationDecline': {
+        const index = incomingInvitations.findIndex(row => row.id === params.invitationId);
+        if (index < 0) { write(socket, {id,err:'Invitation unavailable'}); break; }
+        const [invitation] = incomingInvitations.splice(index, 1);
+        if (method === 'CloudWorkspaceInvitationDecline') {
+          ok(scoped({invitationId:invitation.id,declined:true}));
+          break;
+        }
+        const workspace = {id:invitation.workspaceId,name:invitation.workspaceName,
+          role:invitation.role,membershipId:`membership-${invitation.workspaceId}`};
+        workspaces.push(workspace);
+        ok(scoped({invitationId:invitation.id,workspace}));
+        break;
+      }
+      case 'CloudWorkspaceTeam': ok(scoped({role:organization==='team'?cloudRole:workspaces.find(row=>row.id===organization)?.role,membershipId:`membership-${organization}`,members:organization==='team'?members:members.slice(0,1),invitations:organization==='team'?invitations:[],resources:organization==='team'?[{resourceId:'machine-team-1',state:'ready',createdAt:Date.now()-5*86_400_000,providerCostMicros:4_820_000}]:[],defaults:workspaceDefaults.get(organization)??{newChatSharing:'private',revision:0,available:true}})); break;
       case 'CloudWorkspaceDefaultsUpdate': {
         const current=workspaceDefaults.get(organization)??{newChatSharing:'private',revision:0,available:true};
         if(params.expectedRevision!==current.revision){ write(socket,{id,err:'workspace_defaults_changed'}); break; }

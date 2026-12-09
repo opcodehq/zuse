@@ -182,6 +182,9 @@ impl WorkspaceView {
         self.close_plugins_browse();
         self.plugins_add_menu = false;
         self.settings_section = section;
+        if section == Section::Workspace {
+            self.team_card.update(cx, |card, cx| card.refresh_workspace_settings(cx));
+        }
         self.completion_preset_menu = false;
         self.default_permission_menu = false;
         self.model_picker = false;

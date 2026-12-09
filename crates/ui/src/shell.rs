@@ -6638,6 +6638,12 @@ impl Shell {
             self.activate_sidebar_computer(cx);
         }
         self.record_route(route, cx);
+        if route == Route::Settings(SettingsSection::Workspace)
+            && self.route != route
+            && let Some(card) = &self.workspace_card
+        {
+            card.update(cx, |card, cx| card.refresh_workspace_settings(cx));
+        }
         // Your computers refreshes only while it is the page on screen.
         if let Some(page) = self.cloud_computers_page.clone() {
             let shown = route == Route::Settings(SettingsSection::CloudComputers);

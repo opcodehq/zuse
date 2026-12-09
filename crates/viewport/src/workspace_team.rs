@@ -7,6 +7,7 @@ use zuse_protocol::methods;
 mod admin;
 mod automation;
 mod defaults;
+mod incoming;
 mod style;
 mod view;
 pub use view::AccountMenu;
@@ -34,13 +35,17 @@ enum Kind {
     Mutation,
     Preview,
     Create,
-    Default,
+    AcceptInvitation,
+    DeclineInvitation,
     Select,
     Admin(&'static str),
 }
 pub struct TeamCard {
     owner: Option<(String, Option<String>)>,
     workspaces: Vec<Value>,
+    workspaces_loaded: bool,
+    incoming: incoming::Invitations,
+    onboarding: Option<incoming::Onboarding>,
     data: Value,
     error: Option<String>,
     pending: Option<(u64, Kind)>,
@@ -50,7 +55,6 @@ pub struct TeamCard {
     confirmation: Option<(String, &'static str, Value)>,
     member_preview: Option<(String, Value)>,
     create_intent: Option<(String, String)>,
-    default_review_required: bool,
     reset_inputs: bool,
     switcher_open: bool,
     menu: Option<String>,
@@ -68,6 +72,9 @@ impl TeamCard {
             automation: automation::Form::new(window, cx),
             owner: None,
             workspaces: vec![],
+            workspaces_loaded: false,
+            incoming: Default::default(),
+            onboarding: None,
             data: Value::Null,
             error: None,
             pending: None,
@@ -77,7 +84,6 @@ impl TeamCard {
             confirmation: None,
             member_preview: None,
             create_intent: None,
-            default_review_required: false,
             reset_inputs: false,
             switcher_open: false,
             menu: None,
@@ -98,18 +104,18 @@ impl TeamCard {
         self.administration.clear();
         self.admin_intents.clear();
         self.workspaces.clear();
+        self.workspaces_loaded = false;
+        self.incoming = Default::default();
+        self.onboarding = None;
         self.data = Value::Null;
         self.pending = None;
         self.error = None;
         self.confirmation = None;
         self.member_preview = None;
         self.create_intent = None;
-        self.default_review_required = false;
         // Drafts can include another account's email address. Retire them on identity changes.
         self.reset_inputs = true;
-        if self.owner.is_some() {
-            self.send(Kind::List, methods::CLOUD_WORKSPACE_LIST, json!({}), cx);
-        }
+        self.refresh_workspace_settings(cx);
         cx.notify();
     }
     /// Reissue only the read admission after the host verifies its foreground.
@@ -125,14 +131,18 @@ impl TeamCard {
             return;
         }
         self.pending = None;
+        self.incoming.request = None;
         self.error = None;
-        if self.owner.is_some() {
-            self.send(Kind::List, methods::CLOUD_WORKSPACE_LIST, json!({}), cx);
-        }
+        self.refresh_workspace_settings(cx);
+    }
+    pub fn refresh_workspace_settings(&mut self, cx: &mut Context<Self>) {
+        self.send(Kind::List, methods::CLOUD_WORKSPACE_LIST, json!({}), cx);
+        self.refresh_invitations(cx);
     }
     pub fn toggle_switcher(&mut self, cx: &mut Context<Self>) {
         if !self.switcher_open {
-            let selected = self.owner.as_ref().and_then(|(_, org)| org.as_deref());
+            self.refresh_invitations(cx);
+            let selected = self.selected_id();
             self.switcher_index = self
                 .workspaces
                 .iter()
@@ -280,6 +290,10 @@ impl TeamCard {
         cx.notify();
     }
     pub fn receive(&mut self, id: u64, result: Result<Value, String>, cx: &mut Context<Self>) {
+        if self.incoming.request == Some(id) {
+            self.receive_invitations(result, cx);
+            return;
+        }
         let Some((expected, kind)) = self.pending else {
             return;
         };
@@ -347,21 +361,8 @@ impl TeamCard {
                         return;
                     }
                 }
-                if self.workspaces.is_empty() && !self.default_review_required {
-                    let account = self
-                        .owner
-                        .as_ref()
-                        .map(|(account, _)| account.clone())
-                        .unwrap_or_default();
-                    self.send(
-                        Kind::Default,
-                        methods::CLOUD_WORKSPACE_DEFAULT,
-                        json!({"idempotencyKey":format!("default-workspace:{account}")}),
-                        cx,
-                    );
-                } else if self.selected_id().is_some_and(|selected| {
-                    self.workspaces.iter().any(|row| row["id"].as_str() == Some(selected))
-                }) {
+                self.workspaces_loaded = true;
+                if self.selected_id().is_some() {
                     self.send(Kind::Team, methods::CLOUD_WORKSPACE_TEAM, json!({}), cx);
                 }
             }
@@ -430,29 +431,24 @@ impl TeamCard {
                     self.send(Kind::Team, methods::CLOUD_WORKSPACE_TEAM, json!({}), cx);
                 }
             }
-            Kind::Default if data["nativeDefault"] != true => {
-                // Membership may have changed since the empty-list response.
-                // Only a server-receipted native default permits automatic
-                // selection; existing memberships require an explicit choice.
-                self.default_review_required = true;
-                self.send(Kind::List, methods::CLOUD_WORKSPACE_LIST, json!({}), cx);
-                self.error = Some("Choose an existing workspace. If none is listed, ask its administrator to enable access.".into());
-            }
-            Kind::Create | Kind::Default => {
-                self.create_intent = None;
-                let workspace = data.get("workspace").unwrap_or(data);
-                if let Some(id) = workspace["id"].as_str() {
-                    self.send(
-                        Kind::Select,
-                        methods::SELECT_ORG,
-                        json!({"organizationId":id}),
-                        cx,
-                    );
+            Kind::Create | Kind::AcceptInvitation => {
+                if kind == Kind::Create {
+                    self.create_intent = None;
                 } else {
-                    self.error =
-                        Some("Workspace created. Refresh and select it to continue.".into());
+                    self.forget_invitation(&data["invitationId"]);
+                }
+                self.onboarding = None;
+                let workspace = &data["workspace"];
+                if let Some(id) = workspace["id"].as_str() {
+                    if !self.workspaces.iter().any(|row| row["id"] == id) {
+                        self.workspaces.push(workspace.clone());
+                    }
+                    self.select_workspace(id.to_owned(), cx);
+                } else {
+                    self.error = Some("Refresh your workspaces and select the team.".into());
                 }
             }
+            Kind::DeclineInvitation => self.forget_invitation(&data["invitationId"]),
             Kind::Admin(method) => {
                 self.admin_intents.remove(method);
                 self.administration.insert(method, data.clone());
@@ -564,26 +560,17 @@ mod tests {
         }).unwrap();
     }
     #[gpui::test]
-    fn default_bootstrap_selects_only_a_server_receipted_native_default(cx: &mut TestAppContext) {
+    fn empty_workspace_list_waits_for_the_person_to_create_or_join(cx: &mut TestAppContext) {
         cx.update(crate::initialize);
         let window = cx.add_window(|window, cx| TeamCard::new(window, cx));
-        window.update(cx,|card,_,cx|{
-            card.owner=Some(("alice".into(),None));
-            card.send(Kind::Default,methods::CLOUD_WORKSPACE_DEFAULT,json!({}),cx);
-            let id=card.pending.unwrap().0;
-            card.receive(id,Ok(json!({"accountId":"alice","organizationId":null,"data":{"workspace":{"id":"unreviewed-existing"},"nativeDefault":false}})),cx);
-            assert!(card.default_review_required);
-            assert!(card.pending.is_some_and(|(_,kind)|kind==Kind::List));
-            let refresh=card.pending.unwrap().0;
-            // An inaccessible membership must not cause an onboarding loop.
-            card.receive(refresh,Ok(json!({"accountId":"alice","organizationId":null,"data":{"workspaces":[]}})),cx);
+        window.update(cx, |card, _, cx| {
+            card.set_owner(Some(("alice".into(), None)), cx);
+            let request = card.pending.unwrap().0;
+            card.receive(request, Ok(json!({"accountId":"alice","organizationId":null,
+                "data":{"workspaces":[]}})), cx);
+            assert!(card.workspaces_loaded);
             assert!(card.pending.is_none());
-            assert!(card.error.is_some());
-            assert_eq!(card.owner,Some(("alice".into(),None)));
-            card.send(Kind::Default,methods::CLOUD_WORKSPACE_DEFAULT,json!({}),cx);
-            let native=card.pending.unwrap().0;
-            card.receive(native,Ok(json!({"accountId":"alice","organizationId":null,"data":{"workspace":{"id":"verified-default"},"nativeDefault":true}})),cx);
-            assert!(card.pending.is_some_and(|(_,kind)|kind==Kind::Select));
+            assert!(card.needs_team());
         }).unwrap();
     }
     #[gpui::test]
