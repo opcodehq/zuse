@@ -187,6 +187,8 @@ pub(super) fn handle(frame: &Value, events: &UnboundedSender<Value>) -> bool {
         Ok(json!({"deviceId":device,"journal":journal,"copies":copies.recovery,"error":warning}))
     })();
     let reply = result.unwrap_or_else(|error| json!({"deviceId":device,"error":error}));
+    // Restored drafts skip the socket loop, so check them for CJK text here.
+    crate::lazy_fonts::maybe_load_for_json(&reply);
     let _ = events.unbounded_send(json!({"browserDrafts":reply}));
     true
 }

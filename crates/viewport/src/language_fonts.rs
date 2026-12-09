@@ -21,6 +21,13 @@ const FACES: &[&[u8]] = &[
     include_bytes!("../assets/fonts/ZuseKorean-Fallback.otf"),
 ];
 
+/// Faces the browser build has downloaded so far, in load order. The list only
+/// grows, so callers that mirror it (the SVG font database) can append the tail.
+#[cfg(target_arch = "wasm32")]
+static DOWNLOADED: std::sync::Mutex<Vec<&'static [u8]>> = std::sync::Mutex::new(Vec::new());
+
+/// CJK faces available to this build: every bundled face on native, and the
+/// faces downloaded so far on the web.
 pub fn faces() -> impl Iterator<Item = &'static [u8]> {
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -28,7 +35,20 @@ pub fn faces() -> impl Iterator<Item = &'static [u8]> {
     }
     #[cfg(target_arch = "wasm32")]
     {
-        std::iter::empty()
+        DOWNLOADED
+            .lock()
+            .map(|faces| faces.clone())
+            .unwrap_or_default()
+            .into_iter()
+    }
+}
+
+/// Lists a downloaded face, once GPUI has installed it, so `faces()` and with
+/// it SVG text outlining can use it for the rest of the session.
+#[cfg(target_arch = "wasm32")]
+pub fn keep_downloaded(face: &'static [u8]) {
+    if let Ok(mut faces) = DOWNLOADED.lock() {
+        faces.push(face);
     }
 }
 

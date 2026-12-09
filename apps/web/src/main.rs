@@ -186,16 +186,23 @@ pub(crate) mod lazy_fonts {
     struct State {
         async_cx: Option<gpui::AsyncApp>,
         locale: zuse_i18n::Locale,
+        /// URLs that are downloading or already installed. A failed download
+        /// leaves this set so later CJK text can try it again.
         queued: HashSet<&'static str>,
-        any_requested: bool,
+        /// After a failed download, CJK text does not retry before this time
+        /// (ms since epoch), so a missing asset is not refetched on every frame.
+        retry_after: f64,
     }
+
+    /// How long a failed font download waits before CJK text may retry it.
+    const RETRY_DELAY_MS: f64 = 30_000.;
 
     thread_local! {
         static STATE: RefCell<State> = RefCell::new(State {
             async_cx: None,
             locale: zuse_i18n::Locale::En,
             queued: HashSet::new(),
-            any_requested: false,
+            retry_after: 0.,
         });
     }
 
@@ -220,12 +227,21 @@ pub(crate) mod lazy_fonts {
     }
 
     pub(crate) fn maybe_load_for_json(value: &serde_json::Value) {
-        let already = STATE.with(|cell| cell.borrow().any_requested);
-        if already || !json_contains_cjk(value) {
+        // Skip the scan once every font for the locale is downloading or
+        // installed, or while a recent failure is cooling down.
+        let locale = STATE.with(|cell| {
+            let state = cell.borrow();
+            let covered = zuse_viewport::language_fonts::asset_urls_for_locale(state.locale)
+                .iter()
+                .all(|url| state.queued.contains(url));
+            (!covered && js_sys::Date::now() >= state.retry_after).then_some(state.locale)
+        });
+        let Some(locale) = locale else {
             return;
+        };
+        if json_contains_cjk(value) {
+            request_for_locale(locale);
         }
-        let locale = STATE.with(|cell| cell.borrow().locale);
-        request_for_locale(locale);
     }
 
     fn json_contains_cjk(value: &serde_json::Value) -> bool {
@@ -251,9 +267,6 @@ pub(crate) mod lazy_fonts {
                     pending.push(url);
                 }
             }
-            if !pending.is_empty() {
-                state.any_requested = true;
-            }
             (pending, Some(async_cx))
         });
         let Some(async_cx) = async_cx else {
@@ -264,12 +277,9 @@ pub(crate) mod lazy_fonts {
         }
         spawn_local(async move {
             let Some(window) = web_sys::window() else {
-                STATE.with(|cell| {
-                    let mut state = cell.borrow_mut();
-                    for url in &pending {
-                        state.queued.remove(url);
-                    }
-                });
+                for url in pending {
+                    forget_failed(url);
+                }
                 return;
             };
             let pathname = window.location().pathname().unwrap_or_default();
@@ -298,19 +308,34 @@ pub(crate) mod lazy_fonts {
                     zuse_viewport::language_fonts::is_valid_sfnt_font(&bytes).then_some(bytes)
                 }
                 .await;
-                let Some(bytes) = loaded else {
-                    STATE.with(|cell| {
-                        cell.borrow_mut().queued.remove(url);
-                    });
-                    continue;
-                };
-                let _ = async_cx.update(|cx| {
-                    let _ = cx
-                        .text_system()
-                        .add_fonts(vec![std::borrow::Cow::Owned(bytes)]);
-                    cx.refresh_windows();
+                let installed = loaded.is_some_and(|bytes| {
+                    // Kept for the session: GPUI and SVG outlining both read it.
+                    let face: &'static [u8] = Box::leak(bytes.into_boxed_slice());
+                    async_cx.update(|cx| {
+                        let added = cx
+                            .text_system()
+                            .add_fonts(vec![std::borrow::Cow::Borrowed(face)])
+                            .is_ok();
+                        if added {
+                            zuse_viewport::language_fonts::keep_downloaded(face);
+                            cx.refresh_windows();
+                        }
+                        added
+                    })
                 });
+                if !installed {
+                    forget_failed(url);
+                }
             }
+        });
+    }
+
+    /// Lets later CJK text retry `url` once the cool-down has passed.
+    fn forget_failed(url: &'static str) {
+        STATE.with(|cell| {
+            let mut state = cell.borrow_mut();
+            state.queued.remove(url);
+            state.retry_after = js_sys::Date::now() + RETRY_DELAY_MS;
         });
     }
 }
