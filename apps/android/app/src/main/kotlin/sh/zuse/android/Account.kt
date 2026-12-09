@@ -36,10 +36,18 @@ class Account(private val vault: Vault) {
     var email: String? = null
         private set
 
+    /** The account's picture: the sign-in profile's, or a `picture` claim in the token. */
+    var pictureUrl: String? = null
+        private set
+
     private fun readProfile(credentials: JsonElement?) {
         val user = credentials?.field("user")
         val claims = claims(credentials?.text("access_token").orEmpty())
         email = user?.text("email") ?: claims.text("email")
+        pictureUrl =
+            (user?.text("profile_picture_url") ?: claims.text("picture"))?.takeIf {
+                Uri.parse(it).scheme == "https"
+            }
         displayName =
             listOfNotNull(user?.text("first_name"), user?.text("last_name"))
                 .joinToString(" ")

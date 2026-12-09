@@ -30,6 +30,24 @@ class CloudClientTests {
         } finally { server.shutdown() }
     }
     @Test
+    fun `deleting the account sends an empty DELETE and surfaces refusals`(): Unit = runBlocking {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setResponseCode(202).setBody("{\"cleanupPending\":true}"))
+        server.enqueue(MockResponse().setResponseCode(500))
+        server.start()
+        try {
+            val cloud =
+                CloudClient("http://127.0.0.1:${server.port}", { "account" }, allowLoopbackHttp = true)
+            cloud.deleteAccount()
+            val request = server.takeRequest()
+            assertEquals("DELETE", request.method)
+            assertEquals("/v1/account", request.path)
+            assertEquals(0L, request.bodySize)
+            assertEquals("Bearer account", request.getHeader("Authorization"))
+            assertFailsWith<HttpRequestFailure> { cloud.deleteAccount() }
+        } finally { server.shutdown() }
+    }
+    @Test
     fun `cloud requests keep bearer tokens on the configured secure origin and reject redirects`() =
         runBlocking {
             val certificate =

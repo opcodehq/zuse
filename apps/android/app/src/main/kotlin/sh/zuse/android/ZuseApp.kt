@@ -177,6 +177,8 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
         )
     if (cloud) CloudSheet(workspace, openUri, onClose = { cloud = false })
     if (diffs) DiffSheet(workspace) { diffs = false }
+    AccountDeletedAlert(workspace)
+    AIConsentHost(openUri)
     LaunchedEffect(workspace.selectedSession?.id) {
         val id = workspace.selectedSession?.id
         if (id != null && id != workspace.restoredAtLaunch)

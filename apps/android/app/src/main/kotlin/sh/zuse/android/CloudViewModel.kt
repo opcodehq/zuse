@@ -159,6 +159,7 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
         model: ModelChoice,
         done: (CloudChat) -> Unit,
     ) = action {
+        if (!AIConsent.request()) return@action
         val identity = app.account.identity
         val body =
             obj(

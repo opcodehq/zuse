@@ -356,12 +356,58 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun signIn(open: (Uri) -> Unit) = action { open(account.authorize()) }
 
-    fun signOut() = action {
+    fun signOut() = action { clearAccount() }
+
+    private suspend fun clearAccount() {
         if (source is Source.Cloud || source is Source.Computer) disconnect()
         account.signOut()
         signedIn = false
         cloudChats.clear()
         computers.clear()
+        AccountPictures.clear(app)
+    }
+
+    var deletingAccount by mutableStateOf(false)
+        private set
+
+    var accountDeletionFailure by mutableStateOf<String?>(null)
+        private set
+
+    /** Set once the server accepted a deletion, until its notice is dismissed. */
+    var accountDeleted by mutableStateOf(false)
+
+    /**
+     * Asks the server to delete the account, then clears it from this phone: signs out and wipes
+     * everything stored for it, keeping only computers paired directly. Leaves everything as it
+     * was when the server didn't accept.
+     */
+    fun deleteAccount() {
+        if (deletingAccount || !signedIn) return
+        deletingAccount = true
+        accountDeletionFailure = null
+        viewModelScope.launch {
+            try {
+                cloud.deleteAccount()
+            } catch (cancelled: CancellationException) {
+                deletingAccount = false
+                throw cancelled
+            } catch (failure: Throwable) {
+                accountDeletionFailure = failure.message ?: "The account could not be deleted. Try again."
+                deletingAccount = false
+                return@launch
+            }
+            try {
+                clearAccount()
+                vault.wipe(PAIRING_RECORDS)
+                accountDeleted = true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                error = failure.message ?: "Signing out failed. Try again."
+            } finally {
+                deletingAccount = false
+            }
+        }
     }
 
     fun refreshCloud() = action {
@@ -1442,6 +1488,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun send() = action {
+        if (selectedSession == null || !inputsReady || sending || uploading ||
+            (draft.isBlank() && attachments.isEmpty()))
+            return@action
+        if (!AIConsent.request()) return@action
         val session = selectedSession ?: return@action
         if (!inputsReady || sending || uploading || (draft.isBlank() && attachments.isEmpty()))
             return@action
@@ -1475,6 +1525,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun flushOutbox(retryId: String? = null) = action {
+        val queued = pending.any { !it.attempted && it.rejected == null }
+        if (!AIConsent.allowsFlush(retry = retryId != null, queued = queued)) return@action
         if (retryId != null) requestedRetries.add(retryId)
         if (sending) {
             flushRequested = true
@@ -1559,6 +1611,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     suspend fun respondToUi(message: Message, text: String) {
+        AIConsent.require()
         val session = selectedSession ?: throw ClientException("Open this chat to respond.")
         require(inputsReady && session.id == message.sessionId && source != null) {
             "Open this chat on its connected device to respond."
@@ -1751,6 +1804,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             busy = true
             try {
+                if (initialPrompt.isNotBlank() && !AIConsent.request()) return@launch
                 createChatNow(model, branch, fresh, initialPrompt, done)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -1884,6 +1938,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun answer(id: String, answers: JsonArray) = action {
+        selectedSession ?: return@action
+        AIConsent.require()
         val session = selectedSession ?: return@action
         rpc?.takeIf { it.canonical }
             ?.let { client ->
@@ -1906,6 +1962,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun plan(id: String, outcome: String) = action {
+        selectedSession ?: return@action
+        // Declining a plan sends nothing you wrote.
+        if (outcome == "approved") AIConsent.require()
         val session = selectedSession ?: return@action
         rpc?.call(
             "session.plan.respond",
@@ -2804,6 +2863,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     companion object {
         const val CLOUD_PLACE = ChatList.CLOUD_PLACE
+        /** What deleting the account leaves: computers paired directly and how to reach them. */
+        private val PAIRING_RECORDS =
+            setOf("devices", "device-id", "ssh-identity", "new-chat-modes", "last-seen")
         private const val DIRECT_BEFORE_SSH_MS = 8_000L
         const val LOOPBACK_LINK =
             "This link only works on that computer. On it, turn on Settings → Devices → Direct connections, or run zuse serve --lan, then create a new link. You can also connect with SSH."

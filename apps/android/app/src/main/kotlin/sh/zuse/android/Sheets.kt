@@ -89,16 +89,32 @@ fun SettingsSheet(
     initialPage: String = "home",
 ) {
     var page by rememberSaveable { mutableStateOf(initialPage) }
+    // Delete account opens from Account or Privacy and goes back there.
+    var deleteFrom by rememberSaveable { mutableStateOf("account") }
+    val back = { page = if (page == "delete-account") deleteFrom else "home" }
+    val deleting = workspace.deletingAccount
+    // Once the account is gone, its delete page has nothing left to show.
+    LaunchedEffect(workspace.signedIn) {
+        if (!workspace.signedIn && page == "delete-account") page = "account"
+    }
     ModalBottomSheet(
-        onDismissRequest = onClose,
+        onDismissRequest = { if (!workspace.deletingAccount) onClose() },
         sheetMaxWidth = 600.dp,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState =
+            rememberModalBottomSheetState(
+                skipPartiallyExpanded = true,
+                confirmValueChange = { it != SheetValue.Hidden || !workspace.deletingAccount },
+            ),
         containerColor = MaterialTheme.colorScheme.surface,
         dragHandle = { SheetHandle() },
         properties =
-            ModalBottomSheetProperties(shouldDismissOnBackPress = page == "home" || page == initialPage),
+            ModalBottomSheetProperties(
+                shouldDismissOnBackPress = !deleting && (page == "home" || page == initialPage)
+            ),
     ) {
-        androidx.activity.compose.BackHandler(page != "home" && page != initialPage) { page = "home" }
+        androidx.activity.compose.BackHandler(deleting || (page != "home" && page != initialPage)) {
+            if (!deleting) back()
+        }
         Column(
             Modifier.fillMaxWidth()
                 .heightIn(
@@ -111,13 +127,17 @@ fun SettingsSheet(
                 when (page) {
                     "home" -> "Settings"
                     "account" -> "Account"
+                    "privacy" -> "Privacy"
+                    "delete-account" -> "Delete account"
                     else -> "Help"
                 },
                 leading = {
-                    if (page != "home")
-                        SmallIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back to settings", { page = "home" })
+                    if (page != "home" && !deleting)
+                        SmallIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", back)
                 },
-                actions = { SmallIcon(Icons.Outlined.Close, "Close settings", onClose) },
+                actions = {
+                    if (!deleting) SmallIcon(Icons.Outlined.Close, "Close settings", onClose)
+                },
             )
             androidx.compose.animation.AnimatedContent(
                 page,
@@ -144,7 +164,17 @@ fun SettingsSheet(
                     }
                     when (current) {
                         "home" -> SettingsHome(workspace, openUri, onCloud, onComputers, onClose) { page = it }
-                        "account" -> AccountPage(workspace, openUri, onCloud)
+                        "account" ->
+                            AccountPage(workspace, openUri, onCloud) {
+                                deleteFrom = "account"
+                                page = "delete-account"
+                            }
+                        "privacy" ->
+                            PrivacyPage(workspace, openUri) {
+                                deleteFrom = "privacy"
+                                page = "delete-account"
+                            }
+                        "delete-account" -> DeleteAccountPage(workspace)
                         else -> HelpPage(openUri, onComputers)
                     }
                 }
@@ -154,7 +184,7 @@ fun SettingsSheet(
 }
 
 @Composable
-private fun SectionHeader(text: String) {
+internal fun SectionHeader(text: String) {
     Text(
         text,
         Modifier.padding(start = 4.dp, top = 8.dp).semantics { heading() },
@@ -164,38 +194,8 @@ private fun SectionHeader(text: String) {
 }
 
 @Composable
-private fun Avatar(workspace: WorkspaceViewModel, size: androidx.compose.ui.unit.Dp) {
-    val account = workspace.account
-    val initials =
-        (account.displayName ?: account.email)
-            ?.split(' ', '.', '@')
-            ?.filter { it.isNotBlank() }
-            ?.take(2)
-            ?.joinToString("") { it.first().uppercase() }
-    Box(
-        Modifier.size(size)
-            .background(
-                if (workspace.signedIn && initials != null) brandFill
-                else MaterialTheme.colorScheme.surfaceContainerHighest,
-                androidx.compose.foundation.shape.CircleShape,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (workspace.signedIn && initials != null)
-            Text(
-                initials,
-                style = if (size > 56.dp) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium,
-                color = Color(0xFF17220B),
-            )
-        else
-            Icon(
-                Icons.Outlined.Person,
-                null,
-                Modifier.size(size / 2),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-    }
-}
+private fun Avatar(workspace: WorkspaceViewModel, size: androidx.compose.ui.unit.Dp) =
+    AccountAvatar(workspace, size)
 
 @Composable
 private fun SettingsHome(
@@ -272,6 +272,8 @@ private fun SettingsHome(
 
     SectionHeader("About")
     Group {
+        NavRow(Icons.Outlined.PanTool, "Privacy", "Sharing with AI services") { go("privacy") }
+        InsetDivider()
         NavRow(Icons.AutoMirrored.Outlined.HelpOutline, "Help", "Connecting computers, Tailscale and SSH") { go("help") }
         InsetDivider()
         NavRow(Icons.Outlined.MailOutline, "Contact support", chevron = false) {
@@ -295,7 +297,12 @@ private fun SettingsHome(
 }
 
 @Composable
-private fun AccountPage(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit, onCloud: () -> Unit) {
+private fun AccountPage(
+    workspace: WorkspaceViewModel,
+    openUri: (Uri) -> Unit,
+    onCloud: () -> Unit,
+    onDeleteAccount: () -> Unit,
+) {
     val account = workspace.account
     var confirmSignOut by remember { mutableStateOf(false) }
     Column(
@@ -332,6 +339,17 @@ private fun AccountPage(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit, o
         ) {
             Text("Sign in")
         }
+        Text(
+            "By signing in you agree to the terms and privacy policy.",
+            Modifier.fillMaxWidth(),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+            TextButton(onClick = { openUri(ZusePages.terms) }) { Text("Terms") }
+            TextButton(onClick = { openUri(ZusePages.privacy) }) { Text("Privacy policy") }
+        }
         return
     }
     Group {
@@ -350,6 +368,9 @@ private fun AccountPage(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit, o
         NavRow(Icons.Outlined.Logout, "Sign out", destructive = true, chevron = false) {
             confirmSignOut = true
         }
+    }
+    Group {
+        NavRow(Icons.Outlined.Delete, "Delete account", destructive = true, onClick = onDeleteAccount)
     }
     if (confirmSignOut)
         AlertDialog(
@@ -407,7 +428,7 @@ fun SheetHandle() {
 
 
 @Composable
-private fun SettingsRow(
+internal fun SettingsRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     title: String,
     subtitle: String? = null,

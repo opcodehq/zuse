@@ -92,6 +92,15 @@ class Vault(context: Context) {
 
     suspend fun write(identity: String, value: String?) = storage { writeUnsafe(identity, value) }
 
+    /** Removes every record except [keep], so nothing of a deleted account stays on the phone. */
+    suspend fun wipe(keep: Set<String>) = storage {
+        val kept = keep.map { file(it).baseFile.name }.toSet()
+        directory.listFiles()?.forEach { record ->
+            // AtomicFile keeps its in-progress and backup copies beside the record.
+            if (record.name.removeSuffix(".new").removeSuffix(".bak") !in kept) record.delete()
+        }
+    }
+
     private fun prepareIntentUnsafe(
         identity: String,
         body: kotlinx.serialization.json.JsonObject,

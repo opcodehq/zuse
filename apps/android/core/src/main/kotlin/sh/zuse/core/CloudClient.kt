@@ -47,7 +47,7 @@ class CloudClient(
             if (proof != null) builder.header("DPoP", proof(method, url.toString(), deviceToken))
             builder.method(
                 method,
-                if (method == "GET" || method == "HEAD") null
+                if (method == "GET" || method == "HEAD" || (method == "DELETE" && body == null)) null
                 else (body ?: obj()).toString().toRequestBody("application/json".toMediaType()),
             )
             http.newCall(builder.build()).execute().use { response ->
@@ -61,6 +61,14 @@ class CloudClient(
                 if (text.isBlank()) JsonNull else WireJson.parseToJsonElement(text)
             }
         }
+    }
+
+    /**
+     * Asks for the signed-in account and everything in it to be permanently deleted. Returning
+     * means the server accepted; clearing the account's computers carries on there.
+     */
+    suspend fun deleteAccount() {
+        request("/v1/account", "DELETE")
     }
 
     suspend fun chats(): List<CloudChat> =

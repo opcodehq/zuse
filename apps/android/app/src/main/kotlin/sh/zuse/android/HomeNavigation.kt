@@ -309,14 +309,7 @@ private fun MoreHome(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Icon(
-                        Icons.Outlined.PersonOutline,
-                        null,
-                        Modifier.size(34.dp)
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape)
-                            .padding(7.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    AccountAvatar(workspace, 34.dp)
                     Column(Modifier.weight(1f)) {
                         Text(
                             if (workspace.signedIn)
@@ -375,6 +368,12 @@ private fun MoreHome(
                         color = MaterialTheme.colorScheme.outlineVariant,
                     )
                     MoreLink(Icons.Outlined.Archive, "Archived chats", archived)
+                    HorizontalDivider(
+                        Modifier.padding(start = 50.dp),
+                        thickness = .5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                    )
+                    MoreLink(Icons.Outlined.PanTool, "Privacy", { settings("privacy") })
                     HorizontalDivider(
                         Modifier.padding(start = 50.dp),
                         thickness = .5.dp,
