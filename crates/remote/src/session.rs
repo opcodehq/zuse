@@ -5,6 +5,7 @@
 //! peer has not acknowledged, so a replacement socket resumes exactly where
 //! the old one stopped: nothing is lost, repeated or executed twice.
 use crate::{Error, MAX_MESSAGE_BYTES, routes::Route};
+use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
@@ -12,6 +13,7 @@ use std::collections::VecDeque;
 pub const ATTACH_METHOD: &str = "PairedAttach";
 pub const ATTACH_ID: u64 = 9_007_199_254_740_991;
 pub const CAP_LZ4: &str = "lz4";
+pub const CAP_DEFLATE_DICT_V1: &str = "deflate-dict-v1";
 /// How long a host keeps a session with no socket attached.
 pub const HOST_HOLD_MS: u64 = 60_000;
 /// Clients stop trying before the host gives up, leaving time for one attach.
@@ -22,12 +24,68 @@ pub const ACK_INTERVAL_MS: u64 = 1_000;
 const ACK_EVERY_MESSAGES: u64 = 16;
 const ACK_EVERY_BYTES: usize = 256 * 1024;
 const COMPRESS_MIN_BYTES: usize = 256;
+const DEFLATE_DICT_MIN_BYTES: usize = 64;
 
 const PREFIX: &[u8] = b"\0zuse-paired-session-v1:";
 const KIND_ACK: u8 = 0;
 const KIND_ROUTES: u8 = 1;
 const KIND_END: u8 = 2;
 const COMPRESSED: u8 = 1;
+const COMPRESSED_DEFLATE_DICT: u8 = 2;
+
+/// Static shared Zuse JSON-RPC and entity vocabulary for per-message deflate.
+/// Strictly immutable for `"deflate-dict-v1"` wire compatibility.
+const PROTOCOL_DICT: &[u8] = concat!(
+    r#"{"jsonrpc":"2.0","id":,"method":"","params":{},"result":{},"error":{"code":,"message":""}}"#,
+    r#"StreamChatWatchChatsWatchSessionsWatchSpacesWatchDevicesWatchSidebarPreferencesMutateSendMessage"#,
+    r#""chatId":"","deviceId":"","sessionId":"","spaceId":"","workspaceId":"","checkoutId":"","threadId":"","parentChatId":"","messageId":"","partId":"","callId":"","toolCallId":"","#,
+    r#""createdAt":"","updatedAt":"","lastMessageAt":"","lastSeenAt":"","startedAt":"","endedAt":"","lastCompletedTurn":"","lastCompletedTurnAt":"","lastUrgentAt":"","#,
+    r#""transcript":{"frame":{"append":[]},"reset":[],"contextUsage":{"inputTokens":,"outputTokens":,"cacheReadTokens":,"cacheCreationTokens":,"contextWindow":},"replayBaseline":{}},"#,
+    r#""parts":[{"kind":"text","id":"","text":""},{"kind":"tool","id":"","call":{"kind":"exec","command":"","cwd":""},"resolved":true,"output":"","outputRef":"","diffRef":""},{"kind":"reasoning","id":"","text":""}],"#,
+    r#""role":"assistant","role":"user","status":"working","status":"idle","status":"awaitingInput","status":"completed","status":"errored","archived":false,"plan":false,"#,
+    r#""config":{"harness":"claude-code","harness":"codex","model":"claude-sonnet-4-6","model":"claude-opus-4-6","reasoning":"medium","reasoning":"high","sandbox":"workspace-write","sandbox":"danger-full-access","modelOptions":{}},"#,
+    r#""title":"","cwd":"","branch":"","name":"","path":"","oldPath":"","gitDetected":true,"runningSubagents":0,"backgroundTasks":[],"stoppable":false,"outcome":"completed","#,
+    r#""pinnedSessionIds":[],"sections":[],"attention":[],"zapperBindings":[],"capabilities":[],"lastMessagePreview":"","awaitingInput":"question","notice":""#,
+    r#""diffSummary":[],"files":[],"additions":,"deletions":,"binary":false,"index":"modified","worktree":"modified","complete":true,"truncated":false"#,
+)
+.as_bytes();
+
+/// Negotiated per-message compression codec for a paired session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Codec {
+    #[default]
+    None,
+    Lz4,
+    DeflateDictV1,
+}
+
+impl Codec {
+    pub fn is_compressed(self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    pub fn offered_caps() -> Vec<String> {
+        vec![CAP_DEFLATE_DICT_V1.into(), CAP_LZ4.into()]
+    }
+
+    pub fn negotiate(caps: &[String]) -> Self {
+        if caps.iter().any(|cap| cap == CAP_DEFLATE_DICT_V1) {
+            Self::DeflateDictV1
+        } else if caps.iter().any(|cap| cap == CAP_LZ4) {
+            Self::Lz4
+        } else {
+            Self::None
+        }
+    }
+
+    pub fn as_caps(self) -> Vec<String> {
+        match self {
+            Self::DeflateDictV1 => vec![CAP_DEFLATE_DICT_V1.into()],
+            Self::Lz4 => vec![CAP_LZ4.into()],
+            Self::None => Vec::new(),
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -99,22 +157,62 @@ pub fn parse_control(payload: &[u8]) -> Result<Option<Control>, Error> {
 /// JSON never starts with the marker byte, and each message stands alone so
 /// one message's contents cannot influence another's size.
 pub fn encode_message(message: &[u8], compress: bool) -> Vec<u8> {
-    if compress && message.len() >= COMPRESS_MIN_BYTES {
-        let body = lz4_flex::block::compress_prepend_size(message);
-        if body.len() + 1 < message.len() {
-            let mut encoded = Vec::with_capacity(body.len() + 1);
-            encoded.push(COMPRESSED);
-            encoded.extend_from_slice(&body);
-            return encoded;
+    encode_message_with_codec(message, if compress { Codec::Lz4 } else { Codec::None })
+}
+
+/// Encode an application message with a negotiated per-message codec.
+/// Each compressed message stands alone so replay during session resume never
+/// depends on prior socket state.
+pub fn encode_message_with_codec(message: &[u8], codec: Codec) -> Vec<u8> {
+    match codec {
+        Codec::None => message.to_vec(),
+        Codec::Lz4 => {
+            if message.len() >= COMPRESS_MIN_BYTES {
+                let body = lz4_flex::block::compress_prepend_size(message);
+                if body.len() + 1 < message.len() {
+                    let mut encoded = Vec::with_capacity(body.len() + 1);
+                    encoded.push(COMPRESSED);
+                    encoded.extend_from_slice(&body);
+                    return encoded;
+                }
+            }
+            message.to_vec()
+        }
+        Codec::DeflateDictV1 => encode_deflate_dict(message).unwrap_or_else(|| message.to_vec()),
+    }
+}
+
+fn encode_deflate_dict(message: &[u8]) -> Option<Vec<u8>> {
+    if message.len() < DEFLATE_DICT_MIN_BYTES || message.len() > u32::MAX as usize {
+        return None;
+    }
+    let mut compressor = Compress::new(Compression::default(), false);
+    compressor.set_dictionary(PROTOCOL_DICT).ok()?;
+    let mut encoded = Vec::with_capacity(5 + message.len() / 2);
+    encoded.push(COMPRESSED_DEFLATE_DICT);
+    encoded.extend_from_slice(&(message.len() as u32).to_le_bytes());
+    let mut pos = 0usize;
+    loop {
+        encoded.reserve(message.len().saturating_sub(pos).max(64));
+        let in_before = compressor.total_in() as usize;
+        let out_before = encoded.len();
+        let status = compressor
+            .compress_vec(&message[pos..], &mut encoded, FlushCompress::Finish)
+            .ok()?;
+        let consumed = (compressor.total_in() as usize).saturating_sub(in_before);
+        pos += consumed;
+        match status {
+            Status::StreamEnd => return (encoded.len() < message.len()).then_some(encoded),
+            Status::Ok | Status::BufError => {
+                if consumed == 0 && encoded.len() == out_before {
+                    return None;
+                }
+            }
         }
     }
-    message.to_vec()
 }
-pub fn decode_message(encoded: Vec<u8>) -> Result<Vec<u8>, Error> {
-    if encoded.first() != Some(&COMPRESSED) {
-        return Ok(encoded);
-    }
-    let body = &encoded[1..];
+
+fn read_expected_size(body: &[u8]) -> Result<(usize, &[u8]), Error> {
     let size: [u8; 4] = body
         .get(..4)
         .and_then(|bytes| bytes.try_into().ok())
@@ -123,7 +221,62 @@ pub fn decode_message(encoded: Vec<u8>) -> Result<Vec<u8>, Error> {
     if size > MAX_MESSAGE_BYTES {
         return Err(Error::Limit);
     }
-    lz4_flex::block::decompress(&body[4..], size).map_err(|_| Error::Framing)
+    Ok((size, &body[4..]))
+}
+
+pub fn decode_message(encoded: Vec<u8>) -> Result<Vec<u8>, Error> {
+    let Some((&first, body)) = encoded.split_first() else {
+        return Ok(encoded);
+    };
+    match first {
+        COMPRESSED => {
+            let (size, rest) = read_expected_size(body)?;
+            lz4_flex::block::decompress(rest, size).map_err(|_| Error::Framing)
+        }
+        COMPRESSED_DEFLATE_DICT => decode_deflate_dict(body),
+        _ => Ok(encoded),
+    }
+}
+
+fn decode_deflate_dict(body: &[u8]) -> Result<Vec<u8>, Error> {
+    let (expected, input) = read_expected_size(body)?;
+    let mut decompressor = Decompress::new(false);
+    decompressor
+        .set_dictionary(PROTOCOL_DICT)
+        .map_err(|_| Error::Framing)?;
+    let mut out = Vec::with_capacity(expected.min(64 * 1024));
+    let mut pos = 0usize;
+    loop {
+        let remaining = (MAX_MESSAGE_BYTES + 1).saturating_sub(out.len());
+        if remaining == 0 {
+            return Err(Error::Limit);
+        }
+        let chunk = remaining.min(out.capacity().max(256)).min(64 * 1024);
+        out.reserve(chunk);
+        let in_before = decompressor.total_in() as usize;
+        let out_before = out.len();
+        let status = decompressor
+            .decompress_vec(&input[pos..], &mut out, FlushDecompress::Finish)
+            .map_err(|_| Error::Framing)?;
+        let consumed = (decompressor.total_in() as usize).saturating_sub(in_before);
+        pos += consumed;
+        if out.len() > MAX_MESSAGE_BYTES {
+            return Err(Error::Limit);
+        }
+        match status {
+            Status::StreamEnd => {
+                if pos != input.len() || out.len() != expected {
+                    return Err(Error::Framing);
+                }
+                return Ok(out);
+            }
+            Status::Ok | Status::BufError => {
+                if consumed == 0 && out.len() == out_before {
+                    return Err(Error::Framing);
+                }
+            }
+        }
+    }
 }
 
 /// One direction's retransmission buffer plus the other's delivery count.
@@ -215,13 +368,104 @@ mod tests {
 
     #[test]
     fn hostile_compressed_sizes_are_bounded() {
-        let mut bomb = vec![COMPRESSED];
-        bomb.extend_from_slice(&u32::MAX.to_le_bytes());
+        for tag in [COMPRESSED, COMPRESSED_DEFLATE_DICT] {
+            let mut bomb = vec![tag];
+            bomb.extend_from_slice(&u32::MAX.to_le_bytes());
+            assert!(matches!(decode_message(bomb), Err(Error::Limit)));
+            assert!(decode_message(vec![tag, 1]).is_err());
+            let mut lying = vec![tag];
+            lying.extend_from_slice(&64u32.to_le_bytes());
+            lying.extend_from_slice(&[0xff; 8]);
+            assert!(decode_message(lying).is_err());
+        }
+
+        // Valid raw deflate stream declaring 64 bytes that actually expands to 512 bytes.
+        let big = vec![b'a'; 512];
+        let full = encode_message_with_codec(&big, Codec::DeflateDictV1);
+        assert_eq!(full[0], COMPRESSED_DEFLATE_DICT);
+        let mut wrong_len = full.clone();
+        wrong_len[1..5].copy_from_slice(&64u32.to_le_bytes());
+        assert!(matches!(decode_message(wrong_len), Err(Error::Framing)));
+
+        // Valid raw deflate stream expanding past MAX_MESSAGE_BYTES is rejected with Limit.
+        let oversized = vec![b'z'; MAX_MESSAGE_BYTES + 128];
+        let mut comp = Compress::new(Compression::default(), false);
+        comp.set_dictionary(PROTOCOL_DICT).unwrap();
+        let mut bomb = vec![COMPRESSED_DEFLATE_DICT];
+        bomb.extend_from_slice(&(64u32).to_le_bytes());
+        let mut pos = 0;
+        loop {
+            bomb.reserve(4096);
+            let before = comp.total_in() as usize;
+            let status = comp
+                .compress_vec(&oversized[pos..], &mut bomb, FlushCompress::Finish)
+                .unwrap();
+            pos += (comp.total_in() as usize) - before;
+            if status == Status::StreamEnd {
+                break;
+            }
+        }
         assert!(matches!(decode_message(bomb), Err(Error::Limit)));
-        assert!(decode_message(vec![COMPRESSED, 1]).is_err());
-        let mut lying = vec![COMPRESSED];
-        lying.extend_from_slice(&64u32.to_le_bytes());
-        lying.extend_from_slice(&[0xff; 8]);
-        assert!(decode_message(lying).is_err());
+    }
+
+    #[test]
+    fn codec_negotiation_prefers_deflate_dict_and_falls_back_to_lz4() {
+        assert_eq!(
+            Codec::negotiate(&Codec::offered_caps()),
+            Codec::DeflateDictV1
+        );
+        assert_eq!(Codec::negotiate(&[CAP_LZ4.into()]), Codec::Lz4);
+        assert_eq!(Codec::negotiate(&[]), Codec::None);
+        assert_eq!(Codec::DeflateDictV1.as_caps(), vec![CAP_DEFLATE_DICT_V1]);
+        assert_eq!(Codec::Lz4.as_caps(), vec![CAP_LZ4]);
+        assert!(Codec::None.as_caps().is_empty());
+    }
+
+    #[test]
+    fn deflate_dict_v1_beats_lz4_and_stays_stateless_across_messages() {
+        // Small protocol message below LZ4's 256 B cutoff still compresses with dict.
+        let small = br#"{"jsonrpc":"2.0","id":42,"method":"WatchSessions","params":{"workspaceId":"ws-123","deviceId":"dev-abc"}}"#;
+        let lz4_small = encode_message_with_codec(small, Codec::Lz4);
+        let dict_small = encode_message_with_codec(small, Codec::DeflateDictV1);
+        assert_eq!(lz4_small.len(), small.len(), "LZ4 skips <256B frames");
+        assert!(dict_small.len() < small.len());
+        assert_eq!(dict_small[0], COMPRESSED_DEFLATE_DICT);
+        assert_eq!(decode_message(dict_small.clone()).unwrap(), small);
+
+        // Realistic multi-entry StreamChat payload.
+        let stream_payload = br#"{"jsonrpc":"2.0","result":{"chatId":"c-1","deviceId":"d-1","sessionId":"s-1","status":"working","transcript":{"frame":{"append":[{"id":"m1","role":"assistant","parts":[{"kind":"text","id":"p1","text":"Reading the workspace layout and status cache implementation."},{"kind":"tool","id":"p2","call":{"kind":"exec","command":"cargo test --offline -p zuse-remote"},"resolved":true,"outputRef":"s-1/out-1"}]}]},"contextUsage":{"inputTokens":12450,"outputTokens":410,"cacheReadTokens":9800}},"config":{"harness":"claude-code","model":"claude-sonnet-4-6","reasoning":"medium","sandbox":"workspace-write"}}}"#;
+        let raw_len = stream_payload.len();
+        let lz4_wire = encode_message_with_codec(stream_payload, Codec::Lz4);
+        let dict_wire = encode_message_with_codec(stream_payload, Codec::DeflateDictV1);
+        let vs_raw = 100.0 * (1.0 - dict_wire.len() as f64 / raw_len as f64);
+        let vs_lz4 = 100.0 * (1.0 - dict_wire.len() as f64 / lz4_wire.len() as f64);
+        println!(
+            "MEASURED_PR6 raw={} lz4={} deflate_dict={} vs_raw={:.1}% vs_lz4={:.1}%",
+            raw_len,
+            lz4_wire.len(),
+            dict_wire.len(),
+            vs_raw,
+            vs_lz4
+        );
+        assert!(
+            vs_raw > 50.0,
+            "expected >50% reduction vs raw, got {vs_raw:.1}%"
+        );
+        assert!(dict_wire.len() < lz4_wire.len());
+        // Encoding the same message independently produces byte-identical frames (stateless for Resume).
+        assert_eq!(
+            dict_wire,
+            encode_message_with_codec(stream_payload, Codec::DeflateDictV1)
+        );
+        assert_eq!(decode_message(dict_wire).unwrap(), stream_payload);
+        assert_eq!(decode_message(lz4_wire).unwrap(), stream_payload);
+
+        // Tiny (<64 B) and incompressible data stay uncompressed cleanly.
+        let tiny = br#"{"id":1,"ok":{}}"#;
+        assert_eq!(encode_message_with_codec(tiny, Codec::DeflateDictV1), tiny);
+        let random_like: Vec<u8> = (0..300u16).map(|i| ((i * 73 + 19) % 251) as u8).collect();
+        let kept = encode_message_with_codec(&random_like, Codec::DeflateDictV1);
+        assert!(kept.len() <= random_like.len());
+        assert_eq!(decode_message(kept).unwrap(), random_like);
     }
 }

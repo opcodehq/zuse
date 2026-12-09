@@ -3020,6 +3020,10 @@ impl EngineRpc {
         if method == zuse_protocol::handoff::LOCAL_CHAT_MOVE {
             return self.local_chat_move(params).await;
         }
+        #[cfg(unix)]
+        if method == zuse_protocol::handoff::LOCAL_CHAT_MOVES {
+            return RpcReply::value(&self.local_chat_moves());
+        }
         if method == zuse_protocol::handoff::MOVE_CLOUD_CHAT {
             #[cfg(unix)]
             return self.move_cloud_chat(params).await;
@@ -5433,6 +5437,25 @@ impl EngineRpc {
                 RpcReply::value(
                     &watches
                         .set(request)
+                        .map_err(|e| RpcError::Failed(e.to_string()))?,
+                )
+            }
+            methods::GET_PR_WATCH_DEFAULTS => {
+                let watches = self
+                    .pr_watches
+                    .as_ref()
+                    .ok_or_else(|| RpcError::Failed("CI watcher unavailable".into()))?;
+                RpcReply::value(&watches.defaults())
+            }
+            methods::SET_PR_WATCH_DEFAULTS => {
+                let defaults: zuse_protocol::pr_watch::PrWatchDefaults = parse_params(params)?;
+                let watches = self
+                    .pr_watches
+                    .as_ref()
+                    .ok_or_else(|| RpcError::Failed("CI watcher unavailable".into()))?;
+                RpcReply::value(
+                    &watches
+                        .set_defaults(defaults)
                         .map_err(|e| RpcError::Failed(e.to_string()))?,
                 )
             }

@@ -18,8 +18,6 @@
 }
 .zp-sidebar {
   padding: 8px;
-  max-height: 35vh;
-  overflow: auto;
   flex-shrink: 0;
   border-bottom: 0;
 }
@@ -572,9 +570,6 @@
   }
   .zp-form-grid {
     grid-template-columns: 1fr;
-  }
-  .zp-sidebar {
-    max-height: 40vh;
   }
 }
 .zp-message-sender {

@@ -828,6 +828,9 @@ pub struct Pickers {
     /// The saved account a rail tab narrows `model_scope` to, when that
     /// provider has more than one.
     model_account: Option<String>,
+    /// The way (saved account, CLIProxyAPI) each provider's group lists its
+    /// models in this opening of the menu, after a click on its chip.
+    ways_view: HashMap<HarnessId, accounts::Way>,
     model_menu: model_menu::MenuState,
     setting_menu: Option<ModelSetting>,
     setting_active: usize,
@@ -1143,6 +1146,7 @@ impl Pickers {
             model_rail: ModelRail::default(),
             model_scope: None,
             model_account: None,
+            ways_view: HashMap::new(),
             model_menu: Default::default(),
             setting_menu: None,
             setting_active: 0,
@@ -1528,8 +1532,13 @@ impl Pickers {
             self.model_scope = self
                 .selection(cx)
                 .harness
-                .or_else(|| self.rail_descriptors(cx).first().map(|p| p.id));
+                .or_else(|| self.rail_descriptors(cx).first().map(|p| p.id))
+                .map(accounts::family);
             self.model_account = None;
+            if !self.ways_view.is_empty() {
+                self.ways_view.clear();
+                self.catalog_rev += 1;
+            }
             self.open_model_height = model_menu_height(self.tray_group_count(cx));
             self.compact_model_list = true;
             self.compact_strip_viewed = None;
@@ -2457,6 +2466,9 @@ impl Pickers {
         let rows = std::sync::Arc::new(
             if self.cloud_models_active(cx) || self.is_settings_model() {
                 rows
+            } else if self.compact_model_picker(cx) {
+                // One copy of each model, on its provider's chosen way.
+                self.rows_on_current_ways(rows, cx)
             } else {
                 let starred = rows
                     .iter()
@@ -5825,8 +5837,10 @@ impl Pickers {
                         "options":[
                             {"id":"fastMode","label":"Fast mode","defaultChoice":"off",
                              "choices":[{"id":"off","label":"Off"},{"id":"on","label":"On"}]},
-                            {"id":"contextWindow","label":"Context window","defaultChoice":"200k",
-                             "choices":[{"id":"200k","label":"200K"},{"id":"1m","label":"1M"}]}
+                            {"id":"contextWindow","label":"Context window","defaultChoice":"400k",
+                             "choices":[{"id":"200k","label":"200K"},{"id":"400k","label":"400K"},
+                                        {"id":"600k","label":"600K"},{"id":"800k","label":"800K"},
+                                        {"id":"1m","label":"1M"}]}
                         ]
                     },
                     {"id":"sonnet","label":"Sonnet","description":"Fast and capable",
@@ -5906,8 +5920,8 @@ impl Pickers {
         cx.notify();
     }
 
-    /// Fixture: CLIProxyAPI on this computer (`set_up`) scoped to its tab,
-    /// else none yet, so Claude Code's rail offers its setup.
+    /// Fixture: CLIProxyAPI on this computer (`set_up`), shown as Claude
+    /// Code's chosen way, else none.
     pub fn fixture_cliproxyapi(&mut self, set_up: bool, cx: &mut Context<Self>) {
         let Loadable::Ready(list) = &mut self.harnesses else {
             return;
@@ -5928,7 +5942,11 @@ impl Pickers {
             }
         }
         self.catalog_rev += 1;
-        self.model_scope = set_up.then_some(HarnessId::ClaudeProxy);
+        self.model_scope = set_up.then_some(HarnessId::ClaudeCode);
+        if set_up {
+            self.ways_view
+                .insert(HarnessId::ClaudeCode, accounts::Way::Proxy);
+        }
         self.model_rail = if set_up {
             ModelRail::Harness
         } else {
@@ -7097,7 +7115,9 @@ mod tests {
             }
         }
 
-        fn click(&self, cx: &mut gpui::TestAppContext, row: &'static str) {
+        /// Open the model menu and click each of `targets` in turn (a way's
+        /// chip, then a model row).
+        fn click(&self, cx: &mut gpui::TestAppContext, targets: &[&'static str]) {
             self.handle
                 .update(cx, |p, window, cx| p.open_model_menu(window, cx))
                 .unwrap();
@@ -7109,11 +7129,14 @@ mod tests {
                     && p.accounts.rows.len() == self.accounts
                     && !p.state.read(cx).configuration_blocked()
             });
-            let mut visual = gpui::VisualTestContext::from_window(self.handle.into(), cx);
-            let bounds = visual
-                .debug_bounds(row)
-                .unwrap_or_else(|| panic!("{row} is not in the model picker"));
-            visual.simulate_click(bounds.center(), gpui::Modifiers::default());
+            for target in targets {
+                self.settle(cx, &|_, _| true);
+                let mut visual = gpui::VisualTestContext::from_window(self.handle.into(), cx);
+                let bounds = visual
+                    .debug_bounds(target)
+                    .unwrap_or_else(|| panic!("{target} is not in the model picker"));
+                visual.simulate_click(bounds.center(), gpui::Modifiers::default());
+            }
         }
 
         fn written(
@@ -7141,7 +7164,14 @@ mod tests {
                     "active":false,"switchable":true}],"warnings":[]}),
         );
         let on_work = serde_json::json!({ (accounts::OPTION): "work" });
-        chat.click(cx, "model-row-Claude Code · work-claude-opus-5-5");
+        // One Claude Code group; its accounts and CLIProxyAPI are chips.
+        chat.click(
+            cx,
+            &[
+                "model-tab Claude Code · work",
+                "model-row-Claude Code-claude-opus-5-5",
+            ],
+        );
         let picked = chat.written(cx, &|c| c.model_options.contains_key(accounts::OPTION));
         assert_eq!(
             serde_json::Value::Object(picked.model_options),
@@ -7157,7 +7187,13 @@ mod tests {
             on_work,
             "an effort edit keeps the saved account"
         );
-        chat.click(cx, "model-row-Claude Code · CLIProxyAPI-claude-haiku-4-5");
+        chat.click(
+            cx,
+            &[
+                "model-tab Claude Code · CLIProxy",
+                "model-row-Claude Code · CLIProxyAPI-claude-haiku-4-5",
+            ],
+        );
         let switched = chat.written(cx, &|c| c.model.as_deref() == Some("claude-haiku-4-5"));
         assert_eq!(
             serde_json::Value::Object(switched.model_options),

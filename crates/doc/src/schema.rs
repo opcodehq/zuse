@@ -81,6 +81,12 @@ struct DocPartJson {
     source_chat_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_title: Option<String>,
+    /// Handoff seam (`kind: "moved"`, additive): the computer the chat moved
+    /// to, and whether it came back to a device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    destination: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    back: Option<bool>,
     /// Tool output summary (additive — absent on old rows and old writers;
     /// pre-strip writers stored up to 4KB of capped output here).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -238,6 +244,17 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             source_title: Some(source_title.clone()),
             ..Default::default()
         },
+        MessagePart::Moved {
+            id,
+            destination,
+            back,
+        } => DocPartJson {
+            id: id.clone(),
+            kind: "moved".into(),
+            destination: Some(destination.clone()),
+            back: back.then_some(true),
+            ..Default::default()
+        },
     })
 }
 
@@ -328,6 +345,11 @@ fn from_doc_part(p: DocPartJson) -> MessagePart {
             id: p.id,
             source_chat_id: p.source_chat_id.unwrap_or_default(),
             source_title: p.source_title.unwrap_or_default(),
+        },
+        "moved" => MessagePart::Moved {
+            id: p.id,
+            destination: p.destination.unwrap_or_default(),
+            back: p.back.unwrap_or(false),
         },
         _ => MessagePart::Text {
             id: p.id,
@@ -1081,10 +1103,14 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
     for (key, value) in [
         ("sourceChatId", &doc_part.source_chat_id),
         ("sourceTitle", &doc_part.source_title),
+        ("destination", &doc_part.destination),
     ] {
         if let Some(value) = value {
             map.insert(key, value.as_str())?;
         }
+    }
+    if let Some(back) = doc_part.back {
+        map.insert("back", back)?;
     }
     if let Some(output) = &doc_part.output {
         map.insert("output", output.as_str())?;
@@ -1648,6 +1674,49 @@ mod tests {
         };
         assert_eq!(items[0].status(), zuse_protocol::TodoStatus::Completed);
         assert_eq!(items[1].status(), zuse_protocol::TodoStatus::Pending);
+    }
+
+    #[test]
+    fn a_handoff_seam_round_trips_through_the_doc() {
+        let doc = SessionDoc::init("chat-1").unwrap();
+        for (id, destination, back) in [("m1", "Cloud", false), ("m2", "Studio Linux", true)] {
+            doc.push_message(&SessionMessageEntry {
+                id: id.into(),
+                role: MessageRole::System,
+                parts: vec![MessagePart::Moved {
+                    id: id.into(),
+                    destination: destination.into(),
+                    back,
+                }],
+                created_at: 1,
+                device_id: "dev".into(),
+                status: Some(MessageStatus::Complete),
+                continuation_of: None,
+                duration_ms: None,
+            })
+            .unwrap();
+        }
+        let parts: Vec<_> = doc
+            .read_entries()
+            .unwrap()
+            .into_iter()
+            .flat_map(|entry| entry.parts)
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                MessagePart::Moved {
+                    id: "m1".into(),
+                    destination: "Cloud".into(),
+                    back: false
+                },
+                MessagePart::Moved {
+                    id: "m2".into(),
+                    destination: "Studio Linux".into(),
+                    back: true
+                },
+            ]
+        );
     }
 
     #[test]

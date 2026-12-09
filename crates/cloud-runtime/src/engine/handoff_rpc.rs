@@ -22,12 +22,27 @@ use zuse_rpc::{RpcError, RpcReply, RpcService};
 
 /// How long an export waits for an interrupted turn to stop.
 const SETTLE: Duration = Duration::from_secs(90);
+/// How long a chat arriving on a new computer waits for the project's
+/// checkout (clone, branch, setup) to be prepared.
+const CHECKOUT_WAIT: Duration = Duration::from_secs(10 * 60);
+
+/// This computer's checkout of the project. A new computer adopts its
+/// conversation before the repository is in place, so a chat arriving
+/// while it is still `Preparing` waits for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Checkout {
+    Preparing,
+    Ready,
+    /// Preparation failed, and why.
+    Failed(String),
+}
 
 pub struct HandoffRpc {
     inner: Arc<dyn RpcService>,
     engine: Arc<EngineRpc>,
     authority: Authority,
     bootstrap: tokio::sync::watch::Receiver<CloudRuntimeBootstrap>,
+    checkout: tokio::sync::watch::Receiver<Checkout>,
     running: Arc<Mutex<HashSet<String>>>,
 }
 
@@ -37,14 +52,43 @@ impl HandoffRpc {
         engine: Arc<EngineRpc>,
         authority: Authority,
         bootstrap: tokio::sync::watch::Receiver<CloudRuntimeBootstrap>,
+        checkout: tokio::sync::watch::Receiver<Checkout>,
     ) -> Arc<dyn RpcService> {
         Arc::new(Self {
             inner,
             engine,
             authority,
             bootstrap,
+            checkout,
             running: Arc::default(),
         })
+    }
+}
+
+/// Wait until the checkout is prepared, at most `wait`.
+async fn checkout_ready(
+    checkout: &mut tokio::sync::watch::Receiver<Checkout>,
+    wait: Duration,
+) -> anyhow::Result<()> {
+    let state = match tokio::time::timeout(
+        wait,
+        checkout.wait_for(|state| *state != Checkout::Preparing),
+    )
+    .await
+    {
+        Err(_) => anyhow::bail!(
+            "The cloud computer is still preparing the project's checkout. Try the move again in a few minutes."
+        ),
+        Ok(Err(_)) => anyhow::bail!(
+            "The cloud computer stopped preparing the project's checkout. Try the move again."
+        ),
+        Ok(Ok(state)) => state.clone(),
+    };
+    match state {
+        Checkout::Failed(reason) => anyhow::bail!(
+            "The cloud computer couldn't prepare the project's checkout ({reason}). Check the project's setup in Cloud settings, then try the move again."
+        ),
+        _ => Ok(()),
     }
 }
 
@@ -150,7 +194,18 @@ impl Records for Api {
 pub(crate) async fn import(
     engine: &EngineRpc,
     records: &dyn Records,
+    checkout: &mut tokio::sync::watch::Receiver<Checkout>,
     request: &wire::CloudImportRequest,
+) -> anyhow::Result<zuse_engine::rpc::to_cloud::Received> {
+    import_within(engine, records, checkout, request, CHECKOUT_WAIT).await
+}
+
+async fn import_within(
+    engine: &EngineRpc,
+    records: &dyn Records,
+    checkout: &mut tokio::sync::watch::Receiver<Checkout>,
+    request: &wire::CloudImportRequest,
+    wait: Duration,
 ) -> anyhow::Result<zuse_engine::rpc::to_cloud::Received> {
     let claimed = records.claim(&request.handoff_id).await?;
     anyhow::ensure!(
@@ -159,6 +214,10 @@ pub(crate) async fn import(
             && claimed.handoff.session_id == request.chat_id,
         "runtime_handoff_conversation_mismatch"
     );
+    // A new computer serves this before its repository is cloned: the
+    // restore needs the prepared checkout, and must not race the branch
+    // switch preparation makes on it.
+    checkout_ready(checkout, wait).await?;
     let received = engine
         .receive_moved_chat(&request.chat_id, &claimed.links)
         .await?;
@@ -181,10 +240,11 @@ impl HandoffRpc {
         {
             return RpcReply::value(&accepted);
         }
-        let (engine, authority, bootstrap, running) = (
+        let (engine, authority, bootstrap, mut checkout, running) = (
             self.engine.clone(),
             self.authority.clone(),
             self.bootstrap.clone(),
+            self.checkout.clone(),
             self.running.clone(),
         );
         tokio::spawn(async move {
@@ -193,7 +253,7 @@ impl HandoffRpc {
                 authority: authority.clone(),
                 bootstrap: bootstrap.clone(),
             };
-            match import(&engine, &api, &request).await {
+            match import(&engine, &api, &mut checkout, &request).await {
                 Ok(received) => tracing::info!(
                     handoff = %handoff,
                     size_bytes = received.size_bytes,

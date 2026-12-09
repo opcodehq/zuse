@@ -99,10 +99,37 @@ impl Reader {
             .map(|cache| cache.provisional_head(workspace, session))
             .unwrap_or(Ok(None))
     }
+    /// Reauthorize a saved head from native cache after server cursor confirmation.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn reauthorize_saved_head(
+        &self,
+        token: &str,
+        workspace: &str,
+        session: &str,
+        generation: i64,
+        cursor: &Cursor,
+    ) -> Result<Option<Head>> {
+        self.cache
+            .as_ref()
+            .map(|cache| {
+                cache.reauthorize_saved_head(workspace, session, generation, cursor, token)
+            })
+            .unwrap_or(Ok(None))
+    }
     /// Persist a server-authorized PG projection without exposing its data key
     /// to the viewport. This is the same envelope contract as native R2 history.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn cache_projection(&self, token: &str, projection: &serde_json::Value) -> Result<()> {
+        if projection["beforeSequence"].as_i64().is_some() {
+            self.cache_and_open_page(token, projection).map(|_| ())
+        } else {
+            self.cache_and_open_head(token, projection).map(|_| ())
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn parse_projection_envelope(
+        projection: &serde_json::Value,
+    ) -> Result<(&str, &str, &str, &str, Cursor, TranscriptKey)> {
         let key = projection["transcriptKey"]
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("invalid_cloud_projection_key"))?;
@@ -116,41 +143,53 @@ impl Reader {
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("invalid_cloud_projection"))?;
         let cursor: Cursor = serde_json::from_value(projection["cursor"].clone())?;
-        let before = projection["beforeSequence"].as_i64();
         let key_object = TranscriptKey::parse(key)?;
-        if let Some(before) = before {
-            let page: Page =
-                key_object.open(workspace, session, &cursor, Some(before), ciphertext)?;
-            ensure!(
-                page.workspace_id == workspace
-                    && page.session_id == session
-                    && page.cursor == cursor
-                    && page.before_sequence == before,
-                "cloud_projection_scope_mismatch"
-            );
-            if let Some(cache) = &self.cache {
-                if let Some(head) = cache.cached_head(workspace, session, token)? {
-                    ensure!(
-                        head.cursor == cursor && head.runtime_generation == page.runtime_generation,
-                        "cloud_projection_scope_mismatch"
-                    );
-                    let _ = cache.write(&head, before, ciphertext);
-                }
-            }
-        } else {
-            let head: Head = key_object.open(workspace, session, &cursor, None, ciphertext)?;
-            ensure!(
-                head.workspace_id == workspace
-                    && head.session_id == session
-                    && head.cursor == cursor,
-                "cloud_projection_scope_mismatch"
-            );
-            if let Some(cache) = &self.cache {
-                cache.authorize(&head, token, key);
-                let _ = cache.write_head(&head, ciphertext);
+        Ok((key, ciphertext, workspace, session, cursor, key_object))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn cache_and_open_head(&self, token: &str, projection: &serde_json::Value) -> Result<Head> {
+        let (key, ciphertext, workspace, session, cursor, key_object) =
+            Self::parse_projection_envelope(projection)?;
+        ensure!(
+            projection["beforeSequence"].is_null(),
+            "cloud_projection_scope_mismatch"
+        );
+        let head: Head = key_object.open(workspace, session, &cursor, None, ciphertext)?;
+        ensure!(
+            head.workspace_id == workspace && head.session_id == session && head.cursor == cursor,
+            "cloud_projection_scope_mismatch"
+        );
+        if let Some(cache) = &self.cache {
+            cache.authorize(&head, token, key);
+            let _ = cache.write_head(&head, ciphertext);
+        }
+        Ok(head)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn cache_and_open_page(&self, token: &str, projection: &serde_json::Value) -> Result<Page> {
+        let (_, ciphertext, workspace, session, cursor, key_object) =
+            Self::parse_projection_envelope(projection)?;
+        let before = projection["beforeSequence"]
+            .as_i64()
+            .ok_or_else(|| anyhow::anyhow!("cloud_projection_scope_mismatch"))?;
+        let page: Page = key_object.open(workspace, session, &cursor, Some(before), ciphertext)?;
+        ensure!(
+            page.workspace_id == workspace
+                && page.session_id == session
+                && page.cursor == cursor
+                && page.before_sequence == before,
+            "cloud_projection_scope_mismatch"
+        );
+        if let Some(cache) = &self.cache {
+            if let Some(head) = cache.cached_head(workspace, session, token)? {
+                ensure!(
+                    head.cursor == cursor && head.runtime_generation == page.runtime_generation,
+                    "cloud_projection_scope_mismatch"
+                );
+                let _ = cache.write(&head, before, ciphertext);
             }
         }
-        Ok(())
+        Ok(page)
     }
     async fn get(
         &self,
@@ -529,6 +568,103 @@ mod cache_tests {
                 .get::<_, i64>(0))
                 .unwrap()
                 <= 256
+        );
+    }
+
+    #[test]
+    fn reauthorize_saved_head_grants_lease_after_restart_and_returns_opened_head() {
+        let (head, checkpoint, page) = fixtures();
+        let root = tempfile::tempdir().unwrap();
+        let writer = Reader::new("https://staging.example")
+            .unwrap()
+            .with_page_cache(root.path(), "account-a")
+            .unwrap();
+        let head_projection = json!({
+            "workspaceId": "workspace",
+            "sessionId": "session",
+            "cursor": head.cursor,
+            "beforeSequence": null,
+            "ciphertext": checkpoint["checkpoint"]["ciphertext"],
+            "transcriptKey": checkpoint["checkpoint"]["transcriptKey"]
+        });
+        let opened_head = writer
+            .cache_and_open_head("token-a", &head_projection)
+            .unwrap();
+        assert_eq!(opened_head.cursor, head.cursor);
+        let page_projection = json!({
+            "workspaceId": "workspace",
+            "sessionId": "session",
+            "cursor": head.cursor,
+            "beforeSequence": 1,
+            "ciphertext": page["page"]["ciphertext"],
+            "transcriptKey": page["page"]["transcriptKey"]
+        });
+        let opened_page = writer
+            .cache_and_open_page("token-a", &page_projection)
+            .unwrap();
+        assert_eq!(opened_page.before_sequence, 1);
+
+        // Simulate a restarted/fresh process with cleared in-memory leases.
+        writer
+            .cache
+            .as_ref()
+            .unwrap()
+            .clear_in_memory_leases_for_test();
+        assert!(
+            writer
+                .cached_head("token-a", "workspace", "session")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            writer
+                .provisional_head("workspace", Some("session"))
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            writer
+                .cached_head("token-a", "workspace", "session")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            writer
+                .reauthorize_saved_head(
+                    "token-a",
+                    "workspace",
+                    "session",
+                    head.runtime_generation + 1,
+                    &head.cursor
+                )
+                .unwrap()
+                .is_none()
+        );
+        let reauthorized = writer
+            .reauthorize_saved_head(
+                "token-a",
+                "workspace",
+                "session",
+                head.runtime_generation,
+                &head.cursor,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(reauthorized.cursor, head.cursor);
+        assert!(
+            writer
+                .cached_head("token-a", "workspace", "session")
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            writer
+                .cache
+                .as_ref()
+                .unwrap()
+                .read(&head, 1, "token-a")
+                .unwrap()
+                .is_some()
         );
     }
 }

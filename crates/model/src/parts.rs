@@ -319,6 +319,17 @@ pub enum MessagePart {
         /// source does not rewrite history.
         source_title: String,
     },
+    /// Where the chat moved between computers: everything above ran on the
+    /// computer it came from, everything below runs on `destination`
+    /// ("Moved to Cloud", or "Moved back to <device>" when `back`). Written
+    /// once by the handoff; renders as a labeled divider. Old desktop
+    /// builds' unknown-kind fallback yields an empty text part (invisible).
+    Moved {
+        id: String,
+        destination: String,
+        #[serde(default)]
+        back: bool,
+    },
 }
 
 impl MessagePart {
@@ -334,7 +345,8 @@ impl MessagePart {
             | MessagePart::Tool { id, .. }
             | MessagePart::Input { id, .. }
             | MessagePart::Error { id, .. }
-            | MessagePart::Fork { id, .. } => id,
+            | MessagePart::Fork { id, .. }
+            | MessagePart::Moved { id, .. } => id,
         }
     }
 
@@ -382,6 +394,7 @@ impl MessagePart {
                 source_title,
                 ..
             } => source_chat_id.len() + source_title.len(),
+            MessagePart::Moved { destination, .. } => destination.len(),
         }
     }
 }

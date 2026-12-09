@@ -3,7 +3,6 @@ import { createMDX } from "fumadocs-mdx/next";
 const nextConfig = {
 	output: "export",
 	images: { unoptimized: true },
-	transpilePackages: ["@zuse/analytics"],
 	env: {
 		NEXT_PUBLIC_POSTHOG_KEY:
 			process.env.NEXT_PUBLIC_POSTHOG_KEY ||

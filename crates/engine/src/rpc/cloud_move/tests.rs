@@ -590,8 +590,13 @@ async fn a_cloud_chat_moves_into_a_worktree_of_the_users_clone_with_its_history_
         .doc()
         .read_entries()
         .unwrap();
-    assert_eq!(entries.len(), 2);
+    // The two messages, then the seam the app draws as "Moved back to …".
+    assert_eq!(entries.len(), 3);
     assert!(entries.iter().all(|e| e.device_id == device));
+    assert!(matches!(
+        &entries[2].parts[..],
+        [MessagePart::Moved { destination, back: true, .. }] if destination == "Studio Linux"
+    ));
     let MessagePart::Tool {
         output_ref: Some(reference),
         ..

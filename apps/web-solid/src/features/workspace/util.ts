@@ -28,6 +28,8 @@ export function encodeBase64(text: string) {
 }
 
 export function decodeBase64Bytes(data: string) {
+  const native = (Uint8Array as { fromBase64?: (data: string) => Uint8Array }).fromBase64;
+  if (native) return native.call(Uint8Array, data);
   const binary = atob(data);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);

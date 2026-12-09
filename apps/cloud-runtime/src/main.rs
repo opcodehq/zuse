@@ -686,7 +686,10 @@ async fn run() -> Result<()> {
         };
         let rpc = zuse_cloud_runtime::engine::PreparationRpc::new(rpc, core.chat_runtime.clone(), directory.clone());
         // Moving a chat to a device: export only, through signed links.
-        let rpc = zuse_cloud_runtime::engine::HandoffRpc::new(rpc, core.rpc_service(), authority.clone(), updates.clone());
+        // A chat moving in waits for the project's checkout: the
+        // conversation is adopted below, long before the clone is in place.
+        let (checkout_state, checkout_watch) = tokio::sync::watch::channel(zuse_cloud_runtime::engine::Checkout::Preparing);
+        let rpc = zuse_cloud_runtime::engine::HandoffRpc::new(rpc, core.rpc_service(), authority.clone(), updates.clone(), checkout_watch);
         let ipc_task = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(
             zuse_rpc::serve_ws_listener(ipc, rpc.clone()),
         ));
@@ -875,6 +878,14 @@ async fn run() -> Result<()> {
         auth.configure_checkout(&checkout).await?;
     }
         Ok(())
+    };
+    let repository = async {
+        let outcome = repository.await;
+        checkout_state.send_replace(match &outcome {
+            Ok(()) => zuse_cloud_runtime::engine::Checkout::Ready,
+            Err(error) => zuse_cloud_runtime::engine::Checkout::Failed(error.to_string()),
+        });
+        outcome
     };
     let credentials = async {
         // Retained resumes keep their lazy grants/processes; only fresh task
@@ -1134,6 +1145,13 @@ async fn run() -> Result<()> {
                             value
                         }
                         Err(error) => {
+                            // Failed before the repository step finished: a chat
+                            // moving in hears why instead of waiting.
+                            checkout_state.send_if_modified(|state| {
+                                let preparing = *state == zuse_cloud_runtime::engine::Checkout::Preparing;
+                                if preparing { *state = zuse_cloud_runtime::engine::Checkout::Failed(error.to_string()); }
+                                preparing
+                            });
                             if track_preparation { zuse_cloud_runtime::workspace_wait::publish(&directory, &bootstrap, if cancel.is_cancelled() { "cancelled" } else { "failed" })?; }
                             // Retain the same engine and diagnostic terminals.
                             // The failed stage remains visible; no retry can

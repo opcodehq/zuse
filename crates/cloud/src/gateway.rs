@@ -407,6 +407,81 @@ mod capacity_tests {
             deadline + Duration::from_millis(1)
         ));
     }
+
+    #[test]
+    fn gateway_deflate_codec_preserves_text_and_binary_and_rejects_oversize() {
+        let mut enc = DeflateStreamEncoder::new();
+        let mut dec = DeflateStreamDecoder::new(zuse_protocol::cloud_gateway::MAX_FRAME + 1);
+
+        // Small frame stays uncompressed on `encode_compressed_ws_message`.
+        let small = Message::Text(r#"{"_zuseGateway":"availability","state":"available"}"#.into());
+        assert!(matches!(
+            encode_compressed_ws_message(&mut enc, small).unwrap(),
+            Message::Text(_)
+        ));
+
+        // Large Text RPC reply compresses with KIND_TEXT = 0.
+        let large_text = json!({
+            "id": 7,
+            "ok": {
+                "entries": (0..20).map(|i| json!({"id": i, "text": "Repeated streaming gateway RPC delta payload"})).collect::<Vec<_>>()
+            }
+        })
+        .to_string();
+        let raw_text_len = large_text.len();
+        let Message::Binary(comp_text) =
+            encode_compressed_ws_message(&mut enc, Message::Text(large_text.clone().into()))
+                .unwrap()
+        else {
+            panic!("expected compressed binary frame");
+        };
+        assert!(comp_text.len() < raw_text_len / 2);
+        assert_eq!(
+            decode_compressed_ws_bytes(&mut dec, &comp_text).unwrap(),
+            Some(Payload::Text(large_text))
+        );
+
+        // Large Binary ZUSE frame compresses with KIND_BINARY = 1.
+        let zuse_frame = Frame {
+            direction: Direction::Runtime,
+            connection_id: "conn-1".into(),
+            payload: Payload::Text("Repeated gateway ZUSE runtime frame ".repeat(20)),
+        }
+        .encode()
+        .unwrap();
+        let raw_bin_len = zuse_frame.len();
+        let Message::Binary(comp_bin) =
+            encode_compressed_ws_message(&mut enc, Message::Binary(zuse_frame.clone().into()))
+                .unwrap()
+        else {
+            panic!("expected compressed binary frame");
+        };
+        assert!(comp_bin.len() < raw_bin_len / 2);
+        assert_eq!(
+            decode_compressed_ws_bytes(&mut dec, &comp_bin).unwrap(),
+            Some(Payload::Binary(zuse_frame))
+        );
+
+        // Raw ZUSE frame passes through untouched (`Ok(None)`).
+        let raw_zuse = Frame {
+            direction: Direction::Client,
+            connection_id: "c1".into(),
+            payload: Payload::Text("hi".into()),
+        }
+        .encode()
+        .unwrap();
+        assert_eq!(
+            decode_compressed_ws_bytes(&mut dec, &raw_zuse).unwrap(),
+            None
+        );
+
+        // Lying header exceeding MAX_FRAME is rejected cleanly.
+        let mut bomb_dec = DeflateStreamDecoder::new(zuse_protocol::cloud_gateway::MAX_FRAME + 1);
+        let mut bad = comp_bin.to_vec();
+        bad[2..6]
+            .copy_from_slice(&((zuse_protocol::cloud_gateway::MAX_FRAME as u32) + 2).to_le_bytes());
+        assert!(decode_compressed_ws_bytes(&mut bomb_dec, &bad).is_err());
+    }
 }
 // Public wrapper prevents access to routing state outside the socket owner.
 pub struct SessionRoom(Arc<Room>);
@@ -469,7 +544,18 @@ impl SessionRoom {
         self: Arc<Self>,
         grant: Grant,
         socket: WebSocket,
+        permit: OwnedSemaphorePermit,
+    ) {
+        self.serve_with_compression(grant, socket, permit, false)
+            .await;
+    }
+
+    pub async fn serve_with_compression(
+        self: Arc<Self>,
+        grant: Grant,
+        socket: WebSocket,
         _permit: OwnedSemaphorePermit,
+        compressed: bool,
     ) {
         let id = uuid::Uuid::new_v4().to_string();
         // Initial chat/files/Git subscriptions arrive together; bytes remain globally bounded.
@@ -494,6 +580,7 @@ impl SessionRoom {
         let (controls, mut control_rx) = mpsc::channel(8);
         let mut writer_closed = closed.clone();
         let mut writer = SocketWriter(tokio::spawn(async move {
+            let mut encoder = compressed.then(DeflateStreamEncoder::new);
             loop {
                 let message = tokio::select! {
                     biased;
@@ -514,8 +601,15 @@ impl SessionRoom {
                     }
                     out = rx.recv() => {
                         let Some(out) = out else { return; };
+                        let message = match &mut encoder {
+                            Some(enc) => match encode_compressed_ws_message(enc, out.message) {
+                                Ok(message) => message,
+                                Err(()) => return,
+                            },
+                            None => out.message,
+                        };
                         // Keep the byte-budget permit alive until the write completes.
-                        if !matches!(tokio::time::timeout(Duration::from_secs(10), sink.send(out.message)).await, Ok(Ok(()))) {
+                        if !matches!(tokio::time::timeout(Duration::from_secs(10), sink.send(message)).await, Ok(Ok(()))) {
                             tracing::debug!(reason = "write_timeout_or_error", "Gateway socket closed");
                             return;
                         }
@@ -538,6 +632,8 @@ impl SessionRoom {
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         heartbeat.tick().await;
         let mut last_received = Instant::now();
+        let mut decoder = compressed
+            .then(|| DeflateStreamDecoder::new(zuse_protocol::cloud_gateway::MAX_FRAME + 1));
         loop {
             tokio::select! {
                 _ = &mut writer.0 => break,
@@ -553,7 +649,21 @@ impl SessionRoom {
                     last_received = Instant::now();
                     match incoming {
                         Some(Ok(Message::Text(text))) => self.forward_received(&id, Payload::Text(text.to_string())).await,
-                        Some(Ok(Message::Binary(bytes))) => self.forward_received(&id, Payload::Binary(bytes.to_vec())).await,
+                        Some(Ok(Message::Binary(bytes))) => {
+                            let payload = if let Some(dec) = &mut decoder {
+                                match decode_compressed_ws_bytes(dec, &bytes) {
+                                    Ok(Some(payload)) => payload,
+                                    Ok(None) => Payload::Binary(bytes.to_vec()),
+                                    Err(()) => {
+                                        tracing::debug!(reason = "invalid_compressed_frame", "Gateway socket closed");
+                                        break;
+                                    }
+                                }
+                            } else {
+                                Payload::Binary(bytes.to_vec())
+                            };
+                            self.forward_received(&id, payload).await;
+                        }
                         // Axum/tungstenite automatically queues the matching Pong.
                         // Sending another from the independent writer duplicates it.
                         Some(Ok(Message::Ping(_))) => {},
@@ -859,4 +969,139 @@ fn decode_legacy(payload: Payload) -> Option<Frame> {
         connection_id: connection.into(),
         payload,
     })
+}
+
+const MIN_COMPRESS_BYTES: usize = 256;
+const KIND_TEXT: u8 = 0;
+const KIND_BINARY: u8 = 1;
+
+struct DeflateStreamEncoder {
+    stream: flate2::write::ZlibEncoder<Vec<u8>>,
+}
+
+impl DeflateStreamEncoder {
+    fn new() -> Self {
+        Self {
+            stream: flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(3)),
+        }
+    }
+
+    fn encode(&mut self, data: &[u8]) -> Result<Vec<u8>, ()> {
+        use std::io::Write;
+        let length = u32::try_from(data.len()).map_err(|_| ())?;
+        self.stream.write_all(data).map_err(|_| ())?;
+        self.stream.flush().map_err(|_| ())?;
+        let mut bytes = Vec::with_capacity(6 + self.stream.get_ref().len());
+        bytes.extend_from_slice(b"ZD");
+        bytes.extend_from_slice(&length.to_le_bytes());
+        bytes.append(self.stream.get_mut());
+        Ok(bytes)
+    }
+}
+
+struct DeflateStreamDecoder {
+    decompress: flate2::Decompress,
+    max_bytes: usize,
+}
+
+impl DeflateStreamDecoder {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            decompress: flate2::Decompress::new(true),
+            max_bytes,
+        }
+    }
+
+    fn decode(&mut self, frame: &[u8]) -> Result<Vec<u8>, ()> {
+        if frame.len() < 6 || &frame[..2] != b"ZD" {
+            return Err(());
+        }
+        let expected_len = u32::from_le_bytes([frame[2], frame[3], frame[4], frame[5]]) as usize;
+        if expected_len > self.max_bytes {
+            return Err(());
+        }
+        let compressed = &frame[6..];
+        let mut out = vec![0u8; expected_len];
+        let start_in = self.decompress.total_in();
+        let start_out = self.decompress.total_out();
+        let mut consumed = 0usize;
+        let mut written = 0usize;
+        let mut overflow_probe = [0u8; 1];
+
+        loop {
+            let in_slice = &compressed[consumed..];
+            let prev_in = self.decompress.total_in();
+            let prev_out = self.decompress.total_out();
+            let status = if written < expected_len {
+                self.decompress
+                    .decompress(in_slice, &mut out[written..], flate2::FlushDecompress::Sync)
+                    .map_err(|_| ())?
+            } else {
+                self.decompress
+                    .decompress(in_slice, &mut overflow_probe, flate2::FlushDecompress::Sync)
+                    .map_err(|_| ())?
+            };
+            let delta_in = (self.decompress.total_in() - prev_in) as usize;
+            let delta_out = (self.decompress.total_out() - prev_out) as usize;
+            if written == expected_len && delta_out > 0 {
+                return Err(());
+            }
+            consumed += delta_in;
+            written += delta_out;
+            if consumed == compressed.len() && delta_out == 0 {
+                break;
+            }
+            if delta_in == 0 && delta_out == 0 {
+                return Err(());
+            }
+            if status == flate2::Status::StreamEnd && consumed < compressed.len() {
+                return Err(());
+            }
+        }
+
+        if written != expected_len
+            || consumed != compressed.len()
+            || (self.decompress.total_out() - start_out) as usize != expected_len
+            || (self.decompress.total_in() - start_in) as usize != compressed.len()
+        {
+            return Err(());
+        }
+        Ok(out)
+    }
+}
+
+fn encode_compressed_ws_message(
+    encoder: &mut DeflateStreamEncoder,
+    message: Message,
+) -> Result<Message, ()> {
+    let (kind, payload): (u8, &[u8]) = match &message {
+        Message::Text(text) if text.len() >= MIN_COMPRESS_BYTES => (KIND_TEXT, text.as_bytes()),
+        Message::Binary(bytes) if bytes.len() >= MIN_COMPRESS_BYTES => {
+            (KIND_BINARY, bytes.as_ref())
+        }
+        _ => return Ok(message),
+    };
+    let mut framed = Vec::with_capacity(1 + payload.len());
+    framed.push(kind);
+    framed.extend_from_slice(payload);
+    let compressed = encoder.encode(&framed)?;
+    Ok(Message::Binary(compressed.into()))
+}
+
+fn decode_compressed_ws_bytes(
+    decoder: &mut DeflateStreamDecoder,
+    bytes: &[u8],
+) -> Result<Option<Payload>, ()> {
+    if !bytes.starts_with(b"ZD") {
+        return Ok(None);
+    }
+    let raw = decoder.decode(bytes)?;
+    match raw.split_first() {
+        Some((&KIND_TEXT, rest)) => {
+            let text = std::str::from_utf8(rest).map_err(|_| ())?;
+            Ok(Some(Payload::Text(text.to_owned())))
+        }
+        Some((&KIND_BINARY, rest)) => Ok(Some(Payload::Binary(rest.to_vec()))),
+        _ => Err(()),
+    }
 }

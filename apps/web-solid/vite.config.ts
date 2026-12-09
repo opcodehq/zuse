@@ -15,11 +15,14 @@ export default defineConfig({
   // Desktop fonts and icons are read straight from crates/ui/assets.
   server: { fs: { allow: [repo] } },
   // The code highlighter's worker loads grammars on demand, which needs module workers.
-  worker: { format: "es" },
+  worker: { format: "es", rolldownOptions: { output: { hashCharacters: "hex" } } },
   build: {
     minify: process.env.ZUSE_SOLID_DEV === "1" ? false : undefined,
     outDir: process.env.ZUSE_WEB_OUT ?? fileURLToPath(new URL("../../dist/web-solid", import.meta.url)),
     emptyOutDir: true,
     target: "es2022",
+    // Hex hashes match the fingerprint check in crates/serve/src/assets.rs,
+    // so the hosted server gives these files immutable caching.
+    rolldownOptions: { output: { hashCharacters: "hex" } },
   },
 });

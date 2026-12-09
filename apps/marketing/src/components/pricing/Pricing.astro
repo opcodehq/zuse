@@ -42,14 +42,11 @@ const seo = getSEO({
 			</div>
 		</section>
 
-		<section class="container-page relative mt-14 grid gap-5 lg:grid-cols-3" aria-label={copy.plansLabel}>
+		<section class="container-page tiles relative mt-14 lg:grid-cols-3" aria-label={copy.plansLabel}>
 			{
 				copy.plans.map((plan) => (
 					<div
-						class:list={[
-							"relative flex flex-col rounded-3xl p-7",
-							plan.featured ? "glass-frame !p-7" : "bg-surface ring-line ring-1",
-						]}
+						class:list={["tile p-7", plan.featured && "tile-featured"]}
 					>
 						<div class="flex items-center justify-between gap-3">
 							<p class="text-ink text-lg font-medium">{plan.name}</p>
@@ -112,10 +109,10 @@ const seo = getSEO({
 
 		<section class="container-page pt-28">
 			<h2 class="text-4xl md:text-[56px]">{copy.costsTitle}</h2>
-			<div class="border-line mt-10 grid gap-px overflow-hidden rounded-2xl border bg-[var(--line)] md:grid-cols-3">
+			<div class="tiles mt-10 md:grid-cols-3">
 				{
 					copy.costs.map((cost) => (
-						<div class="bg-bg p-7">
+						<div class="tile p-7">
 							<h3 class="text-2xl">{cost.title}</h3>
 							<p class="text-ink-2 mt-3">{cost.body}</p>
 						</div>

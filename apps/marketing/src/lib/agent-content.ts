@@ -1,5 +1,11 @@
 import { siteConfig } from "@/lib/seo";
+import { pagePath, SECTIONS, type Section } from "@/lib/pages";
 import { GITHUB_URL } from "@/lib/site";
+
+const pageLinks = (section: Section) =>
+	SECTIONS[section].pages
+		.map((p) => `- [${p.name}${p.soon ? " (coming soon)" : ""}](${siteConfig.url}${pagePath(section, p.slug)}): ${p.seoDescription}`)
+		.join("\n");
 
 export const HOME_MARKDOWN = `# Zuse — Open source cloud agents for coding
 
@@ -97,6 +103,14 @@ Zuse includes twelve built-in agent integrations plus its own Zuse agent (Claude
 - [Devin alternatives](${siteConfig.url}/blog/devin-alternatives)
 - [Synara alternative](${siteConfig.url}/blog/synara-alternative)
 - [Jules alternative](${siteConfig.url}/blog/jules-alternative)
+
+## Features
+
+${pageLinks("product")}
+
+## Use cases
+
+${pageLinks("use-cases")}
 
 ## Product
 

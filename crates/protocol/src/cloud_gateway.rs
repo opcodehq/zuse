@@ -9,6 +9,9 @@ pub fn supports_availability(protocol: &str) -> bool {
 }
 pub const RUST_RPC: &str = "zuse-rpc-v1";
 pub const LEGACY_RPC: &str = "zuse-effect-rpc-v1";
+pub const COMPRESSION_QUERY: &str = "compression";
+pub const COMPRESSION_HEADER: &str = "x-zuse-gateway-compression";
+pub const DEFLATE_STREAM_V1: &str = "deflate-stream-v1";
 pub const MAX_PAYLOAD: usize = 8 * 1024 * 1024;
 pub const MAX_FRAME: usize = MAX_PAYLOAD + 521;
 
