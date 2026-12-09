@@ -48,6 +48,8 @@ pub fn next_check(now: i64, due: Option<i64>, sweep_ms: i64) -> i64 {
 /// them by hand.
 const BUSY: &str = "SELECT EXISTS(SELECT 1 FROM api_cloud_workspace_launch_intents WHERE workspace_id=$1) OR EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND (state IN('queued','starting','running','waiting-input') OR updated_at>$2))";
 
+const MEMBER_HOLD: &str = "EXISTS(SELECT 1 FROM api_cloud_member_usage m WHERE m.period_id=p.period_id AND m.held AND m.membership_id=w.request_config#>>'{sharingPolicy,creatorMembershipId}')";
+
 /// Longest idle-sleep sweep interval.
 pub const MAX_SWEEP_MS: i64 = 300_000;
 
@@ -71,8 +73,8 @@ impl RuntimeControl {
             .bind(zuse_protocol::cloud_task_commands::MODE)
             .fetch_one(&self.pool)
             .await?;
-        let credit: Option<i64> = if let Some(hold) = self.hold_condition().await? {
-            sqlx::query_scalar(&include_str!("credit_deadline.sql").replace("/*HOLD*/", hold))
+        let credit: Option<i64> = if let Some((hold, _)) = self.hold_condition().await? {
+            sqlx::query_scalar(&include_str!("credit_deadline.sql").replace("/*HOLD*/", &hold))
                 .bind(self.creation_accounts.filter())
                 .bind(now)
                 .bind(zuse_protocol::cloud_task_commands::MODE)
@@ -146,7 +148,7 @@ impl RuntimeControl {
     /// computer of the account, and a member's own monthly limit (migration
     /// 0076), which pauses only that member's computers. `None` when neither
     /// exists.
-    async fn hold_condition(&self) -> Result<Option<&'static str>, ApiError> {
+    async fn hold_condition(&self) -> Result<Option<(String, &'static str)>, ApiError> {
         let usage = crate::db::schema::present(
             &self.pool,
             "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='api_cloud_billing_periods' AND column_name='usage_hold')",
@@ -157,23 +159,21 @@ impl RuntimeControl {
             "SELECT to_regclass('api_cloud_member_usage') IS NOT NULL",
         )
         .await?;
-        Ok(match (usage, members) {
-            (true, true) => Some(
-                "(p.usage_hold OR EXISTS(SELECT 1 FROM api_cloud_member_usage m WHERE m.period_id=p.period_id AND m.held AND m.membership_id=w.request_config#>>'{sharingPolicy,creatorMembershipId}'))",
-            ),
-            (true, false) => Some("p.usage_hold"),
-            (false, true) => Some(
-                "EXISTS(SELECT 1 FROM api_cloud_member_usage m WHERE m.period_id=p.period_id AND m.held AND m.membership_id=w.request_config#>>'{sharingPolicy,creatorMembershipId}')",
-            ),
-            (false, false) => None,
-        })
+        let member = if members { MEMBER_HOLD } else { "FALSE" };
+        let condition = match (usage, members) {
+            (true, true) => format!("(p.usage_hold OR {member})"),
+            (true, false) => "p.usage_hold".into(),
+            (false, true) => member.into(),
+            (false, false) => return Ok(None),
+        };
+        Ok(Some((condition, member)))
     }
     async fn credit_sleep_once(&self, now: i64) -> Result<bool, ApiError> {
-        let Some(hold) = self.hold_condition().await? else {
+        let Some((hold, member)) = self.hold_condition().await? else {
             return Ok(false);
         };
         let candidate: Option<String> =
-            sqlx::query_scalar(&include_str!("credit_candidates.sql").replace("/*HOLD*/", hold))
+            sqlx::query_scalar(&include_str!("credit_candidates.sql").replace("/*HOLD*/", &hold))
                 .bind(self.creation_accounts.filter())
                 .bind(now)
                 .bind(zuse_protocol::cloud_task_commands::MODE)
@@ -187,11 +187,12 @@ impl RuntimeControl {
         if !eligible(&row) {
             return Ok(false);
         }
-        let held: Option<bool> = sqlx::query_scalar(&format!("SELECT {hold} FROM api_cloud_billing_periods p CROSS JOIN api_cloud_workspaces w WHERE w.workspace_id=$3 AND p.account_id=$1 AND p.period_start<=$2 AND p.period_end>$2 ORDER BY p.period_start DESC LIMIT 1 FOR SHARE OF p")).bind(required(&row,"account_id")?).bind(now).bind(&id).fetch_optional(&mut *tx).await?;
-        if held != Some(true) {
+        let held: Option<(bool, bool)> = sqlx::query_as(&format!("SELECT {hold}, {member} FROM api_cloud_billing_periods p CROSS JOIN api_cloud_workspaces w WHERE w.workspace_id=$3 AND p.account_id=$1 AND p.period_start<=$2 AND p.period_end>$2 ORDER BY p.period_start DESC LIMIT 1 FOR SHARE OF p")).bind(required(&row,"account_id")?).bind(now).bind(&id).fetch_optional(&mut *tx).await?;
+        let Some((true, member_held)) = held else {
             return Ok(false);
-        }
-        self.admit_credit_or_idle_sleep(tx, row, generation, now, "credits-exhausted")
+        };
+        let reason = if member_held { "member-limit" } else { "credits-exhausted" };
+        self.admit_credit_or_idle_sleep(tx, row, generation, now, reason)
             .await
     }
     async fn admit_credit_or_idle_sleep(

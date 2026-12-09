@@ -819,6 +819,9 @@ impl CloudConversation {
             _ if step.is_some() => (UPDATING_COMPUTER, Tone::Busy),
             Lifecycle::Running | Lifecycle::Offline => ("Running", Tone::Running),
             _ if availability.waking => ("Waking…", Tone::Busy),
+            Lifecycle::Pausing | Lifecycle::Asleep if row["pauseReason"] == "member-limit" => {
+                ("Monthly minute limit reached", Tone::Failed)
+            }
             Lifecycle::Pausing | Lifecycle::Asleep | Lifecycle::Archived => {
                 ("Sleeping", Tone::Idle)
             }

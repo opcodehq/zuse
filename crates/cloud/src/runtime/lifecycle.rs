@@ -242,7 +242,14 @@ fn validate_current(row: &Value, op: &Value) -> Result<(), ApiError> {
     Ok(())
 }
 fn progress(config: &mut Value, id: &str, action: Action, phase: &str) {
+    let prior = &config["rustLifecycleOperation"];
+    let reason = (prior["id"] == id)
+        .then(|| prior["reason"].as_str().map(str::to_owned))
+        .flatten();
     config["rustLifecycleOperation"] = json!({"id":id,"action":action,"phase":phase});
+    if let Some(reason) = reason {
+        config["rustLifecycleOperation"]["reason"] = json!(reason);
+    }
 }
 async fn phase(
     tx: &mut Transaction<'_, Postgres>,

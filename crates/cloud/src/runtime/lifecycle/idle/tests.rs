@@ -338,7 +338,18 @@ async fn idle_deadline_respects_recent_work_busy_states_scope_and_durable_pause(
     );
     assert!(control.idle_sleep_once(resumed + grace).await.unwrap());
     let reason:String=sqlx::query_scalar("SELECT request_config->'rustLifecycleOperation'->>'reason' FROM api_cloud_workspaces WHERE workspace_id='ws-bob'").fetch_one(&pool).await.unwrap();
-    assert_eq!(reason, "credits-exhausted");
+    assert_eq!(reason, "member-limit");
+    let mut tx = pool.begin().await.unwrap();
+    let (mut row, _, _) = locking::workspace(&mut tx, "ws-bob", true).await.unwrap();
+    let operation = row["request_config"]["rustLifecycleOperation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    progress(&mut row["request_config"], &operation, Action::Pause, "paused");
+    row["state"] = serde_json::json!("paused");
+    let view = crate::store::Workspace { row }.public();
+    assert_eq!(view["pauseReason"], "member-limit");
+    tx.rollback().await.unwrap();
     pool.close().await;
     sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
         .execute(&admin)

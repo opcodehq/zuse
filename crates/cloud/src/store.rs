@@ -618,6 +618,11 @@ impl Workspace {
         ] {
             out[to] = row[from].clone();
         }
+        if matches!(row["state"].as_str(), Some("pausing" | "paused"))
+            && config["rustLifecycleOperation"]["reason"] == "member-limit"
+        {
+            out["pauseReason"] = json!("member-limit");
+        }
         // How the computer last woke: from memory, or restarted from disk.
         let wake = &config["rustLastWake"];
         if wake["at"].is_i64() {
