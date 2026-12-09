@@ -716,8 +716,7 @@ impl MachineSetupCards {
         }
         cx.notify();
         let state = self.state.read(cx);
-        let (Some(engine), Some(owner)) = (state.engine().map(|e| e.controller()), owner(state))
-        else {
+        let (Some(engine), Some(owner)) = (crate::computers::local_engine(cx), owner(state)) else {
             let card = self.cards.entry(id.to_owned()).or_default();
             card.busy = false;
             if card.view.is_none() || !read {
@@ -840,8 +839,7 @@ impl MachineSetupCards {
 
     fn watch_feed(&mut self, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
-        let (Some(engine), Some(owner)) = (state.engine().map(|e| e.controller()), owner(state))
-        else {
+        let (Some(engine), Some(owner)) = (crate::computers::local_engine(cx), owner(state)) else {
             return;
         };
         self.feed = Some(cx.spawn(async move |this, cx| {

@@ -138,11 +138,6 @@ impl super::remote_connection::Source for Source {
     fn cancellation(&self) -> CancellationToken {
         self.closed.clone()
     }
-    /// Cloud chats opened from this computer are served by the engine that
-    /// reached it (this machine's), so closing the computer leaves them be.
-    fn cloud_account_controller(&self) -> Option<EngineHandle> {
-        Some(self.target.controller.clone())
-    }
     fn closed_message(&self) -> &'static str {
         "Account access ended. Check the controller account and select this computer again."
     }

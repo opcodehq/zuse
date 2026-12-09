@@ -35,7 +35,7 @@ impl Shell {
         let Some(target) = self.cloud_info_target(cx) else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().map(|e| e.controller()) else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         self.cloud_info.menu.open(());
@@ -142,7 +142,7 @@ impl Shell {
         let Some(target) = self.cloud_info_target(cx) else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().map(|e| e.controller()) else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         let body = json!({"expectedAccountId":target.0,"workspaceId":target.1,"enabled":enabled,"localPath":path});

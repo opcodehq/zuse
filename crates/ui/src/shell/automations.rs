@@ -699,10 +699,12 @@ impl Shell {
         if let Some(cloud) = &run.cloud {
             // Cloud runs live in the cloud agent's own chat.
             let state = self.state.read(cx);
-            if let (Some(engine), Some(subject)) = (state.engine(), state.cloud_user_id()) {
+            if let (Some(engine), Some(subject)) =
+                (crate::computers::local_engine(cx), state.cloud_user_id())
+            {
                 let target = crate::state::CloudTarget {
                     organization: None,
-                    controller: engine.cloud_controller(),
+                    controller: engine,
                     subject: subject.to_owned(),
                     workspace: cloud.workspace_id.clone(),
                     initial_session: cloud.chat_id.clone(),

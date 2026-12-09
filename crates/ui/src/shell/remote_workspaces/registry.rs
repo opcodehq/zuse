@@ -59,6 +59,7 @@ impl Shell {
                 continue;
             };
             let active = self.computers.focus();
+            let saved_offline = saved.snapshot.seen_at.is_some();
             self.open_remote_workspace(target, cx);
             if let Some(workspace) = self
                 .computers
@@ -68,8 +69,10 @@ impl Shell {
             {
                 let cached = saved::read_transcript(&self.boot.data_dir, &saved.key)
                     .filter(|cached| saved.snapshot.selected.as_ref() == Some(&cached.chat));
-                workspace.shell.update(cx, |shell, cx| {
+                let as_of = self.computers.cached_as_of(&saved.snapshot);
+                workspace.surface.update(cx, |shell, cx| {
                     shell.state.update(cx, |state, cx| {
+                        state.cached_as_of = as_of;
                         state.local_device_id = saved.snapshot.device;
                         state.spaces = saved.snapshot.spaces;
                         state.chats = saved.snapshot.chats;
@@ -80,6 +83,14 @@ impl Shell {
                         cx.notify();
                     });
                 });
+            }
+            if saved_offline
+                && let Some(remote) = self
+                    .computers
+                    .position(&saved.key)
+                    .and_then(|index| self.computers.remote_mut(index))
+            {
+                remote.offline_drops = remote.offline_drops.max(1);
             }
             if self.computers.saved.active.as_deref() != Some(saved.key.as_str()) {
                 self.computers.set_focus(active);
@@ -114,7 +125,7 @@ impl Shell {
             self.computers
                 .remote()
                 .iter()
-                .map(|workspace| workspace.shell.read(cx)),
+                .map(|workspace| workspace.surface.read(cx)),
         );
         if let Some(message) = shells
             .filter(|shell| shell.is_account_computer(&computer.environment, &computer.subject, cx))
@@ -145,7 +156,7 @@ impl Shell {
         }
         self.computers.forget_pending_account(environment, subject);
         self.computers.retain(|workspace| {
-            let shell = workspace.shell.read(cx);
+            let shell = workspace.surface.read(cx);
             if !shell.is_account_computer(environment, subject, cx) {
                 return true;
             }
@@ -169,6 +180,12 @@ impl Shell {
                     shell
                         .computer_sources(cx)
                         .into_iter()
+                        // The account is this computer's; other computers'
+                        // states only mirror it, so their engines are not
+                        // asked which account computers exist.
+                        .filter(|source| {
+                            crate::computers::is_this_computer(source.state.entity_id(), cx)
+                        })
                         .filter_map(|source| {
                             let state = source.state.read(cx);
                             Some((
@@ -361,7 +378,7 @@ impl Shell {
         else {
             return;
         };
-        let shell = workspace.shell.read(cx);
+        let shell = workspace.surface.read(cx);
         if let Some(message) = shell.unsent_work("removing this computer", cx) {
             self.computers.focus_key(key);
             crate::toast::error(cx, message);

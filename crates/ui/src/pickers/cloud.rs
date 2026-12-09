@@ -499,7 +499,7 @@ impl Pickers {
             .task_binding
             .as_ref()
             .map(|binding| binding.target.controller.clone())
-            .or_else(|| state.engine().map(|engine| engine.cloud_controller()));
+            .or_else(|| crate::computers::local_engine(cx));
         if self.cloud.owner != owner || self.cloud.organization != organization {
             self.cloud.frozen = false;
             self.cloud.sizes_expanded = false;
@@ -1025,9 +1025,7 @@ impl Pickers {
     fn open_cloud_setup(&mut self, cx: &mut Context<Self>) {
         let target = {
             let state = self.state.read(cx);
-            state
-                .engine()
-                .map(|engine| engine.controller())
+            crate::computers::local_engine(cx)
                 .zip(state.cloud_user_id().map(str::to_owned))
                 .map(|(engine, user)| {
                     (
@@ -1049,7 +1047,7 @@ impl Pickers {
     fn connect_cloud_repository(&mut self, repository: String, cx: &mut Context<Self>) {
         let (engine, owner, organization, scope) = {
             let state = self.state.read(cx);
-            let Some(engine) = state.engine().map(|engine| engine.controller()) else {
+            let Some(engine) = crate::computers::local_engine(cx) else {
                 return;
             };
             let Some(owner) = state.cloud_user_id().map(str::to_owned) else {
@@ -1440,9 +1438,7 @@ impl Pickers {
                         .on_click(cx.listener(|this, _, window, cx| {
                             let target = {
                                 let state = this.state.read(cx);
-                                state
-                                    .engine()
-                                    .map(|engine| engine.controller())
+                                crate::computers::local_engine(cx)
                                     .zip(state.cloud_user_id().map(str::to_owned))
                                     .map(|(engine, user)| {
                                         (

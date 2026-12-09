@@ -431,7 +431,9 @@ impl Shell {
         ) else {
             return;
         };
-        let Some(engine) = state.engine().map(|engine| engine.controller()) else {
+        // The move runs where the chat lives; the account it moves into is
+        // this computer's (the expected account above comes from it).
+        let Some(engine) = crate::computers::serving_engine(state, cx) else {
             return;
         };
         let Ok(create) = self.cloud_handoff_request(&chat, cx) else {
@@ -455,7 +457,7 @@ impl Shell {
             return;
         };
         let state = self.state.read(cx);
-        let Some(engine) = state.engine().map(|engine| engine.controller()) else {
+        let Some(engine) = crate::computers::serving_engine(state, cx) else {
             return;
         };
         let hostname = gethostname::gethostname().into_string().ok();

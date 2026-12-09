@@ -306,9 +306,10 @@ async fn native_account_reconnect_preserves_handle_drops_lost_write_and_stops_on
 }
 
 /// Two desktops on one account: this one reaches the other through its own
-/// engine. Cloud chats opened while the other computer is selected talk to
-/// this machine's engine, so closing the other computer leaves them working.
-/// They used to bind to the other computer's engine and all stopped with it.
+/// engine. Cloud chats always talk to this machine's engine (see
+/// `crate::computers::local_engine`), so closing the other computer leaves
+/// them working. They used to bind to the other computer's engine and all
+/// stopped with it.
 #[tokio::test]
 async fn cloud_work_from_an_account_computer_stays_on_this_machines_engine() {
     let root = tempfile::tempdir().unwrap();
@@ -345,19 +346,13 @@ async fn cloud_work_from_an_account_computer_stays_on_this_machines_engine() {
         label: "Other desktop".into(),
     };
     let other = bootstrap(target).await.unwrap();
-    // The other computer's own work (its chats, imports, handoffs) still
-    // goes to it; cloud work goes to this machine's engine.
-    assert!(other.controller().same_engine(&other));
-    assert!(other.cloud_controller().same_engine(&local));
-    // A cloud chat's computer reached through it keeps the same controller.
     let cloud = crate::state::CloudTarget {
-        controller: other.cloud_controller(),
+        controller: local.clone(),
         subject: "account-test-user".into(),
         organization: None,
         workspace: "task".into(),
         initial_session: "session".into(),
     };
-    assert!(cloud.controller.cloud_controller().same_engine(&local));
 
     // The other desktop closes.
     let mut status = other.inner.remote_status().unwrap();

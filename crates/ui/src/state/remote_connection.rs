@@ -5,12 +5,6 @@ use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 mod tests;
 #[async_trait]
 pub(super) trait Source: Send + Sync {
-    fn controller(&self) -> Option<EngineHandle> {
-        None
-    }
-    fn cloud_account_controller(&self) -> Option<EngineHandle> {
-        None
-    }
     /// Whether account sign-in is served by an engine on this machine.
     fn signs_in_on_this_machine(&self) -> bool {
         false
@@ -57,12 +51,6 @@ struct RemoteEngine {
 }
 #[async_trait]
 impl EngineBackend for RemoteEngine {
-    fn controller(&self) -> Option<EngineHandle> {
-        self.source.controller()
-    }
-    fn cloud_account_controller(&self) -> Option<EngineHandle> {
-        self.source.cloud_account_controller()
-    }
     fn signs_in_on_this_machine(&self) -> bool {
         self.source.signs_in_on_this_machine()
     }

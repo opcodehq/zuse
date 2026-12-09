@@ -257,6 +257,10 @@ pub struct HarnessesPage {
     logins: accounts_panel::AccountsState,
     /// Usage was re-probed once since the page opened.
     usage_probed: bool,
+    /// Settings set to "All computers": the other connected computers each
+    /// switch and update policy also goes to. Offline ones keep their values.
+    also: Vec<Entity<AppState>>,
+    fan_out_tasks: Vec<Task<()>>,
 }
 
 impl HarnessesPage {
@@ -267,6 +271,8 @@ impl HarnessesPage {
             harnesses: Loadable::Idle,
             updates: Loadable::Idle,
             target_device: None,
+            also: Vec::new(),
+            fan_out_tasks: Vec::new(),
             policy_selects: Default::default(),
             error: None,
             load_task: None,
@@ -420,6 +426,36 @@ impl HarnessesPage {
                 .child(row)
                 .into_any_element(),
         )
+    }
+
+    /// Send this page's switches and update policies to these computers too
+    /// ("All computers" in Settings).
+    pub(crate) fn set_also(&mut self, also: Vec<Entity<AppState>>) {
+        self.also = also;
+    }
+
+    /// Make the same change on every other connected computer. One that has
+    /// no engine right now is offline and keeps its value.
+    fn fan_out(&mut self, method: &'static str, params: serde_json::Value, cx: &mut Context<Self>) {
+        let engines: Vec<_> = self
+            .also
+            .iter()
+            .filter_map(|state| state.read(cx).engine().cloned())
+            .collect();
+        self.fan_out_tasks.clear();
+        for engine in engines {
+            let params = params.clone();
+            self.fan_out_tasks.push(cx.spawn(async move |this, cx| {
+                let result = engine.client().call(method, params).await;
+                if let Err(error) = result {
+                    this.update(cx, |page, cx| {
+                        page.error = Some(format!("Another computer refused it: {error}"));
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            }));
+        }
     }
 
     /// Params with the `targetDeviceId` passthrough merged in.
@@ -667,10 +703,12 @@ impl HarnessesPage {
         let Some(engine) = self.state.read(cx).engine().cloned() else {
             return;
         };
-        let params = self.with_target(serde_json::json!({
+        let change = serde_json::json!({
             "harness": harness,
             "enabled": enabled,
-        }));
+        });
+        self.fan_out(methods::SET_HARNESS_ENABLED, change.clone(), cx);
+        let params = self.with_target(change);
         let target = self.target_device.clone();
         self.error = None;
         self.pending_toggle = Some((harness, enabled));
@@ -798,10 +836,12 @@ impl HarnessesPage {
         let Some(engine) = self.state.read(cx).engine().cloned() else {
             return;
         };
-        let params = self.with_target(serde_json::json!({
+        let change = serde_json::json!({
             "harness": harness,
             "policy": policy,
-        }));
+        });
+        self.fan_out(methods::SET_HARNESS_UPDATE_POLICY, change.clone(), cx);
+        let params = self.with_target(change);
         self.error = None;
         self.update_action_task = Some(cx.spawn(async move |this, cx| {
             let result = engine

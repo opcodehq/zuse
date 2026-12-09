@@ -1600,8 +1600,11 @@ impl Composer {
         let Some(subject) = state.cloud_user_id().map(str::to_owned) else {
             return;
         };
+        let Some(controller) = crate::computers::local_engine(cx) else {
+            return;
+        };
         let target = crate::state::CloudTarget {
-            controller: engine.cloud_controller(),
+            controller,
             subject,
             organization: state.cloud_organization_id().map(str::to_owned),
             workspace,
@@ -1696,11 +1699,12 @@ impl Composer {
             self.refuse(Refusal::CloudModelMissing, cx);
             return true;
         }
-        let Some(engine) = state.engine().cloned() else {
+        // Cloud chats are created through this computer's engine, whichever
+        // computer's composer asks.
+        let Some(controller) = crate::computers::local_engine(cx) else {
             self.refuse(Refusal::EngineOffline, cx);
             return true;
         };
-        let controller = engine.cloud_controller();
         let Some(subject) = state.cloud_user_id().map(str::to_owned) else {
             self.refuse(Refusal::SignedOut, cx);
             return true;
@@ -1879,7 +1883,7 @@ impl Composer {
             if accepted.is_none() && !hold {
                 for attachment in &staged {
                     if let Err(error) = attachments::upload_attachment(
-                        &engine,
+                        &controller,
                         cx.background_executor(),
                         None,
                         &attachment.id,
@@ -2325,10 +2329,9 @@ impl Composer {
         accepted: Option<Value>,
         cx: &mut Context<Self>,
     ) {
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(controller) = crate::computers::local_engine(cx) else {
             return;
         };
-        let controller = engine.cloud_controller();
         let known = accepted
             .as_ref()
             .and_then(|row| row["workspaceId"].as_str())

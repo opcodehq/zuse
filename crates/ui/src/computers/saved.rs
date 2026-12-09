@@ -1,7 +1,7 @@
 //! Saved computers: private connection recipes and each computer's last-seen
 //! sidebar snapshot, kept apart from UI preferences. The file format is fixed;
 //! renaming these types must not change it.
-use super::{ComputerConnection, Computers, Recipe};
+use super::{ChatRef, ComputerConnection, Computers, Recipe};
 use gpui::{App, Task};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -37,6 +37,11 @@ pub(crate) struct Snapshot {
     pub(crate) spaces: Vec<zuse_protocol::Space>,
     pub(crate) chats: Vec<zuse_protocol::Chat>,
     pub(crate) selected: Option<String>,
+    /// When this was last live, for a computer that was offline when saved.
+    /// Absent for one that was connected: it was live until the file was
+    /// written (see [`Registry::saved_at`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) seen_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct SavedComputer {
@@ -48,8 +53,31 @@ pub(crate) struct SavedComputer {
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct Saved {
     pub(crate) version: u32,
+    /// The other computer in front, for builds that predate [`Self::front`].
     pub(crate) active: Option<String>,
     pub(crate) computers: Vec<SavedComputer>,
+    /// The chat in front and its computer. Absent from files older builds
+    /// wrote; [`Computers::load`] then reads it from `active`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) front: Option<ChatRef>,
+}
+
+impl Saved {
+    /// The chat in front: as saved, else the selected chat of the computer
+    /// an older build saved in front.
+    pub(crate) fn front(&self) -> Option<ChatRef> {
+        self.front.clone().or_else(|| {
+            let key = self.active.as_ref()?;
+            let computer = self
+                .computers
+                .iter()
+                .find(|computer| &computer.key == key)?;
+            Some(ChatRef::new(
+                key.clone(),
+                computer.snapshot.selected.clone()?,
+            ))
+        })
+    }
 }
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -66,6 +94,11 @@ pub(crate) struct Registry {
     pub(crate) pending: Vec<SavedComputer>,
     /// The key of the computer that was in front when saved.
     pub(crate) active: Option<String>,
+    /// The chat that was in front when saved, with its computer.
+    pub(crate) front: Option<ChatRef>,
+    /// When the saved file was last written: computers connected then were
+    /// live at least until this moment.
+    pub(crate) saved_at: Option<chrono::DateTime<chrono::Utc>>,
     pub(crate) digest: Option<[u8; 32]>,
     pub(crate) data: Option<Vec<u8>>,
     pub(crate) removing: std::collections::HashMap<String, Task<()>>,
@@ -181,6 +214,10 @@ impl ComputerConnection {
             spaces: state.spaces.clone(),
             chats: state.chats.clone(),
             selected: state.selected_chat.clone(),
+            seen_at: match super::Freshness::of(state) {
+                super::Freshness::Live => None,
+                super::Freshness::Cached { as_of } => as_of,
+            },
         }
     }
 }
@@ -193,8 +230,17 @@ impl Computers {
         }
         self.saved.loaded = true;
         let saved = read(root)?;
+        self.saved.saved_at = std::fs::metadata(root.join(FILE))
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .map(chrono::DateTime::<chrono::Utc>::from);
+        self.saved.front = saved.front();
+        self.saved.active = match &self.saved.front {
+            Some(front) if front.is_local() => None,
+            Some(front) => Some(front.computer.clone()),
+            None => saved.active.clone(),
+        };
         self.saved.pending = saved.computers;
-        self.saved.active = saved.active;
         Ok(())
     }
 
@@ -259,8 +305,18 @@ impl Computers {
             version: 1,
             active: self.focused().map(|remote| remote.key.clone()),
             computers,
+            front: self.front(cx),
         })
         .ok()
+    }
+
+    /// What a saved computer shows until it reconnects: its snapshot, as of
+    /// when it was last live.
+    pub(crate) fn cached_as_of(
+        &self,
+        snapshot: &Snapshot,
+    ) -> Option<chrono::DateTime<chrono::Utc>> {
+        snapshot.seen_at.or(self.saved.saved_at)
     }
 
     /// Explicitly remove the other computer with this key: its connection, its
@@ -289,6 +345,31 @@ mod tests {
         assert_eq!(serde_json::to_string(&parsed).unwrap(), saved);
     }
 
+    /// Files written before chats carried a computer id still say which chat
+    /// was in front; new files keep `active` for builds that cannot read
+    /// `front`.
+    #[test]
+    fn the_chat_in_front_reads_from_files_without_a_computer_id() {
+        let old = r#"{"version":1,"active":"account:s:e","computers":[{"key":"account:s:e","label":"Desk","recipe":{"kind":"account","subject":"s","environment":"e","label":"Desk","controller":"local"},"snapshot":{"device":"d","spaces":[],"chats":[],"selected":"chat-1"}}]}"#;
+        let parsed: Saved = serde_json::from_str(old).unwrap();
+        assert_eq!(parsed.front, None);
+        assert_eq!(
+            parsed.front(),
+            Some(ChatRef::new("account:s:e", "chat-1")),
+            "the computer saved in front, at the chat it had selected"
+        );
+        let none = r#"{"version":1,"active":null,"computers":[]}"#;
+        assert_eq!(serde_json::from_str::<Saved>(none).unwrap().front(), None);
+
+        let mut saved: Saved = serde_json::from_str(old).unwrap();
+        saved.front = Some(ChatRef::local("here"));
+        let written = serde_json::to_string(&saved).unwrap();
+        assert!(written.contains(r#""front":"here""#), "{written}");
+        let reread: Saved = serde_json::from_str(&written).unwrap();
+        assert_eq!(reread.front(), Some(ChatRef::local("here")));
+        assert_eq!(reread.active.as_deref(), Some("account:s:e"));
+    }
+
     #[test]
     fn private_registry_round_trips_and_rejects_corrupt_or_shared_files() {
         let root = tempfile::tempdir().unwrap();
@@ -297,6 +378,7 @@ mod tests {
         let target = zuse_remote::PairedTarget::new("http://127.0.0.1:1234", invitation).unwrap();
         let saved = Saved {
             version: 1,
+            front: None,
             active: Some("paired".into()),
             computers: vec![SavedComputer {
                 key: "paired".into(),

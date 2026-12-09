@@ -110,7 +110,7 @@ impl CloudChatComputers {
         cx: &mut Context<Self>,
     ) {
         let state = self.state.read(cx);
-        let Some(engine) = state.engine().map(|e| e.controller()) else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         let account = state.cloud_user_id().map(str::to_owned);

@@ -1,9 +1,10 @@
 //! Every computer this app holds a connection to, with this computer pinned first.
 //!
-//! The root shell owns the one [`Computers`]. Each other computer still opens as
-//! its own shell (to be retired); that shell holds a follower: a weak mirror of
-//! the owner's list that the owner publishes before each frame. A follower never
-//! reads back through the owner, because the owner is usually the one updating it.
+//! The root shell owns the one [`Computers`]. Each other computer has a surface
+//! shell that draws only its chat beneath the root's chrome. That shell holds a
+//! follower: a weak mirror of the owner's list that the owner publishes before
+//! each frame. A follower never reads back through the owner, because the owner
+//! is usually the one updating it.
 //!
 //! A computer's key is the stable recipe key it was connected with (`"local"` for
 //! this computer). Its id is its verified device id once its engine has answered,
@@ -13,10 +14,96 @@ use crate::shell::Shell;
 use crate::state::{AppState, ConnectionStatus, EngineHandle, RemoteTarget};
 use gpui::{App, Context, Entity, Subscription, WeakEntity};
 
+pub(crate) mod run_on;
 pub(crate) mod saved;
 
 /// This computer's key.
 pub(crate) const LOCAL: &str = "local";
+
+/// A chat and the computer it belongs to. Tabs, history, activity and the
+/// saved front chat hold one, so opening it always reaches its own computer.
+///
+/// Saved as the bare chat id for this computer (what builds before computer
+/// ids wrote, so an entry without one means this computer) and as
+/// `{"computer", "chat"}` for any other.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ChatRef {
+    /// The computer's key (see [`Computers::get`]); [`LOCAL`] for this one.
+    pub(crate) computer: String,
+    pub(crate) chat: String,
+}
+
+impl ChatRef {
+    pub(crate) fn new(computer: impl Into<String>, chat: impl Into<String>) -> Self {
+        Self {
+            computer: computer.into(),
+            chat: chat.into(),
+        }
+    }
+
+    /// A chat on this computer.
+    pub(crate) fn local(chat: impl Into<String>) -> Self {
+        Self::new(LOCAL, chat)
+    }
+
+    pub(crate) fn is_local(&self) -> bool {
+        self.computer == LOCAL
+    }
+
+    /// A string key for maps saved in settings: the bare chat id on this
+    /// computer (as before), `chat@computer` on another. Chat ids never hold
+    /// an `@`.
+    pub(crate) fn storage_key(&self) -> String {
+        if self.is_local() {
+            self.chat.clone()
+        } else {
+            format!("{}@{}", self.chat, self.computer)
+        }
+    }
+
+    /// Read [`Self::storage_key`]; a key without a computer is this computer's.
+    #[cfg(test)]
+    pub(crate) fn from_storage_key(key: &str) -> Self {
+        match key.split_once('@') {
+            Some((chat, computer)) if !computer.is_empty() => Self::new(computer, chat),
+            _ => Self::local(key),
+        }
+    }
+}
+
+impl serde::Serialize for ChatRef {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        if self.is_local() {
+            return serializer.serialize_str(&self.chat);
+        }
+        let mut chat = serializer.serialize_struct("ChatRef", 2)?;
+        chat.serialize_field("computer", &self.computer)?;
+        chat.serialize_field("chat", &self.chat)?;
+        chat.end()
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ChatRef {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Saved {
+            Bare(String),
+            Tagged {
+                #[serde(default)]
+                computer: Option<String>,
+                chat: String,
+            },
+        }
+        Ok(match Saved::deserialize(deserializer)? {
+            Saved::Bare(chat) => Self::local(chat),
+            Saved::Tagged { computer, chat } => {
+                Self::new(computer.unwrap_or_else(|| LOCAL.to_owned()), chat)
+            }
+        })
+    }
+}
 
 /// How a computer is reached, so it can be reconnected after a restart.
 #[derive(Clone)]
@@ -50,9 +137,43 @@ pub(crate) struct ComputerConnection {
     /// Removed while it still held unsent work: hidden and no longer saved, but
     /// kept until that work is gone.
     pub(crate) removed: bool,
+    /// How many times it has gone from connected to not answering (counting
+    /// once for a saved snapshot taken while it was offline).
+    pub(crate) offline_drops: u32,
+    /// Whether it answered when its health was last noted.
+    pub(crate) was_connected: bool,
 }
 
 impl ComputerConnection {
+    fn new(key: String, label: String, state: Entity<AppState>, recipe: Recipe) -> Self {
+        Self {
+            key,
+            label,
+            state,
+            recipe,
+            collapsed: false,
+            removed: false,
+            offline_drops: 0,
+            was_connected: false,
+        }
+    }
+
+    /// Count a drop when it stops answering after answering. Called once a
+    /// frame by the root shell.
+    pub(crate) fn note_health(&mut self, cx: &App) {
+        let connected = self.health(cx) == Health::Connected;
+        if self.was_connected && !connected {
+            self.offline_drops = self.offline_drops.saturating_add(1);
+        }
+        self.was_connected = connected;
+    }
+
+    /// It goes offline now and then (a laptop): new chats never pick it on
+    /// their own while another computer can take them. This computer never is.
+    pub(crate) fn often_offline(&self) -> bool {
+        self.key != LOCAL && self.offline_drops >= 2
+    }
+
     /// The device id its engine reported. A restored snapshot's id is only a
     /// guess until the engine is attached or the connection is ready.
     pub(crate) fn verified_device<'a>(&self, cx: &'a App) -> Option<&'a str> {
@@ -60,11 +181,21 @@ impl ComputerConnection {
     }
 
     /// Its verified device id, else its key.
-    // Read by tests until chat references carry a computer id.
+    // Read by tests; chat references use the key, which survives until the
+    // engine answers.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn id(&self, cx: &App) -> String {
         self.verified_device(cx)
             .map_or_else(|| self.key.clone(), str::to_owned)
+    }
+
+    pub(crate) fn health(&self, cx: &App) -> Health {
+        Health::of(self.state.read(cx))
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn freshness(&self, cx: &App) -> Freshness {
+        Freshness::of(self.state.read(cx))
     }
 
     fn matches(&self, id: &str, cx: &App) -> bool {
@@ -80,10 +211,97 @@ fn verified_device<'a>(state: &Entity<AppState>, cx: &'a App) -> Option<&'a str>
     state.local_device_id.as_deref()
 }
 
-/// Another computer, with the shell that still renders it.
+/// Whether a computer answers right now. Separate from [`Freshness`]: an
+/// offline computer still shows what it last sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Health {
+    Connected,
+    /// Its first connection this session is opening.
+    Connecting,
+    /// Not answering; its connection owner keeps trying.
+    Offline,
+    /// Answering is refused until something changes (access ended, the
+    /// computer changed, its account is signed out). Says why.
+    Blocked(String),
+}
+
+impl Health {
+    pub(crate) fn of(state: &AppState) -> Self {
+        if state.computer_offline() {
+            return match state.computer_refusal() {
+                Some(reason) => Self::Blocked(reason.to_owned()),
+                None => Self::Offline,
+            };
+        }
+        match &state.connection {
+            ConnectionStatus::Connecting => Self::Connecting,
+            ConnectionStatus::Failed(_) => Self::Offline,
+            ConnectionStatus::Ready => match state.auth {
+                Some(zuse_protocol::AuthState::SignedOut)
+                    if state.gate() == zuse_protocol::view::GatePhase::SignIn =>
+                {
+                    Self::Blocked("Signed out of its account".into())
+                }
+                Some(zuse_protocol::AuthState::NeedsOrganization { .. })
+                    if state.gate() == zuse_protocol::view::GatePhase::OrgGate =>
+                {
+                    Self::Blocked("Its account needs a workspace".into())
+                }
+                _ => Self::Connected,
+            },
+        }
+    }
+
+    /// The short word its sidebar heading shows; empty while connected.
+    pub(crate) fn label(&self) -> &'static str {
+        match self {
+            Self::Connected => "",
+            Self::Connecting => "Connecting…",
+            Self::Offline => "Offline",
+            Self::Blocked(_) => "Unavailable",
+        }
+    }
+}
+
+/// How current a computer's shown projects, chats and transcript are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Freshness {
+    /// Kept current by its connection.
+    Live,
+    /// What it last sent, as of when its connection was last live (`None`:
+    /// not known, e.g. never connected this session and nothing saved).
+    Cached {
+        as_of: Option<chrono::DateTime<chrono::Utc>>,
+    },
+}
+
+impl Freshness {
+    pub(crate) fn of(state: &AppState) -> Self {
+        match Health::of(state) {
+            Health::Connected => Self::Live,
+            _ => Self::Cached {
+                as_of: state.cached_as_of,
+            },
+        }
+    }
+
+    /// Says how old cached data is; `None` for live data, which needs no note.
+    pub(crate) fn note(&self, now: chrono::DateTime<chrono::Utc>) -> Option<String> {
+        match self {
+            Self::Live => None,
+            Self::Cached { as_of: Some(at) } => Some(format!(
+                "Showing what it last sent, {}",
+                crate::pull_requests::relative_time(*at, now)
+            )),
+            Self::Cached { as_of: None } => Some("Showing what it last sent".into()),
+        }
+    }
+}
+
+/// Another computer, with the surface shell that draws its chat.
 pub(crate) struct RemoteComputer {
     connection: ComputerConnection,
-    pub(crate) shell: Entity<Shell>,
+    pub(crate) surface: Entity<Shell>,
     _observation: Subscription,
 }
 
@@ -99,15 +317,8 @@ impl RemoteComputer {
     ) -> Self {
         let observation = cx.observe(&shell, |_, _, cx| cx.notify());
         Self {
-            connection: ComputerConnection {
-                key,
-                label,
-                state,
-                recipe,
-                collapsed: false,
-                removed: false,
-            },
-            shell,
+            connection: ComputerConnection::new(key, label, state, recipe),
+            surface: shell,
             _observation: observation,
         }
     }
@@ -166,14 +377,12 @@ pub(crate) struct Computers {
 impl Computers {
     pub(crate) fn new(local_state: Entity<AppState>) -> Self {
         Self {
-            local: ComputerConnection {
-                key: LOCAL.into(),
-                label: "This computer".into(),
-                state: local_state,
-                recipe: Recipe::Local,
-                collapsed: false,
-                removed: false,
-            },
+            local: ComputerConnection::new(
+                LOCAL.into(),
+                "This computer".into(),
+                local_state,
+                Recipe::Local,
+            ),
             remote: Vec::new(),
             focus: None,
             saved: Default::default(),
@@ -289,6 +498,26 @@ impl Computers {
         self.focus.and_then(|index| self.remote.get(index))
     }
 
+    /// The chat in the main pane and its computer: the focused other
+    /// computer's selected chat, else this computer's. `None` on the
+    /// new-chat canvas or on a follower.
+    pub(crate) fn front(&self, cx: &App) -> Option<ChatRef> {
+        let computer = match self.focused() {
+            Some(remote) => &remote.connection,
+            None => self.local()?,
+        };
+        let chat = computer.state.read(cx).selected_chat.clone()?;
+        Some(ChatRef::new(computer.key.clone(), chat))
+    }
+
+    /// Note each computer's health for [`ComputerConnection::often_offline`].
+    pub(crate) fn note_health(&mut self, cx: &App) {
+        self.local.note_health(cx);
+        for remote in &mut self.remote {
+            remote.connection.note_health(cx);
+        }
+    }
+
     /// Bring the other computer with this key to the front, if connected.
     pub(crate) fn focus_key(&mut self, key: &str) -> bool {
         match self.position(key) {
@@ -323,28 +552,90 @@ impl Computers {
         if let Some(local) = self.local.state.read(cx).local_device_id.clone() {
             seen.insert(local, None);
         }
-        let mut selected = self.focused().map(|remote| remote.shell.clone());
+        let mut selected = self.focused().map(|remote| remote.surface.clone());
         let previous = self.remote.len();
         self.remote.retain(|remote| {
             let Some(device) = remote.verified_device(cx).map(str::to_owned) else {
                 return true;
             };
             if let Some(existing) = seen.get(&device) {
-                if selected.as_ref() == Some(&remote.shell) {
+                if selected.as_ref() == Some(&remote.surface) {
                     selected = existing.clone();
                 }
                 return false;
             }
-            seen.insert(device, Some(remote.shell.clone()));
+            seen.insert(device, Some(remote.surface.clone()));
             true
         });
         self.focus = selected.and_then(|selected| {
             self.remote
                 .iter()
-                .position(|remote| remote.shell == selected)
+                .position(|remote| remote.surface == selected)
         });
         self.remote.len() != previous
     }
+}
+
+/// This computer's state, registered by the root shell so code without a
+/// [`Computers`] at hand (settings pages, pickers, `AppState` itself) reaches
+/// the same engine [`Computers::local_engine`] returns. Cloud work (cloud
+/// chats, the cloud sidebar, billing, handoff) always goes through it.
+struct ThisComputer(WeakEntity<AppState>);
+
+impl gpui::Global for ThisComputer {}
+
+fn this_computer_state(cx: &App) -> Option<Entity<AppState>> {
+    cx.try_global::<ThisComputer>()?.0.upgrade()
+}
+
+/// Make `state` this computer's, unless another live state already is. The
+/// first shell an app opens is this computer's; later shells (other
+/// computers, cloud windows) open while it is alive and never take its place.
+pub(crate) fn claim_this_computer(state: &Entity<AppState>, cx: &mut App) {
+    if this_computer_state(cx).is_none() {
+        cx.set_global(ThisComputer(state.downgrade()));
+    }
+}
+
+/// Whether the state with this id is this computer's. With none registered
+/// (a lone state in a test) every state is its own computer.
+pub(crate) fn is_this_computer(state: gpui::EntityId, cx: &App) -> bool {
+    this_computer_state(cx).is_none_or(|this| this.entity_id() == state)
+}
+
+/// This computer's engine: the one engine every cloud path uses, whichever
+/// computer's view asks. `None` while it has none; never another computer's.
+pub(crate) fn local_engine(cx: &App) -> Option<EngineHandle> {
+    this_computer_state(cx)?.read(cx).engine().cloned()
+}
+
+/// The engine that serves a view's own computer work (imports, sources,
+/// dictation, chat links): its computer's engine, except that a cloud
+/// computer's view is served by this computer, which reaches the cloud.
+pub(crate) fn serving_engine(state: &AppState, cx: &App) -> Option<EngineHandle> {
+    let engine = state.engine()?;
+    if engine.cloud_workspace().is_some() {
+        local_engine(cx)
+    } else {
+        Some(engine.clone())
+    }
+}
+
+/// This computer's engine was attached or retired. Its owner calls this so
+/// other computers' states can move their cloud watches over to it.
+pub(crate) fn note_local_engine_changed(state: gpui::EntityId, cx: &mut App) {
+    if let Some(this) = this_computer_state(cx).filter(|this| this.entity_id() == state) {
+        // Setting it again tells its observers.
+        cx.set_global(ThisComputer(this.downgrade()));
+    }
+}
+
+/// Call `f` whenever this computer's engine is attached or retired.
+pub(crate) fn observe_local_engine<T: 'static>(
+    cx: &mut Context<T>,
+    f: impl Fn(&mut T, &mut Context<T>) + 'static,
+) -> Subscription {
+    cx.observe_global::<ThisComputer>(f)
 }
 
 /// This computer's own engine, for code that cannot reach the root shell's
@@ -637,6 +928,240 @@ mod tests {
                 assert!(same(follower.local_engine(cx), &local));
                 assert!(same(follower.engine_for("server-device", cx), &server));
                 assert!(follower.engine_for("asleep", cx).is_none());
+            })
+            .unwrap();
+    }
+
+    /// The chat in the main pane names its computer, and sending to it uses
+    /// that computer's engine, whichever computer was in front before.
+    #[gpui::test]
+    fn the_focused_chat_runs_on_its_own_computer(cx: &mut TestAppContext) {
+        let f = fixture(cx);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let (local, server) = (engine(), engine());
+        f.window
+            .update(cx, |_, _, cx| {
+                let mut computers = Computers::new(f.local.clone());
+                f.local.update(cx, |state, _| {
+                    state.set_test_engine(local.clone());
+                    state.selected_chat = Some("here".into());
+                });
+                let desk = remote("server", Recipe::Unsaved, &f.boot, cx);
+                desk.state.update(cx, |state, _| {
+                    state.set_test_engine(server.clone());
+                    state.selected_chat = Some("there".into());
+                });
+                computers.add(desk);
+                let same = |engine: Option<EngineHandle>, expected: &EngineHandle| {
+                    engine.is_some_and(|engine| engine.same_connection(expected))
+                };
+
+                let front = computers.front(cx).unwrap();
+                assert_eq!(front, ChatRef::local("here"));
+                assert!(same(computers.engine_for(&front.computer, cx), &local));
+
+                computers.set_focus(Some(0));
+                let front = computers.front(cx).unwrap();
+                assert_eq!(front, ChatRef::new("server", "there"));
+                assert!(same(computers.engine_for(&front.computer, cx), &server));
+                assert!(
+                    same(computers.local_engine(cx), &local),
+                    "cloud work stays on this computer"
+                );
+
+                // Its computer has no engine right now: no other one stands in.
+                let asleep = remote("asleep", Recipe::Unsaved, &f.boot, cx);
+                asleep
+                    .state
+                    .update(cx, |state, _| state.selected_chat = Some("later".into()));
+                computers.add(asleep);
+                computers.set_focus(Some(1));
+                let front = computers.front(cx).unwrap();
+                assert_eq!(front, ChatRef::new("asleep", "later"));
+                assert!(computers.engine_for(&front.computer, cx).is_none());
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn chat_refs_read_entries_saved_without_a_computer() {
+        let local: ChatRef = serde_json::from_str(r#""chat-1""#).unwrap();
+        assert_eq!(local, ChatRef::local("chat-1"));
+        assert_eq!(serde_json::to_string(&local).unwrap(), r#""chat-1""#);
+        let tagged: ChatRef =
+            serde_json::from_str(r#"{"computer":"paired:desk","chat":"chat-2"}"#).unwrap();
+        assert_eq!(tagged, ChatRef::new("paired:desk", "chat-2"));
+        assert_eq!(
+            serde_json::from_str::<ChatRef>(&serde_json::to_string(&tagged).unwrap()).unwrap(),
+            tagged
+        );
+        let untagged: ChatRef = serde_json::from_str(r#"{"chat":"chat-3"}"#).unwrap();
+        assert!(untagged.is_local());
+        let list: Vec<ChatRef> =
+            serde_json::from_str(r#"["a",{"computer":"desk","chat":"b"}]"#).unwrap();
+        assert_eq!(list, [ChatRef::local("a"), ChatRef::new("desk", "b")]);
+
+        // Settings keys: this computer's stay the bare id they always were.
+        assert_eq!(ChatRef::local("root").storage_key(), "root");
+        let remote = ChatRef::new("paired:http://10.0.0.2:7000:abc", "root");
+        assert_eq!(remote.storage_key(), "root@paired:http://10.0.0.2:7000:abc");
+        assert_eq!(ChatRef::from_storage_key(&remote.storage_key()), remote);
+        assert_eq!(ChatRef::from_storage_key("root"), ChatRef::local("root"));
+    }
+
+    /// A computer that keeps dropping off is often offline; this computer
+    /// never is.
+    #[gpui::test]
+    fn a_computer_that_keeps_dropping_is_often_offline(cx: &mut TestAppContext) {
+        let f = fixture(cx);
+        f.window
+            .update(cx, |_, _, cx| {
+                let mut computers = Computers::new(f.local.clone());
+                computers.add(remote("laptop", Recipe::Unsaved, &f.boot, cx));
+                let laptop = computers.remote()[0].state.clone();
+                for _ in 0..2 {
+                    verify(&laptop, "laptop", cx);
+                    computers.note_health(cx);
+                    laptop.update(cx, |state, _| {
+                        state.connection = ConnectionStatus::Failed("offline".into());
+                    });
+                    computers.note_health(cx);
+                }
+                assert_eq!(computers.remote()[0].offline_drops, 2);
+                assert!(computers.remote()[0].often_offline());
+                assert!(!computers.local().unwrap().often_offline());
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn cloud_work_always_resolves_to_this_computer(cx: &mut TestAppContext) {
+        let f = fixture(cx);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let (local, server, replacement) = (engine(), engine(), engine());
+        let same = |engine: Option<EngineHandle>, expected: &EngineHandle| {
+            engine.is_some_and(|engine| engine.same_connection(expected))
+        };
+        let server_state = f
+            .window
+            .update(cx, |_, _, cx| {
+                let mut computers = Computers::new(f.local.clone());
+                f.local
+                    .update(cx, |state, _| state.set_test_engine(local.clone()));
+                let remote = remote("server", Recipe::Unsaved, &f.boot, cx);
+                let server_state = remote.state.clone();
+                server_state.update(cx, |state, _| state.set_test_engine(server.clone()));
+                computers.add(remote);
+                computers.set_focus(Some(0));
+
+                // The first shell claimed this computer; another computer's
+                // shell opening later does not take its place.
+                assert!(is_this_computer(f.local.entity_id(), cx));
+                assert!(!is_this_computer(server_state.entity_id(), cx));
+                // Every cloud path asks for this computer's engine, with
+                // another computer in front or not.
+                assert!(same(local_engine(cx), &local));
+                assert!(same(computers.local_engine(cx), &local));
+                // The other computer's own work still runs on it.
+                assert!(same(serving_engine(server_state.read(cx), cx), &server));
+                assert!(same(serving_engine(f.local.read(cx), cx), &local));
+
+                // Its account watches (cloud chats list, plan) run on this
+                // computer's engine, never on the connection to it.
+                server_state.update(cx, |state, cx| state.start_cloud_watches(cx));
+                assert!(same(
+                    server_state.read(cx).cloud_watch_engine().cloned(),
+                    &local
+                ));
+                f.local.update(cx, |state, cx| {
+                    state.set_test_engine(replacement.clone());
+                    note_local_engine_changed(cx.entity_id(), cx);
+                });
+                server_state
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(
+                same(
+                    server_state.read(cx).cloud_watch_engine().cloned(),
+                    &replacement
+                ),
+                "they follow this computer's engine when it changes"
+            );
+            assert!(same(local_engine(cx), &replacement));
+        });
+    }
+
+    /// An offline computer's snapshot says when it was last live, and a
+    /// restored one reads as cached from then; a connected one's is live
+    /// until the file was written. Only Remove drops a snapshot.
+    #[gpui::test]
+    fn an_offline_computer_saves_when_it_was_last_live(cx: &mut TestAppContext) {
+        let f = fixture(cx);
+        let authority = zuse_remote::authority::Authority::open(f.boot.data_dir.as_path()).unwrap();
+        let recipe = || {
+            let (_, invitation) = authority.create("Saved computer").unwrap();
+            Recipe::Paired(
+                zuse_remote::PairedTarget::new("http://127.0.0.1:1", invitation).unwrap(),
+            )
+        };
+        let root = f.boot.data_dir.clone();
+        let dropped = chrono::Utc::now() - chrono::TimeDelta::minutes(5);
+        f.window
+            .update(cx, |_, _, cx| {
+                let mut computers = Computers::new(f.local.clone());
+                computers.saved.loaded = true;
+                for key in ["server", "macbook"] {
+                    let remote = remote(key, recipe(), &f.boot, cx);
+                    verify(&remote.state, key, cx);
+                    computers.add(remote);
+                }
+                computers.remote()[0].state.update(cx, |state, _| {
+                    state.connection = ConnectionStatus::Failed("offline".into());
+                    state.cached_as_of = Some(dropped);
+                });
+                assert_eq!(computers.remote()[0].health(cx), Health::Offline);
+                assert_eq!(
+                    computers.remote()[0].freshness(cx),
+                    Freshness::Cached {
+                        as_of: Some(dropped)
+                    }
+                );
+                assert_eq!(computers.remote()[1].health(cx), Health::Connected);
+                assert_eq!(computers.remote()[1].freshness(cx), Freshness::Live);
+
+                let saved: saved::Saved =
+                    serde_json::from_slice(&computers.encode(cx).unwrap()).unwrap();
+                let seen: Vec<_> = saved
+                    .computers
+                    .iter()
+                    .map(|computer| (computer.key.as_str(), computer.snapshot.seen_at))
+                    .collect();
+                assert_eq!(seen, [("server", Some(dropped)), ("macbook", None)]);
+
+                let written = chrono::Utc::now();
+                computers.saved.saved_at = Some(written);
+                assert_eq!(
+                    computers.cached_as_of(&saved.computers[0].snapshot),
+                    Some(dropped)
+                );
+                assert_eq!(
+                    computers.cached_as_of(&saved.computers[1].snapshot),
+                    Some(written),
+                    "connected when saved: live until the file was written"
+                );
+
+                computers.forget("server", &root);
+                assert_eq!(keys(&computers), [LOCAL, "macbook"]);
             })
             .unwrap();
     }

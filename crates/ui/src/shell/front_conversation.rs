@@ -59,6 +59,11 @@ impl Shell {
     /// | `Launch` | none | none | cleared | unchanged |
     /// | `Cloud(view)` | `view`, listened to | none | its session, panels restored | unchanged |
     pub(super) fn show_front(&mut self, front: Front, cx: &mut Context<Self>) {
+        // This computer's own chat, canvas or cloud chat takes the main pane
+        // from another computer's.
+        if self.sidebar_owner.is_none() && self.computers.focus().is_some() {
+            self.computers.set_focus(None);
+        }
         let selection = match front {
             Front::Local(id) => {
                 self.front = FrontConversation::default();

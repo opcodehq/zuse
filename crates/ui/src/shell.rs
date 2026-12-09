@@ -101,6 +101,8 @@ mod search_warm;
 mod session_handoff;
 mod session_info;
 mod settings_cloud;
+mod settings_computers;
+pub(crate) use remote_workspaces::shared_project_key;
 pub(crate) use settings_cloud::SETUP_PROJECT_FLAG;
 mod agent_usage;
 mod side_chats;
@@ -1016,8 +1018,12 @@ impl SessionPanels {
 /// history — every route the user visited, browser-style).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NavEntry {
-    /// A chat route; the id of the selected chat ("" = the new-chat canvas).
+    /// A chat route on this computer; the id of the selected chat ("" = the
+    /// new-chat canvas).
     Chat(String),
+    /// A chat on another computer. Back and Forward open it on its own
+    /// computer, beside this computer's chrome.
+    ComputerChat(crate::computers::ChatRef),
     PullRequests,
     /// One pull request's detail view over the board, and the device whose
     /// `gh` reads it (`None` = this device).
@@ -2332,6 +2338,15 @@ pub struct Shell {
     /// Every computer this window holds a connection to. On a remote
     /// computer's shell, a follower of the root shell's.
     computers: crate::computers::Computers,
+    /// The key of the computer this shell's state belongs to
+    /// ([`crate::computers::LOCAL`] for this computer).
+    computer_key: String,
+    /// On another computer's surface: the width of its window's sidebar this
+    /// frame, which the surface lays out beside.
+    surface_sidebar: std::rc::Rc<std::cell::Cell<Option<f32>>>,
+    /// The name this shell's chat rows give their computer, set while the
+    /// sidebar lists chats from more than one computer.
+    row_computer: Option<String>,
     sidebar_project_catalog: Vec<zuse_protocol::Space>,
     sidebar_owner: Option<gpui::WeakEntity<Shell>>,
     sidebar_is_active: bool,
@@ -2523,6 +2538,12 @@ pub struct Shell {
     shortcuts_page: Option<Entity<ShortcutsPage>>,
     accounts_page: Option<Entity<AccountsPage>>,
     harnesses_page: Option<Entity<HarnessesPage>>,
+    /// Which computer the computer settings pages edit.
+    settings_target: settings_computers::SettingsTarget,
+    settings_computer_select: settings::widgets::SelectState,
+    /// Other computers' Providers pages and plugins cards, by computer key.
+    computer_harnesses: std::collections::HashMap<String, Entity<HarnessesPage>>,
+    computer_plugins: std::collections::HashMap<String, Entity<settings::plugins::PluginsCard>>,
     defaults_page: Option<Entity<settings::defaults::DefaultsPage>>,
     shortcuts_sub: Option<Subscription>,
     notifications_sub: Option<Subscription>,
@@ -2839,6 +2860,8 @@ impl Shell {
         // Setup chats' image cards read through this app's engine and
         // account, never a cloud chat's own (its computer sleeps on Rebuild).
         crate::machine_setup_cards::MachineSetupCards::shared(state.clone(), cx);
+        // The first shell is this computer's; cloud work always runs through it.
+        crate::computers::claim_this_computer(&state, cx);
         let desktop_import = cx.new(|cx| crate::desktop_import::Onboarding::new(state.clone(), cx));
         cx.subscribe(
             &desktop_import,
@@ -3015,11 +3038,7 @@ impl Shell {
                             cx.notify();
                         });
                     }
-                    let controller = this
-                        .state
-                        .read(cx)
-                        .engine()
-                        .map(|engine| engine.cloud_controller());
+                    let controller = crate::computers::local_engine(cx);
                     if let Some(controller) = controller {
                         let Some(id) = workspace["workspaceId"]
                             .as_str()
@@ -3326,6 +3345,10 @@ impl Shell {
             shortcuts_page: None,
             accounts_page: None,
             harnesses_page: None,
+            settings_target: Default::default(),
+            settings_computer_select: Default::default(),
+            computer_harnesses: Default::default(),
+            computer_plugins: Default::default(),
             defaults_page: None,
             shortcuts_sub: None,
             notifications_sub: None,
@@ -3427,6 +3450,9 @@ impl Shell {
             sidebar_undo: None,
             sidebar_undoing: false,
             computers: crate::computers::Computers::new(state.clone()),
+            computer_key: crate::computers::LOCAL.to_owned(),
+            surface_sidebar: Default::default(),
+            row_computer: None,
             sidebar_project_catalog: Vec::new(),
             sidebar_owner: None,
             sidebar_is_active: true,
@@ -5936,7 +5962,7 @@ impl Shell {
     pub fn prepare_window_close(&mut self, cx: &mut Context<Self>) -> bool {
         for (index, workspace) in self.computers.remote().iter().enumerate() {
             if !workspace
-                .shell
+                .surface
                 .update(cx, |shell, cx| shell.prepare_window_close(cx))
             {
                 self.computers.set_focus(Some(index));
@@ -5967,7 +5993,7 @@ impl Shell {
     pub fn close_active_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(index) = self.computers.focus() {
             return self.computers.remote()[index]
-                .shell
+                .surface
                 .update(cx, |shell, cx| shell.close_active_surface(window, cx));
         }
         // The Pull requests route's pane holds pull request tabs instead.
@@ -6010,7 +6036,7 @@ impl Shell {
     pub fn prepare_quit(&mut self, cx: &mut Context<Self>) -> bool {
         for (index, workspace) in self.computers.remote().iter().enumerate() {
             if !workspace
-                .shell
+                .surface
                 .update(cx, |shell, cx| shell.prepare_quit(cx))
             {
                 self.computers.set_focus(Some(index));
@@ -6413,7 +6439,29 @@ impl Shell {
     }
 
     fn set_route(&mut self, route: Route, cx: &mut Context<Self>) {
-        self.activate_sidebar_computer(cx);
+        // A computer's surface shows only its chat: settings and every other
+        // page open in its window, beside this window's own chrome.
+        if !matches!(route, Route::Chat)
+            && let Some(owner) = self.sidebar_owner.clone()
+        {
+            cx.defer(move |cx| {
+                let _ = owner.update(cx, |owner, cx| {
+                    if let Route::Settings(_) = route
+                        && !matches!(owner.route, Route::Settings(_))
+                    {
+                        owner.settings_return_route = Route::Chat;
+                    }
+                    owner.set_route(route, cx);
+                    cx.notify();
+                });
+            });
+            return;
+        }
+        // A computer's surface coming to its chat brings it in front. This
+        // window's own pages leave whatever chat is in front alone.
+        if self.sidebar_owner.is_some() {
+            self.activate_sidebar_computer(cx);
+        }
         self.record_route(route, cx);
         // Your computers refreshes only while it is the page on screen.
         if let Some(page) = self.cloud_computers_page.clone() {
@@ -6945,7 +6993,19 @@ impl Shell {
     fn apply_nav(&mut self, entry: NavEntry, cx: &mut Context<Self>) {
         self.suspend_file_images(cx);
         match entry {
+            NavEntry::ComputerChat(chat) => {
+                self.set_route(Route::Chat, cx);
+                self.open_computer_chat(
+                    sidebar_model::ComputerRow {
+                        computer: chat.computer,
+                        row: RowId::Chat(chat.chat),
+                    },
+                    cx,
+                );
+            }
             NavEntry::Chat(chat_id) => {
+                // This computer's chat takes the main pane back.
+                self.computers.set_focus(None);
                 // The stack already points here, so the front's push dedups.
                 self.show_front(
                     if chat_id.is_empty() {
@@ -7026,7 +7086,7 @@ impl Shell {
             }
 
             SettingsSection::Plugins => {
-                let card = settings::plugins::PluginsCard::shared(self.state.clone(), cx);
+                let card = self.computer_plugins_card(cx);
                 let theme = Theme::of(cx).for_settings_surface();
                 div()
                     .id("plugins-settings")
@@ -7096,16 +7156,7 @@ impl Shell {
                     None => Empty.into_any_element(),
                 }
             }
-            SettingsSection::Harnesses => {
-                if self.harnesses_page.is_none() {
-                    let state = self.state.clone();
-                    self.harnesses_page = Some(cx.new(|cx| HarnessesPage::new(state, cx)));
-                }
-                match &self.harnesses_page {
-                    Some(page) => page.clone().into_any_element(),
-                    None => Empty.into_any_element(),
-                }
-            }
+            SettingsSection::Harnesses => self.computer_harnesses_page(cx),
             SettingsSection::Agents => {
                 if self.accounts_page.is_none() {
                     let state = self.state.clone();
@@ -7948,7 +7999,7 @@ impl Shell {
         if !self.computers.remote().is_empty() && self.computer_jump_hints != visible {
             self.computer_jump_hints = visible;
             for workspace in self.computers.remote() {
-                workspace.shell.update(cx, |shell, cx| {
+                workspace.surface.update(cx, |shell, cx| {
                     shell.jump_hints = visible;
                     cx.notify();
                 });
@@ -8787,6 +8838,10 @@ impl Shell {
     }
 
     pub(super) fn sidebar_now(&self) -> f32 {
+        // A surface lays out beside its window's sidebar.
+        if let Some(width) = self.surface_sidebar.get() {
+            return width;
+        }
         let fit = self.horizontal_fit();
         if !fit.sidebar {
             return self.fit_exit_width(0).unwrap_or(0.0);
@@ -9606,7 +9661,19 @@ impl Shell {
         };
         settings::widgets::set_sidebar_width(sidebar_width, cx);
         let nav = self.render_settings_nav(section, &theme, window, cx);
+        // Settings that live on a computer say which one they edit.
+        let picker = self.render_settings_computer_picker(section, cx);
         let outlet = self.settings_outlet(section, window, cx);
+        let outlet = match picker {
+            Some(picker) => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(picker)
+                .child(div().flex_1().min_h_0().child(outlet))
+                .into_any_element(),
+            None => outlet,
+        };
         let back = div()
             .id("settings-back")
             .debug_selector(|| "settings-back".into())
@@ -16539,9 +16606,15 @@ impl Render for Shell {
         self.sync_computer_choices(cx);
         self.sync_sidebar_computer_sources(cx);
         self.persist_computers(cx);
-        if let Some(index) = self.computers.focus() {
-            let remote = self.computers.remote()[index].shell.clone();
-            return remote.into_any_element();
+        self.computers.note_health(cx);
+        self.record_front_history(cx);
+        // Another computer's chat in front: this window keeps its own chrome
+        // and shows that chat's surface, built on its computer's engine.
+        let surface = self.front_surface();
+        // A surface only ever shows its chat; anything else opens here.
+        let embedded = self.sidebar_owner.is_some();
+        if embedded && !matches!(self.route, Route::Chat) {
+            self.route = Route::Chat;
         }
         self.sync_cloud_tab_scope(cx);
         // A local chat handed off elsewhere takes no messages here; read
@@ -16871,7 +16944,8 @@ impl Render for Shell {
             .flex()
             .flex_row()
             .size_full()
-            .bg(frost)
+            // A surface lies over its window's own frost.
+            .when(!embedded, |root| root.bg(frost))
             // Linux CSD: a floating window rounds its corners against the
             // desktop (the window composites with alpha — see
             // `Theme::window_background_appearance`); tiled/maximized keeps
@@ -17307,6 +17381,16 @@ impl Render for Shell {
                 // The Pull requests route shares this layout with its own
                 // side pane: opened pull requests as tabs beside the board.
                 let on_chat = matches!(self.route, Route::Chat);
+                if on_chat && let Some(surface) = surface {
+                    let page = self.render_surface_page(surface, window, cx);
+                    let sidebar_tone =
+                        Self::sidebar_tone(self.sidebar_now(), Theme::of(cx).border, window);
+                    break 'ready root
+                        .when(self.workspace_gutter() == 0., |view| {
+                            view.child(sidebar_tone)
+                        })
+                        .child(motion::fade_in("phase-app", page));
+                }
                 let on_pull_requests = matches!(self.route, Route::PullRequests);
                 if on_pull_requests && let Some((url, device)) = self.pending_pull_request.take() {
                     self.show_pull_request_detail(url, device, window, cx);
@@ -17372,11 +17456,20 @@ impl Render for Shell {
                     }
                 });
 
-                let sidebar = self.render_sidebar(cx);
+                // A surface leaves its window's sidebar where it is.
+                let sidebar = if embedded {
+                    div()
+                        .w(px(self.sidebar_now()))
+                        .h_full()
+                        .flex_none()
+                        .into_any_element()
+                } else {
+                    self.render_sidebar(cx)
+                };
                 // A collapsed or fit-hidden sidebar has no seam: the window's
                 // own left edge sits there, and a press must resize the window
                 // rather than drag the sidebar open.
-                let sidebar_handle = (self.sidebar_now() > 0.5).then(|| {
+                let sidebar_handle = (!embedded && self.sidebar_now() > 0.5).then(|| {
                     self.resize_handle(
                         "sidebar-resize",
                         PaneResizeKind::Sidebar,
@@ -17627,15 +17720,17 @@ impl Render for Shell {
                     // the cluster: the sidebar toggle and navigation stay live.
                     .children(voice_stage)
                     .when(
-                        self.workspace_gutter() == 0. || self.sidebar_now() < 1.,
+                        !embedded && (self.workspace_gutter() == 0. || self.sidebar_now() < 1.),
                         |view| {
                             view.child(self.render_titlebar_cluster(cx))
                                 .children(self.render_sidebar_options_titlebar(cx))
                         },
                     )
-                    .child(self.workspace_sidebar_header(cx))
+                    .when(!embedded, |view| {
+                        view.child(self.workspace_sidebar_header(cx))
+                    })
                     .children(overlays);
-                root.when(self.workspace_gutter() == 0., |view| {
+                root.when(!embedded && self.workspace_gutter() == 0., |view| {
                     view.child(sidebar_tone)
                 })
                 .child(motion::fade_in("phase-app", page))
@@ -17667,9 +17762,14 @@ impl Render for Shell {
         } else {
             root
         };
-        // Devices asking to connect, then toasts, float over every phase and route.
-        let root = root.children(crate::pair_alert::render(&self.state, cx));
-        let root = root.children(crate::toast::render_toaster(window, cx));
+        // Devices asking to connect, then toasts, float over every phase and
+        // route, once per window.
+        let root = if embedded {
+            root
+        } else {
+            root.children(crate::pair_alert::render(&self.state, cx))
+                .children(crate::toast::render_toaster(window, cx))
+        };
 
         // A manually-driven tween is mid-flight: keep frames coming (the same
         // scheduling `with_animation` would have requested). Hover color fades
@@ -17681,6 +17781,7 @@ impl Render for Shell {
 
         // Boot splash overlay: visible → crossfades out on Ready → removed.
         let root = match self.splash {
+            _ if embedded => root,
             SplashPhase::Visible => {
                 let theme = Theme::of(cx).clone();
                 root.child(loaders::splash_overlay(&theme, false, cx.entity_id(), cx))
@@ -17708,6 +17809,7 @@ impl Render for Shell {
         // there); macOS drags gate windows natively.
         let root = if (!restart_required && matches!(gate, GatePhase::Ready) && !onboarding)
             || cfg!(target_os = "macos")
+            || embedded
         {
             root
         } else {
@@ -17724,22 +17826,35 @@ impl Render for Shell {
                 ),
             )
         };
-        let root = root
-            .children(self.render_windows_caption_controls(window, cx))
-            .children(self.render_linux_caption_controls(window, cx))
-            // Last so the invisible CSD resize strips sit above every other
-            // element at the window edges.
-            .children(Self::render_linux_resize_borders(window));
+        let root = if embedded {
+            root
+        } else {
+            root.children(self.render_windows_caption_controls(window, cx))
+                .children(self.render_linux_caption_controls(window, cx))
+                // Last so the invisible CSD resize strips sit above every
+                // other element at the window edges.
+                .children(Self::render_linux_resize_borders(window))
+        };
         self.render_time = None;
         // A connection gate belongs to one computer, while the shared sidebar
-        // must remain usable to reach every other computer.
-        if (self.sidebar_owner.is_some() || !self.computers.remote().is_empty())
+        // must remain usable to reach every other computer. A surface's gate
+        // sits beside its window's sidebar.
+        if (embedded || !self.computers.remote().is_empty())
             && (!matches!(gate, GatePhase::Ready) || onboarding || restart_required)
         {
+            let sidebar = if embedded {
+                div()
+                    .w(px(self.sidebar_now()))
+                    .h_full()
+                    .flex_none()
+                    .into_any_element()
+            } else {
+                self.render_sidebar(cx)
+            };
             div()
                 .size_full()
                 .flex()
-                .child(self.render_sidebar(cx))
+                .child(sidebar)
                 .child(div().flex_1().min_w_0().h_full().child(root))
                 .into_any_element()
         } else {

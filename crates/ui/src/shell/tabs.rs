@@ -771,7 +771,7 @@ impl Shell {
         let closed = self
             .settings
             .closed_thread_conversations
-            .get(&root)
+            .get(&self.thread_tabs_key(&root))
             .map(Vec::as_slice)
             .unwrap_or_default();
         let order = rows.iter().map(|chat| chat.id.clone()).collect();
@@ -786,13 +786,20 @@ impl Shell {
         Some(FrontStrip { owner, strip })
     }
 
+    /// Where a thread's closed tabs are saved: its root chat on this shell's
+    /// computer. Keys saved without a computer are this computer's.
+    pub(super) fn thread_tabs_key(&self, root: &str) -> String {
+        crate::computers::ChatRef::new(self.computer_key.clone(), root).storage_key()
+    }
+
     /// The tab leaves the thread's strip; the conversation stays in the
     /// thread, listed in the history menu.
     pub(super) fn close_thread_tab(&mut self, root: &str, chat_id: &str, cx: &mut Context<Self>) {
+        let key = self.thread_tabs_key(root);
         let closed = self
             .settings
             .closed_thread_conversations
-            .entry(root.to_owned())
+            .entry(key)
             .or_default();
         if !closed.iter().any(|id| id == chat_id) {
             closed.push(chat_id.to_owned());
@@ -807,10 +814,11 @@ impl Shell {
         chat_id: String,
         cx: &mut Context<Self>,
     ) {
-        if let Some(closed) = self.settings.closed_thread_conversations.get_mut(root) {
+        let key = self.thread_tabs_key(root);
+        if let Some(closed) = self.settings.closed_thread_conversations.get_mut(&key) {
             closed.retain(|id| *id != chat_id);
             if closed.is_empty() {
-                self.settings.closed_thread_conversations.remove(root);
+                self.settings.closed_thread_conversations.remove(&key);
             }
             self.schedule_save(cx);
         }

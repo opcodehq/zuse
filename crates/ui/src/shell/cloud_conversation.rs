@@ -228,9 +228,10 @@ impl CloudConversation {
         boot: EngineBootConfig,
         cx: &mut Context<Self>,
     ) -> Self {
-        // Whatever opened it, the chat talks to this machine's engine when
-        // the target came through another computer of the account.
-        target.controller = target.controller.cloud_controller();
+        // Whatever opened it, the chat talks to this computer's engine.
+        if let Some(local) = crate::computers::local_engine(cx) {
+            target.controller = local;
+        }
         let session = target.initial_session.clone();
         let cache_key = TranscriptCache::key(&target);
         let cached = cx.default_global::<TranscriptCache>().get(&cache_key);
