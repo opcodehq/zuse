@@ -5436,6 +5436,25 @@ impl EngineRpc {
                         .map_err(|e| RpcError::Failed(e.to_string()))?,
                 )
             }
+            methods::GET_PR_WATCH_DEFAULTS => {
+                let watches = self
+                    .pr_watches
+                    .as_ref()
+                    .ok_or_else(|| RpcError::Failed("CI watcher unavailable".into()))?;
+                RpcReply::value(&watches.defaults())
+            }
+            methods::SET_PR_WATCH_DEFAULTS => {
+                let defaults: zuse_protocol::pr_watch::PrWatchDefaults = parse_params(params)?;
+                let watches = self
+                    .pr_watches
+                    .as_ref()
+                    .ok_or_else(|| RpcError::Failed("CI watcher unavailable".into()))?;
+                RpcReply::value(
+                    &watches
+                        .set_defaults(defaults)
+                        .map_err(|e| RpcError::Failed(e.to_string()))?,
+                )
+            }
             methods::WATCH_PULL_REQUEST_LINKS => {
                 let links = self.pull_request_links.as_ref().ok_or_else(|| {
                     RpcError::Failed("Pull request links are unavailable here.".into())
