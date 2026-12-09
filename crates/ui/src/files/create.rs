@@ -223,33 +223,25 @@ impl FilesSurface {
                 .flex_none()
                 .max_w(px(120.))
                 .truncate()
-                .text_color(theme.text_muted)
+                .text_color(theme.text_faint)
                 .child(SharedString::from(format!("{folder}/")))
         });
+        // The Files search row's field: the same inset, fill, corners and
+        // type, with the entry's icon where search has its magnifier.
         Some(
             div()
                 .flex_none()
-                .px(px(6.))
-                .pt(px(2.))
-                .pb(px(4.))
+                .w_full()
+                .px(px(8.))
+                .pb(px(6.))
+                .flex()
+                .items_center()
                 .child(
-                    div()
+                    crate::surface_chrome::input()
                         .id("tree-create-input")
                         .debug_selector(|| "tree-create-input".into())
-                        .w_full()
-                        .min_w_0()
-                        .h(px(28.))
-                        .pl(px(8.))
-                        .pr(px(6.))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .rounded(px(7.))
-                        .border_1()
-                        .border_color(theme.accent.opacity(0.55))
-                        .bg(theme.input_glass_bg())
+                        .overflow_hidden()
                         .font_family(theme.font_sans.clone())
-                        .text_size(px(12.))
                         .text_color(theme.text)
                         .cursor_text()
                         .occlude()
@@ -267,12 +259,17 @@ impl FilesSurface {
                         }))
                         .child(
                             crate::file_icons::icon(identity, theme.appearance)
-                                .size(px(14.))
+                                .size(px(12.))
                                 .flex_none(),
                         )
                         .children(prefix)
-                        .child(div().flex_1().min_w_0().child(Input::new(&create.input)))
-                        .child(crate::popover::kbd_hint(&theme, "↵")),
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .overflow_hidden()
+                                .child(Input::new(&create.input)),
+                        ),
                 )
                 .into_any_element(),
         )

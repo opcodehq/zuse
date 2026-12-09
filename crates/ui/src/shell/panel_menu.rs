@@ -206,17 +206,32 @@ impl Shell {
                     .is_some_and(|tabs| tabs.contains(&RightSurface::PullRequestList)),
         );
         let review_open = self.review_surface(cx).is_some();
+        // The `+` menu keeps the single-instance tools listed while open;
+        // choosing one jumps to its tab (see `choice_already_open`).
         let mut choices = panel_choices(
-            files_open,
+            files_open && !menu,
             pull_request,
             self.space_git_detected(cx),
-            review_open,
+            review_open && !menu,
             menu,
         );
         if self.front.cloud().is_some() && settings::cloud_desktop_enabled(cx) {
             choices.insert(1, PanelChoice::Desktop);
         }
         choices
+    }
+
+    /// Files and Diff exist once per conversation; the `+` menu offers them
+    /// anyway, marked open, and choosing one shows the existing tab.
+    fn choice_already_open(&self, choice: PanelChoice, cx: &App) -> bool {
+        match choice {
+            PanelChoice::Files => self
+                .right_tabs
+                .get(&self.panel_key(cx))
+                .is_some_and(|tabs| tabs.contains(&RightSurface::Files)),
+            PanelChoice::Changes => self.review_surface(cx).is_some(),
+            _ => false,
+        }
     }
 
     fn panel_choice_shortcut(&self, choice: PanelChoice) -> Option<String> {
@@ -395,6 +410,9 @@ impl Shell {
                                 .size(px(12.0))
                                 .text_color(theme.text_muted),
                         )
+                    })
+                    .when(self.choice_already_open(choice, cx), |row| {
+                        row.child(popover::kbd_hint(&theme, "Open"))
                     })
                     .children(shortcut.map(|shortcut| popover::kbd_hint(&theme, &shortcut)))
                     .on_click(cx.listener(move |this, _, window, cx| {
