@@ -25,7 +25,8 @@ pub const MIGRATION: &str = include_str!("../../migrations/0006_recovery.sql");
 pub const CAPABILITY: &str = "rust-full-state-recovery-v1";
 pub const JOB_KIND: &str = "workspace-recovery";
 pub const WIRE_LIMIT: usize = 6 * 1024 * 1024;
-const TTL: i64 = 60 * 60 * 1000;
+/// Capture capability lifetime; must outlast one whole capture attempt.
+const TTL: i64 = 4 * 60 * 60 * 1000;
 const LEASE: i64 = 120000;
 /// After an admission attempt the worker looks at that archived computer
 /// again no sooner than this. A started backup is excluded while it runs; an
