@@ -5,8 +5,6 @@ use crate::localization::message as tr;
 use zuse_i18n::messages as msg;
 
 /// Width of the property rows' label column (icon and name).
-pub(super) const PROPERTY_LABEL: f32 = 112.0;
-const PROPERTY_HEIGHT: f32 = 28.0;
 /// A description this long starts clamped behind Show more.
 const DESCRIPTION_LONG_BYTES: usize = 360;
 const DESCRIPTION_LONG_LINES: usize = 8;
@@ -275,55 +273,6 @@ pub(super) fn detail_header(
                 .text_size(crate::typography::text_xs())
                 .child(byline)
                 .children(refs_line),
-        )
-}
-
-/// One property: a muted icon and name in a fixed column, the value after.
-/// Values wrap within their own column, so labels stay aligned.
-pub(crate) fn property_row(
-    id: &str,
-    glyph: &'static str,
-    label: &str,
-    content: impl IntoElement,
-    theme: &Theme,
-) -> gpui::Stateful<gpui::Div> {
-    let id = format!("pr-property-{id}");
-    div()
-        .id(SharedString::from(id.clone()))
-        .debug_selector(move || id.clone())
-        .min_w_0()
-        .flex()
-        .items_start()
-        .gap(px(12.0))
-        .child(
-            div()
-                .w(px(PROPERTY_LABEL))
-                .h(px(PROPERTY_HEIGHT))
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .text_size(crate::typography::text_xs())
-                .text_color(theme.text_muted)
-                .child(
-                    crate::icons::icon(glyph)
-                        .size(px(13.0))
-                        .flex_none()
-                        .text_color(theme.text_faint),
-                )
-                .child(div().min_w_0().truncate().child(label.to_owned())),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .min_h(px(PROPERTY_HEIGHT))
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(6.0))
-                .text_size(crate::typography::text_xs())
-                .child(content),
         )
 }
 
@@ -794,12 +743,18 @@ impl PullRequestDetailPage {
                 .id("pr-merge-comment")
                 .debug_selector(|| "pr-merge-comment".into())
                 .mb(px(2.0))
-                .px(px(7.0))
-                .py(px(5.0))
+                .px(px(8.0))
+                .py(px(6.0))
                 .min_h(px(36.0))
-                .rounded(px(6.0))
+                // Concentric with the card: its radius less the 1px ring and
+                // inset, drawn in the card's own ring color.
+                .rounded(px(crate::popover::MENU_ITEM_RADIUS))
                 .border_1()
-                .border_color(theme.border)
+                .border_color(if theme.floating_glass() {
+                    theme.popover_glass_border()
+                } else {
+                    theme.border
+                })
                 .bg(theme.composer_surface_bg())
                 .cursor_text()
                 .on_mouse_down(
@@ -1696,35 +1651,6 @@ impl PullRequestDetailPage {
                 })
         });
 
-        let agent_toggle = section_toggle(
-            "pr-agent-toggle",
-            "Agent".to_owned(),
-            None,
-            !self.agent_expanded,
-            theme,
-        )
-        .on_click(cx.listener(|page, _, _, cx| {
-            page.agent_expanded = !page.agent_expanded;
-            cx.notify();
-        }));
-        let agent = self.agent_expanded.then(|| {
-            div()
-                .id("pr-agent")
-                .px(px(8.0))
-                .flex()
-                .flex_col()
-                .children(self.handoff_rows(detail, theme, cx))
-                .when_some(self.watch_control.clone(), |el, control| {
-                    el.child(property_row(
-                        "auto-fix",
-                        crate::icons::PR_REPAIR,
-                        "Auto-fix CI",
-                        control,
-                        theme,
-                    ))
-                })
-        });
-
         let (inline_card, side_card) = if self.summary_is_wide() {
             (None, Some(properties))
         } else {
@@ -1746,9 +1672,6 @@ impl PullRequestDetailPage {
             .children(self.stack_section(detail, theme, cx))
             .children(self.zuse_review.clone())
             .children(activity_section)
-            .child(section_gap())
-            .child(agent_toggle)
-            .children(agent)
             .children(composer);
         let overview = div()
             .id("pr-overview")
@@ -2138,6 +2061,18 @@ impl PullRequestDetailPage {
             .child(divider())
             .child(checks_row)
             .when_some(merge_row, |el, row| el.child(divider()).child(row))
+            // Auto-fix acts on the rows above: last, as what happens next.
+            .when_some(self.watch_control.clone(), |el, control| {
+                el.child(divider()).child(
+                    status_row(
+                        "pr-status-auto-fix",
+                        mark(crate::icons::PR_REPAIR, theme.text_muted),
+                        theme,
+                    )
+                    .child(div().flex_none().text_color(theme.text).child("Auto-fix"))
+                    .child(div().flex_1().min_w_0().child(control)),
+                )
+            })
             // Last, over the rows' hover washes.
             .children(crate::card::card_corners(theme))
     }

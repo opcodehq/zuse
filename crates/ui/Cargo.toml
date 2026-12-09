@@ -284,3 +284,7 @@ required-features = ["browser-fixture"]
 [[example]]
 name = "markdown-table-fixture"
 required-features = ["appshots-fixture"]
+
+[[example]]
+name = "toast-fixture"
+required-features = ["cloud-computer-fixture"]

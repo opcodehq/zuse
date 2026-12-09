@@ -45,7 +45,7 @@ EXECUTE FUNCTION zuse_cloud_notify_work('idle_sleep');
 
 -- The original $40 plan and its shared credit wallet for compute are gone.
 -- Remove the retired plan tables if the operator installed optional
--- migrations 0033, 0047 or 0074.
+-- migrations 0033, 0047 or 0075.
 DROP TRIGGER IF EXISTS zuse_cloud_billing_hold_wake ON api_cloud_billing_periods;
 DROP TABLE IF EXISTS zuse_brokeboy_compute_charges;
 DROP TABLE IF EXISTS zuse_brokeboy_reload_attempts;

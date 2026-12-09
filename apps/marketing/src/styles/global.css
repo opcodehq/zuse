@@ -200,23 +200,4 @@
 	font-size: 13px;
 }
 
-@keyframes feature-progress {
-	from {
-		height: 0;
-	}
-	to {
-		height: 100%;
-	}
-}
-
-.feature-progress {
-	animation-name: feature-progress;
-	animation-timing-function: linear;
-	animation-fill-mode: forwards;
-}
-
-@media (prefers-reduced-motion: reduce) {
-	.feature-progress {
-		display: none;
-	}
-}
+/* The product tour's tabs live in tiles.css (.tour-*). */

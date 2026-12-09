@@ -5,7 +5,7 @@ import { providerMarkdownHtml } from "@/ui/markdown";
 import { IconButton } from "@/ui/primitives";
 import { createVirtualizer } from "@/ui/virtualizer";
 import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
-import { diffRows, type DiffRow, type FileDiff } from "./diff";
+import { diffRows, lineSegments, splitSegments, type DiffRow, type FileDiff, type Seg } from "./diff";
 import { DiffStat, FileIcon, statusTone } from "./parts";
 import { cleanBody } from "./feedback";
 import { covers, startsAt, threadIndex, type DiffFocus, type DiffThread, type LineNumbers } from "./placement";
@@ -140,6 +140,10 @@ function Row(props: { row: DiffRow; files: FileDiff[]; collapsed: ReadonlySet<st
           const threads = () => props.threadsAt(file().path, line());
           const focused = () => covers(props.focus, file().path, line());
           const parts = () => splitIndent(line().text);
+          const words = () => {
+            const segs = lineSegments(line());
+            return segs ? splitSegments(segs, parts()[0].length) : null;
+          };
           return (
             <>
               <div class="ws-diff-line" data-kind={line().kind} data-focus={focused() ? "" : undefined}>
@@ -147,8 +151,8 @@ function Row(props: { row: DiffRow; files: FileDiff[]; collapsed: ReadonlySet<st
                 <span class="ws-diff-no">{(line().kind === "del" ? line().oldNo : (line().newNo ?? line().oldNo)) ?? ""}</span>
                 <span class="ws-diff-mark" aria-hidden="true">{line().kind === "add" ? "+" : line().kind === "del" ? "−" : ""}</span>
                 <span class="ws-diff-text">
-                  <span class="ws-diff-indent">{parts()[0]}</span>
-                  <span class="ws-diff-code">{parts()[1] || " "}</span>
+                  <span class="ws-diff-indent"><Words segs={words()?.[0]} text={parts()[0]} /></span>
+                  <span class="ws-diff-code"><Words segs={words()?.[1]} text={parts()[1] || " "} /></span>
                 </span>
               </div>
               <For each={threads()}>{(thread) => <InlineThread thread={thread} />}</For>
@@ -157,6 +161,15 @@ function Row(props: { row: DiffRow; files: FileDiff[]; collapsed: ReadonlySet<st
         }}
       </Show>
     </>
+  );
+}
+
+/** Line text with its changed words marked, or the plain text when the line has none. */
+function Words(props: { segs?: Seg[]; text: string }) {
+  return (
+    <Show when={props.segs?.length} fallback={props.text}>
+      <For each={props.segs}>{(seg) => (seg.changed ? <span class="ws-diff-word">{seg.text}</span> : seg.text)}</For>
+    </Show>
   );
 }
 

@@ -80,6 +80,8 @@ struct Fake {
     started: Mutex<Option<serde_json::Value>>,
     failed: Mutex<Option<String>>,
     commands: Mutex<Vec<serde_json::Value>>,
+    named: Mutex<Vec<(String, String)>>,
+    discarded: Mutex<Vec<(String, String)>>,
 }
 
 impl Fake {
@@ -199,6 +201,20 @@ impl ToCloud for Fake {
         {
             row.state = State::Failed;
         }
+        Ok(())
+    }
+    async fn name_computer(&self, workspace: &str, title: &str) -> anyhow::Result<()> {
+        self.named
+            .lock()
+            .unwrap()
+            .push((workspace.into(), title.into()));
+        Ok(())
+    }
+    async fn discard_computer(&self, workspace: &str, command: &str) -> anyhow::Result<()> {
+        self.discarded
+            .lock()
+            .unwrap()
+            .push((workspace.into(), command.into()));
         Ok(())
     }
     async fn command(&self, workspace: &str, request: commands::Request) -> anyhow::Result<()> {
@@ -345,6 +361,8 @@ async fn world() -> World {
         started: Mutex::new(None),
         failed: Mutex::new(None),
         commands: Mutex::new(Vec::new()),
+        named: Mutex::new(Vec::new()),
+        discarded: Mutex::new(Vec::new()),
     });
     World {
         _temporary: temporary,
@@ -409,6 +427,13 @@ async fn a_local_chat_moves_to_a_new_cloud_computer_with_its_history_and_changes
     assert_eq!(created["projectId"], "project-app");
     assert_eq!(created["idempotencyKey"], format!("handoff:{REQUEST}"));
     assert!(created.get("firstMessage").is_none());
+    // The cloud chat carries the moved chat's name, never a generated one,
+    // and the computer stays.
+    assert_eq!(
+        world.fake.named.lock().unwrap().as_slice(),
+        [(WORKSPACE.to_owned(), "Add b".to_owned())]
+    );
+    assert!(world.fake.discarded.lock().unwrap().is_empty());
 
     // Only metadata went to the API; the parts went to storage, and left it
     // once the computer had them.
@@ -462,7 +487,12 @@ async fn a_local_chat_moves_to_a_new_cloud_computer_with_its_history_and_changes
         .doc()
         .read_entries()
         .unwrap();
-    assert_eq!(entries.len(), 2);
+    // The two messages, then the seam the app draws as "Moved to Cloud".
+    assert_eq!(entries.len(), 3);
+    assert!(matches!(
+        &entries[2].parts[..],
+        [MessagePart::Moved { destination, back: false, .. }] if destination == "Cloud"
+    ));
     let note = world.computer.sessions.take_handoff_note(SESSION).unwrap();
     assert!(
         note.contains("moved from the user's device to a cloud computer"),
@@ -498,6 +528,21 @@ async fn a_local_chat_moves_to_a_new_cloud_computer_with_its_history_and_changes
         panic!("a value");
     };
     assert_eq!(status["sessionId"], SESSION);
+    // Listed with every other moved chat, so the app shows it once.
+    let RpcReply::Value(all) = world
+        .device
+        .rpc_service()
+        .handle(
+            zuse_protocol::handoff::LOCAL_CHAT_MOVES,
+            serde_json::json!({}),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("a value");
+    };
+    assert_eq!(all["local-chat"]["workspaceId"], WORKSPACE);
+    assert_eq!(all.as_object().unwrap().len(), 1);
     // The idle chat starts nothing on the computer on its own.
     assert!(world.fake.commands.lock().unwrap().is_empty());
 
@@ -539,6 +584,12 @@ async fn a_failed_import_leaves_the_chat_here_and_active() {
         .doc_host
         .queue_message("local-chat", "still here", Vec::new())
         .unwrap();
+    // No empty cloud chat stays behind: the computer the move started is
+    // deleted, so it neither lists nor runs.
+    assert_eq!(
+        world.fake.discarded.lock().unwrap().as_slice(),
+        [(WORKSPACE.to_owned(), format!("handoff-discard:{REQUEST}"))]
+    );
 }
 
 #[test]
@@ -574,4 +625,71 @@ fn an_interrupted_turn_continues_first_then_the_carried_messages() {
     assert_eq!(requests[0]["action"]["type"], "pause-queue");
     assert_eq!(requests[1]["action"]["input"]["text"], "later");
     assert!(continuation(&serde_json::json!({}), SESSION, HANDOFF).is_empty());
+}
+
+/// A new computer adopts its conversation before the project is cloned:
+/// the chat arrives while the conversation's folder is still empty, and
+/// the checkout is swapped in a moment later.
+#[tokio::test]
+async fn a_chat_arriving_before_the_checkout_is_cloned_waits_for_it() {
+    let world = world().await;
+    let checkout = world.checkout.clone();
+    let staged = checkout.with_file_name("staged-checkout");
+    std::fs::rename(&checkout, &staged).unwrap();
+    std::fs::create_dir(&checkout).unwrap();
+    let swap = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+        std::fs::remove_dir(&checkout).unwrap();
+        std::fs::rename(&staged, &checkout).unwrap();
+    });
+    let done = run(&world).await;
+    swap.await.unwrap();
+    assert_eq!(done.stage, MoveStage::Done, "{:?}", done.error);
+    assert_eq!(
+        git(&world.checkout, &["branch", "--show-current"]),
+        "feature"
+    );
+    assert_eq!(
+        lines(git(&world.checkout, &["diff", "--cached", "--name-only"])),
+        ["staged.rs"]
+    );
+}
+
+/// A folder that never becomes a checkout fails the move with where and
+/// why, and the chat stays here.
+#[tokio::test]
+async fn a_folder_that_never_becomes_a_checkout_says_why() {
+    let world = world().await;
+    std::fs::remove_dir_all(&world.checkout).unwrap();
+    std::fs::create_dir(&world.checkout).unwrap();
+    let failed = run(&world).await;
+    assert_eq!(failed.stage, MoveStage::Failed);
+    let reason = failed.error.unwrap();
+    assert!(reason.contains("the folder is empty"), "{reason}");
+    assert!(
+        reason.contains(&*world.checkout.to_string_lossy()),
+        "{reason}"
+    );
+    assert!(world.device.sessions.chat_move("local-chat").is_none());
+}
+
+#[test]
+fn a_folder_that_is_not_a_checkout_names_the_reason() {
+    let temporary = tempfile::tempdir().unwrap();
+    let missing = temporary.path().join("missing");
+    assert_eq!(
+        receive::not_a_checkout(&missing),
+        "the folder doesn't exist"
+    );
+    let empty = temporary.path().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    assert_eq!(receive::not_a_checkout(&empty), "the folder is empty");
+    let plain = temporary.path().join("plain");
+    std::fs::create_dir(&plain).unwrap();
+    std::fs::write(plain.join("file"), "x").unwrap();
+    assert!(
+        receive::not_a_checkout(&plain).contains("not a git repository"),
+        "{}",
+        receive::not_a_checkout(&plain)
+    );
 }

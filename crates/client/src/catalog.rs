@@ -126,7 +126,13 @@ fn context_window(default: &str) -> ModelOption {
     option(
         "contextWindow",
         "Context Window",
-        &[("200k", "200K"), ("1m", "1M")],
+        &[
+            ("200k", "200K"),
+            ("400k", "400K"),
+            ("600k", "600K"),
+            ("800k", "800K"),
+            ("1m", "1M"),
+        ],
         default,
     )
 }
@@ -354,21 +360,21 @@ pub fn fallback_models(harness: &str) -> Vec<ModelInfo> {
                 "Fable 5.1",
                 "Most intelligent model for building agents",
                 FULL_LADDER,
-                vec![context_window("200k")],
+                vec![context_window("400k")],
             ),
             model(
                 "claude-fable-5",
                 "Fable 5",
                 "Previous generation Fable",
                 FULL_LADDER,
-                vec![context_window("200k")],
+                vec![context_window("400k")],
             ),
             model(
                 "claude-opus-5",
                 "Opus 5",
                 "Powerful model for complex work",
                 FULL_LADDER,
-                vec![context_window("200k"), toggle("fastMode", "Fast Mode")],
+                vec![context_window("400k"), toggle("fastMode", "Fast Mode")],
             ),
             model(
                 "claude-opus-4-8",
@@ -389,7 +395,7 @@ pub fn fallback_models(harness: &str) -> Vec<ModelInfo> {
                 "Sonnet 5",
                 "Balanced speed and intelligence",
                 CLAUDE_XHIGH,
-                vec![context_window("200k")],
+                vec![context_window("400k")],
             ),
             model(
                 "claude-haiku-4-5",

@@ -181,7 +181,7 @@ workspace, never attached to a newer draft.
 The code ships with workspaces off. Before enabling them on a deployment:
 
 - create the WorkOS role slugs listed above;
-- run the database installer so migrations 0070–0083 are applied;
+- run the database installer so migrations 0071–0084 are applied;
 - set `ORGANIZATION_WORKSPACES_ENABLED=true` and, for existing organizations,
   `ZUSE_CLOUD_ORGANIZATION_IDS`;
 - test invitations and member removal against the real WorkOS setup, including an

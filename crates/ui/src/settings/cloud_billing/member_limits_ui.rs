@@ -18,7 +18,7 @@ impl CloudBillingPage {
         let Some(owner) = active_owner(self.state.read(cx)).filter(|(_, org)| org.is_some()) else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().map(|e| e.controller()) else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         let saving = update.is_some();

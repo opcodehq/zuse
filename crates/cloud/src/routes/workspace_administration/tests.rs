@@ -57,7 +57,7 @@ async fn workspace_admin_isolation_deletion_fence_and_content_free_audit() {
         .append_pair("options", &format!("-csearch_path={schema}"));
     let pool = sqlx::PgPool::connect(scoped.as_str()).await.unwrap();
     sqlx::raw_sql(include_str!(
-        "../../../migrations/0073_workspace_administration.sql"
+        "../../../migrations/0074_workspace_administration.sql"
     ))
     .execute(&pool)
     .await

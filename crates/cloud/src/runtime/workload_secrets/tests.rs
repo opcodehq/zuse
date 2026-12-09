@@ -358,7 +358,7 @@ async fn personal_secrets_reach_only_their_creators_chats_and_win_over_shared_on
     sqlx::raw_sql("CREATE TABLE api_cloud_projects(project_id text PRIMARY KEY,account_id text,included boolean); CREATE TABLE api_cloud_workspaces(workspace_id text PRIMARY KEY,account_id text,project_id text,request_config jsonb,state text,desired_state text,runtime_credential_hash text); CREATE TABLE zuse_rust_control_owners(resource_kind text,resource_id text,backend text,generation bigint); INSERT INTO api_cloud_projects VALUES('repo','organization:team',true); INSERT INTO zuse_rust_control_owners VALUES('workspace','alice-chat','rust',1),('workspace','bob-chat','rust',1); CREATE TABLE api_github_enrollments(organization_id text,account_id text,installation_id bigint,data jsonb); CREATE TABLE api_github_join_policies(organization_id text,installation_id bigint,data jsonb)").execute(&pool).await.unwrap();
     for migration in [
         include_str!("../../../migrations/0019_workload_secrets.sql"),
-        include_str!("../../../migrations/0076_workspace_environment.sql"),
+        include_str!("../../../migrations/0077_workspace_environment.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pool).await.unwrap();
     }

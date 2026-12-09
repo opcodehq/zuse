@@ -179,7 +179,7 @@ async fn real_account_socket_replays_scoped_events_and_revokes_private_history_w
     .await
     .unwrap();
     sqlx::raw_sql(include_str!(
-        "../../migrations/0082_scope_pull_request_hints.sql"
+        "../../migrations/0083_scope_pull_request_hints.sql"
     ))
     .execute(&pool)
     .await

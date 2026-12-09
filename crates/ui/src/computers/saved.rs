@@ -1,7 +1,17 @@
 //! Saved computers: private connection recipes and each computer's last-seen
 //! sidebar snapshot, kept apart from UI preferences. The file format is fixed;
 //! renaming these types must not change it.
+//!
+//! Each saved computer lists its `routes` in the order they are tried, and
+//! the older keys it was saved under (`aliases`). Files written before routes
+//! existed have one `recipe` per entry, and the same computer may appear
+//! twice (a paired link and the account route). [`migrate`] turns such a file
+//! into one entry per computer the first time it loads, after a one-time
+//! backup of the old file. `recipe` is still written (the first route) so a
+//! build that predates routes reads the new file too, and an older file
+//! always loads. An entry this build cannot read is kept as it is.
 use super::{ChatRef, ComputerConnection, Computers, Recipe};
+use crate::state::RouteTarget;
 use gpui::{App, Task};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -10,6 +20,10 @@ use std::time::Duration;
 
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const FILE: &str = "computer-connections.json";
+/// The file as it was before its first migration, kept once.
+const BACKUP: &str = "computer-connections.before-routes.json";
+/// A file that could not be read at all, kept before it is replaced.
+const UNREADABLE: &str = "computer-connections.unreadable.json";
 /// Each computer's open chat as last seen, so it reads offline after a restart.
 const TRANSCRIPTS: &str = "computer-transcripts";
 pub(crate) const CACHED_ENTRIES: usize = 200;
@@ -43,12 +57,78 @@ pub(crate) struct Snapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) seen_at: Option<chrono::DateTime<chrono::Utc>>,
 }
+impl SavedRecipe {
+    /// The key a computer reached only this way was saved under.
+    pub(crate) fn key(&self) -> String {
+        match self {
+            Self::Paired { link } => zuse_remote::PairedTarget::parse_link(link).map_or_else(
+                |_| format!("paired-link:{:x}", Sha256::digest(link.as_bytes())),
+                |target| {
+                    format!(
+                        "paired:{}:{}",
+                        target.origin(),
+                        target.invitation().id.as_str()
+                    )
+                },
+            ),
+            Self::Account {
+                subject,
+                environment,
+                ..
+            } => format!("account:{subject}:{environment}"),
+        }
+    }
+
+    /// Paired links first, the account route last.
+    fn rank(&self) -> u8 {
+        match self {
+            Self::Paired { .. } => 0,
+            Self::Account { .. } => 1,
+        }
+    }
+
+    /// An account route's environment is its computer's device id.
+    fn device(&self) -> Option<&str> {
+        match self {
+            Self::Account { environment, .. } => Some(environment),
+            Self::Paired { .. } => None,
+        }
+    }
+}
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct SavedComputer {
     pub(crate) key: String,
     pub(crate) label: String,
+    /// The first route, for builds that predate [`Self::routes`].
     pub(crate) recipe: SavedRecipe,
     pub(crate) snapshot: Snapshot,
+    /// Every route, in the order they are tried. Empty in files written
+    /// before routes: [`migrate`] fills it from `recipe`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) routes: Vec<SavedRecipe>,
+    /// Keys this computer was saved under before entries for it merged, so
+    /// chats saved with them still find it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) aliases: Vec<String>,
+}
+
+impl SavedComputer {
+    /// Its device id: the snapshot's, else its account route's environment.
+    pub(crate) fn device(&self) -> Option<&str> {
+        self.snapshot
+            .device
+            .as_deref()
+            .or_else(|| self.routes().iter().find_map(SavedRecipe::device))
+    }
+
+    /// Its routes in order; an entry from before routes has its one recipe.
+    pub(crate) fn routes(&self) -> &[SavedRecipe] {
+        if self.routes.is_empty() {
+            std::slice::from_ref(&self.recipe)
+        } else {
+            &self.routes
+        }
+    }
 }
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct Saved {
@@ -60,6 +140,195 @@ pub(crate) struct Saved {
     /// wrote; [`Computers::load`] then reads it from `active`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) front: Option<ChatRef>,
+    /// Entries this build cannot read, written back as they were.
+    #[serde(skip)]
+    pub(crate) unknown: Vec<serde_json::Value>,
+}
+
+/// The file as written: entries this build cannot read stay raw.
+#[derive(Serialize, Deserialize)]
+struct Written {
+    version: u32,
+    active: Option<String>,
+    computers: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    front: Option<ChatRef>,
+}
+
+impl Saved {
+    fn from_written(written: Written) -> Self {
+        let mut saved = Saved {
+            version: written.version,
+            active: written.active,
+            front: written.front,
+            ..Default::default()
+        };
+        for value in written.computers {
+            match serde_json::from_value::<SavedComputer>(value.clone()) {
+                Ok(computer) if computer.readable() => saved.computers.push(computer),
+                _ => saved.unknown.push(value),
+            }
+        }
+        saved
+    }
+
+    fn to_bytes(&self) -> Option<Vec<u8>> {
+        let mut computers = self
+            .computers
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
+        computers.extend(self.unknown.iter().cloned());
+        serde_json::to_vec(&Written {
+            version: self.version,
+            active: self.active.clone(),
+            computers,
+            front: self.front.clone(),
+        })
+        .ok()
+    }
+}
+
+impl SavedComputer {
+    /// Its keys and every paired link parse.
+    fn readable(&self) -> bool {
+        self.key.len() <= 1024
+            && self.label.len() <= 1024
+            && std::iter::once(&self.recipe)
+                .chain(&self.routes)
+                .all(|recipe| match recipe {
+                    SavedRecipe::Paired { link } => {
+                        zuse_remote::PairedTarget::parse_link(link).is_ok()
+                    }
+                    SavedRecipe::Account { .. } => true,
+                })
+    }
+}
+
+/// What [`migrate`] changed beyond the file itself.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Migration {
+    /// Old key, and the key of the computer it merged into.
+    pub(crate) aliases: Vec<(String, String)>,
+    /// Cached transcripts to move: from the merged entry's key to the kept one.
+    pub(crate) transcripts: Vec<(String, String)>,
+    pub(crate) changed: bool,
+}
+
+/// Bring saved computers to the current format: every entry lists its
+/// routes, and entries that are the same computer (same device id) become
+/// one computer with all their routes (paired links first, the account
+/// route last). The first entry's key stays the computer's key; the others
+/// become its aliases, and the chat in front follows. The fresher snapshot
+/// is kept with its cached transcript. Entries without a known device id
+/// stay as they are.
+pub(crate) fn migrate(saved: &mut Saved) -> Migration {
+    let mut migration = Migration::default();
+    for computer in &mut saved.computers {
+        if computer.routes.is_empty() {
+            computer.routes = vec![computer.recipe.clone()];
+            migration.changed = true;
+        }
+    }
+    let mut kept: Vec<SavedComputer> = Vec::new();
+    for computer in std::mem::take(&mut saved.computers) {
+        let same = computer
+            .device()
+            .and_then(|device| kept.iter().position(|kept| kept.device() == Some(device)));
+        let Some(index) = same else {
+            kept.push(computer);
+            continue;
+        };
+        migration.changed = true;
+        let into = &mut kept[index];
+        for route in computer.routes {
+            if !into.routes.iter().any(|known| known.key() == route.key()) {
+                into.routes.push(route);
+            }
+        }
+        into.routes.sort_by_key(SavedRecipe::rank);
+        into.recipe = into.routes[0].clone();
+        for alias in std::iter::once(computer.key.clone()).chain(computer.aliases) {
+            if alias != into.key && !into.aliases.contains(&alias) {
+                migration.aliases.push((alias.clone(), into.key.clone()));
+                into.aliases.push(alias);
+            }
+        }
+        let device = into
+            .snapshot
+            .device
+            .clone()
+            .or_else(|| computer.snapshot.device.clone());
+        if fresher(&computer.snapshot, &into.snapshot) {
+            migration
+                .transcripts
+                .push((computer.key.clone(), into.key.clone()));
+            into.snapshot = computer.snapshot;
+        }
+        into.snapshot.device = device;
+    }
+    saved.computers = kept;
+    // A key a computer is also known by (merged now or before) points at it.
+    let computers = &saved.computers;
+    let canonical = |key: &str| {
+        computers
+            .iter()
+            .find(|computer| computer.aliases.iter().any(|alias| alias == key))
+            .map(|computer| computer.key.clone())
+    };
+    if let Some(key) = saved.active.as_deref().and_then(canonical) {
+        saved.active = Some(key);
+    }
+    if let Some(front) = &mut saved.front
+        && let Some(key) = canonical(&front.computer)
+    {
+        front.computer = key;
+    }
+    migration
+}
+
+/// Whether snapshot `a` was live more recently than `b`. One saved while
+/// connected (no `seen_at`) was live until the file was written.
+fn fresher(a: &Snapshot, b: &Snapshot) -> bool {
+    match (a.seen_at, b.seen_at) {
+        (None, Some(_)) => true,
+        (Some(a), Some(b)) => a > b,
+        _ => false,
+    }
+}
+
+/// Rename keys saved as `chat@alias` to `chat@key` in a map keyed by
+/// [`ChatRef::storage_key`], merging lists that meet. Returns whether any moved.
+pub(crate) fn rename_chat_keys(
+    map: &mut std::collections::HashMap<String, Vec<String>>,
+    aliases: &[(String, String)],
+) -> bool {
+    let mut moved = false;
+    for (alias, key) in aliases {
+        let suffix = format!("@{alias}");
+        let old: Vec<String> = map
+            .keys()
+            .filter(|stored| stored.ends_with(&suffix))
+            .cloned()
+            .collect();
+        for stored in old {
+            let Some(values) = map.remove(&stored) else {
+                continue;
+            };
+            let chat = &stored[..stored.len() - suffix.len()];
+            let target = map
+                .entry(ChatRef::new(key.clone(), chat).storage_key())
+                .or_default();
+            for value in values {
+                if !target.contains(&value) {
+                    target.push(value);
+                }
+            }
+            moved = true;
+        }
+    }
+    moved
 }
 
 impl Saved {
@@ -107,6 +376,11 @@ pub(crate) struct Registry {
     /// The chat and revision each computer last queued for its cache.
     pub(crate) cached_chats: std::collections::HashMap<String, (String, u64)>,
     pub(crate) chat_saves: std::collections::HashMap<String, Task<()>>,
+    /// Saved entries this build cannot read, kept as they were.
+    pub(crate) unknown: Vec<serde_json::Value>,
+    /// Old keys that merged into another computer when the file was migrated,
+    /// for the root shell to carry over in its own saved state.
+    pub(crate) migrated_aliases: Vec<(String, String)>,
 }
 
 fn read(root: &Path) -> anyhow::Result<Saved> {
@@ -136,21 +410,49 @@ fn read(root: &Path) -> anyhow::Result<Saved> {
         bytes.len() as u64 <= MAX_BYTES,
         "Saved computer registry is too large"
     );
-    let saved: Saved = serde_json::from_slice(&bytes)?;
+    let written: Written = serde_json::from_slice(&bytes)?;
     anyhow::ensure!(
-        saved.version == 1 && saved.computers.len() <= 64,
+        written.version == 1 && written.computers.len() <= 64,
         "Invalid saved computer registry"
     );
-    for computer in &saved.computers {
-        anyhow::ensure!(
-            computer.key.len() <= 1024 && computer.label.len() <= 1024,
-            "Invalid saved computer"
-        );
-        if let SavedRecipe::Paired { link } = &computer.recipe {
-            zuse_remote::PairedTarget::parse_link(link)?;
+    Ok(Saved::from_written(written))
+}
+/// Read the saved file, bring it to the current format and, when that
+/// changed it, keep a one-time backup of the old file and write the new one.
+fn read_current(root: &Path) -> anyhow::Result<(Saved, Migration)> {
+    let mut saved = match read(root) {
+        Ok(saved) => saved,
+        Err(error) => {
+            // Keep what could not be read before anything replaces it.
+            let path = root.join(FILE);
+            let kept = root.join(UNREADABLE);
+            if path.exists()
+                && !kept.exists()
+                && let Ok(bytes) = std::fs::read(&path)
+            {
+                let _ = write_private(root, UNREADABLE, &bytes);
+            }
+            return Err(error);
+        }
+    };
+    let migration = migrate(&mut saved);
+    if migration.changed {
+        if !root.join(BACKUP).exists() {
+            let old = std::fs::read(root.join(FILE))?;
+            write_private(root, BACKUP, &old)?;
+        }
+        for (from, to) in &migration.transcripts {
+            let directory = root.join(TRANSCRIPTS);
+            let source = directory.join(transcript_name(from));
+            if source.exists() {
+                std::fs::rename(&source, directory.join(transcript_name(to)))?;
+            }
+        }
+        if let Some(bytes) = saved.to_bytes() {
+            write(root, &bytes)?;
         }
     }
-    Ok(saved)
+    Ok((saved, migration))
 }
 pub(crate) fn write(root: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     anyhow::ensure!(
@@ -229,7 +531,8 @@ impl Computers {
             return Ok(());
         }
         self.saved.loaded = true;
-        let saved = read(root)?;
+        let (saved, migration) = read_current(root)?;
+        self.saved.migrated_aliases = migration.aliases;
         self.saved.saved_at = std::fs::metadata(root.join(FILE))
             .and_then(|metadata| metadata.modified())
             .ok()
@@ -241,6 +544,7 @@ impl Computers {
             None => saved.active.clone(),
         };
         self.saved.pending = saved.computers;
+        self.saved.unknown = saved.unknown;
         Ok(())
     }
 
@@ -260,54 +564,73 @@ impl Computers {
             if snapshot.device.is_none() {
                 continue;
             }
-            let recipe = match &remote.recipe {
-                Recipe::Paired(target) => match target.export_link() {
-                    Ok(link) => SavedRecipe::Paired { link },
-                    Err(_) => continue,
-                },
-                Recipe::Account(target) => {
-                    let controller =
-                        if local_engine
+            let Recipe::Routes(routes) = &remote.recipe else {
+                continue;
+            };
+            let routes: Vec<SavedRecipe> = routes
+                .routes
+                .iter()
+                .filter_map(|route| match route {
+                    RouteTarget::Paired(target) => target
+                        .export_link()
+                        .ok()
+                        .map(|link| SavedRecipe::Paired { link }),
+                    RouteTarget::Account(target) => {
+                        let controller = if local_engine
                             .as_ref()
                             .is_some_and(|engine| engine.same_connection(&target.controller))
                         {
                             super::LOCAL.into()
                         } else {
-                            match self.remote.iter().find(|other| {
-                                other.state.read(cx).engine().is_some_and(|engine| {
-                                    engine.same_connection(&target.controller)
-                                })
-                            }) {
-                                Some(other) => other.key.clone(),
-                                None => continue,
-                            }
+                            self.remote
+                                .iter()
+                                .find(|other| {
+                                    other.state.read(cx).engine().is_some_and(|engine| {
+                                        engine.same_connection(&target.controller)
+                                    })
+                                })?
+                                .key
+                                .clone()
                         };
-                    SavedRecipe::Account {
-                        subject: target.subject.clone(),
-                        environment: target.environment.clone(),
-                        label: target.label.clone(),
-                        controller,
+                        Some(SavedRecipe::Account {
+                            subject: target.subject.clone(),
+                            environment: target.environment.clone(),
+                            label: target.label.clone(),
+                            controller,
+                        })
                     }
+                })
+                .collect();
+            let mut routes = routes;
+            for route in &remote.saved_routes {
+                if !routes.iter().any(|known| known.key() == route.key()) {
+                    routes.push(route.clone());
                 }
-                Recipe::Local | Recipe::Unsaved => continue,
+            }
+            routes.sort_by_key(SavedRecipe::rank);
+            let Some(recipe) = routes.first().cloned() else {
+                continue;
             };
             computers.push(SavedComputer {
                 key: remote.key.clone(),
                 label: remote.label.clone(),
                 recipe,
                 snapshot,
+                routes,
+                aliases: remote.aliases.clone(),
             });
         }
-        if computers.len() > 64 {
+        if computers.len() + self.saved.unknown.len() > 64 {
             return None;
         }
-        serde_json::to_vec(&Saved {
+        Saved {
             version: 1,
             active: self.focused().map(|remote| remote.key.clone()),
             computers,
             front: self.front(cx),
-        })
-        .ok()
+            unknown: self.saved.unknown.clone(),
+        }
+        .to_bytes()
     }
 
     /// What a saved computer shows until it reconnects: its snapshot, as of
@@ -330,8 +653,18 @@ impl Computers {
     }
 
     /// Drop saved, not yet reconnected computers of this account environment.
+    /// A computer with other routes keeps them; one with only that route goes.
     pub(crate) fn forget_pending_account(&mut self, environment: &str, subject: &str) {
-        self.saved.pending.retain(|computer| !matches!(&computer.recipe, SavedRecipe::Account { environment: id, subject: account, .. } if id == environment && account == subject));
+        let account = |recipe: &SavedRecipe| matches!(recipe, SavedRecipe::Account { environment: id, subject: account, .. } if id == environment && account == subject);
+        for computer in &mut self.saved.pending {
+            if computer.routes.iter().any(account) && computer.routes.len() > 1 {
+                computer.routes.retain(|route| !account(route));
+                computer.recipe = computer.routes[0].clone();
+            }
+        }
+        self.saved
+            .pending
+            .retain(|computer| !computer.routes().iter().all(account));
     }
 }
 
@@ -387,7 +720,10 @@ mod tests {
                     link: target.export_link().unwrap(),
                 },
                 snapshot: Snapshot::default(),
+                routes: vec![],
+                aliases: vec![],
             }],
+            unknown: vec![],
         };
         write(root.path(), &serde_json::to_vec(&saved).unwrap()).unwrap();
         let restored = read(root.path()).unwrap();
@@ -406,5 +742,246 @@ mod tests {
         }
         std::fs::write(root.path().join(FILE), "invalid").unwrap();
         assert!(read(root.path()).is_err());
+    }
+
+    fn link(root: &Path, origin: &str) -> String {
+        let authority = zuse_remote::authority::Authority::open(root).unwrap();
+        let (_, invitation) = authority.create("Saved computer").unwrap();
+        zuse_remote::PairedTarget::new(origin, invitation)
+            .unwrap()
+            .export_link()
+            .unwrap()
+    }
+
+    /// A file written before routes, with entries as raw JSON.
+    fn old_file(root: &Path, active: &str, front: Option<&str>, computers: &[serde_json::Value]) {
+        let mut file = serde_json::json!({"version": 1, "active": active, "computers": computers});
+        if let Some(front) = front {
+            file["front"] = serde_json::from_str(front).unwrap();
+        }
+        let bytes = serde_json::to_vec(&file).unwrap();
+        write(root, &bytes).unwrap();
+    }
+
+    fn paired_entry(
+        key: &str,
+        link: &str,
+        device: Option<&str>,
+        seen: Option<&str>,
+    ) -> serde_json::Value {
+        let mut entry = serde_json::json!({"key": key, "label": "Desk", "recipe": {"kind": "paired", "link": link}, "snapshot": {"device": device, "spaces": [], "chats": [], "selected": "chat-p"}});
+        if let Some(seen) = seen {
+            entry["snapshot"]["seenAt"] = seen.into();
+        }
+        entry
+    }
+
+    fn account_entry(
+        key: &str,
+        environment: &str,
+        device: Option<&str>,
+        seen: Option<&str>,
+    ) -> serde_json::Value {
+        let mut entry = serde_json::json!({"key": key, "label": "Desk", "recipe": {"kind": "account", "subject": "s", "environment": environment, "label": "Desk", "controller": "local"}, "snapshot": {"device": device, "spaces": [], "chats": [], "selected": "chat-a"}});
+        if let Some(seen) = seen {
+            entry["snapshot"]["seenAt"] = seen.into();
+        }
+        entry
+    }
+
+    #[test]
+    fn an_old_file_with_only_paired_links_gains_routes_and_keeps_a_backup() {
+        let root = tempfile::tempdir().unwrap();
+        let link = link(root.path(), "http://127.0.0.1:1");
+        old_file(
+            root.path(),
+            "p",
+            None,
+            &[paired_entry("p", &link, Some("desk"), None)],
+        );
+        let before = std::fs::read(root.path().join(FILE)).unwrap();
+
+        let (saved, migration) = read_current(root.path()).unwrap();
+        assert!(migration.changed);
+        assert!(migration.aliases.is_empty());
+        assert_eq!(saved.computers.len(), 1);
+        assert_eq!(saved.computers[0].key, "p");
+        assert_eq!(saved.computers[0].routes.len(), 1);
+        assert_eq!(
+            std::fs::read(root.path().join(BACKUP)).unwrap(),
+            before,
+            "the old file is kept once"
+        );
+        // Written in the new format; a second load changes nothing more.
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.path().join(FILE)).unwrap()).unwrap();
+        assert_eq!(written["computers"][0]["routes"][0]["kind"], "paired");
+        assert_eq!(
+            written["computers"][0]["recipe"]["kind"], "paired",
+            "older builds still read it"
+        );
+        let (_, again) = read_current(root.path()).unwrap();
+        assert!(!again.changed);
+        assert_eq!(std::fs::read(root.path().join(BACKUP)).unwrap(), before);
+    }
+
+    #[test]
+    fn an_old_file_with_only_an_account_computer_gains_its_route() {
+        let root = tempfile::tempdir().unwrap();
+        old_file(
+            root.path(),
+            "account:s:e",
+            None,
+            &[account_entry("account:s:e", "e", Some("e"), None)],
+        );
+        let (saved, migration) = read_current(root.path()).unwrap();
+        assert!(migration.changed);
+        assert_eq!(saved.computers.len(), 1);
+        assert_eq!(saved.computers[0].key, "account:s:e");
+        assert!(matches!(
+            saved.computers[0].routes[..],
+            [SavedRecipe::Account { .. }]
+        ));
+        assert_eq!(saved.active.as_deref(), Some("account:s:e"));
+    }
+
+    #[test]
+    fn a_paired_link_and_an_account_entry_for_one_device_merge_into_one_computer() {
+        let root = tempfile::tempdir().unwrap();
+        let link = link(root.path(), "http://127.0.0.1:1");
+        // Saved in account-first order; the account entry was live more recently.
+        old_file(
+            root.path(),
+            "account:s:desk",
+            Some(r#"{"computer":"account:s:desk","chat":"chat-a"}"#),
+            &[
+                account_entry("account:s:desk", "desk", None, Some("2026-12-08T10:00:00Z")),
+                paired_entry("p", &link, Some("desk"), Some("2026-12-01T10:00:00Z")),
+                account_entry("account:s:other", "other", Some("other"), None),
+            ],
+        );
+        // Each entry cached its chat.
+        let cached = |chat: &str| CachedChat {
+            chat: chat.into(),
+            entries: vec![],
+        };
+        write_transcript(root.path(), "account:s:desk", &cached("chat-a")).unwrap();
+        write_transcript(root.path(), "p", &cached("chat-p")).unwrap();
+
+        let (saved, migration) = read_current(root.path()).unwrap();
+        let keys: Vec<_> = saved.computers.iter().map(|c| c.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            ["account:s:desk", "account:s:other"],
+            "one computer per device"
+        );
+        let desk = &saved.computers[0];
+        assert!(
+            matches!(
+                desk.routes[..],
+                [SavedRecipe::Paired { .. }, SavedRecipe::Account { .. }]
+            ),
+            "the paired link first, the account route last"
+        );
+        assert!(matches!(desk.recipe, SavedRecipe::Paired { .. }));
+        assert_eq!(desk.aliases, ["p"]);
+        assert_eq!(
+            desk.snapshot.selected.as_deref(),
+            Some("chat-a"),
+            "the fresher snapshot"
+        );
+        assert_eq!(desk.snapshot.device.as_deref(), Some("desk"));
+        assert_eq!(
+            migration.aliases,
+            [("p".to_owned(), "account:s:desk".to_owned())]
+        );
+        assert_eq!(
+            saved.front(),
+            Some(ChatRef::new("account:s:desk", "chat-a"))
+        );
+        assert_eq!(
+            read_transcript(root.path(), "account:s:desk").unwrap().chat,
+            "chat-a",
+            "the kept snapshot keeps its cached chat"
+        );
+
+        // The front chat follows a merged key too.
+        let mut moved = Saved {
+            version: 1,
+            active: Some("p".into()),
+            front: Some(ChatRef::new("p", "chat-p")),
+            computers: saved.computers.clone(),
+            unknown: vec![],
+        };
+        moved.computers.push(SavedComputer {
+            key: "p".into(),
+            ..saved.computers[0].clone()
+        });
+        moved.computers[1].aliases.clear();
+        migrate(&mut moved);
+        assert_eq!(moved.front, Some(ChatRef::new("account:s:desk", "chat-p")));
+        assert_eq!(moved.active.as_deref(), Some("account:s:desk"));
+    }
+
+    #[test]
+    fn unreadable_entries_are_kept_untouched_and_the_rest_still_loads() {
+        let root = tempfile::tempdir().unwrap();
+        let link = link(root.path(), "http://127.0.0.1:1");
+        let future = serde_json::json!({"key": "x", "label": "Later", "recipe": {"kind": "somethingNew", "where": "?"}, "snapshot": {"device": null, "spaces": [], "chats": [], "selected": null}});
+        let broken = paired_entry("broken", "not a link", Some("b"), None);
+        old_file(
+            root.path(),
+            "p",
+            None,
+            &[
+                future.clone(),
+                paired_entry("p", &link, None, None),
+                broken.clone(),
+            ],
+        );
+        let (saved, _) = read_current(root.path()).unwrap();
+        assert_eq!(saved.computers.len(), 1);
+        assert_eq!(saved.computers[0].key, "p");
+        assert_eq!(saved.unknown, [future.clone(), broken.clone()]);
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.path().join(FILE)).unwrap()).unwrap();
+        let kept = written["computers"].as_array().unwrap();
+        assert!(
+            kept.contains(&future) && kept.contains(&broken),
+            "written back as they were"
+        );
+
+        // A file that is not JSON at all still fails to load, and is kept
+        // aside before anything replaces it.
+        std::fs::write(root.path().join(FILE), "garbled").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                root.path().join(FILE),
+                std::fs::Permissions::from_mode(0o600),
+            )
+            .unwrap();
+        }
+        assert!(read_current(root.path()).is_err());
+        assert_eq!(
+            std::fs::read(root.path().join(UNREADABLE)).unwrap(),
+            b"garbled"
+        );
+    }
+
+    #[test]
+    fn closed_tabs_saved_under_a_merged_key_move_to_the_computer() {
+        let mut closed = std::collections::HashMap::from([
+            ("root@p".to_owned(), vec!["a".to_owned()]),
+            ("root@account:s:desk".to_owned(), vec!["b".to_owned()]),
+            ("here".to_owned(), vec!["c".to_owned()]),
+        ]);
+        let aliases = [("p".to_owned(), "account:s:desk".to_owned())];
+        assert!(rename_chat_keys(&mut closed, &aliases));
+        assert_eq!(closed.len(), 2);
+        assert_eq!(closed["root@account:s:desk"], ["b", "a"]);
+        assert_eq!(closed["here"], ["c"]);
+        assert!(!rename_chat_keys(&mut closed, &aliases));
     }
 }

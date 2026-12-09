@@ -891,7 +891,7 @@ impl Shell {
             };
             strip = strip.child(wrapped);
         }
-        crate::surface_chrome::tab_strip_region(strip, &self.pull_request_pane.tab_scroll, &theme)
+        crate::surface_chrome::tab_strip_region(strip, &self.pull_request_pane.tab_scroll)
     }
 
     /// The route's titlebar: the pane's tabs and controls over the pane,

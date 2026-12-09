@@ -334,12 +334,7 @@ impl SkillsPage {
         let Some((account, organization)) = self.workspace_scope.clone() else {
             return;
         };
-        let Some(engine) = self
-            .state
-            .read(cx)
-            .engine()
-            .map(|engine| engine.controller())
-        else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         if self.workspace_install.is_some() {

@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 mod chat_config;
 mod client;
+pub mod deflate_stream;
 pub use chat_config::ChatConfigTarget;
 pub mod cloud;
 #[cfg(feature = "relay")]

@@ -18,6 +18,9 @@ pub struct State {
     pub runs: Vec<StoredRun>,
     #[serde(default)]
     pub cloud_receipts: BTreeMap<String, CloudReceipt>,
+    /// The chat each `reuse_session` automation continues, by automation ID.
+    #[serde(default)]
+    pub reused_sessions: BTreeMap<String, String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct StoredRun {

@@ -77,12 +77,12 @@ export default function FeatureTabs({ tabs }: { tabs: { title: string; body: str
 	const Scene = feature.Scene;
 
 	return (
-		<div ref={root} className="grid gap-10 lg:grid-cols-[320px_1fr] lg:items-center lg:gap-16">
+		<div ref={root} className="tour">
 			<div
 				role="tablist"
 				aria-label="Product features"
 				aria-orientation="vertical"
-				className="flex flex-col"
+				className="tour-tabs"
 				onFocus={(event) => setHeld(event.target.matches(":focus-visible"))}
 				onBlur={(event) => {
 					if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setHeld(false);
@@ -107,43 +107,33 @@ export default function FeatureTabs({ tabs }: { tabs: { title: string; body: str
 								document.getElementById(`tab-${FEATURES[next].id}`)?.focus();
 							}}
 							tabIndex={selected ? 0 : -1}
-							className="group relative py-4 pr-2 pl-6 text-left"
+							className="tour-tab"
+							data-selected={selected || undefined}
 						>
-							<span aria-hidden="true" className="bg-line-strong absolute top-0 bottom-0 left-0 w-px" />
-							<span className={`flex items-center gap-3 text-[17px] transition-colors ${selected ? "text-ink" : "text-muted group-hover:text-ink"}`}>
-								{tabs[i].title}
-							</span>
-							<span
-								className={`grid transition-[grid-template-rows,opacity] duration-300 ${
-									selected ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"
-								}`}
-							>
-								<span className="overflow-hidden">
-									<span className="text-muted block pt-2 text-[15px] leading-relaxed">{tabs[i].body}</span>
-								</span>
+							<span className="tour-title">{tabs[i].title}</span>
+							<span className="tour-body">
+								<span>{tabs[i].body}</span>
 							</span>
 							{selected && (
-								<span
-									key={`${run}-${playing}`}
-									aria-hidden="true"
-									className="feature-progress bg-ink absolute top-0 left-0 w-px"
-									style={{
-										animationDuration: `${f.duration}ms`,
-										animationPlayState: playing ? "running" : "paused",
-									}}
-								/>
+								<span className="tour-track" aria-hidden="true">
+									<span
+										key={`${run}-${playing}`}
+										className="tour-progress"
+										style={{
+											animationDuration: `${f.duration}ms`,
+											animationPlayState: playing ? "running" : "paused",
+										}}
+									/>
+								</span>
 							)}
 						</button>
 					);
 				})}
 			</div>
-			<div
-				id="feature-panel"
-				role="tabpanel"
-				aria-labelledby={`tab-${feature.id}`}
-				className="tint-tile"
-			>
-				<Scene key={`${feature.id}-${run}`} />
+			<div id="feature-panel" role="tabpanel" aria-labelledby={`tab-${feature.id}`} className="tour-panel">
+				<div key={`${feature.id}-${run}`} className="tour-scene">
+					<Scene />
+				</div>
 			</div>
 		</div>
 	);

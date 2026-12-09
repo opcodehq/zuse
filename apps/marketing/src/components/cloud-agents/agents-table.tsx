@@ -161,14 +161,10 @@ const formatSince = (since: string | null, locale: TableLocale = "en") => {
 	if (!since) return "—";
 	const [y, m] = since.split("-");
 	if (!m) return y;
-	if (locale !== "en") return `${y}年${Number(m)}月`;
-	const month = new Date(Date.UTC(Number(y), Number(m) - 1, 1)).toLocaleString(
-		"en-US",
-		{
-			month: "short",
-			timeZone: "UTC",
-		},
-	);
+	if (locale === "zh-Hans" || locale === "zh-Hant") return `${y}年${Number(m)}月`;
+	const date = new Date(Date.UTC(Number(y), Number(m) - 1, 1));
+	if (locale !== "en") return date.toLocaleString(locale, { year: "numeric", month: "short", timeZone: "UTC" });
+	const month = date.toLocaleString("en-US", { month: "short", timeZone: "UTC" });
 	return `${month} ${y}`;
 };
 

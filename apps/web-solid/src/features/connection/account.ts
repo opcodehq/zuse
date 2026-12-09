@@ -6,6 +6,7 @@ import { openComputer } from "./multi/navigation";
 import { ConnectionBlocked } from "@/core/connection";
 import { M } from "@/core/methods";
 import { RpcClient, RpcError } from "@/core/rpc";
+import { createOrderedFrameReceiver, withRpcCompression } from "@/core/rpc-compression";
 import type { Transport } from "@/core/transport";
 import { readAccountTarget, writeAccountTarget } from "./computers";
 import type { AccountTarget } from "./status";
@@ -86,7 +87,7 @@ function socketUrl(grant: Grant): string {
   ) {
     throw new Error("Invalid account connection authorization");
   }
-  return `${origin.protocol === "https:" ? "wss" : "ws"}://${origin.host}/api/account-rpc`;
+  return withRpcCompression(`${origin.protocol === "https:" ? "wss" : "ws"}://${origin.host}/api/account-rpc`);
 }
 
 function renewIn(expiresAt: number, now: number): number | null {
@@ -121,6 +122,7 @@ export class AccountTransport implements Transport {
   private controller = new RpcClient();
   private controllerTransport: Transport | null = null;
   private socket: WebSocket | null = null;
+  private receiver: ReturnType<typeof createOrderedFrameReceiver> | null = null;
   private until = 0;
   private timers: ReturnType<typeof setTimeout>[] = [];
   private pong: string | null = null;
@@ -238,16 +240,27 @@ export class AccountTransport implements Transport {
     return new Promise((resolve, reject) => {
       // The subprotocol opts only this grant-authenticated endpoint into cross-origin use; no cookie is involved.
       const socket = new WebSocket(url, PROTOCOL);
+      socket.binaryType = "arraybuffer";
+      const receiver = createOrderedFrameReceiver({
+        onText: (text) => {
+          for (const line of text.split("\n")) {
+            if (line.trim()) this.receive(line);
+          }
+        },
+        onError: (error) => this.lose(error.message),
+      });
+      this.receiver = receiver;
       let opened = false;
       socket.onopen = () => {
         opened = true;
         resolve(socket);
       };
       socket.onmessage = (event: MessageEvent) => {
-        if (typeof event.data !== "string") return this.lose("Unexpected account transport frame");
-        this.receive(event.data);
+        receiver.push(event.data);
       };
       socket.onclose = socket.onerror = () => {
+        receiver.close();
+        if (this.receiver === receiver) this.receiver = null;
         if (!opened) reject(new Error("Could not reach the account computer"));
         else this.lose("Account computer connection closed");
       };
@@ -385,6 +398,8 @@ export class AccountTransport implements Transport {
     this.closed = true;
     for (const timer of this.timers) clearTimeout(timer);
     this.timers = [];
+    this.receiver?.close();
+    this.receiver = null;
     const socket = this.socket;
     this.socket = null;
     if (socket) {

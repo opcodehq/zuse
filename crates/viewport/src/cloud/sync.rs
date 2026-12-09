@@ -246,7 +246,7 @@ impl WorkspaceView {
         }
         self.cloud.sync.request = Some(self.call(method, body));
     }
-    pub(super) fn receive_cloud_sync(&mut self, frame: &Value) -> bool {
+    pub(super) fn receive_cloud_sync(&mut self, frame: &Value, cx: &mut Context<Self>) -> bool {
         if let Some(id) = self.cloud.sync.log_request {
             if frame["id"].as_u64() == Some(id) {
                 let expected = self.cloud.sync.log_scope.clone();
@@ -338,6 +338,7 @@ impl WorkspaceView {
                                 preparation_changed(before, &value["workspace"])
                             });
                         self.cloud.target = Some(value["workspace"].clone());
+                        self.upsert_cloud_workspace(&value["workspace"], cx);
                         self.sync_cloud_repair_metadata();
                         self.sync_cloud_recreation_metadata();
                     }

@@ -29,7 +29,7 @@ Usage → Team shows the totals per member.
 
 Owners, admins and billing members can cap each member's machine minutes per
 billing period (`billing/member_limits.rs`, migration
-`0077_member_minute_limits.sql`):
+`0078_member_minute_limits.sql`):
 
 - off by default;
 - a workspace default applies to every member without their own limit;

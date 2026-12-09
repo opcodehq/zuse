@@ -11,7 +11,7 @@
 //! else that key. [`Computers::get`] accepts either.
 
 use crate::shell::Shell;
-use crate::state::{AppState, ConnectionStatus, EngineHandle, RemoteTarget};
+use crate::state::{AppState, ComputerRoutes, ConnectionStatus, EngineHandle};
 use gpui::{App, Context, Entity, Subscription, WeakEntity};
 
 pub(crate) mod run_on;
@@ -110,19 +110,32 @@ impl<'de> serde::Deserialize<'de> for ChatRef {
 pub(crate) enum Recipe {
     /// This computer's own engine.
     Local,
-    Paired(zuse_remote::PairedTarget),
-    Account(crate::state::AccountTarget),
+    /// Its routes, in the order they are tried (see [`ComputerRoutes`]).
+    Routes(ComputerRoutes),
     /// A connection with nothing to reconnect from (fixtures); never saved.
+    #[cfg_attr(not(any(test, feature = "appshots-fixture")), allow(dead_code))]
     Unsaved,
 }
 
 impl Recipe {
-    pub(crate) fn from_target(target: Option<&RemoteTarget>) -> Self {
-        match target {
-            Some(RemoteTarget::Paired(target)) => Self::Paired(target.clone()),
-            Some(RemoteTarget::Account(target)) => Self::Account(target.clone()),
-            Some(RemoteTarget::Cloud(_)) | None => Self::Unsaved,
+    /// Its routes; none for this computer and unsaved connections.
+    pub(crate) fn routes(&self) -> Option<&ComputerRoutes> {
+        match self {
+            Self::Routes(routes) => Some(routes),
+            Self::Local | Self::Unsaved => None,
         }
+    }
+
+    /// Whether it can be reached over a paired link.
+    pub(crate) fn paired(&self) -> bool {
+        self.routes().is_some_and(ComputerRoutes::paired)
+    }
+
+    /// Whether one of its routes is this account computer.
+    pub(crate) fn has_account(&self, environment: &str, subject: &str) -> bool {
+        self.routes()
+            .and_then(ComputerRoutes::account)
+            .is_some_and(|target| target.environment == environment && target.subject == subject)
     }
 }
 
@@ -132,6 +145,13 @@ pub(crate) struct ComputerConnection {
     pub(crate) label: String,
     pub(crate) state: Entity<AppState>,
     pub(crate) recipe: Recipe,
+    /// Other keys it is known by: the keys of saved entries or connections
+    /// that turned out to be this computer, and each route's own key. Chats
+    /// saved with one of them still find it.
+    pub(crate) aliases: Vec<String>,
+    /// Saved routes not connected this session (their account is signed out
+    /// or another one), saved again so they are tried next time.
+    pub(crate) saved_routes: Vec<saved::SavedRecipe>,
     /// Its sidebar group is folded.
     pub(crate) collapsed: bool,
     /// Removed while it still held unsent work: hidden and no longer saved, but
@@ -151,6 +171,8 @@ impl ComputerConnection {
             label,
             state,
             recipe,
+            aliases: Vec::new(),
+            saved_routes: Vec::new(),
             collapsed: false,
             removed: false,
             offline_drops: 0,
@@ -198,8 +220,33 @@ impl ComputerConnection {
         Freshness::of(self.state.read(cx))
     }
 
+    /// Known by this key: its own, an alias or a route's.
+    pub(crate) fn known_as(&self, key: &str) -> bool {
+        self.key == key
+            || self.aliases.iter().any(|alias| alias == key)
+            || self
+                .recipe
+                .routes()
+                .is_some_and(|routes| routes.keys().iter().any(|route| route == key))
+    }
+
     fn matches(&self, id: &str, cx: &App) -> bool {
-        self.key == id || self.verified_device(cx) == Some(id)
+        self.known_as(id) || self.verified_device(cx) == Some(id)
+    }
+
+    /// Take over `other`, the same computer reached another way: its routes
+    /// join this one's and its key becomes an alias.
+    pub(crate) fn absorb(&mut self, other: &ComputerConnection) {
+        if let (Recipe::Routes(routes), Some(theirs)) = (&mut self.recipe, other.recipe.routes()) {
+            for route in &theirs.routes {
+                *routes = std::mem::take(routes).with(route.clone());
+            }
+        }
+        for alias in std::iter::once(&other.key).chain(&other.aliases) {
+            if *alias != self.key && !self.aliases.contains(alias) {
+                self.aliases.push(alias.clone());
+            }
+        }
     }
 }
 
@@ -434,8 +481,21 @@ impl Computers {
         self.remote.get_mut(index)
     }
 
+    /// The other computer known by this key (its own, an alias or a route's).
     pub(crate) fn position(&self, key: &str) -> Option<usize> {
-        self.remote.iter().position(|remote| remote.key == key)
+        self.remote
+            .iter()
+            .position(|remote| remote.key == key)
+            .or_else(|| self.remote.iter().position(|remote| remote.known_as(key)))
+    }
+
+    /// The key of the computer known by `key`, which may be an alias.
+    pub(crate) fn canonical_key(&self, key: &str) -> Option<String> {
+        if key == LOCAL {
+            return Some(LOCAL.into());
+        }
+        self.position(key)
+            .map(|index| self.remote[index].key.clone())
     }
 
     /// The computer with this key or verified device id.
@@ -548,24 +608,42 @@ impl Computers {
     /// (this computer included), keeping the first one's view and drafts. Focus
     /// on a dropped duplicate moves to the kept one. Returns whether any went.
     pub(crate) fn reconcile_identities(&mut self, cx: &App) -> bool {
-        let mut seen = std::collections::HashMap::new();
+        let mut seen: std::collections::HashMap<String, Option<usize>> =
+            std::collections::HashMap::new();
         if let Some(local) = self.local.state.read(cx).local_device_id.clone() {
             seen.insert(local, None);
         }
         let mut selected = self.focused().map(|remote| remote.surface.clone());
         let previous = self.remote.len();
-        self.remote.retain(|remote| {
+        // (dropped index, the earlier one it is the same computer as)
+        let mut merges = Vec::new();
+        for (index, remote) in self.remote.iter().enumerate() {
             let Some(device) = remote.verified_device(cx).map(str::to_owned) else {
-                return true;
+                continue;
             };
-            if let Some(existing) = seen.get(&device) {
-                if selected.as_ref() == Some(&remote.surface) {
-                    selected = existing.clone();
+            match seen.get(&device) {
+                Some(existing) => merges.push((index, *existing)),
+                None => {
+                    seen.insert(device, Some(index));
                 }
-                return false;
             }
-            seen.insert(device, Some(remote.surface.clone()));
-            true
+        }
+        for (index, into) in &merges {
+            if let Some(into) = into {
+                let (head, tail) = self.remote.split_at_mut(*index);
+                head[*into].connection.absorb(&tail[0].connection);
+            }
+            if selected.as_ref() == Some(&self.remote[*index].surface) {
+                selected = into.map(|into| self.remote[into].surface.clone());
+            }
+        }
+        let dropped: std::collections::HashSet<usize> =
+            merges.iter().map(|(index, _)| *index).collect();
+        let mut position = 0;
+        self.remote.retain(|_| {
+            let keep = !dropped.contains(&position);
+            position += 1;
+            keep
         });
         self.focus = selected.and_then(|selected| {
             self.remote
@@ -818,7 +896,74 @@ mod tests {
                     computers.get("unverified", cx).unwrap().id(cx),
                     "unverified"
                 );
+                // Chats saved with the dropped key still reach the kept one.
+                assert_eq!(computers.get("paired-b", cx).unwrap().key, "paired-a");
+                assert_eq!(
+                    computers.canonical_key("paired-b").as_deref(),
+                    Some("paired-a")
+                );
+                assert_eq!(computers.canonical_key("gone"), None);
                 assert!(!computers.reconcile_identities(cx));
+            })
+            .unwrap();
+    }
+
+    /// A paired link and the account route that reach one device become one
+    /// computer with both routes: the link first, the account route last.
+    #[gpui::test]
+    fn a_link_and_the_account_route_to_one_device_merge_their_routes(cx: &mut TestAppContext) {
+        use crate::state::{AccountTarget, RouteTarget};
+        let f = fixture(cx);
+        let authority = zuse_remote::authority::Authority::open(f.boot.data_dir.as_path()).unwrap();
+        let (_, invitation) = authority.create("Saved computer").unwrap();
+        let link = zuse_remote::PairedTarget::new("http://127.0.0.1:1", invitation).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _runtime = runtime.enter();
+        let account = RouteTarget::Account(AccountTarget {
+            controller: engine(),
+            subject: "s".into(),
+            environment: "desk".into(),
+            label: "Desk".into(),
+        });
+        f.window
+            .update(cx, |_, _, cx| {
+                let mut computers = Computers::new(f.local.clone());
+                let first = remote(
+                    "account:s:desk",
+                    Recipe::Routes(ComputerRoutes::single(account.clone())),
+                    &f.boot,
+                    cx,
+                );
+                let second = remote(
+                    "paired-desk",
+                    Recipe::Routes(ComputerRoutes::single(RouteTarget::Paired(link.clone()))),
+                    &f.boot,
+                    cx,
+                );
+                verify(&first.state, "desk", cx);
+                verify(&second.state, "desk", cx);
+                computers.add(first);
+                computers.add(second);
+                assert!(computers.reconcile_identities(cx));
+                assert_eq!(keys(&computers), [LOCAL, "account:s:desk"]);
+                let desk = &computers.remote()[0];
+                let routes = desk.recipe.routes().unwrap();
+                assert_eq!(
+                    routes.keys(),
+                    [RouteTarget::Paired(link.clone()).key(), account.key()],
+                    "the paired link first, the account route last"
+                );
+                assert_eq!(desk.aliases, ["paired-desk"]);
+                assert_eq!(computers.position("paired-desk"), Some(0));
+                assert_eq!(
+                    computers.position(&RouteTarget::Paired(link.clone()).key()),
+                    Some(0),
+                    "pairing the same link again finds the computer"
+                );
+                assert_eq!(routes.expected_device(), Some("desk"));
             })
             .unwrap();
     }
@@ -829,9 +974,9 @@ mod tests {
         let authority = zuse_remote::authority::Authority::open(f.boot.data_dir.as_path()).unwrap();
         let recipe = || {
             let (_, invitation) = authority.create("Saved computer").unwrap();
-            Recipe::Paired(
+            Recipe::Routes(ComputerRoutes::single(crate::state::RouteTarget::Paired(
                 zuse_remote::PairedTarget::new("http://127.0.0.1:1", invitation).unwrap(),
-            )
+            )))
         };
         let root = f.boot.data_dir.clone();
         f.window
@@ -1110,9 +1255,9 @@ mod tests {
         let authority = zuse_remote::authority::Authority::open(f.boot.data_dir.as_path()).unwrap();
         let recipe = || {
             let (_, invitation) = authority.create("Saved computer").unwrap();
-            Recipe::Paired(
+            Recipe::Routes(ComputerRoutes::single(crate::state::RouteTarget::Paired(
                 zuse_remote::PairedTarget::new("http://127.0.0.1:1", invitation).unwrap(),
-            )
+            )))
         };
         let root = f.boot.data_dir.clone();
         let dropped = chrono::Utc::now() - chrono::TimeDelta::minutes(5);

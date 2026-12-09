@@ -82,7 +82,7 @@ impl Shell {
             let card = cx.new(|cx| ChatSharing::new(window, cx));
             self.chat_sharing_events = Some(cx.subscribe(
                 &card,
-                |this, emitting_card, request: &Request, cx| {
+                |_, emitting_card, request: &Request, cx| {
                     let Some(engine) = crate::computers::local_engine(cx) else {
                         emitting_card.update(cx, |card, cx| {
                             card.receive(request.id, Err("Workspace is reconnecting.".into()), cx)

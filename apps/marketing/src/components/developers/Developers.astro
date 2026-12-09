@@ -1,0 +1,74 @@
+---
+import type { WebsiteLocale } from "@/i18n/registry";
+import Base from "@/layouts/Base.astro";
+import { marketingCopy } from "@/lib/copy/marketing-copy";
+import { localizedPath } from "@/lib/localized-pages";
+import { getSEO } from "@/lib/seo";
+import { GITHUB_URL } from "@/lib/site";
+import { openGraphLocale } from "@/lib/website-localization";
+
+/** /developers and its translations: one layout, the copy picked by locale. */
+interface Props {
+	locale: WebsiteLocale;
+}
+
+const { locale } = Astro.props;
+const copy = marketingCopy(locale).developers;
+const seo = getSEO({
+	title: copy.metaTitle,
+	description: copy.metaDescription,
+	path: localizedPath("/developers", locale),
+	alternatesOf: "/developers",
+	keywords: ["Zuse developer resources", "Zuse API", "Zuse OpenAPI", "Zuse MCP server", "Zuse documentation"],
+	...(locale === "en" ? {} : { ogLocale: openGraphLocale(locale) }),
+});
+
+// In the order of DEVELOPERS_EN.resources.
+const HREFS = ["https://docs.zuse.sh", "/openapi.json", "/llms.txt", GITHUB_URL];
+const resources = copy.resources.map((resource, i) => ({ ...resource, href: HREFS[i] }));
+const notes = copy.notes;
+---
+
+<Base seo={seo} lang={locale}>
+	<main class="container-page pt-16 pb-28 md:pt-24">
+		<p class="text-muted text-sm font-medium">{copy.eyebrow}</p>
+		<h1 class="mt-4 text-5xl md:text-[72px]">{copy.title}</h1>
+		<p class="text-ink-2 mt-5 max-w-[52ch] text-lg">
+			{copy.intro}
+		</p>
+
+		<section class="mt-16 grid gap-5 md:grid-cols-2" aria-label={copy.resourcesLabel}>
+			{
+				resources.map((resource) => {
+					const external = resource.href.startsWith("http");
+					return (
+						<a
+							href={resource.href}
+							target={external ? "_blank" : undefined}
+							rel={external ? "noopener noreferrer" : undefined}
+							class="group bg-surface ring-line hover:ring-line-strong flex flex-col rounded-3xl p-7 ring-1 transition-shadow"
+						>
+							<h2 class="text-ink text-2xl font-medium tracking-tight">{resource.title}</h2>
+							<p class="text-ink-2 mt-3 text-[15px] leading-relaxed">{resource.description}</p>
+							<span class="text-ink mt-8 inline-flex items-center gap-1.5 text-sm font-medium group-hover:underline group-hover:underline-offset-4">
+								{resource.label}
+								<span aria-hidden="true">{external ? "↗" : "→"}</span>
+							</span>
+						</a>
+					);
+				})
+			}
+		</section>
+
+		<section class="border-line mt-20 grid gap-10 border-t pt-12 md:grid-cols-3" aria-label={copy.notesLabel}>
+			{
+				notes.map((note) => (
+					<div>
+						<h2 class="text-ink text-xl font-medium tracking-tight">{note.title}</h2>
+						<p class="text-ink-2 mt-3 text-[15px] leading-relaxed">{note.body}</p>
+					</div>
+				))
+			}
+		</section>
+	</main>
+</Base>

@@ -1,8 +1,14 @@
-//! Settings that live on a computer (its agents and plugins) name the
-//! computer they edit. With more than one computer, a picker above the page
-//! chooses one, or "All computers": an explicit edit of every connected
-//! computer, while offline ones keep their values. App preferences stay on
-//! this device and show no picker.
+//! Settings that live on a computer (its providers and agent updates,
+//! accounts, plugins and archived chats) name the computer they edit. With
+//! more than one computer, one "Settings for" selector at the top of
+//! Settings chooses it for every such page. It starts on the computer of the
+//! chat in front (else this computer) each time Settings opens. "All
+//! computers" is an explicit edit of every connected computer, while offline
+//! ones keep their values; a control whose value differs between them shows
+//! "Mixed". Pages whose values cannot be shared (sign-ins, plugin
+//! connections, archived chats) ask for one computer instead. A picked
+//! computer that is offline says so and is never swapped for another. App
+//! preferences stay on this device and show no scope.
 use super::*;
 use crate::computers::LOCAL;
 
@@ -15,6 +21,41 @@ pub(super) enum SettingsTarget {
     All,
     #[default]
     This,
+}
+
+/// Where Settings starts: the computer of the chat in front, else this one.
+pub(super) fn default_target(front: Option<&str>) -> SettingsTarget {
+    match front {
+        Some(key) if key != LOCAL => SettingsTarget::One(key.to_owned()),
+        _ => SettingsTarget::This,
+    }
+}
+
+/// What a computer settings page shows for the selected scope.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Scope {
+    /// The page of this computer, with edits also sent to these others.
+    Edit { shown: String, also: Vec<String> },
+    /// The picked computer is offline: say so, edit nothing.
+    Offline(String),
+    /// "All computers" on a page edited one computer at a time.
+    PickOne,
+}
+
+/// The scope a page with `bulk` editing (or not) shows for `target`.
+pub(super) fn scope(target: &SettingsTarget, computers: &[SettingsComputer], bulk: bool) -> Scope {
+    if *target == SettingsTarget::All && !bulk {
+        return Scope::PickOne;
+    }
+    if let Some(key) = target.key()
+        && let Some(computer) = computers.iter().find(|computer| computer.key == key)
+        && !computer.online
+        && computers.len() > 1
+    {
+        return Scope::Offline(computer.label.clone());
+    }
+    let (shown, also) = edits(target, computers);
+    Scope::Edit { shown, also }
 }
 
 impl SettingsTarget {
@@ -62,6 +103,11 @@ pub(super) fn options(
     options
 }
 
+/// Whether a computer settings page can send one edit to several computers.
+pub(super) fn bulk_edits(section: SettingsSection) -> bool {
+    section == SettingsSection::Harnesses
+}
+
 /// The computer whose page shows, and the others an edit also goes to.
 /// "All computers" shows the first connected one (this computer when it
 /// is) and sends each edit to the rest of the connected ones; a computer
@@ -92,7 +138,72 @@ impl Shell {
     pub(super) fn settings_live_on_computer(section: SettingsSection) -> bool {
         matches!(
             section,
-            SettingsSection::Harnesses | SettingsSection::Plugins
+            SettingsSection::Harnesses
+                | SettingsSection::Plugins
+                | SettingsSection::Agents
+                | SettingsSection::Archived
+        )
+    }
+
+    /// Settings open on the computer of the chat in front.
+    pub(super) fn reset_settings_target(&mut self) {
+        let front = self.computers.focused().map(|remote| remote.key.clone());
+        self.settings_target = default_target(front.as_deref());
+    }
+
+    /// What `section` shows for the selected scope.
+    pub(super) fn settings_scope(&self, section: SettingsSection, cx: &App) -> Scope {
+        scope(
+            &self.settings_target,
+            &self.settings_computers(cx),
+            bulk_edits(section),
+        )
+    }
+
+    /// In place of a computer page that cannot show: its computer is offline,
+    /// or "All computers" is picked for a page edited one at a time.
+    pub(super) fn render_settings_scope_note(
+        &self,
+        section: SettingsSection,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        let theme = Theme::of(cx).for_settings_surface();
+        let (title, body) = match self.settings_scope(section, cx) {
+            Scope::Edit { .. } => return None,
+            Scope::Offline(label) => (
+                format!("{label} is offline"),
+                "Its settings show here when it is back. Nothing changes on it meanwhile."
+                    .to_owned(),
+            ),
+            Scope::PickOne => (
+                "Pick one computer".to_owned(),
+                "These settings are kept on each computer separately. Choose one in Settings for."
+                    .to_owned(),
+            ),
+        };
+        Some(
+            div()
+                .id("settings-scope-note")
+                .debug_selector(|| "settings-scope-note".into())
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_size(crate::typography::text_sm())
+                        .text_color(theme.text)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(crate::typography::text_xs())
+                        .text_color(theme.text_muted)
+                        .child(body),
+                )
+                .into_any_element(),
         )
     }
 
@@ -122,7 +233,7 @@ impl Shell {
             .collect()
     }
 
-    fn computer_state(&self, key: &str) -> Option<Entity<AppState>> {
+    pub(super) fn computer_state(&self, key: &str) -> Option<Entity<AppState>> {
         self.computers
             .iter()
             .find(|computer| computer.key == key)
@@ -163,7 +274,47 @@ impl Shell {
         let Some(page) = page else {
             return Empty.into_any_element();
         };
-        page.update(cx, |page, _| page.set_also(also));
+        page.update(cx, |page, cx| page.set_also(also, cx));
+        page.into_any_element()
+    }
+
+    /// The Accounts page for the picked computer.
+    pub(super) fn computer_accounts_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let (shown, _) = self.settings_states(cx);
+        let page = if shown == LOCAL {
+            let state = self.state.clone();
+            self.accounts_page
+                .get_or_insert_with(|| cx.new(|cx| AccountsPage::new(state, cx)))
+                .clone()
+        } else {
+            let Some(state) = self.computer_state(&shown) else {
+                return Empty.into_any_element();
+            };
+            self.computer_accounts
+                .entry(shown)
+                .or_insert_with(|| cx.new(|cx| AccountsPage::new(state, cx)))
+                .clone()
+        };
+        page.into_any_element()
+    }
+
+    /// The archived chats of the picked computer.
+    pub(super) fn computer_archived_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let (shown, _) = self.settings_states(cx);
+        let page = if shown == LOCAL {
+            let state = self.state.clone();
+            self.archived_page
+                .get_or_insert_with(|| cx.new(|cx| ArchivedPage::new(state, cx)))
+                .clone()
+        } else {
+            let Some(state) = self.computer_state(&shown) else {
+                return Empty.into_any_element();
+            };
+            self.computer_archived
+                .entry(shown)
+                .or_insert_with(|| cx.new(|cx| ArchivedPage::new(state, cx)))
+                .clone()
+        };
         page.into_any_element()
     }
 
@@ -184,23 +335,18 @@ impl Shell {
         }
     }
 
-    /// "Applies to" above a computer's settings page, with more than one
-    /// computer.
+    /// The one "Settings for" selector, at the top of every page whose values
+    /// live on a computer, once there is more than one computer.
     pub(super) fn render_settings_computer_picker(
         &mut self,
         section: SettingsSection,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        // App preferences live on this device: no scope shows on them.
         if !Self::settings_live_on_computer(section) {
             return None;
         }
-        // Providers switches go to every connected computer; plugins are
-        // edited one computer at a time.
-        let all = section == SettingsSection::Harnesses;
-        if !all && self.settings_target == SettingsTarget::All {
-            self.settings_target = SettingsTarget::This;
-        }
-        let options = options(&self.settings_computers(cx), all);
+        let options = options(&self.settings_computers(cx), true);
         if options.is_empty() {
             return None;
         }
@@ -215,7 +361,7 @@ impl Shell {
             .collect();
         let select = settings::widgets::select(
             "settings-computer",
-            "Applies to",
+            "Settings for",
             &theme,
             |this: &mut Shell| &mut this.settings_computer_select,
         )
@@ -318,5 +464,72 @@ mod tests {
                 .iter()
                 .any(|(target, _, _)| *target == SettingsTarget::All)
         );
+    }
+
+    #[test]
+    fn settings_start_on_the_computer_of_the_chat_in_front() {
+        assert_eq!(default_target(None), SettingsTarget::This);
+        assert_eq!(default_target(Some(LOCAL)), SettingsTarget::This);
+        assert_eq!(
+            default_target(Some("desk")),
+            SettingsTarget::One("desk".into())
+        );
+    }
+
+    #[test]
+    fn an_offline_computer_says_so_and_nothing_stands_in() {
+        let computers = [
+            computer(LOCAL, true),
+            computer("desk", true),
+            computer("laptop", false),
+        ];
+        assert_eq!(
+            scope(&SettingsTarget::One("laptop".into()), &computers, true),
+            Scope::Offline("laptop".into())
+        );
+        assert_eq!(
+            scope(&SettingsTarget::One("desk".into()), &computers, false),
+            Scope::Edit {
+                shown: "desk".into(),
+                also: vec![]
+            }
+        );
+        // "All computers" edits the connected ones; offline ones keep theirs.
+        assert_eq!(
+            scope(&SettingsTarget::All, &computers, true),
+            Scope::Edit {
+                shown: LOCAL.into(),
+                also: vec!["desk".into()]
+            }
+        );
+        // A page kept per computer asks for one instead of guessing.
+        assert_eq!(
+            scope(&SettingsTarget::All, &computers, false),
+            Scope::PickOne
+        );
+        assert!(bulk_edits(SettingsSection::Harnesses));
+        assert!(!bulk_edits(SettingsSection::Plugins));
+    }
+
+    #[test]
+    fn app_preferences_show_no_scope() {
+        for section in [
+            SettingsSection::General,
+            SettingsSection::Appearance,
+            SettingsSection::Shortcuts,
+            SettingsSection::Notifications,
+            SettingsSection::Voice,
+            SettingsSection::Files,
+        ] {
+            assert!(!Shell::settings_live_on_computer(section), "{section:?}");
+        }
+        for section in [
+            SettingsSection::Harnesses,
+            SettingsSection::Plugins,
+            SettingsSection::Agents,
+            SettingsSection::Archived,
+        ] {
+            assert!(Shell::settings_live_on_computer(section), "{section:?}");
+        }
     }
 }

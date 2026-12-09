@@ -1,11 +1,13 @@
 //! New file / new folder from the Files header: an inline name field at the
-//! top of the tree. The workspace service has no create call, so this works
+//! top of the tree. The entry goes into the selected folder (or the selected
+//! file's folder), else the workspace root. The workspace service has no create call, so this works
 //! on a workspace on this computer and writes through the local filesystem;
 //! the tree's watch then picks the new entry up.
 use super::*;
 use crate::theme::Theme;
 use gpui::{AnyElement, Focusable, KeyDownEvent, MouseButton};
 use gpui_base::input::{Input, InputEvent, InputState};
+use zuse_protocol::WorkspaceEntryKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CreateKind {
@@ -16,6 +18,8 @@ pub(super) enum CreateKind {
 pub(super) struct TreeCreate {
     pub kind: CreateKind,
     pub input: Entity<InputState>,
+    /// The workspace-relative folder the entry goes into; empty for the root.
+    pub parent: String,
     submitted: bool,
     _events: Subscription,
 }
@@ -64,7 +68,28 @@ fn create_entry(path: &std::path::Path, kind: CreateKind) -> Result<(), String> 
     }
 }
 
+/// `name` under the workspace-relative folder `parent` (empty: the root).
+fn joined_path(parent: &str, name: &str) -> String {
+    if parent.is_empty() {
+        name.to_string()
+    } else {
+        format!("{parent}/{name}")
+    }
+}
+
 impl FilesSurface {
+    /// Where a new entry goes: the selected folder, the selected file's
+    /// folder, or the root when nothing is selected.
+    fn create_parent(&self) -> String {
+        let Some(selected) = self.tree.selected() else {
+            return String::new();
+        };
+        match self.tree.node(selected) {
+            Some(node) if node.entry.kind == WorkspaceEntryKind::Directory => selected.to_string(),
+            _ => super::model::parent_path(selected).unwrap_or_default(),
+        }
+    }
+
     /// Whether the header's create buttons can work here.
     pub(super) fn can_create_entries(&self) -> bool {
         self.request_context.as_ref().is_some_and(|context| {
@@ -106,9 +131,11 @@ impl FilesSurface {
         });
         let focus = input.focus_handle(cx);
         self.mutation_error = None;
+        let parent = self.create_parent();
         self.tree_create = Some(TreeCreate {
             kind,
             input,
+            parent,
             submitted: false,
             _events: events,
         });
@@ -124,9 +151,10 @@ impl FilesSurface {
             return;
         }
         let kind = create.kind;
+        let parent = create.parent.clone();
         let name = create.input.read(cx).value().to_string();
         let relative = match created_path(&name) {
-            Ok(relative) => relative,
+            Ok(relative) => joined_path(&parent, &relative),
             Err(message) => {
                 self.report_mutation_error(message.into(), cx);
                 return;
@@ -153,6 +181,14 @@ impl FilesSurface {
                     Ok(()) => {
                         this.refresh(cx);
                         this.tree_focus.focus(window, cx);
+                        // Search results would hide the new entry.
+                        this.search.update(cx, |search, cx| search.set_text("", cx));
+                        // Expand down to the new entry and select it.
+                        this.reveal_path(
+                            relative.clone(),
+                            super::search::RevealIntent::SynchronizeSelection,
+                            cx,
+                        );
                         if kind == CreateKind::File {
                             cx.emit(FilesEvent::OpenFile(relative));
                         }
@@ -177,35 +213,37 @@ impl FilesSurface {
             CreateKind::File => crate::file_icons::FileIconIdentity::file("untitled"),
             CreateKind::Folder => crate::file_icons::FileIconIdentity::directory("untitled", false),
         };
+        // The folder it lands in, as a muted prefix: `content/` + name.
+        let prefix = (!create.parent.is_empty()).then(|| {
+            let folder = create
+                .parent
+                .rsplit('/')
+                .next()
+                .unwrap_or(&create.parent)
+                .to_string();
+            div()
+                .flex_none()
+                .max_w(px(120.))
+                .truncate()
+                .text_color(theme.text_faint)
+                .child(SharedString::from(format!("{folder}/")))
+        });
+        // The Files search row's field: the same inset, fill, corners and
+        // type, with the entry's icon where search has its magnifier.
         Some(
             div()
                 .flex_none()
-                .h(px(28.))
+                .w_full()
                 .px(px(8.))
+                .pb(px(6.))
                 .flex()
                 .items_center()
-                .gap(px(6.))
                 .child(
-                    crate::file_icons::icon(identity, theme.appearance)
-                        .size(px(16.))
-                        .flex_none(),
-                )
-                .child(
-                    div()
+                    crate::surface_chrome::input()
                         .id("tree-create-input")
                         .debug_selector(|| "tree-create-input".into())
-                        .flex_1()
-                        .min_w_0()
-                        .h(px(23.))
-                        .px(px(4.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(4.))
-                        .border_1()
-                        .border_color(theme.accent)
-                        .bg(theme.input_glass_bg())
+                        .overflow_hidden()
                         .font_family(theme.font_sans.clone())
-                        .text_size(px(12.))
                         .text_color(theme.text)
                         .cursor_text()
                         .occlude()
@@ -221,7 +259,19 @@ impl FilesSurface {
                                 cx.stop_propagation();
                             }
                         }))
-                        .child(Input::new(&create.input)),
+                        .child(
+                            crate::file_icons::icon(identity, theme.appearance)
+                                .size(px(12.))
+                                .flex_none(),
+                        )
+                        .children(prefix)
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .overflow_hidden()
+                                .child(Input::new(&create.input)),
+                        ),
                 )
                 .into_any_element(),
         )

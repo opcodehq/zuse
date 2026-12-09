@@ -69,7 +69,7 @@ fn unreachable_error(error: &anyhow::Error) -> bool {
 fn targets_remote_computer(config: &EngineBootConfig) -> bool {
     matches!(
         config.target,
-        Some(RemoteTarget::Paired(_) | RemoteTarget::Account(_))
+        Some(RemoteTarget::Paired(_) | RemoteTarget::Account(_) | RemoteTarget::Routes(_))
     )
 }
 
@@ -127,7 +127,7 @@ pub use cloud_plan::CloudAccess;
 pub(crate) use cloud_sidebar::{CloudArchive, CloudChatActivity, CloudLiveActivity, ProjectLabels};
 pub(crate) use pull_request_route::{PullRequestRoute, observe_pull_request_routes};
 mod remote_connection;
-pub use account_connection::{AccountTarget, RemoteTarget};
+pub use account_connection::{AccountTarget, ComputerRoutes, RemoteTarget, RouteTarget};
 
 /// Everything needed to reach (or start) an engine.
 #[derive(Debug, Clone)]
@@ -514,9 +514,11 @@ impl EngineHandle {
         if let Some(target) = config.target {
             return match target {
                 RemoteTarget::Cloud(target) => cloud_connection::bootstrap(target).await,
-                RemoteTarget::Account(target) => account_connection::bootstrap(target).await,
-                RemoteTarget::Paired(target) => {
-                    remote_connection::paired(target, &config.data_dir).await
+                // Every other computer has one connection owner over its
+                // ordered routes, a single route included.
+                computer => {
+                    let routes = computer.routes().unwrap_or_default();
+                    remote_connection::routes::connect(routes, &config.data_dir).await
                 }
             };
         }
@@ -3477,7 +3479,7 @@ impl AppState {
     pub fn visible_chats(&self) -> impl Iterator<Item = &Chat> {
         self.chats
             .iter()
-            .filter(|c| !c.archived && c.is_top_level())
+            .filter(|c| !c.archived && c.is_top_level() && !self.chat_continues_elsewhere(&c.id))
     }
 
     pub(crate) fn restore_composer_target(
@@ -4010,6 +4012,26 @@ impl AppState {
     /// it continues elsewhere and takes no messages here.
     pub(crate) fn chat_moved(&self, chat: &str) -> Option<&zuse_protocol::handoff::LocalMove> {
         self.chat_moves.get(chat).and_then(Option::as_ref)
+    }
+
+    /// A chat of this computer whose move finished: the chat it moved into
+    /// (the cloud chat, or the chat that came back) is its row now, so the
+    /// sidebar lists the chat once, where it continues.
+    pub(crate) fn chat_continues_elsewhere(&self, chat: &str) -> bool {
+        self.chat_moved(chat).is_some_and(|entry| {
+            !entry.moving && (entry.returned_chat_id.is_some() || !entry.workspace_id.is_empty())
+        })
+    }
+
+    /// Whether the cloud chat of `workspace` is a chat of this computer that
+    /// is still moving there, or that moved back again: until the move
+    /// finishes, and after it returns, the chat here stands for it.
+    pub(crate) fn cloud_chat_shown_here(&self, workspace: &str) -> bool {
+        !workspace.is_empty()
+            && self.chat_moves.values().flatten().any(|entry| {
+                entry.workspace_id == workspace
+                    && (entry.moving || entry.returned_chat_id.is_some())
+            })
     }
 
     pub fn selected_chat_row(&self) -> Option<&Chat> {

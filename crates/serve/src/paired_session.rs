@@ -240,7 +240,7 @@ pub(super) async fn run<R, W, E>(
         _ = takeover.cancelled() => { channel.close(); return; }
         guard = live.exchange.lock() => guard,
     };
-    let compress = request.caps.iter().any(|cap| cap == session::CAP_LZ4);
+    let codec = session::Codec::negotiate(&request.caps);
     let (received, replay) = {
         let mut resume = live.resume();
         let replay = if resumed {
@@ -262,11 +262,7 @@ pub(super) async fn run<R, W, E>(
         session: live.id.clone(),
         resumed,
         received,
-        caps: if compress {
-            vec![session::CAP_LZ4.into()]
-        } else {
-            vec![]
-        },
+        caps: codec.as_caps(),
         engine_info: engine_info(&server).await,
         routes: routes.borrow_and_update().clone(),
     };
@@ -297,7 +293,7 @@ pub(super) async fn run<R, W, E>(
                 },
                 data = out_rx.recv(), if can_send => {
                     let Some(data) = data else { return Ok::<_, ()>(()); };
-                    let wire = session::encode_message(data.as_bytes(), compress);
+                    let wire = session::encode_message_with_codec(data.as_bytes(), codec);
                     live.resume().record_sent(wire.clone());
                     encrypted(&mut channel, &mut writer, &wire).await?;
                 },

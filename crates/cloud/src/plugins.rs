@@ -461,11 +461,11 @@ impl PluginControl {
             .await?;
         sqlx::raw_sql(MIGRATION).execute(pool).await?;
         sqlx::raw_sql(include_str!(
-            "../migrations/0083_workspace_plugin_sharing.sql"
+            "../migrations/0084_workspace_plugin_sharing.sql"
         ))
         .execute(pool)
         .await?;
-        sqlx::raw_sql(include_str!("../migrations/0080_plugin_revocations.sql"))
+        sqlx::raw_sql(include_str!("../migrations/0081_plugin_revocations.sql"))
             .execute(pool)
             .await?;
         sqlx::raw_sql(WAKEUPS_MIGRATION).execute(pool).await?;

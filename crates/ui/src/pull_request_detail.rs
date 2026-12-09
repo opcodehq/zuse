@@ -176,7 +176,7 @@ pub(crate) fn repair_prompt(
         PullRequestRepair::Conflicts => handoff::Handoff::ResolveConflicts,
         PullRequestRepair::Review => handoff::Handoff::Review,
     };
-    handoff::prompt(kind, detail, url, handoff::VerificationPlatform::Relevant)
+    handoff::prompt(kind, detail, url)
 }
 
 impl PullRequestRepair {
@@ -755,7 +755,6 @@ pub struct PullRequestDetailPage {
     diagram_worker: Option<Task<()>>,
     /// The diagram behind the open lightbox, whose raster is released on close.
     diagram_zoom: Option<crate::image_media::MediaImage>,
-    agent_expanded: bool,
     description_expanded: bool,
     /// The last merge or ready-for-review outcome, kept until the next one.
     update_notice: Option<String>,
@@ -812,10 +811,6 @@ pub struct PullRequestDetailPage {
     submission: Option<Entity<CommentSubmission>>,
     submission_subscription: Option<Subscription>,
     comment_error: Option<String>,
-    verification_platform: handoff::VerificationPlatform,
-    handoff_task: Option<Task<()>>,
-    handoff_error: Option<String>,
-    handoff_device: Option<String>,
     mention_token: Option<crate::composer::MentionToken>,
     mention_choices: Vec<interactions::MentionChoice>,
     mention_index: usize,
@@ -906,7 +901,6 @@ impl PullRequestDetailPage {
             diagrams: Rc::default(),
             diagram_worker: None,
             diagram_zoom: None,
-            agent_expanded: false,
             // A description reads in full until its reader folds it.
             description_expanded: true,
             update_notice: None,
@@ -968,10 +962,6 @@ impl PullRequestDetailPage {
             submission: None,
             submission_subscription: None,
             comment_error: None,
-            verification_platform: handoff::VerificationPlatform::Relevant,
-            handoff_task: None,
-            handoff_error: None,
-            handoff_device: None,
             mention_token: None,
             mention_choices: Vec::new(),
             mention_index: 0,

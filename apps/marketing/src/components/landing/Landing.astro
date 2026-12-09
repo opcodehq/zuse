@@ -111,7 +111,7 @@ const repoPath = GITHUB_URL.replace(/^https?:\/\//, "");
 			<a href={DOCS_START_URL} class="text-ink mt-5 inline-flex items-center gap-1.5 text-[15px] font-medium hover:underline hover:underline-offset-4">
 				{t.quickstart} <span aria-hidden="true">→</span>
 			</a>
-			<div class="wf-panel mt-12 p-5 md:p-10">
+			<div class="wk-panel mt-12">
 				<Workflow client:visible />
 			</div>
 		</section>
@@ -149,13 +149,17 @@ const repoPath = GITHUB_URL.replace(/^https?:\/\//, "");
 				<h2 id="why-heading" class="max-w-[16ch] text-4xl md:text-[56px]">{t.pillarsTitle}</h2>
 				<p class="text-ink-2 max-w-[44ch] text-lg md:justify-self-end">{t.pillarsBody}</p>
 			</div>
-			<div class="mt-12 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+			<div class="tiles tiles-4 mt-12">
 				{
 					pillars.map((pillar, i) => (
-						<div class="pillar pillar-art-card">
-							<div class="pillar-art" aria-hidden="true">
+						<div class="tile pillar">
+							<div class="tile-copy">
+								<h3>{pillar.title}</h3>
+								<p>{pillar.body}</p>
+							</div>
+							<div class="tile-art pillar-art" aria-hidden="true">
 								{i === 0 && (
-									<div class="pa-term">
+									<div class="pa-term fill">
 										<span><b>$</b> git clone {repoPath}</span>
 										<span class="pa-dim">Cloning into 'zuse'…</span>
 										<span class="pa-ok">LICENSE · AGPL-3.0</span>
@@ -163,32 +167,30 @@ const repoPath = GITHUB_URL.replace(/^https?:\/\//, "");
 								)}
 								{i === 1 && (
 									<div class="pa-receipt">
-										<span><Brand name="claude" size={12} />Claude Max<em>✓</em></span>
-										<span><Brand name="codex" size={12} />ChatGPT Pro<em>✓</em></span>
-										<span class="pa-total"><ZuseMark size={11} />Zuse<em>+0%</em></span>
+										<span class="fill"><Brand name="claude" size={14} />Claude Max<em>Your plan</em></span>
+										<span class="fill"><Brand name="codex" size={14} />ChatGPT Pro<em>Your plan</em></span>
+										<span class="fill" data-lit><ZuseMark size={13} />Zuse markup<em>$0</em></span>
 									</div>
 								)}
 								{i === 2 && (
 									<div class="pa-tree">
-										<span><b>main</b></span>
-										<span>├─ zuse/fix-login<em>worktree</em></span>
-										<span>├─ zuse/dark-tokens<em>worktree</em></span>
-										<span>└─ zuse/billing-v2<em class="pa-vm">cloud VM</em></span>
+										<span class="pa-root">main</span>
+										<span class="fill">zuse/fix-login<em>worktree</em></span>
+										<span class="fill">zuse/dark-tokens<em>worktree</em></span>
+										<span class="fill" data-lit>zuse/billing-v2<em>cloud</em></span>
 									</div>
 								)}
 								{i === 3 && (
 									<div class="pa-platforms">
-										<span>macOS</span>
-										<span>Windows</span>
-										<span>Linux</span>
-										<span>Web</span>
-										<span>iOS</span>
-										<span>Android</span>
+										<span class="fill">macOS</span>
+										<span class="fill">Windows</span>
+										<span class="fill">Linux</span>
+										<span class="fill">Web</span>
+										<span class="fill">iOS</span>
+										<span class="fill">Android</span>
 									</div>
 								)}
 							</div>
-							<h3 class="text-ink mt-4 text-[17px] font-medium tracking-tight">{pillar.title}</h3>
-							<p class="text-ink-2 mt-1.5 text-[14px] leading-relaxed">{pillar.body}</p>
 						</div>
 					))
 				}
