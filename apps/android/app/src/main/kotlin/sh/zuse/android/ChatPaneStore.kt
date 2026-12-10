@@ -31,6 +31,15 @@ class ChatPaneStore(
         get() = preferences.getBoolean(HINT, false)
         set(value) = preferences.edit().putBoolean(HINT, value).apply()
 
+    /** Chats zoomed out to their pane cards. */
+    private val overview = mutableStateListOf<String>()
+
+    fun isOverview(chat: String): Boolean = chat in overview
+
+    fun setOverview(chat: String, on: Boolean) {
+        if (on && chat !in overview) overview.add(chat) else if (!on) overview.remove(chat)
+    }
+
     fun deck(chat: String): ChatPaneDeck = archive.deck(chat)
 
     fun focus(chat: String, page: String) = update(chat) { it.focus(page) }

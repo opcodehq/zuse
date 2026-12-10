@@ -163,6 +163,8 @@ data class PendingMessage(
     val rejected: String? = null,
     /** Written while the agent was working: it waits in the chat's queue for the turn to end. */
     val followUp: Boolean = false,
+    /** The reasoning level and other model settings picked in the chat for this message. */
+    val modelOptions: Map<String, String>? = null,
 ) {
     val payload
         get() =
@@ -170,6 +172,10 @@ data class PendingMessage(
                 "sessionId" to sessionId.json(),
                 "commandId" to id.json(),
                 "clientMessageId" to messageId.json(),
+                "modelOptions" to
+                    modelOptions?.takeIf { it.isNotEmpty() }?.let { options ->
+                        JsonObject(options.mapValues { it.value.json() })
+                    },
                 "input" to
                     obj(
                         "text" to text.json(),

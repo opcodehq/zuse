@@ -249,6 +249,7 @@ fun CloudLaunchPane(
                             )
                             .joinToString(" · "),
                         !locked && cloud.catalog.isNotEmpty(),
+                        provider = agent,
                     ) {
                         sheet = "model"
                     }

@@ -274,6 +274,16 @@ object TranscriptTimeline {
         return total.takeIf { it > 0 }
     }
 
+    /**
+     * When the last turn began, for "Working for 12s": its earliest timed step, or the message that
+     * started it.
+     */
+    fun turnStart(groups: List<TranscriptGroup>): Long? {
+        val first = groups.indexOfLast { startsTurn(it.rows[0].message) }
+        val work = groups.drop(first + 1).flatMap { it.rows }.mapNotNull { date(it.message) }.minOrNull()
+        return work ?: groups.getOrNull(first)?.rows?.firstOrNull()?.let { date(it.message) }
+    }
+
     private fun date(message: Message): Long? =
         message.content.long("_createdAt")
             ?: message.createdAt.takeIf { it.isNotEmpty() }?.let {

@@ -1230,6 +1230,7 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
                         }
                     val lastGroup = groups.lastOrNull()
                     val lastUser = groups.indexOfLast { TranscriptTimeline.startsTurn(it.rows[0].message) }
+                    val turnStart = TranscriptTimeline.turnStart(groups)
                     items(
                         entries.asReversed(),
                         key = { it.id },
@@ -1271,6 +1272,8 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
                                 live =
                                     group.hasRunningTool ||
                                         (workspace.activeTurnId != null && group == lastGroup),
+                                client = workspace.paneClient,
+                                since = turnStart.takeIf { groups.indexOf(group) > lastUser },
                             )
                             return@items
                         }

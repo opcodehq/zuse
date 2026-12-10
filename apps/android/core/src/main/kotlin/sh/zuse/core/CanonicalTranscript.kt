@@ -6,6 +6,8 @@ import kotlinx.serialization.json.*
 class CanonicalTranscript {
     private var entries = linkedMapOf<String, JsonElement>()
     private var initialized = false
+    /** The host sends finished tool calls in short, as asked with `summarizeSteps`. */
+    private var stepsSummarized = false
     private var renderedSession: String? = null
     private val rendered = HashMap<String, Triple<JsonElement, String?, List<Message>>>()
 
@@ -55,53 +57,11 @@ class CanonicalTranscript {
                     val content =
                         when (kind) {
                             "tool" -> {
-                                val call = part.field("call")
-                                val label =
-                                    when (call.text("kind")) {
-                                        "exec" -> "Run command"
-                                        "readFile" -> "Read file"
-                                        "writeFile" -> "Write file"
-                                        "editFile",
-                                        "applyPatch" -> "Edit file"
-                                        "search" -> "Search files"
-                                        "glob" -> "Find files"
-                                        "webFetch" -> "Read website"
-                                        "webSearch" -> "Search web"
-                                        "todo" -> "Update tasks"
-                                        "mcp" ->
-                                            listOfNotNull(call.text("server"), call.text("tool"))
-                                                .joinToString(" · ")
-                                        else -> call.text("name") ?: "Tool"
-                                    }
-                                obj(
-                                    "_tag" to "tool_use".json(),
-                                    "tool" to label.json(),
-                                    "input" to call,
-                                    "output" to part.field("output"),
-                                    "text" to
-                                        listOfNotNull(
-                                                call.text("command"),
-                                                call.text("path"),
-                                                call.text("pattern"),
-                                                call.text("url"),
-                                                call.text("query"),
-                                                part.text("output"),
-                                            )
-                                            .joinToString("\n")
-                                            .ifEmpty { call.toString() }
-                                            .json(),
-                                    "resolved" to part.field("resolved"),
-                                    "isError" to part.field("isError"),
-                                    "subagentStatus" to part.field("subagentStatus").takeIf { it != JsonNull },
-                                    "subagentRef" to part.field("subagentRef").takeIf { it != JsonNull },
-                                    "subagentTail" to part.field("subagentTail").takeIf { it != JsonNull },
-                                    "_agent" to agent?.json(),
-                                    "diffStats" to part.field("diffStats").takeIf { it != JsonNull },
-                                    "diff" to part.field("diff").takeIf { it != JsonNull },
-                                    "diffRef" to part.field("diffRef").takeIf { it != JsonNull },
-                                    "outputRef" to part.field("outputRef").takeIf { it != JsonNull },
-                                    "outputBytes" to part.field("outputBytes").takeIf { it != JsonNull },
-                                )
+                                val body = toolContent(part, agent)
+                                // Only what names a finished step came; the rest loads when opened.
+                                if (stepsSummarized && isSummary(part))
+                                    JsonObject(body + ("_summarized" to true.json()))
+                                else body
                             }
                             "error" -> obj("_tag" to "error".json(), "message" to part.field("message"))
                             else -> JsonObject(part.jsonObject + ("_tag" to kind.json()))
@@ -183,8 +143,94 @@ class CanonicalTranscript {
             }
             require(next.size.toLong() == update.long("count")) { "Transcript count mismatch" }
         }
+        if (!initialized) stepsSummarized = update.flag("stepsSummarized")
         entries = next
         initialized = true
         return next.values.toList()
+    }
+
+    companion object {
+        /** Nothing on this finished step but what names it. A host sends some in full all the same. */
+        private fun isSummary(part: JsonElement): Boolean {
+            val call = part.field("call")
+            return part.flag("resolved") &&
+                part.text("subagentStatus") != "running" &&
+                part.text("output") == null &&
+                call.field("input") == JsonNull &&
+                call.array("items").none { !it.text("text").isNullOrEmpty() }
+        }
+
+        /** A tool part as the transcript reads it. */
+        fun toolContent(part: JsonElement, agent: String?): JsonObject {
+            val call = part.field("call")
+            val label =
+                when (call.text("kind")) {
+                    "exec" -> "Run command"
+                    "readFile" -> "Read file"
+                    "writeFile" -> "Write file"
+                    "editFile",
+                    "applyPatch" -> "Edit file"
+                    "search" -> "Search files"
+                    "glob" -> "Find files"
+                    "webFetch" -> "Read website"
+                    "webSearch" -> "Search web"
+                    "todo" -> "Update tasks"
+                    "mcp" -> listOfNotNull(call.text("server"), call.text("tool")).joinToString(" · ")
+                    else -> call.text("name") ?: "Tool"
+                }
+            return obj(
+                "_tag" to "tool_use".json(),
+                "tool" to label.json(),
+                "input" to call,
+                "output" to part.field("output"),
+                "text" to
+                    listOfNotNull(
+                            call.text("command"),
+                            call.text("path"),
+                            call.text("pattern"),
+                            call.text("url"),
+                            call.text("query"),
+                            part.text("output"),
+                        )
+                        .joinToString("\n")
+                        .ifEmpty { call.toString() }
+                        .json(),
+                "resolved" to part.field("resolved"),
+                "isError" to part.field("isError"),
+                "subagentStatus" to part.field("subagentStatus").takeIf { it != JsonNull },
+                "subagentRef" to part.field("subagentRef").takeIf { it != JsonNull },
+                "subagentTail" to part.field("subagentTail").takeIf { it != JsonNull },
+                "_agent" to agent?.json(),
+                "diffStats" to part.field("diffStats").takeIf { it != JsonNull },
+                "diff" to part.field("diff").takeIf { it != JsonNull },
+                "diffRef" to part.field("diffRef").takeIf { it != JsonNull },
+                "outputRef" to part.field("outputRef").takeIf { it != JsonNull },
+                "outputBytes" to part.field("outputBytes").takeIf { it != JsonNull },
+            )
+        }
+    }
+}
+
+/** One part of a message in full, from a host that sent it in short. */
+object MessagePart {
+    suspend fun read(message: Message, rpc: RpcClient): JsonElement {
+        val entry = message.content.text("_entryId")
+        val part = entry?.let { message.id.removePrefix("$it:").takeIf { id -> id != message.id } }
+        if (entry == null || part == null) throw ClientException("This step can’t be opened.")
+        val reply =
+            rpc.call(
+                "ReadMessagePart",
+                obj("chatId" to message.sessionId.json(), "entryId" to entry.json(), "partId" to part.json()),
+            )
+        if (reply.text("kind") != "tool" || reply.text("id") != part)
+            throw ClientException("The host sent an unreadable step.")
+        return reply
+    }
+
+    /** [message] with everything its host has on it, once [part] has been read. */
+    fun detailed(message: Message, part: JsonElement): Message {
+        val content = message.content as? JsonObject ?: return message
+        val full = CanonicalTranscript.toolContent(part, content.text("_agent"))
+        return message.copy(content = JsonObject(content + full - "_summarized"))
     }
 }

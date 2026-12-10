@@ -124,6 +124,7 @@ fun ModelPickerSheet(
                     catalog.map { it.id to it.name.removeSuffix(" · sample") },
                     shownAgent,
                     Modifier.padding(bottom = 8.dp),
+                    logos = true,
                 ) { id ->
                     val next = catalog.firstOrNull { it.id == id } ?: return@PillRow
                     if (id == shownAgent) return@PillRow
@@ -147,12 +148,7 @@ fun ModelPickerSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Icon(
-                            Icons.Outlined.AutoAwesome,
-                            null,
-                            Modifier.size(17.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        ProviderMark(shownAgent, 16.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(row.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                         if (on)
                             Icon(
@@ -205,6 +201,8 @@ fun PillRow(
     pills: List<Pair<String, String>>,
     selected: String,
     modifier: Modifier = Modifier,
+    /** The pills are agents, each shown with its logo. */
+    logos: Boolean = false,
     onSelect: (String) -> Unit,
 ) {
     Row(
@@ -219,19 +217,26 @@ fun PillRow(
                     .semantics { this.selected = on },
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    title,
+                val ink = if (on) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.onSurface
+                Row(
                     Modifier.clip(CircleShape)
                         .background(
                             if (on) MaterialTheme.colorScheme.onSurface
                             else MaterialTheme.colorScheme.surfaceContainerHigh
                         )
                         .padding(horizontal = 14.dp, vertical = 8.dp),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (on) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (logos) ProviderMark(id, 15.dp, tint = ink)
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }

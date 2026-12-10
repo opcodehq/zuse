@@ -321,6 +321,7 @@ private fun ComputerNewChat(
                             )
                             .joinToString(" · "),
                         !creating && workspace.catalog.isNotEmpty(),
+                        provider = agent,
                     ) {
                         sheet = "model"
                     }
