@@ -271,13 +271,36 @@ class ComputerConnection(
     /** The connection couldn't be opened, or stopped working. */
     private fun fail(failure: Throwable) {
         // A computer that answers as another one, or changed its certificate, needs pairing again.
-        val needsUser = failure.message?.contains("Pair again") == true
+        val needsUser = failure.message?.contains("Pair again") == true || (isCloud && cloudNeedsUser(failure))
         hangUp()
         loading = false
         problem = failure.message
         movePhase(if (needsUser) Phase.NeedsAttention else Phase.Reconnecting)
         listener.failed(this, failure)
         note { it.failed(now(), needsUser) }
+    }
+
+    /**
+     * A cloud workspace that is paused, archived or failed, or one the account can no longer
+     * reach, waits for the user instead of being retried.
+     */
+    private fun cloudNeedsUser(failure: Throwable): Boolean {
+        val code =
+            when (failure) {
+                is CodedClientException -> failure.code
+                is HttpRequestFailure -> failure.code ?: if (failure.status == 401) "authentication-required" else null
+                else -> null
+            }
+        return code in
+            setOf(
+                "authentication-required",
+                "access-unavailable",
+                "cloud_workspace_unavailable",
+                "workspace_runtime_update_required",
+                "cloud_image_rebuild_required",
+                "cloud_auth_setup_required",
+                "workspace-paused",
+            )
     }
 
     private fun watchClose(client: RpcClient) {
