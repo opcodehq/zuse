@@ -178,7 +178,7 @@ impl Shell {
                 .remote()
                 .iter()
                 .any(|w| w.key == key && !w.removed);
-        if listed && self.cloud_tab_navigation_ready(cx) && self.bind_computer(&key, cx) {
+        if listed && self.cloud_tab_navigation_ready(cx) && self.front_computer(&key, cx) {
             self.start_computer_canvas(project, from, cx);
         }
         cx.notify();
@@ -219,7 +219,7 @@ impl Shell {
         let Some(space) = self.filtered_project_elsewhere(cx) else {
             return false;
         };
-        let from = carry_draft.then(|| self.chat(cx).composer.clone());
+        let from = carry_draft.then(|| self.chat(cx).composer().clone());
         self.open_shared_project_session(space, from, cx);
         true
     }
@@ -258,7 +258,7 @@ impl Shell {
             .collect();
         let last = self
             .chat(cx)
-            .composer
+            .composer()
             .read(cx)
             .pickers()
             .read(cx)
@@ -274,8 +274,8 @@ impl Shell {
         if let Some((key, space)) = destination {
             if let Some(from) = from {
                 self.open_computer_canvas(key, Some(project), from, cx);
-            } else if self.bind_computer(&key, cx) {
-                self.open_new_session(Some(space), cx);
+            } else if self.front_computer(&key, cx) {
+                self.open_new_session_on_front(Some(space), cx);
             }
         } else {
             self.show_notice(
@@ -292,7 +292,7 @@ impl Shell {
         from: Entity<crate::composer::Composer>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let front = self.front_state(cx);
+        let front = self.front_source(cx);
         let space = {
             let state = front.read(cx);
             state
@@ -306,7 +306,7 @@ impl Shell {
         };
         // Reset the owning engine's surface, then apply the explicit computer
         // destination after restored canvas/sidebar defaults have been read.
-        let pickers = self.chat(cx).composer.read(cx).pickers().clone();
+        let pickers = self.chat(cx).composer().read(cx).pickers().clone();
         pickers.update(cx, |pickers, cx| pickers.leave_cloud_canvas(cx));
         self.reset_new_session_canvas(space.clone(), cx);
         pickers.update(cx, |pickers, cx| pickers.select_computer_canvas(space, cx));
@@ -318,7 +318,7 @@ impl Shell {
                 && !self.onboarding.read(cx).visible()
         };
         if composer_on_screen {
-            let to = self.chat(cx).composer.clone();
+            let to = self.chat(cx).composer().clone();
             cx.defer(move |cx| {
                 let prompt = from.update(cx, |from, cx| from.take_prompt(cx));
                 if !prompt.is_empty() {
@@ -523,7 +523,7 @@ impl Shell {
         } else {
             target.computer.as_str()
         };
-        if self.bind_computer(key, cx) {
+        if self.front_computer(key, cx) {
             self.open_sidebar_row(target.row, cx);
             cx.notify();
         }
@@ -991,14 +991,25 @@ impl Shell {
         // The computer in front merged into another: its chat stays in
         // front on the kept one (its key is now an alias), or this
         // computer's canvas comes back when it turned out to be this one.
-        let front = self.front_key(cx);
-        match self.computers.canonical_key(&front) {
-            Some(kept) if kept != front => {
-                self.chat_surface
-                    .update(cx, |chat, _| chat.computer_key = kept);
+        let keys: Vec<String> = self
+            .chat_surface
+            .read(cx)
+            .chat
+            .remote
+            .keys()
+            .cloned()
+            .collect();
+        for key in keys {
+            match self.computers.canonical_key(&key) {
+                Some(kept) if kept == crate::computers::LOCAL => {
+                    self.with_chat(cx, |chat, cx| chat.forget_computer(&key, cx));
+                }
+                Some(kept) if kept != key => {
+                    self.with_chat(cx, |chat, cx| chat.rekey_computer(&key, &kept, cx));
+                }
+                Some(_) => {}
+                None => self.with_chat(cx, |chat, cx| chat.forget_computer(&key, cx)),
             }
-            Some(_) => {}
-            None => self.with_chat(cx, |chat, cx| chat.bind_local(cx)),
         }
         cx.notify();
     }
@@ -1186,8 +1197,8 @@ impl Shell {
                     .p(px(3.))
                     .hover(|el| el.bg(theme.glass_hover()))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.bind_computer(&computer, cx) {
-                            this.open_new_session(None, cx);
+                        if this.front_computer(&computer, cx) {
+                            this.open_new_session_on_front(None, cx);
                         }
                     }))
                     .child(icon(icons::PLUS).size(px(12.)).text_color(theme.text_muted)),
@@ -1567,7 +1578,7 @@ mod tests {
         shell.read_with(cx, |shell, cx| {
             shell
                 .chat(cx)
-                .composer
+                .composer()
                 .read(cx)
                 .input
                 .read(cx)
@@ -1580,7 +1591,7 @@ mod tests {
         let input = shell.read_with(cx, |shell, cx| {
             shell
                 .chat(cx)
-                .composer
+                .composer()
                 .read(cx)
                 .input
                 .read(cx)
@@ -1700,7 +1711,7 @@ mod tests {
         window
             .update(cx, |shell, _, cx| {
                 let local_state = shell.state.clone();
-                let local_composer = shell.chat(cx).composer.clone();
+                let local_composer = shell.chat(cx).composer().clone();
                 local_composer.update(cx, |composer, cx| {
                     composer.suggest_prompt("Keep my local draft", cx)
                 });
@@ -1723,13 +1734,13 @@ mod tests {
                 let remote_state = shell.computers.remote()[0].state.clone();
 
                 // A new chat on it: the one chat area binds to it.
-                assert!(shell.bind_computer(&key, cx));
-                let remote_composer = shell.chat(cx).composer.clone();
+                assert!(shell.front_computer(&key, cx));
+                let remote_composer = shell.chat(cx).composer().clone();
                 assert_ne!(remote_composer, local_composer);
                 remote_composer.update(cx, |composer, cx| {
                     composer.suggest_prompt("Keep my remote draft", cx)
                 });
-                shell.with_chat(cx, |chat, cx| chat.bind_local(cx));
+                shell.with_chat(cx, |chat, cx| chat.show_local(cx));
 
                 // Connecting it again finds it; nothing switches.
                 shell.open_remote_workspace(target, cx);
@@ -1737,7 +1748,7 @@ mod tests {
                 assert_eq!(shell.computers.remote()[0].state, remote_state);
                 assert_eq!(shell.state, local_state);
                 assert_eq!(shell.front_key(cx), crate::computers::LOCAL);
-                assert_eq!(shell.chat(cx).composer, local_composer);
+                assert_eq!(*shell.chat(cx).composer(), local_composer);
                 assert!(local_composer.read(cx).has_draft(cx));
                 assert!(remote_composer.read(cx).has_draft(cx));
                 assert_eq!(cx.windows().len(), 1);
@@ -1807,8 +1818,8 @@ mod tests {
                 Some(ChatRef::new("server", "server-chat"))
             );
             // The chat in front is read through its own computer's state.
-            assert_eq!(root.front_state(cx), server);
-            assert_eq!(root.chat(cx).composer.read(cx).state_entity(), server);
+            assert_eq!(root.front_source(cx), server);
+            assert_eq!(root.chat(cx).composer().read(cx).state_entity(), server);
             assert_eq!(root.front_computer_name(cx).as_deref(), Some("Server"));
         });
         assert_eq!(selections(&root, cx), ["server"]);
@@ -1901,6 +1912,58 @@ mod tests {
                 root.current_sidebar_thread(cx).as_deref(),
                 Some("server-chat"),
                 "keyboard navigation starts from the chat in front"
+            );
+        });
+    }
+
+    /// The window has one state across opening chats on every computer:
+    /// another computer's chat comes in front as a remote conversation with
+    /// its own views, and this computer's state, composer and transcript are
+    /// never swapped out.
+    #[gpui::test]
+    fn one_app_state_across_remote_chat_opens(cx: &mut TestAppContext) {
+        let (_dir, root, server, cx) = composer_menu_fixture(cx);
+        let (local, own_composer, own_transcript) = root.read_with(cx, |root, cx| {
+            let chat = root.chat(cx);
+            (
+                root.state.clone(),
+                chat.own_composer.clone(),
+                chat.own_transcript.clone(),
+            )
+        });
+        for (computer, chat) in [
+            ("server", "server-chat"),
+            ("local", "local-chat"),
+            ("macbook", "macbook-chat"),
+            ("server", "server-chat"),
+        ] {
+            open_on(&root, computer, chat, cx);
+            root.read_with(cx, |root, cx| {
+                let surface = root.chat_surface.read(cx);
+                assert_eq!(root.state, local, "the window's state never changes");
+                assert_eq!(surface.local_state, local);
+                assert_eq!(surface.chat.own_composer, own_composer);
+                assert_eq!(surface.chat.own_transcript, own_transcript);
+                assert_eq!(root.front_chat(cx), Some(ChatRef::new(computer, chat)));
+                if computer == crate::computers::LOCAL {
+                    assert!(surface.chat.front.remote().is_none());
+                    assert_eq!(*root.chat(cx).composer(), own_composer);
+                } else {
+                    assert_eq!(surface.chat.front.remote(), Some(computer));
+                    assert_ne!(*root.chat(cx).composer(), own_composer);
+                    assert_ne!(*root.chat(cx).transcript(), own_transcript);
+                    assert_ne!(surface.source(), local);
+                }
+            });
+            assert_eq!(selections(&root, cx), [computer]);
+        }
+        // The server's conversation is the same one each time it comes back.
+        root.read_with(cx, |root, cx| {
+            let chat = root.chat(cx);
+            assert_eq!(chat.remote.len(), 2, "one per other computer");
+            assert_eq!(
+                chat.remote["server"].views.composer.read(cx).state_entity(),
+                server
             );
         });
     }
@@ -2264,7 +2327,7 @@ mod tests {
         let (_dir, _runtime, _, root, mut cx) = saved_computers_fixture(cx);
         let cx = &mut cx;
         let (_, server) = seed_server_chat(&root, cx);
-        let composer = root.read_with(cx, |root, cx| root.chat(cx).composer.clone());
+        let composer = root.read_with(cx, |root, cx| root.chat(cx).composer().clone());
         assert_eq!(composer.read_with(cx, |c, _| c.state_entity()), server);
         set_prompt(&composer, "Follow-up", cx);
         let question = |resolved: bool| zuse_doc::SessionMessageEntry {
@@ -2326,7 +2389,7 @@ mod tests {
         let (_dir, _runtime, _, root, mut cx) = saved_computers_fixture(cx);
         let cx = &mut cx;
         let (_, server) = seed_server_chat(&root, cx);
-        let composer = root.read_with(cx, |root, cx| root.chat(cx).composer.clone());
+        let composer = root.read_with(cx, |root, cx| root.chat(cx).composer().clone());
         root.update(cx, |root, cx| root.open_new_session(None, cx));
         settings_redraw(cx);
         let mut png = std::io::Cursor::new(Vec::new());
@@ -2449,7 +2512,7 @@ mod tests {
         let cx = &mut cx;
         root.update(cx, |root, cx| {
             let key = root.computers.remote()[1].key.clone();
-            assert!(root.bind_computer(&key, cx));
+            assert!(root.front_computer(&key, cx));
             // The fixture's computers never connect.
             root.reset_settings_target(cx);
             assert_eq!(
@@ -2709,7 +2772,7 @@ mod tests {
         settings_redraw(cx);
         drain(&mut on_server);
         drain(&mut on_root);
-        let composer = root.read_with(cx, |root, cx| root.chat(cx).composer.clone());
+        let composer = root.read_with(cx, |root, cx| root.chat(cx).composer().clone());
         assert_eq!(composer.read_with(cx, |c, _| c.state_entity()), server);
         set_prompt(&composer, "relay this to the server", cx);
         composer.update(cx, |composer, cx| composer.submit_for_test(cx));
@@ -2757,7 +2820,7 @@ mod tests {
         });
         settings_redraw(cx);
         drain(&mut on_server);
-        let composer = root.read_with(cx, |root, cx| root.chat(cx).composer.clone());
+        let composer = root.read_with(cx, |root, cx| root.chat(cx).composer().clone());
         set_prompt(&composer, "send when you are back", cx);
         composer.update(cx, |composer, cx| composer.submit_for_test(cx));
         settings_redraw(cx);
@@ -2797,18 +2860,19 @@ mod tests {
         let (_dir, root, server, cx) = composer_menu_fixture(cx);
         let (mut on_server, _server_replies) = hold_engine(&server, cx);
         let (mut on_root, root_replies) = hold_root_engine(&root, cx);
-        // A chat on the other computer was in front before.
+        // A chat on the other computer was in front before; New thread
+        // starts here all the same.
         open_on(&root, "server", "server-chat", cx);
         cx.update(|_, cx| {
             root.update(cx, |root, cx| {
-                assert!(root.bind_computer(crate::computers::LOCAL, cx));
                 root.open_new_session(Some("project".into()), cx);
+                assert_eq!(root.front_key(cx), crate::computers::LOCAL);
             })
         });
         settings_redraw(cx);
         drain(&mut on_server);
         drain(&mut on_root);
-        let composer = root.read_with(cx, |root, cx| root.chat(cx).composer.clone());
+        let composer = root.read_with(cx, |root, cx| root.chat(cx).composer().clone());
         let local = root.read_with(cx, |root, _| root.state.clone());
         assert_eq!(composer.read_with(cx, |c, _| c.state_entity()), local);
         assert_eq!(
@@ -2855,8 +2919,8 @@ mod tests {
         server.update(cx, |state, _| state.data_dir = Some(dir.path().into()));
         cx.update(|_, cx| {
             root.update(cx, |root, cx| {
-                assert!(root.bind_computer("server", cx));
-                root.open_new_session(None, cx);
+                assert!(root.front_computer("server", cx));
+                root.open_new_session_on_front(None, cx);
             })
         });
         settings_redraw(cx);
@@ -2870,7 +2934,7 @@ mod tests {
         });
         drain(&mut on_server);
         drain(&mut on_root);
-        let composer = root.read_with(cx, |root, cx| root.chat(cx).composer.clone());
+        let composer = root.read_with(cx, |root, cx| root.chat(cx).composer().clone());
         assert_eq!(composer.read_with(cx, |c, _| c.state_entity()), server);
         server.update(cx, |state, cx| {
             state.confirm_configuration_for_test();

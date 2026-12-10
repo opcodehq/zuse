@@ -1,5 +1,5 @@
 //! Every computer's sidebar rows, drawn by this window's one shell, and which
-//! computer is in front of the window's one chat area.
+//! computer's chat is in front of the window's one chat area.
 //!
 //! A row belongs to one computer. The shell draws it from that computer's
 //! state ([`RowComputer`]) and every listener it registers captures the
@@ -93,7 +93,7 @@ impl Shell {
     fn row_computer_for(&self, key: String, state: Entity<AppState>, cx: &App) -> RowComputer {
         RowComputer {
             name: self.row_computer_names.get(&key).cloned(),
-            front: self.chat_surface.read(cx).computer_key == key,
+            front: self.front_key(cx) == key,
             key,
             state,
             slots: None,
@@ -161,7 +161,7 @@ impl Shell {
         space: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        if self.bind_computer(computer, cx) {
+        if self.front_computer(computer, cx) {
             self.open_new_chat_in_project(cloud_project, space, cx);
         }
     }
@@ -179,14 +179,15 @@ impl Shell {
 }
 
 impl Shell {
-    /// The key of the computer in front of the chat area.
+    /// The key of the computer whose chat (or canvas) is in front.
     pub(super) fn front_key(&self, cx: &App) -> String {
-        self.chat_surface.read(cx).computer_key.clone()
+        self.chat_surface.read(cx).computer_key()
     }
 
-    /// The state of the computer in front of the chat area.
-    pub(super) fn front_state(&self, cx: &App) -> Entity<AppState> {
-        self.chat_surface.read(cx).state.clone()
+    /// Where the chat in front is read from: another computer's data source
+    /// while its remote conversation is in front, else this computer's state.
+    pub(super) fn front_source(&self, cx: &App) -> Entity<AppState> {
+        self.chat_surface.read(cx).source()
     }
 
     /// The chat in front with its computer: the one value every sidebar
@@ -198,11 +199,8 @@ impl Shell {
         if surface.chat.front.cloud().is_some() {
             return None;
         }
-        let chat = surface.state.read(cx).selected_chat.clone()?;
-        Some(crate::computers::ChatRef::new(
-            surface.computer_key.clone(),
-            chat,
-        ))
+        let chat = surface.source().read(cx).selected_chat.clone()?;
+        Some(crate::computers::ChatRef::new(surface.computer_key(), chat))
     }
 
     /// Whether `chat` on computer `on` is the chat in front.
@@ -223,18 +221,26 @@ impl Shell {
         Some(chat.thread_id().to_owned())
     }
 
-    /// Bring the computer `key` names (an alias included) in front of the
-    /// chat area. Nothing else changes: the sidebar, pages and dialogs stay
-    /// this window's. Returns false when no such computer is listed.
-    pub(super) fn bind_computer(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+    /// Put the computer `key` names (an alias included) in front of the
+    /// chat area: another computer's remote conversation, the way a cloud
+    /// conversation is put in front, or this computer's own. The window's
+    /// state, sidebar, pages and dialogs never change. Returns false when no
+    /// such computer is listed.
+    pub(super) fn front_computer(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         let Some(key) = self.computers.canonical_key(key) else {
             return false;
         };
-        let Some(state) = self.computers.state_of(&key) else {
+        if key == crate::computers::LOCAL {
+            self.zapper_ui.computer = key;
+            self.with_chat(cx, |chat, cx| chat.show_local(cx));
+            cx.notify();
+            return true;
+        }
+        let Some(source) = self.computers.state_of(&key) else {
             return false;
         };
         self.zapper_ui.computer = key.clone();
-        self.with_chat(cx, |chat, cx| chat.bind_computer(key, state, cx));
+        self.with_chat(cx, |chat, cx| chat.show_remote(key, source, cx));
         cx.notify();
         true
     }
@@ -252,6 +258,11 @@ impl Shell {
             self.close_stale_snooze_dialog(&on, cx);
         }
         self.notify_sessions(key, state, cx);
+        // Its remote conversation is in front: the active chat follows its
+        // stream, as this computer's state changes are followed.
+        if self.front_key(cx) == key {
+            self.follow_selection(cx);
+        }
         cx.notify();
     }
 
@@ -265,7 +276,7 @@ impl Shell {
         if front.is_local() {
             return Some("This computer".into());
         }
-        let state = self.front_state(cx);
+        let state = self.front_source(cx);
         let state = state.read(cx);
         let device = state.local_device_id.as_deref();
         Some(

@@ -791,7 +791,7 @@ impl ChatSurface {
     ) {
         self.start_automation_chat(intent, cx);
         if intent == AgentIntent::Generate {
-            window.focus(&self.chat.composer.focus_handle(cx), cx);
+            window.focus(&self.chat.composer().focus_handle(cx), cx);
         }
     }
 }
@@ -808,7 +808,7 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let _ =
                 this.update(cx, |this, cx| {
-                    this.chat(cx).composer.clone().update(cx, |composer, cx| {
+                    this.chat(cx).composer().clone().update(cx, |composer, cx| {
                         match intent {
                     AgentIntent::Generate => {
                         composer.seed_draft("Create an automation that ".into(), cx)

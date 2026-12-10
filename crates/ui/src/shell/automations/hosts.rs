@@ -135,7 +135,7 @@ impl Shell {
             return;
         };
         let key = self.computers.remote()[index].key.clone();
-        if self.bind_computer(&key, cx) {
+        if self.front_computer(&key, cx) {
             self.open_chat(chat, cx);
         }
         cx.notify();

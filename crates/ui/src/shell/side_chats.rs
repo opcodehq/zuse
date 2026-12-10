@@ -27,9 +27,9 @@ impl ChatSurface {
             );
         }
         (
-            self.state.clone(),
-            self.chat.transcript.clone(),
-            self.chat.composer.clone(),
+            self.source(),
+            self.chat.transcript().clone(),
+            self.chat.composer().clone(),
         )
     }
 
@@ -65,7 +65,7 @@ impl ChatSurface {
             .values()
             .find(|side| side.transcript == *transcript)
             .map(|side| side.composer.clone())
-            .unwrap_or_else(|| self.chat.composer.clone());
+            .unwrap_or_else(|| self.chat.composer().clone());
         composer.update(cx, |composer, cx| composer.stage_context(context, cx));
     }
 
@@ -84,7 +84,7 @@ impl ChatSurface {
             .find(|side| side.transcript == *transcript)
         {
             Some(side) => side.composer.clone(),
-            None if *transcript == self.chat.transcript => self.chat.composer.clone(),
+            None if transcript == self.chat.transcript() => self.chat.composer().clone(),
             None => return false,
         };
         composer.update(cx, |composer, cx| composer.send_reply(text, cx))
@@ -110,7 +110,7 @@ impl ChatSurface {
     fn show_side_chat_error(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
         let message = message.into();
         self.chat
-            .composer
+            .composer()
             .update(cx, |composer, cx| composer.show_error(message, cx));
     }
 
@@ -131,7 +131,7 @@ impl ChatSurface {
             return;
         }
         let (engine, worktree, remote) = {
-            let state = self.state.read(cx);
+            let state = self.source().read(cx);
             let Some(engine) = state.engine().cloned() else {
                 return;
             };
@@ -187,9 +187,9 @@ impl ChatSurface {
                         }
                         Err(error) => {
                             let _ = this.update(cx, |this, cx| {
-                                if this.state.read(cx).workspace_content_revoked
+                                if this.source().read(cx).workspace_content_revoked
                                     || !this
-                                        .state
+                                        .source()
                                         .read(cx)
                                         .engine()
                                         .is_some_and(|current| current.same_connection(&engine))
@@ -219,9 +219,9 @@ impl ChatSurface {
                 .call_as::<zuse_protocol::Chat>(methods::FORK_SIDE_CHAT, params)
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.state.read(cx).workspace_content_revoked
+                if this.source().read(cx).workspace_content_revoked
                     || !this
-                        .state
+                        .source()
                         .read(cx)
                         .engine()
                         .is_some_and(|current| current.same_connection(&engine))
@@ -235,7 +235,7 @@ impl ChatSurface {
                     Ok(chat) if chat.parent_chat_id.is_some() => this.open_side_chat(chat, key, cx),
                     Ok(chat) => {
                         let id = chat.id.clone();
-                        this.state.update(cx, |state, _| {
+                        this.source().update(cx, |state, _| {
                             if !state.chats.iter().any(|row| row.id == id) {
                                 state.chats.push(chat);
                             }
@@ -261,7 +261,7 @@ impl ChatSurface {
     /// hand-started side chats list together, and an abandoned one leaves
     /// no row behind.
     pub(super) fn create_child_chat(&mut self, parent_id: Option<String>, cx: &mut Context<Self>) {
-        let state = self.state.read(cx);
+        let state = self.source().read(cx);
         let parent = match parent_id {
             Some(id) => state.chats.iter().find(|c| c.id == id).cloned(),
             None => state.selected_chat_row().cloned(),
@@ -297,7 +297,7 @@ impl ChatSurface {
     ) -> bool {
         matches!(self.chrome.route, Route::Chat)
             && action.own_chat.is_some()
-            && self.state.read(cx).selected_chat.as_deref() == action.own_chat.as_deref()
+            && self.source().read(cx).selected_chat.as_deref() == action.own_chat.as_deref()
     }
 
     /// Open a new side chat tab off the selected chat and return its
@@ -317,7 +317,7 @@ impl ChatSurface {
     /// Open an existing side chat (a footer row) in the right pane.
     pub(super) fn open_child_chat_tab(&mut self, chat_id: &str, cx: &mut Context<Self>) {
         let Some(chat) = self
-            .state
+            .source()
             .read(cx)
             .chats
             .iter()
@@ -399,7 +399,7 @@ impl ChatSurface {
             return;
         }
         let chat_id = chat.id.clone();
-        let parent = self.state.clone();
+        let parent = self.source();
         let state = cx.new(|cx| AppState::side_chat_state(&parent, chat, unsaved, cx));
         let transcript = cx.new(|cx| Transcript::new(state.clone(), cx));
         // Workspace file links open the editor and web links honor the

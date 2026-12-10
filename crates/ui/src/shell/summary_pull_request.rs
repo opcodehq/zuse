@@ -179,7 +179,7 @@ impl ChatSurface {
     /// Stage `text` in the chat's composer, after any draft already there;
     /// the user reviews and sends it.
     fn stage_in_composer(&mut self, text: String, cx: &mut Context<Self>) {
-        self.chat.composer.update(cx, |composer, cx| {
+        self.chat.composer().update(cx, |composer, cx| {
             composer.input.update(cx, |input, cx| {
                 let draft = input.text().trim_end().to_owned();
                 let text = if draft.is_empty() {
@@ -203,7 +203,7 @@ impl ChatSurface {
         self.close_summary_pr_menu(cx);
         self.close_session_info_overlay(cx);
         self.chat
-            .composer
+            .composer()
             .update(cx, |composer, cx| composer.stage_context(context, cx));
         self.stage_in_composer(text, cx);
     }
@@ -488,7 +488,7 @@ impl ChatSurface {
                     this.close_summary_pr_menu(cx);
                     this.close_session_info_overlay(cx);
                     this.chat
-                        .composer
+                        .composer()
                         .update(cx, |composer, cx| composer.stage_context(context, cx));
                 }))
             }),
@@ -496,7 +496,7 @@ impl ChatSurface {
         if open {
             let auto_fix = self
                 .chat
-                .composer
+                .composer()
                 .update(cx, |composer, cx| composer.pr_auto_fix_button(cx));
             menu = menu.children(auto_fix.map(|control| {
                 div()

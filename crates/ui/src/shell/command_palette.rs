@@ -782,7 +782,7 @@ impl Shell {
 impl ChatSurface {
     /// Unarchived top-level chats by latest activity, the focused one aside.
     fn recent_threads(&self, limit: usize, cx: &App) -> Vec<String> {
-        let state = self.state.read(cx);
+        let state = self.source().read(cx);
         let now = Utc::now();
         // Snoozed and settled threads stay out of the unprompted list; typing
         // (or `is:quiet`) finds them.
@@ -806,7 +806,7 @@ impl ChatSurface {
     /// Top-level chats matching every word of `query`, best match first
     /// (see `thread_search`).
     fn thread_matches(&self, query: &str, limit: usize, cx: &App) -> Vec<String> {
-        let state = self.state.read(cx);
+        let state = self.source().read(cx);
         let mut terms = thread_search::search_terms(query);
         let filter = thread_search::take_attention_filter(&mut terms);
         let now = Utc::now();
@@ -998,7 +998,7 @@ impl ChatSurface {
         if !was_open {
             self.chat.right_tween = Some(WidthTween::new(from, self.right_target(cx)));
         }
-        let owner = (self.chat.active_chat.clone(), self.state.clone());
+        let owner = (self.chat.active_chat.clone(), self.source());
         self.add_file_surface_at(owner, path, location, window, cx);
     }
 }

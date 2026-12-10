@@ -1536,7 +1536,7 @@ impl Shell {
             return;
         }
         // The canvas in front is on the computer in front.
-        let front = self.front_state(cx);
+        let front = self.front_source(cx);
         front.update(cx, |state, _| state.no_project = false);
         let on = self.row_computer(&self.front_key(cx), cx);
         if let Some(id) = on.and_then(|on| self.computer_project_filter(&on, Some(&filter), cx))

@@ -41,7 +41,7 @@ impl ChatSurface {
         if !source.read(cx).accepts_origin(&intent.origin, cx) {
             return;
         }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(engine) = self.source().read(cx).engine().cloned() else {
             source.update(cx, |files, cx| {
                 files.report_mutation_error("Workspace service is unavailable".into(), cx)
             });

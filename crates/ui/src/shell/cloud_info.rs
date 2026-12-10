@@ -18,7 +18,7 @@ pub(super) struct CloudInfo {
 }
 impl ChatSurface {
     fn cloud_info_target(&self, cx: &App) -> Option<(String, String)> {
-        let state = self.state.read(cx);
+        let state = self.local_state.read(cx);
         Some((
             state.cloud_user_id()?.to_owned(),
             state.engine()?.cloud_workspace()?,
@@ -230,7 +230,7 @@ impl ChatSurface {
             // Checkouts on this computer, so the chat can be synced into the
             // one of its repository.
             let checkouts = {
-                let state = self.state.read(cx);
+                let state = self.local_state.read(cx);
                 let device = state.local_device_id.clone();
                 state
                     .spaces
@@ -241,7 +241,7 @@ impl ChatSurface {
                     })
                     .collect::<Vec<_>>()
             };
-            let account = self.state.clone();
+            let account = self.local_state.clone();
             return Some(conversation.update(cx, |view, cx| {
                 view.set_open_targets(targets, ssh_targets);
                 view.set_account_state(&account);
@@ -373,7 +373,7 @@ impl ChatSurface {
                     .child(tr(cx, msg::native::pause_workspace))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.close_cloud_info(cx);
-                        let composer = this.chat.composer.clone();
+                        let composer = this.chat.composer().clone();
                         window.defer(cx, move |window, cx| {
                             composer.update(cx, |composer, cx| composer.pause_cloud(window, cx));
                         });

@@ -123,7 +123,7 @@ impl Shell {
             (self.voice_stage_focus.clone(), self.unfocused.clone())
         } else {
             (
-                self.chat(cx).composer.focus_handle(cx),
+                self.chat(cx).composer().focus_handle(cx),
                 self.unfocused.clone(),
             )
         }

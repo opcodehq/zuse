@@ -33,7 +33,7 @@ pub(super) struct MainTabRow {
 
 impl ChatSurface {
     fn main_tabs_key_for(&self, chat_id: &str, cx: &App) -> String {
-        self.state
+        self.source()
             .read(cx)
             .chats
             .iter()
@@ -173,7 +173,7 @@ impl ChatSurface {
         if self.chat.active_chat.is_empty() {
             return;
         }
-        let changes = cx.new(|cx| Changes::for_commit(self.state.clone(), commit, cx));
+        let changes = cx.new(|cx| Changes::for_commit(self.source(), commit, cx));
         self.push_main_tab(changes, window, cx);
     }
 
@@ -268,7 +268,7 @@ impl ChatSurface {
                     }
                 }
                 self.chat
-                    .composer
+                    .composer()
                     .update(cx, |composer, _| composer.focus_pending = false);
                 self.sync_explorer_selection(cx);
             }

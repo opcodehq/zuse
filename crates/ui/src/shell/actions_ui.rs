@@ -69,7 +69,7 @@ impl ChatSurface {
     }
 
     fn project_action_context(&self, cx: &App) -> Option<ProjectActionContext> {
-        let state = self.state.read(cx);
+        let state = self.source().read(cx);
         let chat = state.selected_chat_row()?;
         let space_id = chat.space_id.clone()?;
         let space = state.space_row(&space_id)?;
@@ -107,7 +107,7 @@ impl ChatSurface {
     }
 
     fn refresh_project_actions(&mut self, context: ProjectActionContext, cx: &mut Context<Self>) {
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(engine) = self.source().read(cx).engine().cloned() else {
             self.chat
                 .project_actions
                 .mark_unavailable(&context.key, "Engine not connected".into());
@@ -201,6 +201,7 @@ impl ChatSurface {
     }
 
     fn save_project_action(&mut self, cx: &mut Context<Self>) {
+        let source = self.source();
         let Some(context) = self.project_action_context(cx) else {
             if let Some(editor) = self.chat.project_actions.editor.as_mut() {
                 editor.error = Some("Project action is no longer available".into());
@@ -237,7 +238,7 @@ impl ChatSurface {
             cx.notify();
             return;
         }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(engine) = source.read(cx).engine().cloned() else {
             editor.error = Some("Engine not connected".into());
             cx.notify();
             return;
@@ -323,6 +324,7 @@ impl ChatSurface {
     }
 
     fn delete_project_action(&mut self, cx: &mut Context<Self>) {
+        let source = self.source();
         let Some(context) = self.project_action_context(cx) else {
             return;
         };
@@ -337,7 +339,7 @@ impl ChatSurface {
         if editor.saving {
             return;
         }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(engine) = source.read(cx).engine().cloned() else {
             return;
         };
         editor.saving = true;
@@ -444,7 +446,7 @@ impl ChatSurface {
         {
             return;
         }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(engine) = self.source().read(cx).engine().cloned() else {
             return;
         };
         self.close_project_actions_menu(cx);

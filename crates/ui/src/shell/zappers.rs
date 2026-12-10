@@ -348,7 +348,7 @@ impl ChatSurface {
     /// The placeholder for the selected Zapper thread, when it has no
     /// conversation yet (queued, or delegated and still starting).
     pub(super) fn selected_thread_placeholder(&self, cx: &App) -> Option<ThreadPlaceholder> {
-        let state = self.state.read(cx);
+        let state = self.source().read(cx);
         let selected = state.selected_chat.as_deref()?;
         thread_placeholder(
             &state.zappers,
@@ -3363,7 +3363,7 @@ impl Shell {
         chat_id: String,
         cx: &mut Context<Self>,
     ) {
-        if self.bind_computer(key, cx) {
+        if self.front_computer(key, cx) {
             self.open_chat(chat_id, cx);
         }
     }

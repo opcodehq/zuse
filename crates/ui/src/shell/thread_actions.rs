@@ -263,7 +263,7 @@ impl Shell {
                             }
                             "new-tab" => {
                                 let id = id.clone();
-                                if this.bind_computer(&on.key, cx) {
+                                if this.front_computer(&on.key, cx) {
                                     this.open_sidebar_thread_tab(id, cx);
                                 }
                             }
@@ -298,7 +298,7 @@ impl ChatSurface {
         if let Some(view) = self.chat.front.cloud() {
             return Some(RowId::cloud_key(&view.read(cx).target.workspace));
         }
-        self.state
+        self.source()
             .read(cx)
             .selected_chat_row()
             .map(|chat| chat.thread_id().to_owned())
