@@ -1,8 +1,8 @@
 //! Provider running limits must not end a computer that is still in use.
 //! E2B pauses a computer when its timeout ends, even mid-turn, and the
 //! staging plan caps that timeout at one hour. The worker resets it for every
-//! awake computer that is busy: a task queued or running, or user activity
-//! within the idle window. An abandoned computer keeps the provider's own
+//! awake computer that is busy: a task queued or running, user activity
+//! within the idle window, or background work that showed progress within it. An abandoned computer keeps the provider's own
 //! limit as a safety net; the idle scheduler governs everything else.
 use super::{RuntimeControl, activity::COALESCE_MS};
 use crate::{error::ApiError, providers::registry::Registry};
@@ -18,7 +18,7 @@ const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const CONCURRENCY: usize = 16;
 const PAGE: i64 = 500;
 
-pub(crate) const BUSY_COMPUTERS: &str = "SELECT w.workspace_id,w.provider,w.provider_sandbox_id FROM api_cloud_workspaces w WHERE w.state='ready' AND w.desired_state='ready' AND w.runtime_state='online' AND w.provider_sandbox_id IS NOT NULL AND w.provider=ANY($2) AND w.workspace_id>$3 AND (COALESCE(w.last_activity_at,0)>=$1 OR EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e WHERE e.workspace_id=w.workspace_id AND e.state IN('queued','starting','running','waiting-input'))) ORDER BY w.workspace_id LIMIT $4";
+pub(crate) const BUSY_COMPUTERS: &str = "SELECT w.workspace_id,w.provider,w.provider_sandbox_id FROM api_cloud_workspaces w WHERE w.state='ready' AND w.desired_state='ready' AND w.runtime_state='online' AND w.provider_sandbox_id IS NOT NULL AND w.provider=ANY($2) AND w.workspace_id>$3 AND (COALESCE(w.last_activity_at,0)>=$1 OR (COALESCE((w.request_config#>>'{rustBackgroundWork,tasks}')::bigint,0)>0 AND COALESCE((w.request_config#>>'{rustBackgroundWork,progressAt}')::bigint,0)>=$1) OR EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e WHERE e.workspace_id=w.workspace_id AND e.state IN('queued','starting','running','waiting-input'))) ORDER BY w.workspace_id LIMIT $4";
 
 impl RuntimeControl {
     /// Returns how many computers had their provider limit reset.

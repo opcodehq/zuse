@@ -130,6 +130,24 @@ pub(super) async fn progress(
     Ok(Json(response))
 }
 
+pub(super) async fn background_work(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(report): Json<zuse_protocol::cloud_task_commands::BackgroundWork>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(
+        runtime(&state)?
+            .background_work_report(
+                &id,
+                runtime_bearer(&headers)?,
+                &report,
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .await?,
+    ))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct ResumeUsage {

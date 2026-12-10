@@ -24,6 +24,7 @@ pub mod allocation;
 mod allocation_scope;
 pub mod assets;
 pub mod automations;
+pub mod background_work;
 pub mod cloud_orchestration;
 pub(crate) mod cloud_orchestration_transcript;
 pub mod creation;

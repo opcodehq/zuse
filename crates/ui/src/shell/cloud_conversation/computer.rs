@@ -822,6 +822,18 @@ impl CloudConversation {
             Lifecycle::Pausing | Lifecycle::Asleep if row["pauseReason"] == "member-limit" => {
                 ("Monthly minute limit reached", Tone::Failed)
             }
+            // Background work keeps a computer awake only while it shows
+            // progress and up to a maximum; say which bound let it sleep.
+            Lifecycle::Pausing | Lifecycle::Asleep
+                if row["pauseReason"] == "background-work-stalled" =>
+            {
+                ("Sleeping · background work stalled", Tone::Idle)
+            }
+            Lifecycle::Pausing | Lifecycle::Asleep
+                if row["pauseReason"] == "background-work-limit" =>
+            {
+                ("Sleeping · background work hit time limit", Tone::Idle)
+            }
             Lifecycle::Pausing | Lifecycle::Asleep | Lifecycle::Archived => {
                 ("Sleeping", Tone::Idle)
             }
