@@ -2635,8 +2635,6 @@ pub(super) struct ChatArea {
     side_chat_seq: u64,
     side_chat_creating: bool,
     thread_conversation_creating: bool,
-    /// The tab strip's history menu: this thread's closed conversations.
-    conversation_history: popover::Popup<()>,
     browsers: std::collections::HashMap<u64, Entity<crate::browser::BrowserSurface>>,
     browser_subs: std::collections::HashMap<u64, Subscription>,
     browser_seq: u64,
@@ -3367,7 +3365,6 @@ impl ChatArea {
             side_chat_seq: 0,
             side_chat_creating: false,
             thread_conversation_creating: false,
-            conversation_history: popover::Popup::default(),
             browsers: std::collections::HashMap::new(),
             browser_subs: std::collections::HashMap::new(),
             browser_seq: 0,
@@ -14194,10 +14191,6 @@ impl Shell {
         if self.chat(cx).right_plus.get().is_some() {
             return true;
         }
-        if self.chat(cx).conversation_history.is_open() {
-            self.close_conversation_history(cx);
-            return true;
-        }
         if matches!(self.route, Route::Zapper) || self.zapper_editor_open(cx) {
             self.leave_zapper_page(cx);
             return true;
@@ -19534,10 +19527,6 @@ impl Shell {
             self.open_sidebar_view_menu(window, cx);
         } else if route.ends_with("branch-menu") {
             self.fixture_open_branch_menu(cx);
-        } else if route.ends_with("tabs-history-menu") {
-            self.chat_surface
-                .update(cx, |chat, _| chat.chat.conversation_history.open(()));
-            cx.notify();
         } else if route.ends_with("plus-menu") {
             // The right pane's `+` menu with the Files tab open and a pull
             // request on the chat's branch.

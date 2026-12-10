@@ -212,7 +212,6 @@ impl Shell {
             || self.spaces_menu.get().is_some()
             || self.chat(cx).right_plus.get().is_some()
             || self.chat(cx).open_in.menu.get().is_some()
-            || self.chat(cx).conversation_history.get().is_some()
             || !self.chat(cx).pending_file_closes.is_empty()
             || self.pending_exit.is_some()
     }
@@ -836,7 +835,6 @@ impl ChatSurface {
         let strip = Strip::new(
             order,
             |id| !closed.iter().any(|closed| closed == id),
-            rows,
             &selected.id,
             owner.policy(),
         );
@@ -850,7 +848,7 @@ impl ChatSurface {
     }
 
     /// The tab leaves the thread's strip; the conversation stays in the
-    /// thread, listed in the history menu.
+    /// thread.
     pub(super) fn close_thread_tab(&mut self, root: &str, chat_id: &str, cx: &mut Context<Self>) {
         let key = self.thread_tabs_key(root);
         let chat_id = chat_id.to_owned();
@@ -890,28 +888,6 @@ impl ChatSurface {
         self.update_settings(cx, move |settings| {
             reopen_closed_thread_tab(settings, &key, &chat_id);
         });
-    }
-
-    /// Reopen a closed conversation of the thread as the tab in front.
-    pub(super) fn reopen_thread_tab(
-        &mut self,
-        root: &str,
-        chat_id: String,
-        cx: &mut Context<Self>,
-    ) {
-        let key = self.thread_tabs_key(root);
-        if self
-            .chrome
-            .settings
-            .closed_thread_conversations
-            .contains_key(&key)
-        {
-            let chat_id = chat_id.clone();
-            self.update_settings(cx, move |settings| {
-                reopen_closed_thread_tab(settings, &key, &chat_id);
-            });
-        }
-        self.open_chat(chat_id, cx);
     }
 
     /// The open chat's file and commit-diff tabs as titlebar chips. Local and
@@ -1078,7 +1054,6 @@ impl ChatSurface {
             && state.pending_echoes().is_empty()
             && state.queue.is_empty();
         strip.open.len() == 1
-            && strip.history.is_empty()
             && empty_initial_conversation
             && tabs.iter().all(|tab| !tab.working)
             && self.review_surface(cx).is_none()
@@ -1440,7 +1415,6 @@ impl Shell {
                 // in the environment summary.
                 .when(!on_canvas, |row| {
                     row.children(self.render_conversation_strip(cx))
-                        .children(self.render_front_computer_name(&theme, cx))
                 })
                 .into_any_element()
         });
@@ -1550,9 +1524,8 @@ pub(super) fn strip_button(
 
 #[cfg(feature = "browser-fixture")]
 impl ChatSurface {
-    /// Three conversations in the selected thread, the oldest sibling closed
-    /// into the history menu. `hover` moves the pointer over the second tab
-    /// so captures show its ×.
+    /// Three conversations in the selected thread. `hover` moves the pointer
+    /// over the second tab so captures show its ×.
     pub(super) fn fixture_seed_thread_conversations(
         &mut self,
         hover: bool,
