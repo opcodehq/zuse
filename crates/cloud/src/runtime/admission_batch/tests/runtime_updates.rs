@@ -611,7 +611,8 @@ async fn strict_base(
             .unwrap();
     };
 
-    // On the base runtime: the newer version is not offered.
+    // On the base runtime: the newer version is not offered in place, and
+    // the status says a recreation is the update (never a silent pin).
     let id = "runtime-update-strict-base";
     computer(
         control,
@@ -633,9 +634,11 @@ async fn strict_base(
             .directive
             .is_none()
     );
+    let pinned = status(control, pool, id).await;
+    assert_eq!(pinned.state, u::UpdateState::Unavailable);
     assert_eq!(
-        status(control, pool, id).await.state,
-        u::UpdateState::Current
+        pinned.error_code.as_deref(),
+        Some(crate::runtime::runtime_updates::REQUIRES_RECREATION)
     );
 
     // Pinned to the newer version in place: offered the base runtime back.

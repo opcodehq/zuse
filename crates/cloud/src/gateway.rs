@@ -19,6 +19,13 @@ const UNAVAILABLE: (u16, &str) = (4100, "workspace runtime unavailable");
 const FENCED: (u16, &str) = (4101, "workspace generation changed");
 const EXPIRED: (u16, &str) = (4102, "workspace authorization expired");
 const PRESSURE: (u16, &str) = (4104, "workspace gateway backpressure");
+/// How long a relayed frame may wait for room in its destination's queue.
+/// While it waits the source socket is not read, so a large transcript
+/// replay slows the runtime down instead of disconnecting the client
+/// (2026-12-10: a full 128-frame queue closed the desktop every few seconds,
+/// and each reconnect replayed again). Matches the socket write timeout: a
+/// destination that drains nothing for this long is gone anyway.
+const FORWARD_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Clone)]
 pub struct Grant {
@@ -537,7 +544,7 @@ impl SessionRoom {
                 }
             }
         }
-        self.0.forward(id, payload);
+        self.0.forward(id, payload).await;
     }
 
     pub async fn serve(
@@ -558,6 +565,7 @@ impl SessionRoom {
         compressed: bool,
     ) {
         let id = uuid::Uuid::new_v4().to_string();
+        let runtime_peer = grant.runtime;
         // Initial chat/files/Git subscriptions arrive together; bytes remain globally bounded.
         let (tx, mut rx) = mpsc::channel(128);
         let (close, mut closed) = watch::channel(None);
@@ -579,6 +587,8 @@ impl SessionRoom {
         let (mut sink, mut source) = socket.split();
         let (controls, mut control_rx) = mpsc::channel(8);
         let mut writer_closed = closed.clone();
+        let workspace = self.0.workspace.clone();
+        let role = if runtime_peer { "runtime" } else { "client" };
         let mut writer = SocketWriter(tokio::spawn(async move {
             let mut encoder = compressed.then(DeflateStreamEncoder::new);
             loop {
@@ -588,6 +598,8 @@ impl SessionRoom {
                         if changed.is_ok() {
                             let value = *writer_closed.borrow();
                             if let Some((code, reason)) = value {
+                                // Stable code and fixed reason only; never a grant.
+                                tracing::info!(workspace = %workspace, role, code, reason, "Gateway closed socket");
                                 let _ = tokio::time::timeout(Duration::from_secs(1), sink.send(
                                     Message::Close(Some(CloseFrame { code, reason: reason.into() }))
                                 )).await;
@@ -714,6 +726,12 @@ impl Room {
             Err(_) => false,
         };
         if !ok {
+            tracing::info!(
+                workspace = %self.workspace,
+                code = PRESSURE.0,
+                runtime = peer.grant.runtime,
+                "Gateway control queue full"
+            );
             let _ = peer.close.send(Some(PRESSURE));
         }
         ok
@@ -822,20 +840,78 @@ impl Room {
         }
         state.peers.insert(id, peer);
     }
-    fn forward(&self, id: &str, payload: Payload) {
-        let state = lock(&self.state);
-        if state.closed || *lock(&self.lease_valid_until) <= Instant::now() {
-            return;
-        }
-        let Some(peer) = state.peers.get(id) else {
+    /// Relays one application frame from peer `id` to its destination,
+    /// waiting (up to [`FORWARD_WAIT`]) for room in the destination's queue
+    /// and in the byte budget instead of dropping the destination. The caller
+    /// is the source socket's read loop, so waiting here is flow control
+    /// toward that socket. Control messages keep their immediate `send`.
+    async fn forward(&self, id: &str, payload: Payload) {
+        let Some((to, tx, message)) = self.route(id, payload) else {
             return;
         };
+        let size = match &message {
+            Message::Text(s) => s.len(),
+            Message::Binary(b) => b.len(),
+            _ => 0,
+        };
+        let reserved = tokio::time::timeout(FORWARD_WAIT, async {
+            let budget = self
+                .bytes
+                .clone()
+                .acquire_many_owned((size + 1) as u32)
+                .await
+                .ok()?;
+            let slot = tx.reserve().await.ok()?;
+            Some((budget, slot))
+        })
+        .await;
+        let state = lock(&self.state);
+        // Re-check the route under the lock so a frame never lands after
+        // the destination detached or another runtime took over.
+        let still_routed = !state.closed
+            && state.peers.get(&to).is_some_and(|p| !p.detached)
+            && state
+                .peers
+                .get(id)
+                .is_some_and(|p| !p.grant.runtime || state.runtime.as_deref() == Some(id));
+        match reserved {
+            Ok(Some((budget, slot))) if still_routed => slot.send(Buffered {
+                message,
+                _budget: budget,
+            }),
+            // Destination gone (its writer ended) or route changed.
+            Ok(_) => {}
+            Err(_) => {
+                if let Some(peer) = state.peers.get(&to) {
+                    tracing::info!(
+                        workspace = %self.workspace,
+                        code = PRESSURE.0,
+                        runtime = peer.grant.runtime,
+                        "Gateway destination did not drain in time"
+                    );
+                    let _ = peer.close.send(Some(PRESSURE));
+                }
+            }
+        }
+    }
+    /// Where a frame from `id` goes: destination id, its queue and the
+    /// message, or `None` when it is not routable.
+    fn route(
+        &self,
+        id: &str,
+        payload: Payload,
+    ) -> Option<(String, mpsc::Sender<Buffered>, Message)> {
+        let state = lock(&self.state);
+        if state.closed || *lock(&self.lease_valid_until) <= Instant::now() {
+            return None;
+        }
+        let peer = state.peers.get(id)?;
         if peer.detached {
-            return;
+            return None;
         }
         if peer.grant.runtime {
             if state.runtime.as_deref() != Some(id) {
-                return;
+                return None;
             }
             // Only runtime-directed binary frames are routable upward. Runtime text
             // cannot inject control messages or impersonate client routing authority.
@@ -846,25 +922,24 @@ impl Room {
                     Payload::Binary(bytes) => Frame::decode(&bytes),
                     _ => None,
                 }
-            };
-            let Some(frame) = frame else {
-                return;
-            };
+            }?;
             if frame.direction != Direction::Runtime {
-                return;
+                return None;
             }
-            if let Some(client) = state
+            let client = state
                 .peers
                 .get(&frame.connection_id)
-                .filter(|p| !p.grant.runtime && !p.detached)
-            {
-                let message = match frame.payload {
-                    Payload::Text(s) => Message::Text(s.into()),
-                    Payload::Binary(b) => Message::Binary(b.into()),
-                };
-                self.send(client, message);
-            }
-        } else if let Some(runtime) = state.runtime.as_ref().and_then(|id| state.peers.get(id)) {
+                .filter(|p| !p.grant.runtime && !p.detached)?;
+            let message = match frame.payload {
+                Payload::Text(s) => Message::Text(s.into()),
+                Payload::Binary(b) => Message::Binary(b.into()),
+            };
+            Some((frame.connection_id, client.tx.clone(), message))
+        } else {
+            // Pending transports hold no application frames. The client retries its
+            // connection after availability; mutations are never buffered or replayed.
+            let runtime_id = state.runtime.as_ref()?;
+            let runtime = state.peers.get(runtime_id)?;
             let frame = Frame {
                 direction: Direction::Client,
                 connection_id: id.into(),
@@ -875,14 +950,14 @@ impl Room {
             } else {
                 frame.encode().map(|b| Message::Binary(b.into()))
             };
-            if let Some(message) = encoded {
-                self.send(runtime, message);
-            } else {
-                let _ = peer.close.send(Some(PRESSURE));
+            match encoded {
+                Some(message) => Some((runtime_id.clone(), runtime.tx.clone(), message)),
+                None => {
+                    let _ = peer.close.send(Some(PRESSURE));
+                    None
+                }
             }
         }
-        // Pending transports hold no application frames. The client retries its
-        // connection after availability; mutations are never buffered or replayed.
     }
     fn detach(&self, id: &str) {
         let mut state = lock(&self.state);
@@ -1103,5 +1178,158 @@ fn decode_compressed_ws_bytes(
         }
         Some((&KIND_BINARY, rest)) => Ok(Some(Payload::Binary(rest.to_vec()))),
         _ => Err(()),
+    }
+}
+
+#[cfg(test)]
+mod backpressure_tests {
+    use super::*;
+    use zuse_protocol::cloud_gateway::RUST_PROTOCOL;
+
+    fn room() -> Room {
+        Room {
+            control: None,
+            activity: tokio::sync::Mutex::new(None),
+            command_hints: false,
+            workspace: "ws-backpressure".into(),
+            token: "lease".into(),
+            fence: (1, 1),
+            lease_valid_until: Mutex::new(Instant::now() + Duration::from_secs(60)),
+            state: Mutex::new(State {
+                peers: HashMap::new(),
+                runtime: None,
+                closed: false,
+            }),
+            bytes: Arc::new(Semaphore::new(32 * 1024 * 1024)),
+        }
+    }
+    type Ends = (
+        mpsc::Receiver<Buffered>,
+        watch::Receiver<Option<(u16, &'static str)>>,
+    );
+    fn peer(runtime: bool) -> (Peer, Ends) {
+        let (tx, rx) = mpsc::channel(128);
+        let (close, closed) = watch::channel(None);
+        let grant = Grant {
+            workspace: "ws-backpressure".into(),
+            generation: 1,
+            epoch: 1,
+            runtime,
+            protocol: RUST_PROTOCOL.into(),
+            actor: "actor".into(),
+            permission: "edit".into(),
+            expires_at: now() + 60_000,
+        };
+        let peer = Peer {
+            grant,
+            tx,
+            close,
+            pending_until: None,
+            ready: false,
+            detached: false,
+        };
+        (peer, (rx, closed))
+    }
+    fn to_client(client: &str, n: usize) -> Payload {
+        Payload::Binary(
+            Frame {
+                direction: Direction::Runtime,
+                connection_id: client.into(),
+                payload: Payload::Text(format!("frame-{n}")),
+            }
+            .encode()
+            .unwrap(),
+        )
+    }
+
+    /// REGRESSION GUARD (2026-12-10): a transcript replay larger than the
+    /// client's 128-frame queue closed the desktop with 4104 every few
+    /// seconds. The relay now waits for the client to drain.
+    #[tokio::test]
+    async fn a_replay_burst_larger_than_the_queue_waits_instead_of_closing_the_client() {
+        let room = Arc::new(room());
+        let (runtime, (mut runtime_rx, _runtime_closed)) = peer(true);
+        room.attach("runtime".into(), runtime);
+        let (client, (mut client_rx, client_closed)) = peer(false);
+        room.attach("client".into(), client);
+        // client.open to the runtime, availability to the client.
+        assert!(runtime_rx.try_recv().is_ok());
+        let mut received = Vec::new();
+        while let Ok(buffered) = client_rx.try_recv() {
+            received.push(buffered.message);
+        }
+        let controls = received.len();
+
+        let burst = 500;
+        let relay = {
+            let room = room.clone();
+            tokio::spawn(async move {
+                for n in 0..burst {
+                    room.forward("runtime", to_client("client", n)).await;
+                }
+            })
+        };
+        // The queue fills and the relay waits; the client drains slowly.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!relay.is_finished(), "the relay waits on the full queue");
+        while received.len() < controls + burst {
+            let buffered = tokio::time::timeout(Duration::from_secs(5), client_rx.recv())
+                .await
+                .expect("frames keep flowing")
+                .expect("queue open");
+            received.push(buffered.message);
+        }
+        relay.await.unwrap();
+        assert_eq!(*client_closed.borrow(), None, "the client was never closed");
+        let texts: Vec<_> = received[controls..]
+            .iter()
+            .map(|m| match m {
+                Message::Text(t) => t.to_string(),
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        let expected: Vec<_> = (0..burst).map(|n| format!("frame-{n}")).collect();
+        assert_eq!(texts, expected, "every frame arrives, in order");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_never_drains_is_closed_with_the_backpressure_code() {
+        let room = Arc::new(room());
+        let (runtime, _runtime_ends) = peer(true);
+        room.attach("runtime".into(), runtime);
+        let (client, (_client_rx, client_closed)) = peer(false);
+        room.attach("client".into(), client);
+        for n in 0..200 {
+            room.forward("runtime", to_client("client", n)).await;
+        }
+        assert_eq!(*client_closed.borrow(), Some(PRESSURE));
+    }
+
+    #[tokio::test]
+    async fn a_waiting_frame_is_dropped_when_its_client_detaches() {
+        let room = Arc::new(room());
+        let (runtime, _runtime_ends) = peer(true);
+        room.attach("runtime".into(), runtime);
+        let (client, (client_rx, client_closed)) = peer(false);
+        room.attach("client".into(), client);
+        for n in 0..200 {
+            let _ = tokio::time::timeout(
+                Duration::from_millis(5),
+                room.forward("runtime", to_client("client", n)),
+            )
+            .await;
+        }
+        let waiting = {
+            let room = room.clone();
+            tokio::spawn(async move { room.forward("runtime", to_client("client", 999)).await })
+        };
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        room.detach("client");
+        drop(client_rx);
+        tokio::time::timeout(Duration::from_secs(1), waiting)
+            .await
+            .expect("a gone client releases the relay")
+            .unwrap();
+        assert_eq!(*client_closed.borrow(), None);
     }
 }
