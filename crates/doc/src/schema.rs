@@ -717,15 +717,17 @@ impl SessionDoc {
                     Some(loro::ValueOrContainer::Value(LoroValue::String(s))) if s.as_str() == command_id
                 );
                 if id_matches {
-                    map.insert(
-                        "status",
-                        serde_json::to_value(status)?
-                            .as_str()
-                            .ok_or_else(|| DocError::Schema("status not a string".into()))?,
-                    )?;
+                    let status = serde_json::to_value(status)?;
+                    let status = status
+                        .as_str()
+                        .ok_or_else(|| DocError::Schema("status not a string".into()))?;
+                    // Each insert is visible to readers on other threads as
+                    // soon as it lands, before the commit. Write the reason
+                    // first so a reader that sees the outcome also sees why.
                     if let Some(r) = resolution {
                         map.insert("resolution", r)?;
                     }
+                    map.insert("status", status)?;
                     self.doc.commit();
                     return Ok(());
                 }

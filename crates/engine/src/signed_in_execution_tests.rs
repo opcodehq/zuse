@@ -103,12 +103,22 @@ async fn first_run(core: &EngineCore) -> Result<(), Option<String>> {
         {
             return Err(rejected.resolution.clone());
         }
+        // A refusal also writes a complete assistant entry (its error part)
+        // before the command is marked rejected, so only an entry without an
+        // error part is a turn the agent ran.
         let completed = handle
             .doc()
             .read_entries()
             .unwrap_or_default()
             .iter()
-            .any(|e| e.role == MessageRole::Assistant && e.status == Some(MessageStatus::Complete));
+            .any(|e| {
+                e.role == MessageRole::Assistant
+                    && e.status == Some(MessageStatus::Complete)
+                    && !e
+                        .parts
+                        .iter()
+                        .any(|part| matches!(part, zuse_doc::MessagePart::Error { .. }))
+            });
         if completed {
             return Ok(());
         }
@@ -191,8 +201,10 @@ async fn agent_logins_claimed_by_another_account_stay_refused() {
         .await
         .expect_err("another account's device logins must not run");
     assert!(
-        refusal.is_some_and(|reason| reason.contains("belong to another Zuse account")),
-        "refused for the login owner"
+        refusal
+            .as_deref()
+            .is_some_and(|reason| reason.contains("belong to another Zuse account")),
+        "refused for the login owner: {refusal:?}"
     );
     core.shutdown().await;
 }
