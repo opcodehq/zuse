@@ -6352,22 +6352,27 @@ mod tests {
         let a = a.expect("first viewport boots");
         let b = b.expect("second viewport boots");
 
-        let modes = [a.mode(), b.mode()];
+        let owner = embedded_owners()
+            .lock()
+            .unwrap()
+            .get(&port)
+            .cloned()
+            .expect("one viewport owns the embedded engine");
+        let embeds = |handle: &EngineHandle| {
+            std::ptr::addr_eq(Arc::as_ptr(&handle.inner), Arc::as_ptr(&owner))
+        };
         assert_eq!(
-            modes
-                .iter()
-                .filter(|mode| **mode == EngineMode::InProcess)
-                .count(),
+            [&a, &b].into_iter().filter(|handle| embeds(handle)).count(),
             1,
-            "exactly one viewport embeds: {modes:?}"
+            "exactly one viewport embeds"
         );
+        drop(owner);
+        // The other attaches over IPC. Its engine still lives in this
+        // process, so it reports in-process and an app quit (not a remote
+        // stop) is what restarts it.
         assert_eq!(
-            modes
-                .iter()
-                .filter(|mode| matches!(mode, EngineMode::Remote { .. }))
-                .count(),
-            1,
-            "the other attaches over IPC: {modes:?}"
+            [a.mode(), b.mode()],
+            [EngineMode::InProcess, EngineMode::InProcess]
         );
 
         for handle in [&a, &b] {
