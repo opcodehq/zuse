@@ -46,6 +46,8 @@ pub struct TeamCard {
     workspaces_loaded: bool,
     incoming: incoming::Invitations,
     create_open: bool,
+    /// False once the cloud reports team workspaces are turned off.
+    available: bool,
     data: Value,
     error: Option<String>,
     pending: Option<(u64, Kind)>,
@@ -77,6 +79,7 @@ impl TeamCard {
             workspaces_loaded: false,
             incoming: Default::default(),
             create_open: false,
+            available: true,
             data: Value::Null,
             error: None,
             pending: None,
@@ -110,6 +113,7 @@ impl TeamCard {
         self.workspaces_loaded = false;
         self.incoming = Default::default();
         self.create_open = false;
+        self.available = true;
         self.data = Value::Null;
         self.pending = None;
         self.error = None;
@@ -309,6 +313,13 @@ impl TeamCard {
         self.pending = None;
         let value = match result {
             Ok(value) => value,
+            Err(error) if error == zuse_protocol::workspace_account::WORKSPACES_UNAVAILABLE => {
+                self.available = false;
+                self.create_open = false;
+                self.workspaces_loaded = true;
+                cx.notify();
+                return;
+            }
             Err(error) => {
                 if kind == Kind::Preview {
                     self.member_preview = None;
@@ -360,7 +371,11 @@ impl TeamCard {
         match kind {
             Kind::List => {
                 match data["workspaces"].as_array() {
-                    Some(rows) => self.workspaces = rows.clone(),
+                    Some(rows) => {
+                        self.workspaces = rows.clone();
+                        self.available =
+                            data["available"].as_bool().unwrap_or(true) || !rows.is_empty();
+                    }
                     None => {
                         self.error = Some("Could not read the workspace list.".into());
                         cx.notify();
@@ -582,6 +597,37 @@ mod tests {
                 assert!(card.workspaces_loaded);
                 assert!(card.pending.is_none());
                 assert!(card.needs_team());
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn workspaces_turned_off_on_the_server_hide_creation_instead_of_erroring(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::initialize);
+        let window = cx.add_window(|window, cx| TeamCard::new(window, cx));
+        window
+            .update(cx, |card, _, cx| {
+                card.set_owner(Some(("alice".into(), None)), cx);
+                let list = card.pending.unwrap().0;
+                card.receive(
+                    list,
+                    Ok(json!({"accountId":"alice","organizationId":null,
+                "data":{"workspaces":[],"available":false}})),
+                    cx,
+                );
+                assert!(!card.available && card.needs_team() && card.error.is_none());
+
+                card.available = true;
+                card.create_open = true;
+                card.send(Kind::Create, methods::CLOUD_WORKSPACE_CREATE, json!({}), cx);
+                let create = card.pending.unwrap().0;
+                card.receive(
+                    create,
+                    Err(zuse_protocol::workspace_account::WORKSPACES_UNAVAILABLE.into()),
+                    cx,
+                );
+                assert!(!card.available && !card.create_open && card.error.is_none());
             })
             .unwrap();
     }

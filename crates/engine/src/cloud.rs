@@ -857,7 +857,7 @@ impl CloudApi {
                         "Only a workspace owner can change ownership."
                     }
                     Some("organization_workspaces_disabled" | "organizations_not_configured") => {
-                        "Workspaces are not enabled on this service yet."
+                        zuse_protocol::workspace_account::WORKSPACES_UNAVAILABLE
                     }
                     Some("workspace_agreement_expired") => {
                         "This workspace agreement has expired. Contact the workspace owner."
