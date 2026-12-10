@@ -22,7 +22,7 @@ impl Shell {
                 if this.state.read(cx).engine().is_none() {
                     return;
                 }
-                let scope = this.state.read(cx).workspace_scope;
+                let scope = this.state.read(cx).account_workspace_scope();
                 match account_menu_action(scope, this.sync_flow) {
                     Some(AccountMenuAction::EnableSync) => this.start_sign_in(cx),
                     Some(AccountMenuAction::RestartPending) => this.reopen_sync_notice(cx),

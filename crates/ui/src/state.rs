@@ -4350,6 +4350,23 @@ impl AppState {
         self.record_desktop_events(events, cx);
     }
 
+    /// The scope the account and sync UI act on. Under the workspace runtime
+    /// host, signing in already moves the foreground to the account's own
+    /// profile (team workspaces store chats on this device, so they report
+    /// `Local`). Treat that as synced so the legacy local-to-synced switch,
+    /// which restarts the daemon, is never offered.
+    pub fn account_workspace_scope(&self) -> Option<WorkspaceScope> {
+        match self.workspace_scope {
+            Some(WorkspaceScope::Local)
+                if self.has_workspace_runtime_host()
+                    && matches!(self.auth, Some(AuthState::SignedIn { .. })) =>
+            {
+                Some(WorkspaceScope::Synced)
+            }
+            scope => scope,
+        }
+    }
+
     pub fn has_workspace_runtime_host(&self) -> bool {
         self.engine().is_some_and(|engine| {
             engine

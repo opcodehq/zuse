@@ -78,6 +78,7 @@ mod preview_authority_tests {
                 device_id: "device".into(),
                 device_name: "Device".into(),
                 hostname: "trusted.localhost".into(),
+                url: None,
                 name: "Web".into(),
                 port: 3000,
                 pid: 1,

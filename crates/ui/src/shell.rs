@@ -4044,7 +4044,11 @@ impl Shell {
         }
         let next_sync_flow = {
             let state = state.read(cx);
-            sync_flow_after_auth(self.sync_flow, state.workspace_scope, state.auth.as_ref())
+            sync_flow_after_auth(
+                self.sync_flow,
+                state.account_workspace_scope(),
+                state.auth.as_ref(),
+            )
         };
         if next_sync_flow != self.sync_flow {
             self.sync_flow = next_sync_flow;
@@ -8885,7 +8889,7 @@ impl ChatSurface {
 impl Shell {
     fn request_sign_out(&mut self, cx: &mut Context<Self>) {
         self.close_user_menu(cx);
-        if self.state.read(cx).workspace_scope != Some(WorkspaceScope::Synced) {
+        if self.state.read(cx).account_workspace_scope() != Some(WorkspaceScope::Synced) {
             return;
         }
         self.sync_flow = SyncFlow::SignOutConfirm;
@@ -8911,6 +8915,9 @@ impl Shell {
         let ipc_port = self.boot.ipc_port;
         let data_dir = self.data_dir.clone();
         let shutdown_dir = data_dir.clone();
+        // The workspace runtime host keeps serving every profile; the next
+        // bootstrap attaches to whichever profile the new identity selects.
+        let host = self.state.read(cx).has_workspace_runtime_host();
         let transition = Tokio::spawn(cx, async move {
             if sign_out {
                 engine
@@ -8918,6 +8925,9 @@ impl Shell {
                     .call(methods::SIGN_OUT, serde_json::json!({}))
                     .await
                     .map_err(|error| format!("Sign out failed: {error}"))?;
+            }
+            if host {
+                return Ok(());
             }
             stop_synced_runtime(engine, ipc_port, &shutdown_dir).await
         });
@@ -13445,7 +13455,10 @@ impl Shell {
     ) -> AnyElement {
         let theme = &theme.for_popup();
         let open = self.user_menu.is_open();
-        let action = account_menu_action(self.state.read(cx).workspace_scope, self.sync_flow);
+        let action = account_menu_action(
+            self.state.read(cx).account_workspace_scope(),
+            self.sync_flow,
+        );
         // The profile pill hugs avatar + name (shrinking so long names fade
         // out); the gap between it and the settings button is not interactive.
         let initial: SharedString = user_line
@@ -17866,7 +17879,7 @@ impl Render for Shell {
         let (frost, text, font) = (theme.glass(), theme.text, theme.font_sans.clone());
         let (workspace_scope, auth) = {
             let state = self.state.read(cx);
-            (state.workspace_scope, state.auth.clone())
+            (state.account_workspace_scope(), state.auth.clone())
         };
         self.sync_flow = sync_flow_after_auth(self.sync_flow, workspace_scope, auth.as_ref());
         let restart_required = self.sync_flow == SyncFlow::SignedOutRestartRequired;
