@@ -164,6 +164,7 @@ fun Composer(workspace: WorkspaceViewModel) {
                             session?.model.orEmpty(),
                         ),
                         workspace.synced && workspace.catalog.isNotEmpty(),
+                        provider = session?.providerId.orEmpty(),
                     ) {
                         modelMenu = true
                     }
@@ -322,13 +323,21 @@ fun ComposerSend(
 }
 
 @Composable
-fun ModelTrigger(name: String, enabled: Boolean = true, onClick: () -> Unit) {
+fun ModelTrigger(name: String, enabled: Boolean = true, provider: String = "", onClick: () -> Unit) {
     TextButton(
         onClick,
         enabled = enabled,
         modifier = Modifier.height(28.dp),
         contentPadding = PaddingValues(horizontal = 8.dp),
     ) {
+        // Until the chat says which agent it has, there is no logo to show.
+        if (provider.isNotEmpty())
+            ProviderMark(
+                provider,
+                15.dp,
+                Modifier.padding(end = 5.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         Text(
             name.ifEmpty { "Choose model" },
             style = MaterialTheme.typography.labelMedium,

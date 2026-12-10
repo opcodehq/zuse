@@ -115,10 +115,11 @@ private fun AgentRow(agent: Subagent, client: RpcClient?, alone: Boolean, modifi
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(
-            Icons.Outlined.Groups,
-            null,
-            Modifier.size(14.dp).alpha(if (working) pulse else 1f),
+        // The agent's logo, breathing while it works.
+        ProviderMark(
+            agent.provider ?: panes?.chat?.providerId.orEmpty(),
+            14.dp,
+            Modifier.alpha(if (working) pulse else 1f),
             tint =
                 when (agent.status) {
                     Subagent.Status.Running -> MaterialTheme.colorScheme.primary

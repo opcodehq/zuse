@@ -248,6 +248,7 @@ fun CloudSheet(
                                 )
                                 .joinToString(" · "),
                             !pending && cloud.catalog.isNotEmpty(),
+                            provider = agent,
                         ) {
                             modelMenu = true
                         }
