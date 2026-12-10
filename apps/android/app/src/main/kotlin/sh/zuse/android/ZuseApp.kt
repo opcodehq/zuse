@@ -405,6 +405,10 @@ internal fun ChatsPane(
                         items(page.rows, key = { it.key }, contentType = { "chat" }) { row ->
                             if (row.archived)
                                 ArchivedChatRow(workspace, row, archive == ArchiveFilter.All)
+                            else if (row.placeKey == WorkspaceViewModel.CLOUD_PLACE)
+                                CloudChatListRow(workspace, row, showSelection && workspace.isOpen(row)) {
+                                    onOpen(row)
+                                }
                             else
                                 ChatListRow(row, showSelection && workspace.isOpen(row)) {
                                     onOpen(row)
@@ -635,10 +639,16 @@ private fun ProjectHeader(title: String, place: String?, folded: Boolean, toggle
 
 private val warning = Color(0xFFC98A1B)
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun ChatListRow(row: ChatRow, selected: Boolean, onClick: () -> Unit) {
+internal fun ChatListRow(
+    row: ChatRow,
+    selected: Boolean,
+    onLongClick: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
     val label =
-        when (row.status) {
+        row.note ?: when (row.status) {
             ChatStatus.Working -> "Working…"
             ChatStatus.NeedsInput -> "Needs input"
             ChatStatus.Failed -> "Failed"
@@ -651,7 +661,12 @@ internal fun ChatListRow(row: ChatRow, selected: Boolean, onClick: () -> Unit) {
             .background(
                 if (selected) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent
             )
-            .clickable(onClickLabel = "Open chat", onClick = onClick)
+            .combinedClickable(
+                onClickLabel = "Open chat",
+                onLongClickLabel = if (onLongClick != null) "Workspace actions" else null,
+                onLongClick = onLongClick,
+                onClick = onClick,
+            )
             .semantics(mergeDescendants = true) {
                 row.branch?.let { stateDescription = "Branch $it" }
             }
@@ -704,6 +719,88 @@ internal fun ChatListRow(row: ChatRow, selected: Boolean, onClick: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
             )
+    }
+}
+
+/**
+ * A cloud chat in the list: an ordinary chat whose workspace can also be paused, woken or archived
+ * from its menu. An action whose outcome isn't known is repeated from here before anything else.
+ */
+@Composable
+private fun CloudChatListRow(workspace: WorkspaceViewModel, row: ChatRow, selected: Boolean, onOpen: () -> Unit) {
+    val chat = workspace.cloudChat(row)
+    var menu by remember { mutableStateOf(false) }
+    var confirming by remember { mutableStateOf<CloudWorkspaceAction?>(null) }
+    val busy = chat != null && chat.workspaceId in workspace.cloudRequestsBusy
+    val pending = chat?.let { workspace.pendingCloudActions[it.workspaceId] }
+    fun request(action: CloudWorkspaceAction) {
+        if (chat == null) return
+        if (action.stopsWork) confirming = action else workspace.requestCloudAction(chat, action)
+    }
+    Box {
+        ChatListRow(
+            row,
+            selected,
+            onLongClick = { if (chat != null && !busy) menu = true },
+        ) {
+            when {
+                busy -> Unit
+                pending != null -> request(pending)
+                else -> onOpen()
+            }
+        }
+        if (busy)
+            CircularProgressIndicator(
+                Modifier.align(Alignment.CenterStart).padding(start = 24.dp).size(12.dp),
+                strokeWidth = 1.5.dp,
+            )
+        ZuseMenu(menu, { menu = false }) {
+            if (pending != null)
+                MenuItem("Retry ${pending.title.lowercase()} request", Icons.Outlined.Refresh) {
+                    menu = false
+                    request(pending)
+                }
+            else
+                chat?.availableActions?.forEach { action ->
+                    MenuItem(
+                        action.title,
+                        when (action) {
+                            CloudWorkspaceAction.Pause -> Icons.Outlined.Pause
+                            CloudWorkspaceAction.Resume -> Icons.Outlined.PowerSettingsNew
+                            CloudWorkspaceAction.Archive -> Icons.Outlined.Archive
+                            CloudWorkspaceAction.Unarchive -> Icons.Outlined.Unarchive
+                        },
+                        destructive = action == CloudWorkspaceAction.Archive,
+                    ) {
+                        menu = false
+                        request(action)
+                    }
+                }
+        }
+    }
+    confirming?.let { action ->
+        AlertDialog(
+            onDismissRequest = { confirming = null },
+            title = { Text(if (action == CloudWorkspaceAction.Archive) "Archive cloud workspace?" else "Pause cloud workspace?") },
+            text = {
+                Text(
+                    if (action == CloudWorkspaceAction.Archive)
+                        "The workspace will stop and move to Archived. Available archives can be restored later."
+                    else "Active agent and terminal work may be interrupted. You can wake this workspace later."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirming = null
+                        chat?.let { workspace.requestCloudAction(it, action) }
+                    }
+                ) {
+                    Text(action.title, color = if (action == CloudWorkspaceAction.Archive) MaterialTheme.colorScheme.error else Color.Unspecified)
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirming = null }) { Text("Cancel") } },
+        )
     }
 }
 

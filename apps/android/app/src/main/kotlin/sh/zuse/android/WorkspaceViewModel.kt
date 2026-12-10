@@ -437,6 +437,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         vault.write("cloud-chat-choices", null)
         NewChatMemory.erase()
         cloudChats.clear()
+        pendingCloudActions.clear()
+        cloudRequestsBusy.clear()
+        cloudPoll?.cancel()
         computers.clear()
         AccountPictures.clear(app)
     }
@@ -508,13 +511,26 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun refreshCloud() = action {
-        if (!signedIn || cloudLoading) return@action
+    fun refreshCloud() = action { refreshCloudNow() }
+
+    /** Workspaces whose pause, wake, archive or restore is being asked for. */
+    val cloudRequestsBusy = mutableStateListOf<String>()
+
+    /** Workspaces with an action sent whose outcome isn't confirmed, so it can be repeated as is. */
+    val pendingCloudActions = mutableStateMapOf<String, CloudWorkspaceAction>()
+
+    private var cloudPoll: Job? = null
+
+    private fun cloudActionKey(workspaceId: String) = "cloud-intent:${account.identity}:lifecycle:$workspaceId"
+
+    private suspend fun refreshCloudNow() {
+        if (!signedIn || cloudLoading) return
         cloudLoading = true
         try {
             val epoch = account.identity
             supervisorScope {
-                val chats = async { runCatching { cloud.chats() } }
+                // Archived ones too: the list's archive filter shows them, ready to restore.
+                val chats = async { runCatching { cloud.chats(CloudChatScope.All) } }
                 val environments = async { runCatching { cloud.environments() } }
                 val loadedChats = chats.await()
                 val loadedEnvironments = environments.await()
@@ -533,10 +549,104 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                     .onFailure { error = it.message }
             }
+            if (epoch != account.identity) return
+            val pending = HashMap<String, CloudWorkspaceAction>()
+            cloudChats.map { it.workspaceId }.distinct().forEach { id ->
+                vault.read(cloudActionKey(id))?.let(WireJson::parseToJsonElement)?.let { intent ->
+                    CloudWorkspaceAction.of(intent.field("body").text("action"))?.let { pending[id] = it }
+                }
+            }
+            pendingCloudActions.keys.retainAll(pending.keys)
+            pendingCloudActions.putAll(pending)
         } finally {
             cloudLoading = false
         }
+        pollCloudWhileChanging()
     }
+
+    /** A workspace starting, waking, pausing or archiving is read again until it settles. */
+    private fun pollCloudWhileChanging() {
+        if (cloudPoll?.isActive == true || cloudChats.none { it.isTransitioning }) return
+        cloudPoll =
+            viewModelScope.launch {
+                var pause = 5_000L
+                while (signedIn && cloudChats.any { it.isTransitioning }) {
+                    delay(pause)
+                    if (!foreground) continue
+                    val before = error
+                    try {
+                        refreshCloudNow()
+                        pause = 5_000L
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        pause = (pause * 2).coerceAtMost(30_000L)
+                    }
+                    // Polling stays quiet; a failure here isn't worth a message.
+                    error = before
+                }
+            }
+    }
+
+    /**
+     * Pauses, wakes, archives or restores a cloud chat's workspace. One action at a time: an
+     * unconfirmed one has to be repeated before another. Pausing or archiving the open chat leaves
+     * it first. True once the cloud confirmed it.
+     */
+    suspend fun controlCloud(chat: CloudChat, action: CloudWorkspaceAction): Boolean {
+        if (!signedIn) {
+            error = "Sign in to manage cloud workspaces."
+            return false
+        }
+        val id = chat.workspaceId
+        if (id in cloudRequestsBusy) return false
+        val epoch = account.identity
+        val key = cloudActionKey(id)
+        cloudRequestsBusy.add(id)
+        try {
+            val body = obj("workspaceId" to id.json(), "action" to action.raw.json())
+            val previous = vault.read(key)?.let(WireJson::parseToJsonElement)
+            if (previous != null && previous.field("body") != body) {
+                CloudWorkspaceAction.of(previous.field("body").text("action"))?.let { pendingCloudActions[id] = it }
+                throw ClientException("A previous cloud action is unconfirmed. Retry it before choosing another action.")
+            }
+            val intent = vault.prepareIntent(key, body, idField = "commandId")
+            pendingCloudActions[id] = action
+            if (action.stopsWork && (source as? Source.Cloud)?.chat?.workspaceId == id) {
+                persistDraft()
+                disconnect()
+            }
+            cloud.control(id, action, requireNotNull(intent.text("commandId")))
+            if (epoch != account.identity) return false
+            vault.write(key, null)
+            pendingCloudActions.remove(id)
+            refreshCloudNow()
+            if (epoch != account.identity) return false
+            if (action == CloudWorkspaceAction.Resume)
+                cloudChats.firstOrNull { it.workspaceId == id }?.let { connect(Source.Cloud(it)) }
+            return true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            if (epoch == account.identity) {
+                // A refusal the cloud gave for certain needs nothing repeated.
+                if (failure is HttpRequestFailure && failure.status in 400..499) {
+                    vault.write(key, null)
+                    pendingCloudActions.remove(id)
+                }
+                error = failure.message ?: "The cloud action failed. Try again."
+            }
+            return false
+        } finally {
+            cloudRequestsBusy.remove(id)
+        }
+    }
+
+    fun requestCloudAction(chat: CloudChat, action: CloudWorkspaceAction) = action { controlCloud(chat, action) }
+
+    /** The cloud chat a home-list row stands for. */
+    fun cloudChat(row: ChatRow): CloudChat? =
+        if (row.placeKey == CLOUD_PLACE) cloudChats.firstOrNull { it.chatId == row.chatId } else null
 
     /** Chats on one computer for the home list, kept current by its connection. */
     data class ComputerInbox(
@@ -678,6 +788,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         if (current == null && BuildConfig.DEBUG && status.startsWith("Preview"))
             add(Source.Device(SavedDevice("preview", "Demo computer", "", "")), projects, sessions)
         cloudChats.forEach { chat ->
+            val pendingAction = pendingCloudActions[chat.workspaceId]
             rows +=
                 ChatRow(
                     "$CLOUD_PLACE|${chat.chatId}",
@@ -685,9 +796,17 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     CLOUD_PLACE,
                     "Zuse Cloud",
                     chat.projectId,
-                    chat.repositoryDisplayName,
+                    chat.repositoryName,
                     chat.title,
                     status = ChatStatus.from(chat.runtimeState),
+                    branch = chat.branch,
+                    activityAt = chat.lastActivityAt,
+                    archived = chat.isArchived,
+                    // Joins the computer project checked out from the same repository.
+                    repository = chat.repositoryIdentity,
+                    note =
+                        pendingAction?.let { "${it.title} pending" }
+                            ?: chat.statusLabel.takeIf { chat.isTransitioning || chat.state == "failed" },
                 )
         }
         return rows
@@ -710,6 +829,17 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
      * [open] is set. Works for any computer, not only the one that's open.
      */
     fun restoreChat(row: ChatRow, open: Boolean) {
+        cloudChat(row)?.let { chat ->
+            action {
+                if (!controlCloud(chat, CloudWorkspaceAction.Unarchive) || !open) return@action
+                archiveFilter = ArchiveFilter.Active
+                // A workspace still coming back from the archive opens once it is ready.
+                cloudChats.firstOrNull { it.workspaceId == chat.workspaceId }?.takeIf { !it.isArchived }?.let {
+                    connect(Source.Cloud(it))
+                }
+            }
+            return
+        }
         val inbox = computerInboxes[row.placeKey]
         if (inbox == null) {
             // A chat on the open computer, which isn't in the saved list.
@@ -767,7 +897,14 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     fun openChat(row: ChatRow) {
         newChatOpen = false
         if (row.placeKey == CLOUD_PLACE) {
-            cloudChats.firstOrNull { it.chatId == row.chatId }?.let { connect(Source.Cloud(it)) }
+            val chat = cloudChats.firstOrNull { it.chatId == row.chatId } ?: return
+            when {
+                // An action whose outcome isn't known is repeated before anything else.
+                pendingCloudActions[chat.workspaceId] != null ->
+                    error = "Retry this workspace's pending cloud action before opening it."
+                chat.isArchived -> error = "Restore this workspace from Archived before opening it."
+                else -> connect(Source.Cloud(chat))
+            }
             return
         }
         val inbox = computerInboxes[row.placeKey]
@@ -1591,6 +1728,11 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setChatArchived(session: Session, archived: Boolean, done: () -> Unit = {}) = chatAction {
+        // A cloud computer refuses this; its whole chat is archived through the cloud.
+        openCloudChat?.takeIf { archived && it.sessionId == session.id }?.let { chat ->
+            if (controlCloud(chat, CloudWorkspaceAction.Archive)) done()
+            return@chatAction
+        }
         val client =
             rpc?.takeIf { it.canonical } ?: throw ClientException("Reconnect to manage this chat.")
         val epoch = generation
@@ -1822,6 +1964,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                         transcript.restore(history)
                         rebuildRows()
                     }
+                    if (rpc == null && source is Source.Cloud && cloudLaunch?.sessionId != session.id)
+                        loadCloudHistory(session, key)
                     val client = rpc ?: return@launch
                     if (client.canonical) {
                         coroutineScope {
@@ -2300,6 +2444,30 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             throw cancelled
         } catch (_: Exception) {
             null
+        }
+    }
+
+    /**
+     * Brings a cloud chat up to date from what the cloud keeps of it while its computer wakes.
+     * Reading it never wakes the computer; once the computer answers, its transcript takes over.
+     */
+    private fun loadCloudHistory(session: Session, key: String) {
+        val workspaceId = (source as? Source.Cloud)?.chat?.workspaceId ?: return
+        val epoch = generation
+        viewModelScope.launch {
+            val latest =
+                try {
+                    cloud.history(workspaceId, session.id)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    return@launch
+                }
+            if (latest.isEmpty() || epoch != generation || selectedSession?.id != session.id || synced) return@launch
+            val merged = CloudHistory.merge(vault.readHistory(key), latest)
+            if (epoch != generation || selectedSession?.id != session.id || synced) return@launch
+            transcript.restore(merged)
+            rebuildRows()
         }
     }
 

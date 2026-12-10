@@ -52,6 +52,8 @@ data class ChatRow(
     val repositoryId: String? = null,
     /** The repository the project is a checkout of, in any spelling, for naming it. */
     val repository: String? = null,
+    /** What the row says in place of its age, like a cloud computer waking. */
+    val note: String? = null,
 )
 
 /** Which chats the home list shows. */
