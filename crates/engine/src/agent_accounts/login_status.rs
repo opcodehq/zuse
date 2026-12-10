@@ -61,12 +61,6 @@ impl AgentAccounts {
 
     /// For each agent that needs a login: whether it can run right now.
     pub async fn login_status(&self) -> HashMap<HarnessId, bool> {
-        // A signed-in user's logins live in their personal store, whose own
-        // cache `list` fills; this device-level cache would stay empty and
-        // report every agent as not signed in.
-        if let Ok(Some(accounts)) = self.personal_accounts() {
-            return Box::pin(accounts.login_status()).await;
-        }
         let stale = lock(&self.inner.logins)
             .at
             .is_none_or(|at| at.elapsed() > FRESH);

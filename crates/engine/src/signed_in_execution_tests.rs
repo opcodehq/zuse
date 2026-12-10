@@ -1,7 +1,6 @@
-//! A signed-in user's chat on this computer runs its agent. Upgrading from a
-//! build without per-account device logins leaves no recorded owner for this
-//! computer's agent logins; the first send must still start a turn instead
-//! of being refused before any agent process is spawned.
+//! A signed-in user's chat on this computer runs its agent with this
+//! computer's agent logins, whichever Zuse account is signed in. Nothing is
+//! claimed, recorded or refused per account.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -148,8 +147,6 @@ async fn send_first_message_observed(
             .set_execution_observer(observer)
             .expect("execution observer");
     }
-    // Signed in, as after upgrading: nobody has imported this computer's
-    // agent logins yet.
     core.account.fixture_install(user);
 
     let client = zuse_rpc::memory_client(core.rpc_service());
@@ -175,144 +172,74 @@ async fn send_first_message_observed(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn signed_in_new_local_chat_runs_without_a_device_login_import() {
-    let tmp = tempfile::tempdir().unwrap();
-    let data = tmp.path().join("data");
-    let core = send_first_message(&data, "alice").await;
-    if let Err(refusal) = first_run(&core).await {
-        panic!("the send was refused before the agent started: {refusal:?}");
+async fn signed_in_local_chat_runs_for_any_account() {
+    for user in ["alice", "bob"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let core = send_first_message(&data, user).await;
+        if let Err(refusal) = first_run(&core).await {
+            panic!("the send was refused before the agent started: {refusal:?}");
+        }
+        assert!(
+            !data.join("legacy-agent-account-owner.json").exists(),
+            "no account claims this computer's agent logins"
+        );
+        core.shutdown().await;
     }
-    // The signed-in account now owns this computer's agent logins.
-    assert_eq!(
-        std::fs::read_to_string(data.join("legacy-agent-account-owner.json")).unwrap(),
-        "\"alice\""
-    );
-    core.shutdown().await;
 }
 
+/// An owner file a preview build wrote for another account is ignored.
 #[tokio::test(flavor = "multi_thread")]
-async fn agent_logins_claimed_by_another_account_stay_refused() {
+async fn a_previous_login_owner_does_not_block_another_account() {
     let tmp = tempfile::tempdir().unwrap();
     let data = tmp.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
     std::fs::write(data.join("legacy-agent-account-owner.json"), "\"bob\"").unwrap();
     let core = send_first_message(&data, "alice").await;
-    let refusal = first_run(&core)
-        .await
-        .expect_err("another account's device logins must not run");
-    assert!(
-        refusal
-            .as_deref()
-            .is_some_and(|reason| reason.contains("belong to another Zuse account")),
-        "refused for the login owner: {refusal:?}"
-    );
+    if let Err(refusal) = first_run(&core).await {
+        panic!("the send was refused for another account's owner file: {refusal:?}");
+    }
     core.shutdown().await;
 }
 
-/// Save a login slot in `user`'s own store, as signing in to an agent for
-/// that account does.
-fn save_account_login(data: &std::path::Path, user: &str) {
-    let slots = crate::AgentAccountsConfig::for_user(data, user)
-        .data_dir
+/// Logins a preview build saved for the signed-in account are this
+/// computer's again: the engine copies them into the device store, keeps the
+/// original, and runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn logins_saved_for_an_account_carry_over_to_this_computer() {
+    use sha2::{Digest, Sha256};
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let digest = format!("{:x}", Sha256::digest(b"alice"));
+    let saved = data
+        .join("users")
+        .join(digest)
+        .join("provider-credentials")
+        .join("data")
         .join("agent-accounts")
-        .join("claude");
-    std::fs::create_dir_all(&slots).unwrap();
-    std::fs::write(slots.join("account-login.json"), "{}").unwrap();
-}
-
-/// An account that already saved its own logins runs with those: the
-/// unclaimed device logins are neither claimed nor in the way.
-#[tokio::test(flavor = "multi_thread")]
-async fn signed_in_account_with_its_own_logins_runs_with_them() {
-    let tmp = tempfile::tempdir().unwrap();
-    let data = tmp.path().join("data");
-    save_account_login(&data, "alice");
-    let core = send_first_message(&data, "alice").await;
-    if let Err(refusal) = first_run(&core).await {
-        panic!("the send was refused although the account has logins: {refusal:?}");
-    }
-    assert!(
-        !data.join("legacy-agent-account-owner.json").exists(),
-        "the device logins stay unclaimed"
-    );
-    core.shutdown().await;
-}
-
-/// Device logins another account claimed are not this account's, but its own
-/// saved logins still run.
-#[tokio::test(flavor = "multi_thread")]
-async fn own_logins_run_when_device_logins_belong_to_another_account() {
-    let tmp = tempfile::tempdir().unwrap();
-    let data = tmp.path().join("data");
-    std::fs::create_dir_all(&data).unwrap();
-    std::fs::write(data.join("legacy-agent-account-owner.json"), "\"bob\"").unwrap();
-    save_account_login(&data, "alice");
-    let core = send_first_message(&data, "alice").await;
-    if let Err(refusal) = first_run(&core).await {
-        panic!("the send was refused although the account has logins: {refusal:?}");
-    }
-    assert_eq!(
-        std::fs::read_to_string(data.join("legacy-agent-account-owner.json")).unwrap(),
-        "\"bob\""
-    );
-    core.shutdown().await;
-}
-
-/// A refused turn must not leave the user's message unanswered: the
-/// transcript gets an error entry carrying the refusal, the session ends
-/// errored, and the turn reports as failed rather than outcome unknown.
-#[tokio::test(flavor = "multi_thread")]
-async fn refused_turn_shows_the_refusal_as_a_failed_turn() {
-    use crate::execution_progress::State;
-    use zuse_doc::MessagePart;
-    use zuse_protocol::SessionStatus;
-
-    let tmp = tempfile::tempdir().unwrap();
-    let data = tmp.path().join("data");
-    std::fs::create_dir_all(&data).unwrap();
-    std::fs::write(data.join("legacy-agent-account-owner.json"), "\"bob\"").unwrap();
-    let facts = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let observer: crate::execution_progress::Observer = {
-        let facts = facts.clone();
-        Arc::new(move |fact| {
-            facts.lock().unwrap().push(fact.state);
-            Ok(())
-        })
-    };
-    let core = send_first_message_observed(&data, "alice", Some(observer)).await;
-    first_run(&core)
-        .await
-        .expect_err("another account's device logins must not run");
-
-    let entries = core
-        .doc_host
-        .open(CHAT)
-        .unwrap()
-        .doc()
-        .read_entries()
-        .unwrap();
-    let shown = entries.iter().any(|entry| {
-        entry.role == MessageRole::Assistant
-            && entry.parts.iter().any(|part| {
-                matches!(part, MessagePart::Error { message, .. }
-                    if message.contains("Sign in to this agent for your account in Settings > Accounts"))
-            })
+        .join("claude-code");
+    std::fs::create_dir_all(&saved).unwrap();
+    let slot = serde_json::json!({
+        "id": "0123456789abcdef",
+        "harness": "claude-code",
+        "accountKey": "acct-preview",
+        "profile": { "email": "preview@example.com", "authKind": "oauth" },
+        "credentials": { "claudeAiOauth": { "accessToken": "t", "refreshToken": "r", "expiresAt": 1 } },
+        "savedAt": 1,
     });
-    assert!(shown, "the refusal is shown on the turn: {entries:?}");
-    assert_eq!(
-        core.sessions.session_status(CHAT).map(|s| s.status),
-        Some(SessionStatus::Errored)
-    );
-    let facts = facts.lock().unwrap().clone();
+    std::fs::write(saved.join("0123456789abcdef.json"), slot.to_string()).unwrap();
+    let core = send_first_message(&data, "alice").await;
+    if let Err(refusal) = first_run(&core).await {
+        panic!("the send was refused: {refusal:?}");
+    }
+    let device = data
+        .join("agent-accounts")
+        .join("claude-code")
+        .join("0123456789abcdef.json");
+    assert!(device.exists(), "the saved login is in the device store");
     assert!(
-        facts.iter().any(|state| matches!(state, State::Failed(_))),
-        "the turn failed: {facts:?}"
-    );
-    assert!(
-        !facts
-            .iter()
-            .any(|state| matches!(state, State::OutcomeUnknown(_))),
-        "a refusal is never an unknown outcome: {facts:?}"
+        saved.join("0123456789abcdef.json").exists(),
+        "and still where it was"
     );
     core.shutdown().await;
 }

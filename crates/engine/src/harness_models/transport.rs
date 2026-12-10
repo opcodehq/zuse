@@ -200,10 +200,6 @@ impl Transport {
             return tokio::select! { biased; _=lifetime.cancelled()=>Err(Error::Interrupted), result=request=>result };
         }
         if input.model.starts_with("api/") {
-            if !self.accounts.device_credentials_allowed() {
-                return Err(Error::AccountsUnavailable);
-            }
-
             let (model, credential) = self.api.credential(&input.model)?;
             if credential.connection_id != connection_id {
                 return Err(Error::AccountsUnavailable);
@@ -272,10 +268,6 @@ impl BrokerHost for Transport {
             }]);
         }
         if input.model.starts_with("api/") {
-            if !self.accounts.device_credentials_allowed() {
-                return Err(Error::AccountsUnavailable);
-            }
-
             let id = self.api.connection(&input.model)?;
             return Ok(vec![BrokerConnection {
                 id,

@@ -40,9 +40,6 @@ pub struct AccountNotice {
 }
 #[async_trait]
 trait Accounts: Send + Sync {
-    fn device_credentials_allowed(&self) -> bool {
-        true
-    }
     fn lifetime(&self, _: &str) -> CancellationToken {
         CancellationToken::new()
     }
@@ -51,9 +48,6 @@ trait Accounts: Send + Sync {
 }
 #[async_trait]
 impl Accounts for ModelConnections {
-    fn device_credentials_allowed(&self) -> bool {
-        self.device_credentials_allowed()
-    }
     fn lifetime(&self, id: &str) -> CancellationToken {
         self.lifetime(id)
     }
@@ -325,66 +319,47 @@ impl HarnessModels {
         if force {
             lock(&self.transport.caches).clear();
         }
-        let collect =
-            async {
-                let local = match self.transport.local.get() {
-                    Some(local) => local.models(force).await,
-                    None => vec![],
-                };
-                let mut local = local;
-                if let Some(workspace) = self.transport.workspace.get() {
-                    local.extend(workspace.models().await.unwrap_or_default());
-                }
-                let rows = self.transport.sync().await?;
-                let candidates = rows.iter().filter(|c| c.authorized).collect::<Vec<_>>();
-                if candidates.is_empty() {
-                    let mut models = if self.transport.accounts.device_credentials_allowed() {
-                        self.transport.api.models()
-                    } else {
-                        vec![]
-                    };
-                    models.extend(local);
-                    models.sort_by(|a, b| a.id.cmp(&b.id));
-                    return Ok(models);
-                }
-                let inventories = join_all(
-                    candidates
-                        .into_iter()
-                        .map(|connection| self.transport.models(connection)),
-                )
-                .await;
-                let mut result = BTreeMap::new();
-                let mut succeeded = false;
-                for inventory in inventories {
-                    if let Ok(models) = inventory {
-                        succeeded = true;
-                        for model in models {
-                            result.entry(model.id.clone()).or_insert(model);
-                        }
+        let collect = async {
+            let local = match self.transport.local.get() {
+                Some(local) => local.models(force).await,
+                None => vec![],
+            };
+            let mut local = local;
+            if let Some(workspace) = self.transport.workspace.get() {
+                local.extend(workspace.models().await.unwrap_or_default());
+            }
+            let rows = self.transport.sync().await?;
+            let candidates = rows.iter().filter(|c| c.authorized).collect::<Vec<_>>();
+            if candidates.is_empty() {
+                let mut models = self.transport.api.models();
+                models.extend(local);
+                models.sort_by(|a, b| a.id.cmp(&b.id));
+                return Ok(models);
+            }
+            let inventories = join_all(
+                candidates
+                    .into_iter()
+                    .map(|connection| self.transport.models(connection)),
+            )
+            .await;
+            let mut result = BTreeMap::new();
+            let mut succeeded = false;
+            for inventory in inventories {
+                if let Ok(models) = inventory {
+                    succeeded = true;
+                    for model in models {
+                        result.entry(model.id.clone()).or_insert(model);
                     }
                 }
-                if !succeeded
-                    && local.is_empty()
-                    && (if self.transport.accounts.device_credentials_allowed() {
-                        self.transport.api.models()
-                    } else {
-                        vec![]
-                    })
-                    .is_empty()
-                {
-                    return Err(failure("model_inventory_unavailable", None));
-                }
-                for model in local.into_iter().chain(
-                    if self.transport.accounts.device_credentials_allowed() {
-                        self.transport.api.models()
-                    } else {
-                        vec![]
-                    },
-                ) {
-                    result.insert(model.id.clone(), model);
-                }
-                Ok(result.into_values().collect())
-            };
+            }
+            if !succeeded && local.is_empty() && self.transport.api.models().is_empty() {
+                return Err(failure("model_inventory_unavailable", None));
+            }
+            for model in local.into_iter().chain(self.transport.api.models()) {
+                result.insert(model.id.clone(), model);
+            }
+            Ok(result.into_values().collect())
+        };
         let models: Vec<HarnessModel> = tokio::select! {biased;_=self.transport.stop.cancelled()=>Err(Error::Interrupted),_=cancel.cancelled()=>Err(Error::Interrupted),result=collect=>result}?;
         if let Some(workspace) = self.transport.workspace.get() {
             let policy = workspace.policy().await?;

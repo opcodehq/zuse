@@ -1003,7 +1003,7 @@ impl RuntimeControl {
 /// `failed_resume` records the resume being settled, so the failure stays
 /// visible once the pause completes and Recreate is offered. Returns whether
 /// a sleep was queued. The caller holds the workspace lock and commits.
-async fn settle_to_sleep(
+pub(in crate::runtime) async fn settle_to_sleep(
     tx: &mut Transaction<'_, Postgres>,
     row: &Value,
     generation: i64,

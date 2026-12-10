@@ -25,7 +25,7 @@ pub struct ModelConnections(Arc<Inner>);
 struct Inner {
     root: PathBuf,
     identity: Account,
-    local: Mutex<Option<(Option<String>, ModelAccounts)>>,
+    local: Mutex<Option<ModelAccounts>>,
     account: Mutex<Option<(String, ModelAccounts)>>,
     retired: AtomicBool,
     lifecycle: RwLock<()>,
@@ -65,39 +65,18 @@ impl ModelConnections {
             lifecycle: RwLock::new(()),
         }))
     }
+    /// This computer's model connections, whichever Zuse account is signed
+    /// in. Shared account connections live in [`Self::account`].
     async fn local(&self) -> Result<ModelAccounts, Error> {
-        if !self.0.identity.actor_binding_current() {
-            return Err(Error::Changed);
-        }
         if self.0.retired.load(Ordering::Acquire) {
             return Err(Error::Cancelled);
         }
-        let subject = self.0.identity.status().user.map(|user| user.id);
         let mut slot = self.0.local.lock().await;
-        if slot.as_ref().map(|(owner, _)| owner) != Some(&subject) {
-            if let Some((_, manager)) = slot.take() {
-                manager.retire();
-            }
-        }
-        if let Some((_, manager)) = &*slot {
+        if let Some(manager) = &*slot {
             return Ok(manager.clone());
         }
-        let adopted = std::fs::read_to_string(self.0.root.join("legacy-agent-account-owner.json"))
-            .ok()
-            .and_then(|s| serde_json::from_str::<String>(&s).ok());
-        let root = match &subject {
-            Some(owner) if adopted.as_ref() != Some(owner) => {
-                use sha2::{Digest, Sha256};
-                self.0
-                    .root
-                    .join("users")
-                    .join(format!("{:x}", Sha256::digest(owner.as_bytes())))
-                    .join("model-credentials")
-            }
-            _ => self.0.root.clone(),
-        };
-        let manager = ModelAccounts::new(Vault::local(&root)?)?;
-        *slot = Some((subject, manager.clone()));
+        let manager = ModelAccounts::new(Vault::local(&self.0.root)?)?;
+        *slot = Some(manager.clone());
         Ok(manager)
     }
     async fn account(&self) -> Result<Option<(String, ModelAccounts)>, Error> {
@@ -206,7 +185,7 @@ impl ModelConnections {
     /// Shared-account model calls inherit the identity session that admitted
     /// them; local model accounts remain independent of Zuse cloud sign-in.
     pub fn lifetime(&self, id: &str) -> CancellationToken {
-        let token = if id.starts_with("account:") || self.0.identity.status().user.is_some() {
+        let token = if id.starts_with("account:") {
             self.0.identity.session_cancellation()
         } else {
             CancellationToken::new()
@@ -215,19 +194,6 @@ impl ModelConnections {
             token.cancel();
         }
         token
-    }
-    pub(crate) fn device_credentials_allowed(&self) -> bool {
-        if !self.0.identity.actor_binding_current() {
-            return false;
-        }
-        let Some(user) = self.0.identity.status().user else {
-            return true;
-        };
-        std::fs::read_to_string(self.0.root.join("legacy-agent-account-owner.json"))
-            .ok()
-            .and_then(|s| serde_json::from_str::<String>(&s).ok())
-            .as_deref()
-            == Some(user.id.as_str())
     }
     pub async fn credential(&self, id: &str) -> Result<Credential, Error> {
         let admitted = self.0.identity.status().user.map(|u| u.id);
@@ -369,7 +335,7 @@ impl ModelConnections {
     pub async fn retire(&self) {
         self.0.retired.store(true, Ordering::Release);
         let _closing = self.0.lifecycle.write().await;
-        if let Some((_, local)) = self.0.local.lock().await.take() {
+        if let Some(local) = self.0.local.lock().await.take() {
             local.shutdown().await;
         }
         let mut account = self.0.account.lock().await;
@@ -450,22 +416,17 @@ impl AccountTransport for AccountStore {
 mod tests {
     use super::*;
     #[tokio::test]
-    async fn active_general_accounts_receive_distinct_local_model_vaults() {
+    async fn local_model_connections_stay_on_this_computer_across_sign_ins() {
         let root = tempfile::tempdir().unwrap();
         let identity =
             Account::fixture_signed_in(root.path(), "http://127.0.0.1:1".into(), "alice");
         let service = ModelConnections::new(root.path().to_path_buf(), identity.clone());
         let alice = service.local().await.unwrap().vault().host_id().to_owned();
-        assert!(!service.device_credentials_allowed());
         identity.fixture_install("bob");
-        let bob = service.local().await.unwrap().vault().host_id().to_owned();
-        assert_ne!(alice, bob);
-        identity.fixture_install("alice");
         assert_eq!(service.local().await.unwrap().vault().host_id(), alice);
         identity.sign_out().unwrap();
-        assert!(service.device_credentials_allowed());
-        let local = service.local().await.unwrap().vault().host_id().to_owned();
-        assert_ne!(alice, local);
+        assert_eq!(service.local().await.unwrap().vault().host_id(), alice);
+        assert!(!root.path().join("users").exists());
     }
     #[tokio::test]
     async fn retirement_waits_for_admitted_local_initialization_and_retires_its_manager() {
@@ -484,7 +445,7 @@ mod tests {
             entered.notify_one();
             resume.notified().await;
             let manager = ModelAccounts::new(Vault::local(&root)?)?;
-            *slot = Some((None, manager.clone()));
+            *slot = Some(manager.clone());
             Ok::<_, Error>(manager)
         });
         started.notified().await;

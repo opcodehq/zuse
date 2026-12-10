@@ -1821,7 +1821,6 @@ mod tests {
             // The chat in front is read through its own computer's state.
             assert_eq!(root.front_source(cx).client(cx), server);
             assert_eq!(root.chat(cx).composer().read(cx).state_entity(), server);
-            assert_eq!(root.front_computer_name(cx).as_deref(), Some("Server"));
         });
         assert_eq!(selections(&root, cx), ["server"]);
 
@@ -2480,8 +2479,7 @@ mod tests {
     }
 
     /// Under one heading per computer, a computer's own chats get no second
-    /// heading naming its device, and the open chat's title row names its
-    /// computer.
+    /// heading naming its device.
     #[gpui::test]
     fn computer_groups_name_each_computer_once(cx: &mut TestAppContext) {
         let (_dir, _runtime, _, root, mut cx) = saved_computers_fixture(cx);
@@ -2502,9 +2500,6 @@ mod tests {
             let mut elsewhere = chat.clone();
             elsewhere.device_id = "studio".into();
             assert!(root.sidebar_group(state, &elsewhere).is_some());
-        });
-        root.read_with(cx, |root, cx| {
-            assert_eq!(root.front_computer_name(cx).as_deref(), Some("Server"));
         });
     }
 

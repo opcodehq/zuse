@@ -891,25 +891,6 @@ impl CloudConversation {
             .filter(|id| !id.is_empty())
             .map(str::to_owned)
     }
-    /// This computer's active conversations, oldest first: the computer's
-    /// own thread members and those the server has registered.
-    pub(super) fn conversations(&self, cx: &App) -> Vec<zuse_protocol::Chat> {
-        let Some(thread) = self.thread_id() else {
-            return Vec::new();
-        };
-        let mut rows: Vec<zuse_protocol::Chat> = Vec::new();
-        for chat in self.state.read(cx).chats.iter().chain(&self.registered) {
-            if chat.thread_id.as_deref() == Some(thread.as_str())
-                && chat.parent_chat_id.is_none()
-                && !chat.archived
-                && !rows.iter().any(|row| row.id == chat.id)
-            {
-                rows.push(chat.clone());
-            }
-        }
-        rows.sort_by_key(|chat| chat.created_at);
-        rows
-    }
     /// The chat a new conversation on this computer copies its agent and
     /// model from: this conversation's own.
     pub(super) fn template_chat(&self, cx: &App) -> Value {

@@ -83,7 +83,78 @@ pub(super) fn summary(reply: &Value, op: &Value) -> Result<Value, ApiError> {
     }
     Ok(safe)
 }
+/// How long a repair may run (since its start or last Retry) before it gives up.
+pub(super) const READINESS_WINDOW_MS: i64 = 180_000;
+pub(super) const READINESS_TIMEOUT: &str = "runtime_repair_readiness_timeout";
+/// Whether an unfinished repair has outlived its readiness window.
+pub(super) fn readiness_timed_out(op: &Value, now: i64) -> Result<bool, ApiError> {
+    if matches!(
+        op["phase"].as_str(),
+        Some("ready" | "attention-required" | "failed")
+    ) {
+        return Ok(false);
+    }
+    Ok(now - op["run_started_at"].as_i64().ok_or_else(fenced)? > READINESS_WINDOW_MS)
+}
 impl RuntimeControl {
+    /// The repair's runtime never came back in time. Erroring every attempt
+    /// only burned the job's retries and left the repair (and its lease
+    /// hold) in place forever, refusing Restart, Recreate and Resolve. Settle
+    /// it as `failed` instead and put the computer to sleep the way a failed
+    /// resume is settled, keeping the code visible; Wake, Restart and
+    /// Recreate then work again ([`super::leases_blocked`]).
+    async fn repair_give_up(&self, job: &jobs::Job, now: i64) -> Result<(), ApiError> {
+        let (mut tx, row, op) = self.repair_locked(job).await?;
+        let now = now.max(op["updated_at"].as_i64().unwrap_or(0).saturating_add(1));
+        let operation = required(&op, "operation_id")?;
+        sqlx::query("UPDATE zuse_rust_runtime_repairs SET phase='failed',error_code=$2,updated_at=$3 WHERE operation_id=$1")
+            .bind(operation)
+            .bind(READINESS_TIMEOUT)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        let mut settled = row.clone();
+        let marker = &mut settled["request_config"]["rustRuntimeRepair"];
+        marker["phase"] = json!("failed");
+        marker["errorCode"] = json!(READINESS_TIMEOUT);
+        marker["updatedAt"] = json!(now);
+        let resume = (row["request_config"]["rustLifecycleOperation"]["id"]
+            == op["resume_operation_id"])
+            .then(|| op["resume_operation_id"].as_str())
+            .flatten();
+        let sleeping = super::super::lifecycle::settle_to_sleep(
+            &mut tx,
+            &settled,
+            job.generation,
+            resume,
+            &format!("repair-timeout:{operation}"),
+            READINESS_TIMEOUT,
+            now,
+        )
+        .await?;
+        let changed = sqlx::query("UPDATE zuse_rust_jobs SET state='completed',last_error_code=$3,lease_token=NULL,lease_expires_at=NULL,updated_at=$4 WHERE job_id=$1 AND lease_token=$2 AND state='running' AND lease_expires_at>$4")
+            .bind(&job.id)
+            .bind(&job.lease_token)
+            .bind(READINESS_TIMEOUT)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        if changed.rows_affected() != 1 {
+            return Err(fenced());
+        }
+        tx.commit().await?;
+        tracing::warn!(
+            workspace = %job.resource_id,
+            operation,
+            phase = op["phase"].as_str().unwrap_or(""),
+            code = READINESS_TIMEOUT,
+            sleeping,
+            "Runtime repair gave up; computer settled to sleep"
+        );
+        super::super::lifecycle::wakeup::send();
+        let _ = self.mailbox_changes.send(());
+        Ok(())
+    }
     async fn repair_locked(
         &self,
         job: &jobs::Job,
@@ -270,12 +341,15 @@ impl RuntimeControl {
             return Err(ApiError::conflict("cloud_provider_identity_mismatch"));
         }
         self.worker_job_scope_access(job, "repair", now).await?;
-        if matches!(op["phase"].as_str(), Some("ready" | "attention-required")) {
+        if matches!(
+            op["phase"].as_str(),
+            Some("ready" | "attention-required" | "failed")
+        ) {
             jobs::finish(&self.pool, job, "workspace", now).await?;
             return Ok(());
         }
-        if now - op["run_started_at"].as_i64().ok_or_else(fenced)? > 180000 {
-            return Err(ApiError::unavailable("runtime_repair_readiness_timeout"));
+        if readiness_timed_out(&op, now)? {
+            return self.repair_give_up(job, now).await;
         }
         let phase = op["phase"].as_str().ok_or_else(fenced)?;
         if phase == "quiescing" {
@@ -413,7 +487,7 @@ impl RuntimeControl {
                     .max(op["updated_at"].as_i64().unwrap_or(0).saturating_add(1));
                 let changed=sqlx::query("UPDATE zuse_rust_jobs SET state=CASE WHEN attempts>=max_attempts THEN 'failed' ELSE 'pending' END,due_at=$3+2000,lease_token=NULL,lease_expires_at=NULL,last_error_code=$4,updated_at=$3 WHERE job_id=$1 AND lease_token=$2 AND state='running' AND lease_expires_at>$3").bind(&job.id).bind(&job.lease_token).bind(at).bind(error.code).execute(&mut *tx).await?;
                 if changed.rows_affected() == 1 {
-                    sqlx::query("UPDATE zuse_rust_runtime_repairs SET error_code=$2,updated_at=GREATEST(updated_at+1,$3) WHERE operation_id=$1 AND phase NOT IN ('ready','attention-required')").bind(op["operation_id"].as_str()).bind(error.code).bind(at).execute(&mut *tx).await?;
+                    sqlx::query("UPDATE zuse_rust_runtime_repairs SET error_code=$2,updated_at=GREATEST(updated_at+1,$3) WHERE operation_id=$1 AND phase NOT IN ('ready','attention-required','failed')").bind(op["operation_id"].as_str()).bind(error.code).bind(at).execute(&mut *tx).await?;
                     let mut config = row["request_config"].clone();
                     config["rustRuntimeRepair"]["errorCode"] = json!(error.code);
                     config["rustRuntimeRepair"]["updatedAt"] = json!(at);

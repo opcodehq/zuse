@@ -687,7 +687,7 @@ impl ChatSurface {
     }
 
     /// The cloud computer adapter: the strip of `front`'s computer, its
-    /// open conversations in tab order and the others it reports.
+    /// open conversations in tab order.
     pub(super) fn computer_strip(
         &self,
         front: &Entity<CloudConversation>,
@@ -704,7 +704,6 @@ impl ChatSurface {
         let strip = Strip::new(
             order,
             |_| true,
-            view.conversations(cx),
             &view.target.initial_session,
             owner.policy(),
         );
@@ -770,13 +769,6 @@ impl ChatSurface {
     ) {
         if let Some(view) = self.chat.cloud_tabs.view(workspace, session, cx) {
             self.chat.cloud_tabs.views.retain(|open| *open != view);
-        }
-    }
-
-    /// Reopen a conversation on the computer in front in a tab of its own.
-    pub(super) fn reopen_computer_tab(&mut self, session: String, cx: &mut Context<Self>) {
-        if let Some(view) = self.chat.front.cloud().cloned() {
-            self.open_cloud_conversation_tab(&view, session, true, cx);
         }
     }
 }
