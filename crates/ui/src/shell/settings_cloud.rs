@@ -310,10 +310,8 @@ impl Shell {
             .as_ref()
             .map(|card| {
                 let card = card.read(cx);
-                let name = card.current_name();
                 (
-                    (!matches!(name.as_str(), "Local workspace" | "Choose workspace"))
-                        .then_some(name),
+                    card.selected_workspace_name(),
                     card.members(),
                     card.billing_restricted(),
                 )
