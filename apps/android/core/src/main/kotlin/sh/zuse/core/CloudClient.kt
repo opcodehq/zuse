@@ -18,7 +18,11 @@ class CloudClient(
             .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
             .build(),
     private val allowLoopbackHttp: Boolean = false,
+    organizationId: String? = null,
 ) {
+    /** The organization whose workspace cloud requests act in; null means the personal workspace. */
+    val organizationId: String? = organizationId?.takeIf { it.isNotEmpty() }
+
     suspend fun request(
         path: String,
         method: String = "GET",
@@ -44,6 +48,10 @@ class CloudClient(
                         "Authorization",
                         "${if (deviceToken == null) "Bearer" else "DPoP"} $credential",
                     )
+            // Cloud routes act in the scope header's workspace (personal when absent); personal
+            // computer and device routes refuse an organization scope.
+            if (organizationId != null && deviceToken == null && url.encodedPath.startsWith("/v1/cloud/"))
+                builder.header("x-zuse-workspace", "organization:$organizationId")
             if (proof != null) builder.header("DPoP", proof(method, url.toString(), deviceToken))
             builder.method(
                 method,

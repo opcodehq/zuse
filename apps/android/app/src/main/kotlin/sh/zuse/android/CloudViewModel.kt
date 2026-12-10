@@ -13,7 +13,15 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
         get() = getApplication<ZuseApplication>()
 
     private val cloud
-        get() = CloudClient(BuildConfig.API_URL, app.account::token, allowLoopbackHttp = BuildConfig.DEBUG && BuildConfig.DEPLOYMENT_PROFILE == "staging")
+        get() = CloudClient(
+            BuildConfig.API_URL,
+            app.account::token,
+            allowLoopbackHttp = BuildConfig.DEBUG && BuildConfig.DEPLOYMENT_PROFILE == "staging",
+            // The personal workspace, as on desktop and the server's default: a token's org_id
+            // claim is not a choice to work in that organization, and organization workspaces
+            // are opt-in.
+            organizationId = null,
+        )
 
     /** Launch choices from `/cloud/context` and capabilities; null until they first load. */
     var options by mutableStateOf<CloudLaunchOptions?>(null)

@@ -235,7 +235,15 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     private fun uuid() = UUID.randomUUID().toString()
 
     private val cloud
-        get() = CloudClient(BuildConfig.API_URL, account::token, allowLoopbackHttp = BuildConfig.DEBUG && BuildConfig.DEPLOYMENT_PROFILE == "staging")
+        get() = CloudClient(
+            BuildConfig.API_URL,
+            account::token,
+            allowLoopbackHttp = BuildConfig.DEBUG && BuildConfig.DEPLOYMENT_PROFILE == "staging",
+            // The personal workspace, as on desktop and the server's default: a token's org_id
+            // claim is not a choice to work in that organization, and organization workspaces
+            // are opt-in.
+            organizationId = null,
+        )
 
     private fun identity(): String =
         when (val source = source) {
@@ -458,7 +466,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     /** The records that belong to the signed-in account, as iPhone erases them on signing out. */
     private fun accountRecords(identity: String): (String) -> Boolean = { record ->
-        record.contains(identity) ||
+        // Also what older versions kept under the token's organization rather than "personal".
+        record.contains(identity.substringBeforeLast('|') + "|") ||
             record.startsWith("catalog:computer:") ||
             record.startsWith("cloud-intent:") ||
             record in setOf("account", "oauth", "cloud-chat-choices")

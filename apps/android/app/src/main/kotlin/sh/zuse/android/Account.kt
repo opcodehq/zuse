@@ -197,7 +197,9 @@ class Account(private val vault: Vault) {
 
     private fun identityOf(credentials: JsonElement): String {
         val claims = claims(credentials.text("access_token").orEmpty())
-        return "${BuildConfig.API_URL}|${claims.text("sub") ?: throw ClientException("Missing account identity.")}|${claims.text("org_id") ?: "personal"}"
+        // Cloud requests act in the personal workspace, so what is kept for them is the personal
+        // workspace's too.
+        return "${BuildConfig.API_URL}|${claims.text("sub") ?: throw ClientException("Missing account identity.")}|personal"
     }
 }
 
