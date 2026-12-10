@@ -365,11 +365,27 @@ async fn run() -> Result<()> {
             .ok_or_else(|| anyhow::anyhow!("runtime_data_directory_required"))?;
         let config = std::env::var("ZUSE_ARCHIVE_CONFIG")
             .map_err(|_| anyhow::anyhow!("recovery_config_required"))?;
-        let outcome = zuse_cloud_runtime::recovery::run(data, &config)
-            .await
-            .map_err(|_| anyhow::anyhow!("workspace_recovery_failed"))?;
-        println!("{}", outcome.phase());
-        return Ok(());
+        return match zuse_cloud_runtime::recovery::run(data, &config).await {
+            Ok(outcome) => {
+                println!("{}", outcome.phase());
+                Ok(())
+            }
+            Err(error) => {
+                // stderr is the helper log; the code goes to the status
+                // directory's `failed` marker through the launcher.
+                let failure = zuse_cloud_runtime::recovery::Failure::describe(&error, &config);
+                eprintln!("recovery failed: {}", failure.message);
+                if let Some(path) = std::env::var_os("ZUSE_RECOVERY_FAILURE_FILE") {
+                    if let Err(error) = failure.write_code(std::path::Path::new(&path)) {
+                        eprintln!("recovery: could not record the failure code: {error}");
+                    }
+                }
+                if let Some(code) = &failure.code {
+                    eprintln!("recovery failure code: {code}");
+                }
+                Err(anyhow::anyhow!("workspace_recovery_failed"))
+            }
+        };
     }
     #[cfg(unix)]
     if let Some(Command::NotifyResume { operation_id }) = &args.command {

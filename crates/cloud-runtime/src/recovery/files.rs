@@ -260,6 +260,58 @@ impl Seen {
         })
     }
 }
+/// A digest of everything `capture` would archive, from metadata only:
+/// each captured path with its kind, size, modification time, mode and link
+/// target. Device and inode numbers are left out so a disk restored onto
+/// another device still matches. Directories contribute their captured
+/// entry names (through their children), not their own size or time, the
+/// same rule capture's consistency check uses.
+pub(super) fn source_digest(layout: &Layout) -> Result<String> {
+    fn walk(root: &str, base: &Path, relative: &Path, hash: &mut Sha256) -> Result<()> {
+        if !allowed(root, relative) {
+            return Ok(());
+        }
+        let path = base.join(relative);
+        let meta = fs::symlink_metadata(&path)?;
+        hash.update(root.as_bytes());
+        hash.update([0]);
+        hash.update(relative.as_os_str().as_bytes());
+        hash.update([0]);
+        if meta.is_dir() {
+            hash.update(format!("d {:o}\n", meta.mode()).as_bytes());
+            for entry in captured_entries(root, &path, relative)? {
+                walk(root, base, &relative.join(entry), hash)?;
+            }
+        } else if meta.file_type().is_symlink() {
+            hash.update(format!("l {:o} ", meta.mode()).as_bytes());
+            hash.update(fs::read_link(&path)?.as_os_str().as_bytes());
+            hash.update(b"\n");
+        } else {
+            hash.update(
+                format!(
+                    "f {:o} {} {} {}\n",
+                    meta.mode(),
+                    meta.len(),
+                    meta.mtime(),
+                    meta.mtime_nsec()
+                )
+                .as_bytes(),
+            );
+        }
+        Ok(())
+    }
+    let mut hash = Sha256::new();
+    for (root, source) in roots(layout) {
+        match fs::canonicalize(&source) {
+            Ok(source) => walk(&root, &source, Path::new(""), &mut hash)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                hash.update(format!("{root}\0absent\n").as_bytes());
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
 /// Partial archives from earlier attempts. Only one capture runs per
 /// operation (runner lock), so any left behind is abandoned.
 pub(super) fn remove_partial_captures(path: &Path) -> Result<()> {

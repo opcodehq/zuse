@@ -729,7 +729,7 @@ impl super::recovery::RecoveryProvider for RuntimeProvider {
             &layout.recovery_status_root(),
             operation,
         );
-        super::recovery::capture_status(&self.provider.execute(id, &command).await?)
+        super::recovery::capture_status(&self.provider.execute(id, &command).await?, id)
     }
     async fn stop_capture(&self, id: &str, operation: &str) -> Result<(), ProviderError> {
         let layout = super::machine_layout::Layout::for_provider(self.provider.id());
