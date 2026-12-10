@@ -1211,7 +1211,7 @@ impl Shell {
             .child(
                 div()
                     .px(px(8.))
-                    .h(px(36.))
+                    .min_h(px(36.))
                     .flex_none()
                     .flex()
                     .items_center()
@@ -1780,7 +1780,7 @@ impl Shell {
             .child(
                 div()
                     .px(px(8.))
-                    .h(px(36.))
+                    .min_h(px(36.))
                     .flex_none()
                     .flex()
                     .items_center()
