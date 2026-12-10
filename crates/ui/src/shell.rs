@@ -565,6 +565,8 @@ pub enum SettingsSection {
     Appearance,
     Files,
     Notifications,
+    /// The nightly lock that covers Zuse until morning.
+    Bedtime,
     /// Branch naming, pull request defaults and Zuse Review.
     PullRequests,
     Voice,
@@ -580,10 +582,11 @@ impl SettingsSection {
     /// Sections shown in Settings. `Agents` is a legacy Accounts route alias.
     /// App settings first, followed by the workspace, plan, local agents and
     /// cloud computer. See [`Self::heading`].
-    pub const ALL: [SettingsSection; 22] = [
+    pub const ALL: [SettingsSection; 23] = [
         SettingsSection::General,
         SettingsSection::Appearance,
         SettingsSection::Notifications,
+        SettingsSection::Bedtime,
         SettingsSection::PullRequests,
         SettingsSection::Voice,
         SettingsSection::Shortcuts,
@@ -735,6 +738,7 @@ impl SettingsSection {
             SettingsSection::Appearance => "appearance",
             SettingsSection::Files => "files",
             SettingsSection::Notifications => "notifications",
+            SettingsSection::Bedtime => "bedtime",
             SettingsSection::PullRequests => "pull-requests",
             SettingsSection::Voice => "voice",
             SettingsSection::Shortcuts => "shortcuts",
@@ -764,6 +768,7 @@ impl SettingsSection {
             "appearance" => SettingsSection::Appearance,
             "files" => SettingsSection::Files,
             "notifications" => SettingsSection::Notifications,
+            "bedtime" => SettingsSection::Bedtime,
             "pull-requests" => SettingsSection::PullRequests,
             "voice" => SettingsSection::Voice,
             "shortcuts" => SettingsSection::Shortcuts,
@@ -795,6 +800,7 @@ impl SettingsSection {
             SettingsSection::Appearance => "Appearance",
             SettingsSection::Files => "Files",
             SettingsSection::Notifications => "Notifications",
+            SettingsSection::Bedtime => "Bedtime",
             SettingsSection::PullRequests => "Pull requests",
             SettingsSection::Voice => "Voice",
             SettingsSection::Shortcuts => "Keyboard shortcuts",
@@ -2843,6 +2849,9 @@ pub struct Shell {
     appearance_page: Option<Entity<AppearancePage>>,
     files_settings_page: Option<Entity<FilesSettingsPage>>,
     notifications_page: Option<Entity<NotificationsPage>>,
+    bedtime_page: Option<Entity<settings::bedtime::BedtimePage>>,
+    /// The bedtime lock screen, while it covers this window.
+    bedtime_lock: Option<Entity<crate::bedtime::lock_screen::LockScreen>>,
     pr_settings_page: Option<Entity<settings::pull_requests::PullRequestsPage>>,
     shortcuts_page: Option<Entity<ShortcutsPage>>,
     workspace_card: Option<Entity<zuse_viewport::workspace_team::TeamCard>>,
@@ -3637,6 +3646,8 @@ impl Shell {
             appearance_page: None,
             files_settings_page: None,
             notifications_page: None,
+            bedtime_page: None,
+            bedtime_lock: None,
             pr_settings_page: None,
             shortcuts_page: None,
             workspace_card: None,
@@ -6968,6 +6979,9 @@ impl Shell {
                     SettingsSection::Appearance => SettingsPage::Appearance,
                     SettingsSection::Files => SettingsPage::Files,
                     SettingsSection::Notifications => SettingsPage::Notifications,
+                    // Counted with General until analytics has its own name
+                    // for this page.
+                    SettingsSection::Bedtime => SettingsPage::General,
                     SettingsSection::PullRequests => SettingsPage::PullRequests,
                     SettingsSection::Voice => SettingsPage::Voice,
                     SettingsSection::Shortcuts => SettingsPage::Shortcuts,
@@ -7895,6 +7909,11 @@ impl Shell {
                     None => Empty.into_any_element(),
                 }
             }
+            SettingsSection::Bedtime => self
+                .bedtime_page
+                .get_or_insert_with(|| cx.new(settings::bedtime::BedtimePage::new))
+                .clone()
+                .into_any_element(),
             SettingsSection::PullRequests => {
                 let page = match &self.pr_settings_page {
                     Some(page) => page.clone(),
@@ -10397,6 +10416,7 @@ impl Shell {
             SettingsSection::Appearance => icons::DITHER_PEN,
             SettingsSection::Files => icons::DITHER_FOLDER,
             SettingsSection::Notifications => icons::DITHER_BELL,
+            SettingsSection::Bedtime => icons::MOON,
             SettingsSection::PullRequests => icons::DITHER_BRANCH,
             SettingsSection::Voice => icons::DITHER_MIC,
             SettingsSection::Shortcuts => icons::DITHER_KEYBOARD,
@@ -17587,6 +17607,95 @@ fn pane_resize_handle<T: 'static>(
         })
 }
 
+impl Shell {
+    /// The whole window while the bedtime lock is on: only the lock screen and
+    /// the window's own caption controls. Nothing of the app is rendered, so
+    /// none of its controls or shortcut handlers can be reached.
+    fn render_bedtime_lock(
+        &mut self,
+        locked: crate::bedtime::Locked,
+        embedded: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if embedded {
+            // The owning window draws the lock over this surface's space.
+            return div().size_full().into_any_element();
+        }
+        let lock = match &self.bedtime_lock {
+            Some(lock) => lock.clone(),
+            None => {
+                let lock = cx.new(|cx| crate::bedtime::lock_screen::LockScreen::new(locked, cx));
+                cx.subscribe(
+                    &lock,
+                    |_: &mut Shell, _, event: &crate::bedtime::lock_screen::LockScreenEvent, cx| {
+                        match event {
+                            crate::bedtime::lock_screen::LockScreenEvent::ExitPreview => {
+                                crate::bedtime::set_preview(false, cx)
+                            }
+                        }
+                    },
+                )
+                .detach();
+                self.bedtime_lock = Some(lock.clone());
+                lock
+            }
+        };
+        let working = {
+            let state = self.state.read(cx);
+            let now = Utc::now();
+            state
+                .chats
+                .iter()
+                .filter(|chat| {
+                    !chat.archived && state.indicator_for(&chat.id, now) == Indicator::Working
+                })
+                .count()
+        };
+        lock.update(cx, |lock, cx| lock.set_locked(locked, working, window, cx));
+        self.render_time = None;
+        let font = Theme::of(cx).font_sans.clone();
+        let root = div()
+            .id("bedtime-root")
+            .relative()
+            .size_full()
+            .bg(gpui::rgb(0x050505))
+            .font(gpui::Font {
+                family: font,
+                fallbacks: Some(zuse_viewport::language_fonts::fallbacks(
+                    crate::localization::localizer(cx).locale(),
+                )),
+                ..Default::default()
+            })
+            .text_size(crate::typography::text_base())
+            .when(Self::linux_window_floating(window), |el| {
+                el.rounded(px(LINUX_WINDOW_CORNER_RADIUS)).overflow_hidden()
+            })
+            .child(lock);
+        let root = if cfg!(target_os = "macos") {
+            root
+        } else {
+            root.child(
+                self.titlebar_drag_region(
+                    "bedtime-titlebar-drag",
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(Theme::TITLEBAR_HEIGHT)),
+                    cx,
+                ),
+            )
+        };
+        root.children(crate::toast::render_toaster(window, cx))
+            .children(self.render_windows_caption_controls(window, cx))
+            .children(self.render_linux_caption_controls(window, cx))
+            .children(Self::render_linux_resize_borders(window))
+            .into_any_element()
+    }
+}
+
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_workspace_identity(window, cx);
@@ -17659,8 +17768,17 @@ impl Render for Shell {
         }
         let now = Utc::now();
         let wake = shell_clock_wake(self.state.read(cx), now);
+        // Bedtime starts and ends exactly on time, not at the next repaint.
+        let wake = crate::bedtime::next_change(cx).map_or(wake, |change| wake.min(change));
         self.clock
             .arm(wake, now, |shell: &mut Shell| &mut shell.clock, cx);
+        if !embedded && let Some(message) = crate::bedtime::take_heads_up(cx) {
+            crate::toast::info(cx, message);
+        }
+        if let Some(locked) = crate::bedtime::locked(cx) {
+            return self.render_bedtime_lock(locked, embedded, window, cx);
+        }
+        self.bedtime_lock = None;
         let active_files_key = self.panel_key(cx);
         let hidden_explorers = self
             .chat(cx)

@@ -21,6 +21,7 @@ pub mod arcade;
 mod asset_http;
 pub mod attachments;
 pub mod badges;
+pub mod bedtime;
 pub mod browser;
 pub(crate) mod card;
 pub mod change_requests;
@@ -230,6 +231,7 @@ pub fn run_app(config: UiConfig) {
         let data_dir = config.boot().data_dir.clone();
         let ui_settings = settings::UiSettings::load(&data_dir);
         settings::init(ui_settings.clone(), data_dir.clone(), cx);
+        bedtime::init(data_dir.clone(), cx);
         let needs_installed_fonts = matches!(
             ui_settings.ui_font_family,
             typography::UiFontFamily::Installed(_)
