@@ -448,7 +448,11 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     private suspend fun clearAccount() {
         if (source is Source.Cloud || source is Source.Computer) disconnect()
+        val identity = account.identity
         account.signOut()
+        hydratedCatalog = null
+        // Signing out erases what was cached for the account, as on iPhone.
+        vault.write(catalogCacheKey(identity), null)
         signedIn = false
         cloudChoices = CloudChatChoices()
         vault.write("cloud-chat-choices", null)
@@ -541,11 +545,38 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun cloudActionKey(workspaceId: String) = "cloud-intent:${account.identity}:lifecycle:$workspaceId"
 
+    /** The account's cloud chats and computers as last loaded, so they show at launch. */
+    private fun catalogCacheKey(identity: String) = "cloud-catalog:$identity"
+
+    /** The account whose cached catalog is on screen, so it is read once per sign-in. */
+    private var hydratedCatalog: String? = null
+
     private suspend fun refreshCloudNow() {
         if (!signedIn || cloudLoading) return
         cloudLoading = true
         try {
             val epoch = account.identity
+            // What the account had last time shows at once, while the cloud is asked again.
+            if (hydratedCatalog != epoch) {
+                val cached =
+                    runCatching { vault.read(catalogCacheKey(epoch))?.let(WireJson::parseToJsonElement) }
+                        .getOrNull()
+                if (epoch != account.identity || !signedIn) return
+                if (cached != null) {
+                    cloudChats.clear()
+                    cloudChats.addAll(
+                        runCatching { cached.field("chats").decode<List<CloudChat>>() }.getOrNull().orEmpty()
+                    )
+                    computers.clear()
+                    computers.addAll(
+                        runCatching { cached.field("environments").decode<List<RemoteEnvironment>>() }
+                            .getOrNull()
+                            .orEmpty()
+                    )
+                    syncConnections()
+                }
+                hydratedCatalog = epoch
+            }
             supervisorScope {
                 // Archived ones too: the list's archive filter shows them, ready to restore.
                 val chats = async { runCatching { cloud.chats(CloudChatScope.All) } }
@@ -576,6 +607,12 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             }
             pendingCloudActions.keys.retainAll(pending.keys)
             pendingCloudActions.putAll(pending)
+            val snapshot =
+                obj(
+                    "chats" to WireJson.encodeToJsonElement(cloudChats.toList()),
+                    "environments" to WireJson.encodeToJsonElement(computers.toList()),
+                )
+            runCatching { vault.write(catalogCacheKey(epoch), snapshot.toString()) }
         } finally {
             cloudLoading = false
         }
