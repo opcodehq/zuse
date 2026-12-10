@@ -3,7 +3,9 @@
 //! routes is lost. Logs only the code, workspace id and route template:
 //! never a message, header or body. The gateway upgrade is included: a
 //! runtime's first upgrade also commits its storage binding, and a refusal
-//! there was otherwise invisible on the server.
+//! there was otherwise invisible on the server. Backup chunk uploads are
+//! included, with server errors too: older capture helpers report every
+//! rejected upload as one generic failure.
 use crate::error::ErrorCode;
 use axum::{
     extract::{MatchedPath, Request},
@@ -11,12 +13,17 @@ use axum::{
     response::Response,
 };
 
+const ARCHIVE_OBJECT: &str = "archive/{operation}/{object}";
+
 /// The routes a chat's messages and computer actions go through.
 fn logged(route: &str) -> bool {
     let Some(rest) = route.strip_prefix("/v1/cloud/workspaces/{id}/") else {
         return false;
     };
     let first = rest.split('/').next().unwrap_or_default();
+    if rest == ARCHIVE_OBJECT {
+        return true;
+    }
     matches!(
         first,
         "task-commands" | "computer-recreations" | "runtime-repairs" | "allocations" | "commands"
@@ -44,7 +51,8 @@ pub(super) async fn log(request: Request, next: Next) -> Response {
         .unwrap_or_default()
         .to_owned();
     let response = next.run(request).await;
-    if response.status().is_client_error() {
+    let status = response.status();
+    if status.is_client_error() || (status.is_server_error() && route.ends_with(ARCHIVE_OBJECT)) {
         let code = response.extensions().get::<ErrorCode>().map_or("", |c| c.0);
         tracing::info!(
             status = response.status().as_u16(),
@@ -55,4 +63,20 @@ pub(super) async fn log(request: Request, next: Next) -> Response {
         );
     }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn backup_chunk_uploads_are_logged() {
+        assert!(logged(
+            "/v1/cloud/workspaces/{id}/archive/{operation}/{object}"
+        ));
+        assert!(logged("/v1/cloud/workspaces/{id}/archive"));
+        assert!(!logged("/v1/cloud/workspaces/{id}/archive/{operation}"));
+        assert!(!logged(
+            "/v1/cloud/workspaces/{id}/runtime/transcript-checkpoint"
+        ));
+    }
 }
