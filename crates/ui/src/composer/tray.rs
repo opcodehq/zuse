@@ -1136,10 +1136,15 @@ impl Composer {
                     .child("Connecting…")
                     .into_any_element()
             } else {
-                let target = self.state.clone();
+                // Weak: a built row can outlive its frame (elements live in
+                // an arena until the next draw), and must not keep the
+                // computer's state alive.
+                let target = self.state.downgrade();
                 tray_text_action("tray-device-offline-retry", "Retry", None, theme)
                     .on_click(move |_, _, cx| {
-                        crate::state::AppState::retry_computer(target.clone(), cx)
+                        if let Some(target) = target.upgrade() {
+                            crate::state::AppState::retry_computer(target, cx)
+                        }
                     })
                     .into_any_element()
             };
