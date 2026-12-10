@@ -1101,6 +1101,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 markSeen(connection.key)
             }
 
+            override fun lastConnected(connection: ComputerConnection) {
+                markSeen(connection.key)
+            }
+
             override fun failed(connection: ComputerConnection, failure: Throwable) {
                 failure.message?.let { failures[connection.key] = it }
             }

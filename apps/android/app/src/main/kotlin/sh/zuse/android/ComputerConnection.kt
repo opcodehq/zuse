@@ -34,6 +34,9 @@ class ComputerConnection(
 
         /** The link reported a different route or set of known addresses. */
         fun routed(connection: ComputerConnection, route: PairedRouteStatus)
+
+        /** It stopped being connected: the last moment the connection worked. */
+        fun lastConnected(connection: ComputerConnection) {}
     }
 
     enum class Phase {
@@ -233,8 +236,9 @@ class ComputerConnection(
 
     /** The connection couldn't be opened, or stopped working. */
     private fun fail(failure: Throwable) {
-        // A computer that answers as another one, or changed its certificate, needs pairing again.
-        val needsUser = failure.message?.contains("Pair again") == true
+        // Signed out, or a computer that answers as another one or changed its certificate: retrying
+        // won't help until the user does something.
+        val needsUser = ConnectionFailure.needsUser(failure)
         hangUp()
         loading = false
         problem = failure.message
@@ -340,6 +344,8 @@ class ComputerConnection(
 
     private fun movePhase(next: Phase) {
         if (phase == next) return
+        // "Last connected" means the last moment the connection worked.
+        if (phase == Phase.Connected) listener.lastConnected(this)
         phase = next
         when (next) {
             Phase.Connected,
@@ -399,12 +405,21 @@ class ComputerConnection(
 
     private suspend fun loadLegacyLists(client: RpcClient) {
         val listed = client.call("workspace.list").decode<List<Project>>()
+        // One project that can't list its chats keeps the chats it had rather than failing the rest.
+        val failed = mutableSetOf<String>()
         val sessions =
-            listed.flatMap {
-                client.call("session.list", obj("projectId" to it.id.json())).decode<List<Session>>()
+            listed.flatMap { project ->
+                try {
+                    client.call("session.list", obj("projectId" to project.id.json())).decode<List<Session>>()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    failed += project.id
+                    emptyList()
+                }
             }
         if (current.value !== client) return
-        publish(listed, sessions, emptyList())
+        publish(listed, sessions + chats.filter { it.projectId in failed }, emptyList())
     }
 
     /**
@@ -450,7 +465,10 @@ class ComputerConnection(
                     delay(1_000)
                 }
             }
-        withTimeout(30_000) { first.await() }
+        // A timeout is a failure to report, not a cancellation to swallow: the attempt would
+        // otherwise stay synchronizing for good.
+        withTimeoutOrNull(30_000) { first.await() }
+            ?: throw ClientException("${label()} didn’t send its chats in time. Reconnecting…")
     }
 
     private fun show(spaces: List<JsonElement>, rows: List<JsonElement>, running: List<JsonElement>) {
