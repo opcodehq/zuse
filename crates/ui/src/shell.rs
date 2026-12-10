@@ -68,8 +68,6 @@ use crate::theme::Theme;
 use crate::transcript::{self, ForkTarget, Transcript, TranscriptEvent};
 
 mod actions_ui;
-#[cfg(debug_assertions)]
-pub(crate) mod one_shell_per_window;
 mod activity;
 mod attention;
 mod automations;
@@ -86,6 +84,8 @@ mod harness_updates;
 mod keyboard_commands;
 mod main_tabs;
 mod navigation_focus;
+#[cfg(debug_assertions)]
+pub(crate) mod one_shell_per_window;
 pub(crate) mod open_in;
 mod panel_layout;
 mod panel_menu;
@@ -3022,7 +3022,8 @@ pub struct Shell {
     /// Last seen session status per chat — the chime trigger compares against
     /// it (a row's FIRST appearance never chimes, so boot stays silent).
     /// Per computer key: chat ids live on one computer's engine.
-    sound_prev: std::collections::HashMap<String, zuse_protocol::notifications::NotificationBaselines>,
+    sound_prev:
+        std::collections::HashMap<String, zuse_protocol::notifications::NotificationBaselines>,
     /// Startup-aware durable connectivity notification baseline.
     connectivity_notifications: crate::sound::ConnectivityNotificationState,
     /// Persistent across AppState observer callbacks so simultaneous session
@@ -3170,7 +3171,11 @@ pub(crate) mod selected_rows {
         static DRAWN: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
     }
     pub(crate) fn note(computer: &str, chat: &str) {
-        DRAWN.with(|drawn| drawn.borrow_mut().push((computer.to_owned(), chat.to_owned())));
+        DRAWN.with(|drawn| {
+            drawn
+                .borrow_mut()
+                .push((computer.to_owned(), chat.to_owned()))
+        });
     }
     /// The distinct rows drawn as selected since the last call.
     pub(crate) fn take() -> Vec<(String, String)> {
@@ -4425,7 +4430,6 @@ impl Shell {
     // ---- layout state ----
 }
 
-
 impl Shell {
     /// Chimes and banners for computer `key`'s sessions, and for this
     /// computer, its connectivity.
@@ -4479,13 +4483,14 @@ impl Shell {
                 // Baselines advance for every row; suppressed rows (quiet,
                 // side chats) and gate changes reseed
                 // silently, so nothing replays when attention returns.
-                let observed = self
-                    .sound_prev
-                    .entry(key.to_owned())
-                    .or_default()
-                    .observe(&chat_id, status, gate, send_pending, now);
-                if let Some(sound) = observed
-                {
+                let observed = self.sound_prev.entry(key.to_owned()).or_default().observe(
+                    &chat_id,
+                    status,
+                    gate,
+                    send_pending,
+                    now,
+                );
+                if let Some(sound) = observed {
                     if self.settings.session_sound_enabled(sound) {
                         let should_play = sound != crate::sound::Sound::Attention
                             || self

@@ -1651,12 +1651,7 @@ mod tests {
     }
 
     /// Open chat `chat` on computer `computer` from its sidebar row.
-    fn open_on(
-        root: &Entity<Shell>,
-        computer: &str,
-        chat: &str,
-        cx: &mut gpui::VisualTestContext,
-    ) {
+    fn open_on(root: &Entity<Shell>, computer: &str, chat: &str, cx: &mut gpui::VisualTestContext) {
         cx.update(|_, cx| {
             root.update(cx, |root, cx| {
                 root.open_computer_chat(
@@ -1866,7 +1861,9 @@ mod tests {
             SidebarOrganization::ByProject,
             SidebarOrganization::ByDevice,
         ] {
-            root.update(cx, |root, _| root.settings.sidebar_organization = organization);
+            root.update(cx, |root, _| {
+                root.settings.sidebar_organization = organization
+            });
             for (computer, chat) in [
                 ("server", "server-chat"),
                 ("local", "local-chat"),
@@ -1955,14 +1952,21 @@ mod tests {
         });
         settings_redraw(cx);
         root.read_with(cx, |root, cx| {
-            assert_eq!(root.front_key(cx), crate::computers::LOCAL, "cloud runs here");
+            assert_eq!(
+                root.front_key(cx),
+                crate::computers::LOCAL,
+                "cloud runs here"
+            );
             assert_eq!(root.front_chat(cx), None);
             assert_eq!(
                 root.chat(cx).front.cloud().map(|front| front.entity_id()),
                 Some(view.entity_id())
             );
         });
-        assert!(selections(&root, cx).is_empty(), "no computer has a chat in front");
+        assert!(
+            selections(&root, cx).is_empty(),
+            "no computer has a chat in front"
+        );
         server.read_with(cx, |state, _| assert!(state.selected_chat.is_none()));
 
         open_on(&root, "local", "local-chat", cx);
@@ -1973,7 +1977,8 @@ mod tests {
                 root.chat(cx)
                     .cloud_tabs
                     .conversations()
-                    .iter().any(|tab| tab.entity_id() == view.entity_id()),
+                    .iter()
+                    .any(|tab| tab.entity_id() == view.entity_id()),
                 "the cloud chat keeps its tab"
             );
         });
@@ -2238,14 +2243,18 @@ mod tests {
         root: &Entity<Shell>,
         cx: &mut gpui::VisualTestContext,
     ) -> Vec<SharedString> {
-        root.update(cx, |root, cx| root.open_settings(SettingsSection::Devices, cx));
+        root.update(cx, |root, cx| {
+            root.open_settings(SettingsSection::Devices, cx)
+        });
         settings_click("saved-computer-remove-Server", cx);
         assert_eq!(workspace_keys(root, cx).len(), 2, "Server was removed");
         cx.update(|_, cx| crate::toast::messages(cx))
     }
 
     fn removing_server_succeeds(root: &Entity<Shell>, cx: &mut gpui::VisualTestContext) {
-        root.update(cx, |root, cx| root.open_settings(SettingsSection::Devices, cx));
+        root.update(cx, |root, cx| {
+            root.open_settings(SettingsSection::Devices, cx)
+        });
         settings_click("saved-computer-remove-Server", cx);
         assert_eq!(workspace_keys(root, cx).len(), 1);
     }
@@ -2304,7 +2313,11 @@ mod tests {
         set_prompt(&composer, "", cx);
         removing_server_succeeds(&root, cx);
         root.read_with(cx, |root, cx| {
-            assert_eq!(root.front_key(cx), crate::computers::LOCAL, "its chat left with it");
+            assert_eq!(
+                root.front_key(cx),
+                crate::computers::LOCAL,
+                "its chat left with it"
+            );
         });
     }
 
@@ -2354,7 +2367,9 @@ mod tests {
             "Tighten this",
         );
         let comment_id = comment.id.clone();
-        server.update(cx, |state, _| state.add_review_comment("server-chat", comment));
+        server.update(cx, |state, _| {
+            state.add_review_comment("server-chat", comment)
+        });
         blocked_by_parked(cx);
         server.update(cx, |state, _| {
             state.remove_review_comment("server-chat", &comment_id)
@@ -2373,7 +2388,9 @@ mod tests {
             )
         });
         blocked_by_parked(cx);
-        server.update(cx, |state, _| state.remove_context_item("server-chat", "note"));
+        server.update(cx, |state, _| {
+            state.remove_context_item("server-chat", "note")
+        });
         removing_server_succeeds(&root, cx);
     }
 
@@ -2538,9 +2555,8 @@ mod tests {
             let frames = drain(requests);
             for frame in &frames {
                 if frame["method"] == "Mutate" {
-                    let _ = reply.try_send(
-                        serde_json::json!({"id": frame["id"], "ok": null}).to_string(),
-                    );
+                    let _ = reply
+                        .try_send(serde_json::json!({"id": frame["id"], "ok": null}).to_string());
                 }
             }
             all.extend(frames);
@@ -2747,7 +2763,9 @@ mod tests {
         settings_redraw(cx);
         composer.read_with(cx, |composer, cx| {
             assert_eq!(
-                composer.pending_held_send(cx).map(|held| held.text.as_str()),
+                composer
+                    .pending_held_send(cx)
+                    .map(|held| held.text.as_str()),
                 Some("send when you are back")
             );
         });
@@ -2805,7 +2823,8 @@ mod tests {
         composer.update(cx, |composer, cx| composer.submit_for_test(cx));
         let sent = settle_answering(&mut on_root, &root_replies, &runtime, cx);
         assert!(
-            sent.iter().any(|frame| frame["params"]["op"] == "createChat"),
+            sent.iter()
+                .any(|frame| frame["params"]["op"] == "createChat"),
             "{sent:?}"
         );
         assert!(mentions(&sent, "start here please"), "{sent:?}");
@@ -2863,8 +2882,9 @@ mod tests {
         assert!(!mentions(&drain(&mut on_root), "a new chat over there"));
         assert!(mentions(&sent, "a new chat over there"), "{sent:?}");
         assert!(
-            sent.iter().any(|frame| frame["params"]["op"] == "createChat"
-                && frame["params"]["deviceId"] == "server"),
+            sent.iter()
+                .any(|frame| frame["params"]["op"] == "createChat"
+                    && frame["params"]["deviceId"] == "server"),
             "the new chat is created on the server's own device: {sent:?}"
         );
         assert!(
@@ -2945,15 +2965,15 @@ mod tests {
         let root = window.root(&mut cx).unwrap();
         settings_redraw(&mut cx);
         assert_eq!(workspace_keys(&root, &mut cx), ["desk"]);
-        assert_eq!(front(&root, &mut cx), Some(ChatRef::new("desk", "desk-chat")));
+        assert_eq!(
+            front(&root, &mut cx),
+            Some(ChatRef::new("desk", "desk-chat"))
+        );
         assert_eq!(selections(&root, &mut cx), ["desk"]);
         let desk = remote_state(&root, "desk", &mut cx);
         desk.read_with(&cx, |state, _| {
             assert!(
-                state
-                    .transcript
-                    .iter()
-                    .any(|entry| entry.id == "cached"),
+                state.transcript.iter().any(|entry| entry.id == "cached"),
                 "the cached transcript reads while it is offline"
             );
         });
@@ -2970,7 +2990,10 @@ mod tests {
     struct TwoShells(Entity<Shell>, Entity<Shell>);
     impl Render for TwoShells {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().size_full().child(self.0.clone()).child(self.1.clone())
+            div()
+                .size_full()
+                .child(self.0.clone())
+                .child(self.1.clone())
         }
     }
 

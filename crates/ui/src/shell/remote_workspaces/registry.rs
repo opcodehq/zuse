@@ -110,7 +110,12 @@ impl Shell {
         let Some(state) = self.computers.state_of(key) else {
             return;
         };
-        if !state.read(cx).chats.iter().any(|chat| chat.id == front.chat) {
+        if !state
+            .read(cx)
+            .chats
+            .iter()
+            .any(|chat| chat.id == front.chat)
+        {
             return;
         }
         let cached = saved::read_transcript(&self.boot.data_dir, key)

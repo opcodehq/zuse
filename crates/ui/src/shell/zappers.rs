@@ -1113,7 +1113,8 @@ impl Shell {
             return;
         }
         // By id: a queued thread has no chat row yet.
-        let viewing = self.zapper_state(cx).read(cx).selected_chat.as_deref() == Some(chat_id.as_str());
+        let viewing =
+            self.zapper_state(cx).read(cx).selected_chat.as_deref() == Some(chat_id.as_str());
         // Don't leave the user on a thread that just left the list.
         if viewing {
             self.open_chat(zapper.coordinator_chat_id.clone(), cx);

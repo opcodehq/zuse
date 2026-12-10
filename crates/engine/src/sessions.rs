@@ -638,6 +638,19 @@ impl SessionsEngine {
 
     pub fn set_zappers(&self, zappers: crate::zappers::Zappers) {
         let _ = self.inner.zappers.set(zappers);
+        // The control port may be bound before the Zapper store opens:
+        // publish discovery now, or `control.json` is never written.
+        let port = self
+            .inner
+            .ipc_port
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if port != 0 {
+            if let Some(zappers) = self.inner.zappers.get() {
+                if let Err(error) = zappers.publish_discovery(port) {
+                    tracing::warn!(%error, "control discovery publication failed");
+                }
+            }
+        }
     }
 
     pub(crate) fn set_prompt_context(&self, context: PromptContext) {
@@ -6798,7 +6811,9 @@ mod tests {
             .dispatch("chat", HarnessId::Mock, request(), None)
             .await
             .unwrap_err();
-        assert!(matches!(&error, EngineError::ExecutionRefused(why) if why.contains("account ownership changed")));
+        assert!(
+            matches!(&error, EngineError::ExecutionRefused(why) if why.contains("account ownership changed"))
+        );
         assert!(!sessions.any_active());
         // No agent ran; the refused turn ends errored instead of silently.
         assert_eq!(

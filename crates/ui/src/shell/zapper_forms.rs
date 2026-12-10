@@ -587,7 +587,12 @@ impl Shell {
         });
         chosen
             .or_else(|| {
-                let config = self.zapper_state(cx).read(cx).selected_chat_row()?.config.clone()?;
+                let config = self
+                    .zapper_state(cx)
+                    .read(cx)
+                    .selected_chat_row()?
+                    .config
+                    .clone()?;
                 Some(ZapperModel {
                     harness: String::from(config.harness),
                     model: config.model,

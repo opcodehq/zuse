@@ -874,10 +874,9 @@ mod tests {
                 // no selection of its own; its snapshot names the window's.
                 let front = ChatRef::new("server", "server-chat");
                 let saved = |computers: &Computers, cx: &App| -> Vec<(String, Option<String>)> {
-                    let saved: saved::Saved = serde_json::from_slice(
-                        &computers.encode(Some(front.clone()), cx).unwrap(),
-                    )
-                    .unwrap();
+                    let saved: saved::Saved =
+                        serde_json::from_slice(&computers.encode(Some(front.clone()), cx).unwrap())
+                            .unwrap();
                     assert_eq!(saved.front.as_ref(), Some(&front));
                     assert_eq!(saved.active.as_deref(), Some("server"));
                     saved
@@ -955,7 +954,6 @@ mod tests {
                 assert!(same(computers.engine_for("server-device", cx), &server));
                 assert!(computers.engine_for("asleep", cx).is_none(), "no fallback");
                 assert!(computers.engine_for("unknown", cx).is_none());
-
             })
             .unwrap();
     }
