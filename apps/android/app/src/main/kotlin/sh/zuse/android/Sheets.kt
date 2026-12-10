@@ -89,16 +89,32 @@ fun SettingsSheet(
     initialPage: String = "home",
 ) {
     var page by rememberSaveable { mutableStateOf(initialPage) }
+    // Delete account opens from Account or Privacy and goes back there.
+    var deleteFrom by rememberSaveable { mutableStateOf("account") }
+    val back = { page = if (page == "delete-account") deleteFrom else "home" }
+    val deleting = workspace.deletingAccount
+    // Once the account is gone, its delete page has nothing left to show.
+    LaunchedEffect(workspace.signedIn) {
+        if (!workspace.signedIn && page == "delete-account") page = "account"
+    }
     ModalBottomSheet(
-        onDismissRequest = onClose,
+        onDismissRequest = { if (!workspace.deletingAccount) onClose() },
         sheetMaxWidth = 600.dp,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState =
+            rememberModalBottomSheetState(
+                skipPartiallyExpanded = true,
+                confirmValueChange = { it != SheetValue.Hidden || !workspace.deletingAccount },
+            ),
         containerColor = MaterialTheme.colorScheme.surface,
         dragHandle = { SheetHandle() },
         properties =
-            ModalBottomSheetProperties(shouldDismissOnBackPress = page == "home" || page == initialPage),
+            ModalBottomSheetProperties(
+                shouldDismissOnBackPress = !deleting && (page == "home" || page == initialPage)
+            ),
     ) {
-        androidx.activity.compose.BackHandler(page != "home" && page != initialPage) { page = "home" }
+        androidx.activity.compose.BackHandler(deleting || (page != "home" && page != initialPage)) {
+            if (!deleting) back()
+        }
         Column(
             Modifier.fillMaxWidth()
                 .heightIn(
@@ -108,16 +124,14 @@ fun SettingsSheet(
                 )
         ) {
             PaneHeader(
-                when (page) {
-                    "home" -> "Settings"
-                    "account" -> "Account"
-                    else -> "Help"
-                },
+                settingsTitle(page),
                 leading = {
-                    if (page != "home")
-                        SmallIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back to settings", { page = "home" })
+                    if (page != "home" && !deleting)
+                        SmallIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", back)
                 },
-                actions = { SmallIcon(Icons.Outlined.Close, "Close settings", onClose) },
+                actions = {
+                    if (!deleting) SmallIcon(Icons.Outlined.Close, "Close settings", onClose)
+                },
             )
             androidx.compose.animation.AnimatedContent(
                 page,
@@ -142,19 +156,48 @@ fun SettingsSheet(
                     workspace.error?.let {
                         Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     }
-                    when (current) {
-                        "home" -> SettingsHome(workspace, openUri, onCloud, onComputers, onClose) { page = it }
-                        "account" -> AccountPage(workspace, openUri, onCloud)
-                        else -> HelpPage(openUri, onComputers)
-                    }
+                    if (current == "home") SettingsHome(workspace, openUri, onCloud, onComputers, onClose) { page = it }
+                    else
+                        SettingsPage(workspace, openUri, current, onCloud, onComputers) { from ->
+                            deleteFrom = from
+                            page = "delete-account"
+                        }
                 }
             }
         }
     }
 }
 
+/** The title of a settings page. */
+internal fun settingsTitle(page: String): String =
+    when (page) {
+        "home" -> "Settings"
+        "account" -> "Account"
+        "privacy" -> "Privacy"
+        "delete-account" -> "Delete account"
+        else -> "Help"
+    }
+
+/** One settings page below the list; [deleteAccount] opens Delete account from the page named. */
 @Composable
-private fun SectionHeader(text: String) {
+internal fun SettingsPage(
+    workspace: WorkspaceViewModel,
+    openUri: (Uri) -> Unit,
+    page: String,
+    onCloud: () -> Unit,
+    onComputers: () -> Unit,
+    deleteAccount: (from: String) -> Unit,
+) {
+    when (page) {
+        "account" -> AccountPage(workspace, openUri, onCloud) { deleteAccount("account") }
+        "privacy" -> PrivacyPage(workspace, openUri) { deleteAccount("privacy") }
+        "delete-account" -> DeleteAccountPage(workspace)
+        else -> HelpPage(openUri, onComputers)
+    }
+}
+
+@Composable
+internal fun SectionHeader(text: String) {
     Text(
         text,
         Modifier.padding(start = 4.dp, top = 8.dp).semantics { heading() },
@@ -164,41 +207,11 @@ private fun SectionHeader(text: String) {
 }
 
 @Composable
-private fun Avatar(workspace: WorkspaceViewModel, size: androidx.compose.ui.unit.Dp) {
-    val account = workspace.account
-    val initials =
-        (account.displayName ?: account.email)
-            ?.split(' ', '.', '@')
-            ?.filter { it.isNotBlank() }
-            ?.take(2)
-            ?.joinToString("") { it.first().uppercase() }
-    Box(
-        Modifier.size(size)
-            .background(
-                if (workspace.signedIn && initials != null) brandFill
-                else MaterialTheme.colorScheme.surfaceContainerHighest,
-                androidx.compose.foundation.shape.CircleShape,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (workspace.signedIn && initials != null)
-            Text(
-                initials,
-                style = if (size > 56.dp) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium,
-                color = Color(0xFF17220B),
-            )
-        else
-            Icon(
-                Icons.Outlined.Person,
-                null,
-                Modifier.size(size / 2),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-    }
-}
+private fun Avatar(workspace: WorkspaceViewModel, size: androidx.compose.ui.unit.Dp) =
+    AccountAvatar(workspace, size)
 
 @Composable
-private fun SettingsHome(
+internal fun SettingsHome(
     workspace: WorkspaceViewModel,
     openUri: (Uri) -> Unit,
     onCloud: () -> Unit,
@@ -272,6 +285,8 @@ private fun SettingsHome(
 
     SectionHeader("About")
     Group {
+        NavRow(Icons.Outlined.PanTool, "Privacy", "Sharing with AI services") { go("privacy") }
+        InsetDivider()
         NavRow(Icons.AutoMirrored.Outlined.HelpOutline, "Help", "Connecting computers, Tailscale and SSH") { go("help") }
         InsetDivider()
         NavRow(Icons.Outlined.MailOutline, "Contact support", chevron = false) {
@@ -295,7 +310,12 @@ private fun SettingsHome(
 }
 
 @Composable
-private fun AccountPage(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit, onCloud: () -> Unit) {
+private fun AccountPage(
+    workspace: WorkspaceViewModel,
+    openUri: (Uri) -> Unit,
+    onCloud: () -> Unit,
+    onDeleteAccount: () -> Unit,
+) {
     val account = workspace.account
     var confirmSignOut by remember { mutableStateOf(false) }
     Column(
@@ -332,10 +352,21 @@ private fun AccountPage(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit, o
         ) {
             Text("Sign in")
         }
+        Text(
+            "By signing in you agree to the terms and privacy policy.",
+            Modifier.fillMaxWidth(),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+            TextButton(onClick = { openUri(ZusePages.terms) }) { Text("Terms") }
+            TextButton(onClick = { openUri(ZusePages.privacy) }) { Text("Privacy policy") }
+        }
         return
     }
     Group {
-        NavRow(Icons.Outlined.CloudQueue, "Zuse Cloud and agents", "Workspaces and agent connections", onClick = onCloud)
+        NavRow(Icons.Outlined.CloudQueue, "Zuse Cloud", "Start a chat that runs in the cloud", onClick = onCloud)
         InsetDivider()
         NavRow(
             Icons.Outlined.Refresh,
@@ -350,6 +381,9 @@ private fun AccountPage(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit, o
         NavRow(Icons.Outlined.Logout, "Sign out", destructive = true, chevron = false) {
             confirmSignOut = true
         }
+    }
+    Group {
+        NavRow(Icons.Outlined.Delete, "Delete account", destructive = true, onClick = onDeleteAccount)
     }
     if (confirmSignOut)
         AlertDialog(
@@ -407,7 +441,7 @@ fun SheetHandle() {
 
 
 @Composable
-private fun SettingsRow(
+internal fun SettingsRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     title: String,
     subtitle: String? = null,
@@ -444,207 +478,6 @@ private fun SettingsRow(
     }
 }
 
-
-@Composable
-fun DiffSheet(workspace: WorkspaceViewModel, onClose: () -> Unit) {
-    var browse by rememberSaveable { mutableStateOf(false) }
-    if (browse) { FileBrowserSheet(workspace) { browse = false }; return }
-    var scope by rememberSaveable { mutableStateOf("unstaged") }
-    var file by remember { mutableStateOf<String?>(null) }
-    file?.let { path -> FileDialog(workspace, path) { file = null } }
-    LaunchedEffect(scope) { workspace.loadDiff(scope) }
-    DisposableEffect(Unit) { onDispose { workspace.closeDiff() } }
-    ModalBottomSheet(
-        onDismissRequest = onClose,
-        sheetMaxWidth = 620.dp,
-        dragHandle = { SheetHandle() },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface,
-    ) {
-        Column(Modifier.fillMaxHeight(.92f).fillMaxWidth()) {
-            PaneHeader(
-                "Changes",
-                actions = {
-                    SmallIcon(Icons.Outlined.Folder, "Browse all files", { browse = true })
-                    SmallIcon(
-                        Icons.Outlined.Refresh,
-                        "Refresh changes",
-                        { workspace.loadDiff(scope) },
-                    )
-                    SmallIcon(Icons.Outlined.Close, "Close changes", onClose)
-                },
-            )
-            val scopes = listOf("unstaged", "staged", "branch")
-            CompactTabs(listOf("Working tree", "Staged", "Branch"), scopes.indexOf(scope)) {
-                scope = scopes[it]
-            }
-            workspace.error?.let {
-                Text(
-                    it,
-                    Modifier.padding(horizontal = 16.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-            if (workspace.diffLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
-            LazyColumn(
-                Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(vertical = 12.dp),
-            ) {
-                workspace.patches.forEach { patch ->
-                    item(key = "path:${patch.path}") {
-                        Text(
-                            patch.path,
-                            Modifier.clickable { file = patch.path }
-                                .fillMaxWidth()
-                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                .padding(12.dp),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontFamily = FontFamily.Monospace,
-                        )
-                    }
-                    if (patch.error != null || patch.mode == "binary" || patch.truncated)
-                        item(key = "note:${patch.path}") {
-                            Text(
-                                patch.error
-                                    ?: if (patch.mode == "binary") "Binary file changed"
-                                    else "Patch truncated by server",
-                                Modifier.padding(12.dp),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    itemsIndexed(
-                        patch.lines,
-                        key = { index, _ -> "${patch.path}:$index" },
-                        contentType = { _, _ -> "diff" },
-                    ) { _, line ->
-                        val color =
-                            when (line.kind) {
-                                DiffLine.Kind.ADDITION -> Color(0x24269A3B)
-                                DiffLine.Kind.DELETION -> Color(0x24D93F4C)
-                                else -> Color.Transparent
-                            }
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .background(color)
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                line.oldLine?.toString().orEmpty(),
-                                Modifier.width(34.dp),
-                                style =
-                                    MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 10.sp,
-                                        lineHeight = 20.sp,
-                                    ),
-                                fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                line.newLine?.toString().orEmpty(),
-                                Modifier.width(34.dp),
-                                style =
-                                    MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 10.sp,
-                                        lineHeight = 20.sp,
-                                    ),
-                                fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            androidx.compose.foundation.text.selection.SelectionContainer {
-                                Text(
-                                    line.text,
-                                    fontFamily = FontFamily.Monospace,
-                                    style =
-                                        MaterialTheme.typography.bodySmall.copy(
-                                            fontSize = 11.sp,
-                                            lineHeight = 20.sp,
-                                        ),
-                                    color =
-                                        if (line.kind == DiffLine.Kind.HEADER) Color(0xFFA63AA5)
-                                        else MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                )
-                            }
-                        }
-                    }
-                }
-                if (!workspace.diffLoading && workspace.patches.isEmpty())
-                    item {
-                        Text(
-                            "No changes",
-                            Modifier.padding(24.dp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun FileDialog(workspace: WorkspaceViewModel, path: String, onClose: () -> Unit) {
-    val openedSource = remember { workspace.source to workspace.selectedSession?.id }
-    LaunchedEffect(workspace.source, workspace.selectedSession?.id) {
-        if (openedSource != (workspace.source to workspace.selectedSession?.id)) onClose()
-    }
-    var lines by remember(path) { mutableStateOf<List<String>?>(null) }
-    var failure by remember(path) { mutableStateOf<String?>(null) }
-    LaunchedEffect(path) {
-        try {
-            lines = workspace.readFile(path)
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            failure = error.message
-        }
-    }
-    androidx.compose.ui.window.Dialog(
-        onDismissRequest = onClose,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Surface(
-            Modifier.fillMaxSize().padding(16.dp).widthIn(max = 1100.dp),
-            shape = RoundedCornerShape(12.dp),
-        ) {
-            Column {
-                PaneHeader(
-                    path,
-                    actions = { SmallIcon(Icons.Outlined.Close, "Close file", onClose) },
-                )
-                if (failure != null)
-                    Text(
-                        failure.orEmpty(),
-                        Modifier.padding(16.dp),
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                else if (lines == null) CircularProgressIndicator(Modifier.padding(16.dp))
-                else
-                    LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(12.dp)) {
-                        itemsIndexed(lines.orEmpty()) { index, text ->
-                            Row(Modifier.padding(vertical = 2.dp)) {
-                                Text(
-                                    "${index + 1}",
-                                    Modifier.width(40.dp),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                androidx.compose.foundation.text.selection.SelectionContainer {
-                                    Text(
-                                        text.ifEmpty { " " },
-                                        fontFamily = FontFamily.Monospace,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                    )
-                                }
-                            }
-                        }
-                    }
-            }
-        }
-    }
-}
 
 @Composable
 fun CompactTabs(labels: List<String>, selected: Int, onSelect: (Int) -> Unit) {
