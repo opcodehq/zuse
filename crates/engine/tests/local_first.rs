@@ -257,6 +257,31 @@ async fn signed_out_workos_boot_serves_local_data_without_dev_identity() {
 }
 
 #[tokio::test]
+async fn serve_without_workos_keeps_signed_out_data_in_the_local_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(dir.path(), "http://127.0.0.1:1".into(), None, None);
+    let auth = Engine::build_auth(&config).await;
+    // `zuse serve` never sets a WorkOS client, so this is its real boot path.
+    assert_eq!(
+        Engine::initial_workspace_scope(&auth),
+        WorkspaceScope::Development
+    );
+    let scope = Engine::serve_workspace_scope(&auth);
+    let profile = Engine::resolve_profile(&config, &auth, scope)
+        .unwrap()
+        .expect("local profile is ready without auth");
+
+    assert_eq!(scope, WorkspaceScope::Local);
+    assert_eq!(profile.store_root(), dir.path().join("profiles/local"));
+    let runtime = Engine::assemble_runtime(&config, auth, profile)
+        .await
+        .unwrap();
+    assert!(dir.path().join("profiles/local").is_dir());
+    assert!(!dir.path().join("orgs/dev-org/dev-user").exists());
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
 async fn transient_refresh_failure_keeps_synced_recovery_supervisors_alive() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(

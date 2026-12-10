@@ -1265,6 +1265,16 @@ impl Engine {
         }
     }
 
+    /// The scope for `zuse serve`. It has no dev identity and no Edge token, so
+    /// `Development` would only move a signed-out user's data from
+    /// `profiles/local` to `orgs/dev-org/dev-user`. Keep that user on `Local`.
+    pub fn serve_workspace_scope(auth: &Auth) -> WorkspaceScope {
+        match Self::initial_workspace_scope(auth) {
+            WorkspaceScope::Development => WorkspaceScope::Local,
+            scope => scope,
+        }
+    }
+
     /// Resolve a profile for the captured scope. A synced session without an
     /// organization returns `None` until onboarding selects one; it never falls
     /// through to the local or development profile.
