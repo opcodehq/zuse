@@ -223,6 +223,7 @@ pub struct EngineCore {
     pub relay_access: relay_access::Owner,
     pub direct_access: direct_access::Owner,
     pub zappers: zappers::Zappers,
+    mcp_access: rpc::mcp_access::Access,
     _zapper_supervisor: Option<zappers::ZapperSupervisor>,
     _memory_watchdog: Option<memory_watchdog::MemoryWatchdog>,
     slack_links: slack_links::SlackLinks,
@@ -401,6 +402,8 @@ impl EngineCore {
         boot.mark("docs_store");
         let zappers = zappers::Zappers::open(profile.store_root(), &device_id)
             .map_err(|e| EngineError::Other(e.to_string()))?;
+        let mcp_access = rpc::mcp_access::Access::open(profile.store_root())
+            .map_err(|e| EngineError::Other(e.to_string()))?;
         let store_for_import = store.clone();
         let journal = Arc::new(RunJournal::open(profile.store_root().join("journals"))?);
         boot.mark("zappers_journals");
@@ -409,6 +412,7 @@ impl EngineCore {
             sessions.require_preparation();
         }
         sessions.set_zappers(zappers.clone());
+        sessions.set_mcp_access(mcp_access.clone());
         let doc_host = DocHost::new(
             store.clone(),
             DocHostConfig {
@@ -862,6 +866,7 @@ impl EngineCore {
             slack_links,
             pull_request_links,
             zappers,
+            mcp_access,
             harness_models,
             model_connections,
             account: account.clone(),
@@ -1086,6 +1091,7 @@ impl EngineCore {
         .with_relay_access(self.relay_access.control())
         .with_direct_access(self.direct_access.control())
         .with_zappers(self.zappers.clone())
+        .with_mcp_access(self.mcp_access.clone())
         .with_model_connections(self.model_connections.clone())
         .with_model_api_keys(self.harness_models.api_keys())
         .with_account(self.account.clone(), self.plugins.clone())

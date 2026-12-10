@@ -109,6 +109,7 @@ pub enum TurnOutcome {
 }
 
 pub struct Zuse {
+    external_token: Option<String>,
     control_token: Option<String>,
     coordinator: bool,
     worker: bool,
@@ -132,6 +133,7 @@ impl Zuse {
     /// mcp` starts (and answers `initialize`) even before the engine is up.
     pub fn new(url: String, origin: Origin) -> Self {
         Self {
+            external_token: std::env::var("ZUSE_EXTERNAL_MCP_TOKEN").ok(),
             control_token: std::env::var("ZUSE_CONTROL_TOKEN").ok(),
             coordinator: env_set(&["ZUSE_ZAPPER_ID", legacy::COORDINATOR_ENV]),
             worker: env_set(&["ZUSE_ZAPPER_WORKER_ID", legacy::WORKER_ENV]),
@@ -144,6 +146,7 @@ impl Zuse {
     /// Wrap an already-connected client (tests, in-process embedding).
     pub fn with_client(client: RpcClient, origin: Origin) -> Self {
         Self {
+            external_token: None,
             control_token: None,
             coordinator: false,
             worker: false,
@@ -155,6 +158,25 @@ impl Zuse {
 
     pub fn origin(&self) -> &Origin {
         &self.origin
+    }
+
+    pub fn with_external_context(mut self, token: Option<String>) -> Self {
+        self.external_token = token;
+        self
+    }
+
+    pub fn is_external(&self) -> bool {
+        self.external_token.is_some()
+    }
+
+    fn operation(&self, method: &str, params: Value) -> (String, Value) {
+        match &self.external_token {
+            Some(token) => (
+                "ExternalMcpOperation".into(),
+                json!({"token":token,"method":method,"params":params}),
+            ),
+            None => (method.into(), params),
+        }
     }
 
     pub fn with_control_context(mut self, token: Option<String>, coordinator: bool) -> Self {
@@ -238,11 +260,13 @@ impl Zuse {
         params: &P,
     ) -> anyhow::Result<R> {
         let params = serde_json::to_value(params).with_context(|| format!("{method}: params"))?;
-        let reply = self.call(method, params).await?;
+        let reply = self.call_once(method, params).await?;
         serde_json::from_value(reply).with_context(|| format!("{method}: unexpected reply"))
     }
 
     pub async fn call(&self, method: &str, params: Value) -> anyhow::Result<Value> {
+        let (method, params) = self.operation(method, params);
+        let method = method.as_str();
         let client = self.client().await?;
         match client.call(method, params.clone()).await {
             Err(RpcError::Closed) => {
@@ -259,6 +283,8 @@ impl Zuse {
 
     /// Mutating external tools cannot be retried after an uncertain transport failure.
     pub async fn call_once(&self, method: &str, params: Value) -> anyhow::Result<Value> {
+        let (method, params) = self.operation(method, params);
+        let method = method.as_str();
         self.client()
             .await?
             .call_scoped(method, params)
@@ -268,6 +294,8 @@ impl Zuse {
 
     /// Open a watch stream (reconnecting once if the socket is gone).
     pub async fn subscribe(&self, method: &str, params: Value) -> anyhow::Result<RpcSubscription> {
+        let (method, params) = self.operation(method, params);
+        let method = method.as_str();
         let client = self.client().await?;
         match client.subscribe_scoped(method, params.clone()).await {
             Err(RpcError::Closed) => {
@@ -427,7 +455,7 @@ impl Zuse {
     // ---- writes ------------------------------------------------------------
 
     pub async fn mutate(&self, params: Value) -> anyhow::Result<Value> {
-        self.call(methods::MUTATE, params).await
+        self.call_once(methods::MUTATE, params).await
     }
 
     /// Durable command into the chat doc; the host device drains it.
@@ -744,4 +772,47 @@ pub fn resolve_space_in(spaces: &[Space], key: &str) -> anyhow::Result<Space> {
 /// Eight-char id prefix, the sidebar's convention.
 pub fn short(id: &str) -> &str {
     &id[..id.len().min(8)]
+}
+
+#[cfg(test)]
+mod delivery_tests {
+    use super::*;
+    use futures::{SinkExt, StreamExt};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn lost_queue_reply_does_not_reconnect_and_replay_an_accepted_message() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let count = accepted.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (socket, _) = listener.accept().await.unwrap();
+                let count = count.clone();
+                tokio::spawn(async move {
+                    let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+                    while let Some(Ok(frame)) = ws.next().await {
+                        let frame: zuse_rpc::ClientFrame =
+                            serde_json::from_str(frame.to_text().unwrap()).unwrap();
+                        // Connecting asks for the engine's profile binding first.
+                        if frame.method.as_deref() == Some(methods::ENGINE_INFO) {
+                            let reply = json!({"id":frame.id,"ok":{"capabilities":[]}});
+                            ws.send(reply.to_string().into()).await.unwrap();
+                            continue;
+                        }
+                        assert_eq!(frame.method.as_deref(), Some(methods::QUEUE_MESSAGE));
+                        count.fetch_add(1, Ordering::SeqCst);
+                        // The row committed, but the reply never reaches the sender.
+                        drop(ws);
+                        break;
+                    }
+                });
+            }
+        });
+        let zuse = Zuse::new(url, Origin::default());
+        assert!(zuse.queue_message("chat", "one message").await.is_err());
+        assert_eq!(accepted.load(Ordering::SeqCst), 1);
+        server.abort();
+    }
 }

@@ -21,6 +21,7 @@ mod access_token;
 mod assets;
 mod browser_io;
 pub mod hosted;
+mod mcp;
 
 // Let slow receivers apply backpressure before stale transcript frames pile up.
 const SOCKET_OUTPUT_CAPACITY: usize = 8;
@@ -56,6 +57,7 @@ pub struct BrowserServer {
     secure_transport: bool,
     shutdown: tokio_util::sync::CancellationToken,
     connections: tokio_util::task::TaskTracker,
+    mcp: Arc<mcp::Requests>,
 }
 
 impl BrowserServer {
@@ -96,6 +98,7 @@ impl BrowserServer {
             public_origin,
             shutdown: tokio_util::sync::CancellationToken::new(),
             connections: tokio_util::task::TaskTracker::new(),
+            mcp: Arc::default(),
         })
     }
 
@@ -182,6 +185,7 @@ impl BrowserServer {
             .route("/api/account-rpc", get(managed::upgrade))
             .route("/api/control", get(control_socket))
             .route("/api/attachments", post(upload))
+            .merge(mcp::routes())
             .fallback_service(assets::router(assets))
             .with_state(self);
         app_headers(router)

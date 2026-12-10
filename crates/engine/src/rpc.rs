@@ -65,6 +65,7 @@ mod force_delete;
 mod git_workspace;
 pub mod handoff;
 mod list_watch;
+pub(crate) mod mcp_access;
 mod simulators;
 #[cfg(unix)]
 pub mod to_cloud;
@@ -779,6 +780,7 @@ pub struct EngineRpc {
     relay_access: Option<crate::relay_access::RelayAccess>,
     direct_access: Option<crate::direct_access::DirectAccess>,
     zappers: Option<crate::zappers::Zappers>,
+    mcp_access: Option<mcp_access::Access>,
     slack_links: Option<crate::slack_links::SlackLinks>,
     pull_request_links: Option<crate::pull_request_links::PullRequestLinks>,
     model_connections: Option<crate::model_connections::ModelConnections>,
@@ -857,6 +859,7 @@ impl EngineRpc {
             relay_access: None,
             direct_access: None,
             zappers: None,
+            mcp_access: None,
             slack_links: None,
             pull_request_links: None,
             model_connections: None,
@@ -943,6 +946,11 @@ impl EngineRpc {
 
     pub fn with_zappers(mut self, zappers: crate::zappers::Zappers) -> Self {
         self.zappers = Some(zappers);
+        self
+    }
+
+    pub(crate) fn with_mcp_access(mut self, access: mcp_access::Access) -> Self {
+        self.mcp_access = Some(access);
         self
     }
 
@@ -2468,6 +2476,30 @@ impl Drop for WorkspaceSelectionPause {
 #[async_trait]
 impl RpcService for EngineRpc {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        if method == methods::DELEGATED_MCP_REQUEST {
+            if params["targetDeviceId"]
+                .as_str()
+                .is_some_and(|target| target != self.doc_host.device_id())
+            {
+                return Err(RpcError::Capability("mcp.no_onward_delegation".into()));
+            }
+            return self.delegated_mcp(params).await;
+        }
+        if method == mcp_access::REQUEST {
+            return self.external_mcp(params).await;
+        }
+        if method == "ExternalMcpOperation" {
+            return self.external_mcp_operation(params).await;
+        }
+        if method == "ExternalMcpOAuth" {
+            return self.mcp_oauth(params);
+        }
+        if method == mcp_access::MANAGE {
+            if params.get("targetDeviceId").is_some() {
+                return Err(RpcError::Capability("mcp.local_management_only".into()));
+            }
+            return self.mcp_manage(params).await;
+        }
         // Legacy, remove after one release: clients and peer engines from
         // before the rename call Zapper methods by their old names and fields.
         // Serve them as current calls, answering in the shape they read.

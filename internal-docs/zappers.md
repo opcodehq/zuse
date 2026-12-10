@@ -402,3 +402,90 @@ Both trees work from the keyboard, as the workspace explorer does:
 editor rebases onto the current version and says that saving replaces it; the
 browser also shows the latest text beside the draft.
 
+
+## External MCP connections
+
+A running computer exposes its conversation tools at `/mcp` on its browser
+listener. `/mcp/connect` shows the connection URL and revokes connected apps.
+Remote listeners require the configured HTTPS public origin. Loopback HTTP is
+supported for local clients. This endpoint does not add a public tunnel.
+
+External apps use OAuth authorization code with PKCE S256. Registration is
+available through the advertised authorization metadata. The person approves
+access in a browser signed in through this computer's private owner link, selects
+projects on this computer or the account's other computers, and separately
+enables execution if needed. Read-only
+access is the default. Authorization codes are single-use and bound to the
+client, exact redirect, resource and verifier. Connections expire after 30 days
+and require a fresh sign-in; refresh tokens are not issued.
+
+The engine stores connection grants and hashed bearer tokens in
+`mcp-connections.sqlite` under its profile. Each call checks the grant before
+resolving or routing operations. Discovery and transcript watches are scoped to
+the selected projects. Revocation closes their active watches and rejects
+subsequent calls; it does not undo accepted work or stop an agent already running.
+Existing owner and coordinator control credentials keep their existing behavior.
+
+Execution grants permit creating, messaging and stopping conversations, using
+normal approval settings. They do not permit full access, automatic approval,
+permission answers, terminals, arbitrary filesystem access, account changes or
+calls to a computer that holds none of the selected projects. Conversations started or messaged through an
+external connection pass its project restrictions into their agent's built-in
+Zuse tools, including delegated conversations. A follow-up into an existing
+stronger or unscoped active run is rejected. These restrictions govern Zuse
+operations; the agent provider's sandbox still governs its shell and file tools.
+
+The HTTP adapter shares the existing tool dispatcher. It uses JSON responses and
+returns 405 for an optional GET event stream. Concurrent requests and cancellation
+are supported, and one connection retains its send/wait correlation. Neither an
+HTTP disconnect nor an uncertain engine reply automatically repeats a mutation.
+After an uncertain send, inspect the conversation before retrying. The stdio
+`zuse mcp` command remains available.
+
+Owner automation can inspect and revoke connections through the control client:
+
+```sh
+zuse-control call ManageMcpConnections '{"action":"list"}'
+zuse-control call ManageMcpConnections '{"action":"revoke","id":"connection-id"}'
+```
+
+A bound conversation retains its execution limits for later queued work and
+restarts. After revoking access, the owner can release a stopped conversation for
+normal use. Release refuses conversations with pending commands or messages:
+
+```sh
+zuse-control call ManageMcpConnections '{"action":"release","chatId":"conversation-id"}'
+```
+
+
+## The account's other computers
+
+A grant is one set of project IDs. Each project's own `deviceId` (synced with
+the account, fixed at creation) names the computer that serves it, so a grant
+needs no per-computer section. Another computer is offered on the approval page
+(`ManageMcpConnections` `choices`) and reachable only while this engine has the
+account route (`LinkCache`) and that computer's device row advertises
+`mcp-delegation-v1`. The existing tools address it as they already do: a
+`targetDeviceId`, a chat's host, or `createChat`'s `deviceId`.
+
+`Scoped` resolves the computer for every call. Calls for this computer pass its
+checks as before. A call for another computer is sent there as
+`DelegatedMcpRequest`, carrying the call and the grant narrowed to that
+computer's projects. The destination keeps a derived grant
+(`delegated:<grant id>`) and runs the call through its own `Scoped`, so the
+project, folder, approval and running-work checks happen where the work runs,
+and chats it starts there are bound to the derived grant. Their agents therefore
+get the same restricted tools as agents on the entry point. A derived grant
+cannot delegate again, and the destination refuses a `DelegatedMcpRequest` that
+names another computer. The method is guest-blocked and absent from the control
+method list; it only ever narrows what an account-route caller could already do.
+
+Revoking a grant records a pending revocation for each other computer it
+reaches, deletes the grant, then delivers the revocations. A computer that does
+not answer gets its pending revocations before any later delegated call to it.
+The destination keeps a tombstone, so a call already in flight cannot recreate
+the derived grant. Revocation does not undo accepted work.
+
+Paired computers that only the desktop app connects to, and cloud computers, are
+not reachable through an external connection yet: this engine holds no route to
+them.
