@@ -365,11 +365,27 @@ async fn run() -> Result<()> {
             .ok_or_else(|| anyhow::anyhow!("runtime_data_directory_required"))?;
         let config = std::env::var("ZUSE_ARCHIVE_CONFIG")
             .map_err(|_| anyhow::anyhow!("recovery_config_required"))?;
-        let outcome = zuse_cloud_runtime::recovery::run(data, &config)
-            .await
-            .map_err(|_| anyhow::anyhow!("workspace_recovery_failed"))?;
-        println!("{}", outcome.phase());
-        return Ok(());
+        return match zuse_cloud_runtime::recovery::run(data, &config).await {
+            Ok(outcome) => {
+                println!("{}", outcome.phase());
+                Ok(())
+            }
+            Err(error) => {
+                // stderr is the helper log; the code goes to the status
+                // directory's `failed` marker through the launcher.
+                let failure = zuse_cloud_runtime::recovery::Failure::describe(&error, &config);
+                eprintln!("recovery failed: {}", failure.message);
+                if let Some(path) = std::env::var_os("ZUSE_RECOVERY_FAILURE_FILE") {
+                    if let Err(error) = failure.write_code(std::path::Path::new(&path)) {
+                        eprintln!("recovery: could not record the failure code: {error}");
+                    }
+                }
+                if let Some(code) = &failure.code {
+                    eprintln!("recovery failure code: {code}");
+                }
+                Err(anyhow::anyhow!("workspace_recovery_failed"))
+            }
+        };
     }
     #[cfg(unix)]
     if let Some(Command::NotifyResume { operation_id }) = &args.command {
@@ -606,6 +622,8 @@ async fn run() -> Result<()> {
         HarnessId::Codex
     } else if selected_agent == "grok" {
         HarnessId::Grok
+    } else if selected_agent == "antigravity" {
+        HarnessId::Antigravity
     } else {
         HarnessId::ClaudeCode
     };
@@ -735,6 +753,7 @@ async fn run() -> Result<()> {
                 "claude" | "claude-code" => zuse_protocol::cloud_auth::CloudAuthProvider::Claude,
                 "codex" => zuse_protocol::cloud_auth::CloudAuthProvider::Codex,
                 "grok" => zuse_protocol::cloud_auth::CloudAuthProvider::Grok,
+                "antigravity" => zuse_protocol::cloud_auth::CloudAuthProvider::Antigravity,
                 _ => anyhow::bail!("runtime_agent_unsupported"),
             };
             let broker = zuse_cloud_runtime::grants::ProviderBroker::new(
@@ -758,7 +777,8 @@ async fn run() -> Result<()> {
         if fast_start {
             for provider in [zuse_protocol::cloud_auth::CloudAuthProvider::Claude,
                 zuse_protocol::cloud_auth::CloudAuthProvider::Codex,
-                zuse_protocol::cloud_auth::CloudAuthProvider::Grok] {
+                zuse_protocol::cloud_auth::CloudAuthProvider::Grok,
+                zuse_protocol::cloud_auth::CloudAuthProvider::Antigravity] {
                 let broker = zuse_cloud_runtime::preparation::reuse_selected(selected_broker.as_ref(), provider, || {
                     let broker = zuse_cloud_runtime::grants::ProviderBroker::new(
                         identity.grant_recipient(&bootstrap)?, provider, authority.clone(), updates.clone());
@@ -1231,7 +1251,7 @@ async fn run() -> Result<()> {
         || bootstrap.extra.get("codexAuthMode") == Some(&serde_json::json!("broker-v1"))
     {
         let registry = zuse_engine::HarnessRegistry::new();
-        ensure!(matches!(selected_agent, "claude" | "claude-code" | "codex" | "grok"), "runtime_agent_unsupported");
+        ensure!(matches!(selected_agent, "claude" | "claude-code" | "codex" | "grok" | "antigravity"), "runtime_agent_unsupported");
         let managed_catalogs: std::collections::BTreeMap<String, zuse_protocol::cloud_catalog::CloudAgentModels> = bootstrap.extra.get("managedAgentCatalogs")
             .map(|value| serde_json::from_value(value.clone())).transpose()?.unwrap_or_default();
         let mut brokers = Vec::new();
@@ -1239,6 +1259,7 @@ async fn run() -> Result<()> {
             zuse_protocol::cloud_auth::CloudAuthProvider::Claude,
             zuse_protocol::cloud_auth::CloudAuthProvider::Codex,
             zuse_protocol::cloud_auth::CloudAuthProvider::Grok,
+            zuse_protocol::cloud_auth::CloudAuthProvider::Antigravity,
         ] {
         let broker = zuse_cloud_runtime::preparation::reuse_selected(
             early_brokers.iter().find(|(id, _)| *id == provider).or(selected_broker.as_ref()), provider, || {
@@ -1314,6 +1335,18 @@ async fn run() -> Result<()> {
                         credentials,
                         workload.clone(),
                     ));
+                registry.register(Arc::new(match source {
+                    Some(source) => harness.with_executable_source(source),
+                    None => harness,
+                }));
+            }
+            #[cfg(unix)]
+            zuse_protocol::cloud_auth::CloudAuthProvider::Antigravity => {
+                let harness = zuse_cloud_runtime::antigravity_auth::harness(
+                    broker,
+                    &directory,
+                    workload.clone(),
+                )?;
                 registry.register(Arc::new(match source {
                     Some(source) => harness.with_executable_source(source),
                     None => harness,

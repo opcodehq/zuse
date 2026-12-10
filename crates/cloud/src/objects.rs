@@ -53,6 +53,8 @@ pub enum Presign {
 }
 pub struct R2 {
     http: reqwest::Client,
+    /// Archive chunks only; see [`R2::archive_request`].
+    archive_http: reqwest::Client,
     endpoint: reqwest::Url,
     bucket: String,
     access: String,
@@ -107,12 +109,15 @@ impl R2 {
                 && secret.len() <= 1024,
             "Invalid R2 credentials"
         );
-        Ok(Self {
-            http: reqwest::Client::builder()
+        let client = || {
+            reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(5))
                 .timeout(Duration::from_secs(20))
-                .build()?,
+        };
+        Ok(Self {
+            http: client().build()?,
+            archive_http: client().pool_max_idle_per_host(0).build()?,
             endpoint: url,
             bucket: bucket.into(),
             access: access.into(),
@@ -126,19 +131,46 @@ impl R2 {
         body: Option<&[u8]>,
         limit: usize,
     ) -> Result<reqwest::Response, ApiError> {
-        if key.is_empty()
-            || key.len() > 2048
-            || key.split('/').any(|s| s == "." || s == "..")
-            || body.is_some_and(|b| b.len() > limit)
-        {
+        if !valid_key(key) || body.is_some_and(|b| b.len() > limit) {
             return Err(failed());
         }
         // Encode literal percent signs again: reference object names already contain encodeURIComponent segments.
         let path = format!("/{}/{}", self.bucket, encode(key, true));
         self.request_path(method, &path, "", body, limit).await
     }
+    /// One archive chunk request on a connection of its own. R2 answers a
+    /// chunk that already exists with 412 before reading the ~5 MB body, then
+    /// closes that connection; a pooled client hands the dead connection to
+    /// the next request, which fails with "connection closed before message
+    /// completed" (about one request in six after a 412 in production). A
+    /// new TLS connection per multi-megabyte chunk costs little.
+    async fn archive_request(
+        &self,
+        method: reqwest::Method,
+        key: &str,
+        body: Option<&[u8]>,
+    ) -> Result<reqwest::Response, ApiError> {
+        if !valid_key(key) || body.is_some_and(|b| b.len() > ARCHIVE_LIMIT) {
+            return Err(failed());
+        }
+        let path = format!("/{}/{}", self.bucket, encode(key, true));
+        self.request_path_on(&self.archive_http, method, &path, "", body, ARCHIVE_LIMIT)
+            .await
+    }
     async fn request_path(
         &self,
+        method: reqwest::Method,
+        path: &str,
+        query: &str,
+        body: Option<&[u8]>,
+        limit: usize,
+    ) -> Result<reqwest::Response, ApiError> {
+        self.request_path_on(&self.http, method, path, query, body, limit)
+            .await
+    }
+    async fn request_path_on(
+        &self,
+        client: &reqwest::Client,
         method: reqwest::Method,
         path: &str,
         query: &str,
@@ -178,8 +210,7 @@ impl R2 {
         let mut authorization =
             reqwest::header::HeaderValue::from_str(&authorization).map_err(|_| failed())?;
         authorization.set_sensitive(true);
-        let mut request = self
-            .http
+        let mut request = client
             .request(method, url)
             .header("x-amz-date", date)
             .header("x-amz-content-sha256", digest)
@@ -192,6 +223,73 @@ impl R2 {
 }
 fn failed() -> ApiError {
     ApiError::unavailable("cloud_transcript_store_unavailable")
+}
+fn valid_key(key: &str) -> bool {
+    !key.is_empty() && key.len() <= 2048 && !key.split('/').any(|s| s == "." || s == "..")
+}
+/// The largest archive object: one sealed chunk.
+const ARCHIVE_LIMIT: usize = 6 * 1024 * 1024;
+/// Object storage can still drop or 5xx a request. A backup is hundreds of
+/// chunks and older capture helpers abort on the first rejected one, so the
+/// server retries. Archive objects are content-addressed and created once
+/// (`If-None-Match: *`), so repeating a PUT or GET is safe.
+const ARCHIVE_ATTEMPTS: u32 = 4;
+/// No new attempt starts after this, so one chunk request stays well inside
+/// the capture helper's 60 second timeout (each attempt has its own 20 s cap).
+const ARCHIVE_RETRY_WINDOW: Duration = Duration::from_secs(15);
+const ARCHIVE_BACKOFF: Duration = Duration::from_millis(250);
+/// Why one archive request failed: worth another attempt, or final.
+enum ArchiveFailure {
+    /// No response (`None`) or a status that can succeed on retry.
+    Transient(Option<u16>),
+    Final(ApiError),
+}
+impl ArchiveFailure {
+    fn status(status: reqwest::StatusCode) -> Self {
+        let code = status.as_u16();
+        // 408/429/5xx are storage-side; R2 answers 409 to a conditional write
+        // racing another one on the same key.
+        if status.is_server_error() || matches!(code, 408 | 409 | 429) {
+            Self::Transient(Some(code))
+        } else {
+            tracing::warn!(status = code, "Archive object request rejected by storage");
+            Self::Final(failed())
+        }
+    }
+}
+/// Runs one archive request until it succeeds, fails for good, or runs out of
+/// attempts or time. Logs only the operation and storage status, never keys.
+async fn retry_archive<T, F, Fut>(operation: &'static str, mut once: F) -> Result<T, ApiError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, ArchiveFailure>>,
+{
+    let started = std::time::Instant::now();
+    let mut attempt = 1;
+    loop {
+        let status = match once().await {
+            Ok(value) => {
+                if attempt > 1 {
+                    tracing::info!(operation, attempt, "Archive object request recovered");
+                }
+                return Ok(value);
+            }
+            Err(ArchiveFailure::Final(error)) => return Err(error),
+            Err(ArchiveFailure::Transient(status)) => status,
+        };
+        if attempt >= ARCHIVE_ATTEMPTS || started.elapsed() >= ARCHIVE_RETRY_WINDOW {
+            tracing::warn!(operation, status, attempt, "Archive object request failed");
+            return Err(failed());
+        }
+        tracing::warn!(
+            operation,
+            status,
+            attempt,
+            "Archive object request failed; retrying"
+        );
+        tokio::time::sleep(ARCHIVE_BACKOFF * 2u32.pow(attempt - 1)).await;
+        attempt += 1;
+    }
 }
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -614,29 +712,56 @@ impl Objects for R2 {
         Ok(Some(bounded(response, 40 * 1024 * 1024).await?))
     }
     async fn get_archive(&self, key: &str) -> Result<Option<Vec<u8>>, ApiError> {
-        let response = self
-            .request(reqwest::Method::GET, key, None, 6 * 1024 * 1024)
-            .await?;
-        if response.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-        if !response.status().is_success() {
+        if !valid_key(key) {
             return Err(failed());
         }
-        Ok(Some(bounded(response, 6 * 1024 * 1024).await?))
+        retry_archive("get", || async {
+            let response = self
+                .archive_request(reqwest::Method::GET, key, None)
+                .await
+                .map_err(|_| ArchiveFailure::Transient(None))?;
+            let status = response.status();
+            if status == reqwest::StatusCode::NOT_FOUND {
+                return Ok(None);
+            }
+            if !status.is_success() {
+                return Err(ArchiveFailure::status(status));
+            }
+            if response
+                .content_length()
+                .is_some_and(|n| n > ARCHIVE_LIMIT as u64)
+            {
+                return Err(ArchiveFailure::Final(failed()));
+            }
+            // The body can still be cut off mid-stream; that is worth a retry.
+            match bounded(response, ARCHIVE_LIMIT).await {
+                Ok(bytes) => Ok(Some(bytes)),
+                Err(_) => Err(ArchiveFailure::Transient(Some(status.as_u16()))),
+            }
+        })
+        .await
     }
     async fn put_archive(&self, key: &str, bytes: &[u8]) -> Result<(), ApiError> {
-        let response = self
-            .request(reqwest::Method::PUT, key, Some(bytes), 6 * 1024 * 1024)
-            .await?;
-        if response.status() == reqwest::StatusCode::PRECONDITION_FAILED {
-            if self.get_archive(key).await?.as_deref() == Some(bytes) {
-                return Ok(());
-            }
-            return Err(ApiError::conflict("cloud_archive_object_collision"));
-        }
-        if !response.status().is_success() {
+        if !valid_key(key) || bytes.len() > ARCHIVE_LIMIT {
             return Err(failed());
+        }
+        let exists = retry_archive("put", || async {
+            let response = self
+                .archive_request(reqwest::Method::PUT, key, Some(bytes))
+                .await
+                .map_err(|_| ArchiveFailure::Transient(None))?;
+            let status = response.status();
+            if status == reqwest::StatusCode::PRECONDITION_FAILED {
+                return Ok(true);
+            }
+            if !status.is_success() {
+                return Err(ArchiveFailure::status(status));
+            }
+            Ok(false)
+        })
+        .await?;
+        if exists && self.get_archive(key).await?.as_deref() != Some(bytes) {
+            return Err(ApiError::conflict("cloud_archive_object_collision"));
         }
         Ok(())
     }
@@ -813,6 +938,198 @@ mod tests {
                 .await
                 .is_err()
         );
+        server.abort();
+    }
+    #[tokio::test]
+    async fn archive_objects_retry_transient_storage_failures_but_not_refusals() {
+        use axum::{Router, body::Bytes, http::StatusCode, routing::put};
+        use std::{
+            collections::{HashMap, VecDeque},
+            sync::Mutex,
+        };
+        // Each request takes the next scripted status first; an empty script stores or reads.
+        let script = Arc::new(Mutex::new(VecDeque::<StatusCode>::new()));
+        let objects = Arc::new(Mutex::new(HashMap::<String, Vec<u8>>::new()));
+        let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let app = Router::new().route(
+            "/{*key}",
+            put({
+                let (script, objects, requests) =
+                    (script.clone(), objects.clone(), requests.clone());
+                move |axum::extract::Path(key): axum::extract::Path<String>, body: Bytes| {
+                    let (script, objects, requests) =
+                        (script.clone(), objects.clone(), requests.clone());
+                    async move {
+                        requests.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        if let Some(status) = script.lock().unwrap().pop_front() {
+                            return status;
+                        }
+                        let mut map = objects.lock().unwrap();
+                        if map.contains_key(&key) {
+                            return StatusCode::PRECONDITION_FAILED;
+                        }
+                        map.insert(key, body.to_vec());
+                        StatusCode::OK
+                    }
+                }
+            })
+            .get({
+                let (script, objects, requests) =
+                    (script.clone(), objects.clone(), requests.clone());
+                move |axum::extract::Path(key): axum::extract::Path<String>| {
+                    let (script, objects, requests) =
+                        (script.clone(), objects.clone(), requests.clone());
+                    async move {
+                        requests.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        if let Some(status) = script.lock().unwrap().pop_front() {
+                            return (status, Vec::new());
+                        }
+                        match objects.lock().unwrap().get(&key) {
+                            Some(bytes) => (StatusCode::OK, bytes.clone()),
+                            None => (StatusCode::NOT_FOUND, Vec::new()),
+                        }
+                    }
+                }
+            }),
+        );
+        let app = app.layer(axum::extract::DefaultBodyLimit::max(ARCHIVE_LIMIT));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut client = R2::new("https://fixture.invalid/", "bucket", "access", "secret").unwrap();
+        client.endpoint = endpoint.parse().unwrap();
+        let count = || requests.swap(0, std::sync::atomic::Ordering::SeqCst);
+        let chunk = vec![7u8; 5 * 1024 * 1024 + 123];
+
+        // A first write that hits 503s and a rate limit still lands.
+        script.lock().unwrap().extend([
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::TOO_MANY_REQUESTS,
+        ]);
+        client.put_archive("archive/one", &chunk).await.unwrap();
+        assert_eq!(count(), 4);
+        assert_eq!(objects.lock().unwrap()["bucket/archive/one"], chunk);
+
+        // A repeated chunk upload (a helper's next attempt) whose existence
+        // check read fails once still matches the stored bytes.
+        script.lock().unwrap().extend([StatusCode::BAD_GATEWAY]);
+        client.put_archive("archive/one", &chunk).await.unwrap();
+        assert_eq!(count(), 3, "PUT 412, GET 502, GET 200");
+
+        // Reads retry too.
+        script
+            .lock()
+            .unwrap()
+            .extend([StatusCode::SERVICE_UNAVAILABLE]);
+        assert_eq!(
+            client.get_archive("archive/one").await.unwrap().unwrap(),
+            chunk
+        );
+        assert_eq!(count(), 2);
+        assert!(
+            client
+                .get_archive("archive/missing")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(count(), 1);
+
+        // Storage that keeps failing gives up after the attempt budget.
+        script
+            .lock()
+            .unwrap()
+            .extend([StatusCode::SERVICE_UNAVAILABLE; ARCHIVE_ATTEMPTS as usize]);
+        assert_eq!(
+            client
+                .put_archive("archive/two", &chunk)
+                .await
+                .unwrap_err()
+                .code,
+            "cloud_transcript_store_unavailable"
+        );
+        assert_eq!(count(), ARCHIVE_ATTEMPTS as usize);
+        assert!(!objects.lock().unwrap().contains_key("bucket/archive/two"));
+
+        // A refusal is final: no retry.
+        script.lock().unwrap().extend([StatusCode::FORBIDDEN]);
+        assert!(client.put_archive("archive/two", &chunk).await.is_err());
+        assert_eq!(count(), 1);
+
+        // Different bytes under an existing name are still a collision.
+        assert_eq!(
+            client
+                .put_archive("archive/one", b"other")
+                .await
+                .unwrap_err()
+                .code,
+            "cloud_archive_object_collision"
+        );
+        // Malformed keys never reach storage.
+        assert!(client.put_archive("../escape", &chunk).await.is_err());
+        assert!(client.get_archive("").await.is_err());
+        assert_eq!(count(), 2, "only the collision's PUT and GET");
+
+        // A dropped connection is retried as well.
+        server.abort();
+        let _ = server.await;
+        let started = std::time::Instant::now();
+        assert!(client.put_archive("archive/three", &chunk).await.is_err());
+        assert!(
+            started.elapsed() >= ARCHIVE_BACKOFF * 7,
+            "three backoffs before giving up"
+        );
+    }
+    #[tokio::test]
+    async fn archive_requests_never_reuse_a_connection() {
+        use axum::{extract::ConnectInfo, http::StatusCode, routing::put};
+        use std::{collections::HashSet, net::SocketAddr, sync::Mutex};
+        // Storage answers an existing chunk with 412 before reading its body and
+        // closes that connection; the next archive request must not pick it up.
+        let peers = Arc::new(Mutex::new(Vec::<SocketAddr>::new()));
+        let app = axum::Router::new().route(
+            "/{*key}",
+            put({
+                let peers = peers.clone();
+                move |ConnectInfo(peer): ConnectInfo<SocketAddr>| {
+                    let peers = peers.clone();
+                    async move {
+                        peers.lock().unwrap().push(peer);
+                        StatusCode::OK
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let mut client = R2::new("https://fixture.invalid/", "bucket", "access", "secret").unwrap();
+        client.endpoint = endpoint.parse().unwrap();
+        for i in 0..3 {
+            client
+                .put_archive(&format!("archive/{i}"), b"chunk")
+                .await
+                .unwrap();
+        }
+        let archive: HashSet<_> = peers.lock().unwrap().drain(..).collect();
+        assert_eq!(archive.len(), 3, "one connection per archive request");
+        // Small transcript objects keep their pooled connection.
+        for i in 0..3 {
+            client
+                .put(&format!("transcript/{i}"), b"page")
+                .await
+                .unwrap();
+        }
+        let pooled: HashSet<_> = peers.lock().unwrap().drain(..).collect();
+        assert_eq!(pooled.len(), 1);
         server.abort();
     }
     #[tokio::test]

@@ -52,4 +52,42 @@ class CanonicalTranscriptTests {
         assertEquals("a", fold.apply(obj("count" to 1.json())).single().text("id"))
     }
 
+    @Test
+    fun summarizedStepsLoadInFullWhenOpened() {
+        val short =
+            obj(
+                "id" to "t1".json(),
+                "kind" to "tool".json(),
+                "resolved" to true.json(),
+                "call" to obj("kind" to "exec".json(), "command" to "ls".json()),
+                "outputRef" to "chat/out".json(),
+            )
+        val fold = CanonicalTranscript()
+        fold.apply(
+            obj(
+                "reset" to JsonArray(listOf(obj("id" to "e1".json(), "parts" to JsonArray(listOf(short))))),
+                "stepsSummarized" to true.json(),
+            )
+        )
+        val step = fold.messages("chat").single()
+        assertTrue(step.content.flag("_summarized"))
+        assertEquals("e1:t1", step.id)
+        val full =
+            JsonObject(
+                short +
+                    mapOf(
+                        "output" to "a\nb".json(),
+                        "call" to obj("kind" to "exec".json(), "command" to "ls".json(), "input" to obj()),
+                    )
+            )
+        val detailed = MessagePart.detailed(step, full)
+        assertFalse(detailed.content.flag("_summarized"))
+        assertEquals("a\nb", detailed.content.text("output"))
+        assertEquals("e1", detailed.content.text("_entryId"))
+        // A host that doesn't summarize sends steps as they are.
+        val plain = CanonicalTranscript()
+        plain.apply(obj("reset" to JsonArray(listOf(obj("id" to "e1".json(), "parts" to JsonArray(listOf(short)))))))
+        assertFalse(plain.messages("chat").single().content.flag("_summarized"))
+    }
+
 }

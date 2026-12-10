@@ -389,3 +389,27 @@ fn only_this_accounts_hints_for_this_computer_refetch() {
         ));
     }
 }
+
+/// A cloud chat whose connection dropped shows one row, the conversation's
+/// "Can't reach the computer" strip with Reconnect, not also an offline row
+/// in its composer tray. Another computer's chat keeps its offline row.
+#[gpui::test]
+fn a_cloud_chat_leaves_its_dropped_connection_to_the_cloud_strip(cx: &mut gpui::TestAppContext) {
+    let runtime = runtime();
+    let _entered = runtime.enter();
+    for (cloud, offline_row) in [(true, false), (false, true)] {
+        let (composer, state, _requests, _replies) = cloud_composer(cx, cloud);
+        state.update(cx, |s, _| {
+            s.remote_reconnecting = true;
+            s.connection = crate::state::ConnectionStatus::Failed("Reconnecting…".into());
+        });
+        composer.update(cx, |c, cx| {
+            assert!(state.read(cx).computer_offline());
+            assert_eq!(
+                c.connection_row(cx).is_some(),
+                offline_row,
+                "cloud: {cloud}"
+            );
+        });
+    }
+}

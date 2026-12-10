@@ -185,6 +185,7 @@ impl Shell {
     /// `cloud:<workspace>` row), from data the sidebar already holds.
     pub(super) fn chat_peek(
         &self,
+        on: &RowComputer,
         id: &str,
         status: Option<&str>,
         time_ago: &str,
@@ -198,9 +199,9 @@ impl Shell {
             }
             RowId::Launch(_) => None,
             RowId::Chat(_) => {
-                let mut peek = local_peek(self.state.read(cx), id, status, time_ago)?;
-                if self.sidebar_owner.is_some() {
-                    let state = self.state.read(cx);
+                let mut peek = local_peek(on.source.read(cx), id, status, time_ago)?;
+                if !on.is_local() {
+                    let state = on.source.read(cx);
                     let device = state
                         .local_device_id
                         .as_deref()
@@ -219,6 +220,7 @@ impl Shell {
     /// Attach the details card to a sidebar chat row.
     pub(super) fn with_chat_peek(
         &self,
+        on: &RowComputer,
         row: gpui::Stateful<gpui::Div>,
         id: String,
         status: Option<&'static str>,
@@ -226,10 +228,13 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let shell = cx.weak_entity();
+        let computer = on.key.clone();
         row.hover_card(move |_, cx| {
-            let peek = shell
-                .upgrade()
-                .and_then(|shell| shell.read(cx).chat_peek(&id, status, &time_ago, cx));
+            let peek = shell.upgrade().and_then(|shell| {
+                let shell = shell.read(cx);
+                let on = shell.row_computer(&computer, cx)?;
+                shell.chat_peek(&on, &id, status, &time_ago, cx)
+            });
             cx.new(|_| ChatPeekCard { peek }).into()
         })
     }

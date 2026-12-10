@@ -21,6 +21,35 @@ struct Record {
 fn reconnect() -> ApiError {
     ApiError::unavailable("agent_connection_reconnect_required")
 }
+/// An Antigravity sign-in travels as agy's own token file, sealed to the
+/// enrolled machine. The server stores and forwards it; it never reads the
+/// token inside, calls a model with it or refreshes it (agy does that itself
+/// on the machine).
+fn antigravity_credential(value: &Value, record: &Record) -> Result<ExecutionCredential, ApiError> {
+    use zuse_protocol::cloud_auth::antigravity;
+    let file = &value["tokenFile"];
+    let path = file["tokenPath"].as_str().ok_or_else(reconnect)?;
+    let contents = file["contents"].as_str().ok_or_else(reconnect)?;
+    if !antigravity::valid_token_path(path)
+        || contents.is_empty()
+        || contents.len() > antigravity::TOKEN_FILE_LIMIT
+    {
+        return Err(reconnect());
+    }
+    let secret = serde_json::to_string(&antigravity::TokenFile {
+        token_path: path.to_owned(),
+        contents: contents.to_owned(),
+    })
+    .map_err(|_| reconnect())?;
+    Ok(ExecutionCredential {
+        secret: Zeroizing::new(secret),
+        method: "subscription".into(),
+        kind: antigravity::CREDENTIAL_KIND.into(),
+        account_id: value["providerAccountId"].as_str().map(str::to_owned),
+        expires_at: record.expires_at,
+        authority_epoch: record.epoch,
+    })
+}
 impl ConnectionControl {
     async fn credential_record(
         &self,
@@ -68,6 +97,9 @@ impl ConnectionControl {
             || value["method"] != record.method
         {
             return Err(reconnect());
+        }
+        if record.method == "google-sign-in" {
+            return antigravity_credential(&value, &record);
         }
         let token = if record.method == "device-code" {
             value["accessToken"].as_str()
@@ -179,6 +211,7 @@ impl ConnectionControl {
                     secret: canonical,
                     timeout_seconds: 15,
                     refresh: true,
+                    codes: None,
                 },
                 send,
             )

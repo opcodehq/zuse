@@ -122,6 +122,7 @@ fn glyph(agent: &str, subscription: bool) -> &'static str {
         "codex" if subscription => "codex-mark",
         "codex" => "openai-mark",
         "grok" => "grok-mark",
+        "antigravity" => "antigravity-mark",
         _ => "key-minimalistic",
     }
 }
@@ -130,6 +131,7 @@ fn parse_agent(agent: &str) -> Option<AgentId> {
         "claude" => Some(AgentId::Claude),
         "codex" => Some(AgentId::Codex),
         "grok" => Some(AgentId::Grok),
+        "antigravity" => Some(AgentId::Antigravity),
         _ => None,
     }
 }
@@ -505,21 +507,25 @@ impl RepositoryPanel {
         } else {
             "cloud-connections-add-personal".into()
         };
-        let options: [(AgentId, &'static str, &'static str); 3] = if workspace {
-            [
+        // Antigravity signs in with each person's own Google account, so
+        // a workspace never adds one.
+        let options: &[(AgentId, &'static str, &'static str)] = if workspace {
+            &[
                 (AgentId::Claude, "Anthropic key", "claude-mark"),
                 (AgentId::Codex, "OpenAI key", "openai-mark"),
                 (AgentId::Grok, "xAI key", "grok-mark"),
             ]
         } else {
-            [
+            &[
                 (AgentId::Claude, "Claude", "claude-mark"),
                 (AgentId::Codex, "Codex", "codex-mark"),
                 (AgentId::Grok, "Grok", "grok-mark"),
+                (AgentId::Antigravity, "Antigravity", "antigravity-mark"),
             ]
         };
         let items = options
-            .into_iter()
+            .iter()
+            .copied()
             .map(|(agent, label, glyph)| {
                 item(
                     format!("{id}-{}", agent.as_str()),

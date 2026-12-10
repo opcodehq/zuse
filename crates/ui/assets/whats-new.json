@@ -1,4 +1,107 @@
 {
+	"0.28.0-preview.3": {
+		"summary": "Other computers, like cloud chats",
+		"scene": "computers-like-cloud",
+		"tint": "teal",
+		"highlights": [
+			{
+				"icon": "laptop",
+				"title": "Other computers, like cloud chats",
+				"body": "Their chats open right here. Sends, terminals and files go to that computer."
+			},
+			{
+				"icon": "history",
+				"title": "Sends wait for offline computers",
+				"body": "Messages go out when the computer is back, even if you've left the chat."
+			},
+			{
+				"icon": "chat",
+				"title": "Tabs stay on their computer",
+				"body": "Thread tabs, forks and handoffs finish where they started."
+			}
+		]
+	},
+	"0.28.0-preview.2": {
+		"summary": "One computer in control",
+		"scene": "computers-relay",
+		"tint": "teal",
+		"highlights": [
+			{
+				"icon": "monitor",
+				"title": "One computer in control",
+				"body": "This window runs the show. Other computers' chats show in the sidebar, and opening one doesn't switch your computer."
+			},
+			{
+				"icon": "agent",
+				"title": "Agent logins, automatically",
+				"body": "Signing in picks up the agent logins already on this computer. No Import button."
+			},
+			{
+				"icon": "refresh",
+				"title": "Back after sleep",
+				"body": "Cloud chats reconnect on their own when your Mac wakes."
+			},
+			{
+				"icon": "history",
+				"title": "Bedtime lock",
+				"body": "Lock Zuse every night until morning, with a passcode to unlock early."
+			}
+		]
+	},
+	"0.28.0-preview.1": {
+		"summary": "Team workspaces",
+		"scene": "team-workspaces",
+		"tint": "slate",
+		"highlights": [
+			{
+				"icon": "sparkle",
+				"title": "Team workspaces",
+				"body": "Invite your team with roles, share chats to view or edit, use one pool of hours, and share setup, keys and plugins."
+			},
+			{
+				"icon": "monitor",
+				"title": "Computers as environments",
+				"body": "One chat list across your computers and a Run on picker in the composer. An offline computer's chats stay readable."
+			},
+			{
+				"icon": "cloud",
+				"title": "Hand off in place",
+				"body": "The same chat moves to Cloud and carries on there, marked by a Moved to Cloud divider."
+			},
+			{
+				"icon": "globe",
+				"title": "Cloud previews",
+				"body": "Private live links to apps running on a cloud computer, and published sites and files that stay up after it sleeps."
+			}
+		]
+	},
+	"0.28.0": {
+		"summary": "Team workspaces",
+		"scene": "team-workspaces",
+		"tint": "slate",
+		"highlights": [
+			{
+				"icon": "sparkle",
+				"title": "Team workspaces",
+				"body": "Invite your team with roles, share chats to view or edit, use one pool of hours, and share setup, keys and plugins."
+			},
+			{
+				"icon": "monitor",
+				"title": "Computers as environments",
+				"body": "One chat list across your computers and a Run on picker in the composer. An offline computer's chats stay readable."
+			},
+			{
+				"icon": "cloud",
+				"title": "Hand off in place",
+				"body": "The same chat moves to Cloud and carries on there, marked by a Moved to Cloud divider."
+			},
+			{
+				"icon": "globe",
+				"title": "Cloud previews",
+				"body": "Private live links to apps running on a cloud computer, and published sites and files that stay up after it sleeps."
+			}
+		]
+	},
 	"0.27.19": {
 		"summary": "Move a chat mid-turn",
 		"scene": "chat-move",

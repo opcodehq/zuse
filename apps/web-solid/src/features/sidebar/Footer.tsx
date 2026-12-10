@@ -13,8 +13,8 @@ import { now } from "./util";
 
 function AccountButton() {
   const label = () => planLabel();
-  const upgrade = () => label() === "Upgrade";
-  const tip = () => account.accountError ?? account.planError ?? label();
+  const upgrade = () => label() === "Free";
+  const tip = () => account.accountError ?? account.planError ?? (upgrade() ? "Free plan · Upgrade to Cloud" : label());
   return (
     <Tooltip content={tip()}>
       <button

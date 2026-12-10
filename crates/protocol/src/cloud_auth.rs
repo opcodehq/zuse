@@ -7,6 +7,7 @@ pub enum CloudAuthProvider {
     Codex,
     Cursor,
     Grok,
+    Antigravity,
 }
 impl CloudAuthProvider {
     pub fn id(self) -> &'static str {
@@ -15,6 +16,7 @@ impl CloudAuthProvider {
             Self::Codex => "codex",
             Self::Cursor => "cursor",
             Self::Grok => "grok",
+            Self::Antigravity => "antigravity",
         }
     }
     pub fn reconnecting(self) -> &'static str {
@@ -23,6 +25,7 @@ impl CloudAuthProvider {
             Self::Codex => "codex-auth-reconnecting",
             Self::Cursor => "cursor-auth-reconnecting",
             Self::Grok => "grok-auth-reconnecting",
+            Self::Antigravity => "antigravity-auth-reconnecting",
         }
     }
     pub fn reconnect_required(self) -> &'static str {
@@ -31,6 +34,7 @@ impl CloudAuthProvider {
             Self::Codex => "codex-auth-reconnect-required",
             Self::Cursor => "cursor-auth-reconnect-required",
             Self::Grok => "grok-auth-reconnect-required",
+            Self::Antigravity => "antigravity-auth-reconnect-required",
         }
     }
 }
@@ -92,5 +96,112 @@ impl SealedProviderGrant {
             authority_epoch: self.authority_epoch,
         })
         .expect("grant metadata serializes")
+    }
+}
+
+/// Where Google's `agy` CLI keeps its sign-in, and how a sealed grant carries
+/// it to a cloud machine. The one place that names the token file: the
+/// server's sign-in driver, the machine runtime, backups and image scrubbing
+/// all read it from here.
+///
+/// The path is what agy 1.5.27 is expected to write after `agy acp --login`
+/// in its default app data folder (`antigravity-cli`). It still needs to be
+/// confirmed against a real Google sign-in; the sign-in driver also finds the
+/// file if agy writes it elsewhere inside that folder.
+pub mod antigravity {
+    use serde::{Deserialize, Serialize};
+
+    /// agy's data folder under the home directory (`GEMINI_HOME`).
+    pub const GEMINI_DIR: &str = ".gemini";
+    /// agy's default app data folder, inside [`GEMINI_DIR`].
+    pub const APP_DATA_DIR: &str = "antigravity-cli";
+    /// The token file, relative to `GEMINI_HOME`.
+    pub const TOKEN_FILE: &str = "antigravity-cli/antigravity-oauth-token";
+    /// The token file, relative to the home directory.
+    pub const TOKEN_FILE_IN_HOME: &str = ".gemini/antigravity-cli/antigravity-oauth-token";
+    /// Largest token file accepted anywhere.
+    pub const TOKEN_FILE_LIMIT: usize = 16 * 1024;
+    /// The grant's `credentialKind` for a whole token file.
+    pub const CREDENTIAL_KIND: &str = "token-file";
+    /// agy updates itself unless told not to; cloud machines update agy
+    /// through harness bundles instead.
+    pub const DISABLE_AUTO_UPDATE_ENV: &str = "AGY_CLI_DISABLE_AUTO_UPDATE";
+
+    /// The secret inside a sealed Antigravity grant: agy's own token file,
+    /// opened only on the user's machine and written where agy reads it.
+    /// Never derives Debug.
+    #[derive(Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct TokenFile {
+        /// Relative to `GEMINI_HOME`; see [`valid_token_path`].
+        pub token_path: String,
+        /// The file's exact contents as agy wrote them.
+        pub contents: String,
+    }
+
+    /// A token path is a plain relative path inside agy's app data folder:
+    /// no parent steps, no absolute paths, no hidden escapes.
+    pub fn valid_token_path(path: &str) -> bool {
+        let parts: Vec<&str> = path.split('/').collect();
+        path.len() <= 200
+            && parts.len() >= 2
+            && parts[0] == APP_DATA_DIR
+            && parts.iter().all(|part| {
+                !part.is_empty()
+                    && *part != "."
+                    && *part != ".."
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            })
+    }
+
+    /// The refresh token inside agy's token file, if it has one. Machines use
+    /// it to tell a new sign-in from the file agy already refreshed.
+    pub fn refresh_token(contents: &str) -> Option<String> {
+        let value: serde_json::Value = serde_json::from_str(contents).ok()?;
+        let token = value.get("token").unwrap_or(&value);
+        token["refresh_token"]
+            .as_str()
+            .or_else(|| token["refreshToken"].as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn token_paths_stay_inside_the_app_data_folder() {
+            assert!(valid_token_path(TOKEN_FILE));
+            assert_eq!(TOKEN_FILE_IN_HOME, format!("{GEMINI_DIR}/{TOKEN_FILE}"));
+            for path in [
+                "",
+                "antigravity-oauth-token",
+                "/etc/passwd",
+                "antigravity-cli/../../.ssh/id_rsa",
+                "antigravity-cli//token",
+                "antigravity-cli/./token",
+                "other/token",
+                "antigravity-cli/to ken",
+            ] {
+                assert!(!valid_token_path(path), "{path}");
+            }
+        }
+
+        #[test]
+        fn refresh_token_reads_the_wrapped_and_flat_shapes() {
+            assert_eq!(
+                refresh_token(r#"{"token":{"access_token":"a","refresh_token":"r"}}"#).as_deref(),
+                Some("r")
+            );
+            assert_eq!(
+                refresh_token(r#"{"refresh_token":"flat"}"#).as_deref(),
+                Some("flat")
+            );
+            assert_eq!(refresh_token(r#"{"token":{"access_token":"a"}}"#), None);
+            assert_eq!(refresh_token("not json"), None);
+        }
     }
 }

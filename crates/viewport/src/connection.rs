@@ -309,7 +309,13 @@ impl WorkspaceView {
             }
             self.call(
                 method,
-                if matches!(method, methods::WATCH_CHATS | methods::WATCH_SESSIONS) {
+                if matches!(
+                    method,
+                    methods::WATCH_CHATS
+                        | methods::WATCH_SESSIONS
+                        | methods::WATCH_SPACES
+                        | methods::WATCH_DEVICES
+                ) {
                     json!({"delta":true})
                 } else {
                     json!({})

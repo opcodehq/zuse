@@ -936,6 +936,7 @@ pub const METHODS: &[Method] = &[
         .hosted()
         .beta(),
     m(CLOUD_AGENT_LOGIN_CANCEL).route(Cloud).hosted().beta(),
+    m(CLOUD_AGENT_LOGIN_CODE).route(Cloud).hosted().beta(),
     m(CLOUD_AGENT_DISCONNECT).route(Cloud).hosted().beta(),
     m(CLOUD_PROJECT_ENVIRONMENT)
         .route(Cloud)

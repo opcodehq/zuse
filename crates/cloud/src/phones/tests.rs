@@ -123,7 +123,7 @@ async fn fixture() -> Fixture {
         include_str!("../../migrations/0012_provider_receipts.sql"),
         notify,
         include_str!("../../migrations/0054_machine_minute_plans.sql"),
-        include_str!("../../migrations/0086_cloud_phones.sql"),
+        include_str!("../../migrations/0087_cloud_phones.sql"),
     ] {
         sqlx::raw_sql(sql).execute(&pool).await.unwrap();
     }

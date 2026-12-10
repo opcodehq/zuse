@@ -1,8 +1,9 @@
 //! Settings that live on a computer (its providers and agent updates,
 //! accounts, plugins and archived chats) name the computer they edit. With
-//! more than one computer, one "Settings for" selector at the top of
-//! Settings chooses it for every such page. It starts on the computer of the
-//! chat in front (else this computer) each time Settings opens. "All
+//! more than one computer, one "Settings for" selector at the end of each
+//! such page's title line chooses it for all of them. It starts on the computer of the
+//! chat in front when that one is connected (else this computer) each time
+//! Settings opens. "All
 //! computers" is an explicit edit of every connected computer, while offline
 //! ones keep their values; a control whose value differs between them shows
 //! "Mixed". Pages whose values cannot be shared (sign-ins, plugin
@@ -145,9 +146,15 @@ impl Shell {
         )
     }
 
-    /// Settings open on the computer of the chat in front.
-    pub(super) fn reset_settings_target(&mut self) {
-        let front = self.computers.focused().map(|remote| remote.key.clone());
+    /// Settings open on the computer of the chat in front while it is
+    /// connected, else on this computer (an offline one stays pickable).
+    pub(super) fn reset_settings_target(&mut self, cx: &App) {
+        let front = self
+            .computers
+            .position(&self.front_key(cx))
+            .map(|index| &self.computers.remote()[index])
+            .filter(|remote| remote.health(cx) == crate::computers::Health::Connected)
+            .map(|remote| remote.key.clone());
         self.settings_target = default_target(front.as_deref());
     }
 
@@ -163,9 +170,10 @@ impl Shell {
     /// In place of a computer page that cannot show: its computer is offline,
     /// or "All computers" is picked for a page edited one at a time.
     pub(super) fn render_settings_scope_note(
-        &self,
+        &mut self,
         section: SettingsSection,
-        cx: &App,
+        window: &Window,
+        cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let theme = Theme::of(cx).for_settings_surface();
         let (title, body) = match self.settings_scope(section, cx) {
@@ -177,10 +185,13 @@ impl Shell {
             ),
             Scope::PickOne => (
                 "Pick one computer".to_owned(),
-                "These settings are kept on each computer separately. Choose one in Settings for."
+                "These settings are kept on each computer separately. Choose one beside the title."
                     .to_owned(),
             ),
         };
+        // The page keeps its title line, selector included, so another
+        // computer is one click away.
+        let picker = self.render_settings_computer_picker(section, cx);
         Some(
             div()
                 .id("settings-scope-note")
@@ -188,20 +199,40 @@ impl Shell {
                 .size_full()
                 .flex()
                 .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(6.))
                 .child(
-                    div()
-                        .text_size(crate::typography::text_sm())
-                        .text_color(theme.text)
-                        .child(title),
+                    settings::widgets::settings_page_column(window)
+                        .flex_none()
+                        .pb(px(0.))
+                        .child(settings::widgets::section_title_full(
+                            &theme,
+                            section.label(),
+                            None,
+                            "",
+                            None,
+                            picker,
+                        )),
                 )
                 .child(
                     div()
-                        .text_size(crate::typography::text_xs())
-                        .text_color(theme.text_muted)
-                        .child(body),
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .text_size(crate::typography::text_sm())
+                                .text_color(theme.text)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(crate::typography::text_xs())
+                                .text_color(theme.text_muted)
+                                .child(body),
+                        ),
                 )
                 .into_any_element(),
         )
@@ -213,7 +244,7 @@ impl Shell {
             .iter()
             .filter(|computer| !computer.removed)
             .map(|computer| {
-                let state = computer.state.read(cx);
+                let state = computer.client.read(cx);
                 let label = if computer.key == LOCAL {
                     "This computer".to_owned()
                 } else {
@@ -237,7 +268,7 @@ impl Shell {
         self.computers
             .iter()
             .find(|computer| computer.key == key)
-            .map(|computer| computer.state.clone())
+            .map(|computer| computer.client.clone())
     }
 
     /// The state a computer settings page reads, and the states its edits
@@ -335,8 +366,10 @@ impl Shell {
         }
     }
 
-    /// The one "Settings for" selector, at the top of every page whose values
-    /// live on a computer, once there is more than one computer.
+    /// The one "Settings for" selector, ending the title line of every page
+    /// whose values live on a computer, once there is more than one
+    /// computer: a quiet pill (computer glyph, the picked name, a chevron)
+    /// named by its tooltip rather than a label.
     pub(super) fn render_settings_computer_picker(
         &mut self,
         section: SettingsSection,
@@ -365,39 +398,57 @@ impl Shell {
             &theme,
             |this: &mut Shell| &mut this.settings_computer_select,
         )
+        .quiet()
+        .trigger_icon(icons::LAPTOP)
+        .menu_width(240.)
         .options(
             options.into_iter().map(|(target, label, online)| {
                 let option = settings::widgets::SelectOption::new(label);
                 match (target, online) {
-                    (SettingsTarget::All, _) => {
-                        option.detail("Offline computers keep their values")
-                    }
+                    (SettingsTarget::All, _) => option.note("Offline computers keep their values"),
                     (_, false) => option.detail("Offline"),
                     _ => option,
                 }
             }),
             selected,
         )
-        .width(220.)
         .on_select(move |this, index, _, cx| {
             if let Some(target) = targets.get(index) {
                 this.settings_target = target.clone();
                 cx.notify();
             }
         })
-        .render(&self.settings_computer_select, cx);
+        .render(&self.settings_computer_select, cx)
+        .tooltip(settings::widgets::text_tooltip("Settings for"));
         Some(
             div()
                 .id("settings-computer-picker")
                 .debug_selector(|| "settings-computer-picker".into())
                 .flex_none()
-                .flex()
-                .justify_end()
-                .px(px(24.))
-                .pt(px(Theme::TITLEBAR_HEIGHT))
                 .child(select)
                 .into_any_element(),
         )
+    }
+
+    /// Publish the selector to the pages that render their own header (see
+    /// [`settings::widgets::title_trailing`]). It follows the open section,
+    /// so it shows nothing outside Settings or on app preferences.
+    pub(super) fn publish_settings_computer_picker(&self, cx: &mut Context<Self>) {
+        let shell = cx.weak_entity();
+        settings::widgets::set_title_trailing(
+            Some(std::rc::Rc::new(move |cx: &mut App| {
+                shell
+                    .update(cx, |shell, cx| match shell.route {
+                        Route::Settings(section) => {
+                            shell.render_settings_computer_picker(section.canonical(), cx)
+                        }
+                        _ => None,
+                    })
+                    .ok()
+                    .flatten()
+            })),
+            cx,
+        );
     }
 }
 

@@ -43,11 +43,16 @@ ReleaseError = runtime.ReleaseError
 SIGNING_DOMAIN = b"zuse-harness-bundle-v1\n"
 SIGNED_KEYS = ("sha256", "agent", "version", "architecture", "executable", "adapter",
                "stateFormat", "readsStateFormats", "capabilities")
-AGENTS = ("claude", "codex", "grok")
+AGENTS = ("claude", "codex", "grok", "antigravity")
 # Must equal `adapter_for` in the Rust contract (checked by tests).
-ADAPTERS = {"claude": "claude-stream-json-v1", "codex": "codex-app-server-v1", "grok": "acp-v1"}
+ADAPTERS = {"claude": "claude-stream-json-v1", "codex": "codex-app-server-v1", "grok": "acp-v1",
+            "antigravity": "antigravity-acp-v1"}
 # Default executable path inside a bundle tree built by `fetch`.
-EXECUTABLES = {"claude": "bin/claude", "codex": "codex-package/bin/codex", "grok": "bin/grok"}
+EXECUTABLES = {"claude": "bin/claude", "codex": "codex-package/bin/codex", "grok": "bin/grok",
+               "antigravity": "bin/agy"}
+# Not on npm: Google's installer verifies its own sha512, so an Antigravity
+# bundle is built from that verified install with `build`, never `fetch`.
+NPM_AGENTS = ("claude", "codex", "grok")
 ARCHITECTURES = runtime.ARCHITECTURES
 PLATFORMS = {"x86_64": "linux-x64", "aarch64": "linux-arm64"}
 DIGEST = runtime.DIGEST
@@ -128,8 +133,8 @@ def fetch(agent, version, architecture, out, node=None):
     """Download one exact version from its official npm distribution, verifying
     the registry signature and SHA-512 integrity, and lay it out as a bundle
     tree under `<out>/tree`. Never resolves `latest`."""
-    if agent not in AGENTS or not VERSION.match(version) or architecture not in ARCHITECTURES:
-        raise ReleaseError("exact agent, version and architecture required")
+    if agent not in NPM_AGENTS or not VERSION.match(version) or architecture not in ARCHITECTURES:
+        raise ReleaseError("exact npm agent, version and architecture required")
     upstream = _load("fetch_harness_candidates", "fetch-harness-candidates.py")
     out = Path(out)
     if out.exists() and any(out.iterdir()):
@@ -369,7 +374,7 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
 
     get = commands.add_parser("fetch", help="download and verify an exact upstream CLI into a bundle tree")
-    get.add_argument("--agent", required=True, choices=AGENTS)
+    get.add_argument("--agent", required=True, choices=NPM_AGENTS)
     get.add_argument("--version", required=True)
     get.add_argument("--arch", default="x86_64", choices=ARCHITECTURES)
     get.add_argument("--out", required=True)

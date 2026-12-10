@@ -33,6 +33,8 @@ pub struct Grant {
 const HEARTBEAT_TICK: Duration = Duration::from_secs(5);
 const PING_AFTER: Duration = Duration::from_secs(15);
 const SILENCE_LIMIT: Duration = Duration::from_secs(45);
+/// Allow slower cellular links time to flush WebSocket control/data writes.
+const SOCKET_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 /// A tick arriving this late means the machine itself was paused (or starved):
 /// the gateway has certainly closed this socket, so don't wait for silence.
 const PAUSE_GAP: Duration = Duration::from_secs(20);
@@ -321,7 +323,7 @@ async fn pump<S>(
             _=stop.cancelled()=>break,
             _=heartbeat.tick()=>match liveness.tick(now()) {
                 Heartbeat::Idle=>{},
-                Heartbeat::Ping=>{if !matches!(tokio::time::timeout(Duration::from_secs(2),socket.send(Message::Ping(Vec::new().into()))).await,Ok(Ok(()))) {break;}}
+                Heartbeat::Ping=>{if !matches!(tokio::time::timeout(SOCKET_WRITE_TIMEOUT,socket.send(Message::Ping(Vec::new().into()))).await,Ok(Ok(()))) {break;}}
                 Heartbeat::Reconnect=>break,
             },
             next=socket.next()=> {liveness.received(now());match next {
@@ -335,7 +337,7 @@ async fn pump<S>(
                     if text.len()<=512 && serde_json::from_str::<serde_json::Value>(&text).ok().is_some_and(|v|v["_zuseGateway"]=="availability") {break;}
                     if !matches!(tokio::time::timeout(Duration::from_secs(2),input.send(text)).await,Ok(Ok(()))) {break;}
                 }
-                Some(Ok(Message::Ping(bytes)))=>{if !matches!(tokio::time::timeout(Duration::from_secs(2),socket.send(Message::Pong(bytes))).await,Ok(Ok(()))) {break;}}
+                Some(Ok(Message::Ping(bytes)))=>{if !matches!(tokio::time::timeout(SOCKET_WRITE_TIMEOUT,socket.send(Message::Pong(bytes))).await,Ok(Ok(()))) {break;}}
                 Some(Ok(Message::Pong(_)))=>{},_=>break,
             }},
             next=out.recv()=> {
@@ -343,7 +345,7 @@ async fn pump<S>(
                 if next.len()>zuse_protocol::cloud_gateway::MAX_PAYLOAD {break;}
                 let Ok(encoded) = encode_gateway_frame(&mut encoder, GATEWAY_KIND_TEXT, next.as_bytes()) else {break;};
                 let msg = encoded.unwrap_or_else(|| Message::Text(next));
-                if !matches!(tokio::time::timeout(Duration::from_secs(2),socket.send(msg)).await,Ok(Ok(()))) {break;}
+                if !matches!(tokio::time::timeout(SOCKET_WRITE_TIMEOUT,socket.send(msg)).await,Ok(Ok(()))) {break;}
             }
         }
     }
@@ -547,7 +549,7 @@ pub async fn serve_guest_connected(
             _=cancel.cancelled()=>break,
             _=heartbeat.tick()=>match liveness.tick(std::time::Instant::now()) {
                 Heartbeat::Idle=>{},
-                Heartbeat::Ping=>{tokio::time::timeout(Duration::from_secs(2),socket.send(Message::Ping(Vec::new().into()))).await.map_err(|_|RpcError::Closed)?.map_err(|_|RpcError::Closed)?;}
+                Heartbeat::Ping=>{tokio::time::timeout(SOCKET_WRITE_TIMEOUT,socket.send(Message::Ping(Vec::new().into()))).await.map_err(|_|RpcError::Closed)?.map_err(|_|RpcError::Closed)?;}
                 // A machine woken from a pause, or a peer that stopped answering,
                 // holds a socket the gateway has already dropped. Reconnect now.
                 Heartbeat::Reconnect=>return Err(RpcError::Closed),
@@ -578,7 +580,7 @@ pub async fn serve_guest_connected(
                         }
                     }
                 }
-                Some(Ok(Message::Ping(bytes)))=> {tokio::time::timeout(Duration::from_secs(2),socket.send(Message::Pong(bytes))).await.map_err(|_|RpcError::Closed)?.map_err(|_|RpcError::Closed)?;}
+                Some(Ok(Message::Ping(bytes)))=> {tokio::time::timeout(SOCKET_WRITE_TIMEOUT,socket.send(Message::Pong(bytes))).await.map_err(|_|RpcError::Closed)?.map_err(|_|RpcError::Closed)?;}
                 Some(Ok(Message::Pong(_)))=>{},
                 Some(Ok(Message::Close(Some(frame)))) if u16::from(frame.code)==4101=>return Err(RpcError::Capability("cloud.runtime_fenced".into())),
                 _=>return Err(RpcError::Closed),
@@ -589,7 +591,7 @@ pub async fn serve_guest_connected(
                 let frame=Frame {direction:Direction::Runtime,connection_id:id,payload:Payload::Text(payload)}.encode().ok_or_else(rejected)?;
                 let encoded = encode_gateway_frame(&mut encoder, GATEWAY_KIND_BINARY, &frame).map_err(|_| rejected())?;
                 let msg = encoded.unwrap_or_else(|| Message::Binary(frame));
-                tokio::time::timeout(Duration::from_secs(2),socket.send(msg)).await.map_err(|_|RpcError::Closed)?.map_err(|_|RpcError::Closed)?;
+                tokio::time::timeout(SOCKET_WRITE_TIMEOUT,socket.send(msg)).await.map_err(|_|RpcError::Closed)?.map_err(|_|RpcError::Closed)?;
             }
         }
     }

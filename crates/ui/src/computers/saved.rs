@@ -50,7 +50,13 @@ pub(crate) struct Snapshot {
     pub(crate) device: Option<String>,
     pub(crate) spaces: Vec<zuse_protocol::Space>,
     pub(crate) chats: Vec<zuse_protocol::Chat>,
+    /// The window's chat in front when it was on this computer, else none.
+    /// Builds before the one chat area read it as the computer's selection;
+    /// this build reads the window's `front` instead and ignores it.
     pub(crate) selected: Option<String>,
+    /// The devices it knew, so an offline computer's rows keep their names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) devices: Vec<zuse_protocol::Device>,
     /// When this was last live, for a computer that was offline when saved.
     /// Absent for one that was connected: it was live until the file was
     /// written (see [`Registry::saved_at`]).
@@ -361,9 +367,9 @@ pub(crate) struct Registry {
     pub(crate) loaded: bool,
     /// Saved computers not reconnected yet (their recipe cannot be used yet).
     pub(crate) pending: Vec<SavedComputer>,
-    /// The key of the computer that was in front when saved.
-    pub(crate) active: Option<String>,
-    /// The chat that was in front when saved, with its computer.
+    /// The window's chat in front when saved, with its computer, until it is
+    /// restored. Read from `active` and that computer's snapshot in files
+    /// older builds wrote.
     pub(crate) front: Option<ChatRef>,
     /// When the saved file was last written: computers connected then were
     /// live at least until this moment.
@@ -509,13 +515,17 @@ fn write_private(root: &Path, name: &str, bytes: &[u8]) -> anyhow::Result<()> {
 
 impl ComputerConnection {
     /// What the sidebar shows for this computer while it is offline.
-    pub(crate) fn snapshot(&self, cx: &App) -> Snapshot {
-        let state = self.state.read(cx);
+    /// `front` is the window's chat in front.
+    pub(crate) fn snapshot(&self, front: Option<&ChatRef>, cx: &App) -> Snapshot {
+        let state = self.client.read(cx);
         Snapshot {
             device: state.local_device_id.clone(),
             spaces: state.spaces.clone(),
             chats: state.chats.clone(),
-            selected: state.selected_chat.clone(),
+            selected: front
+                .filter(|front| front.computer == self.key)
+                .map(|front| front.chat.clone()),
+            devices: state.devices.clone(),
             seen_at: match super::Freshness::of(state) {
                 super::Freshness::Live => None,
                 super::Freshness::Cached { as_of } => as_of,
@@ -538,11 +548,6 @@ impl Computers {
             .ok()
             .map(chrono::DateTime::<chrono::Utc>::from);
         self.saved.front = saved.front();
-        self.saved.active = match &self.saved.front {
-            Some(front) if front.is_local() => None,
-            Some(front) => Some(front.computer.clone()),
-            None => saved.active.clone(),
-        };
         self.saved.pending = saved.computers;
         self.saved.unknown = saved.unknown;
         Ok(())
@@ -551,15 +556,15 @@ impl Computers {
     /// The saved file's bytes: every computer not yet reconnected, then each
     /// connected one with its snapshot. A computer that lost its connection keeps
     /// its snapshot; only [`Self::forget`] or an account removal drops it. `None`
-    /// when there are too many to save.
-    pub(crate) fn encode(&self, cx: &App) -> Option<Vec<u8>> {
+    /// when there are too many to save. `front` is the window's chat in front.
+    pub(crate) fn encode(&self, front: Option<ChatRef>, cx: &App) -> Option<Vec<u8>> {
         let local_engine = self.local_engine(cx);
         let mut computers = self.saved.pending.clone();
         for remote in &self.remote {
             if remote.removed {
                 continue;
             }
-            let snapshot = remote.snapshot(cx);
+            let snapshot = remote.snapshot(front.as_ref(), cx);
             // New invalid invitations never become a launch target.
             if snapshot.device.is_none() {
                 continue;
@@ -585,7 +590,7 @@ impl Computers {
                             self.remote
                                 .iter()
                                 .find(|other| {
-                                    other.state.read(cx).engine().is_some_and(|engine| {
+                                    other.client.read(cx).engine().is_some_and(|engine| {
                                         engine.same_connection(&target.controller)
                                     })
                                 })?
@@ -625,9 +630,13 @@ impl Computers {
         }
         Saved {
             version: 1,
-            active: self.focused().map(|remote| remote.key.clone()),
+            // Builds before `front` read the computer in front from here.
+            active: front
+                .as_ref()
+                .filter(|front| !front.is_local())
+                .map(|front| front.computer.clone()),
             computers,
-            front: self.front(cx),
+            front,
             unknown: self.saved.unknown.clone(),
         }
         .to_bytes()
@@ -676,6 +685,19 @@ mod tests {
         let saved = r#"{"version":1,"active":"account:s:e","computers":[{"key":"account:s:e","label":"Desk","recipe":{"kind":"account","subject":"s","environment":"e","label":"Desk","controller":"local"},"snapshot":{"device":"d","spaces":[],"chats":[],"selected":null}}]}"#;
         let parsed: Saved = serde_json::from_str(saved).unwrap();
         assert_eq!(serde_json::to_string(&parsed).unwrap(), saved);
+    }
+
+    /// A computer offline at launch keeps its device names: they are saved
+    /// with its snapshot, so its rows never read "Unknown device".
+    #[test]
+    fn a_snapshot_keeps_its_device_names() {
+        let saved = r#"{"version":1,"active":null,"computers":[{"key":"account:s:e","label":"Studio","recipe":{"kind":"account","subject":"s","environment":"e","label":"Studio","controller":"local"},"snapshot":{"device":"d","spaces":[],"chats":[],"selected":null,"devices":[{"id":"d","name":"Studio","platform":"macos","lastSeenAt":null}]}}]}"#;
+        let parsed: Saved = serde_json::from_str(saved).unwrap();
+        let snapshot = &parsed.computers[0].snapshot;
+        assert_eq!(snapshot.devices.len(), 1);
+        assert_eq!(snapshot.devices[0].name, "Studio");
+        let again: Saved = serde_json::from_str(&serde_json::to_string(&parsed).unwrap()).unwrap();
+        assert_eq!(again.computers[0].snapshot.devices[0].id, "d");
     }
 
     /// Files written before chats carried a computer id still say which chat

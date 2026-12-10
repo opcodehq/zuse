@@ -21,6 +21,7 @@ pub mod accounts;
 mod analytics;
 pub mod appearance;
 pub mod archived;
+pub mod bedtime;
 pub mod cloud_billing;
 pub mod cloud_chat_computers;
 mod command_labels;
@@ -1330,7 +1331,7 @@ pub struct UiSettings {
     pub files_show_all: bool,
     /// Conversations closed out of each thread's tab strip, keyed by thread
     /// id. Device-local and non-destructive: a closed conversation stays in
-    /// the thread and lists under the strip's history menu until reopened.
+    /// the thread until reopened.
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub closed_thread_conversations: HashMap<String, Vec<String>>,
     /// The last agent each recently opened cloud workspace was seen running,

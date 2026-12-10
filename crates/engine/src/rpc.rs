@@ -392,8 +392,6 @@ struct ResizeTerminalParams {
 #[serde(rename_all = "camelCase")]
 struct ListAgentAccountsParams {
     #[serde(default)]
-    adopt_legacy: bool,
-    #[serde(default)]
     force_usage: Option<bool>,
 }
 
@@ -6938,11 +6936,6 @@ impl EngineRpc {
             }
             methods::LIST_AGENT_ACCOUNTS => {
                 let p: ListAgentAccountsParams = parse_params(params)?;
-                if p.adopt_legacy {
-                    self.agent_accounts
-                        .adopt_legacy_accounts()
-                        .map_err(failed)?;
-                }
                 let snapshot = self
                     .agent_accounts
                     .list(p.force_usage.unwrap_or(false))

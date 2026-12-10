@@ -280,7 +280,6 @@ native-new_side_chat = New side chat
 
 native-add_action = Add action
 
-native-no_earlier_chats = No earlier chats
 
 native-open_voice = Open voice
 

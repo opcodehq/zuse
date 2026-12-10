@@ -34,9 +34,20 @@ impl Render for SidebarControls {
             .as_ref()
             .or(self.plan_error.as_ref())
             .cloned()
-            .unwrap_or_else(|| label.to_owned());
-        // The host renders the switcher on its own row (see `workspace_switcher`).
-        let switcher_shown = signed_in && self.workspace.is_some();
+            .unwrap_or_else(|| {
+                if upgrade {
+                    "Free plan · Upgrade to Cloud".to_owned()
+                } else {
+                    label.to_owned()
+                }
+            });
+        // Signed in, the compact workspace switcher takes the account button's slot.
+        let switcher = if signed_in {
+            self.workspace_switcher(cx)
+        } else {
+            None
+        };
+        let switcher_shown = switcher.is_some();
         let account = footer_button("sidebar-account", label.clone())
             .debug_selector(|| "sidebar-account".into())
             .min_w_0()
@@ -53,15 +64,11 @@ impl Render for SidebarControls {
                     .font_weight(FontWeight::MEDIUM)
             })
             .when(upgrade, |v| {
-                v.relative()
-                    .overflow_hidden()
-                    .child(crate::dither::fill_color(
-                        cx.try_global::<PlanInk>()
-                            .map_or_else(|| palette::rgb(0x97b74c).into(), |ink| ink.0),
-                        7.,
-                    ))
-                    .text_color(white())
-                    .px(px(10.))
+                v.h(px(22.))
+                    .border_1()
+                    .border_dashed()
+                    .border_color(palette::rgb(crate::shell::MUTED).opacity(0.6))
+                    .rounded(px(4.))
                     .text_size(px(11.))
             })
             .when(!signed_in, |v| {
@@ -70,7 +77,11 @@ impl Render for SidebarControls {
             .when(label == "Cloud", |v| {
                 v.child(icon("cloud-dither").size(px(14.)))
             })
-            .child(div().relative().min_w_0().truncate().child(label))
+            .child(div().relative().min_w_0().truncate().child(if upgrade {
+                label.to_uppercase()
+            } else {
+                label
+            }))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
                 if matches!(e.keystroke.key.as_str(), "enter" | "space") {
                     this.account_action(cx);
@@ -155,6 +166,7 @@ impl Render for SidebarControls {
                     && !(signed_in && self.subscribed.is_none() && self.plan_error.is_none()),
                 |v| v.child(account),
             )
+            .when_some(switcher, |v, switcher| v.child(switcher))
             .child(div().flex_1())
             .child(usage)
             .child(

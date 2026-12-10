@@ -413,6 +413,10 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             get(agent_login_operation).delete(cancel_agent_login),
         )
         .route(
+            "/v1/cloud/agents/operations/{id}/code",
+            post(submit_agent_login_code).layer(DefaultBodyLimit::max(8192)),
+        )
+        .route(
             "/v1/cloud/agents/{id}",
             axum::routing::delete(disconnect_agent),
         )
@@ -1471,12 +1475,11 @@ async fn available_agent_connections(
 async fn agent_connections(
     State(state): State<AppState>,
     headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
     let access = state.access(&headers, AccessKind::Content).await?;
     let connections = available_agent_connections(&state, &access).await?;
-    Ok(Json(
-        json!({"connections":connections,"supportsDeviceReconnect":true,"supportsCredentialReconfiguration":true}),
-    ))
+    let payload = json!({"connections":connections,"supportsDeviceReconnect":true,"supportsCredentialReconfiguration":true});
+    conditional_json_response(&headers, &payload)
 }
 // IDs are globally unique; caller-supplied scope never selects an owner.
 async fn agent_connection_owner(
@@ -1608,6 +1611,33 @@ async fn agent_login_operation(
             .await?,
     ))
 }
+async fn submit_agent_login_code(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Result<Json<zuse_protocol::cloud_connections::SubmitLoginCode>, JsonRejection>,
+) -> Result<Json<zuse_protocol::cloud_connections::LoginOperation>, ApiError> {
+    // Interactive sign-ins are personal: only the person who started one
+    // may finish it, whatever workspace they are in.
+    let access = state.access(&headers, AccessKind::Content).await?;
+    let Json(request) = body.map_err(|_| ApiError::bad_request("invalid_login_code"))?;
+    let control = state
+        .store
+        .connections
+        .as_ref()
+        .ok_or_else(|| ApiError::unavailable("cloud_agent_connection_writes_disabled"))?;
+    Ok(Json(
+        control
+            .submit_code(
+                &access.actor.account_id,
+                &access.actor.account_id,
+                &id,
+                request,
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .await?,
+    ))
+}
 async fn cancel_agent_login(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1645,7 +1675,7 @@ async fn disconnect_agent(
 async fn computer_capabilities(
     State(state): State<AppState>,
     headers: HeaderMap,
-) -> Result<Json<zuse_protocol::cloud_computers::CloudCapabilities>, ApiError> {
+) -> Result<Response, ApiError> {
     let access = state.access(&headers, AccessKind::Content).await?;
     let mut capabilities = state
         .store
@@ -1665,7 +1695,9 @@ async fn computer_capabilities(
             .allocation_blockers
             .push("cloud_workspace_creation_disabled".into());
     }
-    Ok(Json(capabilities))
+    let payload = serde_json::to_value(&capabilities)
+        .map_err(|_| ApiError::unavailable("response_serialization_failed"))?;
+    conditional_json_response(&headers, &payload)
 }
 async fn machine(
     State(state): State<AppState>,
@@ -2027,16 +2059,16 @@ async fn device_access_token(
 async fn environments(
     State(state): State<AppState>,
     headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
     let access = state.access(&headers, AccessKind::Content).await?;
     // Organization sharing needs its own audience policy; never infer visibility
     // from organization membership alone.
     if !matches!(access.scope, access::Scope::Personal) {
         return Err(ApiError::forbidden("environment_scope_not_supported"));
     }
-    Ok(Json(
-        json!({"environments": state.store.personal_environments(&access.actor.account_id).await?}),
-    ))
+    let payload =
+        json!({"environments": state.store.personal_environments(&access.actor.account_id).await?});
+    conditional_json_response(&headers, &payload)
 }
 
 async fn workspaces(
@@ -3269,7 +3301,7 @@ async fn project_remove(
 async fn github_catalog(
     State(state): State<AppState>,
     headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
     let access = state.setup_access(&headers, AccessKind::Content).await?;
     if let Some(native) = state
         .store
@@ -3290,7 +3322,7 @@ async fn github_catalog(
             .map_err(|_| ApiError::unavailable("cloud_github_unavailable"))?;
         catalog["nativeAuthority"] = json!(true);
         catalog["connectionState"] = json!(native.connection_state(&access).await?);
-        return Ok(Json(catalog));
+        return conditional_json_response(&headers, &catalog);
     }
     let bearer = headers
         .get(header::AUTHORIZATION)
@@ -3303,10 +3335,9 @@ async fn github_catalog(
         .github
         .as_ref()
         .ok_or_else(|| ApiError::unavailable("cloud_github_unavailable"))?;
-    Ok(Json(
-        serde_json::to_value(github.catalog(&access, bearer).await?)
-            .map_err(|_| ApiError::unavailable("cloud_github_unavailable"))?,
-    ))
+    let catalog = serde_json::to_value(github.catalog(&access, bearer).await?)
+        .map_err(|_| ApiError::unavailable("cloud_github_unavailable"))?;
+    conditional_json_response(&headers, &catalog)
 }
 
 async fn github_install(
@@ -4271,11 +4302,35 @@ mod http_compression_and_etag_tests {
         let raw_len = serde_json::to_vec(&payload).unwrap().len();
 
         let state_payload = payload.clone();
+        let capabilities_payload = json!({
+            "canAllocate": true,
+            "allocationBlockers": [],
+            "defaultHarness": "claude-code",
+            "defaultModel": "claude-opus-4-6",
+            "padding": "capability-metadata-entry ".repeat(20),
+        });
+        let environments_payload = json!({
+            "environments": rows.iter().take(10).cloned().collect::<Vec<_>>()
+        });
         let app = Router::new()
             .route(
                 "/v1/cloud/workspaces",
                 get(move |headers: HeaderMap| {
                     let value = state_payload.clone();
+                    async move { conditional_json_response(&headers, &value) }
+                }),
+            )
+            .route(
+                "/v1/cloud/capabilities",
+                get(move |headers: HeaderMap| {
+                    let value = capabilities_payload.clone();
+                    async move { conditional_json_response(&headers, &value) }
+                }),
+            )
+            .route(
+                "/v1/environments",
+                get(move |headers: HeaderMap| {
+                    let value = environments_payload.clone();
                     async move { conditional_json_response(&headers, &value) }
                 }),
             )
@@ -4362,6 +4417,45 @@ mod http_compression_and_etag_tests {
         assert_eq!(secret_res.status(), reqwest::StatusCode::OK);
         assert!(secret_res.headers().get(header::CONTENT_ENCODING).is_none());
 
+        for path in ["/v1/cloud/capabilities", "/v1/environments"] {
+            let initial = wire_client
+                .get(format!("http://{addr}{path}"))
+                .header(header::ACCEPT_ENCODING, "gzip")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(initial.status(), reqwest::StatusCode::OK, "{path}");
+            assert_eq!(
+                initial.headers()[header::CONTENT_ENCODING],
+                "gzip",
+                "{path}"
+            );
+            let tag = initial.headers()[header::ETAG].to_str().unwrap().to_owned();
+            assert!(tag.starts_with("W/\""), "{path}");
+            assert!(!initial.bytes().await.unwrap().is_empty(), "{path}");
+
+            let revalidated = wire_client
+                .get(format!("http://{addr}{path}"))
+                .header(header::ACCEPT_ENCODING, "gzip")
+                .header(header::IF_NONE_MATCH, &tag)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                revalidated.status(),
+                reqwest::StatusCode::NOT_MODIFIED,
+                "{path}"
+            );
+            assert!(
+                revalidated
+                    .headers()
+                    .get(header::CONTENT_ENCODING)
+                    .is_none(),
+                "{path}"
+            );
+            assert_eq!(revalidated.bytes().await.unwrap().len(), 0, "{path}");
+        }
+
         eprintln!(
             "NBR PR2 measurement (server): /v1/cloud/workspaces raw={raw_len} B -> gzip={} B ({:.1}% reduction), 304=0 B",
             gz_bytes.len(),
@@ -4407,16 +4501,25 @@ mod http_compression_and_etag_tests {
             gateway: Arc::new(Hub::default()),
         };
         let app = router(state, vec![]);
-        let res = app
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/v1/cloud/workspaces")
-                    .header(header::IF_NONE_MATCH, "*")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+        for uri in [
+            "/v1/cloud/workspaces",
+            "/v1/cloud/capabilities",
+            "/v1/cloud/agents",
+            "/v1/cloud/github",
+            "/v1/environments",
+        ] {
+            let res = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri(uri)
+                        .header(header::IF_NONE_MATCH, "*")
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{uri}");
+        }
     }
 }

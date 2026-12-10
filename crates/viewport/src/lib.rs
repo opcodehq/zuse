@@ -435,7 +435,6 @@ pub struct WorkspaceView {
     /// Set on a cloud conversation the signed-in member may only read.
     chat_view_only: Option<String>,
     provider_account_requests: std::collections::HashMap<u64, Option<String>>,
-    legacy_import_confirmation: bool,
     _account_card_events: Subscription,
     browser_local: bool,
     plugin_state: zuse_protocol::plugin_state::PluginState,
@@ -1102,7 +1101,6 @@ impl WorkspaceView {
             chat_sharing_requests: Default::default(),
             chat_view_only: None,
             provider_account_requests: Default::default(),
-            legacy_import_confirmation: false,
             _account_card_events: account_card_events,
             browser_local: false,
             plugin_state: Default::default(),
@@ -1751,7 +1749,6 @@ impl WorkspaceView {
                         self.connected = false;
                         if actor_changed {
                             self.provider_logins.clear();
-                            self.legacy_import_confirmation = false;
                         }
                         self.cloud_account = value.clone();
                         self.call(methods::LOCAL_DEVICE, json!({}));
@@ -1765,7 +1762,6 @@ impl WorkspaceView {
                     if self.cloud_account["user"]["id"] != value["user"]["id"] {
                         self.accounts = Value::Null;
                         self.provider_logins.clear();
-                        self.legacy_import_confirmation = false;
                     }
                     let changed = self.cloud_account["user"]["id"] != value["user"]["id"]
                         || self.cloud_account["orgId"] != value["orgId"];
@@ -1960,11 +1956,28 @@ impl WorkspaceView {
                 }
                 methods::LIST_REPOS => self.repos = value.as_array().cloned().unwrap_or_default(),
                 methods::WATCH_DEVICES => {
-                    self.archive_devices =
-                        serde_json::from_value(value.clone()).unwrap_or_default();
+                    if zuse_protocol::list_delta::apply_typed(
+                        &mut self.archive_devices,
+                        value,
+                        |d| d.id.as_str(),
+                    )
+                    .is_err()
+                    {
+                        self.cancel(id);
+                        self.call(methods::WATCH_DEVICES, json!({"delta":true}));
+                        return;
+                    }
                 }
                 methods::WATCH_SPACES => {
-                    self.spaces = serde_json::from_value(value.clone()).unwrap_or_default()
+                    if zuse_protocol::list_delta::apply_typed(&mut self.spaces, value, |s| {
+                        s.id.as_str()
+                    })
+                    .is_err()
+                    {
+                        self.cancel(id);
+                        self.call(methods::WATCH_SPACES, json!({"delta":true}));
+                        return;
+                    }
                 }
                 methods::ADD_REPO => {
                     self.project = Some(value.clone());

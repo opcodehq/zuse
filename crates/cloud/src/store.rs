@@ -586,7 +586,7 @@ impl Workspace {
         // Recovery may name the immutable selected account, never a credential.
         if let Some(agent) = config["agent"]
             .as_str()
-            .filter(|agent| matches!(*agent, "codex" | "claude" | "grok"))
+            .filter(|agent| matches!(*agent, "codex" | "claude" | "grok" | "antigravity"))
         {
             out["agent"] = json!(agent);
             if let Some(connection) = config["agentConnectionId"]

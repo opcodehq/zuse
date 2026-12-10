@@ -141,6 +141,18 @@ const repoPath = GITHUB_URL.replace(/^https?:\/\//, "");
 			<div class="mt-14">
 				<FeatureTabs client:visible tabs={t.tabs} />
 			</div>
+			{
+				t.tabsGuides && (
+					<p class="text-ink-2 mt-8 flex flex-wrap gap-x-5 gap-y-2 text-[15px]">
+						<span>{t.tabsGuides.label}:</span>
+						{t.tabsGuides.links.map((link) => (
+							<a href={link.href} class="text-ink font-medium hover:underline hover:underline-offset-4">
+								{link.text}
+							</a>
+						))}
+					</p>
+				)
+			}
 		</section>
 
 		<!-- Why Zuse -->

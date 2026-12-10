@@ -479,6 +479,8 @@ pub const CLOUD_AGENT_CONFIGURE: &str = "CloudAgentConfigure";
 pub const CLOUD_AGENT_LOGIN: &str = "CloudAgentLogin";
 pub const CLOUD_AGENT_LOGIN_STATUS: &str = "CloudAgentLoginStatus";
 pub const CLOUD_AGENT_LOGIN_CANCEL: &str = "CloudAgentLoginCancel";
+/// Send the code a Google sign-in page showed to the pending login.
+pub const CLOUD_AGENT_LOGIN_CODE: &str = "CloudAgentLoginCode";
 pub const CLOUD_AGENT_DISCONNECT: &str = "CloudAgentDisconnect";
 pub const CLOUD_PROJECT_ENVIRONMENT: &str = "CloudProjectEnvironment";
 pub const CLOUD_PROJECT_ENVIRONMENT_SAVE: &str = "CloudProjectEnvironmentSave";

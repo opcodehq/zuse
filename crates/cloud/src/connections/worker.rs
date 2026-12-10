@@ -15,10 +15,79 @@ pub struct AuthJob {
     pub secret: Zeroizing<String>,
     pub timeout_seconds: u64,
     pub refresh: bool,
+    /// Codes the user pasted from Google's sign-in page, in order. Only a
+    /// `google-sign-in` login reads them; other jobs pass `None`.
+    pub codes: Option<mpsc::Receiver<Zeroizing<String>>>,
 }
+/// What the app shows while a login waits for the user: a device code to
+/// enter at `url`, or (empty `code`) a Google page whose code the user pastes.
 pub struct DeviceChallenge {
     pub url: String,
     pub code: String,
+}
+/// Temporary sign-in homes live under one private folder per login, named
+/// with this prefix in the system temp folder. The folder is removed when the
+/// login ends, however it ends, and a later login sweeps any a crash left.
+pub const SIGN_IN_SCRATCH_PREFIX: &str = "zuse-signin-";
+/// A sign-in never runs longer than its 15 minute operation; anything older
+/// is left over from a killed server.
+const SIGN_IN_SCRATCH_MAX_AGE: Duration = Duration::from_secs(60 * 60);
+
+/// A private folder for one login's temporary homes. Dropping it deletes the
+/// folder and everything the CLI wrote there, tokens included.
+pub struct SignInScratch {
+    directory: tempfile::TempDir,
+}
+impl SignInScratch {
+    pub fn create() -> std::io::Result<Self> {
+        Self::create_in(&std::env::temp_dir())
+    }
+    pub fn create_in(parent: &Path) -> std::io::Result<Self> {
+        sweep_sign_in_scratch(parent, SIGN_IN_SCRATCH_MAX_AGE);
+        let directory = tempfile::Builder::new()
+            .prefix(SIGN_IN_SCRATCH_PREFIX)
+            .tempdir_in(parent)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(Self { directory })
+    }
+    pub fn path(&self) -> &Path {
+        self.directory.path()
+    }
+}
+/// Remove sign-in folders older than `max_age` that a killed process left.
+pub fn sweep_sign_in_scratch(parent: &Path, max_age: Duration) {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with(SIGN_IN_SCRATCH_PREFIX) {
+            continue;
+        }
+        let Ok(metadata) = entry.path().symlink_metadata() else {
+            continue;
+        };
+        let stale = metadata
+            .modified()
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age >= max_age);
+        if metadata.is_dir() && stale {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+async fn next_code(
+    codes: &mut Option<mpsc::Receiver<Zeroizing<String>>>,
+) -> Option<Zeroizing<String>> {
+    match codes {
+        Some(receiver) => receiver.recv().await,
+        None => std::future::pending().await,
+    }
 }
 pub struct VerifiedConnection {
     pub credential: Zeroizing<String>,
@@ -36,10 +105,16 @@ pub trait AuthDriver: Send + Sync {
 }
 pub struct CommandDriver {
     script: PathBuf,
+    /// Test seams: an explicit agent executable and scratch parent instead of
+    /// the process environment and system temp folder.
+    binaries: Vec<(&'static str, PathBuf)>,
+    scratch_parent: Option<PathBuf>,
 }
 impl CommandDriver {
     pub fn deployment_ready(script: &Path) -> anyhow::Result<()> {
         Self::new(script)?;
+        // Antigravity sign-in is optional: without its pinned executable a
+        // Google sign-in fails as auth_tool_unavailable, nothing else changes.
         for agent in ["CLAUDE", "CODEX", "GROK"] {
             let binary = std::env::var_os(format!("ZUSE_AUTH_{agent}_BINARY"))
                 .map(PathBuf::from)
@@ -66,7 +141,19 @@ impl CommandDriver {
         );
         Ok(Self {
             script: script.to_owned(),
+            binaries: Vec::new(),
+            scratch_parent: None,
         })
+    }
+    #[cfg(test)]
+    pub(crate) fn with_binary(mut self, variable: &'static str, path: &Path) -> Self {
+        self.binaries.push((variable, path.to_owned()));
+        self
+    }
+    #[cfg(test)]
+    pub(crate) fn with_scratch_parent(mut self, parent: &Path) -> Self {
+        self.scratch_parent = Some(parent.to_owned());
+        self
     }
 }
 struct ProcessGroup {
@@ -91,6 +178,25 @@ impl Drop for ProcessGroup {
 fn challenge(agent: &str, url: &str, code: &str) -> Result<DeviceChallenge, &'static str> {
     let parsed = reqwest::Url::parse(url).map_err(|_| "invalid_verification_url")?;
     let host = parsed.host_str().unwrap_or_default();
+    if agent == "antigravity" {
+        // Google's own consent page; the user pastes the code it shows.
+        if host != "accounts.google.com"
+            || parsed.scheme() != "https"
+            || !matches!(parsed.path(), "/o/oauth2/auth" | "/o/oauth2/v2/auth")
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.fragment().is_some()
+            || parsed.port().is_some_and(|p| p != 443)
+            || url.len() > 4096
+            || !code.is_empty()
+        {
+            return Err("invalid_verification_url");
+        }
+        return Ok(DeviceChallenge {
+            url: url.into(),
+            code: String::new(),
+        });
+    }
     let allowed = match agent {
         "codex" => matches!(host, "auth.openai.com" | "chatgpt.com"),
         "grok" => matches!(host, "auth.x.ai" | "accounts.x.ai" | "grok.com"),
@@ -119,7 +225,23 @@ fn verified(job: &AuthJob, credential: Value) -> Result<VerifiedConnection, &'st
     {
         return Err("auth_credentials_invalid");
     }
-    if job.method == "device-code" {
+    if job.method == "google-sign-in" {
+        // agy's own token file, stored as-is and opened only on the user's
+        // machine. The server never reads or uses the token inside.
+        let file = &credential["tokenFile"];
+        let path = file["tokenPath"].as_str().unwrap_or_default();
+        let contents = file["contents"].as_str().unwrap_or_default();
+        if job.agent != "antigravity"
+            || !zuse_protocol::cloud_auth::antigravity::valid_token_path(path)
+            || contents.is_empty()
+            || contents.len() > zuse_protocol::cloud_auth::antigravity::TOKEN_FILE_LIMIT
+            || zuse_protocol::cloud_auth::antigravity::refresh_token(contents).is_none()
+            || file.as_object().is_none_or(|o| o.len() != 2)
+            || !credential["expiresAt"].is_null()
+        {
+            return Err("auth_credentials_invalid");
+        }
+    } else if job.method == "device-code" {
         for key in ["accessToken", "refreshToken", "providerAccountId"] {
             if !credential[key]
                 .as_str()
@@ -159,15 +281,24 @@ fn verified(job: &AuthJob, credential: Value) -> Result<VerifiedConnection, &'st
 impl AuthDriver for CommandDriver {
     async fn execute(
         &self,
-        job: AuthJob,
+        mut job: AuthJob,
         events: mpsc::Sender<DeviceChallenge>,
     ) -> Result<VerifiedConnection, &'static str> {
+        // Every temporary home the driver and CLI create lives in here and is
+        // deleted when this function returns, after the child is gone.
+        let scratch = match &self.scratch_parent {
+            Some(parent) => SignInScratch::create_in(parent),
+            None => SignInScratch::create(),
+        }
+        .map_err(|_| "auth_driver_unavailable")?;
+        let interactive = job.method == "google-sign-in" && !job.refresh;
         let mut command = tokio::process::Command::new("/usr/bin/python3");
         command
             .arg(&self.script)
             .env_clear()
             .env("PATH", "/usr/local/bin:/usr/bin:/bin")
             .env("LANG", "C.UTF-8")
+            .env("TMPDIR", scratch.path())
             .current_dir("/tmp")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -177,6 +308,7 @@ impl AuthDriver for CommandDriver {
             "ZUSE_AUTH_CODEX_BINARY",
             "ZUSE_AUTH_CLAUDE_BINARY",
             "ZUSE_AUTH_GROK_BINARY",
+            "ZUSE_AUTH_ANTIGRAVITY_BINARY",
         ] {
             if let Some(value) = std::env::var_os(name) {
                 command.env(name, value);
@@ -185,6 +317,9 @@ impl AuthDriver for CommandDriver {
         #[cfg(feature = "local-acceptance")]
         if let Ok(origin) = crate::local_acceptance::directory_origin() {
             command.env("ZUSE_LOCAL_DIRECTORY_ORIGIN", origin.as_str());
+        }
+        for (name, value) in &self.binaries {
+            command.env(name, value);
         }
         #[cfg(unix)]
         {
@@ -197,39 +332,69 @@ impl AuthDriver for CommandDriver {
             finished: false,
         };
         let request = if job.refresh {
+            if job.method == "google-sign-in" {
+                // agy refreshes its own token on the user's machine.
+                return Err("auth_method_unsupported");
+            }
             let credential: Value =
                 serde_json::from_str(&job.secret).map_err(|_| "auth_credentials_invalid")?;
             json!({"agent":job.agent,"method":job.method,"action":"refresh","credential":credential,"timeoutSeconds":job.timeout_seconds})
+        } else if interactive {
+            json!({"agent":job.agent,"method":job.method,"timeoutSeconds":job.timeout_seconds,"tokenPath":zuse_protocol::cloud_auth::antigravity::TOKEN_FILE})
         } else {
             json!({"agent":job.agent,"method":job.method,"secret":job.secret.as_str(),"timeoutSeconds":job.timeout_seconds})
         };
-        let input = Zeroizing::new(request.to_string());
+        let input = Zeroizing::new(request.to_string() + "\n");
         let mut stdin = child.stdin.take().ok_or("auth_driver_unavailable")?;
         stdin
             .write_all(input.as_bytes())
             .await
             .map_err(|_| "auth_driver_unavailable")?;
-        stdin
-            .shutdown()
-            .await
-            .map_err(|_| "auth_driver_unavailable")?;
-        drop(stdin);
+        // A Google sign-in keeps stdin open for the code the user pastes.
+        let mut stdin = if interactive {
+            stdin.flush().await.map_err(|_| "auth_driver_unavailable")?;
+            Some(stdin)
+        } else {
+            stdin
+                .shutdown()
+                .await
+                .map_err(|_| "auth_driver_unavailable")?;
+            None
+        };
+        let mut codes = if interactive { job.codes.take() } else { None };
         let stdout = child.stdout.take().ok_or("auth_driver_unavailable")?;
         let mut lines = BufReader::new(stdout.take(262144)).lines();
         let execution = async {
             let mut result = None;
-            while let Some(line) = lines
-                .next_line()
-                .await
-                .map_err(|_| "auth_driver_unavailable")?
-            {
+            loop {
+                let line = tokio::select! {
+                    line = lines.next_line() => line.map_err(|_| "auth_driver_unavailable")?,
+                    Some(code) = next_code(&mut codes) => {
+                        let writer = stdin.as_mut().ok_or("auth_driver_unavailable")?;
+                        let message = Zeroizing::new(json!({"event":"authorization-code","code":code.as_str()}).to_string() + "\n");
+                        writer.write_all(message.as_bytes()).await.map_err(|_| "auth_driver_unavailable")?;
+                        writer.flush().await.map_err(|_| "auth_driver_unavailable")?;
+                        continue;
+                    }
+                };
+                let Some(line) = line else { break };
                 if line.len() > 131072 {
                     return Err("auth_driver_response_invalid");
                 }
                 let value: Value =
                     serde_json::from_str(&line).map_err(|_| "auth_driver_response_invalid")?;
                 match value["event"].as_str() {
-                    Some("device-code") => {
+                    Some("authorization-url") if interactive => {
+                        let event = challenge(
+                            &job.agent,
+                            value["verificationUrl"]
+                                .as_str()
+                                .ok_or("invalid_verification_url")?,
+                            "",
+                        )?;
+                        events.send(event).await.map_err(|_| "auth_cancelled")?;
+                    }
+                    Some("device-code") if !interactive => {
                         let event = challenge(
                             &job.agent,
                             value["verificationUrl"]
@@ -252,12 +417,15 @@ impl AuthDriver for CommandDriver {
                             Some("auth_tool_unavailable") => "auth_tool_unavailable",
                             Some("auth_login_expired") => "auth_login_expired",
                             Some("invalid_auth_expiry") => "invalid_auth_expiry",
+                            Some("auth_code_rejected") => "auth_code_rejected",
+                            Some("auth_login_failed") if interactive => "auth_login_failed",
                             _ => "auth_verification_failed",
                         });
                     }
                     _ => return Err("auth_driver_response_invalid"),
                 }
             }
+            drop(stdin.take());
             let status = child.wait().await.map_err(|_| "auth_driver_unavailable")?;
             if !status.success() {
                 return Err("auth_verification_failed");
@@ -265,9 +433,16 @@ impl AuthDriver for CommandDriver {
             group.finished = true;
             result.ok_or("auth_credentials_missing")
         };
-        tokio::time::timeout(Duration::from_secs(job.timeout_seconds + 5), execution)
+        let outcome = tokio::time::timeout(Duration::from_secs(job.timeout_seconds + 5), execution)
             .await
-            .map_err(|_| "auth_operation_timeout")?
+            .map_err(|_| "auth_operation_timeout")
+            .and_then(|result| result);
+        // Stop the whole process group before deleting its temporary home,
+        // so nothing can write a token into the folder after it is removed.
+        drop(group);
+        let _ = child.kill().await;
+        drop(scratch);
+        outcome
     }
 }
 impl ConnectionControl {
@@ -355,25 +530,39 @@ impl ConnectionControl {
         } else {
             Zeroizing::new(String::new())
         };
+        let google = method == "google-sign-in";
+        let (code_sender, code_receiver) = mpsc::channel(2);
         let job = AuthJob {
             refresh: false,
             agent,
             method,
             secret,
             timeout_seconds: ((expiry - now) / 1000).clamp(1, 900) as u64,
+            codes: google.then_some(code_receiver),
         };
         let result = {
             let (send, mut receive) = mpsc::channel(4);
             let execute = driver.execute(job, send);
             tokio::pin!(execute);
             let mut heartbeat = tokio::time::interval(Duration::from_secs(5));
+            // A pasted code waits in the database (sealed) until this worker
+            // takes it; poll quickly only while a Google sign-in shows its page.
+            let mut code_poll = tokio::time::interval(Duration::from_millis(750));
+            let mut shown: Option<String> = None;
             loop {
                 tokio::select! {
                     result=&mut execute=>break result,
                     Some(event)=receive.recv()=>{
                         if proposal.is_some() {break Err("auth_unexpected_challenge");}
-                        let encrypted=self.master.seal_api(&format!("agent-login:{owner}:{operation}"),&json!({"verificationUrl":event.url,"verificationCode":event.code}).to_string()).map_err(|_|unavailable())?;
+                        let code = (!event.code.is_empty()).then_some(event.code.as_str());
+                        let encrypted=self.master.seal_api(&format!("agent-login:{owner}:{operation}"),&json!({"verificationUrl":event.url,"verificationCode":code}).to_string()).map_err(|_|unavailable())?;
                         sqlx::query("UPDATE cloud_auth_operations SET operation_ciphertext=$3,updated_at=$4 WHERE operation_id=$1 AND lease_id=$2 AND state='authorizing'").bind(&operation).bind(&lease).bind(encrypted).bind(chrono::Utc::now().timestamp_millis()).execute(&self.pool).await?;
+                        if google { shown = Some(event.url); }
+                    },
+                    _=code_poll.tick(), if google && shown.is_some() => {
+                        let Some(code) = self.take_login_code(&owner, &operation, &lease).await? else { continue };
+                        shown = None;
+                        if code_sender.send(code).await.is_err() {break Err("auth_cancelled");}
                     },
                     _=heartbeat.tick()=>{
                         let now=chrono::Utc::now().timestamp_millis();
@@ -446,6 +635,14 @@ impl ConnectionControl {
                     } else {
                         None
                     }
+                } else if method == "google-sign-in" {
+                    // A reconnect must sign in to the same Google account the
+                    // connection's chats already use.
+                    match (prior_account, verified.account_id.as_ref()) {
+                        (Some(prior), Some(now)) if prior != now => Some("auth_account_mismatch"),
+                        (Some(_), None) => Some("auth_identity_review_required"),
+                        _ => None,
+                    }
                 } else {
                     None
                 };
@@ -485,6 +682,50 @@ impl ConnectionControl {
     }
 }
 
+impl ConnectionControl {
+    /// Take the code the user pasted for this leased sign-in. The sealed
+    /// operation record keeps Google's page but drops the code in the same
+    /// transaction, so the code reaches agy at most once and is never kept.
+    async fn take_login_code(
+        &self,
+        owner: &str,
+        operation: &str,
+        lease: &str,
+    ) -> Result<Option<Zeroizing<String>>, ApiError> {
+        let mut tx = self.pool.begin().await?;
+        let sealed: Option<Option<String>> = sqlx::query_scalar("SELECT operation_ciphertext FROM cloud_auth_operations WHERE operation_id=$1 AND lease_id=$2 AND state='authorizing' FOR UPDATE")
+            .bind(operation).bind(lease).fetch_optional(&mut *tx).await?;
+        let Some(sealed) = sealed.flatten() else {
+            return Ok(None);
+        };
+        let context = format!("agent-login:{owner}:{operation}");
+        let bytes = self
+            .master
+            .open_api(&context, &sealed)
+            .map_err(|_| unavailable())?;
+        let record: Value = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
+        let Some(code) = record["authorizationCode"].as_str() else {
+            return Ok(None);
+        };
+        let code = Zeroizing::new(code.to_owned());
+        let resealed = self
+            .master
+            .seal_api(
+                &context,
+                &json!({"verificationUrl":record["verificationUrl"],"codeSent":true}).to_string(),
+            )
+            .map_err(|_| unavailable())?;
+        sqlx::query("UPDATE cloud_auth_operations SET operation_ciphertext=$2,updated_at=$3 WHERE operation_id=$1")
+            .bind(operation).bind(resealed).bind(chrono::Utc::now().timestamp_millis()).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(Some(code))
+    }
+}
+
 #[cfg(test)]
 #[path = "worker_reauth_tests.rs"]
 mod reauth_tests;
+
+#[cfg(test)]
+#[path = "worker_google_tests.rs"]
+mod google_tests;

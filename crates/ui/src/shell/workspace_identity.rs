@@ -25,7 +25,8 @@ impl Shell {
                         });
                         return;
                     };
-                    let card = emitting_card.clone();
+                    // A reply that never comes must not keep the card alive.
+                    let card = emitting_card.downgrade();
                     let id = request.id;
                     let method = request.method;
                     let params = request.params.clone();
@@ -36,7 +37,11 @@ impl Shell {
                             .await
                             .map_err(|error| error.to_string());
                         let _ = this.update(cx, |this, cx| {
-                            this.receive_workspace_identity_reply(&card, id, method, result, cx);
+                            if let Some(card) = card.upgrade() {
+                                this.receive_workspace_identity_reply(
+                                    &card, id, method, result, cx,
+                                );
+                            }
                         });
                     })
                     .detach();
@@ -89,7 +94,7 @@ impl Shell {
                         });
                         return;
                     };
-                    let card = emitting_card.clone();
+                    let card = emitting_card.downgrade();
                     let id = request.id;
                     let method = request.method;
                     let params = request.params.clone();
@@ -100,6 +105,9 @@ impl Shell {
                             .await
                             .map_err(|error| error.to_string());
                         let _ = this.update(cx, |this, cx| {
+                            let Some(card) = card.upgrade() else {
+                                return;
+                            };
                             let current = this
                                 .chat_sharing
                                 .as_ref()
@@ -118,7 +126,7 @@ impl Shell {
             let state = self.state.read(cx);
             match (state.cloud_user_id(), state.cloud_organization_id()) {
                 (Some(account), Some(organization)) => {
-                    if let Some(conversation) = self.front.cloud() {
+                    if let Some(conversation) = self.chat(cx).front.cloud() {
                         let target = &conversation.read(cx).target;
                         if target.subject == account
                             && target.organization.as_deref() == Some(organization)

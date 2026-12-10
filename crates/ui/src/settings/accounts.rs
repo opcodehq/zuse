@@ -478,7 +478,6 @@ pub struct AccountsPage {
     target_device: Option<String>,
     snapshot: Loadable<AgentAccountsSnapshot>,
     owner: Option<String>,
-    legacy_import_confirmation: bool,
     /// A list is in flight over an already-painted snapshot.
     refreshing: bool,
     /// Account id with an in-flight Switch/Forget.
@@ -533,7 +532,6 @@ impl AccountsPage {
                 this.busy_account = None;
                 this.refreshing = false;
                 this.error = None;
-                this.legacy_import_confirmation = false;
                 this.load(false, cx);
             }
             cx.notify();
@@ -588,7 +586,6 @@ impl AccountsPage {
             target_device,
             snapshot: Loadable::Idle,
             owner,
-            legacy_import_confirmation: false,
             refreshing: false,
             busy_account: None,
             row_menu: popover::Popup::default(),
@@ -662,9 +659,6 @@ impl AccountsPage {
     /// engine's plain list (last known usage, no network) so rows appear at
     /// once, then the probed list replaces it.
     fn load(&mut self, force_usage: bool, cx: &mut Context<Self>) {
-        self.load_with_import(force_usage, false, cx);
-    }
-    fn load_with_import(&mut self, force_usage: bool, adopt_legacy: bool, cx: &mut Context<Self>) {
         let Some(engine) = self.state.read(cx).engine().cloned() else {
             self.snapshot = Loadable::Error("Engine not connected".into());
             return;
@@ -681,8 +675,7 @@ impl AccountsPage {
         }
         let paint_first = force_usage && !matches!(self.snapshot, Loadable::Ready(_));
         self.refreshing = true;
-        let params = self
-            .params(serde_json::json!({ "forceUsage": force_usage,"adoptLegacy":adopt_legacy }));
+        let params = self.params(serde_json::json!({ "forceUsage": force_usage }));
         let plain = self.params(serde_json::json!({ "forceUsage": false }));
         self.load_task = Some(cx.spawn(async move |this, cx| {
             let fetch = |params: serde_json::Value| {
@@ -801,6 +794,7 @@ impl AccountsPage {
                             .insert(key, snapshot.clone());
                         page.snapshot = Loadable::Ready(snapshot);
                         page.account_rows.update(cx, |rows,cx| rows.finish(Ok(()),cx));
+                        crate::pickers::agent_accounts_changed(cx);
                     }
                     // An older engine's reply without the list: fetch it.
                     Ok(Err(_)) => {
@@ -977,6 +971,7 @@ impl AccountsPage {
                         page.login = None;
                         page.load(force_usage_for(LoadTrigger::PostLogin), cx);
                         note_sign_in(harness, page.target_device.clone(), cx);
+                        crate::pickers::agent_accounts_changed(cx);
                     }
                     Err(err) => {
                         flow.step = LoginStep::PasteCode {
@@ -1050,6 +1045,7 @@ impl AccountsPage {
                     self.login = None;
                     self.load(force_usage_for(LoadTrigger::PostLogin), cx);
                     note_sign_in(harness, self.target_device.clone(), cx);
+                    crate::pickers::agent_accounts_changed(cx);
                     true
                 }
                 AgentLoginStatus::Error => {
@@ -2293,7 +2289,7 @@ impl Render for AccountsPage {
                     .track_scroll(&self.scroll.scroll)
                     .child(
                         widgets::settings_page_column(window)
-                            .child(widgets::section_title_with_action(
+                            .child(widgets::section_title_full(
                                 &theme,
                                 "Accounts",
                                 account_count,
@@ -2330,20 +2326,13 @@ impl Render for AccountsPage {
                                     )
                                     .into_any_element(),
                                 ),
+                                widgets::title_trailing(cx),
                             ))
                             .child(
                                 widgets::section_stack()
                                     .children(self.plugins.clone())
                                     .children(sections),
                             )
-                            .when(self.owner.is_some() && self.target_device.is_none(), |column| column.child(
-                                div().flex().flex_col().gap(px(8.)).mt(px(12.))
-                                    .child("Import this computer's existing provider logins into your account. They can belong to only one Zuse account.")
-                                    .child(widgets::ghost_action(&theme).id("import-device-credentials").child(if self.legacy_import_confirmation {"Confirm import"}else{"Import device logins"})
-                                        .on_click(cx.listener(|this,_,_,cx|{
-                                            if this.legacy_import_confirmation {this.legacy_import_confirmation=false;this.load_with_import(false,true,cx);}else{this.legacy_import_confirmation=true;cx.notify();}
-                                        })))
-                            ))
                             // Footer note (zuse: `mt-6 text-[12px] leading-relaxed
                             // text-muted-foreground/60`).
                             .child(

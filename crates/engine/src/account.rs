@@ -447,6 +447,14 @@ impl Account {
         account.fixture_install(subject);
         account
     }
+    /// The saved access token ran out (a machine that slept past it): the
+    /// next credential has to refresh.
+    #[cfg(test)]
+    pub(crate) fn fixture_expire_access(&self) {
+        if let Some(access) = &mut lock(&self.0.state).access {
+            access.expires_at = now();
+        }
+    }
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn fixture_install(&self, subject: &str) {
         let payload = URL_SAFE_NO_PAD

@@ -1,11 +1,9 @@
 //! The conversation tab strip. A local thread and a cloud computer each
 //! supply their conversations; which have tabs, which tab shows after a
-//! close, the history menu and the last selected tab are decided here once.
+//! close and the last selected tab are decided here once.
 //! Where the two differ (a thread's strip never empties, closing a
 //! computer's last tab leaves the chat), the difference is their policy.
 use super::*;
-use crate::localization::message as tr;
-use zuse_i18n::messages as msg;
 
 /// What closing a strip's only tab does.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -91,13 +89,11 @@ impl Owner {
     }
 }
 
-/// A strip's tabs and history menu.
+/// A strip's tabs.
 #[derive(Debug)]
 pub(super) struct Strip {
     /// Conversations with a tab, in tab order.
     pub(super) open: Vec<String>,
-    /// Listed conversations without a tab, most recently active first.
-    pub(super) history: Vec<zuse_protocol::Chat>,
     /// The conversation in front.
     pub(super) selected: String,
     pub(super) policy: Policy,
@@ -116,13 +112,12 @@ pub(super) enum Closing {
 
 impl Strip {
     /// `order` lists every conversation that can hold a tab, in tab order,
-    /// including one not listed yet; `listed` is what the owner reports, for
-    /// the history menu. The selected conversation always has a tab, and
-    /// under `LastTab::Stays` the first one keeps a tab when all were closed.
+    /// including one not listed yet. The selected conversation always has a
+    /// tab, and under `LastTab::Stays` the first one keeps a tab when all
+    /// were closed.
     pub(super) fn new(
         order: Vec<String>,
         is_open: impl Fn(&str) -> bool,
-        listed: Vec<zuse_protocol::Chat>,
         selected: &str,
         policy: Policy,
     ) -> Self {
@@ -137,15 +132,8 @@ impl Strip {
         {
             open.push(first.clone());
         }
-        let mut history: Vec<_> = listed
-            .into_iter()
-            .filter(|chat| !open.contains(&chat.id))
-            .collect();
-        history
-            .sort_by_key(|chat| std::cmp::Reverse(chat.last_message_at.unwrap_or(chat.created_at)));
         Self {
             open,
-            history,
             selected: selected.to_owned(),
             policy,
         }
@@ -225,14 +213,6 @@ pub(super) struct FrontStrip {
     pub(super) strip: Strip,
 }
 
-/// "1d ago" for the history menu; a just-active conversation reads "now".
-fn history_time(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
-    match crate::state::format_time_ago(at, now) {
-        recent if recent == "now" => recent,
-        ago => format!("{ago} ago"),
-    }
-}
-
 /// The agent's icon a tab leads with, the plain chat glyph before the agent
 /// is known. A cloud computer's tabs carry a small cloud on its corner.
 fn tab_mark(
@@ -278,11 +258,11 @@ fn tab_mark(
         .into_any_element()
 }
 
-impl Shell {
+impl ChatSurface {
     /// The strip of the conversation in front: its cloud computer's, else
     /// the selected local thread's. `None` on the new-chat canvas.
     pub(super) fn front_strip(&self, cx: &App) -> Option<FrontStrip> {
-        match self.front.cloud() {
+        match self.chat.front.cloud() {
             Some(view) => self.computer_strip(view, cx),
             None => self.thread_strip(cx),
         }
@@ -319,9 +299,11 @@ impl Shell {
             self.show_strip_tab(&front.owner, id, cx);
         }
     }
+}
 
+impl Shell {
     /// Close a tab of the strip in front. Its conversation stays with its
-    /// owner and the history menu lists it.
+    /// owner.
     pub(super) fn close_strip_tab(&mut self, id: &str, cx: &mut Context<Self>) {
         self.sync_cloud_tab_scope(cx);
         let Some(FrontStrip { owner, strip }) = self.front_strip(cx) else {
@@ -354,25 +336,14 @@ impl Shell {
         }
         cx.notify();
     }
+}
 
+impl ChatSurface {
     fn forget_strip_tab(&mut self, owner: &Owner, id: &str, cx: &mut Context<Self>) {
         match owner {
             Owner::Thread(root) => self.close_thread_tab(root, id, cx),
             Owner::Computer(workspace) => self.close_computer_tab(workspace, id, cx),
         }
-    }
-
-    /// Reopen a conversation from the history menu as the tab in front.
-    pub(super) fn restore_strip_tab(&mut self, id: String, cx: &mut Context<Self>) {
-        self.close_conversation_history(cx);
-        let Some(front) = self.front_strip(cx) else {
-            return;
-        };
-        match front.owner {
-            Owner::Thread(root) => self.reopen_thread_tab(&root, id, cx),
-            Owner::Computer(_) => self.reopen_computer_tab(id, cx),
-        }
-        self.activate_main_tab(None, cx);
     }
 
     /// The strip's plus: a new conversation beside the one in front, in the
@@ -384,16 +355,11 @@ impl Shell {
             None => {}
         }
     }
+}
 
-    pub(super) fn close_conversation_history(&mut self, cx: &mut Context<Self>) {
-        if self.conversation_history.begin_close() {
-            popover::reap_popup(cx, |shell: &mut Self| &mut shell.conversation_history);
-        }
-    }
-
+impl Shell {
     /// The strip in front: the sidebar's thread tabs, the conversation tabs,
-    /// a thread's side chats, plus, the chat's file and diff tabs, and the
-    /// history clock.
+    /// a thread's side chats, plus, and the chat's file and diff tabs.
     pub(super) fn render_conversation_strip(
         &mut self,
         cx: &mut Context<Self>,
@@ -527,7 +493,6 @@ impl Shell {
                     .into_any_element()
             })
             .collect::<Vec<_>>();
-        let history = self.render_conversation_history_button(&strip.history, &theme, cx);
         Some(
             div()
                 .w_full()
@@ -557,128 +522,35 @@ impl Shell {
                         .children(main_chips),
                 )
                 .child(div().flex_1())
-                .child(history)
                 .into_any_element(),
         )
     }
+}
 
-    /// The strip's history clock and its menu of `closed` conversations.
-    fn render_conversation_history_button(
-        &self,
-        closed: &[zuse_protocol::Chat],
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let history_open = self.conversation_history.get().is_some();
-        let history = tabs::strip_button(
-            theme,
-            "thread-conversation-history",
-            icons::HISTORY,
-            "Earlier chats",
-        )
-        .aria_expanded(history_open)
-        .when(history_open, |d| d.bg(theme.muted_fill().opacity(0.6)))
-        .block_mouse_except_scroll()
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, window, _| {
-                window.prevent_default();
-                this.conversation_history.note_trigger_press();
-            }),
-        )
-        .on_click(cx.listener(|this, _, _, cx| {
-            cx.stop_propagation();
-            if this.conversation_history.take_press_was_open() {
-                this.close_conversation_history(cx);
-            } else {
-                this.conversation_history.open(());
-                cx.notify();
-            }
-        }));
-        if history_open {
-            let closing = self.conversation_history.closing_since();
-            let menu = self.render_conversation_history(closed, theme, cx);
-            history
-                .relative()
-                .child(popover::anchored_menu_below_end(
-                    "thread-conversation-history-menu",
-                    menu,
-                    closing,
-                ))
-                .into_any_element()
-        } else {
-            history.into_any_element()
-        }
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn add_strip_tab(&mut self, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.add_strip_tab(cx))
     }
 
-    /// The history menu: the strip's closed conversations, most recent
-    /// first; a row reopens its conversation as the tab in front.
-    fn render_conversation_history(
-        &self,
-        closed: &[zuse_protocol::Chat],
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = &theme.for_popup();
-        let now = Utc::now();
-        let rows = closed.iter().map(|chat| {
-            let brand = chat
-                .config
-                .as_ref()
-                .map(|c| crate::pickers::harness_brand_icon(crate::pickers::chat_provider(c)));
-            let title: SharedString = chat
-                .title
-                .clone()
-                .or_else(|| chat.last_message_preview.clone())
-                .unwrap_or_else(|| "Untitled chat".into())
-                .into();
-            let id = chat.id.clone();
-            let fade = format!("thread-history-row-{id}");
-            popover::menu_row(theme, false, fade.clone())
-                .id(SharedString::from(fade))
-                .role(gpui::Role::MenuItem)
-                .aria_label(title.clone())
-                .child(icons::brand_icon(
-                    brand.map_or(icons::CHAT_ROUND_LINE, |(path, _)| path),
-                    14.,
-                    brand.and_then(|(_, tint)| tint).unwrap_or(theme.text_muted),
-                ))
-                .child(div().flex_1().min_w_0().truncate().child(title))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(crate::typography::text_xs())
-                        .text_color(theme.text_muted)
-                        .child(history_time(
-                            chat.last_message_at.unwrap_or(chat.created_at),
-                            now,
-                        )),
-                )
-                .child(
-                    icon(icons::RESTORE)
-                        .size(px(13.))
-                        .flex_none()
-                        .text_color(theme.text_muted),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.restore_strip_tab(id.clone(), cx)))
-                .into_any_element()
-        });
-        popover::popover_card(theme)
-            .w(px(300.))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_conversation_history(cx)))
-            .flex()
-            .flex_col()
-            .when(closed.is_empty(), |d| {
-                d.child(
-                    div()
-                        .px(px(8.))
-                        .py(px(6.))
-                        .text_color(theme.text_muted)
-                        .child(tr(cx, msg::native::no_earlier_chats)),
-                )
-            })
-            .children(rows)
-            .into_any_element()
+    pub(super) fn forget_strip_tab(&mut self, owner: &Owner, id: &str, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.forget_strip_tab(owner, id, cx))
+    }
+
+    pub(super) fn front_strip(&self, cx: &App) -> Option<FrontStrip> {
+        self.chat_surface.read(cx).front_strip(cx)
+    }
+
+    pub(super) fn select_strip_tab(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.select_strip_tab(id, cx))
+    }
+
+    pub(super) fn show_strip_tab(&mut self, owner: &Owner, id: &str, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.show_strip_tab(owner, id, cx))
+    }
+
+    pub(super) fn strip_ready(&mut self, owner: &Owner, cx: &mut Context<Self>) -> bool {
+        self.with_chat(cx, |chat, cx| chat.strip_ready(owner, cx))
     }
 }
 
@@ -686,29 +558,12 @@ impl Shell {
 mod tests {
     use super::*;
 
-    fn chat(id: &str, minutes: i64, active_minutes: Option<i64>) -> zuse_protocol::Chat {
-        let base = chrono::DateTime::parse_from_rfc3339("2026-10-01T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        serde_json::from_value(serde_json::json!({
-            "id": id, "deviceId": "local", "title": null, "archived": false,
-            "createdAt": base + chrono::Duration::minutes(minutes),
-            "lastMessageAt": active_minutes.map(|m| base + chrono::Duration::minutes(m)),
-            "threadId": "root",
-        }))
-        .unwrap()
-    }
-
     fn ids(ids: &[&str]) -> Vec<String> {
         ids.iter().map(|id| id.to_string()).collect()
     }
 
-    fn history(strip: &Strip) -> Vec<&str> {
-        strip.history.iter().map(|chat| chat.id.as_str()).collect()
-    }
-
     /// The two adapters as the shell feeds them. A thread lists every
-    /// conversation in the registry and keeps the closed ones; a computer
+    /// conversation in its tab order and keeps the closed ones; a computer
     /// keeps the open ones, in the order their tabs opened.
     enum Fake {
         Thread { closed: Vec<String> },
@@ -722,19 +577,16 @@ mod tests {
                 Fake::Computer { .. } => Owner::Computer("task".into()),
             }
         }
-        fn strip(&self, listed: &[zuse_protocol::Chat], selected: &str) -> Strip {
+        fn strip(&self, listed: &[&str], selected: &str) -> Strip {
             let policy = self.owner().policy();
             match self {
                 Fake::Thread { closed } => Strip::new(
-                    listed.iter().map(|chat| chat.id.clone()).collect(),
+                    ids(listed),
                     |id| !closed.iter().any(|closed| closed == id),
-                    listed.to_vec(),
                     selected,
                     policy,
                 ),
-                Fake::Computer { open } => {
-                    Strip::new(open.clone(), |_| true, listed.to_vec(), selected, policy)
-                }
+                Fake::Computer { open } => Strip::new(open.clone(), |_| true, selected, policy),
             }
         }
         fn close(&mut self, id: &str) {
@@ -760,19 +612,13 @@ mod tests {
         ]
     }
 
-    fn conversations() -> Vec<zuse_protocol::Chat> {
-        vec![
-            chat("root", 0, None),
-            chat("b", 2, Some(5)),
-            chat("c", 3, Some(90)),
-        ]
-    }
+    const CONVERSATIONS: [&str; 3] = ["root", "b", "c"];
 
     /// Closing the tab in front shows its right neighbour, then its left;
-    /// the closed ones reopen from history, most recently active first.
+    /// a reopened conversation gets its tab back.
     #[test]
-    fn closing_shows_a_neighbour_and_history_reopens_it() {
-        let listed = conversations();
+    fn closing_shows_a_neighbour_and_reopening_restores_the_tab() {
+        let listed = CONVERSATIONS;
         for mut adapter in adapters() {
             let strip = adapter.strip(&listed, "b");
             assert_eq!(strip.open, ids(&["root", "b", "c"]));
@@ -795,11 +641,10 @@ mod tests {
             adapter.close("c");
             let strip = adapter.strip(&listed, "root");
             assert_eq!(strip.open, ids(&["root"]));
-            assert_eq!(history(&strip), ["c", "b"]);
             adapter.reopen("b");
             let strip = adapter.strip(&listed, "b");
             assert!(strip.open.contains(&"b".to_owned()));
-            assert_eq!(history(&strip), ["c"]);
+            assert!(!strip.open.contains(&"c".to_owned()));
         }
     }
 
@@ -807,7 +652,7 @@ mod tests {
     /// empties, a computer's last close leaves the chat (#339).
     #[test]
     fn the_last_tab_follows_the_owners_policy() {
-        let listed = vec![chat("root", 0, None)];
+        let listed = ["root"];
         for adapter in [
             Fake::Thread { closed: Vec::new() },
             Fake::Computer {
@@ -833,12 +678,9 @@ mod tests {
         let thread = Fake::Thread {
             closed: ids(&["root", "b"]),
         };
-        let listed = vec![chat("root", 0, None), chat("b", 1, None)];
+        let listed = ["root", "b"];
         let strip = thread.strip(&listed, "elsewhere");
-        assert_eq!(
-            (strip.open.clone(), history(&strip)),
-            (ids(&["root"]), vec!["b"])
-        );
+        assert_eq!(strip.open, ids(&["root"]));
         let strip = thread.strip(&listed, "b");
         assert_eq!(strip.open, ids(&["b"]), "the selected one always shows");
     }
@@ -872,23 +714,18 @@ mod tests {
     }
 
     /// A conversation just opened (plus, before the owner lists it) has a
-    /// tab and never shows in history (#372).
+    /// tab (#372).
     #[test]
     fn a_pending_conversation_not_yet_listed_keeps_its_tab() {
-        let listed = vec![chat("root", 0, None)];
         let computer = Fake::Computer {
             open: ids(&["root", "pending"]),
         };
-        let strip = computer.strip(&listed, "pending");
+        let strip = computer.strip(&["root"], "pending");
         assert_eq!(strip.open, ids(&["root", "pending"]));
-        assert!(strip.history.is_empty());
         // A thread lists its pending conversation in the registry at once,
         // ahead of the engine's own list.
         let thread = Fake::Thread { closed: Vec::new() };
-        let mut listed = listed;
-        listed.push(chat("pending", 1, None));
-        let strip = thread.strip(&listed, "pending");
+        let strip = thread.strip(&["root", "pending"], "pending");
         assert_eq!(strip.open, ids(&["root", "pending"]));
-        assert!(strip.history.is_empty());
     }
 }

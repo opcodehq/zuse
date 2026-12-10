@@ -87,6 +87,7 @@ impl AgentView {
                 AgentId::Claude => "Claude Code",
                 AgentId::Codex => "Codex",
                 AgentId::Grok => "SuperGrok",
+                AgentId::Antigravity => "Antigravity",
             };
             if !parts.iter().any(|p| p == name) {
                 parts.push(name.to_owned());
@@ -181,6 +182,7 @@ impl AgentView {
             .edit
             .filter(|(agent, _)| *agent == operation.agent)
             .map(|(_, method)| method)
+            .or(ConnectionMethod::login_for(operation.agent))
             .unwrap_or(ConnectionMethod::DeviceCode);
         self.connections.push(AgentConnection {
             connection_id: operation.connection_id.clone(),
@@ -472,7 +474,7 @@ impl RepositoryPanel {
                     )
                 }
             },
-            "agent-login" | "agent-operation" | "agent-cancel" => {
+            "agent-login" | "agent-operation" | "agent-cancel" | "agent-code" => {
                 match serde_json::from_value::<LoginOperation>(data) {
                     Ok(operation) => {
                         let accepted = self
@@ -546,9 +548,9 @@ impl RepositoryPanel {
                             return;
                         }
                         if kind == "agent-login" {
-                            if self.agents.edit
-                                == Some((operation.agent, ConnectionMethod::DeviceCode))
-                            {
+                            if self.agents.edit.is_some_and(|(agent, method)| {
+                                agent == operation.agent && method.interactive()
+                            }) {
                                 self.agents.selection = self.agents.login_binding.clone();
                                 self.agents.managed_connection =
                                     Some(operation.connection_id.clone());
@@ -691,11 +693,7 @@ impl RepositoryPanel {
                     })
                     .map(|c| c.method)
             })
-            .unwrap_or(if agent == AgentId::Claude {
-                ConnectionMethod::SetupToken
-            } else {
-                ConnectionMethod::DeviceCode
-            });
+            .unwrap_or_else(|| sign_in_method(agent));
         if connection.as_ref().is_some_and(|id| {
             !self.agents.connections.iter().any(|c| {
                 &c.connection_id == id
@@ -764,7 +762,10 @@ impl RepositoryPanel {
             return;
         }
         self.agents.error = None;
-        if method == ConnectionMethod::DeviceCode {
+        if method == ConnectionMethod::GoogleSignIn && self.send_agent_login_code(agent, cx) {
+            return;
+        }
+        if method.interactive() {
             let Some(owner) = self.owner.as_ref() else {
                 return;
             };
@@ -890,14 +891,32 @@ impl RepositoryPanel {
 }
 
 /// The cloud coding agents, in the order the page lists them.
-const AGENTS: [AgentId; 3] = [AgentId::Claude, AgentId::Codex, AgentId::Grok];
+const AGENTS: [AgentId; 4] = [
+    AgentId::Claude,
+    AgentId::Codex,
+    AgentId::Grok,
+    AgentId::Antigravity,
+];
 
 fn agent_name(agent: AgentId) -> &'static str {
     match agent {
         AgentId::Claude => "Claude",
         AgentId::Codex => "Codex",
         AgentId::Grok => "Grok",
+        AgentId::Antigravity => "Antigravity",
     }
+}
+
+/// How a new subscription connection signs in: Claude pastes a setup token,
+/// Antigravity signs in with Google, the others use a device code.
+fn sign_in_method(agent: AgentId) -> ConnectionMethod {
+    ConnectionMethod::login_for(agent).unwrap_or(ConnectionMethod::SetupToken)
+}
+
+/// Whether the agent also takes an API key (Antigravity runs only on the
+/// person's own Google sign-in).
+fn takes_api_key(agent: AgentId) -> bool {
+    ConnectionMethod::ApiKey.supported(agent)
 }
 
 /// The Codex mark keeps its gradient: gpui's SVG element paints one colour,
@@ -931,6 +950,10 @@ fn agent_tile(agent: AgentId) -> Div {
             .size(px(14.))
             .text_color(palette::rgb(TEXT))
             .into_any_element(),
+        AgentId::Antigravity => icon("antigravity-mark")
+            .size(px(14.))
+            .text_color(palette::rgb(TEXT))
+            .into_any_element(),
     };
     div()
         .flex_none()
@@ -953,7 +976,7 @@ fn account_name(connection: &AgentConnection) -> String {
             match connection.method {
                 ConnectionMethod::ApiKey => "API key",
                 ConnectionMethod::SetupToken => "Setup token",
-                ConnectionMethod::DeviceCode => "Signed in",
+                ConnectionMethod::DeviceCode | ConnectionMethod::GoogleSignIn => "Signed in",
             }
             .into()
         })
@@ -1023,12 +1046,17 @@ impl RepositoryPanel {
     /// once; credential forms get the right placeholder and focus.
     fn agent_form_opened(&mut self, agent: AgentId, cx: &mut Context<Self>) {
         match self.agents.edit {
-            Some((open, ConnectionMethod::DeviceCode)) if open == agent => {
+            Some((open, method)) if open == agent && method.interactive() => {
                 let allowed = self
                     .agents
                     .selection
                     .as_ref()
                     .is_some_and(|binding| binding.can_submit(self.agents.supports_reconnect));
+                if method == ConnectionMethod::GoogleSignIn {
+                    self.agents.secret.update(cx, |input, cx| {
+                        input.set_placeholder("Paste the code from Google".into(), cx)
+                    });
+                }
                 if allowed && !self.unfinished_agent_login() {
                     self.submit_agent(cx);
                 }
@@ -1190,9 +1218,137 @@ impl RepositoryPanel {
         }));
         cx.notify();
     }
+    /// Sends the code Google's page showed to the pending Antigravity
+    /// sign-in. False when no sign-in is waiting for a code, so the caller
+    /// starts one instead.
+    fn send_agent_login_code(&mut self, agent: AgentId, cx: &mut Context<Self>) -> bool {
+        let Some(operation) = self.agents.operation.as_mut().filter(|o| {
+            o.agent == agent
+                && o.awaiting_code
+                && matches!(o.state, LoginState::Queued | LoginState::Authorizing)
+        }) else {
+            return false;
+        };
+        let code = self.agents.secret.read(cx).value(cx).trim().to_owned();
+        if code.is_empty() {
+            self.agents.error = Some("Paste the code Google showed.".into());
+            cx.notify();
+            return true;
+        }
+        // The code goes once; the field never keeps it.
+        operation.awaiting_code = false;
+        let id = operation.operation_id.clone();
+        self.agents
+            .secret
+            .update(cx, |input, cx| input.set_value(String::new(), cx));
+        self.call(
+            "agent-code",
+            methods::CLOUD_AGENT_LOGIN_CODE,
+            json!({"operationId":id,"code":code}),
+            cx,
+        );
+        cx.notify();
+        true
+    }
+    /// The Antigravity sign-in: open Google's page, paste the code it shows.
+    /// Returns the form's extra line, its status and its primary button.
+    fn google_sign_in_form(
+        &self,
+        operation: Option<&LoginOperation>,
+        waiting: bool,
+        requesting: bool,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> (Option<Div>, Option<Div>, Option<AnyElement>) {
+        let url = operation
+            .filter(|_| waiting)
+            .and_then(|o| o.verification_url.clone())
+            .filter(|u| u.starts_with("https://accounts.google.com/"));
+        let awaiting = operation.is_some_and(|o| o.awaiting_code);
+        if let Some(url) = url.clone().filter(|_| awaiting) {
+            let filled = !self.agents.secret.read(cx).value(cx).trim().is_empty();
+            let sending = self.pending.values().any(|p| p.kind == "agent-code");
+            let line = column()
+                .gap(px(8.))
+                .child(
+                    row().child(
+                        kit::quiet_button("open-agent-verification", "Open Google sign-in")
+                            .gap(px(4.))
+                            .text_color(palette::rgb(TEXT))
+                            .child(
+                                icon("arrow-up-right")
+                                    .size(px(12.))
+                                    .text_color(palette::rgb(MUTED)),
+                            )
+                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                    ),
+                )
+                .child(
+                    row()
+                        .gap(px(8.))
+                        .child(
+                            s::field()
+                                .min_w_0()
+                                .px(px(10.))
+                                .child(self.agents.secret.clone()),
+                        )
+                        .child(
+                            kit::primary_button(
+                                "submit-agent-login-code",
+                                "Continue",
+                                filled && !busy && !sending,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.submit_agent(cx))),
+                        ),
+                );
+            let status = quiet_text("Sign in with Google, then paste the code it shows.");
+            return (Some(line), Some(status), None);
+        }
+        if url.is_some() {
+            let status = row()
+                .gap(px(6.))
+                .child(mini_spinner("agent-sign-in-finish"))
+                .child(quiet_text("Finishing sign-in…"));
+            return (None, Some(status), None);
+        }
+        if waiting || requesting {
+            let status = row()
+                .gap(px(6.))
+                .child(mini_spinner("agent-sign-in-google"))
+                .child(quiet_text("Opening Google sign-in…"));
+            return (None, Some(status), None);
+        }
+        let (note, label) = match operation.map(|o| o.state) {
+            Some(LoginState::Expired) => ("That sign-in expired.", "Start again"),
+            Some(LoginState::Error) => ("", "Try again"),
+            _ => ("", "Sign in with Google"),
+        };
+        let allowed = self
+            .agents
+            .selection
+            .as_ref()
+            .is_some_and(|b| b.can_submit(self.agents.supports_reconnect));
+        if !allowed {
+            return (
+                None,
+                Some(quiet_text(
+                    "Update the server to sign this connection in again.",
+                )),
+                None,
+            );
+        }
+        let button = kit::primary_button("submit-agent-connection", label, !busy)
+            .on_click(cx.listener(|this, _, _, cx| this.submit_agent(cx)))
+            .into_any_element();
+        (
+            None,
+            (!note.is_empty()).then(|| quiet_text(note)),
+            Some(button),
+        )
+    }
     /// Whether this connection can be signed in again in place.
     fn can_reconnect(&self, connection: &AgentConnection) -> bool {
-        if connection.method == ConnectionMethod::DeviceCode {
+        if connection.method.interactive() {
             self.agents.supports_reconnect
         } else {
             self.agents.supports_reconfigure
@@ -1267,16 +1423,8 @@ impl RepositoryPanel {
     fn workspace_key_form(&self, busy: bool, cx: &mut Context<Self>) -> Option<Div> {
         use super::connections::segmented;
         let (agent, method) = self.agents.edit?;
-        let label = match agent {
-            AgentId::Claude => "Claude",
-            AgentId::Codex => "Codex",
-            AgentId::Grok => "Grok",
-        };
-        let alternative = if agent == AgentId::Claude {
-            ConnectionMethod::SetupToken
-        } else {
-            ConnectionMethod::DeviceCode
-        };
+        let label = agent_name(agent);
+        let alternative = sign_in_method(agent);
         let workspace_key = self.agents.form_scope == ConnectionScope::Workspace;
         let replacing = self
             .agents
@@ -1290,6 +1438,7 @@ impl RepositoryPanel {
                     AgentId::Claude => "Anthropic",
                     AgentId::Codex => "OpenAI",
                     AgentId::Grok => "xAI",
+                    AgentId::Antigravity => "Google",
                 }
             ),
             (true, true) => "Replace workspace key".into(),
@@ -1302,7 +1451,7 @@ impl RepositoryPanel {
             .gap(px(10.))
             .child(div().flex_1().min_w_0().child(s::title_text(title)));
         // Workspace keys are always API keys; a replacement keeps its method.
-        if !workspace_key && !replacing {
+        if !workspace_key && !replacing && takes_api_key(agent) {
             header = header.child(segmented(
                 "agent-method",
                 &[
@@ -1351,7 +1500,7 @@ impl RepositoryPanel {
             .border_color(kit::hairline())
             .bg(s::frame_bg().opacity(0.35))
             .child(header);
-        if method == ConnectionMethod::DeviceCode {
+        if method.interactive() {
             let selected = self
                 .agents
                 .selection
@@ -1366,7 +1515,7 @@ impl RepositoryPanel {
             for connection in self.agents.connections.iter().filter(|c| {
                 self.agents.supports_reconnect
                     && c.agent == agent
-                    && c.method == ConnectionMethod::DeviceCode
+                    && c.method == method
                     && c.state != ConnectionState::Revoked
             }) {
                 let id = connection.connection_id.clone();
@@ -1414,7 +1563,7 @@ impl RepositoryPanel {
                 "Run claude setup-token in your terminal, then paste the token.",
             ));
         }
-        if method != ConnectionMethod::DeviceCode {
+        if !method.interactive() {
             if replacing {
                 form = form.child(kit::help(if self.agents.supports_reconfigure {
                     "The current credential keeps working until the new one is verified."
@@ -1447,8 +1596,8 @@ impl RepositoryPanel {
                     .child(s::description_text(
                         if operation.verification_url.is_some() {
                             "Finish sign-in in your browser."
-                        } else if method == ConnectionMethod::DeviceCode {
-                            "Preparing device sign-in…"
+                        } else if method.interactive() {
+                            "Preparing sign-in…"
                         } else {
                             "Verifying the credential…"
                         },
@@ -1520,16 +1669,14 @@ impl RepositoryPanel {
             o.agent == agent && matches!(o.state, LoginState::Queued | LoginState::Authorizing)
         });
         let can_submit = !pending
-            && !(method == ConnectionMethod::DeviceCode
+            && !(method.interactive()
                 && self
                     .agents
                     .selection
                     .as_ref()
                     .is_some_and(|binding| binding.connection.is_some())
                 && !self.agents.supports_reconnect)
-            && !(method != ConnectionMethod::DeviceCode
-                && replacing
-                && !self.agents.supports_reconfigure)
+            && !(!method.interactive() && replacing && !self.agents.supports_reconfigure)
             && !self.unfinished_agent_login();
         let mut actions = row().justify_end().items_center().gap(px(6.));
         if self.agents.login_binding.is_some() {
@@ -1556,7 +1703,7 @@ impl RepositoryPanel {
             )),
         );
         if can_submit {
-            let label = if method == ConnectionMethod::DeviceCode {
+            let label = if method.interactive() {
                 "Start sign-in"
             } else if replacing {
                 "Verify and replace"
@@ -1735,15 +1882,17 @@ impl RepositoryPanel {
                     this.connect_agent(agent, owner.clone(), cx)
                 }),
             });
-            items.push(MenuItem {
-                id: format!("agent-api-key-{}", agent.as_str()).into(),
-                glyph: "key-minimalistic",
-                label: "Use API key".into(),
-                danger: false,
-                run: std::rc::Rc::new(move |this, _, cx| {
-                    this.switch_agent_method(agent, ConnectionMethod::ApiKey, cx)
-                }),
-            });
+            if takes_api_key(agent) {
+                items.push(MenuItem {
+                    id: format!("agent-api-key-{}", agent.as_str()).into(),
+                    glyph: "key-minimalistic",
+                    label: "Use API key".into(),
+                    danger: false,
+                    run: std::rc::Rc::new(move |this, _, cx| {
+                        this.switch_agent_method(agent, ConnectionMethod::ApiKey, cx)
+                    }),
+                });
+            }
         }
         if let Some((account, _)) = account.filter(|(a, _)| self.can_reconnect(a)) {
             let id = account.connection_id.clone();
@@ -1751,7 +1900,7 @@ impl RepositoryPanel {
             items.push(MenuItem {
                 id: format!("agent-reconnect-item-{id}").into(),
                 glyph: "refresh",
-                label: if account.method == ConnectionMethod::DeviceCode {
+                label: if account.method.interactive() {
                     "Sign in again"
                 } else {
                     "Replace credential"
@@ -1816,7 +1965,15 @@ impl RepositoryPanel {
         let mut status: Option<Div> = None;
         let mut primary: Option<AnyElement> = None;
 
-        if method == ConnectionMethod::DeviceCode {
+        if method == ConnectionMethod::GoogleSignIn {
+            let (line, wait, button) =
+                self.google_sign_in_form(operation, waiting, requesting, busy, cx);
+            if let Some(line) = line {
+                form = form.child(line);
+            }
+            status = wait;
+            primary = button;
+        } else if method == ConnectionMethod::DeviceCode {
             let code = operation
                 .filter(|_| waiting)
                 .and_then(|o| o.verification_code.clone());
@@ -1989,15 +2146,14 @@ impl RepositoryPanel {
 
         // The other way to connect, as a small text link.
         let alternative = match (agent, method) {
+            (AgentId::Antigravity, _) => None,
             (_, ConnectionMethod::DeviceCode) | (AgentId::Claude, ConnectionMethod::SetupToken) => {
                 Some(("Use an API key instead", ConnectionMethod::ApiKey))
             }
             (AgentId::Claude, _) => {
                 Some(("Use a setup token instead", ConnectionMethod::SetupToken))
             }
-            (_, ConnectionMethod::ApiKey) => {
-                Some(("Sign in instead", ConnectionMethod::DeviceCode))
-            }
+            (_, ConnectionMethod::ApiKey) => Some(("Sign in instead", sign_in_method(agent))),
             _ => None,
         };
         let mut links = row().flex_none().gap(px(2.)).ml_auto();
@@ -2025,6 +2181,8 @@ impl RepositoryPanel {
                     match o.error_code.as_deref() {
                         Some("auth_account_mismatch") => "That was a different account. Sign in with the original one, or add it as another account.",
                         Some("auth_identity_review_required") => "This connection needs a review before it can be reused. Add another account instead.",
+                        Some("auth_code_rejected") => "Google didn't accept that code. Start sign-in again for a new one.",
+                        Some("auth_tool_unavailable") => "Antigravity sign-in isn't available on this server yet.",
                         _ => "Sign-in failed.",
                     }
                     .to_owned()
@@ -2040,5 +2198,28 @@ impl RepositoryPanel {
             );
         }
         form
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AGENTS, sign_in_method, takes_api_key};
+    use zuse_protocol::{cloud_computers::AgentId, cloud_connections::ConnectionMethod};
+
+    #[test]
+    fn antigravity_signs_in_with_google_and_takes_no_key() {
+        assert!(AGENTS.contains(&AgentId::Antigravity));
+        assert_eq!(
+            sign_in_method(AgentId::Antigravity),
+            ConnectionMethod::GoogleSignIn
+        );
+        assert!(sign_in_method(AgentId::Antigravity).interactive());
+        assert!(!takes_api_key(AgentId::Antigravity));
+        assert_eq!(
+            sign_in_method(AgentId::Claude),
+            ConnectionMethod::SetupToken
+        );
+        assert_eq!(sign_in_method(AgentId::Grok), ConnectionMethod::DeviceCode);
+        assert!(takes_api_key(AgentId::Grok));
     }
 }
