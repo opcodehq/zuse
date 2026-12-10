@@ -1,0 +1,171 @@
+---
+title: "Claude Squad alternative: terminal and GUI options, including Windows"
+seoTitle: "Claude Squad Alternative: Terminal, GUI, Windows"
+description: "Looking for a Claude Squad alternative? Where Claude Squad still wins, what users hit (Windows, tmux, setup, resume), and how herdr, workmux, Agent Deck, Zuse, T3 Code, Orca and others compare. Updated 9 Dec 2026."
+date: "2026-12-09"
+category: "Guide"
+related: ["git-worktrees-for-every-chat", "run-six-agents-side-by-side", "conductor-alternative"]
+timeToRead: "11 min read"
+authorName: "Zuse team"
+authorRole: "Product and engineering"
+authorAvatar: "/app-icon.png"
+labels: [{ name: "Comparison", hex: "#c9f34e" }]
+faq:
+  - q: "Is Claude Squad still maintained?"
+    a: "Yes, slowly. The latest release is v1.0.20 from 20 August 2026 and the last commit landed on 13 November 2026. In March 2026 a maintainer said both creators work full-time jobs and plan to focus on bug fixes and the most requested improvements."
+  - q: "Does Claude Squad work on Windows?"
+    a: "Not natively in practice. Windows binaries are published, but an open issue (#275) reports that creating a session fails with 'error starting tmux session: unsupported', and the install script tells Windows users to get tmux through WSL. Run it inside WSL, or use a tool with native Windows support such as herdr, Zuse, T3 Code, Orca, Emdash Classic or Nimbalyst."
+  - q: "Is there a Claude Squad GUI?"
+    a: "Claude Squad itself is terminal-only, and a request for a desktop app or VS Code extension (#242) was closed without one. Desktop apps that do the same job, parallel agents in separate Git worktrees, include Zuse, T3 Code, Orca, Emdash Classic, Nimbalyst, Paradev (formerly Superset) and, on macOS only, Conductor."
+  - q: "What is the best terminal alternative to Claude Squad?"
+    a: "herdr if you want a persistent multiplexer with agent status, worktrees, SSH machines and native Windows. workmux if you already live in tmux and want worktree setup and merge cleanup. Agent Deck if you want a Claude Squad-style session list with more agents and a cost view. If you only use Claude Code, its own claude --worktree and agent view may be enough."
+  - q: "Where does Claude Squad keep its sessions and worktrees?"
+    a: "Under ~/.claude-squad: config.json for settings, state.json for the session list, and worktrees/ for the checkouts. Branches are named with your username as a prefix by default (for example alice/fix-login), and tmux sessions are prefixed claudesquad_."
+  - q: "Will cs reset delete my branches?"
+    a: "Yes. cs reset clears stored sessions, kills Claude Squad's tmux sessions, removes the worktrees and runs git branch -D on each worktree's branch. Deleting a single session with D also deletes its branch unless you started it from an existing branch. Push or rename anything you want to keep first."
+  - q: "Can Zuse run the same agents as Claude Squad?"
+    a: "Mostly. Zuse runs Claude Code, Codex, OpenCode and nine other built-in agents, plus Gemini CLI and others through ACP. Aider and Amp are not built-in Zuse providers, so keep a terminal tool for those."
+  - q: "Is Zuse free?"
+    a: "The desktop app is free during the beta on your own computer, and Zuse never charges for model tokens. Optional Zuse Cloud computers cost $1 for the first week, then $20/month, or $50/month for Cloud Max."
+---
+
+**Short answer:** [Claude Squad](https://github.com/smtg-ai/claude-squad) is a free, AGPL-3.0 terminal app that runs Claude Code, Codex, Gemini, Aider and other agents in separate tmux sessions and Git worktrees. If you like tmux, it still works, and the closest terminal alternatives are **herdr**, **workmux** and **Agent Deck**, or Claude Code's own `--worktree` and agent view if Claude is your only agent. Look at a desktop app when you are on **native Windows** (Claude Squad's Windows build fails to start sessions), you want **diff review, terminals and notifications without tmux keybindings**, or you want to follow agents **from your phone**. [Zuse](/) is the pick if you want that on macOS, Windows and Linux with optional cloud computers; T3 Code, Orca, Emdash Classic and Nimbalyst are good free options too.
+
+We build Zuse, so read this as a vendor's guide and check the links. Claude Squad facts come from its [repository](https://github.com/smtg-ai/claude-squad), source code and issue tracker, read on 9 December 2026. Updated 9 December 2026.
+
+## Where Claude Squad stands in December 2026
+
+- **Status.** Active but slow. The latest release is [v1.0.20](https://github.com/smtg-ai/claude-squad/releases/tag/v1.0.20) (20 August 2026), which fixed recovering sessions whose tmux server died. The last commit, a push fix, landed on 13 November 2026. The repo has about 8,950 stars, 10 open issues and 41 open pull requests.
+- **Maintainers' own words.** Asked in [#250](https://github.com/smtg-ai/claude-squad/issues/250) whether the project was abandoned, a co-creator replied in March 2026 that both creators "are working full time jobs" and "plan to maintain it, with a focus on bug fixes and the most highly requested improvements."
+- **License.** [AGPL-3.0](https://github.com/smtg-ai/claude-squad/blob/main/LICENSE.md), with a CLA for contributors.
+- **Requirements.** tmux and the GitHub CLI (`gh`). Install with `brew install claude-squad` or the `install.sh` script, which puts `cs` in `~/.local/bin`.
+- **Agents.** Claude Code by default; `cs -p "codex"`, `cs -p "gemini"` or `cs -p "aider ..."` for others, and profiles in `~/.claude-squad/config.json`. The repo description also names OpenCode and Amp.
+
+What it does well is staying out of the way. Press `n` for a new session, `↵` to attach, `ctrl-q` to detach, `tab` to flip between the agent's output and its diff, `s` to commit and push. Agents keep running in tmux when you quit the UI. For people who already think in tmux panes, that is about as light as this category gets.
+
+## What users run into
+
+These come from Claude Squad's issue tracker and from Hacker News threads, and they decide which alternative fits.
+
+1. **Native Windows doesn't work.** The release pipeline builds Windows binaries, but [#275](https://github.com/smtg-ai/claude-squad/issues/275) (open) reports that every new session fails with `error starting tmux session: unsupported`, because the PTY library it uses has no Windows backend. The install script says "For Windows, please install tmux via WSL." A user running it from Windows Terminal over SSH reported garbled output that made it "unusable" ([#243](https://github.com/smtg-ai/claude-squad/issues/243)).
+2. **tmux friction.** Scrolling agent output needed copy mode until mouse scrolling was turned on in v1.0.13 ([#201](https://github.com/smtg-ai/claude-squad/issues/201)); diff scrolling broke on macOS Terminal ([#137](https://github.com/smtg-ai/claude-squad/issues/137)); `ctrl-q` didn't detach inside VS Code and Cursor terminals ([#57](https://github.com/smtg-ai/claude-squad/issues/57)). One user asking for a desktop app wrote, "I get lost quickly with the weird shortcuts" ([#242](https://github.com/smtg-ai/claude-squad/issues/242)).
+3. **New worktrees start empty.** No `node_modules`, no `.env`, and two sessions fighting over port 3000. The open request for a setup hook ([#260](https://github.com/smtg-ai/claude-squad/issues/260)) ended with the author building a separate tool for it.
+4. **Resuming after a reboot.** "Is there a way to resume working after rebooting the Mac?" ([#212](https://github.com/smtg-ai/claude-squad/issues/212)). v1.0.20 now recovers sessions whose tmux session died with the server, but a reboot still kills the agent processes.
+5. **One repository per launch.** Running sessions across several repos from one UI is an open request ([#56](https://github.com/smtg-ai/claude-squad/issues/56)).
+6. **Big diffs and pushes.** The app could freeze on a 1M-line diff ([#64](https://github.com/smtg-ai/claude-squad/issues/64)), and users were surprised that checkout (`c`) pushed their branch ([#122](https://github.com/smtg-ai/claude-squad/issues/122)).
+7. **Rough first run.** A Hacker News commenter found the interface "very clunky" and had to write their own uninstall script ([HN](https://news.ycombinator.com/item?id=44630839)). An uninstall procedure was also requested in [#98](https://github.com/smtg-ai/claude-squad/issues/98).
+
+None of these matter if you are on macOS or Linux, comfortable in tmux, and run one repo at a time. If two or more of them sound familiar, read on.
+
+## If you want to stay in the terminal
+
+Be honest about this first: a desktop app is not automatically better. If your hands never leave the keyboard and you work over SSH, a terminal tool is probably still the right answer.
+
+### herdr: a multiplexer built for agents
+
+[herdr](https://github.com/herdrdev/herdr) (Apache-2.0, a single Rust binary) keeps agent terminals running in a background server when you close the client or lose SSH, and restores the layout after a restart (the original processes don't survive). Each pane is marked working, blocked or idle, `herdr worktree create` makes a Git worktree and opens it as a workspace ([CLI reference](https://herdr.dev/docs/cli-reference/)), and saved SSH machines show up in one combined agent list. It runs Claude Code, Codex, Cursor, OpenCode, Grok and others in their own terminals rather than wrapping them. [Native Windows support](https://herdr.dev/docs/windows-beta/) is listed as generally available, using ConPTY. Of the terminal options, this is the closest to "Claude Squad, but it works on Windows and over several machines."
+
+### workmux: tmux plus worktrees, with setup and cleanup
+
+[workmux](https://github.com/raine/workmux) (MIT) creates a Git worktree and a matching tmux window in one command, can copy config files, symlink dependencies and run installs when a worktree is created (problem 3 above), and `workmux merge` merges the branch and removes the worktree, window and local branch. It has a dashboard for watching agents and reviewing changes, and also supports kitty, WezTerm and Zellij as backends. Pick it if you already have a tmux setup you like and want the worktree chores handled.
+
+### Agent Deck: the closest like-for-like
+
+[Agent Deck](https://github.com/asheshgoplani/agent-deck) (MIT, built on tmux) is a one-screen list of sessions for Claude Code, Codex, Gemini CLI, OpenCode and more, showing which are working, waiting or done. It adds worktrees and Docker sandboxes, a cost dashboard, remote machines and a web UI. The `Enter` and `Ctrl+Q` attach and detach keys will feel familiar. On Windows it runs inside WSL, not PowerShell.
+
+### Claude Code on its own
+
+If Claude Code is your only agent, check what it now does natively before adding a tool. `claude --worktree feature-auth` starts a session in `.claude/worktrees/feature-auth/` on a new branch, `.worktreeinclude` copies gitignored files like `.env` into new worktrees, and clean worktrees are removed when you exit ([worktree docs](https://code.claude.com/docs/en/worktrees)). `claude --bg "<prompt>"` starts a background session, and `claude agents` opens agent view, one screen listing your background sessions by state ([agent view](https://code.claude.com/docs/en/agent-view)). That covers much of what people installed Claude Squad for. You lose Codex, Gemini and Aider in the same list.
+
+## If you want a desktop app
+
+A desktop app makes sense when you want to click between agents, read diffs in a real viewer, keep terminals per task, get notified when something is waiting, and not memorize keybindings. These all give each task its own Git worktree.
+
+### Zuse: every desktop OS, your agents, optional cloud computers
+
+[Zuse](/) is an [AGPL-3.0](https://github.com/opcodehq/zuse) desktop app for macOS (Apple silicon and Intel), Windows x64 and Linux x64 and ARM64 ([install](https://docs.zuse.sh/start/install)). The Windows installer needs no admin rights and no WSL. It runs the agent CLIs you already have, signed in with your own plans: Claude Code, Codex, Cursor, OpenCode, Grok, Devin, Kiro, Pi and more, plus Gemini CLI and GitHub Copilot through ACP ([providers](https://docs.zuse.sh/providers)). Local use is free during the beta.
+
+How it maps to Claude Squad: a Claude Squad session is roughly a Zuse **chat** started in **Worktree** mode. Zuse creates the worktree under `~/.zuse/worktrees/<repo>/<name>/` on a `zuse/...` branch and can run a project setup action when it does, which answers the empty-worktree problem ([worktrees](https://docs.zuse.sh/projects/worktrees), [project scripts](https://docs.zuse.sh/projects/scripts)). Each chat has its own terminal tabs that keep running while you switch chats ([terminal](https://docs.zuse.sh/workspace/terminal-browser)), a **Diff** view and Git panel for review, and notification settings for agent activity. Projects can be different repositories, so several repos sit side by side in one window. Chats keep a durable timeline, and archiving a chat saves a checkpoint of its files before removing the worktree, so you can restore it later. More on running several at once in [run six agents side by side](/blog/run-six-agents-side-by-side).
+
+If you also want work to continue with your laptop closed, Zuse Cloud runs a chat on a computer Zuse hosts: $1 for the first week, then $20/month, or $50/month for Cloud Max, and Zuse never charges for model tokens ([pricing](/pricing)). Cloud chats use a Codex, Claude or Grok account and a GitHub repository ([cloud setup](https://docs.zuse.sh/how-to/cloud-start-chat)).
+
+Where Zuse is a worse fit than Claude Squad, honestly:
+
+- **It is not a terminal UI.** Zuse runs Claude Code over its stream-json protocol and renders the conversation in its own timeline ([Claude Code in Zuse](https://docs.zuse.sh/providers/claude-code)). You don't see the agent's own TUI, and you can't drive it over plain SSH from a terminal.
+- **No Aider or Amp.** Neither is a built-in provider. Keep a terminal tool for them.
+- **Heavier.** It is a desktop app, not a single binary in tmux.
+- **Mobile is early.** iPhone and Android clients exist in the source, but the [mobile docs](https://docs.zuse.sh/mobile) say the GitHub desktop releases don't include them.
+
+### T3 Code
+
+[T3 Code](https://github.com/pingdotgg/t3code) (MIT, free) drives Claude Code, Codex, Cursor, OpenCode and more from desktop apps on macOS, Windows (`winget install T3Tools.T3Code`) and Linux, plus the web and iOS and Android apps. Each thread can work in its own worktree, with diff review and one-button commit, push and pull request. It has a large community and mature remote access. There are no hosted machines; your own computer runs the agents. See our [T3 Code alternative guide](/blog/t3-code-alternative).
+
+### Orca
+
+[Orca](https://github.com/stablyai/orca) (MIT) runs on macOS, Windows and Linux and shows each agent in a chat UI or in its real terminal, which suits people coming from a TUI. It can run a worktree on a remote Orca server, any SSH host or its own cloud VM, so agents keep going while your laptop sleeps.
+
+### Emdash Classic
+
+[Emdash Classic](https://github.com/generalaction/emdash) (Apache-2.0) runs Claude Code, Codex, OpenCode and more in separate worktrees on macOS, Windows (installer) and Linux (AppImage, DEB, RPM), locally or on your own machines over SSH, with diff review and pull requests in the app.
+
+### Nimbalyst (formerly Crystal)
+
+[Crystal](https://github.com/stravu/crystal), an early desktop answer to Claude Squad, was deprecated in February 2026 and replaced by [Nimbalyst](https://github.com/nimbalyst/nimbalyst) (MIT, macOS, Windows and Linux). It runs Codex and Claude Code in parallel worktrees, with OpenCode and Copilot in alpha, and adds task tracking, visual editors for markdown, diagrams and mockups, an embedded terminal and an iOS companion that pushes a notification when an agent is waiting.
+
+### Paradev (formerly Superset) and Conductor
+
+[Paradev](https://github.com/ParadevAI/Paradev) (MIT; superset.sh now redirects to paradev.com) gives each task its own worktree, branch and terminal, runs agents in a terminal or as a chat, and chimes when an agent finishes. Its README lists macOS and an experimental Linux AppImage, and says Windows is "not yet available." Paid plans add remote access, mobile and cloud workspaces ([paradev.com](https://paradev.com)). [Conductor](https://www.conductor.build) is polished but closed source and, per its [install docs](https://www.conductor.build/docs/installation), not available for Windows or Linux. See our [Conductor alternative guide](/blog/conductor-alternative).
+
+## Comparison table
+
+Checked 9 December 2026. "Windows" means native Windows without WSL.
+
+| | Interface | License | Windows | Worktree per task | Remote or phone |
+| --- | --- | --- | --- | --- | --- |
+| Claude Squad | Terminal (tmux) | AGPL-3.0 | WSL only | Yes | No |
+| herdr | Terminal | Apache-2.0 | Yes | Yes | SSH machines |
+| workmux | Terminal (tmux, Zellij, kitty, WezTerm) | MIT | Not documented | Yes | No |
+| Agent Deck | Terminal (tmux) | MIT | WSL only | Yes | Remote machines, web UI |
+| Zuse | Desktop | AGPL-3.0 | Yes | Yes | Remote access; Zuse Cloud; mobile clients not in releases yet |
+| T3 Code | Desktop, web | MIT | Yes | Yes | iOS, Android, remote hosts |
+| Orca | Desktop (chat or terminal) | MIT | Yes | Yes | SSH, cloud VM, mobile companion |
+| Emdash Classic | Desktop | Apache-2.0 | Yes | Yes | SSH |
+| Nimbalyst | Desktop | MIT | Yes | Yes | iOS companion |
+| Paradev | Desktop | MIT | No | Yes | Paid remote, mobile, cloud |
+| Conductor | Desktop | Proprietary | No | Yes | iOS app, cloud on paid plans |
+
+## Moving off Claude Squad
+
+Claude Squad's state is plain files and plain Git, so nothing is locked in. Here is where everything lives, from its [source](https://github.com/smtg-ai/claude-squad/tree/main/config):
+
+| What | Where |
+| --- | --- |
+| Settings and profiles | `~/.claude-squad/config.json` (run `cs debug` to print it) |
+| Session list | `~/.claude-squad/state.json` |
+| Worktrees | `~/.claude-squad/worktrees/<branch>_<hex>/` |
+| Branches | `<your-username>/<session-name>` by default (`branch_prefix` in config) |
+| tmux sessions | `claudesquad_<name>` |
+
+1. **Find your branches before touching anything.** From each repo:
+
+   ```bash
+   git worktree list
+   git branch --list "$(whoami)/*"
+   ```
+
+2. **Commit and push what you want to keep.** Attach to each session and commit, or press `s` in Claude Squad to commit and push. For local-only work, `cd` into the worktree path from step 1 and commit there.
+3. **Don't run `cs reset` or press `D` yet.** `cs reset` kills Claude Squad's tmux sessions, removes every worktree under `~/.claude-squad/worktrees` and runs `git branch -D` on their branches. Deleting a session with `D` also deletes its branch unless it started from an existing one ([worktree_ops.go](https://github.com/smtg-ai/claude-squad/blob/main/session/git/worktree_ops.go)). Once your work is pushed, either is a fine way to clean up.
+4. **Open the same repository in the new tool.** In Zuse, add the repo folder as a project; your agent CLIs and logins are reused ([provider setup](https://docs.zuse.sh/providers/setup)). To continue a Claude Squad branch, use **Create from…** → **Branches** on a new chat. If that branch is still checked out in a Claude Squad worktree, Zuse marks it **In use** and reuses that checkout instead of making its own ([worktrees](https://docs.zuse.sh/projects/worktrees)). For a clean move, commit, remove the Claude Squad worktree with `git worktree remove <path>` first, and then create the chat, so Zuse gives the branch a fresh worktree of its own.
+5. **Move your setup steps.** If you were copying `.env` files or running installs by hand in every Claude Squad worktree, put those commands in a project setup action that runs on worktree creation ([project scripts](https://docs.zuse.sh/projects/scripts)).
+6. **Clean up the old state.** When the branches are safe, remove the leftover Claude Squad checkouts with `git worktree remove <path>`, then `git worktree prune`. Skip any checkout a Zuse chat reuses (step 4): removing it deletes that chat's working directory, and pushing the branch only protects the commits, not the checkout. Don't use `cs reset` once you have moved branches to Zuse, because it removes every Claude Squad worktree and deletes their branches. Kill stray tmux sessions with `tmux kill-session -t claudesquad_<name>`. Delete `~/.claude-squad` and the `cs` binary (`~/.local/bin/cs`, or `brew uninstall claude-squad`) to finish. Claude Squad's own [`clean.sh`](https://github.com/smtg-ai/claude-squad/blob/main/clean.sh) runs `tmux kill-server`, which stops every tmux session you have, not only Claude Squad's, so don't use it if you run tmux for anything else.
+
+For keeping worktrees under control afterward, see [clean up agent worktrees](/blog/clean-up-agent-worktrees) and [Git worktrees for every chat](/blog/git-worktrees-for-every-chat).
+
+## Bottom line
+
+- **Stay on Claude Squad** if you are on macOS or Linux, like tmux, use Aider or Amp, and the slower release pace doesn't bother you.
+- **Pick herdr** for the same terminal-first workflow with native Windows, agent status and several machines over SSH.
+- **Pick workmux or Agent Deck** if you want to keep tmux but get worktree setup, cleanup or a cost view.
+- **Use Claude Code's `--worktree` and agent view** if Claude is the only agent you run.
+- **Pick Zuse** for a desktop app on Windows, macOS or Linux that runs Claude Code, Codex and others side by side with diffs, terminals and setup actions per worktree, plus optional cloud computers at a published price.
+- **Pick T3 Code, Orca, Emdash Classic or Nimbalyst** for a free, open-source desktop app with no cloud component.

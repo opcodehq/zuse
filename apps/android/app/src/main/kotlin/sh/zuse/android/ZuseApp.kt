@@ -28,29 +28,51 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import sh.zuse.core.*
 
 @Composable
 fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
-    val navigator = rememberListDetailPaneScaffoldNavigator<String>()
+    val layout = rememberShellLayout()
+    val shell = rememberRegularShell()
+    val adaptive = calculatePaneScaffoldDirective(androidx.compose.material3.adaptive.currentWindowAdaptiveInfo())
+    val directive =
+        when (layout) {
+            ShellLayout.Phone -> adaptive.copy(defaultPanePreferredWidth = 360.dp)
+            // Every tablet tab is one full-width list; what it opens covers the window.
+            ShellLayout.Tablet -> adaptive.copy(maxHorizontalPartitions = 1, defaultPanePreferredWidth = 360.dp)
+            // The sidebar and its list sit beside the conversation.
+            // Beside a Zapper's conversation only the sidebar stays, leaving room for its overview.
+            ShellLayout.Regular ->
+                adaptive.copy(
+                    maxHorizontalPartitions = 2,
+                    defaultPanePreferredWidth = if (shell.section == ShellSection.Zapper) RegularSidebarWidth else 633.dp,
+                )
+        }
+    val navigator = rememberListDetailPaneScaffoldNavigator<String>(scaffoldDirective = directive)
     val scope = rememberCoroutineScope()
     var settings by rememberSaveable { mutableStateOf(false) }
     var settingsPage by rememberSaveable { mutableStateOf("home") }
-    var cloud by rememberSaveable { mutableStateOf(false) }
-    var diffs by rememberSaveable { mutableStateOf(false) }
     var computers by rememberSaveable { mutableStateOf<String?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val error = workspace.error
-    LaunchedEffect(error, settings, cloud, diffs, computers) {
+    LaunchedEffect(error, settings, computers) {
         if (
             error != null &&
                 !settings &&
-                !cloud &&
-                !diffs &&
                 computers == null &&
                 workspace.pairingLink == null
         ) {
@@ -62,19 +84,21 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
         settingsPage = page
         settings = true
     }
-    val startNewChat = {
+    // A new chat opens on its own page, running on a computer or in Zuse Cloud as last time.
+    val newChat = { inCloud: Boolean ->
         val preview = BuildConfig.DEBUG && workspace.selectedSession?.id == "preview-session"
-        workspace.prepareNewChat()
+        if (layout == ShellLayout.Regular && (shell.section.ownsDetail || shell.section == ShellSection.Zapper))
+            shell.section = ShellSection.Chats
         when {
-            (workspace.source != null && workspace.source !is Source.Cloud) || preview -> {
-                workspace.openNewChat()
+            workspace.source != null || preview || workspace.signedIn -> {
+                workspace.openNewChat(inCloud)
                 scope.launch { navigator.navigateTo(ListDetailPaneScaffoldRole.Detail, "new") }
             }
-            workspace.signedIn -> cloud = true
             else -> computers = "add"
         }
         Unit
     }
+    val startNewChat = { newChat(false) }
     // Leaving an unsent new chat leaves nothing behind but its draft.
     val back: () -> Unit = {
         scope.launch {
@@ -83,39 +107,72 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
         }
     }
     BackHandler(navigator.canNavigateBack()) { back() }
+
+    // Pull request links tapped outside a chat's panes open over the app.
+    CompositionLocalProvider(LocalPullRequestOpener provides { workspace.pullRequests.linked = it }) {
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         containerColor = MaterialTheme.colorScheme.background,
     ) { insets ->
         ListDetailPaneScaffold(
             modifier = Modifier.padding(insets).consumeWindowInsets(insets).fillMaxSize(),
-            directive = navigator.scaffoldDirective.copy(defaultPanePreferredWidth = 360.dp),
+            directive = directive,
             value = navigator.scaffoldValue,
             listPane = {
                 AnimatedPane {
-                    HomePane(
-                        workspace,
-                        showSelection =
-                            navigator.scaffoldValue[ListDetailPaneScaffoldRole.Detail] !=
-                                PaneAdaptedValue.Hidden,
-                        onSettings = openSettings,
-                        openUri = openUri,
-                        onComputers = { computers = "list" },
-                        onPair = { computers = "add" },
-                        onSignIn = { workspace.signIn(openUri) },
-                        onNewChat = startNewChat,
-                        onOpen = { row ->
-                            workspace.openChat(row)
-                            scope.launch {
-                                navigator.navigateTo(ListDetailPaneScaffoldRole.Detail, row.chatId)
-                            }
-                        },
-                    )
+                    val showSelection =
+                        navigator.scaffoldValue[ListDetailPaneScaffoldRole.Detail] !=
+                            PaneAdaptedValue.Hidden
+                    val open = { row: ChatRow ->
+                        workspace.openChat(row)
+                        scope.launch {
+                            navigator.navigateTo(ListDetailPaneScaffoldRole.Detail, row.chatId)
+                        }
+                        Unit
+                    }
+                    if (layout == ShellLayout.Regular)
+                        RegularHome(
+                            workspace,
+                            shell,
+                            showSelection = showSelection,
+                            openUri = openUri,
+                            onCloud = { newChat(true) },
+                            onPair = { computers = "add" },
+                            onSignIn = { workspace.signIn(openUri) },
+                            onNewChat = startNewChat,
+                            onOpen = open,
+                        )
+                    else
+                        HomePane(
+                            workspace,
+                            showSelection = showSelection,
+                            onSettings = openSettings,
+                            openUri = openUri,
+                            onComputers = { computers = "list" },
+                            onPair = { computers = "add" },
+                            onSignIn = { workspace.signIn(openUri) },
+                            onNewChat = startNewChat,
+                            onOpen = open,
+                            layout = layout,
+                        )
                 }
             },
             detailPane = {
                 AnimatedPane {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                    if (layout == ShellLayout.Regular && shell.section.ownsDetail) {
+                        RegularDetail(workspace, shell, openUri, onCloud = { newChat(true) })
+                        return@AnimatedPane
+                    }
+                    // A Zapper's overview sits beside its conversation when there is room for both.
+                    val inspected =
+                        if (layout == ShellLayout.Regular && shell.section == ShellSection.Zapper && !workspace.newChatOpen)
+                            workspace.pagerChat?.id?.let(workspace.zappers::owner)
+                        else null
+                    BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val roomy = maxWidth >= 760.dp
+                    val inspector = inspected != null && roomy && shell.inspector
+                    Row(Modifier.fillMaxSize()) {
+                    Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
                         if (workspace.newChatOpen)
                             NewChatPane(
                                 workspace,
@@ -123,10 +180,9 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
                                     navigator.scaffoldValue[ListDetailPaneScaffoldRole.List] ==
                                         PaneAdaptedValue.Hidden,
                                 onBack = back,
-                                onCloud = { cloud = true },
                             )
                         else
-                            key(workspace.conversationKey) {
+                            key(workspace.chatKey) {
                                 ConversationPane(
                                     workspace,
                                     onBack = { scope.launch { navigator.navigateBack() } },
@@ -134,14 +190,28 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
                                         navigator.scaffoldValue[ListDetailPaneScaffoldRole.List] ==
                                             PaneAdaptedValue.Hidden,
                                     onNewChat = startNewChat,
-                                    onDiffs = { diffs = true },
+                                    overview = if (inspected != null && roomy) shell.inspector else null,
+                                    toggleOverview = { shell.inspector = !shell.inspector },
                                 )
                             }
+                    }
+                    if (inspector && inspected != null) {
+                        VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        ZapperInspector(
+                            workspace,
+                            inspected.id,
+                            close = { shell.inspector = false },
+                            modifier = Modifier.width(380.dp).fillMaxHeight(),
+                        )
+                    }
+                    }
                     }
                 }
             },
         )
     }
+    }
+    PullRequestLinkedHost(workspace)
     if (settings)
         SettingsSheet(
             workspace,
@@ -149,7 +219,7 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
             initialPage = settingsPage,
             onCloud = {
                 settings = false
-                cloud = true
+                newChat(true)
             },
             onComputers = {
                 settings = false
@@ -167,7 +237,7 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
             initialPage = computers ?: "add",
             onCloud = {
                 computers = null
-                cloud = true
+                newChat(true)
             },
             onClose = {
                 computers = null
@@ -175,8 +245,19 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
                 workspace.resetSsh()
             },
         )
-    if (cloud) CloudSheet(workspace, openUri, onClose = { cloud = false })
-    if (diffs) DiffSheet(workspace) { diffs = false }
+    AccountDeletedAlert(workspace)
+    AIConsentHost(openUri)
+    // In the wide layout a chat opened from anywhere shows in the detail column: a Zapper's beside
+    // its overview, any other in place of a list's selection.
+    if (layout == ShellLayout.Regular)
+        LaunchedEffect(shell) {
+            snapshotFlow { workspace.pagerChat?.id }.drop(1).collect { id ->
+                if (id == null) return@collect
+                if (workspace.zappers.owner(id) != null) {
+                    if (shell.section != ShellSection.Zapper) shell.section = ShellSection.Zapper
+                } else if (shell.section.ownsDetail || shell.section == ShellSection.Zapper) shell.section = ShellSection.Chats
+            }
+        }
     LaunchedEffect(workspace.selectedSession?.id) {
         val id = workspace.selectedSession?.id
         if (id != null && id != workspace.restoredAtLaunch)
@@ -195,6 +276,7 @@ fun SmallIcon(icon: ImageVector, label: String, onClick: () -> Unit, enabled: Bo
 fun PaneHeader(
     title: String,
     subtitle: String? = null,
+    below: (@Composable () -> Unit)? = null,
     leading: @Composable () -> Unit = {},
     actions: @Composable RowScope.() -> Unit = {},
 ) {
@@ -217,6 +299,7 @@ fun PaneHeader(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            below?.invoke()
         }
         Box(Modifier.align(Alignment.CenterStart)) { leading() }
         Row(
@@ -244,21 +327,11 @@ internal fun ChatsPane(
     var viewMenu by remember { mutableStateOf(false) }
     var actions by remember { mutableStateOf(false) }
     var folded by rememberSaveable { mutableStateOf(listOf<String>()) }
+    // Groups showing every chat instead of the first few.
+    var expanded by rememberSaveable { mutableStateOf(listOf<String>()) }
+    // Each saved computer keeps its own connection, and its lists update themselves over it.
     LaunchedEffect(workspace.devices.toList(), workspace.computers.toList(), workspace.signedIn) {
-        // Returning to the list refreshes in place; only pulling shows the indicator.
-        workspace.refreshComputerInboxes(quiet = true)
-    }
-    // Keep previews and run status fresh while the list is on screen, easing off while it sits
-    // idle. Returning to the list or pulling to refresh starts the schedule over.
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(lifecycle, workspace.inboxRefreshing) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            var attempt = 0
-            while (true) {
-                kotlinx.coroutines.delay(PollSchedule.backoff(attempt++, 30_000, 60_000))
-                workspace.refreshComputerInboxes(quiet = true)
-            }
-        }
+        workspace.syncConnections()
     }
     val places = workspace.places
     val filter = workspace.activePlaceFilter
@@ -321,9 +394,10 @@ internal fun ChatsPane(
                                     workspace.loadArchivedChats()
                                 }
                                 MenuDivider()
-                                workspace
-                                    .chatRows()
-                                    .mapNotNull { it.projectName }
+                                // Named as their groups are, so repeated names read owner/repo.
+                                ChatList.groups(workspace.chatRows(), place = filter)
+                                    .filter { it.title != ChatList.NO_PROJECT }
+                                    .map { it.title }
                                     .distinct()
                                     .forEach { name ->
                                         MenuItem(
@@ -353,6 +427,12 @@ internal fun ChatsPane(
                     contentPadding = PaddingValues(top = 2.dp, bottom = 12.dp),
                 ) {
                     groups.forEach { group ->
+                        val page =
+                            group.page(
+                                folded = group.key in folded,
+                                expanded = group.key in expanded,
+                                keeping = groupSelection(workspace, group, showSelection),
+                            )
                         item(key = "group:${group.key}", contentType = "header") {
                             ProjectHeader(
                                 group.title,
@@ -365,17 +445,26 @@ internal fun ChatsPane(
                                 },
                             )
                         }
-                        items(
-                            if (group.key in folded) emptyList() else group.rows,
-                            key = { it.key },
-                            contentType = { "chat" },
-                        ) { row ->
+                        items(page.rows, key = { it.key }, contentType = { "chat" }) { row ->
                             if (row.archived)
                                 ArchivedChatRow(workspace, row, archive == ArchiveFilter.All)
+                            else if (row.placeKey == WorkspaceViewModel.CLOUD_PLACE)
+                                CloudChatListRow(workspace, row, showSelection && workspace.isOpen(row)) {
+                                    onOpen(row)
+                                }
                             else
                                 ChatListRow(row, showSelection && workspace.isOpen(row)) {
                                     onOpen(row)
                                 }
+                        }
+                        page.toggleTitle?.let { title ->
+                            item(key = "more:${group.key}", contentType = "more") {
+                                ShowMoreRow(title) {
+                                    expanded =
+                                        if (group.key in expanded) expanded - group.key
+                                        else expanded + group.key
+                                }
+                            }
                         }
                     }
                     if (groups.isEmpty())
@@ -410,6 +499,30 @@ internal fun ChatsPane(
                 }
             }
         }
+    }
+}
+
+/** The open chat's row in this group, kept visible when the group is cut short. */
+private fun groupSelection(workspace: WorkspaceViewModel, group: ChatGroup, showSelection: Boolean): String? =
+    if (!showSelection) null else group.rows.firstOrNull { workspace.isOpen(it) }?.key
+
+/** "Show 4 more" under a long project, or "Show less" once it's expanded. */
+@Composable
+private fun ShowMoreRow(title: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth()
+            .padding(horizontal = 8.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .heightIn(min = 40.dp)
+            .padding(start = 44.dp, end = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            title,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -569,10 +682,16 @@ private fun ProjectHeader(title: String, place: String?, folded: Boolean, toggle
 
 private val warning = Color(0xFFC98A1B)
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatListRow(row: ChatRow, selected: Boolean, onClick: () -> Unit) {
+internal fun ChatListRow(
+    row: ChatRow,
+    selected: Boolean,
+    onLongClick: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
     val label =
-        when (row.status) {
+        row.note ?: when (row.status) {
             ChatStatus.Working -> "Working…"
             ChatStatus.NeedsInput -> "Needs input"
             ChatStatus.Failed -> "Failed"
@@ -585,7 +704,12 @@ private fun ChatListRow(row: ChatRow, selected: Boolean, onClick: () -> Unit) {
             .background(
                 if (selected) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent
             )
-            .clickable(onClickLabel = "Open chat", onClick = onClick)
+            .combinedClickable(
+                onClickLabel = "Open chat",
+                onLongClickLabel = if (onLongClick != null) "Workspace actions" else null,
+                onLongClick = onLongClick,
+                onClick = onClick,
+            )
             .semantics(mergeDescendants = true) {
                 row.branch?.let { stateDescription = "Branch $it" }
             }
@@ -638,6 +762,88 @@ private fun ChatListRow(row: ChatRow, selected: Boolean, onClick: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
             )
+    }
+}
+
+/**
+ * A cloud chat in the list: an ordinary chat whose workspace can also be paused, woken or archived
+ * from its menu. An action whose outcome isn't known is repeated from here before anything else.
+ */
+@Composable
+private fun CloudChatListRow(workspace: WorkspaceViewModel, row: ChatRow, selected: Boolean, onOpen: () -> Unit) {
+    val chat = workspace.cloudChat(row)
+    var menu by remember { mutableStateOf(false) }
+    var confirming by remember { mutableStateOf<CloudWorkspaceAction?>(null) }
+    val busy = chat != null && chat.workspaceId in workspace.cloudRequestsBusy
+    val pending = chat?.let { workspace.pendingCloudActions[it.workspaceId] }
+    fun request(action: CloudWorkspaceAction) {
+        if (chat == null) return
+        if (action.stopsWork) confirming = action else workspace.requestCloudAction(chat, action)
+    }
+    Box {
+        ChatListRow(
+            row,
+            selected,
+            onLongClick = { if (chat != null && !busy) menu = true },
+        ) {
+            when {
+                busy -> Unit
+                pending != null -> request(pending)
+                else -> onOpen()
+            }
+        }
+        if (busy)
+            CircularProgressIndicator(
+                Modifier.align(Alignment.CenterStart).padding(start = 24.dp).size(12.dp),
+                strokeWidth = 1.5.dp,
+            )
+        ZuseMenu(menu, { menu = false }) {
+            if (pending != null)
+                MenuItem("Retry ${pending.title.lowercase()} request", Icons.Outlined.Refresh) {
+                    menu = false
+                    request(pending)
+                }
+            else
+                chat?.availableActions?.forEach { action ->
+                    MenuItem(
+                        action.title,
+                        when (action) {
+                            CloudWorkspaceAction.Pause -> Icons.Outlined.Pause
+                            CloudWorkspaceAction.Resume -> Icons.Outlined.PowerSettingsNew
+                            CloudWorkspaceAction.Archive -> Icons.Outlined.Archive
+                            CloudWorkspaceAction.Unarchive -> Icons.Outlined.Unarchive
+                        },
+                        destructive = action == CloudWorkspaceAction.Archive,
+                    ) {
+                        menu = false
+                        request(action)
+                    }
+                }
+        }
+    }
+    confirming?.let { action ->
+        AlertDialog(
+            onDismissRequest = { confirming = null },
+            title = { Text(if (action == CloudWorkspaceAction.Archive) "Archive cloud workspace?" else "Pause cloud workspace?") },
+            text = {
+                Text(
+                    if (action == CloudWorkspaceAction.Archive)
+                        "The workspace will stop and move to Archived. Available archives can be restored later."
+                    else "Active agent and terminal work may be interrupted. You can wake this workspace later."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirming = null
+                        chat?.let { workspace.requestCloudAction(it, action) }
+                    }
+                ) {
+                    Text(action.title, color = if (action == CloudWorkspaceAction.Archive) MaterialTheme.colorScheme.error else Color.Unspecified)
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirming = null }) { Text("Cancel") } },
+        )
     }
 }
 
@@ -727,10 +933,14 @@ private fun ConversationPane(
     onBack: () -> Unit,
     showBack: Boolean,
     onNewChat: () -> Unit,
-    onDiffs: () -> Unit,
+    /** Whether the Zapper's overview shows beside the chat; null where it can't. */
+    overview: Boolean? = null,
+    toggleOverview: () -> Unit = {},
 ) {
     val session = workspace.selectedSession
+    val chat = workspace.pagerChat
     var actions by remember { mutableStateOf(false) }
+    var pages by remember { mutableStateOf(false) }
     var renaming by remember(session?.id) { mutableStateOf(false) }
     var archiving by remember(session?.id) { mutableStateOf(false) }
     var chatTitle by remember(session?.id) { mutableStateOf(session?.title.orEmpty()) }
@@ -787,42 +997,22 @@ private fun ConversationPane(
                 }
             },
         )
-    val list = rememberLazyListState()
-    val scope = rememberCoroutineScope()
-    var follow by remember(session?.id) { mutableStateOf(true) }
-    val atBottom by remember {
-        derivedStateOf {
-            list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ==
-                list.layoutInfo.totalItemsCount - 1
-        }
-    }
-    val groups by remember {
-        derivedStateOf { TranscriptGroup.project(workspace.messages.toList()) }
-    }
     // A finished turn may have renamed the chat; refresh the list behind it quietly.
     LaunchedEffect(workspace.activeTurnId == null) {
         if (workspace.activeTurnId == null && session != null) {
-            workspace.refreshComputerInboxes(quiet = true)
+            workspace.listsMayHaveChanged()
             // Hosts name a chat shortly after its first reply.
             kotlinx.coroutines.delay(6_000)
-            workspace.refreshComputerInboxes(quiet = true)
+            workspace.listsMayHaveChanged()
         }
     }
-    val dragging by list.interactionSource.collectIsDraggedAsState()
-    LaunchedEffect(dragging, atBottom) { if (dragging) follow = atBottom }
-    LaunchedEffect(session?.id) {
-        if (workspace.messages.isNotEmpty())
-            list.scrollToItem(groups.lastIndex + if (workspace.olderSequence != null) 1 else 0)
+    // The chat's permissions, read when its menu opens; null where the computer has none.
+    var access by remember(session?.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(actions, session?.id) {
+        if (actions && session != null) access = workspace.currentAccess(session)
     }
-    LaunchedEffect(
-        workspace.messages.size,
-        workspace.messages.lastOrNull(),
-        workspace.pending.size,
-    ) {
-        withFrameNanos {}
-        if (follow && list.layoutInfo.totalItemsCount > 0)
-            list.scrollToItem(list.layoutInfo.totalItemsCount - 1)
-    }
+    // A thread opened on its Zapper's stack goes back to the Zapper.
+    BackHandler(workspace.zappers.returnsTo != null) { workspace.zappers.back() }
     Column(Modifier.fillMaxHeight().widthIn(max = 760.dp).fillMaxWidth()) {
         PaneHeader(
             session?.title ?: "Zuse",
@@ -837,11 +1027,30 @@ private fun ConversationPane(
                     .joinToString(" · ")
                     .ifEmpty { null }
             else null,
+            below =
+                if (chat != null) {
+                    {
+                        Box {
+                            val deck = workspace.panes.deck(chat.id)
+                            ChatPageDots(deck.pageIds.size, deck.focusIndex) { pages = true }
+                            ChatPagesMenu(workspace, chat, pages) { pages = false }
+                        }
+                    }
+                } else null,
             leading = {
-                if (showBack)
+                val under = workspace.zappers.returnsTo
+                if (under != null)
+                    SmallIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back to ${under.title}", { workspace.zappers.back() })
+                else if (showBack)
                     SmallIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back to chats", onBack)
             },
             actions = {
+                if (overview != null)
+                    SmallIcon(
+                        Icons.Outlined.VerticalSplit,
+                        if (overview) "Hide overview" else "Show overview",
+                        toggleOverview,
+                    )
                 Box {
                     SmallIcon(Icons.Outlined.MoreHoriz, "Chat actions", { actions = true })
                     ZuseMenu(actions, { actions = false }) {
@@ -854,12 +1063,14 @@ private fun ConversationPane(
                                     (BuildConfig.DEBUG && session?.id == "preview-session"),
                             onClick = onNewChat,
                         )
-                        if (session != null)
+                        if (chat != null)
                             MenuItem(
                                 "Review changes",
                                 Icons.Outlined.Difference,
                                 enabled = workspace.connected,
-                                onClick = onDiffs,
+                                onClick = {
+                                    workspace.panes.open(chat.id, ChatPaneKind.Changes, title = "Changes")
+                                },
                             )
                         if (workspace.source != null)
                             MenuItem(
@@ -887,6 +1098,22 @@ private fun ConversationPane(
                                 archiving = true
                             }
                         }
+                        val level = access
+                        if (session != null && level != null) {
+                            MenuDivider()
+                            MenuLabel("Permissions · new messages run under this")
+                            AccessLevel.choices(session.providerId).forEach { choice ->
+                                MenuItem(
+                                    AccessLevel.label(choice),
+                                    accessIcon(choice),
+                                    selected = choice == level,
+                                    enabled = workspace.connected,
+                                ) {
+                                    access = choice
+                                    workspace.setAccess(choice, session)
+                                }
+                            }
+                        }
                     }
                 }
             },
@@ -909,38 +1136,220 @@ private fun ConversationPane(
                     )
                 }
             }
-        } else {
+        } else if (chat != null) {
+            ChatPaneHost(workspace, chat, Modifier.weight(1f).fillMaxWidth()) { shown, front ->
+                key(shown.id) {
+                    if (front) LiveConversation(workspace, shown)
+                    else SessionSnapshot(workspace, shown)
+                }
+            }
+        }
+    }
+}
+
+/** About five screens of prose: quick to lay out, and more than a screen ahead. */
+private const val TRANSCRIPT_PAGE = 4_000
+
+/**
+ * The session in front: its live transcript, what it is waiting on, and the composer.
+ *
+ * The list is laid out from the bottom, so a chat opens on its latest message however tall the
+ * replies are, and rows added above (earlier messages) leave what the reader sees in place. Only the
+ * newest page is projected; another is added each time the reader nears the top.
+ */
+@Composable
+private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
+    val list = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    var follow by remember(session.id) { mutableStateOf(true) }
+    /** The first message shown once the reader has scrolled back or asked for more. */
+    var oldest by remember(session.id) { mutableStateOf<String?>(null) }
+    val atLatest by remember {
+        derivedStateOf {
+            list.firstVisibleItemIndex == 0 &&
+                list.firstVisibleItemScrollOffset <= with(density) { 60.dp.roundToPx() }
+        }
+    }
+    val start by remember {
+        derivedStateOf {
+            val all = workspace.messages
+            oldest?.let { id -> all.indexOfFirst { it.id == id }.takeIf { it >= 0 } }
+                ?: TranscriptTimeline.pageStart(all, all.size, TRANSCRIPT_PAGE)
+        }
+    }
+    val entries by remember {
+        derivedStateOf {
+            val all = workspace.messages.toList()
+            TranscriptTimeline.project(
+                all.subList(minOf(start, all.size), all.size),
+                running = workspace.activeTurnId != null,
+            )
+        }
+    }
+    val groups by remember {
+        derivedStateOf { entries.mapNotNull { (it as? TranscriptEntry.Group)?.group } }
+    }
+    val hasEarlier = start > 0 || workspace.olderSequence != null
+    fun showEarlier() {
+        val all = workspace.messages
+        if (start > 0) oldest = all[TranscriptTimeline.pageStart(all, start, TRANSCRIPT_PAGE)].id
+        else if (workspace.olderSequence != null && !workspace.paging) {
+            // What arrives waits above until it is asked for.
+            oldest = all.firstOrNull()?.id
+            workspace.loadOlder()
+        }
+    }
+    val dragging by list.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(dragging, atLatest) {
+        if (dragging) {
+            follow = atLatest
+            // What the reader is looking at stays shown as more arrives below.
+            if (oldest == null) oldest = workspace.messages.getOrNull(start)?.id
+        }
+    }
+    // A fling that comes to rest at the end follows the chat again.
+    LaunchedEffect(list.isScrollInProgress, atLatest) {
+        if (!list.isScrollInProgress && atLatest) follow = true
+    }
+    // Near the top, the next page comes in above.
+    val nearTop by remember {
+        derivedStateOf {
+            val last = list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            list.layoutInfo.totalItemsCount > 0 && last >= list.layoutInfo.totalItemsCount - 3
+        }
+    }
+    LaunchedEffect(nearTop, follow, start, workspace.paging) {
+        if (nearTop && !follow && hasEarlier && !workspace.paging) {
+            delay(150)
+            showEarlier()
+        }
+    }
+    LaunchedEffect(
+        workspace.messages.size,
+        workspace.messages.lastOrNull(),
+        workspace.pending.size,
+    ) {
+        withFrameNanos {}
+        if (follow && list.layoutInfo.totalItemsCount > 0) list.scrollToItem(0)
+    }
+    val surface = MaterialTheme.colorScheme.surface
+    Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f)) {
                 LazyColumn(
                     state = list,
                     modifier =
                         Modifier.fillMaxSize().semantics { contentDescription = "Chat transcript" },
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    reverseLayout = true,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Top),
                 ) {
-                    if (workspace.olderSequence != null)
-                        item(key = "older") {
-                            TextButton(
-                                onClick = { workspace.loadOlder() },
-                                enabled = !workspace.paging,
+                    // Laid out from the bottom: the newest rows come first.
+                    // A running activity line already says what's happening.
+                    if (
+                        workspace.activeTurnId != null &&
+                            groups.lastOrNull()?.let {
+                                if (it.agents) SubagentGroup(it, live = true).running
+                                else it.isActivity && it.hasRunningTool
+                            } != true
+                    )
+                        item("working") {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.semantics(mergeDescendants = true) {},
                             ) {
+                                CircularProgressIndicator(
+                                    Modifier.size(12.dp),
+                                    strokeWidth = 1.5.dp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                                 Text(
-                                    if (workspace.paging) "Loading history…"
-                                    else "Load earlier messages"
+                                    "Working…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }
                     items(
-                        groups,
+                        workspace.pending.asReversed(),
+                        key = { "pending:${it.id}" },
+                        contentType = { "pending" },
+                    ) { item ->
+                        PendingRow(workspace, item)
+                    }
+                    if (workspace.selectedSession?.id == session.id) {
+                        workspace.cloudLaunch?.takeIf { !it.progress.finished }?.let { launch ->
+                            item("launch-progress") { CloudStartupSteps(launch.progress, workspace::retryCloudStart) }
+                        }
+                        if (workspace.cloudThinking)
+                            item("launch-thinking") {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.semantics(mergeDescendants = true) {},
+                                ) {
+                                    CircularProgressIndicator(
+                                        Modifier.size(12.dp),
+                                        strokeWidth = 1.5.dp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        "Thinking…",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        // The first message went with the request; it shows until the chat has it.
+                        workspace.launchMessage?.let { prompt -> item("launch-message") { LaunchMessage(prompt) } }
+                    }
+                    val lastGroup = groups.lastOrNull()
+                    val lastUser = groups.indexOfLast { TranscriptTimeline.startsTurn(it.rows[0].message) }
+                    val turnStart = TranscriptTimeline.turnStart(groups)
+                    items(
+                        entries.asReversed(),
                         key = { it.id },
-                        contentType = { if (it.isActivity) "activity" else it.rows[0].message.kind },
-                    ) { group ->
+                        contentType = { entry ->
+                            when (entry) {
+                                is TranscriptEntry.Footer -> "footer"
+                                is TranscriptEntry.Group ->
+                                    entry.group.let {
+                                        if (it.agents) "agents"
+                                        else if (it.isActivity) "activity"
+                                        else it.rows[0].message.kind
+                                    }
+                            }
+                        },
+                    ) { entry ->
+                        if (entry is TranscriptEntry.Footer) {
+                            val panes = LocalChatPanes.current
+                            TurnFooterRow(
+                                entry.footer,
+                                openChanges =
+                                    if (workspace.connected && panes != null)
+                                        { -> panes.open(ChatPaneKind.Changes, title = "Changes") }
+                                    else null,
+                            )
+                            return@items
+                        }
+                        val group = (entry as TranscriptEntry.Group).group
+                        if (group.agents) {
+                            AgentsView(
+                                group,
+                                live = workspace.activeTurnId != null && groups.indexOf(group) > lastUser,
+                                client = workspace.paneClient.takeIf { workspace.connected },
+                            )
+                            return@items
+                        }
                         if (group.isActivity) {
                             ToolActivityGroup(
                                 group,
                                 live =
                                     group.hasRunningTool ||
-                                        (workspace.activeTurnId != null && group == groups.last()),
+                                        (workspace.activeTurnId != null && group == lastGroup),
+                                client = workspace.paneClient,
+                                since = turnStart.takeIf { groups.indexOf(group) > lastUser },
                             )
                             return@items
                         }
@@ -961,52 +1370,257 @@ private fun ConversationPane(
                             },
                         )
                     }
-                    items(
-                        workspace.pending,
-                        key = { "pending:${it.id}" },
-                        contentType = { "pending" },
-                    ) { item ->
-                        PendingRow(workspace, item)
-                    }
-                    // A running activity line already says what's happening.
-                    if (
-                        workspace.activeTurnId != null &&
-                            groups.lastOrNull()?.let { it.isActivity && it.hasRunningTool } != true
-                    )
-                        item("working") {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.semantics(mergeDescendants = true) {},
+                    if (hasEarlier)
+                        item(key = "older") {
+                            // The spinner takes the text's place, so the messages below don't move.
+                            Box(
+                                Modifier.fillMaxWidth().height(40.dp),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                CircularProgressIndicator(
-                                    Modifier.size(12.dp),
-                                    strokeWidth = 1.5.dp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    "Working…",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                                if (workspace.paging)
+                                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                else
+                                    TextButton(onClick = ::showEarlier) {
+                                        Text(
+                                            "Show earlier messages",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                             }
                         }
                 }
-                if (!atBottom && workspace.messages.isNotEmpty())
-                    FilledTonalIconButton(
+                // A Zapper's conversation with nothing in it yet says the Zapper is ready.
+                val coordinator = workspace.zappers.coordinating(session.id)
+                if (
+                    coordinator != null &&
+                        workspace.synced &&
+                        workspace.messages.isEmpty() &&
+                        workspace.pending.isEmpty() &&
+                        workspace.activeTurnId == null
+                )
+                    ZapperChatEmpty(coordinator, Modifier.align(Alignment.Center))
+                // Messages dissolve into the header and toward the composer.
+                Box(
+                    Modifier.align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(24.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(surface.copy(alpha = .92f), surface.copy(alpha = .74f), surface.copy(alpha = 0f))
+                            )
+                        )
+                )
+                Box(
+                    Modifier.align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(28.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(surface.copy(alpha = 0f), surface.copy(alpha = .72f), surface.copy(alpha = .85f))
+                            )
+                        )
+                )
+                // Only once the reader has scrolled away from the latest message.
+                androidx.compose.animation.AnimatedVisibility(
+                    !follow && !atLatest && entries.isNotEmpty(),
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
+                    enter = fadeIn() + scaleIn(initialScale = .85f),
+                    exit = fadeOut() + scaleOut(targetScale = .85f),
+                ) {
+                    Surface(
                         onClick = {
                             follow = true
-                            scope.launch {
-                                list.animateScrollToItem(list.layoutInfo.totalItemsCount - 1)
-                            }
+                            scope.launch { list.animateScrollToItem(0) }
                         },
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp),
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shadowElevation = 4.dp,
+                        modifier = Modifier.size(40.dp),
                     ) {
-                        Icon(Icons.Outlined.ArrowDownward, "Jump to latest")
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Outlined.ArrowDownward, "Scroll to latest message", Modifier.size(18.dp))
+                        }
                     }
+                }
             }
             InteractionBar(workspace)
+            QueuedMessages(workspace)
             Composer(workspace)
+    }
+}
+
+/** How a settled turn ends: the files it changed, then quiet actions and how long it took. */
+@Composable
+private fun TurnFooterRow(footer: TurnFooter, openChanges: (() -> Unit)?) {
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (footer.changes.isNotEmpty()) TurnChangesCard(footer, openChanges)
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.offset(x = if (footer.text.isEmpty()) 0.dp else (-8).dp)) {
+            if (footer.text.isNotEmpty()) {
+                var copied by remember { mutableStateOf(false) }
+                LaunchedEffect(copied) {
+                    if (copied) {
+                        delay(1_500)
+                        copied = false
+                    }
+                }
+                IconButton(
+                    onClick = {
+                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(footer.text))
+                        copied = true
+                    },
+                    modifier = Modifier.size(30.dp),
+                ) {
+                    Icon(
+                        if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                        if (copied) "Copied" else "Copy reply",
+                        Modifier.size(13.dp),
+                        tint = muted.copy(alpha = .7f),
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        val send =
+                            android.content.Intent(android.content.Intent.ACTION_SEND)
+                                .setType("text/plain")
+                                .putExtra(android.content.Intent.EXTRA_TEXT, footer.text)
+                        context.startActivity(android.content.Intent.createChooser(send, null))
+                    },
+                    modifier = Modifier.size(30.dp),
+                ) {
+                    Icon(Icons.Outlined.Share, "Share reply", Modifier.size(13.dp), tint = muted.copy(alpha = .7f))
+                }
+            }
+            val time =
+                footer.finishedAt?.let {
+                    android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(it))
+                }
+            val meta = listOfNotNull(footer.worked, time).joinToString(" · ")
+            if (meta.isNotEmpty())
+                Text(
+                    meta,
+                    Modifier.padding(start = if (footer.text.isEmpty()) 0.dp else 4.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = muted,
+                    maxLines = 1,
+                )
+        }
+    }
+}
+
+/** "calc.py  +5 −1" or "3 files changed  +12 −4", opening the computer's changes. */
+@Composable
+private fun TurnChangesCard(footer: TurnFooter, open: (() -> Unit)?) {
+    val listLimit = 4
+    val many = footer.changes.size > 1
+    val title =
+        if (many) "${footer.changes.size} files changed"
+        else ToolPresentation.fileName(footer.changes[0].path)
+    Surface(
+        onClick = { open?.invoke() },
+        enabled = open != null,
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.onSurface.copy(alpha = .045f),
+        modifier =
+            (if (many) Modifier.widthIn(max = 420.dp).fillMaxWidth() else Modifier).semantics(mergeDescendants = true) {
+                contentDescription = "$title, ${footer.additions} lines added, ${footer.deletions} removed"
+            },
+    ) {
+        Column {
+            Row(
+                Modifier.heightIn(min = 34.dp).padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Outlined.Description, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    title,
+                    Modifier.weight(1f, fill = false),
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.MiddleEllipsis,
+                )
+                PullRequestLineCounts(footer.additions, footer.deletions)
+                if (open != null) {
+                    if (many) Spacer(Modifier.weight(1f))
+                    Icon(
+                        Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                        null,
+                        Modifier.size(14.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f),
+                    )
+                }
+            }
+            if (many) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+                    footer.changes.take(listLimit).forEach { change ->
+                        Row(Modifier.heightIn(min = 26.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                ToolPresentation.fileName(change.path),
+                                Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.MiddleEllipsis,
+                            )
+                            PullRequestLineCounts(change.additions, change.deletions, 11.5.sp)
+                        }
+                    }
+                    if (footer.changes.size > listLimit)
+                        Text(
+                            "${footer.changes.size - listLimit} more",
+                            Modifier.heightIn(min = 24.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .7f),
+                        )
+                }
+            }
+        }
+    }
+}
+
+/** A session beside the one in front: what it showed last, until it comes to the front. */
+@Composable
+private fun SessionSnapshot(workspace: WorkspaceViewModel, session: Session) {
+    LaunchedEffect(session.id) { workspace.loadSessionPage(session.id) }
+    val messages = workspace.sessionPages[session.id].orEmpty()
+    val entries = remember(messages) { TranscriptTimeline.project(messages) }
+    if (entries.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text(
+                session.title.ifBlank { "New session" },
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        return
+    }
+    // Laid out from the bottom, so it shows the end of the conversation.
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        reverseLayout = true,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Top),
+        userScrollEnabled = false,
+    ) {
+        items(entries.asReversed(), key = { it.id }) { entry ->
+            when (entry) {
+                is TranscriptEntry.Footer -> TurnFooterRow(entry.footer, openChanges = null)
+                is TranscriptEntry.Group -> {
+                    val group = entry.group
+                    when {
+                        group.agents -> AgentsView(group, live = false, client = null)
+                        group.isActivity -> ToolActivityGroup(group, live = false)
+                        else -> MessageRow(group.rows[0].message)
+                    }
+                }
+            }
         }
     }
 }
@@ -1032,6 +1646,7 @@ private fun PendingRow(workspace: WorkspaceViewModel, item: PendingMessage) {
             when {
                 rejected != null -> "Not sent · $rejected"
                 item.attempted -> "Delivery unconfirmed. Check the reply before sending again."
+                item.followUp -> "Waiting to queue for after this turn"
                 else -> "Waiting to send"
             },
             Modifier.padding(top = 4.dp, end = 4.dp),
@@ -1183,6 +1798,59 @@ private fun ArchivedChatRow(workspace: WorkspaceViewModel, row: ChatRow, tagged:
                 workspace.restoreChat(row, open = true)
             }
             MenuItem("Restore", Icons.Outlined.Restore) { workspace.restoreChat(row, open = false) }
+        }
+    }
+}
+
+fun accessIcon(level: String): androidx.compose.ui.graphics.vector.ImageVector =
+    when (level) {
+        AccessLevel.AUTOMATIC -> Icons.Outlined.Verified
+        AccessLevel.FULL -> Icons.Outlined.Bolt
+        else -> Icons.Outlined.PanTool
+    }
+
+/** A new cloud chat's first message, sent with the request that started it. */
+@Composable
+private fun LaunchMessage(text: String) {
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopEnd) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = userMessageFill,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.widthIn(max = 520.dp),
+        ) {
+            Text(
+                text,
+                Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+    }
+}
+
+/** Under a new cloud chat's first message: its machine, then its agent, and a retry if it stopped. */
+@Composable
+private fun CloudStartupSteps(progress: CloudStartupProgress, onRetry: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        progress.steps.forEach { step ->
+            ProgressStep(
+                step.title,
+                null,
+                when (step.state) {
+                    CloudStartupProgress.StepState.Done -> StepState.Done
+                    CloudStartupProgress.StepState.Active ->
+                        if (progress.failure == null) StepState.Active else StepState.Failed
+                    CloudStartupProgress.StepState.Pending -> StepState.Pending
+                    CloudStartupProgress.StepState.Failed -> StepState.Failed
+                },
+            )
+        }
+        progress.failure?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (progress.retry != null) FilledTonalButton(onRetry) { Text("Try again") }
         }
     }
 }

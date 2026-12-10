@@ -806,12 +806,23 @@ impl RuntimeControl {
             } else {
                 &policy.agent
             };
-            if requested != initial || shared_edit {
+            let personal_only =
+                zuse_protocol::cloud_computers::AgentId::personal_only_id(requested);
+            if requested != initial || shared_edit || personal_only {
                 let binding = self.bind_task_agent_tx(tx, row, requested).await?;
                 if shared_edit && binding.is_none() {
                     return Err(ApiError::forbidden(
                         "workspace_model_connection_required_for_shared_edit",
                     ));
+                }
+                // A personal-only login (Antigravity) runs only its owner's
+                // turns, even in a chat shared with edit access.
+                if personal_only
+                    && binding
+                        .as_ref()
+                        .is_none_or(|binding| binding.owner_id != access.actor.account_id)
+                {
+                    return Err(ApiError::forbidden("agent_connection_personal_only"));
                 }
             }
         } else if !assets.is_empty() {

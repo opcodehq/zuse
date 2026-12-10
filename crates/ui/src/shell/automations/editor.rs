@@ -1476,7 +1476,7 @@ impl Shell {
                 .computer_sources(cx)
                 .into_iter()
                 .find(|source| source.key == key)
-                .map(|source| source.state)
+                .map(|source| source.data.client(cx))
                 .unwrap_or_else(|| self.state.clone()),
             _ => self.state.clone(),
         };

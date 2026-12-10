@@ -544,6 +544,7 @@ impl WorkspaceView {
                     "claude" => "Claude",
                     "codex" => "Codex",
                     "grok" => "Grok",
+                    "antigravity" => "Antigravity",
                     _ => "Coding agent",
                 };
                 let selected = self.cloud.connections.iter().find(|row| {

@@ -810,6 +810,13 @@ impl EngineHandle {
         }
     }
 
+    /// A test engine that reports `capabilities`.
+    #[cfg(test)]
+    pub(crate) fn with_test_capabilities(mut self, capabilities: &[&str]) -> Self {
+        self.engine_info.capabilities = capabilities.iter().map(|c| (*c).to_owned()).collect();
+        self
+    }
+
     pub(crate) fn retry_connection(&self) -> bool {
         self.inner.retry_connection()
     }
@@ -1138,6 +1145,10 @@ pub struct AppState {
     /// current by a live connection, once it is not (see
     /// `crate::computers::Freshness`). Losing the connection keeps them.
     pub(crate) cached_as_of: Option<DateTime<Utc>>,
+    /// What this window calls the computer this state belongs to, for one
+    /// that is not this computer. Names its own device until the device
+    /// list says otherwise (an offline computer may never send it).
+    pub(crate) computer_label: Option<String>,
     pub devices: Vec<Device>,
     pub project_creations: HashMap<String, Vec<zuse_protocol::project_creation::ProjectCreation>>,
     project_creation_watches: HashMap<String, Task<()>>,
@@ -1428,6 +1439,7 @@ impl AppState {
             cloud_watches: None,
             local_engine_observation: None,
             cached_as_of: None,
+            computer_label: None,
             devices: Vec::new(),
             project_creations: HashMap::new(),
             project_creation_watches: HashMap::new(),
@@ -3637,6 +3649,11 @@ impl AppState {
             .iter()
             .find(|d| d.id == device_id)
             .map(|d| d.name.as_str())
+            .or_else(|| {
+                (self.local_device_id.as_deref() == Some(device_id))
+                    .then_some(self.computer_label.as_deref())
+                    .flatten()
+            })
     }
 
     /// Host-presence check: is this device's 15s presence heartbeat fresh?
@@ -6352,22 +6369,27 @@ mod tests {
         let a = a.expect("first viewport boots");
         let b = b.expect("second viewport boots");
 
-        let modes = [a.mode(), b.mode()];
+        let owner = embedded_owners()
+            .lock()
+            .unwrap()
+            .get(&port)
+            .cloned()
+            .expect("one viewport owns the embedded engine");
+        let embeds = |handle: &EngineHandle| {
+            std::ptr::addr_eq(Arc::as_ptr(&handle.inner), Arc::as_ptr(&owner))
+        };
         assert_eq!(
-            modes
-                .iter()
-                .filter(|mode| **mode == EngineMode::InProcess)
-                .count(),
+            [&a, &b].into_iter().filter(|handle| embeds(handle)).count(),
             1,
-            "exactly one viewport embeds: {modes:?}"
+            "exactly one viewport embeds"
         );
+        drop(owner);
+        // The other attaches over IPC. Its engine still lives in this
+        // process, so it reports in-process and an app quit (not a remote
+        // stop) is what restarts it.
         assert_eq!(
-            modes
-                .iter()
-                .filter(|mode| matches!(mode, EngineMode::Remote { .. }))
-                .count(),
-            1,
-            "the other attaches over IPC: {modes:?}"
+            [a.mode(), b.mode()],
+            [EngineMode::InProcess, EngineMode::InProcess]
         );
 
         for handle in [&a, &b] {

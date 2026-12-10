@@ -6867,8 +6867,17 @@ pub struct Composer {
     /// visible trace of a failed send (2026-08-19).
     failure_key: Option<String>,
     /// A message sent while its computer was offline: it stays in the editor
-    /// and sends when the computer is back, unless edited or cancelled.
+    /// and sends when the computer is back, unless edited or cancelled. On
+    /// another computer's conversation an existing chat's held message is
+    /// kept by that computer's source instead (see [`Self::held_in`]).
     pub(crate) held_send: Option<HeldSend>,
+    /// Another computer's source, for this composer of its conversation:
+    /// messages held for an existing chat are kept there, per `ChatRef`, and
+    /// go when the computer is back even if the chat was left.
+    held_in: Option<(
+        Entity<crate::computers::RemoteComputerSource>,
+        gpui::Subscription,
+    )>,
     /// Files a cloud draft left out at its limit: the draft, the quiet note
     /// its tray shows, and how many files it held then (the note goes once
     /// that changes).
@@ -7546,6 +7555,11 @@ impl Composer {
         }
     }
 
+    /// The state this composer reads and sends through: its computer's.
+    pub(crate) fn state_entity(&self) -> Entity<AppState> {
+        self.state.clone()
+    }
+
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         cx.on_release(|this, cx| {
             this.input.update(cx, |input, _| input.cancel_dictation());
@@ -7705,7 +7719,7 @@ impl Composer {
             }
         });
         let current_key = state.read(cx).selected_chat.clone().unwrap_or_default();
-        let profile_scope = Self::state_profile_scope(state.read(cx));
+        let profile_scope = Self::state_profile_scope(state.read(cx)).unwrap_or_default();
         let mut composer = Self {
             profile_scope,
             profile_epoch: 0,
@@ -7759,6 +7773,7 @@ impl Composer {
             answered_requests: HashSet::new(),
             failure_key: None,
             held_send: None,
+            held_in: None,
             attachment_limit_note: None,
             action_task: None,
             answers_in_flight: HashMap::new(),
@@ -10072,31 +10087,33 @@ impl Composer {
         }
     }
 
-    fn state_profile_scope(state: &AppState) -> String {
+    /// The profile the composer's drafts belong to, or `None` while no engine
+    /// is attached. Connecting, reconnecting or replacing a connection to the
+    /// same profile is not a switch: drafts and sends in flight stay put.
+    fn state_profile_scope(state: &AppState) -> Option<String> {
         if state.workspace_content_revoked {
-            return format!(
+            return Some(format!(
                 "content-revoked:{:?}",
                 state.engine().and_then(|engine| engine.profile_id())
-            );
+            ));
         }
-        if let Some(profile) = state.engine().and_then(|engine| engine.profile_id()) {
-            return format!("profile:{profile}");
-        }
-        // Older local engines have no account profile. Separate connections while
-        // preserving historical offline/local operation.
-        format!(
-            "legacy:{:?}:{:?}:{}",
-            state.cloud_user_id(),
-            state.cloud_organization_id(),
-            state
-                .engine()
-                .map(|engine| engine.client() as *const _ as usize)
-                .unwrap_or(0)
-        )
+        let engine = state.engine()?;
+        Some(match engine.profile_id() {
+            Some(profile) => format!("profile:{profile}"),
+            // Older engines have no account profile. Their chats don't depend
+            // on the signed-in account, and cloud drafts already leave with
+            // the account they were written under (`drop_revoked_canvas_scope`).
+            None => "legacy".to_owned(),
+        })
     }
 
     fn switch_profile_scope(&mut self, scope: String, cx: &mut Context<Self>) {
         if self.profile_scope == scope {
+            return;
+        }
+        // The first profile adopts what was written before any engine attached.
+        if self.profile_scope.is_empty() {
+            self.profile_scope = scope;
             return;
         }
         self.close_list(true, cx);
@@ -10200,8 +10217,9 @@ impl Composer {
     }
 
     fn on_state_changed(&mut self, cx: &mut Context<Self>) {
-        let scope = Self::state_profile_scope(self.state.read(cx));
-        self.switch_profile_scope(scope, cx);
+        if let Some(scope) = Self::state_profile_scope(self.state.read(cx)) {
+            self.switch_profile_scope(scope, cx);
+        }
         self.drop_revoked_canvas_scope(cx);
         let notice = self.state.read(cx).configuration_notice();
         if notice != self.configuration_notice_seen {
@@ -10300,6 +10318,7 @@ impl Composer {
                     .unsent_draft()
                     .map(str::to_owned)
                     .unwrap_or_else(|| self.input.read(cx).text().to_string());
+                self.drop_edited_held(&old_text, cx);
                 self.drafts.swap(&self.current_key, old_text, &key)
             } else {
                 self.drafts.text(&key).to_owned()
@@ -10432,10 +10451,24 @@ impl Composer {
     /// The held message, while it is still what the editor holds for the
     /// draft in front. An edit or another chat lets it go back to a plain
     /// draft.
-    pub(crate) fn pending_held_send(&self, cx: &App) -> Option<&HeldSend> {
-        self.held_send
+    pub(crate) fn pending_held_send(&self, cx: &App) -> Option<HeldSend> {
+        let text = self.input.read(cx).text();
+        if let Some(held) = self
+            .held_send
             .as_ref()
-            .filter(|held| held.key == self.current_key && self.input.read(cx).text() == held.text)
+            .filter(|held| held.key == self.current_key && text == held.text)
+        {
+            return Some(held.clone());
+        }
+        let (source, _) = self.held_in.as_ref()?;
+        source
+            .read(cx)
+            .held(&self.current_key)
+            .filter(|held| held.text == text)
+            .map(|held| HeldSend {
+                key: self.current_key.clone(),
+                text: held.text.clone(),
+            })
     }
 
     /// Don't send the held message when the computer is back; it stays as a
@@ -10444,12 +10477,100 @@ impl Composer {
         if self.held_send.take().is_some() {
             cx.notify();
         }
+        if let Some((source, _)) = self.held_in.as_ref() {
+            let source = source.clone();
+            let key = self.current_key.clone();
+            source.update(cx, |source, cx| source.cancel_held(&key, cx));
+        }
+    }
+
+    /// The text saved as `key`'s draft while it is not in the editor.
+    #[cfg(test)]
+    pub(crate) fn saved_draft_text(&self, key: &str) -> &str {
+        self.drafts.text(key)
+    }
+
+    /// Keep this conversation's held messages in another computer's
+    /// `source`, so each goes once that computer is back, whichever chat is
+    /// open by then.
+    pub(crate) fn hold_sends_in(
+        &mut self,
+        source: Entity<crate::computers::RemoteComputerSource>,
+        cx: &mut Context<Self>,
+    ) {
+        let events = cx.subscribe(
+            &source,
+            |this: &mut Self, _, event: &crate::computers::HeldEvent, cx| {
+                this.on_held_event(event, cx)
+            },
+        );
+        self.held_in = Some((source, events));
+    }
+
+    /// The source sent (or could not send) a message held for a chat that
+    /// was not open: its draft goes, or the failure shows under it.
+    fn on_held_event(&mut self, event: &crate::computers::HeldEvent, cx: &mut Context<Self>) {
+        match event {
+            crate::computers::HeldEvent::Sent { chat, text } => {
+                if self.current_key == chat.chat {
+                    if self.input.read(cx).text() == text.as_str() {
+                        self.input.update(cx, |input, cx| input.set_text("", cx));
+                    }
+                } else if self.drafts.text(&chat.chat) == text.as_str() {
+                    self.drafts.save_text(&chat.chat, String::new());
+                }
+            }
+            crate::computers::HeldEvent::Failed { chat, error, .. } => {
+                self.failure = Some(error.clone().into());
+                self.failure_key = Some(chat.chat.clone());
+            }
+        }
+        cx.notify();
+    }
+
+    /// Hold the editor's message for its chat in another computer's source;
+    /// false when it stays held here (no source, the new-chat canvas, or a
+    /// draft with files the chat's queue cannot carry).
+    pub(crate) fn hold_in_source(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(source) = self.held_in.as_ref().map(|(source, _)| source.clone()) else {
+            return false;
+        };
+        let chat = self.state.read(cx).selected_chat.clone();
+        if chat.as_deref() != Some(self.current_key.as_str())
+            || self.current_key.is_empty()
+            || !self.staged().is_empty()
+            || !self.staged_appshots().is_empty()
+            || self.staged_note_count(cx) > 0
+        {
+            return false;
+        }
+        let key = self.current_key.clone();
+        let text = self.input.read(cx).text().to_owned();
+        source.update(cx, |source, cx| source.hold(key, text, cx));
+        true
+    }
+
+    /// The held message of the chat leaving the editor goes back to a plain
+    /// draft if it was edited.
+    fn drop_edited_held(&mut self, leaving_text: &str, cx: &mut Context<Self>) {
+        let Some(source) = self.held_in.as_ref().map(|(source, _)| source.clone()) else {
+            return;
+        };
+        let key = self.current_key.clone();
+        let edited = source
+            .read(cx)
+            .held(&key)
+            .is_some_and(|held| held.text != leaving_text);
+        if edited {
+            source.update(cx, |source, cx| source.cancel_held(&key, cx));
+        }
     }
 
     /// The computer is back: send the message held for it, as if Send were
     /// pressed now. Nothing goes if it was edited, cancelled or moved away
     /// from.
     fn release_held_send(&mut self, cx: &mut Context<Self>) {
+        self.release_source_held(cx);
         if self.held_send.is_none() {
             return;
         }
@@ -10460,11 +10581,52 @@ impl Composer {
         if !back {
             return;
         }
+        // Back, but its chat's configuration is still being read again:
+        // keep holding until the message can go as written.
+        if self.pending_held_send(cx).is_some() && self.send_block(cx) == Some(None) {
+            return;
+        }
         let pending = self.pending_held_send(cx).is_some();
         self.held_send = None;
         if pending {
             self.submit_with(SubmitIntent::Enter, cx);
         }
+        cx.notify();
+    }
+
+    /// The open chat's message held in another computer's source goes from
+    /// here, as Send, once that computer is back and the chat's
+    /// configuration is read again. Edited meanwhile, it stays a draft.
+    fn release_source_held(&mut self, cx: &mut Context<Self>) {
+        let Some(source) = self.held_in.as_ref().map(|(source, _)| source.clone()) else {
+            return;
+        };
+        let key = self.current_key.clone();
+        let (held, back, open) = {
+            let source = source.read(cx);
+            (
+                source.held(&key).cloned(),
+                source.back(cx),
+                source.open_chat().is_some_and(|chat| chat.chat == key),
+            )
+        };
+        let Some(held) = held else {
+            return;
+        };
+        if !back || !open {
+            return;
+        }
+        if self.input.read(cx).text() != held.text {
+            source.update(cx, |source, cx| source.cancel_held(&key, cx));
+            return;
+        }
+        if self.send_block(cx) == Some(None) {
+            return;
+        }
+        source.update(cx, |source, cx| {
+            source.take_held(&key, cx);
+        });
+        self.submit_with(SubmitIntent::Enter, cx);
         cx.notify();
     }
 
@@ -10478,14 +10640,17 @@ impl Composer {
                     && state.chat_host_supports(chat, capability)
             })
         };
+        // An offline computer's chat keeps its draft: nothing sends until the
+        // computer is back, even over a reconnecting engine. The message is
+        // held, and what it needs from the computer (the chat's confirmed
+        // access, its references support) is checked again when it goes.
+        let offline = state.computer_offline();
         Target::Engine {
             new: chat.is_none(),
             archived: state.selected_chat_row().is_some_and(|chat| chat.archived),
-            access_unconfirmed: self.permission_blocked(cx),
-            references: self.reference_delivery_supported(cx),
-            // An offline computer's chat keeps its draft: nothing sends
-            // until the computer is back, even over a reconnecting engine.
-            connected: engine.is_some() && !state.computer_offline(),
+            access_unconfirmed: !offline && self.permission_blocked(cx),
+            references: offline || self.reference_delivery_supported(cx),
+            connected: engine.is_some() && !offline,
             queues: queues(capabilities::MESSAGE_QUEUE_V1),
             queues_files: queues(capabilities::MESSAGE_QUEUE_ATTACHMENTS_V1),
         }
@@ -10554,7 +10719,12 @@ impl Composer {
         // A cloud task needs no configuration read from its (perhaps sleeping)
         // computer, but an access change still saving must land first, or the
         // message could carry the previous mode.
-        if state.configuration_blocked()
+        // An offline computer's chat holds the message instead: losing the
+        // connection drops the chat's confirmed configuration, and it is read
+        // again before the held message goes (see `release_held_send`).
+        let held_offline = state.computer_offline() && !self.native_cloud_task();
+        if !held_offline
+            && state.configuration_blocked()
             && (!self.native_cloud_task() || state.configuration_write_unsettled())
         {
             return Some(None);
@@ -10759,6 +10929,12 @@ impl Composer {
     }
 
     fn on_submit(&mut self, cx: &mut Context<Self>) {
+        self.submit_with(SubmitIntent::Enter, cx);
+    }
+
+    /// Press Send, as Enter does.
+    #[cfg(test)]
+    pub(crate) fn submit_for_test(&mut self, cx: &mut Context<Self>) {
         self.submit_with(SubmitIntent::Enter, cx);
     }
 
@@ -15464,9 +15640,16 @@ mod tests {
             .find(|f| f.method.as_deref() == Some(methods::QUEUE_COMMAND))
             .unwrap();
         let request = &run.params["command"]["request"];
-        for field in ["harness", "model", "reasoning", "modelOptions"] {
+        for field in ["harness", "model", "reasoning"] {
             assert_eq!(request[field], create.params["config"][field], "{field}");
         }
+        // A chat config leaves out empty model options (#727); the run
+        // request always carries them, so absent means none.
+        let config_options = match &create.params["config"]["modelOptions"] {
+            serde_json::Value::Null => serde_json::json!({}),
+            options => options.clone(),
+        };
+        assert_eq!(request["modelOptions"], config_options, "modelOptions");
         assert_eq!(request["cwd"], "/tmp/main");
         assert_eq!(request["resume"], serde_json::Value::Null);
         assert!(!after.iter().any(|f| f.params["op"] == "createChat"));

@@ -1,0 +1,198 @@
+---
+title: "Best Claude Code GUI in 2026: the official desktop app and 9 alternatives"
+seoTitle: "Best Claude Code GUI: Desktop App and Alternatives"
+description: "Claude Code GUIs compared: Anthropic's desktop app, VS Code, JetBrains and web, plus Zuse, Conductor, T3 Code, Orca, Nimbalyst, Paradev, CloudCLI, Zed and opcode. Updated 9 Dec 2026."
+date: "2026-12-09"
+category: "Guide"
+related: ["git-worktrees-for-every-chat", "run-cloud-coding-agents-on-your-claude-chatgpt-plan", "conductor-alternative"]
+timeToRead: "14 min read"
+authorName: "Zuse team"
+authorRole: "Product and engineering"
+authorAvatar: "/app-icon.png"
+labels: [{ name: "Comparison", hex: "#c9f34e" }]
+faq:
+  - q: "Does Claude Code have an official GUI?"
+    a: "Yes. The Claude desktop app has a Code tab that runs Claude Code with parallel sessions, Git worktrees, a diff view, a terminal, a browser preview and cloud sessions. It ships for macOS and Windows, with a Linux beta for Ubuntu and Debian. Anthropic also makes VS Code and JetBrains extensions and a web version at claude.ai/code."
+  - q: "Is the Claude Code desktop app free?"
+    a: "The app is free to download, but its Code tab needs a paid Claude plan: Pro, Max, Ultra, Team or Enterprise. The Free plan does not include Claude Code. Pro was $20 a month billed monthly, or $17 a month billed annually, when we checked on 9 December 2026."
+  - q: "Can I use my Claude Pro or Max subscription with a third-party Claude Code GUI?"
+    a: "With most of them, yes: GUIs such as Zuse, Conductor, T3 Code and Orca start the official claude CLI on your computer, and that CLI uses whatever login you gave it. Anthropic's terms forbid apps that offer their own Claude.ai login or collect your Claude credentials, so sign in through Claude Code itself and avoid any tool that asks for your Claude password or session cookie."
+  - q: "Is using a Claude Code GUI against Anthropic's terms?"
+    a: "Anthropic's legal page says signing in to the unmodified Claude Code binary with your own subscription is fine, and that plan limits assume ordinary individual use. What it prohibits is third-party developers offering Claude.ai login or routing requests through your plan on your behalf. A GUI that drives your own installed claude CLI with your own login fits the first case; we are not lawyers, so use an API key if your company needs a definite answer."
+  - q: "Does the Claude Code desktop app work on Linux?"
+    a: "In beta. Anthropic's Linux build installs with apt on Ubuntu 22.04+ or Debian 12+, x86_64 or arm64; Fedora and Arch users are told to use the CLI. Computer use is not available in the Linux app yet. Zuse, T3 Code, Orca, Nimbalyst, Zed and opcode also run on Linux."
+  - q: "Does the Claude Code desktop app work on Windows?"
+    a: "Yes, on x64, and on ARM64 with a separate installer for Windows 10. It can also run sessions inside a WSL 2 distribution. Conductor is the main third-party Claude Code GUI that is still Mac-only, and Paradev's desktop app does not support Windows yet."
+  - q: "Do hooks and slash commands work in a Claude Code GUI?"
+    a: "Mostly. Anthropic's desktop app reads the same CLAUDE.md, settings, hooks, skills and MCP files as the CLI, but commands that open an interactive terminal panel, such as /permissions, reply that they are not available. GUIs built on Claude Code's headless mode or the Agent SDK have the same limit, and several GitHub issues in 2026 reported hooks not firing in the desktop app, so test the hooks you depend on."
+  - q: "What is the best free Claude Code GUI?"
+    a: "If you only use Claude, Anthropic's desktop app costs nothing beyond the plan you already need for Claude Code. For a free, open-source app that also runs Codex and other agents, look at T3 Code, Orca, Nimbalyst or Zuse (local use is free during its beta)."
+  - q: "Can I use Claude Code from my phone?"
+    a: "Yes. The Claude app for iOS and Android has a Code tab for cloud sessions, and Remote Control lets you continue a session that runs on your own computer from the app or claude.ai/code. Remote Control needs a Claude plan; API keys are not supported. T3 Code, Orca, Nimbalyst and CloudCLI also have phone access to agents on your machines."
+  - q: "What happened to Claudia and Crystal?"
+    a: "Claudia was renamed opcode; its repository still gets commits, but the last published release is v0.2.0 from August 2025. Crystal's repository now says Crystal is now Nimbalyst, an MIT-licensed desktop app for Claude Code, Codex and OpenCode."
+---
+
+**Short answer:** Start with Anthropic's own app. The **Code tab in the Claude desktop app** runs Claude Code with parallel sessions, a Git worktree per session, line-by-line diff review, a terminal, a browser preview and cloud sessions, on macOS, Windows and (in beta) Ubuntu or Debian. It needs a paid Claude plan. If you live in an editor, the **VS Code and JetBrains extensions** are the better fit, and **claude.ai/code** runs sessions in the cloud from a browser or phone. Pick a third-party GUI when you want **more than one agent in the same window** (Codex, Cursor, OpenCode next to Claude), **open source**, a **Linux distro Anthropic doesn't support**, or **phone access to your own machines**. [Zuse](/), T3 Code, Orca and Conductor (Mac only) are the strongest of those; Nimbalyst, Paradev, CloudCLI, Zed and opcode fill narrower gaps.
+
+We build Zuse, so read this as a vendor's guide and follow the links. Every Anthropic claim links to [code.claude.com](https://code.claude.com/docs/en/overview), and every third-party claim links to that product's own site, docs or repository. Updated 9 December 2026.
+
+## Anthropic's own Claude Code GUIs
+
+Anthropic now ships four graphical ways to use Claude Code, all on the same engine. Their [overview](https://code.claude.com/docs/en/overview) says your repo's CLAUDE.md files, settings and MCP servers work across all of them.
+
+### The Claude desktop app (Code tab)
+
+This is what most people mean by "the Claude Code desktop app." Install Claude, sign in, click **Code**. The app bundles Claude Code, so you don't need the CLI installed separately ([overview](https://code.claude.com/docs/en/overview)). Anthropic [redesigned it around parallel sessions](https://claude.com/blog/claude-code-desktop-redesign) in April 2026.
+
+What you get, per the [desktop docs](https://code.claude.com/docs/en/desktop):
+
+- **Parallel sessions** in a sidebar, side by side in split view or in separate windows. Turn on **Worktree** before you start and the session gets its own Git worktree under `.claude/worktrees/`; you can set a branch prefix and a `.worktreeinclude` file to copy `.env` and other ignored files.
+- **Diff review** where you comment on specific lines and submit the comments together, plus a `/code-review` findings card.
+- **Panes** for chat, diff, browser, terminal, files, plan, tasks and subagents, plus an iOS Simulator pane on macOS.
+- **Preview**: Claude can start your dev server and check its own change in the built-in browser.
+- **PR monitoring** that can auto-fix failing CI or merge when ready (needs `gh`).
+- **SSH sessions** on a remote machine, **WSL sessions** on Windows, and **cloud sessions** that keep running after you close the app.
+- **Scheduled tasks**, **notifications** when a session finishes, **image and PDF attachments**, and **computer use** on macOS and Windows.
+
+Platforms: macOS (universal), Windows x64 and ARM64, and Linux in beta. The [Linux page](https://code.claude.com/docs/en/desktop-linux) says the beta needs Ubuntu 22.04+ or Debian 12+ on x86_64 or arm64, installs from Anthropic's apt repository, and tells Fedora and Arch users to run the CLI instead.
+
+Price: the app is free, but the [desktop quickstart](https://code.claude.com/docs/en/desktop-quickstart) says Claude Code requires a Pro, Max, Ultra, Team or Enterprise plan. On 9 December 2026 [claude.com/pricing](https://claude.com/pricing) listed Pro at $20/month ($17/month billed annually), Max at $100 and Ultra at $200; the Free plan does not include Claude Code. Organizations that need Claude Console (API) billing or Bedrock, Agent Platform or Foundry have to deploy the app in a separate third-party mode.
+
+Already in the terminal? Run `/desktop` to move the current session into the app, or `claude --desktop --resume <session-id>` from your shell. Both need a Claude subscription login, not an API key ([Coming from the CLI](https://code.claude.com/docs/en/desktop#coming-from-the-cli)).
+
+### VS Code and JetBrains
+
+The [VS Code extension](https://code.claude.com/docs/en/vs-code) (also installable in Cursor) gives you inline diffs you can accept or reject per change, plans opened as a Markdown document you can comment on, @-mentions, checkpoints, session history with search, and extra conversations in new tabs or windows. It works with any paid Claude plan or a Console account, and shares history with the CLI, so `claude --resume` picks up an extension conversation.
+
+The [JetBrains plugin](https://code.claude.com/docs/en/jetbrains) covers IntelliJ IDEA, PyCharm, WebStorm and the rest, with diff viewing and selection sharing. It needs the CLI installed separately.
+
+### claude.ai/code and the mobile app
+
+[Claude Code on the web](https://code.claude.com/docs/en/claude-code-on-the-web) runs sessions on Anthropic's infrastructure, from a browser, the Code tab of the Claude iOS and Android apps, the desktop app or `claude --cloud`. It's included in Pro, Max, Ultra and Team (and Enterprise premium seats) with no separate VM charge; usage counts against your plan. The limits that matter: cloning and PR creation need GitHub, and non-GitHub repos can only be sent as a bundle that can't push back.
+
+[Remote Control](https://code.claude.com/docs/en/remote-control) is the other phone option: run `claude remote-control` (or `/remote-control` in the desktop app or VS Code) and the session keeps running on your machine while you drive it from the Claude app or claude.ai/code. It needs a Claude plan; API keys, Bedrock and custom `ANTHROPIC_BASE_URL` setups are not supported.
+
+### The terminal's own dashboard
+
+If what you really want is "see all my sessions at once," check `claude agents` first. [Agent view](https://code.claude.com/docs/en/agent-view) (research preview) lists background sessions grouped by Needs input, Working and Completed, lets you peek and reply with Space, and moves each dispatched session into its own worktree before it edits files. `claude --bg "fix the flaky test"` starts one from the shell. No GUI required.
+
+## What a GUI adds over the CLI, and what you give up
+
+What you gain:
+
+- **Diff review you can comment on.** Reading a multi-file diff in a terminal scrollback is where most people give up. Line comments that go back to the agent are the single biggest reason to switch.
+- **Parallel sessions you can see.** One sidebar instead of six terminal tabs, with a worktree per session so two agents don't edit the same checkout. Our post on [Git worktrees for every chat](/blog/git-worktrees-for-every-chat) explains why that matters.
+- **History.** Searchable, renameable sessions instead of `claude --resume` and a session ID.
+- **Images and files.** Anthropic's own [feature table](https://code.claude.com/docs/en/desktop#feature-comparison) lists file attachments as "Not available" in the CLI and "Images, PDFs" in the desktop app. Pasting a screenshot of a broken layout is faster than describing it.
+- **Notifications and phone access**, so you notice when an agent is waiting on a permission prompt.
+- **Previews and a browser** for checking UI changes without leaving the app.
+
+What you lose, from Anthropic's [list of what's not in the desktop app](https://code.claude.com/docs/en/desktop#whats-not-available-in-desktop) and what users report:
+
+- **Interactive terminal commands.** Commands with a terminal panel and no argument form, such as `/permissions`, reply "isn't available in this environment." Edit `settings.json` instead. The [Agent SDK docs](https://code.claude.com/docs/en/agent-sdk/slash-commands) say the same about any non-interactive client: commands like `/theme` and `/terminal-setup` aren't dispatched. This applies to most third-party GUIs too.
+- **Scripting.** No `--print` or `--output-format`; the desktop app is interactive only. `--allowedTools` has no per-session equivalent.
+- **The `dontAsk` permission mode** and Shift+Tab mode cycling are CLI-only.
+- **Agent teams and Code Mode** are CLI-only for now.
+- **Hooks, sometimes.** Anthropic says the desktop app reads the same hooks as the CLI in local sessions, but warns that plugin hooks may not run in SSH sessions and plugins don't load in WSL sessions. Users have filed issues about hooks not firing in the Code tab, for example [Notification hooks](https://github.com/anthropics/claude-code/issues/81788) (closed) and [hooks silently not firing](https://github.com/anthropics/claude-code/issues/96496) (open on 9 December 2026). If a hook enforces something important, like blocking `rm -rf` or running a formatter, test it in the GUI before you trust it.
+- **Cross-surface visibility.** Sessions you started in the terminal or VS Code don't show up in the desktop sidebar until you `/resume` them there.
+
+The VS Code extension has its own short list: only a subset of commands and skills, and no `!` bash shortcut ([docs](https://code.claude.com/docs/en/vs-code)). The fix in both cases is the same: keep a terminal open for the rare command the GUI doesn't surface.
+
+## Subscription, API key and Anthropic's terms
+
+This is the question that comes up most in forums, mainly because Anthropic tightened its rules in 2026 and the news coverage was confusing.
+
+**What the terms say today.** Anthropic's [legal and compliance page](https://code.claude.com/docs/en/legal-and-compliance) says OAuth (subscription) login "is intended exclusively for purchasers of Claude Free, Pro, Max, Ultra, Team, and Enterprise subscription plans and is designed to support ordinary use of Claude Code and other native Anthropic applications." Developers building products, including on the Agent SDK, "should use API key authentication," and Anthropic does not permit third-party developers "to offer Claude.ai login into their own applications" or to collect or intermediate Claude credentials. The same page says this doesn't prevent "an end user from signing in to the unmodified Claude Code binary with their own Claude subscription."
+
+**What that means for a GUI.** There are two kinds:
+
+1. **GUIs that start the official `claude` CLI on your machine.** Zuse, Conductor, T3 Code, Orca, Paradev and CloudCLI work this way. You log in to Claude Code itself (`claude /login` or its browser flow), the app never handles your Claude password, and usage lands on your plan. This is the case the terms explicitly allow.
+2. **Apps that implement their own Claude login** or ask you to paste a session cookie. Avoid these on a subscription.
+
+**The Agent SDK credit scare is off, for now.** In May 2026 Anthropic announced that Agent SDK, `claude -p` and third-party app usage would move to a separate monthly credit. It paused that on 15 June, and its [support article](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan) says, as of a 7 October update, that the Agent SDK and `claude -p` "still draw from your subscription limits" when you're signed in with your plan. Anthropic said it would give notice before any future change, so check that page if you run a GUI built on the SDK.
+
+Our practical rule: your own plan, your own work, through the official CLI. Don't share one subscription across a team or a bot. If your company needs a clean answer, use an API key. We wrote more on this, including hosted setups, in [running cloud agents on your Claude or ChatGPT plan](/blog/run-cloud-coding-agents-on-your-claude-chatgpt-plan). We're not your lawyers.
+
+## Third-party Claude Code GUIs
+
+All checked on 9 December 2026. Ordered roughly by how many people they suit.
+
+### Zuse: Claude Code next to your other agents, on any desktop
+
+[Zuse](/) is an [AGPL-3.0](https://github.com/opcodehq/zuse) desktop app for macOS (Apple silicon and Intel), Windows x64 and Linux x64 and ARM64 ([install](https://docs.zuse.sh/start/install)). It runs Claude Code alongside Codex, Cursor, OpenCode, Grok and other agents, each chat in its own [Git worktree](https://docs.zuse.sh/projects/worktrees) if you want, with diffs, terminals and pull-request review ([changes and pull requests](https://docs.zuse.sh/workspace/changes-pull-requests)).
+
+How it runs Claude Code, per the [provider docs](https://docs.zuse.sh/providers/claude-code): Zuse starts your installed `claude` CLI directly over its stream-json protocol. You sign in with Claude's browser flow, a `claude setup-token` token, or an API key, and can add several Claude accounts and switch when one runs low. Plan mode, all three permission modes, subagents, and skills and commands from `.claude/skills`, `.claude/commands` and plugins are surfaced. Claude Code's own `/` commands are passed to the CLI as written. You can attach images and files up to 24 MB each ([attachments](https://docs.zuse.sh/composer/context-attachments)).
+
+Price: local use is free during the beta. Optional [Zuse Cloud](/pricing) runs chats on computers Zuse hosts: $1 for the first week, then $20/month, or $50/month for Cloud Max. Zuse never charges for model tokens.
+
+Where Anthropic's app is ahead of Zuse: free cloud sessions on Anthropic's infrastructure, computer use, an iOS Simulator pane, scheduled tasks, and SSH sessions built into the app. Zuse's iPhone and Android clients exist in its source but aren't part of the desktop releases yet ([mobile docs](https://docs.zuse.sh/mobile)). Pick Zuse if you use more than one agent, want open source, or are on Fedora or another RPM-based distro.
+
+### Conductor: polished, Mac only
+
+[Conductor](https://www.conductor.build) runs Claude Code, Codex, Cursor, OpenCode and Muse Code in parallel workspaces, each a Git worktree, with checkpoints and diff review. Its [FAQ](https://www.conductor.build/docs/faq) says it uses the Claude Code login already on your machine, API key or Pro/Max. The local app is free; cloud workspaces need a paid plan. It's closed source, owned by Meta since November 2026, and its [installation docs](https://www.conductor.build/docs/installation) still say "Conductor is not available for Windows or Linux yet." One HN commenter put it bluntly: it's "really no different from Claude Code Desktop now." Pick it if you're on a Mac and want several agents in one polished app. More in our [Conductor alternative guide](/blog/conductor-alternative).
+
+### T3 Code: free, open source, desktop plus phone
+
+[T3 Code](https://t3.codes) (MIT, [repo](https://github.com/pingdotgg/t3code)) drives Claude Code, Codex, Cursor, OpenCode, Grok Build and more from desktop apps for macOS, Windows and Linux, a web client, and iOS and Android apps. Threads can each get a worktree with diff review and one-button commit, push and PR. It doesn't resell tokens; it drives the agents you've installed. It's young (v0.1.15 on 8 December 2026) and moves fast, and some users find it rough: one HN commenter found it "too buggy and missing features" compared with the official app. Pick it for a free multi-agent app with real mobile clients.
+
+### Orca: chat or raw terminal, many agents
+
+[Orca](https://orca.dev) (MIT, [repo](https://github.com/stablyai/orca)) is free for macOS, Windows and Linux, with iOS and Android companion apps that ping you when an agent needs you. It runs Claude Code, Codex, OpenCode, Grok "and any other agent CLI," each in its own worktree, and lets you switch between a chat UI and the agent's real terminal. That last part is the answer to the "I lose CLI features in a GUI" worry: when a command only works in the TUI, flip to the terminal. Pick it if you want the GUI and the real terminal in one place.
+
+### Nimbalyst (formerly Crystal): visual workspace with a kanban
+
+[Crystal's repository](https://github.com/stravu/crystal) now reads "Crystal is now Nimbalyst." [Nimbalyst](https://nimbalyst.com) is MIT-licensed and free for individuals on macOS, Windows and Linux, with a mobile companion ([repo](https://github.com/nimbalyst/nimbalyst)). It runs Claude Code and Codex (OpenCode and others in alpha), manages parallel sessions on a kanban board with optional per-session worktrees, and adds visual editors for Markdown, diagrams and mockups. It says it works with your existing plan or API key. Pick it if you plan in docs and mockups as much as code.
+
+### Paradev (formerly Superset): worktrees per task, Mac and Linux
+
+[Paradev](https://paradev.com), renamed from Superset (MIT, [repo](https://github.com/ParadevAI/Paradev)), runs Claude Code, Codex, OpenCode, Gemini CLI, Cursor Agent and custom CLIs, each task in its own worktree and branch. It doesn't proxy model calls. The desktop app is macOS and Linux; its site says Windows isn't supported yet. Free for one user locally; [Pro](https://paradev.com/pricing) is $20/user/month and adds remote machines, automations and mobile apps. Pick it if you want a team plan and don't need Windows.
+
+### CloudCLI (claudecodeui): a web UI you host
+
+[CloudCLI](https://cloudcli.ai), also called Claude Code UI ([repo](https://github.com/siteboon/claudecodeui), AGPL-3.0), is a browser UI for Claude Code, Cursor CLI, Codex and OpenCode. Run `npx @cloudcli-ai/cloudcli` on any machine with Node 22+ and open port 3001 from your laptop or phone. A hosted version starts at €7/month for one environment. Pick it if you run agents on a home server or VPS and want to reach them from a browser.
+
+### Zed: Claude in an editor's agent panel
+
+[Zed](https://zed.dev) (open source, macOS, Windows and Linux) runs Claude as an external agent over the Agent Client Protocol. You install "Claude Agent" from the ACP registry and run `/login` to pick an API key or Claude Code sign-in ([Zed docs](https://zed.dev/docs/ai/external-agents)). The adapter is [built on the Claude Agent SDK](https://github.com/zed-industries/claude-agent-acp) and supports images, diffs, terminals, subagents, custom slash commands, `/mcp` and `/plugin`. Pick it if Zed is already your editor. Because it goes through the SDK rather than the interactive CLI, expect the same gaps as other non-terminal clients; you can always run `claude` in Zed's terminal, which Zed itself suggested during the 2026 billing scare ([Zed blog](https://zed.dev/blog/anthropic-subscription-changes)).
+
+### opcode (formerly Claudia): check before you rely on it
+
+[opcode](https://github.com/winfunc/opcode) (AGPL-3.0, about 22,500 stars) was one of the first Claude Code GUIs: session browsing, custom agents, usage analytics, MCP management, checkpoints and a CLAUDE.md editor, for macOS, Windows and Linux. The repository still had commits in November 2026, but the last published release is [v0.2.0 from 31 August 2025](https://github.com/winfunc/opcode/releases) and the README says release executables "will be published soon," so you build from source. It predates parallel worktrees and most of what the official app now does. Fine for usage analytics; we wouldn't pick it as a daily driver today.
+
+## Comparison table
+
+Checked 9 December 2026. "Claude plan login" means you can run Claude Code on a Pro/Max/Ultra subscription rather than only an API key.
+
+| | Platforms | License | Price | Claude plan login | Parallel worktrees | Phone |
+| --- | --- | --- | --- | --- | --- | --- |
+| Claude desktop app | macOS, Windows, Linux beta (Ubuntu/Debian) | Proprietary | Free app, paid Claude plan required | Yes (required) | Yes | Claude app (cloud sessions, Remote Control) |
+| VS Code / JetBrains | Wherever the IDE runs | Proprietary | Free, Claude plan or Console | Yes | Yes (VS Code) | No |
+| claude.ai/code | Browser, iOS, Android | Proprietary | Included in paid plans | Yes | Cloud VM per session | Yes |
+| Zuse | macOS, Windows x64, Linux x64/ARM64 | AGPL-3.0 | Local free (beta); Cloud $1 first week, then $20/mo | Yes, via the claude CLI | Yes | Clients in source, not in releases |
+| Conductor | macOS only | Proprietary | Free app; cloud on paid plans | Yes | Yes | iOS |
+| T3 Code | macOS, Windows, Linux, web | MIT | Free | Yes | Yes | iOS, Android |
+| Orca | macOS, Windows, Linux | MIT | Free | Yes | Yes | iOS, Android |
+| Nimbalyst | macOS, Windows, Linux | MIT | Free for individuals | Yes (plan or API key) | Yes, optional | Companion app |
+| Paradev | macOS, Linux | MIT | Free; Pro $20/user/mo | Yes | Yes | Pro plan |
+| CloudCLI | Any browser (self-hosted) | AGPL-3.0 | Free self-hosted; cloud from €7/mo | Yes | Not documented | Browser / PWA |
+| Zed | macOS, Windows, Linux | Open source | Free editor | API key or Claude Code sign-in | Not documented | No |
+| opcode | macOS, Windows, Linux (build from source) | AGPL-3.0 | Free | Uses your CLI login | No | No |
+
+## How to choose
+
+1. **Only use Claude, on macOS, Windows, Ubuntu or Debian?** Install the Claude desktop app and turn on **Worktree** for every session. Run `/desktop` from an existing terminal session to bring it over.
+2. **Spend your day in VS Code or a JetBrains IDE?** Use the extension and skip the separate app.
+3. **Want to kick off work from your phone?** claude.ai/code for repos on GitHub, Remote Control for code that has to stay on your machine.
+4. **Use Codex, Cursor or OpenCode as well?** Pick a multi-agent app: Zuse, T3 Code or Orca on any OS, Conductor on a Mac.
+5. **On Fedora, Arch or another non-Debian Linux?** Anthropic says use the CLI; Zuse (RPM and DEB), T3 Code, Orca, Nimbalyst and Zed are the GUI options.
+6. **Before you commit,** run one real task with your hooks and custom commands, and confirm they fire. That's where GUIs differ most from the terminal.
+
+## Bottom line
+
+- **Most Claude-only users:** the official desktop app. It's free with the plan you already need, and it's made by the team that ships Claude Code.
+- **Editor-first:** the VS Code or JetBrains extension, or Zed if that's your editor.
+- **Several agents, any OS, open source:** Zuse, T3 Code or Orca. Choose Zuse if you also want optional hosted cloud computers with published prices.
+- **Mac and happy with closed source:** Conductor.
+- **Agents on a server you reach from a browser:** CloudCLI.
+- **Whatever you pick:** sign in through Claude Code itself, never by handing an app your Claude credentials.

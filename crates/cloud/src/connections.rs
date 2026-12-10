@@ -25,6 +25,32 @@ pub struct ConnectionControl {
 fn unavailable() -> ApiError {
     ApiError::unavailable("cloud_agent_connection_unavailable")
 }
+/// How long a login may wait for the user. A Google sign-in is one page and
+/// one pasted code; its temporary home on the server never outlives this.
+fn login_lifetime(method: ConnectionMethod) -> i64 {
+    if method == ConnectionMethod::GoogleSignIn {
+        5 * 60_000
+    } else {
+        15 * 60_000
+    }
+}
+/// A personal-only login (Antigravity) belongs to one person: it is never
+/// created for an organization, and only its owner's own chats and turns use
+/// it. Every other agent keeps the account-or-actor rule.
+pub fn connection_usable(agent: &str, owner: &str, account: &str, actor: &str) -> bool {
+    if zuse_protocol::cloud_computers::AgentId::personal_only_id(agent) {
+        owner == actor && !owner.is_empty() && !owner.starts_with("organization:")
+    } else {
+        owner == account || owner == actor
+    }
+}
+fn personal_owner(agent: &str, owner: &str, actor: &str) -> Result<(), ApiError> {
+    if connection_usable(agent, owner, owner, actor) {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden("agent_connection_personal_only"))
+    }
+}
 fn public(row: Value) -> Result<AgentConnection, ApiError> {
     let mut result: AgentConnection = serde_json::from_value(json!({"connectionId":row["connection_id"],"agent":row["agent"],"method":row["method"],"state":row["state"],"accountLabel":row["account_label"],"expiresAt":row["expires_at"],"version":row["version"],"errorCode":row["last_error_code"],"credentialUpdate":row["credential_update"],"credentialUpdateKey":row["credential_update_key"]})).map_err(|_|unavailable())?;
     if result.credential_update.as_ref().is_some_and(|operation| {
@@ -79,7 +105,7 @@ impl ConnectionControl {
         self.allowed(owner)?;
         let input = Zeroizing::new(std::mem::take(&mut request.secret));
         let secret = Zeroizing::new(request.method.normalize_secret(request.agent, &input));
-        if request.method == ConnectionMethod::DeviceCode
+        if request.method.interactive()
             || !request.method.supported(request.agent)
             || !(8..=32768).contains(&secret.len())
             || secret.contains(['\n', '\r', '\0'])
@@ -138,12 +164,15 @@ impl ConnectionControl {
         now: i64,
     ) -> Result<LoginOperation, ApiError> {
         self.allowed(owner)?;
-        if !ConnectionMethod::DeviceCode.supported(request.agent)
-            || request.idempotency_key.is_empty()
-            || request.idempotency_key.len() > 200
-        {
+        let Some(method) = ConnectionMethod::login_for(request.agent)
+            .filter(|method| method.supported(request.agent))
+        else {
+            return Err(ApiError::bad_request("invalid_device_login"));
+        };
+        if request.idempotency_key.is_empty() || request.idempotency_key.len() > 200 {
             return Err(ApiError::bad_request("invalid_device_login"));
         }
+        personal_owner(request.agent.as_str(), owner, actor)?;
         let mut tx = self.pool.begin().await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
             .bind(format!("login:{owner}:{}", request.idempotency_key))
@@ -163,7 +192,7 @@ impl ConnectionControl {
         }
         let id = if let Some(id) = request.connection_id {
             let existing:Option<(String,String)>=sqlx::query_as("SELECT agent,method FROM cloud_agent_connections WHERE owner_id=$1 AND connection_id=$2 FOR UPDATE").bind(owner).bind(&id).fetch_optional(&mut *tx).await?;
-            if existing != Some((request.agent.as_str().into(), "device-code".into())) {
+            if existing != Some((request.agent.as_str().into(), method.as_str().into())) {
                 return Err(ApiError::not_found("agent_connection_not_found"));
             }
             let pending:Option<String>=sqlx::query_scalar("SELECT operation_id FROM cloud_auth_operations WHERE owner_id=$1 AND connection_id=$2 AND state IN ('queued','authorizing') AND expires_at>$3 LIMIT 1").bind(owner).bind(&id).bind(now).fetch_optional(&mut *tx).await?;
@@ -175,11 +204,11 @@ impl ConnectionControl {
             id
         } else {
             let id = format!("connection_{}", uuid::Uuid::new_v4().simple());
-            sqlx::query("INSERT INTO cloud_agent_connections(connection_id,owner_id,idempotency_key,request_digest,agent,method,state,created_at,updated_at) VALUES($1,$2,$3,'device-code',$4,'device-code','pending',$5,$5)").bind(&id).bind(owner).bind(format!("device:{}",request.idempotency_key)).bind(request.agent.as_str()).bind(now).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO cloud_agent_connections(connection_id,owner_id,idempotency_key,request_digest,agent,method,state,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$4,'pending',$6,$6)").bind(&id).bind(owner).bind(format!("device:{}",request.idempotency_key)).bind(method.as_str()).bind(request.agent.as_str()).bind(now).execute(&mut *tx).await?;
             id
         };
         let operation = format!("auth_{}", uuid::Uuid::new_v4().simple());
-        sqlx::query("INSERT INTO cloud_auth_operations(operation_id,owner_id,actor_id,connection_id,idempotency_key,state,expires_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'queued',$6,$7,$7)").bind(&operation).bind(owner).bind(actor).bind(id).bind(request.idempotency_key).bind(now+15*60_000).bind(now).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO cloud_auth_operations(operation_id,owner_id,actor_id,connection_id,idempotency_key,state,expires_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'queued',$6,$7,$7)").bind(&operation).bind(owner).bind(actor).bind(id).bind(request.idempotency_key).bind(now+login_lifetime(method)).bind(now).execute(&mut *tx).await?;
         tx.commit().await?;
         self.operation(owner, &operation, now).await
     }
@@ -189,9 +218,9 @@ impl ConnectionControl {
         id: &str,
         now: i64,
     ) -> Result<LoginOperation, ApiError> {
-        let row:Option<(String,String,String,i64,Option<String>,Option<String>,Option<String>)>=sqlx::query_as("SELECT o.connection_id,c.agent,o.state,o.expires_at,o.operation_ciphertext,o.last_error_code,o.lease_id FROM cloud_auth_operations o JOIN cloud_agent_connections c ON c.connection_id=o.connection_id AND c.owner_id=o.owner_id WHERE o.owner_id=$1 AND o.operation_id=$2")
+        let row:Option<(String,String,String,i64,Option<String>,Option<String>,Option<String>,String)>=sqlx::query_as("SELECT o.connection_id,c.agent,o.state,o.expires_at,o.operation_ciphertext,o.last_error_code,o.lease_id,c.method FROM cloud_auth_operations o JOIN cloud_agent_connections c ON c.connection_id=o.connection_id AND c.owner_id=o.owner_id WHERE o.owner_id=$1 AND o.operation_id=$2")
             .bind(owner).bind(id).fetch_optional(&self.pool).await?;
-        let (connection, agent, state, expiry, encrypted, error, lease) =
+        let (connection, agent, state, expiry, encrypted, error, lease, method) =
             row.ok_or_else(|| ApiError::not_found("agent_login_not_found"))?;
         let mut value = Value::Null;
         if let Some(encrypted) = encrypted.filter(|_| !id.starts_with(reconfiguration::PREFIX)) {
@@ -209,7 +238,79 @@ impl ConnectionControl {
             state.as_str()
         };
         let pending = matches!(state, "queued" | "authorizing");
-        serde_json::from_value(json!({"operationId":id,"connectionId":connection,"agent":agent,"state":state,"verificationUrl":if pending{value["verificationUrl"].clone()}else{Value::Null},"verificationCode":if pending{value["verificationCode"].clone()}else{Value::Null},"expiresAt":expiry,"errorCode":error})).map_err(|_|unavailable())
+        let awaiting_code = pending
+            && method == ConnectionMethod::GoogleSignIn.as_str()
+            && value["verificationUrl"].is_string()
+            && value["codeSent"] != true
+            && value["authorizationCode"].is_null();
+        serde_json::from_value(json!({"operationId":id,"connectionId":connection,"agent":agent,"state":state,"verificationUrl":if pending{value["verificationUrl"].clone()}else{Value::Null},"verificationCode":if pending{value["verificationCode"].clone()}else{Value::Null},"expiresAt":expiry,"errorCode":error,"awaitingCode":awaiting_code})).map_err(|_|unavailable())
+    }
+    /// Hand the code Google's sign-in page showed to the worker running this
+    /// login. Only the person who started the sign-in may send it. The code
+    /// joins the login's sealed record (never plain at rest); the worker drops
+    /// it when it takes it, and every end state clears the record.
+    pub async fn submit_code(
+        &self,
+        owner: &str,
+        actor: &str,
+        id: &str,
+        request: SubmitLoginCode,
+        now: i64,
+    ) -> Result<LoginOperation, ApiError> {
+        self.allowed(owner)?;
+        let code = Zeroizing::new(
+            request
+                .normalized()
+                .ok_or_else(|| ApiError::bad_request("invalid_login_code"))?
+                .to_owned(),
+        );
+        drop(request);
+        let mut tx = self.pool.begin().await?;
+        let row:Option<(String,String,i64,Option<String>,String)>=sqlx::query_as("SELECT o.state,c.method,o.expires_at,o.operation_ciphertext,o.actor_id FROM cloud_auth_operations o JOIN cloud_agent_connections c ON c.connection_id=o.connection_id AND c.owner_id=o.owner_id WHERE o.owner_id=$1 AND o.operation_id=$2 FOR UPDATE OF o")
+            .bind(owner).bind(id).fetch_optional(&mut *tx).await?;
+        let (state, method, expiry, shown, started_by) =
+            row.ok_or_else(|| ApiError::not_found("agent_login_not_found"))?;
+        if started_by != actor {
+            return Err(ApiError::forbidden("agent_login_other_person"));
+        }
+        if method != ConnectionMethod::GoogleSignIn.as_str() {
+            return Err(ApiError::bad_request("invalid_login_code"));
+        }
+        let waiting = || ApiError::conflict("agent_login_not_waiting_for_code");
+        if state != "authorizing" || expiry <= now {
+            return Err(waiting());
+        }
+        let context = format!("agent-login:{owner}:{id}");
+        let shown: Value = match shown {
+            Some(sealed) => serde_json::from_slice(
+                &self
+                    .master
+                    .open_api(&context, &sealed)
+                    .map_err(|_| unavailable())?,
+            )
+            .map_err(|_| unavailable())?,
+            None => return Err(waiting()),
+        };
+        if !shown["verificationUrl"].is_string()
+            || shown["codeSent"] == true
+            || !shown["authorizationCode"].is_null()
+        {
+            return Err(waiting());
+        }
+        let sealed = self
+            .master
+            .seal_api(
+                &context,
+                &Zeroizing::new(
+                    json!({"verificationUrl":shown["verificationUrl"],"authorizationCode":code.as_str()})
+                        .to_string(),
+                ),
+            )
+            .map_err(|_| unavailable())?;
+        sqlx::query("UPDATE cloud_auth_operations SET operation_ciphertext=$3,updated_at=$4 WHERE owner_id=$1 AND operation_id=$2 AND state='authorizing'")
+            .bind(owner).bind(id).bind(sealed).bind(now).execute(&mut *tx).await?;
+        tx.commit().await?;
+        self.operation(owner, id, now).await
     }
     pub async fn cancel(
         &self,
@@ -257,5 +358,67 @@ impl Store {
         }
         let rows:Vec<Value>=sqlx::query_scalar("SELECT to_jsonb(c) || jsonb_build_object('credential_update_key',(SELECT substring(o.idempotency_key from 8) FROM cloud_auth_operations o WHERE o.owner_id=c.owner_id AND o.connection_id=c.connection_id AND left(o.operation_id,9)='auth_cfg_' ORDER BY (o.state IN ('queued','authorizing')) DESC,o.created_at DESC,o.operation_id DESC LIMIT 1),'credential_update',(SELECT jsonb_build_object('operationId',o.operation_id,'connectionId',c.connection_id,'agent',c.agent,'state',CASE WHEN o.state IN ('queued','authorizing') AND o.expires_at<=(extract(epoch from clock_timestamp())*1000)::bigint THEN 'expired' WHEN o.lease_id='credential-proposal-v1' THEN 'queued' ELSE o.state END,'expiresAt',o.expires_at,'errorCode',o.last_error_code) FROM cloud_auth_operations o WHERE o.owner_id=c.owner_id AND o.connection_id=c.connection_id AND left(o.operation_id,9)='auth_cfg_' ORDER BY (o.state IN ('queued','authorizing')) DESC,o.created_at DESC,o.operation_id DESC LIMIT 1)) FROM cloud_agent_connections c WHERE owner_id=$1 AND state<>'revoked' ORDER BY created_at,connection_id").bind(owner).fetch_all(&self.pool).await?;
         rows.into_iter().map(public).collect()
+    }
+}
+
+#[cfg(test)]
+mod personal_tests {
+    use super::*;
+
+    #[test]
+    fn antigravity_is_never_shared_across_people() {
+        // The owner's own chat.
+        assert!(connection_usable(
+            "antigravity",
+            "user-a",
+            "user-a",
+            "user-a"
+        ));
+        // A member's personal sign-in inside the organization's chat they started.
+        assert!(connection_usable(
+            "antigravity",
+            "user-a",
+            "organization:team",
+            "user-a"
+        ));
+        // Another member's sign-in, or one owned by the organization.
+        assert!(!connection_usable(
+            "antigravity",
+            "user-b",
+            "organization:team",
+            "user-a"
+        ));
+        assert!(!connection_usable(
+            "antigravity",
+            "organization:team",
+            "organization:team",
+            "user-a"
+        ));
+        assert!(!connection_usable(
+            "antigravity",
+            "organization:team",
+            "organization:team",
+            "organization:team"
+        ));
+        // Other agents keep sharing organization connections.
+        assert!(connection_usable(
+            "grok",
+            "organization:team",
+            "organization:team",
+            "user-a"
+        ));
+        assert!(!connection_usable(
+            "grok",
+            "user-b",
+            "organization:team",
+            "user-a"
+        ));
+    }
+
+    #[test]
+    fn organizations_cannot_start_an_antigravity_sign_in() {
+        assert!(personal_owner("antigravity", "organization:team", "user-a").is_err());
+        assert!(personal_owner("antigravity", "user-a", "user-a").is_ok());
+        assert!(personal_owner("grok", "organization:team", "user-a").is_ok());
     }
 }

@@ -1,133 +1,174 @@
 ---
 title: "Jules alternative: options after the wind-down"
-description: "Jules winds down 31 December 2026 and is already read-only. Sourced alternatives, official export steps, and where Zuse is and is not a fit."
+description: "Google Jules shuts down 31 December 2026 and is read-only now. What to do before the date, how the official export works, where each piece goes, and verified prices for the alternatives. Updated 9 Dec 2026."
 date: "2026-12-02"
+updated: "2026-12-09"
 category: "Guide"
 related: ["best-cloud-coding-agents", "open-source-cloud-agents", "run-cloud-coding-agents-on-your-claude-chatgpt-plan"]
-timeToRead: "11 min read"
+timeToRead: "13 min read"
 authorName: "Zuse team"
 authorRole: "Product and engineering"
 authorAvatar: "/app-icon.png"
+faq:
+  - q: "When does Google Jules shut down?"
+    a: "Jules winds down on 31 December 2026, according to Google's Jules Turndown notice dated 29 October 2026. Sessions could be finished until 11 November 2026, and Jules has been read-only since then."
+  - q: "Can I still use Jules in December 2026?"
+    a: "Only to look and export. Jules has been read-only since 11 November 2026, so you can open it and run the export, but you cannot start or finish sessions."
+  - q: "What happens to my Jules pull requests and branches?"
+    a: "Nothing. Google's notice says your code, branches and pull requests already live in GitHub, so they stay where they are after Jules goes away."
+  - q: "How do I export my data from Jules?"
+    a: "Install Jules Tools with npm install -g @google/jules, run jules login, then open a CLI coding agent in your home directory and paste the export prompt from Google's Jules Turndown notice. It writes settings, environment variables, scheduled tasks, connected repos, memories, setup scripts and every session to a local jules-export folder."
+  - q: "What happens to Jules data after 31 December 2026?"
+    a: "Google has not said. The notice gives no retention, deletion or archive schedule, so export before the wind-down date and do not count on a grace period."
+  - q: "What does Google recommend instead of Jules?"
+    a: "Google points to Google Antigravity, saying lessons from Jules are shaping it. Antigravity Remote Agents, the closest match to Jules' hosted sessions, is limited to Google AI Pro and Ultra subscribers on personal Google Accounts and is rolling out gradually."
+  - q: "Can I use Antigravity Remote Agents with a Google Workspace account?"
+    a: "No. Google's Remote Agents docs say it isn't available on the free plan, on Google AI Plus, or for business accounts on Google Workspace or Google Cloud."
+  - q: "Is there a free Jules alternative?"
+    a: "Not a hosted one with the same features. OpenHands is free if you self-host it with your own model keys, and Zuse's local app is free during its beta, but the hosted cloud agents from GitHub, OpenAI, Anthropic, Grok Build and Zuse all need a paid plan."
 ---
 
-[Google Jules](https://jules.google/) is winding down. The official notice, [Jules Turndown](https://jules.google/docs/changelog/2026-10-29/), is dated 29 October 2026. It says Jules will wind down on **31 December 2026**, and that Google is pointing people toward [Google Antigravity](https://antigravity.google/).
+**Short answer:** Google Jules shuts down on **31 December 2026** and has been read-only since 11 November. Before the date, run Google's official export, write down what your scheduled tasks did, and move secrets and setup scripts somewhere you control. Google's own suggestion is [Google Antigravity](https://antigravity.google/), but its Remote Agents feature only works for personal Google AI Pro or Ultra accounts. If you already pay for GitHub Copilot, ChatGPT, Claude or Grok Build, the cloud agent in that plan is usually the easiest replacement. OpenHands is the self-hosted route, and [Zuse](/) fits if you want an open-source workspace that runs Claude, Codex or Grok on cloud computers.
 
-If you still have work in Jules, the date that mattered most has already passed. The same notice said you could finish existing sessions until **11 November 2026**. After that, Jules became **read-only until the end of the year**. As of 2 December 2026, you can still open Jules and export your data, but you cannot start or finish new Jules sessions.
-
-This is a sourced guide to what Google actually said, how to export, and what to use instead. We build [Zuse](/), an open-source workspace for coding agents, so we will say exactly where Zuse helps and where it does not. For several of these tools, the honest answer is to stay in the product your plan already includes.
+We build Zuse, so read this as a vendor's guide and follow the links. Updated 9 December 2026, after re-checking Google's notice and every price below on the vendor's own page.
 
 ## What Google has said, and what it has not
 
-The binding source is the [29 October 2026 Jules Turndown notice](https://jules.google/docs/changelog/2026-10-29/), not the marketing homepage. As of 2 December 2026, [jules.google](https://jules.google/) and the [Jules docs](https://jules.google/docs/) still describe Jules plans and task limits, and they do not put a prominent wind-down banner on those pages. Treat the changelog notice as the current policy.
+The binding source is the [Jules Turndown notice](https://jules.google/docs/changelog/2026-10-29/) of 29 October 2026, the only entry since March on the [Jules changelog](https://jules.google/docs/changelog/). As of 9 December 2026 the [jules.google](https://jules.google/) homepage and [docs](https://jules.google/docs/) still show plans and task limits with no wind-down banner, so go by the changelog.
 
-Here is what the notice actually covers:
+- **Wind-down date:** 31 December 2026, "as part of our work to unify our agentic coding efforts."
+- **Session cut-off:** sessions could be finished until 11 November 2026. Since then Jules is read-only "until the end of the year."
+- **Successor:** Jules' learnings "are shaping products across Google, including our agent-first platform, Google Antigravity." That is a pointer, not a promise of a drop-in replacement.
+- **Code you already shipped:** "Your code, branches, and pull requests already live in GitHub, so they stay where they are."
+- **Export:** everything Jules holds about your work (account settings, environment variables, scheduled tasks, connected repositories, memories, setup scripts, and every session with its prompt, plan, full activity log and code patches) can be exported to a local folder.
 
-- **Wind-down date:** 31 December 2026.
-- **Session cut-off:** existing sessions could be finished until 11 November 2026. After that, Jules is read-only through the end of the year.
-- **Successor:** "learnings from Jules will help shape Google Antigravity." Google is not calling Antigravity a drop-in clone of Jules, and we should not either.
-- **Code you already shipped:** branches and pull requests that Jules opened live in GitHub. They stay there after Jules goes away.
-- **Export:** install the Jules CLI (`npm install -g @google/jules`), run `jules login`, and use the export prompt published on that notice in a CLI agent such as the Antigravity CLI. The official export includes settings, environment variables, scheduled tasks, connected repositories, memories, setup scripts, and every session (prompt, plan, full activity log, and code patches).
+What the notice does **not** say: what happens to Jules-hosted data after 31 December, an exact cut-off hour or time zone, or whether Antigravity will import anything. Don't assume a grace period.
 
-The notice does **not** say what happens to Jules-hosted history after 31 December 2026. It does not promise deletion, retention, or a later archive. Do not assume a grace period that Google has not published. Export while Jules is still up.
+## Before 31 December: checklist
 
-## Export first, then pick a tool
+1. **Run the official export** (steps below) and check the counts it prints against what you expect.
+2. **Move the export somewhere safe.** `env-variables.json` holds your Jules environment variable values. Treat the folder like a secrets file: don't commit it, and rotate any keys that lived only in Jules.
+3. **List your scheduled tasks** from `scheduled-tasks.json`. They stop with Jules, and nothing imports them. Decide where each one will run next.
+4. **Check open Jules pull requests** on GitHub. They stay, but nobody will push follow-up commits to them. Review, merge, close, or take them over.
+5. **Save setup scripts and memories** as files in your repo: setup commands as a script, memories as notes in `AGENTS.md` or `CLAUDE.md`, so the next agent reads them.
+6. **Pick and test a replacement** on one real task before the date, while you can still look things up in Jules.
+7. **After the shutdown, remove the Jules GitHub App** (google-labs-jules) from your account or organization under GitHub's installed apps settings, so it no longer has repository access.
 
-Do the official export before you decide where to go next. The GitHub side of the work is already in your repositories. The Jules-hosted side (memories, session logs, scheduled tasks, setup scripts, environment variables) is not, unless you export it.
+## How to export, step by step
 
-The notice publishes a detailed export prompt rather than a one-click "download everything" button. Follow that page. We are not going to reprint the script here, because Google may update it. Run it yourself against the current notice, and keep the folder it writes somewhere you control.
+Google publishes an export prompt rather than a download button. You run it inside a CLI coding agent, and the agent runs a Python script that pulls your data. Follow the current version on the [notice](https://jules.google/docs/changelog/2026-10-29/); we're not reprinting the script because Google may change it.
 
-Once you have the export and your GitHub branches, you can choose a successor with less pressure. None of the options below automatically import Jules memories or session history. Plan on treating the export as a reference, not as a one-click migration.
+1. Install Jules Tools and sign in:
 
-## Honest options after Jules
+   ```bash
+   npm install -g @google/jules
+   jules login
+   ```
 
-There is no single replacement that is "Jules, but elsewhere." Jules was a Google-hosted, GitHub-connected, asynchronous coding agent. The products below overlap with that in different places: some are Google's official next step, some are cloud agents bundled with a plan you may already pay for, and some are open workspaces you host or subscribe to separately.
+2. Open a CLI coding agent from your **home directory**. Google names the Antigravity CLI as an example; any agent that can run shell commands works.
+3. Paste the export prompt from the notice. The agent checks your setup, runs the script and reports what it saved.
+4. Look in `jules-export` in your home directory.
+
+Gotchas the prompt itself warns about:
+
+- **Connect GitHub first** if you used Jules with repositories. If `jules remote list --repo` fails with a 401, connect your GitHub account at the URL given in the prompt, or the export has no repo data.
+- **The login token lasts about an hour.** If every call returns 401, run any `jules` command or `jules login` again.
+- **It uses undocumented endpoints.** If a call starts returning 404 or 400, the prompt tells the agent to report which one rather than guess.
+- **Credential lookup:** the script reads your login from the macOS Keychain, from `secret-tool` on Linux, or from `~/.jules/cache/oauth_creds.json`.
+- **Setup scripts** aren't in the repo list; the script recovers them from each session's output. An empty memories file just means you had none.
+- **You may get a few more sessions** than `jules remote list --session` shows. Google says that's expected.
+
+## Where each piece of the export goes
+
+| Jules export | What to do with it |
+| --- | --- |
+| Sessions (prompt, plan, log, patches) | Keep as reference. A patch from an unfinished session can be applied with `git apply` and handed to a new agent. |
+| Setup scripts | Commit as a script (for example `scripts/setup.sh`) and point your new tool's environment setup at it. |
+| Environment variables | Re-enter as secrets in the new tool, then delete the local copy or store it in a password manager. |
+| Memories | Copy the useful parts into `AGENTS.md` or `CLAUDE.md` in the repo. |
+| Scheduled tasks | Recreate in the new tool: Claude Code [scheduled tasks](https://code.claude.com/docs/en/routines), Zuse [Automations](/product/automations), or a scheduled GitHub Actions workflow. |
+| Connected repositories | A list of what to connect to the new tool's GitHub app. |
+
+None of the products below imports Jules data directly. Plan on copying it over by hand.
+
+## Alternatives, with verified prices
+
+Prices checked 9 December 2026 on each vendor's page. They change, so confirm before you buy.
+
+| Option | Cheapest plan with a hosted cloud agent | Git hosts | Notes |
+| --- | --- | --- | --- |
+| Google Antigravity Remote Agents | Google AI Pro, $19.99/mo | Not specified in Remote Agents docs | Personal accounts only, gradual rollout |
+| GitHub Copilot in the cloud | Pro, $10/user/mo | GitHub | Pro+ $39, Max $100 |
+| Codex cloud | ChatGPT Plus, $20/mo | GitHub, GitLab (beta) | Pro from $100; Business $20–25/user |
+| Claude Code cloud sessions | Claude Pro, $20/mo ($17/mo annual) | GitHub; others via local bundle | Max $100, Ultra $200 |
+| Grok Build (formerly Cursor) Cloud Agents | Premium, $30/mo | See Grok Build docs | Not on Free or Plus |
+| OpenHands | Free if self-hosted | Your setup | Teams $500/mo for 10 users |
+| Zuse Cloud | $1 first week, then $20/mo | GitHub | Cloud Max $50/mo; local app free in beta |
 
 ### Google Antigravity
 
-This is the product Google is pointing Jules users toward. [Antigravity Remote Agents](https://antigravity.google/docs/remote-agents/) run in an isolated, Google-managed remote environment and can keep working when your laptop sleeps.
+This is where Google is pointing Jules users. [Antigravity Remote Agents](https://antigravity.google/docs/remote-agents/) run in an isolated, Google-managed environment and keep working when your laptop sleeps.
 
-Availability is narrower than a casual "just use Antigravity" recommendation. The official Remote Agents docs say the feature is available to **Google AI Pro** and **Google AI Ultra** subscribers who sign in with a **personal Google Account**, and that it is rolling out gradually. It is **not** available on the free plan, on **Google AI Plus**, or on **business accounts** (Google Workspace or Google Cloud).
+Availability is narrow. The docs say Remote Agents "is available to Google AI Pro and Google AI Ultra subscribers who sign in with a personal Google Account, and is rolling out gradually." It is not available on the free plan, Google AI Plus, or business accounts (Google Workspace or Google Cloud). On Google's [subscriptions page](https://gemini.google/subscriptions/), Google AI Pro is $19.99/month and Ultra is $99.99 or $199.99/month in the US.
 
-Choose Antigravity if you want to stay in Google's stack, you have a personal Pro or Ultra plan, and Remote Agents has reached your account. Do not treat it as the default for Workspace or Cloud business users, and do not assume a free or Plus plan will get you the same remote setup.
+Choose Antigravity if you want to stay with Google, have a personal Pro or Ultra plan, and Remote Agents has reached your account. If your Jules use was on a Workspace account, this path is closed for now.
 
 ### GitHub Copilot in the cloud
 
-If your work already lives in GitHub issues and pull requests, Copilot may be the least disruptive move. GitHub's docs for [Copilot on GitHub](https://docs.github.com/en/copilot/concepts/copilot-surfaces/copilot-on-github) say that starting **28 October 2026**, the new Copilot in the cloud experience on GitHub.com and GitHub Mobile is available to users with a **paid Copilot plan**, subject to organization and enterprise policies. Users on the free plan keep the older Copilot Chat experience.
-
-On [GitHub's Copilot plans page](https://github.com/features/copilot/plans), as of 2 December 2026, **Pro** is $10 per user per month and includes Copilot in the cloud, **Pro+** is $39, and **Max** is $100. Confirm the current figures there before you buy, including any included GitHub AI Credits.
-
-This is a strong fit if you already pay for Copilot and want the agent to stay on GitHub.com. It is not a Jules export target, and it is not an option for free-plan users who want the new cloud experience.
+If your work lives in GitHub issues and pull requests, this is the least disruptive move. GitHub's [Copilot on GitHub](https://docs.github.com/en/copilot/concepts/copilot-surfaces/copilot-on-github) docs say that since 28 October 2026 the new Copilot in the cloud experience is available to users with a **paid Copilot plan**, subject to organization policies; Free users keep the old Copilot Chat. On the [plans page](https://github.com/features/copilot/plans), Pro is $10, Pro+ $39 and Max $100 per user per month, all including Copilot in the cloud.
 
 ### Codex cloud
 
-[Codex Cloud](https://learn.chatgpt.com/docs/cloud) runs coding tasks in an OpenAI-hosted environment. You can start from the web, the desktop app, mobile, or the CLI, and a task can keep working while your computer is asleep. Official docs say Codex can check out repositories available through a connected **GitHub or GitLab** account, and they describe reusable published environments.
-
-[ChatGPT and Codex pricing](https://learn.chatgpt.com/docs/pricing) as of 2 December 2026 lists **Plus** at $20 per month with Codex on the web (plus the CLI, IDE extension, and iOS) and cloud-based integrations. **Pro** starts at $100 per month. **Business** is $20 per user per month when billed annually, or $25 billed monthly, and the Business card explicitly mentions larger virtual machines to run cloud chats faster. **Enterprise and Edu** are custom. The **Free** and **Go** cards describe Codex in the desktop app and do not list Codex on the web or cloud chats. Sign-in with an **API key** is documented as having no cloud-based features.
-
-Choose Codex cloud if you already have a Plus or higher ChatGPT plan and want OpenAI's own harness on OpenAI-hosted machines. If you are on Free or Go, or you only have an API key, this is not the Jules replacement the current pricing cards describe.
+[Codex cloud](https://learn.chatgpt.com/docs/cloud) runs tasks in OpenAI-hosted workspaces that keep working while your computer sleeps, started from the web, desktop app or mobile. It checks out repositories from a connected GitHub or GitLab account (GitLab is marked beta). On [ChatGPT pricing](https://learn.chatgpt.com/docs/pricing), Plus at $20/month includes Codex on the web; Pro starts at $100/month; Business is $20 per user per month billed annually or $25 monthly, with larger cloud VMs. Free and Go ($8) list only the desktop app, and API-key sign-in has "no cloud-based features."
 
 ### Claude Code cloud sessions
 
-[Claude Code in the cloud](https://code.claude.com/docs/en/claude-code-on-the-web) can start from the browser at [claude.ai/code](https://claude.ai/code), the Claude mobile app, the desktop app, or `claude --cloud` in the terminal. Official docs also describe cloud scheduled tasks.
+[Claude Code in the cloud](https://code.claude.com/docs/en/claude-code-on-the-web) starts from [claude.ai/code](https://claude.ai/code), the Claude mobile app, the desktop app, or `claude --cloud` in the terminal, and there's no separate charge for the cloud VM. Cloud sessions are available on Pro, Max, Ultra and Team plans, and for Enterprise users with premium seats or Chat + Claude Code seats. GitHub is the main path; GitLab or Bitbucket repos can be sent as a local bundle. It also has cloud [scheduled tasks](https://code.claude.com/docs/en/routines), which is the closest match for Jules schedules. On [Claude pricing](https://claude.com/pricing), Pro is $20/month ($17 billed annually), Max $100, Ultra $200, and Team standard seats $20–25.
 
-Eligibility is plan-gated. Anthropic's docs say cloud sessions are available on **Pro, Max, Ultra, and Team** plans, and for **Enterprise** users with premium seats or Chat + Claude Code seats. Custom roles also need a cloud-sessions permission. Cloud sessions are not available through third-party providers; teleport requires claude.ai subscription authentication.
+### Grok Build (formerly Cursor) Cloud Agents
 
-Choose this if you already pay for an eligible Claude plan and want Anthropic's own cloud sessions. Check [claude.com/pricing](https://claude.com/pricing) for current plan prices. It is not a fit if you only have API-key access, or if you wanted a workspace that can also run Codex or Grok on the same machine.
-
-### Cursor Cloud Agents
-
-[Cursor Cloud Agents](https://cursor.com/docs/cloud-agent) run on isolated cloud machines, and Cursor also documents attaching a self-hosted machine. Cursor's Cloud Agent docs say the feature is available on **Premium and higher** plans, and on **Teams, Enterprise, or a legacy paid plan**, not on **Free** or **Plus**. Usage is billed at the selected model's rate.
-
-Confirm current plan prices on [cursor.com/pricing](https://cursor.com/pricing), because those figures change and should be read on Cursor's own page. Choose Cursor if you already live in that editor and your plan includes Cloud Agents. Choose something else if you are on Free or Plus, or if you wanted an open-source workspace rather than a proprietary IDE.
+Cursor is now Grok Build: [cursor.com/pricing](https://cursor.com/pricing) redirects to [grok.com/pricing](https://grok.com/pricing), and the cloud agent docs moved to [docs.grok.com](https://docs.grok.com/build/agents-window/cloud-agent). Cloud Agents run on isolated cloud machines, with an option for self-hosted machines. They are included on Premium ($30/month), Super ($100) and Ultra ($200), plus Teams, Enterprise and legacy paid plans, but not on Free or Plus ($8). Usage is billed at the selected model's rate.
 
 ### OpenHands
 
-[OpenHands](https://openhands.dev/) is a MIT-licensed open-source agent platform you can self-host. The [pricing page](https://openhands.dev/pricing) as of 2 December 2026 lists a free self-hosted tier for individual developers (bring your own LLM key, use agents such as Codex or Claude, run on a laptop or a shared VM), **Teams** at $500 per month for 10 users plus $50 per extra seat, and **Enterprise** at custom pricing, with SSO, RBAC, and budgeting on the paid tiers.
+[OpenHands](https://openhands.dev/) is an MIT-licensed agent platform you host yourself. Its [pricing](https://openhands.dev/pricing) lists a free self-hosted tier (bring your own model key, run on a laptop or shared VM), Teams at $500/month for 10 users plus $50 per extra seat with SSO and budgeting, and custom Enterprise. It's further from Jules than the hosted options, since you run the runtime. We compare it with Zuse in [OpenHands vs Zuse](/blog/openhands-vs-zuse).
 
-Choose OpenHands if you want to run the agent platform yourself and keep inference on your own keys. It is a closer cousin to "I will host the runtime" than to Jules, which was a fully Google-hosted product. Zuse and OpenHands overlap; we compared them in more detail in [OpenHands vs Zuse](/blog/openhands-vs-zuse).
+### Zuse
 
-### Zuse, and a few others
+[Zuse](/) is an [AGPL-3.0](https://github.com/opcodehq/zuse) workspace for coding agents. The desktop app runs on macOS, Windows and Linux, and local use is free during the beta. [Cloud](/pricing) is $1 for the first week, then $20/month, and Cloud Max is $50/month. That pays for computers Zuse runs; Zuse doesn't charge for model tokens. Cloud chats sign in with a **Codex, Claude or Grok** account and work on **GitHub** repositories ([cloud setup](https://docs.zuse.sh/how-to/cloud-start-chat)). [Automations](/product/automations) can run a saved task on a schedule, a webhook, a Slack message or a GitHub event, and on Zuse Cloud they run with your computer off.
 
-[Zuse](/) is an [AGPL-3.0](https://github.com/opcodehq/zuse) workspace for coding agents. Local use is free during the beta. [Cloud](/pricing) is $1 for the first week, then $20 per month, and Cloud Max is $50 per month. Those subscriptions pay for the machines Zuse runs and bills; there is no bring-your-own cloud provider account, and Zuse does not mark up AI tokens. Cloud chats sign in with a **Codex, Claude, or Grok** account only, and they connect to **GitHub** repositories. You can also run agents locally on macOS, Windows, or Linux.
-
-Zuse is a fit if you want an open workspace, your GitHub work already lives in branches Jules opened, and you are happy to sign into Claude, Codex, or Grok on a Zuse-hosted machine (or to keep working locally). It is not a fit if you need Google's official successor, a Gemini-only remote environment, a business Google account path that Antigravity Remote Agents does not offer, or a product that imports Jules memories automatically.
-
-For a wider map of the category, see [the best cloud coding agents in 2026](/blog/best-cloud-coding-agents) and the [cloud coding agents](/cloud-coding-agents) directory. Other products in that landscape, including Amp and Devin, are different jobs: Amp is a commercial agent product with its own runtime, and Devin is a team-priced software-engineering agent. Those are not the closest Jules replacements, and we already cover them in [Amp vs Zuse](/blog/amp-vs-zuse) and [Zuse vs Devin](/blog/zuse-vs-devin).
+Other products like Amp and Devin do different jobs and aren't the closest Jules replacements; we cover them in [Amp vs Zuse](/blog/amp-vs-zuse) and [Zuse vs Devin](/blog/zuse-vs-devin). For the wider field, see [the best cloud coding agents in 2026](/blog/best-cloud-coding-agents) and the [cloud coding agents](/cloud-coding-agents) directory.
 
 ## Migrating to Zuse: what it can and cannot do
 
-This section is only useful if Zuse is actually the tool you want. If Antigravity, Copilot, Codex, or Claude already matches your plan, use that.
+Only read this if Zuse is the tool you want. If Antigravity, Copilot, Codex, Claude or Grok Build already matches your plan, use that.
 
 **What moves cleanly**
 
-- Code, branches, and pull requests that Jules already pushed to GitHub. Clone them, review them, and keep going.
-- The work itself: a Jules session that ended in a PR is just a GitHub PR. Any of these tools can pick it up.
-- Your own notes. If you exported memories, session logs, and setup scripts, you can keep that folder next to the repo and paste the parts you still need into a new chat.
+- Code, branches and pull requests Jules pushed to GitHub. A Jules session that ended in a PR is just a GitHub PR.
+- Setup scripts from the export, as a Zuse [project action](https://docs.zuse.sh/projects/scripts) set to run on worktree creation.
+- Scheduled tasks, recreated by hand as Automations.
 
-**What Zuse can do for you after that**
+**Steps**
 
-- Install the [desktop app](/download), sign in, and connect GitHub.
-- Start a local chat with the agents Zuse integrates, or start a [Cloud](/pricing) chat with Codex, Claude, or Grok. Cloud work keeps running if your laptop sleeps, and idle machines sleep after about ten quiet minutes.
-- Use your existing Claude, ChatGPT/Codex, or Grok subscription for inference. Zuse does not sell you a separate token plan.
-- Keep local work free during the beta. Pay for Cloud or Cloud Max only if you want Zuse-hosted machines.
+1. Run the Jules export and confirm the branches you care about exist on GitHub.
+2. Install the [desktop app](/download) and add the repository as a project.
+3. For cloud work, connect GitHub and a Claude, Codex or Grok account. Cloud work keeps running when your laptop sleeps, and an idle computer sleeps after about 10 quiet minutes ([plans and billing](https://docs.zuse.sh/how-to/cloud-plans-billing)).
+4. Commit the Jules setup script and memories notes to the repo, then open a chat against it.
+5. Recreate each scheduled task as an Automation.
 
 **What Zuse cannot do**
 
-- It cannot import Jules memories, scheduled tasks, or session history. There is no official Jules-to-Zuse importer, and we are not going to pretend a copy-paste from the export folder is the same thing as a migration tool.
-- It cannot sign into a Google account as the cloud agent. Cloud chats are Codex, Claude, or Grok only. If you specifically want Gemini in a Google-managed remote environment, that is Antigravity, not Zuse.
-- It cannot attach a GitLab repository to a cloud chat. Codex cloud can work from GitHub or GitLab; Zuse cloud is GitHub only.
-- It cannot run on a cloud provider account you already have. Zuse runs and bills the computers.
-- It cannot replace Jules' official successor path. If your goal is to follow Google to Antigravity, do that.
-- Local is free during the beta, but Cloud is not a free Jules equivalent. After the $1 first week, Cloud is $20 per month and Cloud Max is $50 per month, plus whatever your model subscription already costs.
-
-A practical sequence, if you still want to try Zuse: export from Jules, confirm the relevant branches exist on GitHub, install Zuse, connect GitHub and a Claude, Codex, or Grok account, and open a new chat against the repo. Treat the first week of Cloud as a trial of the workflow, not as a promise that your Jules setup has been reproduced.
+- Import Jules memories, schedules or session history. There's no importer.
+- Run Gemini as a cloud agent. Cloud chats are Codex, Claude or Grok only. For Gemini in a Google-managed environment, that's Antigravity.
+- Attach a GitLab repository to a cloud chat. Zuse Cloud is GitHub only; Codex cloud supports GitLab in beta.
+- Run on a cloud account you already have. Zuse runs and bills the computers.
+- Be free in the cloud. After the $1 first week, Cloud is $20/month, plus whatever your model plan costs.
 
 ## How to choose
 
-- **Stay in Google's official path** if you have a personal Google AI Pro or Ultra plan and Antigravity Remote Agents is available to you.
-- **Stay on a plan you already pay for** if you have Copilot Pro or above, ChatGPT Plus or above, Claude Pro or above, or Cursor Premium or above. Those products already include a cloud agent, and switching tools is optional.
-- **Self-host** if you want MIT-licensed OpenHands and your own LLM keys.
-- **Use Zuse** if you want an open-source workspace, GitHub-connected cloud machines that Zuse operates, and a choice of Claude, Codex, or Grok — and you accept the limits above.
-- **Export regardless.** The 31 December 2026 wind-down is firm. Google has not published what happens to Jules-hosted data after that date.
-
-Updated 2 December 2026. Plan prices and rollouts change; follow the official pages linked above.
+- **Follow Google** if you have a personal Google AI Pro or Ultra plan and Remote Agents is on your account.
+- **Use what you already pay for** if you have Copilot Pro, ChatGPT Plus, Claude Pro or Grok Build Premium or above. Each includes a cloud agent.
+- **Self-host** with OpenHands if you want your own runtime and model keys.
+- **Use Zuse** if you want an open-source workspace, GitHub-connected cloud computers, and a choice of Claude, Codex or Grok, and you accept the limits above.
+- **Export either way.** The 31 December 2026 date is firm, and Google hasn't said what happens to Jules data after it.

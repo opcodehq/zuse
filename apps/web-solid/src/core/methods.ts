@@ -33,6 +33,7 @@ export const M = {
   CLOUD_AGENT_DISCONNECT: "CloudAgentDisconnect",
   CLOUD_AGENT_LOGIN: "CloudAgentLogin",
   CLOUD_AGENT_LOGIN_CANCEL: "CloudAgentLoginCancel",
+  CLOUD_AGENT_LOGIN_CODE: "CloudAgentLoginCode",
   CLOUD_AGENT_LOGIN_STATUS: "CloudAgentLoginStatus",
   CLOUD_AGENT_USAGE: "CloudAgentUsage",
   CLOUD_ALLOCATION_RETRY: "CloudAllocationRetry",

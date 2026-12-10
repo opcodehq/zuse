@@ -118,13 +118,16 @@ pub(in crate::runtime) fn selected(
 // Existing task bindings and the initial connection never pass through this chooser.
 fn unbound_connection(
     candidates: Vec<(String, String)>,
+    agent: &str,
     account: &str,
     actor: &str,
 ) -> Option<(String, String)> {
     candidates
         .into_iter()
         .filter(|(owner, id)| {
-            (owner == account || owner == actor) && !id.is_empty() && id.trim() == id
+            crate::connections::connection_usable(agent, owner, account, actor)
+                && !id.is_empty()
+                && id.trim() == id
         })
         .min_by(|left, right| {
             (left.0.as_str() != actor, &left.1).cmp(&(right.0.as_str() != actor, &right.1))
@@ -159,17 +162,23 @@ impl RuntimeControl {
             .await?,
         };
         if known_agent.as_deref() == Some(agent) {
+            if zuse_protocol::cloud_computers::AgentId::personal_only_id(agent)
+                && !crate::connections::connection_usable(agent, initial_owner, account, actor)
+            {
+                return Err(ApiError::forbidden("agent_connection_personal_only"));
+            }
             let connection = ModelBinding::new(initial_owner, initial_id);
             self.require_shared_model_tx(tx, row, &connection).await?;
             return Ok(Some(connection));
         }
-        if !matches!(agent, "claude" | "codex" | "grok") {
+        if !matches!(agent, "claude" | "codex" | "grok" | "antigravity") {
             return Err(ApiError::conflict("cloud_task_agent_not_installed"));
         }
         let (policy, _) = self.task_policy_tx(tx, row).await?;
         let harness = match agent {
             "claude" => zuse_protocol::HarnessId::ClaudeCode,
             "codex" => zuse_protocol::HarnessId::Codex,
+            "antigravity" => zuse_protocol::HarnessId::Antigravity,
             _ => zuse_protocol::HarnessId::Grok,
         };
         policy.catalog_for(&harness)?;
@@ -180,6 +189,9 @@ impl RuntimeControl {
             } = &connection;
             if owner != account && owner != actor {
                 return Err(ApiError::forbidden("agent_connection_owner_mismatch"));
+            }
+            if !crate::connections::connection_usable(agent, &owner, account, actor) {
+                return Err(ApiError::forbidden("agent_connection_personal_only"));
             }
             let valid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM cloud_agent_connections WHERE owner_id=$1 AND connection_id=$2 AND agent=$3 AND state='connected' AND credential_ciphertext IS NOT NULL)")
                 .bind(&owner).bind(&id).bind(agent).fetch_one(&mut **tx).await?;
@@ -217,7 +229,7 @@ impl RuntimeControl {
         } else {
             "agent_connection_required"
         };
-        let (owner, id) = unbound_connection(candidates, account, actor)
+        let (owner, id) = unbound_connection(candidates, agent, account, actor)
             .ok_or_else(|| ApiError::conflict(missing))?;
         let connection = ModelBinding::new(&owner, &id);
         self.require_shared_model_tx(tx, row, &connection).await?;
@@ -232,6 +244,34 @@ mod tests {
     use super::*;
     use crate::{crypto::MasterKey, tickets::TicketSigner};
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+
+    #[test]
+    fn an_organization_chat_never_picks_another_persons_antigravity() {
+        let candidates = vec![
+            ("organization:team".to_owned(), "agy-org".to_owned()),
+            ("user-b".to_owned(), "agy-b".to_owned()),
+        ];
+        assert_eq!(
+            unbound_connection(
+                candidates.clone(),
+                "antigravity",
+                "organization:team",
+                "user-a"
+            ),
+            None
+        );
+        // Other agents may still use the organization's own connection.
+        assert_eq!(
+            unbound_connection(candidates.clone(), "grok", "organization:team", "user-a"),
+            Some(("organization:team".to_owned(), "agy-org".to_owned()))
+        );
+        let mut mine = candidates;
+        mine.push(("user-a".to_owned(), "agy-a".to_owned()));
+        assert_eq!(
+            unbound_connection(mine, "antigravity", "organization:team", "user-a"),
+            Some(("user-a".to_owned(), "agy-a".to_owned()))
+        );
+    }
 
     #[test]
     fn malformed_bound_identity_never_falls_back_to_the_launch_connection() {
@@ -476,12 +516,13 @@ mod unbound_selection_tests {
         ];
         let expected = Some(("member".into(), "claude-a".into()));
         assert_eq!(
-            unbound_connection(personal.clone(), "organization:team", "member"),
+            unbound_connection(personal.clone(), "claude", "organization:team", "member"),
             expected
         );
         assert_eq!(
             unbound_connection(
                 personal.into_iter().rev().collect(),
+                "claude",
                 "organization:team",
                 "member"
             ),
@@ -493,12 +534,13 @@ mod unbound_selection_tests {
         ];
         let expected = Some(("member".into(), "a-personal".into()));
         assert_eq!(
-            unbound_connection(both.clone(), "organization:team", "member"),
+            unbound_connection(both.clone(), "claude", "organization:team", "member"),
             expected
         );
         assert_eq!(
             unbound_connection(
                 both.into_iter().rev().collect(),
+                "claude",
                 "organization:team",
                 "member"
             ),
@@ -514,6 +556,7 @@ mod unbound_selection_tests {
                     ("administrator".into(), "a".into()),
                     ("member".into(), " ".into())
                 ],
+                "claude",
                 "organization:team",
                 "member"
             ),
@@ -522,6 +565,7 @@ mod unbound_selection_tests {
         assert_eq!(
             unbound_connection(
                 vec![("member".into(), "z".into()), ("member".into(), "a".into())],
+                "claude",
                 "member",
                 "member"
             ),

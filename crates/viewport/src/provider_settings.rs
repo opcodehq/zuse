@@ -647,12 +647,7 @@ impl WorkspaceView {
                     }
                     card
                 }).collect::<Vec<_>>();
-        let legacy_import=div().flex().flex_col().gap(px(8.)).child("Import this computer's existing provider logins into your account. They can belong to only one Zuse account.")
-            .child(s::button("provider-import-device-logins",if self.legacy_import_confirmation {"Confirm import"}else{"Import device logins"}).on_click(cx.listener(|this,_,_,cx|{
-                if this.legacy_import_confirmation {this.legacy_import_confirmation=false;this.call(methods::LIST_AGENT_ACCOUNTS,json!({"forceUsage":false,"adoptLegacy":true}));}
-                else{this.legacy_import_confirmation=true;}cx.notify();
-            })));
         column().gap(px(16.)).child(s::frame().child(s::header_with_action(crate::localization::text("settings-settings_page_agent_providers", cx),crate::localization::text("settings-settings_page_enable_the_coding_agents_you_use_verify_their_local_setup_and_control", cx),Some(refresh.into_any_element())))
-            .child(s::card().when_some(self.provider_error.clone(),|card,error|card.child(div().px_3().py_2().text_size(px(11.)).text_color(rgb(0xf87171)).child(error))).children(rows).when_some(self.provider_updates_error.clone(),|card,error|card.child(s::description_text(error).px_3().py_2())))).when(self.cloud_account["user"]["id"].is_string() && self.accounts["accounts"].is_array(),|column|column.child(legacy_import)).child(self.custom_acp_settings(cx)).into_any_element()
+            .child(s::card().when_some(self.provider_error.clone(),|card,error|card.child(div().px_3().py_2().text_size(px(11.)).text_color(rgb(0xf87171)).child(error))).children(rows).when_some(self.provider_updates_error.clone(),|card,error|card.child(s::description_text(error).px_3().py_2())))).child(self.custom_acp_settings(cx)).into_any_element()
     }
 }

@@ -32,6 +32,8 @@ type Completion =
   | { kind: "mention"; token: Token; loading: boolean; error?: string; rows: FileMatch[] }
   | { kind: "slash"; token: Token; loading: boolean; error?: string; rows: SlashRow[] };
 
+const nativeSizing = typeof CSS !== "undefined" && CSS.supports("field-sizing", "content");
+
 export function Editor(props: EditorProps) {
   let textarea: HTMLTextAreaElement | undefined;
   let listbox: HTMLDivElement | undefined;
@@ -45,8 +47,10 @@ export function Editor(props: EditorProps) {
 
   onSettled(() => { void (props.ref?.({ focus: () => textarea?.focus(), textarea: () => textarea })); });
 
+  // With field-sizing the browser grows the textarea itself. The fallback below collapses the box to measure it. On
+  // Android that moves the caret out of view, and the browser scrolls the page and the transcript to follow it.
   const resize = () => {
-    if (!textarea) return;
+    if (!textarea || nativeSizing) return;
     textarea.style.height = "auto";
     textarea.style.height = `${Math.min(textarea.scrollHeight, 226)}px`;
   };

@@ -109,6 +109,8 @@ pub mod rpc;
 pub mod run_journal;
 mod secret_broker;
 pub mod sessions;
+#[cfg(test)]
+mod signed_in_execution_tests;
 pub mod slack_links;
 pub mod source_control;
 mod source_control_refresh;
@@ -176,6 +178,10 @@ pub enum EngineError {
     Io(#[from] std::io::Error),
     #[error("{0}")]
     Other(String),
+    /// Execution admission refused a turn before anything reached the agent.
+    /// The turn is recorded as failed with this reason, never as unknown.
+    #[error("{0}")]
+    ExecutionRefused(String),
 }
 
 /// Epoch millis now — the doc/journal timestamp base.
@@ -547,8 +553,10 @@ impl EngineCore {
         // Logins started from another device publish their callback port to
         // the P2P service, which serves it to that device alone.
         let agent_accounts =
-            AgentAccounts::with_callback_routes(agent_accounts_config, previews.callback_routes())
-                .with_personal_accounts(account.clone(), data_dir.to_path_buf());
+            AgentAccounts::with_callback_routes(agent_accounts_config, previews.callback_routes());
+        // Agent logins here are this computer's, whichever Zuse account is
+        // signed in. Bring back logins a preview build saved per account.
+        agent_accounts.import_account_scoped_logins();
         let workspace_key = format!("{}/{}", profile.org_id(), profile.user_id());
         agent_accounts.adopt_legacy_proxy_chats(&workspace, workspace_key, default_harness);
         // Claude runs launch against the connection picked in Accounts — the
@@ -603,7 +611,6 @@ impl EngineCore {
             }
         }));
         let execution_account = account.clone();
-        let execution_root = data_dir.to_path_buf();
         let execution_origin = crate::api_origins::from_env().cloud;
         let execution_workspace = if (profile.scope() == WorkspaceScope::Synced
             || account.selected_workspace().as_deref() == Some(profile.org_id()))
@@ -629,20 +636,39 @@ impl EngineCore {
         }
         let account_for_watch = account.clone();
         sessions.stop_on_account_change(account_for_watch.watch());
-        sessions.set_execution_admission(Arc::new(move |harness| {
-            let account=execution_account.clone();let root=execution_root.clone();let workspace=execution_workspace.clone();let authority=execution_authority.clone();
+        sessions.set_execution_admission(Arc::new(move |_harness| {
+            let account = execution_account.clone();
+            let workspace = execution_workspace.clone();
+            let authority = execution_authority.clone();
             Box::pin(async move {
-                let Some(user)=account.status().user else { return Ok(tokio_util::sync::CancellationToken::new()); };
-                let lifetime=account.session_cancellation();
-                if harness!=HarnessId::Zuse {
-                    let owner=std::fs::read_to_string(root.join("legacy-agent-account-owner.json")).ok().and_then(|text|serde_json::from_str::<String>(&text).ok());
-                    if owner.as_deref()!=Some(user.id.as_str()) { return Err(EngineError::Other("Import device credentials explicitly before running a legacy CLI while signed in. You can use Zuse's personal model connections without importing.".into())); }
+                let Some(user) = account.status().user else {
+                    return Ok(tokio_util::sync::CancellationToken::new());
+                };
+                let lifetime = account.session_cancellation();
+                if let Some((_, profile_user)) = workspace {
+                    if user.id != profile_user {
+                        return Err(EngineError::Other(
+                            "The active account does not own this workspace profile.".into(),
+                        ));
+                    }
+                    return authority
+                        .as_ref()
+                        .expect("workspace authority is configured with its profile")
+                        .admit()
+                        .await;
                 }
-                if let Some((_,profile_user))=workspace {
-                    if user.id!=profile_user { return Err(EngineError::Other("The active account does not own this workspace profile.".into())); }
-                    return authority.as_ref().expect("workspace authority is configured with its profile").admit().await;
+                if lifetime.is_cancelled()
+                    || account
+                        .status()
+                        .user
+                        .as_ref()
+                        .map(|active| active.id.as_str())
+                        != Some(user.id.as_str())
+                {
+                    return Err(EngineError::Other(
+                        "Your account changed during admission.".into(),
+                    ));
                 }
-                if lifetime.is_cancelled() || account.status().user.as_ref().map(|active|active.id.as_str())!=Some(user.id.as_str()) { return Err(EngineError::Other("Your account changed during admission.".into())); }
                 Ok(lifetime)
             })
         }))?;
@@ -1262,6 +1288,16 @@ impl Engine {
             WorkspaceScope::Synced
         } else {
             WorkspaceScope::Local
+        }
+    }
+
+    /// The scope for `zuse serve`. It has no dev identity and no Edge token, so
+    /// `Development` would only move a signed-out user's data from
+    /// `profiles/local` to `orgs/dev-org/dev-user`. Keep that user on `Local`.
+    pub fn serve_workspace_scope(auth: &Auth) -> WorkspaceScope {
+        match Self::initial_workspace_scope(auth) {
+            WorkspaceScope::Development => WorkspaceScope::Local,
+            scope => scope,
         }
     }
 

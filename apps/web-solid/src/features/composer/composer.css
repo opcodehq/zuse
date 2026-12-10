@@ -193,6 +193,7 @@ button.cmp-pill-body { cursor: pointer; }
 .cmp-input {
   display: block; width: 100%; min-height: 30px; max-height: 226px; resize: none; border: 0; outline: none; padding: 0; margin: 0;
   background: transparent; color: var(--text); font: 400 12px / 18px var(--font-sans); overflow-y: auto;
+  field-sizing: content;
 }
 /* The editor shows focus with its caret; keep the global control ring off this surface. */
 .cmp-input:focus, .cmp-input:focus-visible { outline: none; box-shadow: none; }

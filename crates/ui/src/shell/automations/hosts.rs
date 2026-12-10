@@ -51,7 +51,7 @@ impl Shell {
             if source.key == LOCAL {
                 continue;
             }
-            let remote = source.state.read(cx);
+            let remote = source.data.read(cx);
             let Some(remote_device) = remote.local_device_id.clone() else {
                 continue;
             };
@@ -107,7 +107,7 @@ impl Shell {
         self.computer_sources(cx)
             .into_iter()
             .find(|source| source.key == host)?
-            .state
+            .data
             .read(cx)
             .engine()
             .cloned()
@@ -134,11 +134,10 @@ impl Shell {
             crate::toast::error(cx, format!("Connect to {} to open this chat.", host.label));
             return;
         };
-        self.computers.set_focus(Some(index));
-        self.computers.remote()[index]
-            .surface
-            .clone()
-            .update(cx, |shell, cx| shell.open_chat(chat, cx));
+        let key = self.computers.remote()[index].key.clone();
+        if self.front_computer(&key, cx) {
+            self.open_chat(chat, cx);
+        }
         cx.notify();
     }
 }

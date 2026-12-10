@@ -1143,8 +1143,16 @@ fn antigravity_cli_supports_acp(path: &Path) -> bool {
     crate::executable::binary_version(path).is_some_and(|v| v >= semver::Version::new(1, 5, 1))
 }
 
-fn antigravity_launch_args(program: &Path, spec_args: &[String]) -> Vec<String> {
-    if is_antigravity_cli_binary(program) {
+fn antigravity_launch_args(
+    program: &Path,
+    spec_args: &[String],
+    default_app_data: bool,
+) -> Vec<String> {
+    if is_antigravity_cli_binary(program) && default_app_data {
+        // agy's own default folder (`antigravity-cli`), where its
+        // `--login` stores the sign-in a cloud machine receives.
+        vec!["acp".into()]
+    } else if is_antigravity_cli_binary(program) {
         vec![
             "acp".into(),
             "--app-data-dir".into(),
@@ -1447,6 +1455,8 @@ pub struct AcpHarness {
     models_cache: crate::catalog::Catalog,
     workspace_commands: crate::skills::CommandDiscovery,
     devin_models: std::sync::Arc<devin_models::Catalog>,
+    /// See [`AcpHarness::with_antigravity_default_app_data`].
+    antigravity_default_app_data: bool,
 }
 
 impl AcpHarness {
@@ -1469,7 +1479,16 @@ impl AcpHarness {
             models_cache: crate::catalog::Catalog::default(),
             workspace_commands: crate::skills::CommandDiscovery::default(),
             devin_models: Default::default(),
+            antigravity_default_app_data: false,
         }
+    }
+
+    /// Run `agy acp` in agy's default app data folder (`antigravity-cli`),
+    /// the folder its own `--login` writes. Cloud machines receive their
+    /// sign-in there; the desktop keeps its separate `antigravity-acp` folder.
+    pub fn with_antigravity_default_app_data(mut self) -> Self {
+        self.antigravity_default_app_data = true;
+        self
     }
 
     /// Supply host-owned execution credentials outside serialized requests/history.
@@ -1833,7 +1852,7 @@ impl AcpHarness {
         let spec_args: Vec<String> = self.spec.args.iter().map(|a| a.to_string()).collect();
         let args_for = |program: &Path| {
             if self.spec.id == HarnessId::Antigravity {
-                antigravity_launch_args(program, &spec_args)
+                antigravity_launch_args(program, &spec_args, self.antigravity_default_app_data)
             } else {
                 spec_args.clone()
             }
@@ -4753,10 +4772,38 @@ fn handle_server_request_live(
 
 /// Where an agent that signs in from settings sends a signed-out run: the
 /// provider's Accounts section, whose connect flow is the same for every agent.
+/// A host whose sign-in lives elsewhere (a cloud machine, whose login is the
+/// account's cloud connection) replaces the text with
+/// [`set_signed_out_message`].
 fn not_signed_in(agent_name: &str) -> String {
+    if let Some(message) = SIGNED_OUT_MESSAGES.read().ok().and_then(|messages| {
+        messages
+            .iter()
+            .find(|(name, _)| *name == agent_name)
+            .map(|(_, m)| m.clone())
+    }) {
+        return message;
+    }
     format!(
         "{agent_name} isn't signed in. Open Settings → Providers → {agent_name} and connect an account."
     )
+}
+
+static SIGNED_OUT_MESSAGES: std::sync::RwLock<Vec<(&'static str, String)>> =
+    std::sync::RwLock::new(Vec::new());
+
+/// Replace what a signed-out run of `harness` tells the user, for the whole
+/// process. The cloud runtime points Antigravity at the cloud connection.
+pub fn set_signed_out_message(harness: HarnessId, message: impl Into<String>) {
+    let name = match harness {
+        HarnessId::Antigravity => antigravity_spec().display_name,
+        HarnessId::Grok => grok_spec().display_name,
+        _ => return,
+    };
+    if let Ok(mut messages) = SIGNED_OUT_MESSAGES.write() {
+        messages.retain(|(existing, _)| *existing != name);
+        messages.push((name, message.into()));
+    }
 }
 
 fn is_sign_in_prompt(harness: HarnessId, line: &str) -> bool {
@@ -7556,12 +7603,25 @@ for line in sys.stdin:
 
         // CLI launch args vs legacy server launch args.
         assert_eq!(
-            antigravity_launch_args(Path::new("/Users/me/.local/bin/agy"), &["--uid=".into()]),
+            antigravity_launch_args(
+                Path::new("/Users/me/.local/bin/agy"),
+                &["--uid=".into()],
+                false
+            ),
             vec!["acp", "--app-data-dir", "antigravity-acp"]
         );
         assert_eq!(
-            antigravity_launch_args(Path::new("/opt/agy_acp_server.par"), &["--uid=".into()]),
+            antigravity_launch_args(
+                Path::new("/opt/agy_acp_server.par"),
+                &["--uid=".into()],
+                false
+            ),
             vec!["--uid="]
+        );
+        // Cloud machines: agy's default folder, where its --login writes.
+        assert_eq!(
+            antigravity_launch_args(Path::new("/opt/zuse/bin/agy"), &[], true),
+            vec!["acp"]
         );
         assert_eq!(
             crate::executable::parse_version(b"1.5.26\n"),

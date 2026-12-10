@@ -116,7 +116,7 @@ createRoot(() => {
   });
 });
 
-export type PlanLabel = "Loading account" | "Account unavailable" | "Signing in" | "Sign in" | "Account" | "Cloud" | "Upgrade" | "Checking plan";
+export type PlanLabel = "Loading account" | "Account unavailable" | "Signing in" | "Sign in" | "Account" | "Cloud" | "Free" | "Checking plan";
 
 export function planLabel(): PlanLabel {
   if (!available()) return "Account unavailable";
@@ -125,7 +125,7 @@ export function planLabel(): PlanLabel {
   if (!signedIn()) return "Sign in";
   if (account.planError) return "Account";
   if (account.subscribed === true) return "Cloud";
-  if (account.subscribed === false) return "Upgrade";
+  if (account.subscribed === false) return "Free";
   return "Checking plan";
 }
 

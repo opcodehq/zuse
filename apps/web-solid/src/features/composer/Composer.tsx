@@ -19,7 +19,9 @@ import { composerFlash, ComposerList, composerList, listKeyDown, mac, searchHist
 import { cycleReasoning, ModelPill, openModelPicker, toggleFastMode } from "./ModelPicker";
 import { cancelQueueEdit, commitQueueEdit, queueEdit } from "./queueEdit";
 import { draftKey, hasContent, interrupt, runLive, runWorkspaceCommand, sendBlocked, stageFiles, submit } from "./send";
+import { toast } from "@/ui/primitives";
 import { ContextRow } from "./Targets";
+import { installTypeToFocus } from "./typeToFocus";
 import { CloudAccess, CloudModel, cloudProject, cloudProjectName, cloudSendBlocked, cloudTarget, CloudTray, sendCloud } from "./cloud";
 import { activateFirstQueued, TrayPill, TrayRows } from "./Tray";
 
@@ -85,6 +87,11 @@ function Live() {
   let fileInput: HTMLInputElement | undefined;
   const [dragging, setDragging] = createSignal(false);
   const key = () => draftKey();
+  // A cloud launch sends only text, so a staged file would be dropped without notice.
+  const stage = (files: File[]) => {
+    if (cloudTarget()) toast("Cloud chats can't take attachments yet.");
+    else stageFiles(files, key());
+  };
   const r = createMemo(resolve);
   const live = () => runLive();
   const editing = () => !!queueEdit() && queueEdit()!.chatId === view.selectedChatId;
@@ -208,6 +215,7 @@ function Live() {
       registerShortcut({ keys: "alt+o", label: "Toggle fast mode", inInputs: true, run: toggleFastMode }),
     ];
     cleanups.push(() => disposers.forEach((dispose) => dispose()));
+    cleanups.push(installTypeToFocus(stage));
 
     return () => cleanups.forEach(cleanup => cleanup());
   });
@@ -238,7 +246,7 @@ function Live() {
       dragDepth = 0;
       setDragging(false);
       const files = Array.from(event.dataTransfer?.files ?? []);
-      if (files.length) stageFiles(files, key());
+      if (files.length) stage(files);
       editor?.focus();
     },
   };
@@ -305,7 +313,7 @@ function Live() {
               onSubmit={(steer) => send(steer)}
               onModifiedSubmit={modifiedSubmit}
               onKeyDown={onKeyDown}
-              onPasteFiles={(files) => stageFiles(files, key())}
+              onPasteFiles={stage}
               onWorkspaceCommand={(row) => runWorkspaceCommand(row.command, openModelPicker)}
               ref={(api) => (editor = api)}
             />
@@ -348,7 +356,7 @@ function Live() {
           onChange={(event) => {
             const files = Array.from(event.currentTarget.files ?? []);
             event.currentTarget.value = "";
-            if (files.length) stageFiles(files, key());
+            if (files.length) stage(files);
             editor?.focus();
           }}
         />

@@ -50,6 +50,7 @@ pub enum AgentId {
     Claude,
     Codex,
     Grok,
+    Antigravity,
 }
 impl AgentId {
     pub fn as_str(self) -> &'static str {
@@ -57,7 +58,18 @@ impl AgentId {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Grok => "grok",
+            Self::Antigravity => "antigravity",
         }
+    }
+    /// A login only its own person may use: never owned by an organization,
+    /// never shared with another member. Google's Antigravity terms require
+    /// one user's sign-in to stay that user's.
+    pub fn personal_only(self) -> bool {
+        self == Self::Antigravity
+    }
+    /// True for an agent id whose sign-in is [`Self::personal_only`].
+    pub fn personal_only_id(agent: &str) -> bool {
+        agent == Self::Antigravity.as_str()
     }
 }
 
@@ -496,6 +508,7 @@ const MACHINE_PROTECTED: &[&str] = &[
     ".codex/auth.json",
     ".claude/.credentials.json",
     ".claude.json",
+    ".gemini/antigravity-cli",
     ".aws",
     ".docker",
     ".kube",
@@ -947,6 +960,9 @@ mod machine_recipe_tests {
             "/root/x",
             "a//b",
             ".codex/auth.json",
+            ".gemini/antigravity-cli",
+            ".gemini/antigravity-cli/antigravity-oauth-token",
+            crate::cloud_auth::antigravity::TOKEN_FILE_IN_HOME,
         ] {
             recipe.files = vec![MachineFile {
                 path: path.into(),

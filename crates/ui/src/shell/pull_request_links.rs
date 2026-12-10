@@ -67,69 +67,6 @@ impl Shell {
             }
         }));
     }
-
-    /// Rows for the pull requests `chat` is linked to, besides `except` (the
-    /// branch's own, which has its own row).
-    pub(super) fn render_linked_pull_requests(
-        &mut self,
-        chat: &zuse_protocol::Chat,
-        device: Option<String>,
-        except: Option<&str>,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let key = format!("chat:{}", chat.id);
-        self.pull_request_links
-            .owned
-            .iter()
-            .filter(|pr| pr.chat_key == key && Some(pr.url.as_str()) != except)
-            .enumerate()
-            .map(|(ix, pr)| {
-                let (glyph, color) = crate::pull_request_detail::state_glyph(
-                    &pr.state.to_ascii_uppercase(),
-                    pr.draft,
-                    theme,
-                );
-                let url = pr.url.clone();
-                let device = device.clone();
-                let name = pr.repository.split('/').nth(1).unwrap_or(&pr.repository);
-                super::session_info::action_row(
-                    theme,
-                    format!("session-info-linked-pull-request-{ix}"),
-                )
-                .role(gpui::Role::Button)
-                .aria_label(SharedString::from(format!(
-                    "Linked pull request {name}#{}: {}",
-                    pr.number, pr.title
-                )))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.close_session_info_overlay(cx);
-                    crate::pull_request_detail::open_on_device(&url, device.clone(), window, cx);
-                }))
-                .child(popover::picker_icon_slot(
-                    icon(glyph)
-                        .size(px(16.0))
-                        .text_color(color)
-                        .into_any_element(),
-                ))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(SharedString::from(pr.title.clone())),
-                )
-                .child(
-                    super::session_info::row_meta(theme)
-                        .when(pr.checks.as_deref() == Some("failed"), |meta| {
-                            meta.child(div().text_color(theme.danger).child("Checks failing"))
-                        })
-                        .child(SharedString::from(format!("{name}#{}", pr.number))),
-                )
-                .into_any_element()
-            })
-            .collect()
-    }
 }
 
 /// A PR row is independent of its checkout; cloud computers can be asleep.
@@ -140,6 +77,53 @@ pub(super) struct LinkedPrRow {
     pub(super) number: u64,
     pub(super) state: String,
     pub(super) draft: bool,
+}
+
+/// The window's linked pull requests as a chat area reads them.
+#[derive(Clone, Default)]
+pub(super) struct LinkedPrSnapshot {
+    pub(super) owned: Vec<OwnedPullRequest>,
+    pub(super) details: std::collections::HashMap<String, zuse_protocol::ChangeRequestDetail>,
+}
+
+/// The pull requests linked to a sidebar row: owned by its chat, or found
+/// on its branch by an older engine.
+fn linked_pr_rows(owned: &[OwnedPullRequest], state: &AppState, row: &str) -> Vec<LinkedPrRow> {
+    let id = RowId::parse(row);
+    let mut rows: Vec<_> = owned
+        .iter()
+        .filter(|pr| linked_pr_matches(pr, &id))
+        .map(|pr| LinkedPrRow {
+            url: pr.url.clone(),
+            title: pr.title.clone(),
+            number: pr.number,
+            state: pr.state.to_ascii_uppercase(),
+            draft: pr.draft,
+        })
+        .collect();
+    // Retain branch discovery for older engines and PRs not yet claimed.
+    if let Some(chat) = id
+        .chat()
+        .and_then(|id| state.chats.iter().find(|chat| chat.id == id))
+        && let Some(pr) = state.change_request_for_chat(chat)
+        && !rows.iter().any(|row| row.url == pr.url)
+    {
+        rows.push(LinkedPrRow {
+            url: pr.url.clone(),
+            title: pr.title.clone(),
+            number: pr.number,
+            state: match pr.state {
+                zuse_protocol::ChangeRequestState::Open => "OPEN",
+                zuse_protocol::ChangeRequestState::Closed => "CLOSED",
+                zuse_protocol::ChangeRequestState::Merged => "MERGED",
+            }
+            .into(),
+            draft: pr.is_draft,
+        });
+    }
+    rows.sort_by(|a, b| a.url.cmp(&b.url));
+    rows.dedup_by(|a, b| a.url == b.url);
+    rows
 }
 
 struct LinkedPrMetadata {
@@ -191,43 +175,20 @@ fn sum_linked_pr_counts<'a>(
 
 impl Shell {
     pub(super) fn linked_pr_rows(&self, row: &str, cx: &App) -> Vec<LinkedPrRow> {
-        let id = RowId::parse(row);
-        let mut rows: Vec<_> = self
-            .pull_request_links
-            .owned
-            .iter()
-            .filter(|pr| linked_pr_matches(pr, &id))
-            .map(|pr| LinkedPrRow {
-                url: pr.url.clone(),
-                title: pr.title.clone(),
-                number: pr.number,
-                state: pr.state.to_ascii_uppercase(),
-                draft: pr.draft,
-            })
-            .collect();
-        // Retain branch discovery for older engines and PRs not yet claimed.
-        if let Some(chat) = id
-            .chat()
-            .and_then(|id| self.state.read(cx).chats.iter().find(|chat| chat.id == id))
-            && let Some(pr) = self.state.read(cx).change_request_for_chat(chat)
-            && !rows.iter().any(|row| row.url == pr.url)
-        {
-            rows.push(LinkedPrRow {
-                url: pr.url.clone(),
-                title: pr.title.clone(),
-                number: pr.number,
-                state: match pr.state {
-                    zuse_protocol::ChangeRequestState::Open => "OPEN",
-                    zuse_protocol::ChangeRequestState::Closed => "CLOSED",
-                    zuse_protocol::ChangeRequestState::Merged => "MERGED",
-                }
-                .into(),
-                draft: pr.is_draft,
-            });
+        linked_pr_rows(&self.pull_request_links.owned, self.state.read(cx), row)
+    }
+
+    /// What a chat area shows of the pull requests linked to its chats.
+    pub(super) fn linked_pr_snapshot(&self) -> LinkedPrSnapshot {
+        LinkedPrSnapshot {
+            owned: self.pull_request_links.owned.clone(),
+            details: self
+                .pull_request_links
+                .metadata
+                .iter()
+                .filter_map(|(url, entry)| Some((url.clone(), entry.detail.clone()?)))
+                .collect(),
         }
-        rows.sort_by(|a, b| a.url.cmp(&b.url));
-        rows.dedup_by(|a, b| a.url == b.url);
-        rows
     }
 
     pub(super) fn linked_pr_diff_stat(&self, row: &str, cx: &App) -> Option<(u32, u32)> {
@@ -398,13 +359,84 @@ impl Shell {
             }
         }));
     }
+}
+
+impl ChatSurface {
+    /// Rows for the pull requests `chat` is linked to, besides `except` (the
+    /// branch's own, which has its own row).
+    pub(super) fn render_linked_pull_requests(
+        &mut self,
+        chat: &zuse_protocol::Chat,
+        device: Option<String>,
+        except: Option<&str>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let key = format!("chat:{}", chat.id);
+        self.chrome
+            .linked_prs
+            .owned
+            .iter()
+            .filter(|pr| pr.chat_key == key && Some(pr.url.as_str()) != except)
+            .enumerate()
+            .map(|(ix, pr)| {
+                let (glyph, color) = crate::pull_request_detail::state_glyph(
+                    &pr.state.to_ascii_uppercase(),
+                    pr.draft,
+                    theme,
+                );
+                let url = pr.url.clone();
+                let device = device.clone();
+                let name = pr.repository.split('/').nth(1).unwrap_or(&pr.repository);
+                super::session_info::action_row(
+                    theme,
+                    format!("session-info-linked-pull-request-{ix}"),
+                )
+                .role(gpui::Role::Button)
+                .aria_label(SharedString::from(format!(
+                    "Linked pull request {name}#{}: {}",
+                    pr.number, pr.title
+                )))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.close_session_info_overlay(cx);
+                    crate::pull_request_detail::open_on_device(&url, device.clone(), window, cx);
+                }))
+                .child(popover::picker_icon_slot(
+                    icon(glyph)
+                        .size(px(16.0))
+                        .text_color(color)
+                        .into_any_element(),
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(SharedString::from(pr.title.clone())),
+                )
+                .child(
+                    super::session_info::row_meta(theme)
+                        .when(pr.checks.as_deref() == Some("failed"), |meta| {
+                            meta.child(div().text_color(theme.danger).child("Checks failing"))
+                        })
+                        .child(SharedString::from(format!("{name}#{}", pr.number))),
+                )
+                .into_any_element()
+            })
+            .collect()
+    }
+
+    pub(super) fn linked_pr_rows(&self, row: &str, cx: &App) -> Vec<LinkedPrRow> {
+        linked_pr_rows(&self.chrome.linked_prs.owned, self.source().read(cx), row)
+    }
 
     pub(super) fn render_chat_pull_request_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let row = self
+            .chat
             .front
             .cloud()
             .map(|view| RowId::cloud_key(&view.read(cx).target.workspace))
-            .unwrap_or_else(|| self.active_chat.clone());
+            .unwrap_or_else(|| self.chat.active_chat.clone());
         let rows = self.linked_pr_rows(&row, cx);
         let theme = Theme::of(cx).clone();
         let device = self.chat_pull_request_device(None, cx);
@@ -427,17 +459,12 @@ impl Shell {
                 let (glyph, color) =
                     crate::pull_request_detail::state_glyph(&row.state, row.draft, &theme);
                 let device = device.clone();
-                let counts = self
-                    .pull_request_links
-                    .metadata
-                    .get(&row.url)
-                    .and_then(|entry| entry.detail.as_ref())
-                    .map(|detail| {
-                        (
-                            detail.additions.min(u32::MAX as u64) as u32,
-                            detail.deletions.min(u32::MAX as u64) as u32,
-                        )
-                    });
+                let counts = self.chrome.linked_prs.details.get(&row.url).map(|detail| {
+                    (
+                        detail.additions.min(u32::MAX as u64) as u32,
+                        detail.deletions.min(u32::MAX as u64) as u32,
+                    )
+                });
                 div()
                     .id(("linked-pr", ix))
                     .role(gpui::Role::Button)

@@ -200,6 +200,24 @@ function ChatTranscript(props: { chatId: string }) {
     resize.observe(inner);
     cleanups.push(() => resize.disconnect());
 
+    // Editing text elsewhere can resize the composer for a moment inside one task. Android does this when the first
+    // character replaces the line break at the end of a textarea. The scroller grows and clamps scrollTop, then shrinks
+    // back. The observer sees the same size at the next frame, so nothing moves the view back to the end.
+    let pinnedBeforeEdit = false;
+    const edit = (event: Event) => event.target instanceof Element && !scroller.contains(event.target);
+    const beforeEdit = (event: Event) => { if (edit(event)) pinnedBeforeEdit = pinned(); };
+    const afterEdit = (event: Event) => {
+      if (!edit(event) || !pinnedBeforeEdit) return;
+      pinnedBeforeEdit = false;
+      stick();
+    };
+    document.addEventListener("beforeinput", beforeEdit, true);
+    document.addEventListener("input", afterEdit, true);
+    cleanups.push(() => {
+      document.removeEventListener("beforeinput", beforeEdit, true);
+      document.removeEventListener("input", afterEdit, true);
+    });
+
     return () => cleanups.forEach(cleanup => cleanup());
   });
 
