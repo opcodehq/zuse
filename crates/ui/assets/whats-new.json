@@ -1,4 +1,31 @@
 {
+	"0.28.0-preview.2": {
+		"summary": "One computer in control",
+		"scene": "computers-relay",
+		"tint": "teal",
+		"highlights": [
+			{
+				"icon": "monitor",
+				"title": "One computer in control",
+				"body": "This window runs the show. Other computers' chats show in the sidebar, and opening one doesn't switch your computer."
+			},
+			{
+				"icon": "agent",
+				"title": "Agent logins, automatically",
+				"body": "Signing in picks up the agent logins already on this computer. No Import button."
+			},
+			{
+				"icon": "refresh",
+				"title": "Back after sleep",
+				"body": "Cloud chats reconnect on their own when your Mac wakes."
+			},
+			{
+				"icon": "history",
+				"title": "Bedtime lock",
+				"body": "Lock Zuse every night until morning, with a passcode to unlock early."
+			}
+		]
+	},
 	"0.28.0-preview.1": {
 		"summary": "Team workspaces",
 		"scene": "team-workspaces",
