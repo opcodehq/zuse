@@ -8,6 +8,7 @@ fn agent_key(harness: HarnessId) -> Option<&'static str> {
         HarnessId::ClaudeCode => Some("claude"),
         HarnessId::Codex => Some("codex"),
         HarnessId::Grok => Some("grok"),
+        HarnessId::Antigravity => Some("antigravity"),
         _ => None,
     }
 }
@@ -21,6 +22,7 @@ pub(super) fn resolve(
         Some("claude" | "claude-code") => HarnessId::ClaudeCode,
         Some("codex") => HarnessId::Codex,
         Some("grok") => HarnessId::Grok,
+        Some("antigravity") => HarnessId::Antigravity,
         _ => return Err(reject("cloud_command_agent_changed")),
     };
     let selected = request
