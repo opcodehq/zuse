@@ -154,25 +154,22 @@ impl TeamCard {
         let name = state.current_name();
         let seed = state.selected_id().unwrap_or("local").to_owned();
         let open = state.switcher_open;
-        let subtitle = account.identity.clone().unwrap_or_default();
-        let upgrade = account.upgrade && state.selected_id().is_some();
-        let mut control = div().relative().flex().flex_col().w_full().min_w_0().child(
+        let tip = SharedString::from(format!("{name} · Switch workspace"));
+        let mut control = div().relative().flex_none().child(
             div()
                 .id("workspace-switcher")
                 .debug_selector(|| "workspace-switcher".into())
                 .role(Role::Button)
-                .aria_label("Switch workspace")
+                .aria_label(tip.clone())
                 .aria_expanded(open)
                 .tab_index(0)
                 .track_focus(&state.switcher_focus)
-                .w_full()
-                .min_w_0()
-                .h(px(36.))
-                .pl(px(4.))
-                .pr(px(6.))
+                .h(px(28.))
+                .pl(px(3.))
+                .pr(px(4.))
                 .flex()
                 .items_center()
-                .gap(px(8.))
+                .gap(px(3.))
                 .rounded(px(8.))
                 .cursor_pointer()
                 .border_1()
@@ -180,24 +177,11 @@ impl TeamCard {
                 .when(open, |row| row.bg(s::frame_bg()))
                 .hover(|row| row.bg(s::frame_bg()))
                 .focus_visible(|row| row.border_color(kit::accent()))
-                .child(avatar(&seed, &name, 24.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(s::title_text(name).truncate())
-                        .when(!subtitle.is_empty(), |stack| {
-                            stack.child(s::description_text(subtitle).truncate())
-                        }),
-                )
-                .when(upgrade, |row| {
-                    row.child(kit::pill("Upgrade", Tone::Progress))
-                })
+                .when(!open, |row| crate::tooltip::TooltipExt::tip_above(row, tip))
+                .child(avatar(&seed, &name, 20.))
                 .child(
                     crate::assets::icon("alt-arrow-up")
-                        .size(px(12.))
+                        .size(px(10.))
                         .text_color(rgb(FAINT)),
                 )
                 .capture_key_down(move |event, _, cx| {
@@ -292,14 +276,56 @@ impl TeamCard {
             .id("workspace-switcher-menu")
             .role(Role::Menu)
             .w(px(if state.incoming.rows.is_empty() {
-                264.
+                280.
             } else {
                 326.
             }))
             .max_h(px(480.))
             .overflow_y_scroll();
-        if let Some(email) = account.email.clone() {
-            menu = menu.child(menu_caption(email)).child(kit::menu_separator());
+        if let Some(identity) = account.identity.clone().or(account.email.clone()) {
+            let email = account.email.clone().filter(|email| *email != identity);
+            menu = menu
+                .child(
+                    div()
+                        .px(px(8.))
+                        .pt(px(6.))
+                        .pb(px(8.))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .size(px(28.))
+                                .flex_none()
+                                .rounded_full()
+                                .bg(s::frame_bg())
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(TEXT))
+                                .child(
+                                    identity
+                                        .chars()
+                                        .next()
+                                        .map(|c| c.to_uppercase().to_string())
+                                        .unwrap_or_default(),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(s::title_text(identity).truncate())
+                                .when_some(email, |stack, email| {
+                                    stack.child(s::description_text(email).truncate())
+                                }),
+                        ),
+                )
+                .child(kit::menu_separator());
         }
         if !state.incoming.rows.is_empty() {
             menu = menu
@@ -371,14 +397,8 @@ impl TeamCard {
         }
         if state.owner.is_none() {
             menu = menu.child(menu_caption("Sign in to create or join a workspace."));
-        } else if state.workspaces.is_empty() {
-            menu = menu.child(menu_caption(
-                if !state.workspaces_loaded && state.pending.is_some() {
-                    "Loading workspaces…"
-                } else {
-                    "No workspaces yet."
-                },
-            ));
+        } else if state.workspaces.is_empty() && !state.workspaces_loaded {
+            menu = menu.child(menu_caption("Loading workspaces…"));
         }
         if let Some(error) = state.error.as_ref().or(state.incoming.error.as_ref()) {
             menu = menu.child(
@@ -395,49 +415,49 @@ impl TeamCard {
         let create_entity = view.clone();
         let dismiss_entity = view.clone();
         let plan_entity = view.clone();
-        menu.child(kit::menu_separator())
-            .when_some(account.plan, |menu, (label, action)| {
-                menu.child(
-                    kit::menu_item(
-                        "workspace-menu-plan",
-                        if account.upgrade { "star" } else { "cloud" },
-                        label,
-                        false,
-                    )
-                    .on_click(move |_, window, cx| {
-                        plan_entity.update(cx, |view, cx| {
-                            view.switcher_open = false;
-                            cx.notify();
-                        });
-                        action(window, cx);
+        menu.when(state.owner.is_some(), |menu| {
+            menu.child(
+                kit::menu_item("workspace-menu-create", "plus", "Create workspace", false)
+                    .on_click(move |_, _, cx| {
+                        create_entity.update(cx, |view, cx| view.open_create(cx))
                     }),
-                )
-            })
-            .child(
+            )
+        })
+        .child(kit::menu_separator())
+        .child(
+            kit::menu_item(
+                "workspace-menu-manage",
+                "settings",
+                "Workspace settings",
+                false,
+            )
+            .on_click(move |_, _, cx| {
+                settings_entity.update(cx, |view, cx| view.open_settings_request(cx))
+            }),
+        )
+        .when_some(account.plan, |menu, (label, action)| {
+            menu.child(
                 kit::menu_item(
-                    "workspace-menu-manage",
-                    "settings",
-                    "Workspace settings",
+                    "workspace-menu-plan",
+                    if account.upgrade { "star" } else { "cloud" },
+                    label,
                     false,
                 )
-                .on_click(move |_, _, cx| {
-                    settings_entity.update(cx, |view, cx| view.open_settings_request(cx))
+                .on_click(move |_, window, cx| {
+                    plan_entity.update(cx, |view, cx| {
+                        view.switcher_open = false;
+                        cx.notify();
+                    });
+                    action(window, cx);
                 }),
             )
-            .when(state.owner.is_some(), |menu| {
-                menu.child(
-                    kit::menu_item("workspace-menu-create", "plus", "Create workspace", false)
-                        .on_click(move |_, _, cx| {
-                            create_entity.update(cx, |view, cx| view.open_create(cx))
-                        }),
-                )
-            })
-            .on_mouse_down_out(move |_, _, cx| {
-                dismiss_entity.update(cx, |view, cx| {
-                    view.switcher_open = false;
-                    cx.notify();
-                });
-            })
+        })
+        .on_mouse_down_out(move |_, _, cx| {
+            dismiss_entity.update(cx, |view, cx| {
+                view.switcher_open = false;
+                cx.notify();
+            });
+        })
     }
 
     fn confirmation_for(

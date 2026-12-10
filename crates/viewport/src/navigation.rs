@@ -663,11 +663,6 @@ impl WorkspaceView {
                             })),
                     ),
             )
-            .when_some(
-                self.sidebar_controls
-                    .update(cx, |controls, cx| controls.workspace_switcher(cx)),
-                |sidebar, switcher| sidebar.child(div().px(px(6.)).pb(px(6.)).child(switcher)),
-            )
             .into_any_element()
     }
     fn project_groups(
