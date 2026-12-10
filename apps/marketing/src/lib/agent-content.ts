@@ -109,6 +109,7 @@ Zuse includes twelve built-in agent integrations plus its own Zuse agent (Claude
 - [Vibe Kanban alternative](${siteConfig.url}/blog/vibe-kanban-alternative)
 - [Claude Squad alternative](${siteConfig.url}/blog/claude-squad-alternative)
 - [Best Claude Code GUI](${siteConfig.url}/blog/best-claude-code-gui)
+- [Open-source coding agent orchestrators](${siteConfig.url}/blog/open-source-coding-agent-orchestrators)
 
 ## Features
 

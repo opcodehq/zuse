@@ -48,6 +48,7 @@ describe("agent-facing content", () => {
 			"/blog/vibe-kanban-alternative",
 			"/blog/claude-squad-alternative",
 			"/blog/best-claude-code-gui",
+			"/blog/open-source-coding-agent-orchestrators",
 			"/blog/run-multiple-claude-code-agents-in-parallel",
 			"/blog/claude-code-on-your-phone",
 			"/blog/codex-desktop-app-linux-windows",
