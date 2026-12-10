@@ -141,7 +141,7 @@ pub async fn connect_channel(
             }
         }
     };
-    let (socket, at) = tokio::select! {biased;_=cancel.cancelled()=>return Err(RpcError::Closed),value=tokio::time::timeout(Duration::from_secs(10),first)=>value.map_err(|_|RpcError::Transport("Account connection timed out".into()))??};
+    let (socket, at) = tokio::select! {biased;_=cancel.cancelled()=>return Err(RpcError::Closed),value=tokio::time::timeout(Duration::from_secs(20),first)=>value.map_err(|_|RpcError::Transport("Account connection timed out".into()))??};
     let (output, mut outgoing) = mpsc::channel::<String>(16);
     let (input, incoming) = mpsc::channel::<String>(16);
     let initial_deadline = expiry(at)?;
@@ -182,7 +182,7 @@ pub async fn connect_channel(
                                     failures=failures.saturating_add(1);renew_at=Instant::now()+Duration::from_secs((1u64<<failures.min(5)).min(30));continue;
                                 }
                                 writer.send(auth(&grant)).await.map_err(|_|())?;
-                                awaiting=Some((grant,Instant::now()+Duration::from_secs(10)));
+                                awaiting=Some((grant,Instant::now()+Duration::from_secs(20)));
                             },
                             _=>{failures=failures.saturating_add(1);renew_at=Instant::now()+Duration::from_secs((1u64<<failures.min(5)).min(30));},
                         }
@@ -193,7 +193,7 @@ pub async fn connect_channel(
                     _=tokio::time::sleep_until(ping_at), if pong.is_none()=>{
                         let nonce=uuid::Uuid::new_v4().to_string();
                         writer.send(Message::Text(json!({"protocol":PROTOCOL,"ping":nonce}).to_string().into())).await.map_err(|_|())?;
-                        pong=Some((nonce,Instant::now()+Duration::from_secs(10)));
+                        pong=Some((nonce,Instant::now()+Duration::from_secs(20)));
                     },
                     frame=outgoing.recv()=>match frame {
                         Some(frame)=>writer.send(Message::Text(frame.into())).await.map_err(|_|())?,
