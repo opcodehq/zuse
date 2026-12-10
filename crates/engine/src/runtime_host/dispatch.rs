@@ -133,7 +133,10 @@ impl RpcService for NativeRuntimeHost {
 fn unbound_control(method: &str) -> bool {
     matches!(
         method,
-        methods::WATCH_WORKSPACE_CONTENT_ACCESS
+        // Authorized by the control token of the open workspace's Zapper
+        // store: a token from another workspace is refused there.
+        zuse_protocol::control::CALL
+            | methods::WATCH_WORKSPACE_CONTENT_ACCESS
             | methods::ENGINE_INFO
             | methods::LOCAL_DEVICE
             | methods::ENGINE_READY
