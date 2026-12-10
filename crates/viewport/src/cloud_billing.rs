@@ -544,8 +544,7 @@ impl WorkspaceView {
         body.into_any_element()
     }
     fn billing_workspace_name(&self, cx: &App) -> Option<String> {
-        let name = self.team_card.read(cx).current_name();
-        (!matches!(name.as_str(), "Local workspace" | "Choose workspace")).then_some(name)
+        self.team_card.read(cx).selected_workspace_name()
     }
     fn billing_data<'a>(
         &'a self,

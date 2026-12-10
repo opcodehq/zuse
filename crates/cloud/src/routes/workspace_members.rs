@@ -371,7 +371,9 @@ async fn list_workspaces(
             }
         }
     }
-    Ok(Json(json!({"workspaces":workspaces})))
+    Ok(Json(
+        json!({"workspaces":workspaces,"available":state.organizations_enabled}),
+    ))
 }
 async fn user_workspaces(api: &WorkosDirectory, user: &str) -> Result<Vec<Value>, ApiError> {
     let rows: Vec<Value> = api

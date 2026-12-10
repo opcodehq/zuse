@@ -13387,45 +13387,30 @@ impl Shell {
         self.update_sidebar_controls(cx);
         let update = self.render_update_pill(theme, cx);
         let settings = self.render_settings_trigger(theme, cx);
-        let switcher = self
-            .sidebar_controls
-            .update(cx, |controls, cx| controls.workspace_switcher(cx));
-        self.sidebar_footer_layout(update, settings, switcher)
+        self.sidebar_footer_layout(update, settings)
     }
 
     fn sidebar_footer_layout(
         &self,
         update: Option<AnyElement>,
         settings: AnyElement,
-        switcher: Option<AnyElement>,
     ) -> AnyElement {
-        // Icon controls on one row; the workspace switcher, once signed in,
-        // takes the full row beneath them.
+        // Workspace switcher, usage and agents (inside the controls), then
+        // update status and settings, all on one row.
         div()
             .w_full()
             .min_w_0()
             .flex()
-            .flex_col()
-            .gap(px(4.))
+            .items_center()
+            .gap(px(2.))
             .child(
                 div()
-                    .w_full()
+                    .flex_1()
                     .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(self.sidebar_controls.clone()),
-                    )
-                    .when_some(update, |el, update| el.child(update))
-                    .child(settings),
+                    .child(self.sidebar_controls.clone()),
             )
-            .when_some(switcher, |footer, switcher| {
-                footer.pb(px(4.)).child(switcher)
-            })
+            .when_some(update, |el, update| el.child(update))
+            .child(settings)
             .into_any_element()
     }
 

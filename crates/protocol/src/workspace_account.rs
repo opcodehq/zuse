@@ -1,6 +1,10 @@
 //! Workspace ownership is independent of local/synced execution mode.
 use serde::{Deserialize, Serialize};
 
+/// The engine's reply when the cloud has team workspaces turned off. Clients
+/// match it to hide workspace creation instead of showing an error.
+pub const WORKSPACES_UNAVAILABLE: &str = "Team workspaces aren't available on this server yet.";
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum WorkspaceRole {
