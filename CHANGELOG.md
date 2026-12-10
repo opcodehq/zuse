@@ -26,6 +26,51 @@
 - A steered Devin turn no longer leaves the running command's chip stuck before the steer.
 - Devin retries reopening a conversation another process still holds for about five seconds before starting a fresh session; if it stays locked, the new session starts without the earlier context.
 
+## 0.28.0-preview.1 - 2026-12-10
+
+### Added
+
+- Team workspaces. Create or join one from the workspace switcher, and see invitations in the app. Members get a role (owner, admin, developer, member or billing), chats stay private until their creator shares them as View or Edit, and messages in a shared chat run as the person who sent them. The workspace shares one pool of hours, split by who sent each turn, and owners can set a monthly limit per member. Model keys, plugins, the machine recipe, secrets, skills, instructions and automations can be shared across the workspace.
+- Computers as environments: one chat list across all your computers, and a Run on picker in the composer that defaults to the computer last used for the project. Another computer's chat opens in this window with its own tabs and side panels; nothing switches the whole app.
+- An offline computer's chats stay readable. The composer keeps your draft and says the computer is offline; pressing Send holds the message until the computer is back, with Cancel.
+- Cloud previews: private live preview links to apps running on a cloud computer, with wake, stop and sharing. Publish versioned sites and files that stay available after the computer sleeps, made public only when you choose. Agents can find previews, save startup commands, and publish or unpublish their outputs.
+- Settings: one Settings for selector at the top of every page whose values live on a computer (Providers, Accounts, Plugins, Archived chats). All computers sends provider switches and update policies to every connected computer.
+- Settings → Pull requests: branch prefix and naming, open as ready or draft, auto-fix and review bots, and Zuse Review options (review new PRs, which account and model, fix what it finds).
+- Zuse Review ships inside the app, with nothing extra to install.
+- Automations can run in a new worktree and on another connected computer or Cloud, pick a model from the agent's list, and keep one continuing session across runs.
+- Pick another computer on the first step of adding a project.
+- Sidebar rows show a hover card with the chat's full title, status, project, computer, branch, agent, model, pull request and last activity.
+- The Changes view highlights the changed words inside changed lines.
+
+### Changed
+
+- Hand off to Cloud moves the same chat: the open tab and sidebar row carry on in Cloud, and the transcript shows a Moved to Cloud divider (Moved back to your device after a move back). A failed move says Couldn't move to Cloud with Retry, and the chat keeps working where it was.
+- Faster cloud: compressed connections for Cloud, the web app and paired computers; unchanged lists and history come back from cache; and a cloud chat opens from cache in one round trip.
+- The model picker gives each saved Claude account its own tab, labels groups with the account they list, and shows the account in the hover card. Rename accounts in Settings → Accounts.
+- PR auto-fix stays on while a PR is a draft and starts once it's ready. Its switch and progress moved into the PR status card, and it can cover all of a chat's PRs.
+- Archived chats keep their sleeping cloud computer for one day instead of seven, then back it up and delete it. Opening the chat again restores the computer from its backup.
+- Toast actions such as Undo sit inline, and error toasts are roomier.
+- The right sidebar's tabs fit their titles, long titles fade out, and PR tabs show only their number.
+- On a phone, the composer is shorter, its toolbar shows only icons when narrow, and tray messages wrap instead of running under their buttons.
+- The web sidebar scrolls as one region from the nav to the chat list.
+- The bottom terminal reopens at once instead of replaying its output.
+
+### Fixed
+
+- A chat links every pull request it opens, including while its turn is still running.
+- A cloud chat reconnects to its computer on its own after the Mac sleeps, instead of saying Sign in until the app restarts. Connection errors show their real reason, and a dropped cloud chat shows one offline notice instead of two.
+- An archived chat's backup retries a failed upload instead of stopping after one attempt, and reports why it failed.
+- Moving or pinning a chat into a section is saved right away.
+- Sidebar rows and their actions (open, rename, pin, archive, delete, drag, snooze, sections) act on the row's own computer.
+- Offline computers are named correctly in the sidebar, and sends on an offline computer's existing chat are held until it's back.
+- The Settings for selector shows its All computers label, and a provider whose switch differs between computers shows Mixed.
+- Moving a chat to Cloud no longer fails because the cloud computer hadn't finished cloning the repository.
+- Cloud backups of archived computers retry dropped uploads instead of stopping after one attempt, and record why a backup failed.
+- Archiving many cloud computers at once no longer slows the rest of the service.
+- The Annotate popover no longer covers the composer and takes its click.
+- Profile pictures show in the web app again.
+- The web Pull requests page checks the owner/repository field again.
+
 ## 0.27.19 - 2026-12-08
 
 ### Added
