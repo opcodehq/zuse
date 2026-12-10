@@ -108,9 +108,11 @@ class TerminalSessionModel(val chatId: String, terminalId: String?, private val 
             phase = Phase.Opening
             try {
                 val (cols, rows) = synchronized(working) { working.cols to working.rows }
-                val session = client.open(chatId, cols, rows)
+                // Not cancelled midway, so a shell the computer opened is always known and closed
+                // when the pane was left meanwhile; the request ends when its connection does.
+                val session = withContext(NonCancellable) { client.open(chatId, cols, rows) }
                 if (!currentCoroutineContext().isActive) {
-                    runCatching { client.close(session.id) }
+                    withContext(NonCancellable) { runCatching { client.close(session.id) } }
                     return
                 }
                 terminalId = session.id

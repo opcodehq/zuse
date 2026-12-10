@@ -101,7 +101,7 @@ private object AIConsentText {
 @Composable
 fun AIConsentHost(openUri: (Uri) -> Unit) {
     if (AIConsent.question == null) return
-    var answered by remember { mutableStateOf(false) }
+    var answered by remember(AIConsent.question) { mutableStateOf(false) }
     val finish = { value: Boolean ->
         if (!answered) {
             answered = true
