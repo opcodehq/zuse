@@ -178,7 +178,8 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
     data class Launched(val chat: CloudChat, val prompt: String, val agent: String, val model: String)
 
     fun launch(choice: Launch, done: (Launched) -> Unit) = action {
-        if ((choice.message.isNotBlank() || choice.files.isNotEmpty()) && !AIConsent.request()) return@action
+        // Starting a cloud chat runs an agent, so consent is asked for every launch, as on iPhone.
+        if (!AIConsent.request()) return@action
         val identity = app.account.identity
         val key = "cloud-intent:$identity:launch"
         activeIntentKey = key
@@ -261,6 +262,39 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
         return "Connect $name for cloud chats under Agent accounts, or in Zuse on your computer under Settings → Cloud."
     }
 
+    /** Reads a picked file, refusing one over the limit without holding more of it than that. */
+    private fun readLaunchFile(file: LaunchFile): ByteArray {
+        val limit = CloudLaunchFiles.MAXIMUM_BYTES
+        val tooLarge = ClientException("${file.name} is too large. Cloud chats take files up to 20 MB.")
+        val size =
+            runCatching {
+                    app.contentResolver
+                        .query(file.uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)
+                        ?.use { cursor ->
+                            val column = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                            if (column >= 0 && cursor.moveToFirst() && !cursor.isNull(column)) cursor.getLong(column)
+                            else null
+                        }
+                }
+                .getOrNull()
+        if (size != null && size > limit) throw tooLarge
+        val stream =
+            app.contentResolver.openInputStream(file.uri) ?: throw ClientException("Could not open ${file.name}.")
+        val data = stream.use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                out.write(buffer, 0, read)
+                // The size column can be missing or wrong; stop once the file is past the limit.
+                if (out.size() > limit) throw tooLarge
+            }
+            out.toByteArray()
+        }
+        return data
+    }
+
     /** Uploads the files under one new request's identity, which it returns with them. */
     private suspend fun uploadFiles(files: List<LaunchFile>, limit: Int?): Pair<String, List<JsonElement>> {
         val most = limit ?: CloudLaunchFiles.DEFAULT_LIMIT
@@ -273,11 +307,7 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 for (file in files) {
                     if (done[file.id] != null) continue
-                    val data =
-                        withContext(Dispatchers.IO) {
-                            app.contentResolver.openInputStream(file.uri)?.use { it.readBytes() }
-                                ?: throw ClientException("Could not open ${file.name}.")
-                        }
+                    val data = withContext(Dispatchers.IO) { readLaunchFile(file) }
                     done[file.id] = cloud.uploadLaunchFile(data, file.name, file.id, request)
                     uploads = request to done.toMap()
                 }

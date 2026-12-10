@@ -117,7 +117,16 @@ fun CloudLaunchPane(
                     blocker == null &&
                     !needsConnection))
     fun launch() {
-        val chosen = selectedProject ?: return
+        val chosen =
+            selectedProject
+                ?: run {
+                    cloud.failure =
+                        if (cloud.options == null) "Repositories are still loading. Try again in a moment."
+                        else if (pending)
+                            "The repository for your last message is no longer available. Discard it to start a new chat."
+                        else "Choose a repository."
+                    return
+                }
         val levels =
             cloud.catalog.firstOrNull { it.id == agent }
                 ?.models?.firstOrNull { it.id == model }
@@ -193,7 +202,9 @@ fun CloudLaunchPane(
             if (pending && !cloud.busy)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "Your last message didn’t go through. Send it again?",
+                        if (selectedProject == null && cloud.options != null)
+                            "Your last message’s repository is no longer available."
+                        else "Your last message didn’t go through. Send it again?",
                         Modifier.weight(1f),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
