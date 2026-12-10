@@ -95,7 +95,7 @@ claude agents          # one screen: working, needs input, done
 claude attach <id>     # step into one
 ```
 
-Before a background session edits files, Claude moves it into its own worktree under `.claude/worktrees/`. A session you push to the background from inside an open conversation with `/bg` keeps editing where it was, so start new work with `--bg` instead. Sessions run on your machine and stop if it shuts down. When a worktree-isolated background session finishes, it commits, pushes its own branch and opens a draft pull request without asking.
+Before a background session edits files, Claude moves it into its own worktree under `.claude/worktrees/`. A session you push to the background from inside an open conversation with `/bg` keeps editing where it was, so start new work with `--bg` instead. Sessions run on your machine and stop if it shuts down. When a worktree-isolated background session finishes, it can commit, push its own branch and open a draft pull request; the docs say it opens one when the task calls for it, and your task or repository Git instructions take precedence. Ask for a draft PR in the prompt if you want one every time.
 
 ### Subagents, `/batch` and agent teams
 
@@ -178,37 +178,53 @@ Drop this in `~/.bashrc` or `~/.zshrc`. It creates a worktree from the latest `o
 ```bash
 agent() {
   local name="$1"; shift
-  local root dir port db
+  local root dir ports port db pghost pgport sum
   root=$(git rev-parse --show-toplevel) || return 1
   dir="$root/../$(basename "$root")-$name"
 
   git -C "$root" fetch origin main --quiet || return 1
-  git -C "$root" worktree add -b "agent/$name" "$dir" origin/main || return 1
+  git -C "$root" worktree add --no-track -b "agent/$name" "$dir" origin/main || return 1
 
   # Local-only files that a fresh checkout doesn't have
   for f in .env .env.local; do
     [ -f "$root/$f" ] && cp "$root/$f" "$dir/$f"
   done
 
-  # Stable port per task name in 3100-3999, skipping ports already in use
-  port=$(( 3100 + $(printf '%s' "$name" | cksum | cut -d' ' -f1) % 900 ))
-  while lsof -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; do port=$((port + 1)); done
+  # Reserve a port in 3100-3999. mkdir is atomic, so two tasks started at
+  # the same moment can't claim the same port. Free it when the task is done.
+  ports="$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)/agent-ports"
+  mkdir -p "$ports"
+  sum=$(printf '%s' "$name" | cksum | cut -d' ' -f1)
+  port=$(( 3100 + sum % 900 ))
+  while :; do
+    if mkdir "$ports/$port" 2>/dev/null; then
+      lsof -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1 || break
+      rmdir "$ports/$port"
+    fi
+    port=$(( port < 3999 ? port + 1 : 3100 ))
+  done
+  printf '%s\n' "$name" > "$ports/$port/task"
 
-  # One database per task
-  db="app_${name//-/_}"
-  createdb "$db" 2>/dev/null || true
+  # One database per task. The checksum suffix keeps fix-login and fix_login
+  # apart, and createdb fails instead of silently reusing a database.
+  db="app_$(printf '%s' "$name" | tr -c 'a-zA-Z0-9' '_' | cut -c1-40)_$sum"
+  pghost="${PGHOST:-localhost}"; pgport="${PGPORT:-5432}"
+  createdb -h "$pghost" -p "$pgport" "$db" || {
+    echo "createdb $db failed; drop it or pick another task name" >&2
+    return 1
+  }
 
   (cd "$dir" && pnpm install --frozen-lockfile) || return 1
   echo "$name: $dir  PORT=$port  DB=$db"
 
-  (cd "$dir" && PORT="$port" DATABASE_URL="postgres://localhost:5432/$db" \
+  (cd "$dir" && PORT="$port" DATABASE_URL="postgres://$pghost:$pgport/$db" \
     COMPOSE_PROJECT_NAME="app-$name" claude "$@")
 }
 ```
 
 Usage: `agent fix-login "Fix the redirect loop after login. Tests in src/auth only."`
 
-Commands Claude runs inherit `PORT`, `DATABASE_URL` and `COMPOSE_PROJECT_NAME`. Next.js and many Node servers read `PORT` on their own; Vite doesn't, so add a line to `CLAUDE.md` such as "Start dev servers on `$PORT` (`vite --port $PORT`). Never kill processes you didn't start." These worktrees live outside `.claude/worktrees/`, so Claude Code's exit cleanup won't remove them; use the [cleanup routine](/blog/clean-up-agent-worktrees). If you prefer `claude --worktree`, the same steps fit in a `.worktreeinclude` plus a setup script you run in the new folder.
+Commands Claude runs inherit `PORT`, `DATABASE_URL` and `COMPOSE_PROJECT_NAME`. Next.js and many Node servers read `PORT` on their own; Vite doesn't, so add a line to `CLAUDE.md` such as "Start dev servers on `$PORT` (`vite --port $PORT`). Never kill processes you didn't start." These worktrees live outside `.claude/worktrees/`, so Claude Code's exit cleanup won't remove them; use the [cleanup routine](/blog/clean-up-agent-worktrees), then free the port with `rm -r "$(git rev-parse --path-format=absolute --git-common-dir)/agent-ports/<port>"` and drop the database with `dropdb`. If you prefer `claude --worktree`, the same steps fit in a `.worktreeinclude` plus a setup script you run in the new folder.
 
 ### Merge conflicts, and the conflicts git can't see
 

@@ -157,7 +157,7 @@ Worktrees live outside your repo by default: `/var/tmp/vibe-kanban/worktrees` on
 - Linux: `~/.local/share/vibe-kanban/`
 - Windows: `%APPDATA%\bloop\vibe-kanban\`
 
-Copy the whole folder somewhere safe. None of the alternatives import it, but it is your record of what each agent did and why.
+Stop Vibe Kanban first (quit the app or end the `npx vibe-kanban` process, and wait for any running agents to finish), then copy the whole folder somewhere safe. Copying a SQLite database while something is still writing to it can produce a backup that mixes old and new data. If you can't stop it, use `sqlite3 db.v2.sqlite ".backup backup.sqlite"`, which takes a consistent copy. None of the alternatives import it, but it is your record of what each agent did and why.
 
 **3. Hosted-cloud issues.** If your board lived in the hosted cloud, the in-app export exists only up to 0.1.46; the docs say to use that version "while the hosted service is still running" and give no end date. We could not confirm whether the hosted service still accepts sign-ins, so try `npx vibe-kanban@0.1.46` and its Export page soon if you need that data.
 

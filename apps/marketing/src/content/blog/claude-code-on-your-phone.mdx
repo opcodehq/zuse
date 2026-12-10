@@ -240,7 +240,7 @@ Where Zuse fits: you want Claude Code and other agents in one list, each task in
 Every option except cloud sessions depends on this, and it's the most common reason a phone "can't connect."
 
 - **macOS:** run the agent under `caffeinate -i` (for example `caffeinate -i claude remote-control`) to block idle sleep while it runs, or set **System Settings → Battery → Options → Prevent automatic sleeping on power adapter when the display is off**. Closing the lid still sleeps a MacBook unless it's on power with an external display, so leave the lid open or use a desktop.
-- **Linux:** `systemd-inhibit --what=idle:sleep claude remote-control` holds off sleep for that process. For a laptop that should stay up with the lid closed, set `HandleLidSwitch=ignore` in `/etc/systemd/logind.conf`.
+- **Linux:** `systemd-inhibit --what=idle:sleep claude remote-control` holds off sleep for that process. For a laptop that should stay up with the lid closed, set `HandleLidSwitch=ignore` in `/etc/systemd/logind.conf`, then run `sudo systemctl kill -s HUP systemd-logind` so logind reloads it ([systemd-logind](https://www.freedesktop.org/software/systemd/man/latest/systemd-logind.html)). Don't restart logind, which can end your desktop session.
 - **Windows:** set sleep to **Never** when plugged in under **Settings → System → Power**.
 
 Remote Control reconnects when a sleeping machine wakes, and so do Zuse's paired devices, but nothing reconnects to a machine that's asleep. If you need runs to continue with the laptop closed, use cloud sessions, a small always-on box at home, or a cloud computer.

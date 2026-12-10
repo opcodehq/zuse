@@ -122,7 +122,7 @@ gh auth login
 
 Common Windows problems and the documented fixes:
 
-- **`npm.ps1 cannot be loaded because running scripts is disabled`.** Set `Set-ExecutionPolicy -ExecutionPolicy RemoteSigned` after reading Microsoft's policy guide.
+- **`npm.ps1 cannot be loaded because running scripts is disabled`.** Run `Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser` after reading Microsoft's policy guide. Without `-Scope CurrentUser` it targets the whole machine and needs an elevated session. A Group Policy set by your administrator can still override it.
 - **Non-ASCII characters in your user folder** broke first launch for some users in March; [setting `CODEX_HOME`](https://community.openai.com/t/the-codex-app-is-now-on-windows/1375704) to a plain path was the workaround.
 - **WSL projects.** Open them through `\\wsl$\` in the file picker, but OpenAI says the Windows-native agent is more reliable when the repository lives on a Windows drive and WSL reaches it at `/mnt/c/...`. Git may not be detected for projects opened from `\\wsl$`.
 - **Running the agent inside WSL2.** Open **Settings**, switch the agent from Windows native to WSL, and restart the app. WSL1 is no longer supported since Codex 0.115, when the Linux sandbox moved to bubblewrap. Several WSL-mode bugs have hit recent versions, including [project creation failing](https://github.com/openai/codex/issues/41463) (open), so test before you commit to it.
@@ -132,7 +132,7 @@ Common Windows problems and the documented fixes:
 The Windows app keeps its config, auth and history in `%USERPROFILE%\.codex`. A Codex CLI inside WSL uses the Linux `~/.codex`, so they do not share sessions unless you point WSL at the Windows folder:
 
 ```bash
-export CODEX_HOME=/mnt/c/Users/<windows-user>/.codex
+export CODEX_HOME="/mnt/c/Users/<windows-user>/.codex"
 ```
 
 ## Use the Codex CLI on Linux or Windows
