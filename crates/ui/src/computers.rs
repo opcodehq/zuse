@@ -379,12 +379,6 @@ impl RemoteComputer {
             _observation: observation,
         }
     }
-
-    /// Its data source: what its rows, its conversation and its held
-    /// messages read and write.
-    pub(crate) fn source(&self) -> &Entity<RemoteComputerSource> {
-        &self.source
-    }
 }
 
 impl std::ops::Deref for RemoteComputer {
@@ -767,7 +761,10 @@ mod tests {
                 assert_eq!(keys(&computers), [LOCAL, "server", "macbook"]);
                 let sources: Vec<_> = computers.sources().into_iter().map(|s| s.key).collect();
                 assert_eq!(sources, [LOCAL, "server", "macbook"]);
-                assert_eq!(computers.sources()[0].data, ChatSource::Local(f.local.clone()));
+                assert_eq!(
+                    computers.sources()[0].data,
+                    ChatSource::Local(f.local.clone())
+                );
 
                 computers.retain(|remote| remote.key != "server");
                 assert_eq!(keys(&computers), [LOCAL, "macbook"]);

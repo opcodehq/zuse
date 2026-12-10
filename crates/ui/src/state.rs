@@ -810,6 +810,13 @@ impl EngineHandle {
         }
     }
 
+    /// A test engine that reports `capabilities`.
+    #[cfg(test)]
+    pub(crate) fn with_test_capabilities(mut self, capabilities: &[&str]) -> Self {
+        self.engine_info.capabilities = capabilities.iter().map(|c| (*c).to_owned()).collect();
+        self
+    }
+
     pub(crate) fn retry_connection(&self) -> bool {
         self.inner.retry_connection()
     }

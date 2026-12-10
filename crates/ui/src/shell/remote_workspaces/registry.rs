@@ -282,7 +282,10 @@ impl Shell {
                         // states only mirror it, so their engines are not
                         // asked which account computers exist.
                         .filter(|source| {
-                            crate::computers::is_this_computer(source.data.client(cx).entity_id(), cx)
+                            crate::computers::is_this_computer(
+                                source.data.client(cx).entity_id(),
+                                cx,
+                            )
                         })
                         .filter_map(|source| {
                             let state = source.data.read(cx);

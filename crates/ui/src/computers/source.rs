@@ -322,11 +322,4 @@ impl ChatSource {
             Self::Remote(source) => source.update(cx, |source, cx| source.open_id(chat, cx)),
         }
     }
-
-    pub(crate) fn entity_id(&self) -> gpui::EntityId {
-        match self {
-            Self::Local(state) => state.entity_id(),
-            Self::Remote(source) => source.entity_id(),
-        }
-    }
 }

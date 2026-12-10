@@ -688,7 +688,9 @@ mod tests {
         // Send was pressed: the message waits for the computer.
         composer.read_with(cx, |c, cx| {
             assert_eq!(
-                c.pending_held_send(cx).as_ref().map(|held| held.text.as_str()),
+                c.pending_held_send(cx)
+                    .as_ref()
+                    .map(|held| held.text.as_str()),
                 Some("finish the release notes")
             );
         });
@@ -783,7 +785,9 @@ mod tests {
             assert_eq!(c.input.read(cx).text(), "finish the release notes");
             assert_eq!(c.visible_failure(), None, "the tray already says why");
             assert_eq!(
-                c.pending_held_send(cx).as_ref().map(|held| held.text.as_str()),
+                c.pending_held_send(cx)
+                    .as_ref()
+                    .map(|held| held.text.as_str()),
                 Some("finish the release notes"),
                 "Send on an existing chat holds the message"
             );

@@ -10484,6 +10484,12 @@ impl Composer {
         }
     }
 
+    /// The text saved as `key`'s draft while it is not in the editor.
+    #[cfg(test)]
+    pub(crate) fn saved_draft_text(&self, key: &str) -> &str {
+        self.drafts.text(key)
+    }
+
     /// Keep this conversation's held messages in another computer's
     /// `source`, so each goes once that computer is back, whichever chat is
     /// open by then.

@@ -336,9 +336,10 @@ impl ChatSurface {
             ],
             Moved::Away { name } => {
                 let workspace = entry.workspace_id.clone();
-                let error = (self.chat.session_handoff.chat.as_ref() == Some(&self.chat_ref(&chat.id)))
-                    .then(|| self.chat.session_handoff.error.clone())
-                    .flatten();
+                let error = (self.chat.session_handoff.chat.as_ref()
+                    == Some(&self.chat_ref(&chat.id)))
+                .then(|| self.chat.session_handoff.error.clone())
+                .flatten();
                 let connected =
                     matches!(self.source().read(cx).connection, ConnectionStatus::Ready);
                 let running = self.chat.session_handoff.run.is_some();
@@ -684,7 +685,10 @@ impl ChatSurface {
         let chat_id = chat_id.to_owned();
         let computer = self.computer_key();
         let handoff = &mut self.chat.session_handoff;
-        handoff.chat = Some(crate::computers::ChatRef::new(computer.clone(), chat_id.clone()));
+        handoff.chat = Some(crate::computers::ChatRef::new(
+            computer.clone(),
+            chat_id.clone(),
+        ));
         handoff.back = back;
         handoff.error = None;
         handoff.progress = Some(MoveProgress::at(MoveStage::Preparing));

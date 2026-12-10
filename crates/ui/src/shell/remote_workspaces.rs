@@ -1006,9 +1006,7 @@ impl Shell {
                 }
                 Some(kept) if kept != key => {
                     let source = self.computers.remote_source(&kept);
-                    self.with_chat(cx, |chat, cx| {
-                        chat.rekey_computer(&key, &kept, source, cx)
-                    });
+                    self.with_chat(cx, |chat, cx| chat.rekey_computer(&key, &kept, source, cx));
                 }
                 Some(_) => {}
                 None => self.with_chat(cx, |chat, cx| chat.forget_computer(&key, cx)),
@@ -1955,7 +1953,10 @@ mod tests {
                     assert_eq!(surface.chat.front.remote(), Some(computer));
                     assert_ne!(*root.chat(cx).composer(), own_composer);
                     assert_ne!(*root.chat(cx).transcript(), own_transcript);
-                    assert_ne!(surface.source(), crate::computers::ChatSource::Local(local.clone()));
+                    assert_ne!(
+                        surface.source(),
+                        crate::computers::ChatSource::Local(local.clone())
+                    );
                 }
             });
             assert_eq!(selections(&root, cx), [computer]);
@@ -2849,6 +2850,262 @@ mod tests {
         settings_redraw(cx);
         assert!(mentions(&drain(&mut on_server), "send when you are back"));
         assert!(!mentions(&drain(&mut on_root), "send when you are back"));
+    }
+
+    /// [`hold_engine`] whose engine and devices report `capabilities`.
+    fn hold_engine_with(
+        state: &Entity<AppState>,
+        capabilities: &[&str],
+        cx: &mut gpui::VisualTestContext,
+    ) -> (
+        tokio::sync::mpsc::Receiver<String>,
+        tokio::sync::mpsc::Sender<String>,
+    ) {
+        let (send, requests) = tokio::sync::mpsc::channel(256);
+        let (reply, receive) = tokio::sync::mpsc::channel(256);
+        let engine =
+            crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, receive))
+                .with_test_capabilities(capabilities);
+        state.update(cx, |state, cx| {
+            state.set_test_engine(engine);
+            state.connection = ConnectionStatus::Ready;
+            state.workspace_scope = Some(WorkspaceScope::Local);
+            for device in &mut state.devices {
+                device.capabilities = capabilities.iter().map(|c| (*c).to_owned()).collect();
+            }
+            cx.notify();
+        });
+        (requests, reply)
+    }
+
+    fn remote_source(
+        root: &Entity<Shell>,
+        key: &str,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Entity<crate::computers::RemoteComputerSource> {
+        root.read_with(cx, |root, _| root.computers.remote_source(key).unwrap())
+    }
+
+    /// Another computer is read through its source, never through a window
+    /// state of its own: its rows, the chat in front and the registry name
+    /// its `RemoteComputerSource`, the chat it streams is chosen by
+    /// `ChatRef`, and leaving it stops the stream. The window's own state is
+    /// this computer's and never changes.
+    #[gpui::test]
+    fn another_computer_is_read_through_its_source_not_a_window_state(cx: &mut TestAppContext) {
+        let (_dir, root, _server, cx) = composer_menu_fixture(cx);
+        let local = root.read_with(cx, |root, _| root.state.clone());
+        let source = remote_source(&root, "server", cx);
+        root.read_with(cx, |root, cx| {
+            for listed in root.computers.sources() {
+                match &listed.data {
+                    crate::computers::ChatSource::Local(state) => {
+                        assert_eq!(listed.key, crate::computers::LOCAL);
+                        assert_eq!(*state, local);
+                    }
+                    crate::computers::ChatSource::Remote(remote) => {
+                        assert_eq!(remote.read(cx).key(), listed.key);
+                    }
+                }
+            }
+            let on = root.row_computer("server", cx).unwrap();
+            assert_eq!(
+                on.source,
+                crate::computers::ChatSource::Remote(source.clone())
+            );
+            assert!(on.source.remote().is_some());
+            assert!(root.own_rows().source.remote().is_none());
+        });
+
+        open_on(&root, "server", "server-chat", cx);
+        root.read_with(cx, |root, cx| {
+            assert_eq!(
+                root.front_source(cx),
+                crate::computers::ChatSource::Remote(source.clone())
+            );
+            assert_eq!(
+                source.read(cx).open_chat(),
+                Some(ChatRef::new("server", "server-chat"))
+            );
+            assert_eq!(root.state, local, "the window's state never changes");
+        });
+
+        // A chat of another computer is never opened through this one.
+        cx.update(|_, cx| {
+            source.update(cx, |source, cx| {
+                source.open(Some(&ChatRef::new("macbook", "macbook-chat")), cx)
+            })
+        });
+        assert_eq!(
+            source.read_with(cx, |source, _| source.open_chat()),
+            Some(ChatRef::new("server", "server-chat"))
+        );
+
+        open_on(&root, "local", "local-chat", cx);
+        assert_eq!(source.read_with(cx, |source, _| source.open_chat()), None);
+        assert_eq!(selections(&root, cx), ["local"]);
+    }
+
+    /// A message held for an offline computer's chat goes once that
+    /// computer is back, though the user has left the chat for another
+    /// one: its source sends it to the chat's queue, and the chat's draft
+    /// goes with it.
+    #[gpui::test]
+    fn a_held_send_goes_out_on_reconnect_while_another_chat_is_open(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        cx.update(gpui_tokio::init);
+        let (_dir, root, server, cx) = composer_menu_fixture(cx);
+        let (mut on_server, server_replies) = hold_engine_with(
+            &server,
+            &[zuse_protocol::capabilities::MESSAGE_QUEUE_V1],
+            cx,
+        );
+        let (mut on_root, _root_replies) = hold_root_engine(&root, cx);
+        let source = remote_source(&root, "server", cx);
+        open_on(&root, "server", "server-chat", cx);
+        server.update(cx, |state, cx| {
+            state.reset_configuration_transport();
+            state.remote_reconnecting = true;
+            cx.notify();
+        });
+        settings_redraw(cx);
+        let composer = root.read_with(cx, |root, cx| root.chat(cx).composer().clone());
+        set_prompt(&composer, "send this once you are back", cx);
+        composer.update(cx, |composer, cx| composer.submit_for_test(cx));
+        settings_redraw(cx);
+        assert_eq!(
+            source.read_with(cx, |source, _| source
+                .held("server-chat")
+                .map(|held| held.text.clone())),
+            Some("send this once you are back".to_owned()),
+            "held per ChatRef by the computer's source"
+        );
+
+        // The user moves on to this computer's chat.
+        open_on(&root, "local", "local-chat", cx);
+        assert_eq!(
+            front(&root, cx),
+            Some(ChatRef::new(crate::computers::LOCAL, "local-chat"))
+        );
+        drain(&mut on_server);
+        assert!(source.read_with(cx, |source, _| source.held("server-chat").is_some()));
+
+        // It comes back while another chat is open.
+        server.update(cx, |state, cx| {
+            state.remote_reconnecting = false;
+            cx.notify();
+        });
+        settings_redraw(cx);
+        let sent = drain(&mut on_server);
+        let queued = sent
+            .iter()
+            .find(|frame| frame["method"] == zuse_protocol::methods::QUEUE_MESSAGE)
+            .unwrap_or_else(|| panic!("{sent:?}"));
+        assert_eq!(queued["params"]["chatId"], "server-chat");
+        assert_eq!(queued["params"]["text"], "send this once you are back");
+        assert!(!mentions(
+            &drain(&mut on_root),
+            "send this once you are back"
+        ));
+        assert_eq!(
+            front(&root, cx),
+            Some(ChatRef::new(crate::computers::LOCAL, "local-chat")),
+            "the chat in front stays"
+        );
+
+        server_replies
+            .try_send(serde_json::json!({"id": queued["id"], "ok": {"id": "queued"}}).to_string())
+            .unwrap();
+        for _ in 0..4 {
+            runtime.block_on(tokio::time::sleep(Duration::from_millis(5)));
+            settings_redraw(cx);
+        }
+        assert!(source.read_with(cx, |source, _| source.held("server-chat").is_none()));
+        let remote_composer = root.read_with(cx, |root, cx| {
+            root.chat_surface.read(cx).chat.remote["server"]
+                .views
+                .composer
+                .clone()
+        });
+        assert_eq!(
+            remote_composer.read_with(cx, |composer, _| composer
+                .saved_draft_text("server-chat")
+                .to_owned()),
+            "",
+            "the sent message is no longer a draft"
+        );
+    }
+
+    /// The `+` of a thread tab inside another computer's chat creates the
+    /// conversation on that computer, and the answer lands in that
+    /// computer's chats even after another computer's chat came in front.
+    #[gpui::test]
+    fn a_thread_tab_inside_another_computers_chat_addresses_that_computer(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        cx.update(gpui_tokio::init);
+        let (_dir, root, server, cx) = composer_menu_fixture(cx);
+        let (mut on_server, server_replies) = hold_engine(&server, cx);
+        let (mut on_root, _root_replies) = hold_root_engine(&root, cx);
+        open_on(&root, "server", "server-chat", cx);
+        drain(&mut on_server);
+        drain(&mut on_root);
+        cx.update(|_, cx| {
+            root.update(cx, |root, cx| {
+                root.with_chat(cx, |chat, cx| chat.add_thread_conversation(cx))
+            })
+        });
+        settings_redraw(cx);
+        let sent = drain(&mut on_server);
+        let create = sent
+            .iter()
+            .find(|frame| frame["method"] == zuse_protocol::methods::CREATE_THREAD_SESSION)
+            .unwrap_or_else(|| panic!("{sent:?}"))
+            .clone();
+        assert_eq!(create["params"]["threadId"], "server-chat");
+        assert!(
+            !drain(&mut on_root)
+                .iter()
+                .any(|frame| frame["method"] == zuse_protocol::methods::CREATE_THREAD_SESSION),
+            "this computer's engine never creates it"
+        );
+
+        // Another computer's chat comes in front before the answer.
+        open_on(&root, "local", "local-chat", cx);
+        let created = serde_json::json!({
+            "id": "server-tab", "title": null, "spaceId": "project",
+            "deviceId": "server", "threadId": "server-chat", "archived": false,
+            "createdAt": Utc::now(),
+        });
+        server_replies
+            .try_send(serde_json::json!({"id": create["id"], "ok": created}).to_string())
+            .unwrap();
+        for _ in 0..4 {
+            runtime.block_on(tokio::time::sleep(Duration::from_millis(5)));
+            settings_redraw(cx);
+        }
+        assert!(
+            server.read_with(cx, |state, _| state.created_chat("server-tab").is_some()
+                || state.chats.iter().any(|chat| chat.id == "server-tab")),
+            "the new conversation joins the server's chats"
+        );
+        let local = root.read_with(cx, |root, _| root.state.clone());
+        assert!(
+            local.read_with(cx, |state, _| state.created_chat("server-tab").is_none()
+                && !state.chats.iter().any(|chat| chat.id == "server-tab"))
+        );
+        assert_eq!(
+            front(&root, cx),
+            Some(ChatRef::new(crate::computers::LOCAL, "local-chat")),
+            "it does not pull its computer back in front"
+        );
     }
 
     /// A new chat on this computer, with another computer registered,

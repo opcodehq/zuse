@@ -15553,7 +15553,8 @@ impl ChatSurface {
             return None;
         }
         if self.chat.machine_setup_watch.is_none() {
-            let cards = crate::machine_setup_cards::MachineSetupCards::shared(self.source().client(cx), cx);
+            let cards =
+                crate::machine_setup_cards::MachineSetupCards::shared(self.source().client(cx), cx);
             self.chat.machine_setup_watch = Some(cx.observe(&cards, |_, _, cx| cx.notify()));
         }
         let composer = self.chat.composer().downgrade();
