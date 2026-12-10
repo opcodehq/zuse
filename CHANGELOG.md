@@ -58,6 +58,8 @@
 ### Fixed
 
 - A chat links every pull request it opens, including while its turn is still running.
+- A cloud chat reconnects to its computer on its own after the Mac sleeps, instead of saying Sign in until the app restarts. Connection errors show their real reason, and a dropped cloud chat shows one offline notice instead of two.
+- An archived chat's backup retries a failed upload instead of stopping after one attempt, and reports why it failed.
 - Moving or pinning a chat into a section is saved right away.
 - Sidebar rows and their actions (open, rename, pin, archive, delete, drag, snooze, sections) act on the row's own computer.
 - Offline computers are named correctly in the sidebar, and sends on an offline computer's existing chat are held until it's back.
