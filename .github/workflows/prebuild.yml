@@ -39,7 +39,7 @@ jobs:
     uses: ./.github/workflows/native-compile.yml
     with:
       ref: ${{ github.sha }}
-      os: macos-latest
+      os: instabox-macos
       platform: macos
       arch: x86_64
       target: x86_64-apple-darwin
