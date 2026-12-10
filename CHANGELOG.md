@@ -47,6 +47,7 @@
 - A refused run shows as a failed turn with the reason.
 - When storage drops a connection partway through an archived chat's backup, the upload now retries that chunk instead of starting over from the beginning.
 - The workspace switcher fits in the sidebar footer again instead of getting cut off.
+- Zappers, the SDK and `zuse-control` work again: since team workspaces the engine refused their calls with "Workspace changed".
 
 ## 0.28.0-preview.1 - 2026-12-10
 
