@@ -254,6 +254,15 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun archiveKey(session: Session) = "${identity()}|${session.id}"
 
+    /** The reasoning level picked in the open chat, sent with its next messages. */
+    var selectedModelOptions: Map<String, String>
+        get() = selectedSession?.let { sessionModelOptions[archiveKey(it)] }.orEmpty()
+        set(value) {
+            selectedSession?.let { sessionModelOptions[archiveKey(it)] = value }
+        }
+
+    private val sessionModelOptions = mutableStateMapOf<String, Map<String, String>>()
+
     init {
         action {
             vault.read("devices")?.let {
@@ -1949,6 +1958,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     text.trim(),
                     attachments = refs,
                     followUp = activeTurnId != null && rpc?.canonical != false,
+                    modelOptions = selectedModelOptions.ifEmpty { null },
                 )
             val archive =
                 vault.updateMetadata(key) {

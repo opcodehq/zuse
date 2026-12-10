@@ -187,6 +187,8 @@ fun Composer(workspace: WorkspaceViewModel) {
             session.providerId,
             session.model,
             { modelMenu = false },
+            options = workspace.selectedModelOptions,
+            onOptions = { workspace.selectedModelOptions = it },
         ) { agent, model ->
             workspace.changeModel(agent, model)
         }
