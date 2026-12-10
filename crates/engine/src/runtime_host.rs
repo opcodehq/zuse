@@ -7,6 +7,7 @@ use futures::StreamExt;
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
+use zuse_protocol::WorkspaceScope;
 use zuse_protocol::methods;
 use zuse_rpc::{RpcError, RpcReply, RpcService};
 pub const CAPABILITY: &str = "workspace-runtime-host-v1";
@@ -148,12 +149,23 @@ pub struct NativeRuntimeHost {
     foreground: Mutex<Foreground>,
     selection: Mutex<()>,
     weak: std::sync::OnceLock<std::sync::Weak<NativeRuntimeHost>>,
+    scope: fn(&Auth) -> WorkspaceScope,
 }
 impl NativeRuntimeHost {
     pub async fn new(
         config: EngineConfig,
         auth: Auth,
         runtime: EngineRuntime,
+    ) -> anyhow::Result<Arc<Self>> {
+        Self::new_with_scope(config, auth, runtime, Engine::initial_workspace_scope).await
+    }
+    /// `scope` must agree with the scope that chose `runtime`'s profile,
+    /// because a later sign-out resolves the profile again.
+    pub async fn new_with_scope(
+        config: EngineConfig,
+        auth: Auth,
+        runtime: EngineRuntime,
+        scope: fn(&Auth) -> WorkspaceScope,
     ) -> anyhow::Result<Arc<Self>> {
         let key = runtime
             .core
@@ -192,6 +204,7 @@ impl NativeRuntimeHost {
             }),
             selection: Mutex::new(()),
             weak: std::sync::OnceLock::new(),
+            scope,
         });
         let _ = host.weak.set(Arc::downgrade(&host));
         host.remember_binding().await;
@@ -471,13 +484,9 @@ impl NativeRuntimeHost {
         if self.actor_current(&actor).await {
             return Ok(());
         }
-        let profile = Engine::resolve_profile(
-            &self.config,
-            &self.auth,
-            Engine::initial_workspace_scope(&self.auth),
-        )
-        .map_err(|e| RpcError::Failed(e.to_string()))?
-        .ok_or_else(|| RpcError::Failed("Select a workspace to continue.".into()))?;
+        let profile = Engine::resolve_profile(&self.config, &self.auth, (self.scope)(&self.auth))
+            .map_err(|e| RpcError::Failed(e.to_string()))?
+            .ok_or_else(|| RpcError::Failed("Select a workspace to continue.".into()))?;
         let key = profile.store_root().to_string_lossy().into_owned();
         self.discard_revoked_graph(&key).await;
         if !self.profiles.lock().await.contains_key(&key) {
