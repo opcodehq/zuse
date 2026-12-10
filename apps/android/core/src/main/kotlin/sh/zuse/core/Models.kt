@@ -105,9 +105,28 @@ data class CloudChat(
     val repositoryDisplayName: String,
     val state: String,
     val runtimeState: String,
+    val desiredState: String? = null,
+    /** The branch the workspace works on, when the server names one. */
+    val branch: String? = null,
+    /** When the workspace last had activity, in Unix milliseconds. */
+    val lastActivityAt: Long? = null,
+    /**
+     * The repository as the cloud names it (`CloudProject.repositoryIdentity`, like
+     * `github.com/acme/web`), from the projects list; null when that couldn't load.
+     */
+    val repositoryIdentity: String? = null,
 ) {
     val sessionId
         get() = activeSessionId ?: initialSessionId
+
+    /** The repository's name for display, never the raw project id older catalogs used. */
+    val repositoryName: String
+        get() = repositoryDisplayName.trim().takeIf { it.isNotEmpty() && it != projectId } ?: UNKNOWN_REPOSITORY
+
+    companion object {
+        /** What a chat's repository is called when the projects list can't name it. */
+        const val UNKNOWN_REPOSITORY = "Cloud"
+    }
 }
 
 @Serializable
@@ -230,6 +249,9 @@ fun decodeSessionMetadata(encoded: String): DecodedMetadata {
 }
 
 open class ClientException(message: String) : Exception(message)
+
+/** A refusal with a machine-readable [code], like a paused or unavailable cloud workspace. */
+class CodedClientException(message: String, val code: String) : ClientException(message)
 
 /** A refused HTTP request, with the server's error [code] when it gave one. */
 class HttpRequestFailure(val status: Int, message: String, val code: String? = null) : Exception(message)

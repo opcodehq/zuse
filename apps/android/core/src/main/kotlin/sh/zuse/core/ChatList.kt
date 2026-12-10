@@ -213,23 +213,19 @@ object ChatList {
             row.repositoryId?.takeIf { row.projectKey != CanonicalWorkspace.PROJECTLESS }
                 ?.let { "${row.placeKey}|repo:$it" } ?: "${row.placeKey}|${row.projectKey}"
         val groupOfRepository = HashMap<String, String>()
-        val groupOfName = HashMap<String, String>()
         computers.forEach { row ->
             val key = computerKey(row)
             listOfNotNull(row.repository, row.repositoryId).mapNotNull(RepositorySpelling::key).forEach {
                 groupOfRepository.putIfAbsent(it, key)
             }
-            groupOfName.putIfAbsent((row.projectName ?: NO_PROJECT).lowercase(), key)
         }
-        // A cloud chat joins the computer project checked out from its repository, else one with
-        // the same name; otherwise its repository gets a group of its own.
+        // A cloud chat joins the computer project checked out from its repository, never one that
+        // merely shares a name; otherwise its repository gets a group of its own.
         fun key(row: ChatRow): String {
             if (row.placeKey != CLOUD_PLACE) return computerKey(row)
-            val name = (RepositorySpelling.shortName(row.projectName) ?: NO_PROJECT).lowercase()
-            return row.repository?.let(RepositorySpelling::key)?.let(groupOfRepository::get)
-                ?: groupOfName[name]
-                ?: groupOfName[(row.projectName ?: NO_PROJECT).lowercase()]
-                ?: "$CLOUD_PLACE|$name"
+            val wanted = row.repository?.let(RepositorySpelling::key)
+            wanted?.let(groupOfRepository::get)?.let { return it }
+            return "$CLOUD_PLACE|" + (wanted ?: (row.projectName ?: CloudChat.UNKNOWN_REPOSITORY).lowercase())
         }
         val newestFirst =
             compareByDescending<ChatRow> { it.activityAt ?: Long.MIN_VALUE }

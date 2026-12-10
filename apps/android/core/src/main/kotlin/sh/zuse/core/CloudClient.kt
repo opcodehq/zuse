@@ -82,55 +82,41 @@ class CloudClient(
         request("/v1/account", "DELETE")
     }
 
-    suspend fun chats(): List<CloudChat> =
-        request("/v1/cloud/workspaces")
-            .array("workspaces")
-            .filter {
-                it.text("state") !in listOf("deleted", "deleting", "archived", "archiving") &&
-                    it.text("desiredState") != "archived"
+    /**
+     * The account's cloud chats. Workspace rows only carry a `projectId`, so the projects list is
+     * fetched alongside to name each chat's repository; when that fails the chats still load,
+     * under a generic name rather than the raw id.
+     */
+    suspend fun chats(scope: CloudChatScope = CloudChatScope.Active): List<CloudChat> {
+        val rows = request("/v1/cloud/workspaces").array("workspaces")
+        if (rows.isEmpty()) return emptyList()
+        val listed =
+            try {
+                projects()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
             }
-            .map { row ->
-                CloudChat(
-                    workspaceId = requireNotNull(row.text("workspaceId")),
-                    projectId = requireNotNull(row.text("projectId")),
-                    chatId = requireNotNull(row.text("chatId")),
-                    initialSessionId = requireNotNull(row.text("initialSessionId")),
-                    title = row.text("title") ?: "Cloud chat",
-                    repositoryDisplayName =
-                        row.text("repositoryDisplayName") ?: row.text("projectId").orEmpty(),
-                    state = row.text("state") ?: "unknown",
-                    runtimeState = row.text("runtimeState") ?: "unknown",
-                )
-            }
+        return chats(rows, listed, scope)
+    }
 
     suspend fun environments(): List<RemoteEnvironment> =
         request("/v1/environments").field("environments").decode()
 
-    suspend fun connect(workspaceId: String): RpcClient {
-        val id =
-            HttpUrl.Builder()
-                .scheme("https")
-                .host("local")
-                .addPathSegment(workspaceId)
-                .build()
-                .encodedPath
-                .removePrefix("/")
-        val workspace = request("/v1/cloud/workspaces/$id")
+    /**
+     * Opens the workspace's gateway once it can take one. A paused workspace is woken only when
+     * [wakeIfPaused]; [progress] hears each runtime state while it starts, so a caller can tell a
+     * slow wake from a stalled one.
+     */
+    suspend fun connect(
+        workspaceId: String,
+        wakeIfPaused: Boolean = true,
+        progress: ((String) -> Unit)? = null,
+    ): RpcClient {
+        val id = encodeSegment(workspaceId)
+        val workspace = waitForRuntime(workspaceId, prepareConnection(workspaceId, wakeIfPaused), progress)
         val protocol = CloudGateway.protocol(workspace)
-        if (workspace.text("state") == "paused" && workspace.text("desiredState") != "ready") {
-            val resumed =
-                request(
-                    "/v1/cloud/workspaces/$id/resume",
-                    "POST",
-                    obj(
-                        "workspaceId" to workspaceId.json(),
-                        "commandId" to java.util.UUID.randomUUID().toString().json(),
-                    ),
-                )
-            require(resumed.text("workspaceId") == workspaceId) {
-                "The cloud action identified another workspace."
-            }
-        }
         val ticket =
             request(
                 "/v1/cloud/workspaces/$id/gateway/ticket",
@@ -160,6 +146,55 @@ class CloudClient(
         } catch (error: Throwable) {
             rpc.close()
             throw error
+        }
+    }
+
+    private suspend fun prepareConnection(workspaceId: String, wakeIfPaused: Boolean): JsonElement {
+        val workspace = request("/v1/cloud/workspaces/${encodeSegment(workspaceId)}")
+        val row = if (workspace.field("workspace").text("workspaceId") == null) workspace else workspace.field("workspace")
+        if (row.text("state") == "paused" && row.text("desiredState") != "ready") {
+            if (!wakeIfPaused)
+                throw CodedClientException("This cloud workspace is paused. Open it from Cloud to wake it.", "workspace-paused")
+            control(workspaceId, CloudWorkspaceAction.Resume, java.util.UUID.randomUUID().toString())
+        }
+        return workspace
+    }
+
+    /**
+     * Waits until the workspace can take a gateway connection: ready, or its runtime ingress
+     * already up. Archived, deleted and failed workspaces stop here.
+     */
+    private suspend fun waitForRuntime(
+        workspaceId: String,
+        prepared: JsonElement,
+        progress: ((String) -> Unit)?,
+    ): JsonElement {
+        val deadline = System.nanoTime() + 600_000_000_000L
+        var workspace = prepared
+        var pause = 2_000L
+        while (true) {
+            val row = if (workspace.field("workspace").text("workspaceId") == null) workspace else workspace.field("workspace")
+            val state = row.text("state").orEmpty()
+            progress?.invoke(state)
+            if (state in listOf("archived", "archiving", "deleted", "deleting") ||
+                row.text("desiredState") in listOf("archived", "deleted"))
+                throw CodedClientException(
+                    "This cloud workspace is archived. Restore it from Cloud to continue.",
+                    "cloud_workspace_unavailable",
+                )
+            if (state == "failed") {
+                val status = row.text("statusCode")?.let { " (${CloudErrorText.humanize(it)})" }.orEmpty()
+                throw CodedClientException(
+                    "This cloud computer failed to start$status. Wake it from Cloud to retry.",
+                    "cloud_workspace_unavailable",
+                )
+            }
+            if (state == "ready" || row.flag("runtimeIngressReady")) return row
+            if (System.nanoTime() > deadline)
+                throw ClientException("The cloud computer is still starting. Zuse will keep trying.")
+            kotlinx.coroutines.delay(pause)
+            pause = (pause * 2).coerceAtMost(5_000)
+            workspace = request("/v1/cloud/workspaces/${encodeSegment(workspaceId)}")
         }
     }
 
@@ -288,5 +323,54 @@ class CloudClient(
             rpc.close()
             throw error
         }
+    }
+
+    companion object {
+        /**
+         * Workspace rows as the chats in [scope], naming each repository from [projects] (null
+         * when the projects list couldn't be loaded).
+         */
+        fun chats(rows: List<JsonElement>, projects: List<CloudProject>?, scope: CloudChatScope = CloudChatScope.Active): List<CloudChat> {
+            val names = projects.orEmpty().associate { it.projectId to it.displayName }
+            val identities =
+                projects.orEmpty().mapNotNull { p -> p.repositoryIdentity?.takeIf { it.isNotEmpty() }?.let { p.projectId to it } }.toMap()
+            return rows
+                .filter { row ->
+                    if (row.text("state") in listOf("deleted", "deleting")) return@filter false
+                    val archived = row.text("state") in listOf("archived", "archiving") || row.text("desiredState") == "archived"
+                    when (scope) {
+                        CloudChatScope.All -> true
+                        CloudChatScope.Archived -> archived
+                        CloudChatScope.Active -> !archived
+                    }
+                }
+                .map { row ->
+                    val projectId = row.text("projectId").orEmpty()
+                    val repository =
+                        listOf(row.text("repositoryDisplayName"), names[projectId])
+                            .mapNotNull { it?.trim() }
+                            .firstOrNull { it.isNotEmpty() && it != projectId }
+                    CloudChat(
+                        workspaceId = row.text("workspaceId") ?: throw ClientException("Invalid cloud workspace record."),
+                        projectId = projectId,
+                        chatId = row.text("chatId") ?: throw ClientException("Invalid cloud workspace record."),
+                        initialSessionId = row.text("initialSessionId") ?: throw ClientException("Invalid cloud workspace record."),
+                        activeSessionId = row.text("activeSessionId"),
+                        title = row.text("title") ?: "Cloud chat",
+                        repositoryDisplayName = repository ?: CloudChat.UNKNOWN_REPOSITORY,
+                        state = row.text("state") ?: "unknown",
+                        runtimeState = row.text("runtimeState") ?: "unknown",
+                        desiredState = row.text("desiredState"),
+                        branch = row.text("branch")?.trim()?.takeIf { it.isNotEmpty() },
+                        // Unix milliseconds; anything else (an older server's date string) is dropped.
+                        lastActivityAt = (row.field("lastActivityAt") as? JsonPrimitive)?.longOrNull
+                            ?: (row.field("updatedAt") as? JsonPrimitive)?.longOrNull,
+                        repositoryIdentity = identities[projectId],
+                    )
+                }
+        }
+
+        internal fun encodeSegment(value: String): String =
+            HttpUrl.Builder().scheme("https").host("local").addPathSegment(value).build().encodedPath.removePrefix("/")
     }
 }

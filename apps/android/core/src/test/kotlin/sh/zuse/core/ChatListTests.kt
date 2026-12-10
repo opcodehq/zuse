@@ -85,6 +85,9 @@ class ChatListTests {
         assertEquals(1, joined.size)
         assertEquals("zuse", joined[0].title)
         assertEquals(listOf("e5", "a1"), joined[0].rows.map { it.chatId })
+        // Sharing only a name is not the same repository.
+        val namesake = row("f6", "zuse", at("2026-12-09T11:00:00Z"), place = "cloud").copy(repository = "github.com/other/zuse")
+        assertEquals(2, ChatList.groups(listOf(repoRow("a1", "space-1", "zuse", "github.com/opcodehq/zuse"), namesake)).size)
     }
 
     @Test
