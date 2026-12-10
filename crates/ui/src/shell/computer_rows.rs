@@ -270,42 +270,6 @@ impl Shell {
         }
         cx.notify();
     }
-
-    /// The computer the open chat runs on, named beside its title once
-    /// there is more than one computer.
-    pub(super) fn front_computer_name(&self, cx: &App) -> Option<String> {
-        if self.computers.remote().is_empty() {
-            return None;
-        }
-        let front = self.front_chat(cx)?;
-        if front.is_local() {
-            return Some("This computer".into());
-        }
-        let state = self.front_source(cx);
-        let state = state.read(cx);
-        let device = state.local_device_id.as_deref();
-        Some(
-            device
-                .and_then(|device| state.device_name(device))
-                .or(state.computer_label.as_deref())
-                .unwrap_or("Another computer")
-                .to_owned(),
-        )
-    }
-
-    pub(super) fn render_front_computer_name(&self, theme: &Theme, cx: &App) -> Option<AnyElement> {
-        let name = self.front_computer_name(cx)?;
-        Some(
-            div()
-                .id("front-computer-name")
-                .debug_selector(|| "front-computer-name".into())
-                .flex_none()
-                .text_size(crate::typography::text_xs())
-                .text_color(theme.text_muted)
-                .child(name)
-                .into_any_element(),
-        )
-    }
 }
 
 impl Shell {

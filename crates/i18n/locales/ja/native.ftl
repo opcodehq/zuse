@@ -409,7 +409,6 @@ native-new_side_chat = サイドチャットを作成
 native-add_action = アクションを追加
 
 # Context: application-owned interface text; do not translate paths or product names.
-native-no_earlier_chats = 以前のチャットはありません
 
 # Context: application-owned interface text; do not translate paths or product names.
 native-open_voice = 音声を開く
