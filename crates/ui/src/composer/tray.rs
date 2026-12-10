@@ -1105,7 +1105,7 @@ impl Composer {
 
     /// "No connection" while offline; a quiet reconnecting row while only the
     /// selected target's delivery path is degraded (sends will queue).
-    fn connection_row(&self, cx: &App) -> Option<TrayPill> {
+    pub(super) fn connection_row(&self, cx: &App) -> Option<TrayPill> {
         use zuse_protocol::ConnectivityState as S;
         let state = self.state.read(cx);
         if state.connectivity.state == S::Offline {
@@ -1114,6 +1114,12 @@ impl Composer {
                     .glyph(icons::WIFI_OFF)
                     .subtitle("Cloud and remote computers reconnect when you're back online."),
             );
+        }
+        // A cloud chat says its computer can't be reached in its own strip
+        // above the composer, with Reconnect. A second offline row here
+        // would only repeat it.
+        if self.native_cloud_target().is_some() {
+            return None;
         }
         // A remote computer this workspace can't reach: its cached chats stay
         // readable, and Retry tries it once more. Nothing retries on its own.

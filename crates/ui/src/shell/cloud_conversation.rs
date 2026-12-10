@@ -20,6 +20,10 @@ mod history;
 mod load;
 pub(super) use load::{MachineLoad, machine_load};
 
+/// One attempt to attach a cloud computer's tools never outlives this: above
+/// the 120 s its connection waits for the computer to report ready, plus the
+/// identity check after it.
+const CONNECT_LIMIT: std::time::Duration = std::time::Duration::from_secs(150);
 /// First saved-history read after the live connection goes down.
 const LIVE_DOWN_FIRST_READ: std::time::Duration = std::time::Duration::from_secs(5);
 /// Longest wait between saved-history reads while the live connection is down.
@@ -1535,18 +1539,35 @@ impl CloudConversation {
                 .client()
                 .subscribe_scoped(methods::CLOUD_ENVIRONMENT, params)
                 .await;
-            let Ok(mut stream) = result else {
-                let _ = this.update(cx, |this, cx| {
-                    // Watched again after a backoff; shown only if it lasts.
-                    this.apply(
-                        availability::Event::EnvironmentUnavailable { interactive },
-                        cx,
-                    );
-                    cx.notify();
-                });
-                return;
+            let mut stream = match result {
+                Ok(stream) => stream,
+                Err(error) => {
+                    tracing::warn!(workspace = %target.workspace, %error, interactive,
+                    "Cloud computer connection status unavailable; retrying");
+                    let _ = this.update(cx, |this, cx| {
+                        // Watched again after a backoff; shown only if it lasts.
+                        this.apply(
+                            availability::Event::EnvironmentUnavailable { interactive },
+                            cx,
+                        );
+                        cx.notify();
+                    });
+                    return;
+                }
             };
+            // Each change of the connection's state is logged once, so a
+            // chat that never connects says what its connection is waiting on.
+            let mut last = None::<(String, String)>;
             while let Some(status) = stream.recv().await {
+                let seen = (
+                    status["state"].as_str().unwrap_or_default().to_owned(),
+                    status["message"].as_str().unwrap_or_default().to_owned(),
+                );
+                if last.as_ref() != Some(&seen) {
+                    tracing::info!(workspace = %target.workspace, state = %seen.0,
+                        message = %seen.1, interactive, "Cloud computer connection status");
+                    last = Some(seen);
+                }
                 let _ = this.update(cx, |this, cx| {
                     this.apply(
                         availability::Event::Environment {
@@ -1567,13 +1588,25 @@ impl CloudConversation {
         let mut boot = self.boot.clone();
         boot.target = Some(crate::state::RemoteTarget::Cloud(self.target.clone()));
         let session = self.target.initial_session.clone();
-        let connect = Tokio::spawn(cx, crate::state::EngineHandle::bootstrap(boot));
+        tracing::info!(workspace = %self.target.workspace, "Cloud computer tools connecting");
+        let started = std::time::Instant::now();
+        let connect = Tokio::spawn(cx, async move {
+            // Every step inside has its own wait, but an attempt that hangs
+            // must still end, or the chat follows saved history forever with
+            // nobody retrying.
+            tokio::time::timeout(CONNECT_LIMIT, crate::state::EngineHandle::bootstrap(boot))
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("Connecting to the computer timed out")))
+        });
         self.execution = Some(cx.spawn(async move |this, cx| {
             let result = connect.await;
             let _ = this.update(cx, |this, cx| {
                 this.execution = None;
                 let connected = match result {
                     Ok(Ok(handle)) => {
+                        tracing::info!(workspace = %this.target.workspace,
+                            ms = started.elapsed().as_millis() as u64,
+                            "Cloud computer tools connected");
                         if this.availability.owner() {
                             this.history
                                 .start_live(this.state.read(cx).transcript_revision);
@@ -1589,6 +1622,7 @@ impl CloudConversation {
                             _ => "connection task ended".into(),
                         };
                         tracing::warn!(workspace = %this.target.workspace, %error,
+                            ms = started.elapsed().as_millis() as u64,
                             "Cloud computer tools did not connect; retrying");
                         false
                     }
