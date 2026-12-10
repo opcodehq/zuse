@@ -415,7 +415,7 @@ impl TeamCard {
         let create_entity = view.clone();
         let dismiss_entity = view.clone();
         let plan_entity = view.clone();
-        menu.when(state.owner.is_some(), |menu| {
+        menu.when(state.owner.is_some() && state.available, |menu| {
             menu.child(
                 kit::menu_item("workspace-menu-create", "plus", "Create workspace", false)
                     .on_click(move |_, _, cx| {
@@ -921,12 +921,14 @@ impl TeamCard {
                 Some(trailing),
             ));
         }
-        card = card.child(
-            s::row(self.workspaces.is_empty()).child(
-                kit::quiet_button("workspace-create-open", "Create workspace")
-                    .on_click(cx.listener(|view, _, _, cx| view.open_create(cx))),
-            ),
-        );
+        if self.available {
+            card = card.child(
+                s::row(self.workspaces.is_empty()).child(
+                    kit::quiet_button("workspace-create-open", "Create workspace")
+                        .on_click(cx.listener(|view, _, _, cx| view.open_create(cx))),
+                ),
+            );
+        }
         let listing = matches!(self.pending, Some((_, Kind::List)));
         let refresh = kit::quiet_button(
             "workspace-team-refresh",
@@ -1101,6 +1103,21 @@ impl Render for TeamCard {
         }
         if let Some(error) = self.error.as_ref().or(self.incoming.error.as_ref()) {
             page = page.child(notice(error.clone()));
+        }
+        if self.needs_team() && !self.available {
+            return page
+                .child(kit::section(
+                    "Workspace",
+                    "",
+                    None,
+                    kit::empty_state(
+                        "tool-agent",
+                        "Team workspaces aren't available yet",
+                        "This server hasn't turned on team workspaces. You can keep working in Personal.",
+                        None,
+                    ),
+                ))
+                .into_any_element();
         }
         if self.needs_team() {
             let create = kit::primary_button(
