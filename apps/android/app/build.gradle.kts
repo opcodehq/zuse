@@ -16,12 +16,13 @@ android {
     namespace = "sh.zuse.android"
     compileSdk = 35
     defaultConfig {
-        applicationId = "sh.zuse.android"
+        // Same listing as the iPhone app on Google Play.
+        applicationId = "com.zuse.sh"
         minSdk = 28
         targetSdk = 35
         // Each Play upload needs a higher versionCode: pass -PversionCode=N.
-        versionCode = providers.gradleProperty("versionCode").orElse("1").get().toInt()
-        versionName = providers.gradleProperty("versionName").orElse("0.1.0").get()
+        versionCode = providers.gradleProperty("versionCode").orElse("5").get().toInt()
+        versionName = providers.gradleProperty("versionName").orElse("2.1.0").get()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     defaultConfig {
