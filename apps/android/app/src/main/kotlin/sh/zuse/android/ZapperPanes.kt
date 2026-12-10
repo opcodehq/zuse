@@ -84,7 +84,7 @@ private fun ZapperPane(scope: ChatPaneScope, pane: ChatPane, content: @Composabl
     val store = scope.workspace.zappers
     val zapper = store.coordinating(scope.chatId)
     when {
-        zapper != null -> content(zapper)
+        zapper != null -> CompositionLocalProvider(LocalZapperBesideChat provides true) { content(zapper) }
         !store.connected -> PaneUnavailable(pane.kind.icon, "Connect to your computer to see this Zapper.")
         !store.loaded -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
         else -> PaneUnavailable(pane.kind.icon, "This chat isn't a Zapper’s conversation anymore.")
@@ -180,7 +180,7 @@ private fun ThreadsPane(scope: ChatPaneScope, zapper: Zapper) {
             PaneRow(
                 title,
                 if (title == worker.objective) rank.label else "${rank.label} · ${worker.objective}",
-                if (worker.queued) null else ({ store.openChat(worker.chatId, worker.objective) }),
+                if (worker.queued) null else ({ store.openChat(worker.chatId, worker.objective, stack = true) }),
             ) {
                 ZapperThreadMark(rank)
             }

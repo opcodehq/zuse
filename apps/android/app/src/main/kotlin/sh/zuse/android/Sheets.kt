@@ -124,13 +124,7 @@ fun SettingsSheet(
                 )
         ) {
             PaneHeader(
-                when (page) {
-                    "home" -> "Settings"
-                    "account" -> "Account"
-                    "privacy" -> "Privacy"
-                    "delete-account" -> "Delete account"
-                    else -> "Help"
-                },
+                settingsTitle(page),
                 leading = {
                     if (page != "home" && !deleting)
                         SmallIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", back)
@@ -162,24 +156,43 @@ fun SettingsSheet(
                     workspace.error?.let {
                         Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     }
-                    when (current) {
-                        "home" -> SettingsHome(workspace, openUri, onCloud, onComputers, onClose) { page = it }
-                        "account" ->
-                            AccountPage(workspace, openUri, onCloud) {
-                                deleteFrom = "account"
-                                page = "delete-account"
-                            }
-                        "privacy" ->
-                            PrivacyPage(workspace, openUri) {
-                                deleteFrom = "privacy"
-                                page = "delete-account"
-                            }
-                        "delete-account" -> DeleteAccountPage(workspace)
-                        else -> HelpPage(openUri, onComputers)
-                    }
+                    if (current == "home") SettingsHome(workspace, openUri, onCloud, onComputers, onClose) { page = it }
+                    else
+                        SettingsPage(workspace, openUri, current, onCloud, onComputers) { from ->
+                            deleteFrom = from
+                            page = "delete-account"
+                        }
                 }
             }
         }
+    }
+}
+
+/** The title of a settings page. */
+internal fun settingsTitle(page: String): String =
+    when (page) {
+        "home" -> "Settings"
+        "account" -> "Account"
+        "privacy" -> "Privacy"
+        "delete-account" -> "Delete account"
+        else -> "Help"
+    }
+
+/** One settings page below the list; [deleteAccount] opens Delete account from the page named. */
+@Composable
+internal fun SettingsPage(
+    workspace: WorkspaceViewModel,
+    openUri: (Uri) -> Unit,
+    page: String,
+    onCloud: () -> Unit,
+    onComputers: () -> Unit,
+    deleteAccount: (from: String) -> Unit,
+) {
+    when (page) {
+        "account" -> AccountPage(workspace, openUri, onCloud) { deleteAccount("account") }
+        "privacy" -> PrivacyPage(workspace, openUri) { deleteAccount("privacy") }
+        "delete-account" -> DeleteAccountPage(workspace)
+        else -> HelpPage(openUri, onComputers)
     }
 }
 
@@ -198,7 +211,7 @@ private fun Avatar(workspace: WorkspaceViewModel, size: androidx.compose.ui.unit
     AccountAvatar(workspace, size)
 
 @Composable
-private fun SettingsHome(
+internal fun SettingsHome(
     workspace: WorkspaceViewModel,
     openUri: (Uri) -> Unit,
     onCloud: () -> Unit,

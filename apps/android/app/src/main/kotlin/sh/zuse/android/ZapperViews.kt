@@ -168,6 +168,69 @@ fun ZapperTrio(size: Dp = 64.dp) {
     }
 }
 
+/** The sidebar's Zappers section with none yet: a small invitation in place of the list. */
+@Composable
+fun ZapperSidebarInvite(create: () -> Unit) {
+    Surface(
+        Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f)),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            ZapperTrio(34.dp)
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Create your first Zapper", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "It looks after one goal and asks when it needs you.",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Button(onClick = create, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Outlined.Add, null, Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("New Zapper", fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+/** A Zapper's conversation with nothing in it yet: the Zapper, waiting for its first message. */
+@Composable
+fun ZapperChatEmpty(zapper: Zapper, modifier: Modifier = Modifier) {
+    Column(
+        modifier.widthIn(max = 320.dp).padding(horizontal = 32.dp).semantics(mergeDescendants = true) {},
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        ZapperTile(zapper, 76.dp)
+        Text(
+            "${zapper.config.name} is ready",
+            Modifier.padding(top = 18.dp),
+            fontSize = 20.sp,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+        )
+        if (zapper.config.purpose.isNotEmpty())
+            Text(
+                zapper.config.purpose,
+                Modifier.padding(top = 6.dp),
+                fontSize = 15.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+        Text(
+            "Tell it what to look at first.",
+            Modifier.padding(top = 14.dp),
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .7f),
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
 /** A thread's status in the same small slot everywhere it is listed. */
 @Composable
 fun ZapperThreadMark(rank: ZapperThreadRank) {

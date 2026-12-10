@@ -168,7 +168,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         private set
 
     private var launching = true
-    private var rpc: RpcClient? = null
+    /** Observable, so followers like the Zapper store notice a replaced connection. */
+    private var rpc by mutableStateOf<RpcClient?>(null)
 
     /** [rpc] belongs to a saved computer's connection, which outlives switching chats. */
     private var rpcShared = false
@@ -1289,6 +1290,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
             override fun connected(connection: ComputerConnection) {
                 if (!connection.isCloud) markSeen(connection.key)
+            }
+
+            override fun lastConnected(connection: ComputerConnection) {
+                markSeen(connection.key)
             }
 
             override fun failed(connection: ComputerConnection, failure: Throwable) {

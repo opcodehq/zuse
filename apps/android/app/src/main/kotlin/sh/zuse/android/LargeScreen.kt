@@ -16,10 +16,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -402,6 +404,7 @@ internal fun ZapperOutlineHead(
     selected: Boolean = false,
     toggle: () -> Unit,
     onLongClick: (() -> Unit)? = null,
+    onClick: (() -> Unit)? = null,
 ) {
     val store = workspace.zappers
     val zapper = row.zapper
@@ -415,7 +418,7 @@ internal fun ZapperOutlineHead(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(if (selected) MaterialTheme.colorScheme.onSurface.copy(alpha = .07f) else Color.Transparent)
-            .combinedClickable(onClick = { store.openConversation(zapper) }, onLongClick = onLongClick)
+            .combinedClickable(onClick = onClick ?: { store.openConversation(zapper) }, onLongClick = onLongClick)
             .padding(horizontal = if (compact) 8.dp else 0.dp, vertical = if (compact) 6.dp else 9.dp)
             .semantics(mergeDescendants = true) {
                 contentDescription =
@@ -503,6 +506,8 @@ internal fun ZapperOutlineThread(
     workspace: WorkspaceViewModel,
     row: ZapperOutlineRow.Thread,
     compact: Boolean = false,
+    /** Runs as a thread opens, before its conversation is shown. */
+    onOpen: () -> Unit = {},
     overview: () -> Unit,
 ) {
     val store = workspace.zappers
@@ -516,7 +521,13 @@ internal fun ZapperOutlineThread(
     Row(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .clickable { if (worker.queued) overview() else store.openChat(worker.chatId, worker.objective) }
+            .clickable {
+                if (worker.queued) overview()
+                else {
+                    onOpen()
+                    store.openChat(worker.chatId, worker.objective, stack = true)
+                }
+            }
             .padding(start = if (compact) 8.dp else 0.dp, end = 8.dp, top = if (compact) 4.dp else 8.dp, bottom = if (compact) 4.dp else 8.dp)
             .semantics(mergeDescendants = true) {
                 contentDescription =
@@ -576,13 +587,83 @@ private fun issuePullState(issue: ZapperIssue): PullRequestState =
 
 // MARK: Regular shell
 
-/** A place in the wide layout's sidebar: one of the app's lists. Zappers open their conversation. */
+/** A place in the wide layout's sidebar: a Zapper's conversation, or one of the app's lists. */
 internal enum class ShellSection {
+    /** The open chat belongs to a Zapper: the sidebar sits beside its conversation and overview. */
+    Zapper,
     Chats,
     PullRequests,
     Issues,
-    Search,
+    Computers,
+    Settings,
+    Search;
+
+    /** Lists whose selection opens in the detail column in place of a conversation. */
+    val ownsDetail: Boolean
+        get() = this == PullRequests || this == Issues || this == Computers || this == Settings
 }
+
+/** What the wide layout shows, shared by its list and detail columns. */
+@Stable
+internal class RegularShell(
+    section: ShellSection = ShellSection.Chats,
+    pullRequest: String? = null,
+    issuePath: List<String> = emptyList(),
+    settingsPage: String = "account",
+    computers: List<String> = listOf("list"),
+    inspector: Boolean = true,
+) {
+    var section by mutableStateOf(section)
+    /** The open pull request's URL. */
+    var pullRequest by mutableStateOf(pullRequest)
+    /** The open issue first, then pages pushed from it, as route keys. */
+    var issuePath by mutableStateOf(issuePath)
+    var settingsPage by mutableStateOf(settingsPage)
+    /** The computers list's own stack. */
+    var computers by mutableStateOf(computers)
+    /** Whether a Zapper's overview shows beside its conversation. */
+    var inspector by mutableStateOf(inspector)
+
+    /** Shows a Zapper's conversation with its overview beside it. */
+    fun openZapper(workspace: WorkspaceViewModel, zapper: Zapper, overview: Boolean = true) {
+        section = ShellSection.Zapper
+        inspector = overview
+        workspace.zappers.openConversation(zapper)
+    }
+
+    companion object {
+        val Saver =
+            listSaver<RegularShell, Any>(
+                save = {
+                    listOf(
+                        it.section.name,
+                        it.pullRequest.orEmpty(),
+                        it.issuePath.joinToString("\u0000"),
+                        it.settingsPage,
+                        it.computers.joinToString("\u0000"),
+                        it.inspector,
+                    )
+                },
+                restore = {
+                    fun list(value: Any) = (value as String).split("\u0000").filter(String::isNotEmpty)
+                    RegularShell(
+                        ShellSection.valueOf(it[0] as String),
+                        (it[1] as String).ifEmpty { null },
+                        list(it[2]),
+                        it[3] as String,
+                        list(it[4]).ifEmpty { listOf("list") },
+                        it[5] as Boolean,
+                    )
+                },
+            )
+    }
+}
+
+@Composable
+internal fun rememberRegularShell(): RegularShell = rememberSaveable(saver = RegularShell.Saver) { RegularShell() }
+
+/** Narrow enough for the sidebar alone, beside a Zapper's conversation. */
+internal val RegularSidebarWidth = 272.dp
 
 /**
  * The widest windows: a sidebar of Zappers (their threads folded under each) and the app's lists,
@@ -591,57 +672,73 @@ internal enum class ShellSection {
 @Composable
 internal fun RegularHome(
     workspace: WorkspaceViewModel,
+    shell: RegularShell,
     showSelection: Boolean,
-    onSettings: (String) -> Unit,
-    onComputers: () -> Unit,
+    openUri: (android.net.Uri) -> Unit,
+    onCloud: () -> Unit,
     onPair: () -> Unit,
     onSignIn: () -> Unit,
     onNewChat: () -> Unit,
     onOpen: (ChatRow) -> Unit,
 ) {
-    var section by rememberSaveable { mutableStateOf(ShellSection.Chats) }
     var search by rememberSaveable { mutableStateOf("") }
     var before by rememberSaveable { mutableStateOf(ShellSection.Chats) }
+    val section = shell.section
     // Typing in the sidebar's search field shows results; clearing it goes back.
     val setSearch = { text: String ->
         val searching = text.isNotBlank()
         if (searching && section != ShellSection.Search) {
             before = section
-            section = ShellSection.Search
-        } else if (!searching && section == ShellSection.Search) section = before
+            shell.section = ShellSection.Search
+        } else if (!searching && section == ShellSection.Search) shell.section = before
         search = text
     }
     Row(Modifier.fillMaxSize()) {
         RegularSidebar(
             workspace,
-            section,
+            shell,
             search,
             setSearch,
             select = {
-                section = it
+                shell.section = it
                 if (it != ShellSection.Search) search = ""
             },
-            onSettings = onSettings,
-            onComputers = onComputers,
             onSignIn = onSignIn,
-            modifier = Modifier.width(272.dp).fillMaxHeight(),
+            // Beside a Zapper's conversation the sidebar is the whole list column.
+            modifier = (if (section == ShellSection.Zapper) Modifier.fillMaxWidth() else Modifier.width(RegularSidebarWidth)).fillMaxHeight(),
         )
+        if (section == ShellSection.Zapper) return@Row
         VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Box(Modifier.weight(1f).fillMaxHeight()) {
             when (section) {
+                ShellSection.Zapper -> {}
                 ShellSection.Chats ->
                     ChatsPane(
                         workspace,
                         showSelection,
-                        { onSettings("home") },
-                        onComputers,
+                        { shell.section = ShellSection.Settings },
+                        { shell.section = ShellSection.Computers },
                         onPair,
                         onSignIn,
                         onNewChat,
                         onOpen,
                     )
-                ShellSection.PullRequests -> PullRequestsTab(workspace, onPair)
-                ShellSection.Issues -> ZapperStack(workspace) { push -> IssuesScreen(workspace, push, null) }
+                ShellSection.PullRequests ->
+                    PullRequestListScreen(workspace, onPair, selectedUrl = shell.pullRequest) { shell.pullRequest = it.url }
+                ShellSection.Issues -> IssuesScreen(workspace, { route -> shell.issuePath = listOf(route.key) }, null)
+                ShellSection.Computers -> RegularComputers(workspace, shell, openUri, onCloud)
+                ShellSection.Settings ->
+                    Column(Modifier.fillMaxSize()) {
+                        NativeNavigationHeader("Settings")
+                        Column(
+                            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            SettingsHome(workspace, openUri, onCloud, { shell.section = ShellSection.Computers }, {}) {
+                                shell.settingsPage = it
+                            }
+                        }
+                    }
                 ShellSection.Search ->
                     ZapperStack(workspace) { push ->
                         TabletSearch(
@@ -650,7 +747,11 @@ internal fun RegularHome(
                             setSearch,
                             close = { setSearch("") },
                             openChat = onOpen,
-                            openIssue = { push(ZapperRoute.Issue(it.zapperID, it.issue.id)) },
+                            openIssue = {
+                                setSearch("")
+                                shell.section = ShellSection.Issues
+                                shell.issuePath = listOf(ZapperRoute.Issue(it.zapperID, it.issue.id).key)
+                            },
                             bottomPadding = 24.dp,
                         )
                     }
@@ -659,25 +760,194 @@ internal fun RegularHome(
     }
 }
 
+/** The computers list in the wide layout's list column, with its pages pushed in place. */
+@Composable
+private fun RegularComputers(workspace: WorkspaceViewModel, shell: RegularShell, openUri: (android.net.Uri) -> Unit, onCloud: () -> Unit) {
+    val stack = shell.computers
+    val page = stack.last()
+    val go = { next: String -> shell.computers = stack + next }
+    val back = { if (stack.size > 1) shell.computers = stack.dropLast(1) }
+    LaunchedEffect(Unit) { workspace.syncConnections() }
+    androidx.activity.compose.BackHandler(stack.size > 1) { back() }
+    Column(Modifier.fillMaxSize()) {
+        PaneHeader(
+            computersTitle(workspace, page),
+            leading = { if (stack.size > 1) SmallIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", back) },
+            actions = { if (page == "list") SmallIcon(Icons.Outlined.Add, "Add computer", { go("add") }) },
+        )
+        Column(
+            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp).imePadding(),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            key(page) {
+                ComputersPage(workspace, openUri, page, go, back, onCloud) {
+                    // Done adding, or showing a computer's chats: back to the chats.
+                    shell.computers = listOf("list")
+                    shell.section = ShellSection.Chats
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The detail column for lists whose selection isn't a conversation: the open pull request, the
+ * open issue and pages pushed from it, a settings page, or a quiet placeholder.
+ */
+@Composable
+internal fun RegularDetail(
+    workspace: WorkspaceViewModel,
+    shell: RegularShell,
+    openUri: (android.net.Uri) -> Unit,
+    onCloud: () -> Unit,
+) {
+    when (shell.section) {
+        ShellSection.PullRequests -> {
+            val link = shell.pullRequest?.let(PullRequestLink::parse)
+            if (link == null)
+                RegularEmpty(
+                    painterResource(R.drawable.ic_pull_request),
+                    "No pull request selected",
+                    "Pick one to read its conversation, review files and merge.",
+                )
+            else
+                CompositionLocalProvider(LocalPullRequestOpener provides { shell.pullRequest = it.url }) {
+                    key(link.url) { PullRequestDetailScreen(workspace.pullRequests, link) }
+                }
+        }
+        ShellSection.Issues -> {
+            val path = shell.issuePath
+            val top = path.lastOrNull()?.let(ZapperRoute::parse)
+            androidx.activity.compose.BackHandler(path.size > 1) { shell.issuePath = path.dropLast(1) }
+            if (top == null)
+                RegularEmpty(
+                    androidx.compose.ui.graphics.vector.rememberVectorPainter(Icons.Outlined.Adjust),
+                    "No issue selected",
+                    "Issues your Zappers plan show up in the list. Pick one to read and answer it.",
+                )
+            else {
+                val push: (ZapperRoute) -> Unit = { route ->
+                    if (route is ZapperRoute.Overview) workspace.zappers.zapper(route.zapper)?.let { shell.openZapper(workspace, it) }
+                    else if (path.lastOrNull() != route.key) shell.issuePath = path + route.key
+                }
+                key(top.key) {
+                    ZapperPage(
+                        workspace,
+                        top,
+                        push,
+                        onBack = if (path.size > 1) ({ shell.issuePath = path.dropLast(1) }) else null,
+                        close = { shell.issuePath = path.dropLast(1) },
+                    )
+                }
+            }
+        }
+        ShellSection.Computers ->
+            RegularEmpty(
+                androidx.compose.ui.graphics.vector.rememberVectorPainter(Icons.Outlined.Computer),
+                "Your computers",
+                "Pick a computer to see its connection, or add another one.",
+            )
+        ShellSection.Settings -> {
+            val page = shell.settingsPage
+            // Once the account is gone, its delete page has nothing left to show.
+            LaunchedEffect(workspace.signedIn) {
+                if (!workspace.signedIn && page == "delete-account") shell.settingsPage = "account"
+            }
+            Column(Modifier.fillMaxSize()) {
+                PaneHeader(
+                    settingsTitle(page),
+                    leading = {
+                        if (page == "delete-account" && !workspace.deletingAccount)
+                            SmallIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", { shell.settingsPage = "account" })
+                    },
+                )
+                Column(
+                    Modifier.weight(1f)
+                        .widthIn(max = 720.dp)
+                        .align(Alignment.CenterHorizontally)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 24.dp)
+                        .imePadding(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    key(page) {
+                        SettingsPage(workspace, openUri, page, onCloud, { shell.section = ShellSection.Computers }) {
+                            shell.settingsPage = "delete-account"
+                        }
+                    }
+                }
+            }
+        }
+        else -> {}
+    }
+}
+
+@Composable
+private fun RegularEmpty(icon: androidx.compose.ui.graphics.painter.Painter, title: String, detail: String) {
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 24.dp).padding(bottom = 40.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(icon, null, Modifier.size(34.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .5f))
+        Text(title, Modifier.padding(top = 14.dp), fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            detail,
+            Modifier.widthIn(max = 320.dp).padding(top = 10.dp),
+            fontSize = 15.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
+    }
+}
+
+/**
+ * A Zapper's overview beside its conversation in the wide layout, like an inspector. Pages opened
+ * from it (issues, documents) stack inside it; threads open on the Zapper's stack in the
+ * conversation column.
+ */
+@Composable
+internal fun ZapperInspector(workspace: WorkspaceViewModel, zapperID: String, close: () -> Unit, modifier: Modifier = Modifier) {
+    var stack by remember(zapperID) { mutableStateOf(listOf<String>()) }
+    androidx.activity.compose.BackHandler(stack.isNotEmpty()) { stack = stack.dropLast(1) }
+    val push: (ZapperRoute) -> Unit = { route ->
+        if (route is ZapperRoute.Overview) stack = emptyList() else if (stack.lastOrNull() != route.key) stack = stack + route.key
+    }
+    Column(modifier.background(MaterialTheme.colorScheme.surface)) {
+        CompositionLocalProvider(LocalZapperBesideChat provides true) {
+            val top = stack.lastOrNull()?.let(ZapperRoute::parse)
+            if (top == null) {
+                PaneHeader("Overview", actions = { SmallIcon(Icons.Outlined.Close, "Hide overview", close) })
+                Box(Modifier.weight(1f)) { ZapperDetailScreen(workspace, zapperID, push, onBack = null, close = close, embedded = true) }
+            } else
+                key(top.key) {
+                    ZapperPage(workspace, top, push, onBack = { stack = stack.dropLast(1) }, close = { stack = emptyList() })
+                }
+        }
+    }
+}
+
 @Composable
 private fun RegularSidebar(
     workspace: WorkspaceViewModel,
-    section: ShellSection,
+    shell: RegularShell,
     search: String,
     onSearch: (String) -> Unit,
     select: (ShellSection) -> Unit,
-    onSettings: (String) -> Unit,
-    onComputers: () -> Unit,
     onSignIn: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val store = workspace.zappers
+    val section = shell.section
     var expanded by rememberSaveable { mutableStateOf(listOf<String>()) }
-    var overview by remember { mutableStateOf<String?>(null) }
+    var creating by remember { mutableStateOf(false) }
     val active = store.zappers.filter { it.status != ZapperStatus.Archived }
     val rows = ZapperOutline.rows(active, expanded.toSet(), store::rank)
     val issuesNeedingYou = active.sumOf { zapper -> zapper.issues.count { it.details.status == ZapperIssueStatus.NeedsYou } }
-    val open = workspace.selectedSession?.id
+    val canCreate = store.available && store.connected
+    // The Zapper whose conversation (or thread) is open beside the sidebar.
+    val openZapper = if (section == ShellSection.Zapper) workspace.pagerChat?.id?.let(store::owner)?.id else null
     Column(modifier.background(MaterialTheme.colorScheme.surfaceContainerLowest)) {
         Text(
             "Zuse",
@@ -712,7 +982,7 @@ private fun RegularSidebar(
                 Row(
                     Modifier.fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .clickable(onClick = onComputers)
+                        .clickable { select(ShellSection.Computers) }
                         .padding(horizontal = 12.dp, vertical = 8.dp)
                         .semantics(mergeDescendants = true) { contentDescription = "Computer: ${workspace.sourceLabel}" },
                     verticalAlignment = Alignment.CenterVertically,
@@ -744,26 +1014,36 @@ private fun RegularSidebar(
                             workspace,
                             row,
                             compact = true,
-                            selected = open == row.zapper.coordinatorChatId,
+                            selected = openZapper == row.zapper.id,
                             toggle = {
                                 val id = row.zapper.id
                                 expanded = if (id in expanded) expanded - id else expanded + id
                             },
-                            onLongClick = { overview = row.zapper.id },
+                            onLongClick = { shell.openZapper(workspace, row.zapper) },
+                            onClick = { shell.openZapper(workspace, row.zapper, overview = shell.inspector) },
                         )
                     is ZapperOutlineRow.Thread ->
-                        ZapperOutlineThread(workspace, row, compact = true) { overview = row.zapper.id }
+                        ZapperOutlineThread(workspace, row, compact = true, onOpen = { shell.section = ShellSection.Zapper }) {
+                            shell.openZapper(workspace, row.zapper)
+                        }
                 }
             }
-            if (active.isEmpty())
-                item("no-zappers") {
-                    Text(
-                        if (store.available) "Zappers you make show up here." else "Zappers run on your computer.",
-                        Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+            if (store.zappers.isEmpty() && canCreate && store.loaded)
+                item("invite") { ZapperSidebarInvite { creating = true } }
+            else {
+                if (active.isEmpty() && !store.available)
+                    item("no-zappers") {
+                        Text(
+                            "Zappers run on your computer.",
+                            Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                item("new-zapper") {
+                    SidebarRow(Icons.Outlined.Add, "New Zapper", false, muted = true, enabled = canCreate) { creating = true }
                 }
+            }
             item("work-header") { SidebarHeader("Work") }
             item("chats") {
                 SidebarRow(Icons.Outlined.ChatBubbleOutline, "Chats", section == ShellSection.Chats) { select(ShellSection.Chats) }
@@ -793,13 +1073,22 @@ private fun RegularSidebar(
                 }
             }
             item("divider") { HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 12.dp), color = MaterialTheme.colorScheme.outlineVariant) }
-            item("computers") { SidebarRow(Icons.Outlined.Computer, "Computers", false, onClick = onComputers) }
-            item("settings") { SidebarRow(Icons.Outlined.Settings, "Settings", false) { onSettings("home") } }
+            item("computers") {
+                SidebarRow(Icons.Outlined.Computer, "Computers", section == ShellSection.Computers) { select(ShellSection.Computers) }
+            }
+            item("settings") {
+                SidebarRow(Icons.Outlined.Settings, "Settings", section == ShellSection.Settings) { select(ShellSection.Settings) }
+            }
             item("account") {
                 Row(
                     Modifier.fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .clickable { if (workspace.signedIn) onSettings("account") else onSignIn() }
+                        .clickable {
+                            if (workspace.signedIn) {
+                                shell.settingsPage = "account"
+                                select(ShellSection.Settings)
+                            } else onSignIn()
+                        }
                         .heightIn(min = 44.dp)
                         .padding(horizontal = 12.dp)
                         .semantics(mergeDescendants = true) { contentDescription = if (workspace.signedIn) "Account" else "Sign in" },
@@ -817,23 +1106,11 @@ private fun RegularSidebar(
             }
         }
     }
-    overview?.let { id ->
-        // A Zapper's overview opens over the window, as on a phone.
-        androidx.compose.ui.window.Dialog(
-            onDismissRequest = { overview = null },
-            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
-        ) {
-            Surface(
-                Modifier.widthIn(max = 640.dp).fillMaxWidth(.9f).fillMaxHeight(.9f),
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.background,
-            ) {
-                ZapperStack(workspace) { push ->
-                    ZapperPage(workspace, ZapperRoute.Overview(id), push, onBack = { overview = null }, close = { overview = null })
-                }
-            }
+    if (creating)
+        NewZapperSheet(workspace, null, onDismiss = { creating = false }) { id ->
+            creating = false
+            store.zapper(id)?.let { shell.openZapper(workspace, it) }
         }
-    }
 }
 
 @Composable
@@ -853,8 +1130,10 @@ private fun SidebarRow(
     title: String,
     selected: Boolean,
     trailing: @Composable () -> Unit = {},
+    muted: Boolean = false,
+    enabled: Boolean = true,
     onClick: () -> Unit,
-) = SidebarRow(androidx.compose.ui.graphics.vector.rememberVectorPainter(icon), title, selected, trailing, onClick)
+) = SidebarRow(androidx.compose.ui.graphics.vector.rememberVectorPainter(icon), title, selected, trailing, muted, enabled, onClick)
 
 @Composable
 private fun SidebarRow(
@@ -862,20 +1141,24 @@ private fun SidebarRow(
     title: String,
     selected: Boolean,
     trailing: @Composable () -> Unit = {},
+    muted: Boolean = false,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
+    val tint =
+        MaterialTheme.colorScheme.onSurface.copy(alpha = if (!enabled) .38f else if (muted) .6f else 1f)
     Row(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(if (selected) MaterialTheme.colorScheme.onSurface.copy(alpha = .07f) else Color.Transparent)
-            .selectable(selected, role = Role.Tab, onClick = onClick)
+            .selectable(selected, enabled = enabled, role = Role.Tab, onClick = onClick)
             .heightIn(min = 40.dp)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Icon(icon, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface.copy(alpha = .75f))
-        Text(title, Modifier.weight(1f), fontSize = 15.sp, maxLines = 1)
+        Icon(icon, null, Modifier.size(18.dp), tint = tint.copy(alpha = tint.alpha * .75f))
+        Text(title, Modifier.weight(1f), fontSize = 15.sp, maxLines = 1, color = tint)
         trailing()
     }
 }
