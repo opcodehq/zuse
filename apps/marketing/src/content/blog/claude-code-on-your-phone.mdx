@@ -1,0 +1,266 @@
+---
+title: "How to use Claude Code on your iPhone or Android phone"
+seoTitle: "Claude Code on iPhone and Android: 5 ways that work"
+description: "Every way to use Claude Code from your phone: Remote Control, cloud sessions, SSH with tmux and Tailscale, third-party apps and Zuse, with setup commands and security trade-offs. Updated 9 Dec 2026."
+date: "2026-12-09"
+category: "Guide"
+related: ["how-your-phone-finds-your-computer", "run-cloud-coding-agents-on-your-claude-chatgpt-plan", "an-agent-cockpit-for-your-phone"]
+timeToRead: "13 min read"
+authorName: "Zuse team"
+authorRole: "Product and engineering"
+authorAvatar: "/app-icon.png"
+labels: [{ name: "Mobile", hex: "#38BDF8" }]
+faq:
+  - q: "Is there a Claude Code app for iPhone or Android?"
+    a: "There is no separate Claude Code app. Anthropic's mobile docs say cloud sessions and Remote Control both live in the Code tab of the regular Claude app for iOS and Android, and the same iOS app works on iPad."
+  - q: "How do I control a Claude Code session on my computer from my phone?"
+    a: "Run claude remote-control (or /remote-control inside a running session), then scan the QR code with the Claude app or pick the session in its Code tab. The session keeps running on your computer, so the computer has to stay on and connected."
+  - q: "Which Claude plans include Remote Control?"
+    a: "Pro, Max, Ultra, Team and Enterprise. API keys are not supported, and on Team and Enterprise an Owner has to turn Remote Control on in the Claude Code admin settings first."
+  - q: "Can I approve Claude Code permission prompts from my phone?"
+    a: "Yes. Remote Control forwards permission prompts to the Claude app and keeps them open until you answer, and the Push when actions required setting sends a push notification when one is waiting. Orca alerts you when an agent needs input, and Zuse shows Allow once and Deny buttons in the chat."
+  - q: "How do I get notified on my phone when Claude Code finishes?"
+    a: "With Remote Control, turn on Push when Claude decides in /config and install the Claude app. Without it, add a Notification hook for idle_prompt and permission_prompt that sends a message through a push service such as ntfy."
+  - q: "Can I start a new Claude Code task from my phone?"
+    a: "Yes. Cloud sessions start from the Code tab and run on Anthropic's infrastructure against a GitHub repository. To start sessions on your own computer from the phone, run claude remote-control in server mode, which creates new sessions on demand, optionally each in its own git worktree."
+  - q: "Does my laptop need to stay on?"
+    a: "For Remote Control, SSH, Happy, T3 Code, Orca and Zuse with your own computer, yes: the agent runs there. Claude Code cloud sessions and Zuse Cloud chats keep running with your laptop closed."
+  - q: "Can I use Claude Code on Android?"
+    a: "Yes. The Claude app on Google Play supports cloud sessions, Remote Control and push notifications. For a terminal, Termux or Termius over Tailscale works, and Happy, T3 Code and Orca have Android apps."
+  - q: "Is it safe to control my computer from my phone?"
+    a: "It can be, if you avoid opening ports to the internet. Remote Control makes outbound HTTPS connections only, Tailscale keeps SSH on a private network, and most companion apps use end-to-end encrypted pairing. Treat the phone as a key to your machine and lock it down accordingly."
+  - q: "Can I use Claude Code on my phone with an API key?"
+    a: "Not with Anthropic's mobile features. The mobile docs say cloud sessions and Remote Control need a claude.ai account, so a Console API key or Bedrock setup will not work there. SSH into a machine that uses your API key still works."
+  - q: "Does Zuse have a mobile app for Claude Code?"
+    a: "Zuse has iPhone and Android clients that pair with a computer running Zuse and drive the agents installed there, including Claude Code. Its docs note the apps are not included in the desktop releases on GitHub, so check the mobile docs for current availability."
+---
+
+**Short answer:** There is no separate Claude Code app. Anthropic puts it in the **Code** tab of the regular Claude app for iPhone and Android, where you can either drive a session running on your own computer with **Remote Control** (`claude remote-control` or `/rc`), or start **cloud sessions** that run on Anthropic's machines against a GitHub repo. Both need a Pro, Max, Ultra, Team or Enterprise plan, not an API key. If you want a real terminal, SSH from Termius, Blink or Termux into your computer over Tailscale and keep Claude Code in `tmux`. Third-party apps such as Happy, T3 Code and Orca, and our own app, Zuse, replace the terminal with a phone-sized chat.
+
+We build Zuse, so read this as a vendor's guide and check the links. Anthropic details link to [code.claude.com](https://code.claude.com/docs/en/mobile); third-party details link to each project's own site or repo. Everything was checked on 9 December 2026.
+
+## What people want from Claude Code on a phone
+
+We went through Hacker News threads ([Remote Control launch](https://news.ycombinator.com/item?id=47148454), ["best way to use Claude Code from my phone"](https://news.ycombinator.com/item?id=45787595), [Shellular](https://news.ycombinator.com/item?id=48818124), [ntfy approvals](https://news.ycombinator.com/item?id=47111171)) and the setup write-ups people link from Reddit. The same five requests keep coming up:
+
+1. **Unblock a permission prompt.** The agent stops on "Allow this command?" ten minutes after you leave, and the run sits idle until you're back.
+2. **Know when it's done** without opening an app every five minutes.
+3. **Check the diff** before saying "continue" or "ship it."
+4. **Start a task** from the couch or the train, not only continue one.
+5. **Not open a door into the machine.** Several people said they don't want a vendor relay or an open port with access to their laptop.
+
+Typing long prompts on a phone is the other recurring complaint, which is why voice input and photo attachments matter more here than on a desktop. Pick an option based on which of these you care about most.
+
+## Option 1: Remote Control, the official way to drive your own machine
+
+[Remote Control](https://code.claude.com/docs/en/remote-control) connects the Claude app (or claude.ai/code in any browser) to a Claude Code process running on your computer. Claude keeps running locally, so your files, MCP servers, tools and project settings all work. It launched in February 2026 and has changed a lot since, so older reviews are out of date.
+
+**Requirements**, from the docs:
+
+- A Pro, Max, Ultra, Team or Enterprise plan. "API keys are not supported."
+- On Team and Enterprise, an Owner must turn on Remote Control in the [Claude Code admin settings](https://claude.ai/admin-settings/claude-code).
+- You're signed in through claude.ai (`/login`).
+- The Claude app for [iOS](https://apps.apple.com/us/app/claude-by-anthropic/id6473753684) or [Android](https://play.google.com/store/apps/details?id=com.anthropic.claude), signed in to the same account and organization. Run `/mobile` in Claude Code to get a QR code that opens the right store.
+
+**Setup:**
+
+```sh
+# Server mode: waits for connections, can run many sessions
+cd ~/code/my-app
+claude remote-control --name "my-app"
+
+# Or start a normal interactive session with Remote Control on
+claude --remote-control "my-app"
+```
+
+Inside a session that's already running, type `/remote-control` (or `/rc`). In server mode, press the spacebar to show a QR code, scan it with your phone, and the session opens in the app. Otherwise open the app, tap **Code**, and pick the session from the list. To have every interactive session connect automatically, run `/config` and set **Enable Remote Control for all sessions**.
+
+**Starting new tasks from the phone.** Early users complained they could only continue sessions they had started at the desk. Server mode fixes that: it creates sessions on demand, up to `--capacity` (default 32). Pass `--spawn worktree` so each new session gets its own git worktree instead of all of them editing the same checkout. You can also press `w` in the server's terminal to switch modes.
+
+**Push notifications.** Run `/config` on the computer and turn on **Push when actions required** (permission prompts and questions), **Push when Claude decides** (finished tasks and anything Claude thinks you should see), or both. You can also write "notify me when the tests finish" in a prompt. If `/config` shows **No mobile registered**, open the Claude app once so it refreshes its push token. On iOS, Focus modes can swallow these pushes.
+
+**Limits worth knowing** ([limitations](https://code.claude.com/docs/en/remote-control#limitations)):
+
+- The `claude` process has to keep running. Close the terminal and the session goes offline. After you stop a server, `claude remote-control --continue` brings it back for about four hours.
+- If the machine is awake but offline for about ten minutes, server mode gives up and exits.
+- Outside server mode, one remote session per Claude Code process.
+- Terminal-only commands such as `/plugin` and `/resume` don't work from the phone, and you can't pick **Bypass permissions** from the app.
+- Permission prompts and questions stay open until you answer them. Some other dialogs close after five minutes by default (`dialogExpiry`).
+
+**Good for:** most people who already run Claude Code locally. It's free with your plan, needs no inbound ports, and handles approvals and push notifications natively. **Not good for:** API-key or Bedrock users, and anyone whose laptop goes to sleep in a bag.
+
+## Option 2: Cloud sessions, when the laptop will be closed
+
+[Cloud sessions](https://code.claude.com/docs/en/claude-code-on-the-web) (formerly "Claude Code on the web") run on cloud machines that Anthropic manages. You start them from the Code tab: pick a repository and branch, describe the task, submit. They keep running after you put the phone away, and you can steer them, answer questions, and open a diff view with line comments.
+
+- Available on Pro, Max, Ultra and Team, and for Enterprise users with premium or Chat + Claude Code seats.
+- Usage counts toward your plan's limits, and "there's no separate charge for the cloud VM."
+- Built around GitHub. `claude --cloud` from a terminal can upload a local repo without a GitHub remote, but from the phone you pick a GitHub repo.
+- The default environment has **Limited** network access, configurable per [environment](https://code.claude.com/docs/en/cloud-environments).
+- Pull a session down to your laptop later with `claude --teleport`.
+
+You can also share a prefilled link that opens the app's new-session page, for example `https://claude.ai/code/new?repo=acme/web&mode=plan&q=Find%20why%20the%20deploy%20failed` ([docs](https://code.claude.com/docs/en/mobile#start-a-session-from-a-link)).
+
+**Good for:** starting work from the phone with nothing running at home. **Not good for:** anything that needs your local database, simulators, private network or MCP servers that only exist on your machine. Remote Control covers those cases.
+
+Anthropic also lists [Channels](https://code.claude.com/docs/en/channels) for messaging a local session through Telegram, Discord or iMessage, and Dispatch, which the docs say is being retired and isn't available to new users.
+
+## Option 3: SSH, tmux and Tailscale, the do-it-yourself terminal
+
+This is what many developers were doing before Remote Control existed, and plenty still prefer it: the full terminal UI, any agent, no vendor relay, works with API keys. The cost is a cramped screen and no structured approvals.
+
+### The setup
+
+1. **Put both devices on a private network.** Install [Tailscale](https://tailscale.com) on the computer and the phone and sign in to the same tailnet. Your computer gets a stable name like `studio-mac` that works from anywhere, and nothing is exposed to the public internet.
+2. **Turn on SSH on the computer.** On macOS: **System Settings → General → Sharing → Remote Login**. On Linux: install and enable `openssh-server`. Use key authentication and turn off password logins.
+3. **Pick a phone client.** On iPhone, [Termius](https://apps.apple.com/us/app/termius-ssh-mosh-client/id549039908) (SSH and Mosh on the free plan) or [Blink Shell](https://blink.sh) ($19.99/year after a two-week trial, with Mosh). On Android, Termux or Termius.
+4. **Run Claude Code inside tmux** so it survives the phone locking or losing signal:
+
+```sh
+# on the computer (or over SSH the first time)
+tmux new -s claude
+cd ~/code/my-app && claude
+
+# later, from the phone
+ssh you@studio-mac
+tmux attach -t claude
+```
+
+5. **Use Mosh on flaky connections.** `brew install mosh` (or your distro's package) on the computer, then connect with Mosh from Blink or Termius. Mosh keeps the session alive across network changes, so walking from Wi-Fi to cellular doesn't drop you. It uses UDP ports 60000 to 61000, which is not a problem inside a tailnet.
+
+A few things make tmux friendlier on a small screen: `set -g mouse on` in `~/.tmux.conf` lets you scroll with a finger, and a larger font in the client beats squinting at 200 columns.
+
+### Gotchas people hit
+
+- **"Please run /login" over SSH on a Mac.** Claude Code stores its login in the macOS Keychain, which is often locked in SSH sessions ([issue #29816](https://github.com/anthropics/claude-code/issues/29816)). Running `security unlock-keychain ~/Library/Keychains/login.keychain-db` before `claude` is the common workaround. The same thing breaks `git push` when your GitHub token lives in the Keychain.
+- **Auth that wants a browser.** If a login expires, the browser opens on the computer, not the phone. Start Claude Code and log in before you leave.
+- **The laptop sleeps.** See [keeping the computer awake](#keeping-the-computer-awake) below. This applies to every option except cloud sessions.
+
+### Notifications and approvals without an app
+
+Claude Code [hooks](https://code.claude.com/docs/en/hooks#notification) can call any script. The `Notification` event fires with matcher `permission_prompt` when a permission prompt has waited about six seconds, and `idle_prompt` about 60 seconds after Claude finishes and you haven't typed. The hook receives JSON with a `message` field on stdin. Send that to [ntfy](https://ntfy.sh) and the ntfy app on your phone shows it:
+
+```sh
+#!/bin/sh
+# ~/.claude/hooks/ntfy.sh  (chmod +x)
+msg=$(jq -r '.message')
+curl -s -H "Title: Claude Code" -d "$msg" "https://ntfy.sh/$NTFY_TOPIC" >/dev/null
+```
+
+```json
+{
+  "hooks": {
+    "Notification": [
+      { "matcher": "permission_prompt", "hooks": [{ "type": "command", "command": "~/.claude/hooks/ntfy.sh" }] },
+      { "matcher": "idle_prompt", "hooks": [{ "type": "command", "command": "~/.claude/hooks/ntfy.sh" }] }
+    ]
+  }
+}
+```
+
+Put that in `~/.claude/settings.json`, export `NTFY_TOPIC` with a long random value, and anyone who guesses the topic can read your notifications, so don't use a guessable name. Self-hosting ntfy avoids the public server entirely.
+
+This only notifies you. To approve from the notification itself, people use the `PermissionRequest` hook, which can return allow or deny. [claude-remote-approver](https://news.ycombinator.com/item?id=47111171) is one open-source example: it pushes each request through ntfy with Approve and Deny buttons and denies automatically after 120 seconds. Read any such hook before installing it, since it decides what runs on your machine.
+
+**Good for:** people who want the real terminal, use API keys or other agents, or don't want a vendor in the path. **Not good for:** reading diffs, or approving things quickly with a thumb.
+
+## Option 4: Third-party apps
+
+Dozens of apps appeared in 2026. These are the ones with real traction or a clear model. All of them run the agent on a computer you own and use the phone as a remote, so the computer has to stay on.
+
+### Happy
+
+[Happy](https://happy.engineering) is MIT-licensed ([repo](https://github.com/slopus/happy)) with apps on the [App Store](https://apps.apple.com/us/app/happy-codex-claude-code-app/id6748571505) and [Google Play](https://play.google.com/store/apps/details?id=com.ex3ndr.happy), plus a desktop app. The original CLI wraps Claude Code so you can continue from the phone:
+
+```sh
+npm install -g happy
+happy claude
+```
+
+The README describes an "end-to-end encrypted mobile app," and the repo includes its own relay server and a push service that delivers through APNs and FCM. It's free and reuses your Claude subscription. It was the most-recommended app in older HN threads, along with notes that it's "a bit buggy here and there."
+
+### T3 Code
+
+[T3 Code](https://github.com/pingdotgg/t3code) is MIT-licensed and free, with iOS and Android apps, a web client and desktop apps. Run `t3 up` on the computer and `t3 pair` for a QR code, or link it through T3 Connect, which is free for up to three host machines. The [remote access docs](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md) are direct about the trade-off: "The host must stay awake and running while you work." It drives Claude Code, Codex and several other agents. More in our [T3 Code comparison](/blog/t3-code-alternative).
+
+### Orca
+
+[Orca](https://github.com/stablyai/orca) (MIT) has [iOS](https://apps.apple.com/us/app/orca-ide/id6766130217) and [Android](https://play.google.com/store/apps/details?id=dev.orca.app) companion apps. Per its README, you "pair with your desktop app to monitor and steer your agents from your phone," get alerts when an agent needs input, and reply in chat.
+
+### CloudCLI (Claude Code UI)
+
+[CloudCLI](https://github.com/siteboon/claudecodeui) is a web UI under AGPL-3.0 for Claude Code, Cursor CLI and Codex. Run `npx @cloudcli-ai/cloudcli` and open port 3001 from a browser on your network (or your tailnet). It has no native app; a hosted version starts at €7/month. All Claude Code tools are disabled by default, which is a sensible default for a browser-facing tool.
+
+### Others
+
+Omnara was an early "Claude Code in your pocket" app; its [old repo](https://github.com/omnara-ai/omnara) now says it's no longer maintained and the team moved to its own agent platform, so it's no longer a Claude Code remote. Conductor shipped an iPhone app for its cloud agents, but we couldn't find it described on [conductor.build](https://www.conductor.build) today, so check there before relying on it.
+
+## Option 5: Zuse on iPhone and Android
+
+[Zuse](/) is our open-source (AGPL-3.0) desktop app for running Claude Code, Codex and other agents side by side, each chat in its own worktree if you want. The [iPhone and Android clients](https://docs.zuse.sh/mobile) are remotes for the computers running Zuse and for Zuse Cloud. Nothing runs on the phone.
+
+What the docs say you can do from the phone ([chats](https://docs.zuse.sh/mobile/chats), [review](https://docs.zuse.sh/mobile/review)):
+
+- See chats from every paired computer in one list and search them.
+- Start a chat: pick the computer (or **Cloud** when signed in), the project, and where the agent works: **New worktree**, **Main checkout**, **Existing branch** or **Existing worktree**. Pick the agent and an access level from **Ask before changes** to **Full access**, and turn on **Plan mode**.
+- Answer permission requests with **Allow once** or **Deny**, answer questions, and **Approve plan**.
+- Open **Changes** to read the working tree, staged, or branch diff with per-file line counts.
+- Send photos and files, and stop a running response.
+
+**Pairing.** In the desktop app, open **Settings → Remote access**, turn on **Wi-Fi** or **Tailscale**, choose **Connect device**, and scan the QR code from the phone's **Add computer** screen ([pair a phone](https://docs.zuse.sh/remote/nearby-pairing)). No Zuse account is needed for this. Codes work once and expire after ten minutes. On a headless machine, `zuse serve --lan` and `zuse pair --app` do the same. The phone can also pair over SSH (**Add computer → Connect with SSH**): it makes its own key, runs `zuse pair` on the computer, and can start `zuse serve` if Zuse isn't running. To reach a computer from any network without Tailscale, run `zuse link` on it and sign in to the same account on the phone ([account access](https://docs.zuse.sh/remote/hosted-access)). The phone switches routes on its own, for example from Tailscale back to Wi-Fi when you get home. We wrote up how in [how your phone finds your computer](/blog/how-your-phone-finds-your-computer).
+
+**Requirements and limits, plainly:**
+
+- Claude Code has to be installed and signed in on the computer. The phone only lists agents that computer has.
+- The computer must stay awake with Zuse running, unless you use a Zuse Cloud chat. [Zuse Cloud](/pricing) is $1 for the first week, then $20/month, and you still use your own Claude, Codex or Grok account.
+- The mobile docs say the desktop releases on GitHub don't include the mobile apps, and describe "the apps as they exist in the Zuse source." Remote Control, Happy, T3 Code and Orca are in the app stores today. Check the [mobile docs](https://docs.zuse.sh/mobile) for current availability.
+- **Zuse Relay** is listed as coming soon. Today the routes are Wi-Fi, Tailscale and account access.
+- A paired device has full control of the workspace. There is no read-only pairing.
+
+Where Zuse fits: you want Claude Code and other agents in one list, each task in its own worktree, with a diff viewer on the phone and the option to send a chat to a cloud computer when the laptop has to close. If you only use Claude Code and the laptop stays on, Remote Control is simpler and already installed. Why we built the phone app as a chat rather than a terminal is in [designing an agent cockpit for your phone](/blog/an-agent-cockpit-for-your-phone).
+
+## Comparison
+
+| | Remote Control | Cloud sessions | SSH + tmux + Tailscale | Happy | T3 Code | Zuse mobile |
+| --- | --- | --- | --- | --- | --- | --- |
+| Where Claude runs | Your computer | Anthropic's cloud | Your computer | Your computer | Your computer | Your computer or Zuse Cloud |
+| Computer must stay on | Yes | No | Yes | Yes | Yes | Yes, unless Cloud chat |
+| iPhone / Android | Claude app, both | Claude app, both | Any SSH client | App Store, Play | App Store, Play | Clients in source, not in desktop releases |
+| Start new tasks from phone | Yes, in server mode | Yes | Yes, by typing | Not verified | Not verified | Yes |
+| Approve permissions | In app | In app | Type in terminal, or hooks | Not verified | Not verified | **Allow once** / **Deny** |
+| Push notifications | Built in, via `/config` | Not documented | DIY with hooks and ntfy | Yes (APNs/FCM push service) | Not verified | Product page promises it; setup not documented |
+| Diff review | Not documented for local sessions | Diff view with comments | `git diff` in terminal | Not verified | Not verified | **Changes** view |
+| Works with API keys | No | No | Yes | Uses your agent's login | Uses your agent's login | Uses your agent's login |
+| Other agents | No | No | Any | Codex, Grok and more | Codex and more | Codex, Cursor, OpenCode and more |
+| Network path | Outbound HTTPS via Anthropic | Anthropic | Your tailnet | Happy relay, encrypted | T3 Connect, LAN, Tailscale, SSH | Wi-Fi, Tailscale, account; end-to-end encrypted |
+| Cost | Included in plan | Included in plan | Free (Blink $19.99/yr) | Free | Free | Free; Cloud from $1 first week |
+
+## Keeping the computer awake
+
+Every option except cloud sessions depends on this, and it's the most common reason a phone "can't connect."
+
+- **macOS:** run the agent under `caffeinate -i` (for example `caffeinate -i claude remote-control`) to block idle sleep while it runs, or set **System Settings → Battery → Options → Prevent automatic sleeping on power adapter when the display is off**. Closing the lid still sleeps a MacBook unless it's on power with an external display, so leave the lid open or use a desktop.
+- **Linux:** `systemd-inhibit --what=idle:sleep claude remote-control` holds off sleep for that process. For a laptop that should stay up with the lid closed, set `HandleLidSwitch=ignore` in `/etc/systemd/logind.conf`.
+- **Windows:** set sleep to **Never** when plugged in under **Settings → System → Power**.
+
+Remote Control reconnects when a sleeping machine wakes, and so do Zuse's paired devices, but nothing reconnects to a machine that's asleep. If you need runs to continue with the laptop closed, use cloud sessions, a small always-on box at home, or a cloud computer.
+
+## Security: what you're opening up
+
+A phone that can approve commands is a key to the computer. Some practical rules:
+
+- **Don't open SSH or a web UI to the internet.** Keep it on a tailnet or LAN. Port-forwarding port 22 or 3001 on your router invites every scanner on the internet.
+- **Know who carries your traffic.** Remote Control makes "outbound HTTPS requests only and never opens inbound ports," and routes messages through the Anthropic API over TLS ([connection and security](https://code.claude.com/docs/en/remote-control#connection-and-security)). That's the same company that already sees your prompts, but it's still a remote path into a process that can run commands. Happy, T3 Code and Zuse use their own relays or pairing with end-to-end encryption claims; read their docs if that matters to you.
+- **Require a fresh sign-in.** Remote Control has **Trusted Devices** (off by default): turn on **Require trusted devices** in your Claude settings on Pro, Max or Ultra, or have an Owner enable it on Team and Enterprise. It ties access to an enrolled device and a sign-in no older than 18 hours, refreshed with Face ID, Touch ID or a passkey.
+- **Keep permission modes conservative when you're away.** A quick thumb-tap on "Allow" is easy to give without reading. Approve commands you'd approve at the desk, prefer allowlists for routine commands, and use plan mode when starting tasks from the phone. The Claude app won't let you pick Bypass permissions, which is the right call.
+- **Treat pairing links and topics like passwords.** Zuse pairing codes expire after ten minutes and work once; ntfy topics should be long and random.
+- **Revoke lost phones from the computer.** In Zuse, **Settings → Remote access → Devices → Revoke** ends the session immediately ([security](https://docs.zuse.sh/remote/security)). For SSH, remove the phone's key from `~/.ssh/authorized_keys`. For Remote Control, sign the phone out and review enrolled devices.
+- **Lock the phone itself.** Biometric lock on the Claude, SSH and companion apps, not only the phone.
+
+## Bottom line
+
+- **You use Claude Code on a subscription and leave the laptop on:** start with Remote Control in server mode with `--spawn worktree` and both push settings on. It's free, official, and covers approvals and notifications.
+- **You want work to continue with the laptop closed:** Claude Code cloud sessions, if your repo is on GitHub and doesn't need local services.
+- **You use an API key, Bedrock, or several agents, or want no vendor in the path:** SSH over Tailscale with tmux or Mosh, plus a `Notification` hook to ntfy.
+- **You want a native app with approvals and other agents, in the store today:** Happy or T3 Code.
+- **You want Claude Code and other agents in one list, a worktree per task, a diff view on the phone, and an optional cloud computer:** [Zuse](https://docs.zuse.sh/mobile), with the availability caveat above.
