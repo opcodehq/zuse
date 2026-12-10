@@ -390,7 +390,7 @@ impl Shell {
         dialog: bool,
         cx: &mut Context<Self>,
     ) -> Form {
-        let state = self.state.read(cx);
+        let state = self.zapper_state(cx).read(cx);
         let home = zapper
             .as_ref()
             .map(|z| z.config.home_device_id.clone())
@@ -587,7 +587,12 @@ impl Shell {
         });
         chosen
             .or_else(|| {
-                let config = self.state.read(cx).selected_chat_row()?.config.clone()?;
+                let config = self
+                    .zapper_state(cx)
+                    .read(cx)
+                    .selected_chat_row()?
+                    .config
+                    .clone()?;
                 Some(ZapperModel {
                     harness: String::from(config.harness),
                     model: config.model,
@@ -604,7 +609,7 @@ impl Shell {
     }
 
     pub(super) fn zapper_thread_model(&self, zapper: &Zapper, cx: &App) -> ZapperModel {
-        self.state
+        self.zapper_state(cx)
             .read(cx)
             .chats
             .iter()
@@ -640,7 +645,7 @@ impl Shell {
         // Revisions also move for decisions and worker activity, so a form that
         // has been open a while still writes against the current one.
         let latest = form.zapper.as_ref().and_then(|zapper| {
-            self.state
+            self.zapper_state(cx)
                 .read(cx)
                 .zappers
                 .iter()
@@ -856,7 +861,7 @@ impl Shell {
         if self.zapper_ui.pending {
             return;
         }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(engine) = self.zapper_state(cx).read(cx).engine().cloned() else {
             return;
         };
         let home = self
@@ -1159,7 +1164,7 @@ impl Shell {
     }
 
     fn zapper_repo_choices(&self, cx: &App) -> Vec<RepoChoice> {
-        let state = self.state.read(cx);
+        let state = self.zapper_state(cx).read(cx);
         repo_choices(&state.spaces, &state.devices)
     }
 
@@ -1372,7 +1377,7 @@ impl Shell {
                 .child(hint(theme, "Try part of the name or folder path."))
                 .into_any_element()
         } else {
-            let spaces = self.state.read(cx).spaces.clone();
+            let spaces = self.zapper_state(cx).read(cx).spaces.clone();
             let mut rows = div()
                 .id("zapper-repo-list")
                 .role(gpui::Role::List)
@@ -1535,7 +1540,7 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let devices = self.state.read(cx).devices.clone();
+        let devices = self.zapper_state(cx).read(cx).devices.clone();
         let mut chips = div().flex().flex_wrap().justify_end().gap(px(4.0));
         for device in devices {
             let active = selected == device.id;
@@ -1593,7 +1598,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let theme = Theme::of(cx).clone();
-        let spaces = self.state.read(cx).spaces.clone();
+        let spaces = self.zapper_state(cx).read(cx).spaces.clone();
         let form = self.zapper_ui.page.as_mut().unwrap();
         if std::mem::take(&mut form.focus_pending) {
             window.focus(&form.inputs[0].focus_handle(cx), cx);
@@ -1623,7 +1628,7 @@ impl Shell {
         let (advanced_open, max_workers, max_followups) =
             (form.advanced_open, form.max_workers, form.max_followups);
         let zapper = form.zapper.clone();
-        let multiple_devices = self.state.read(cx).devices.len() > 1;
+        let multiple_devices = self.zapper_state(cx).read(cx).devices.len() > 1;
         let identity = div()
             .flex()
             .items_center()
@@ -2067,7 +2072,11 @@ impl Shell {
         };
         let projects = matches!(form.kind, Kind::Thread(None)) && form.repositories.len() > 1;
         if projects {
-            let state = self.state.read(cx);
+            let state_entity = self
+                .computers
+                .state_of(&self.zapper_ui.computer)
+                .unwrap_or_else(|| self.state.clone());
+            let state = state_entity.read(cx);
             let names: Vec<(String, String)> = form
                 .repositories
                 .iter()

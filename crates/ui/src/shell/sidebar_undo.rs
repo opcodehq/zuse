@@ -70,13 +70,7 @@ impl Shell {
             expires: Instant::now() + WINDOW,
             change,
         };
-        if let Some(owner) = self.sidebar_owner.clone() {
-            cx.defer(move |cx| {
-                let _ = owner.update(cx, |owner, cx| owner.show_sidebar_undo(undo, message, cx));
-            });
-        } else {
-            self.show_sidebar_undo(undo, message, cx);
-        }
+        self.show_sidebar_undo(undo, message, cx);
     }
 
     fn show_sidebar_undo(&mut self, undo: Undo, message: &'static str, cx: &mut Context<Self>) {
@@ -106,21 +100,6 @@ impl Shell {
     }
 
     pub(super) fn undo_sidebar_change(&mut self, cx: &mut Context<Self>) -> bool {
-        if let Some(owner) = self.sidebar_owner.clone() {
-            let available = owner.upgrade().is_some_and(|owner| {
-                owner
-                    .read(cx)
-                    .sidebar_undo
-                    .as_ref()
-                    .is_some_and(|undo| Instant::now() < undo.expires)
-            });
-            if available {
-                cx.defer(move |cx| {
-                    let _ = owner.update(cx, |owner, cx| owner.undo_sidebar_change(cx));
-                });
-            }
-            return available;
-        }
         let Some(undo) = self.sidebar_undo.take() else {
             return false;
         };
@@ -130,7 +109,7 @@ impl Shell {
         }
         cx.defer(move |cx| {
             let _ = undo.source.update(cx, |source, cx| {
-                let Some(on) = source.row_computer(&undo.computer) else {
+                let Some(on) = source.row_computer(&undo.computer, cx) else {
                     return;
                 };
                 let on = &on;

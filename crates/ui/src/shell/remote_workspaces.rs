@@ -94,21 +94,13 @@ fn project_filter_target(filter: &str) -> Option<(String, String, Option<String>
 impl Shell {
     /// Publish the same verified computer identities to every new-chat picker.
     pub(super) fn sync_computer_choices(&self, cx: &mut Context<Self>) {
-        if self.sidebar_owner.is_some() {
-            return;
-        }
         let computers = self.computer_choices(cx);
-        let pickers = std::iter::once(self.chat(cx).composer.read(cx).pickers().clone())
-            .chain(self.computers.remote().iter().map(|workspace| {
-                workspace
-                    .surface
-                    .read(cx)
-                    .chat(cx)
-                    .composer
-                    .read(cx)
-                    .pickers()
-                    .clone()
-            }))
+        let pickers = self
+            .chat_surface
+            .read(cx)
+            .computer_composers()
+            .into_iter()
+            .map(|(_, composer)| composer.read(cx).pickers().clone())
             .collect::<Vec<_>>();
         for picker in pickers {
             picker.update(cx, |picker, cx| picker.set_computers(computers.clone(), cx));
@@ -180,30 +172,14 @@ impl Shell {
         from: Entity<crate::composer::Composer>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(owner) = self.sidebar_owner.clone() {
-            cx.defer(move |cx| {
-                let _ = owner.update(cx, |owner, cx| {
-                    owner.open_computer_canvas(key, project, from, cx)
-                });
-            });
-            return;
-        }
-        if key == "local" {
-            if self.start_computer_canvas(project, from, cx) {
-                self.computers.set_focus(None);
-            }
-        } else if let Some(index) = self
-            .computers
-            .remote()
-            .iter()
-            .position(|w| w.key == key && !w.removed)
-        {
-            let shell = self.computers.remote()[index].surface.clone();
-            if shell.update(cx, |shell, cx| {
-                shell.start_computer_canvas(project, from, cx)
-            }) {
-                self.computers.set_focus(Some(index));
-            }
+        let listed = key == crate::computers::LOCAL
+            || self
+                .computers
+                .remote()
+                .iter()
+                .any(|w| w.key == key && !w.removed);
+        if listed && self.cloud_tab_navigation_ready(cx) && self.bind_computer(&key, cx) {
+            self.start_computer_canvas(project, from, cx);
         }
         cx.notify();
     }
@@ -220,7 +196,7 @@ impl Shell {
     /// The sidebar's project filter when only another computer holds it.
     pub(super) fn filtered_project_elsewhere(&self, cx: &App) -> Option<zuse_protocol::Space> {
         // Standalone engines already route their own synced checkouts and Cloud destinations.
-        if self.sidebar_owner.is_none() && self.computers.remote().is_empty() {
+        if self.computers.remote().is_empty() {
             return None;
         }
         let space = self
@@ -244,15 +220,7 @@ impl Shell {
             return false;
         };
         let from = carry_draft.then(|| self.chat(cx).composer.clone());
-        if let Some(owner) = self.sidebar_owner.clone() {
-            cx.defer(move |cx| {
-                let _ = owner.update(cx, |owner, cx| {
-                    owner.open_shared_project_session(space, from, cx)
-                });
-            });
-        } else {
-            self.open_shared_project_session(space, from, cx);
-        }
+        self.open_shared_project_session(space, from, cx);
         true
     }
 
@@ -306,18 +274,8 @@ impl Shell {
         if let Some((key, space)) = destination {
             if let Some(from) = from {
                 self.open_computer_canvas(key, Some(project), from, cx);
-            } else if key == "local" {
+            } else if self.bind_computer(&key, cx) {
                 self.open_new_session(Some(space), cx);
-            } else if let Some(workspace) = self
-                .computers
-                .remote()
-                .iter()
-                .find(|workspace| workspace.key == key)
-            {
-                workspace
-                    .surface
-                    .clone()
-                    .update(cx, |shell, cx| shell.open_new_session(Some(space), cx));
             }
         } else {
             self.show_notice(
@@ -334,11 +292,9 @@ impl Shell {
         from: Entity<crate::composer::Composer>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.cloud_tab_navigation_ready(cx) {
-            return false;
-        }
+        let front = self.front_state(cx);
         let space = {
-            let state = self.state.read(cx);
+            let state = front.read(cx);
             state
                 .spaces
                 .iter()
@@ -355,7 +311,7 @@ impl Shell {
         self.reset_new_session_canvas(space.clone(), cx);
         pickers.update(cx, |pickers, cx| pickers.select_computer_canvas(space, cx));
         let composer_on_screen = {
-            let state = self.state.read(cx);
+            let state = front.read(cx);
             self.debug_gate.clone().unwrap_or_else(|| state.gate()) == GatePhase::Ready
                 && sync_flow_after_auth(self.sync_flow, state.workspace_scope, state.auth.as_ref())
                     != SyncFlow::SignedOutRestartRequired
@@ -377,57 +333,8 @@ impl Shell {
         self.computers.sources()
     }
 
-    /// Hand every remote computer's shell the computers it lists, before rendering.
-    pub(super) fn sync_sidebar_computer_sources(&self, cx: &mut Context<Self>) {
-        if self.sidebar_owner.is_some() || self.computers.remote().is_empty() {
-            return;
-        }
-        let sources = self.computers.publish();
-        for workspace in self.computers.remote() {
-            workspace.surface.update(cx, |shell, _| {
-                shell.computers.receive(sources.clone());
-            });
-        }
-    }
-
-    /// Make this the shell of a remote computer listed in `owner`'s sidebar.
-    /// Another computer's surface: a shell bound to that computer's state
-    /// and engine that draws only its chat beneath `owner`'s chrome and its
-    /// rows into `owner`'s sidebar. It never draws a window of its own.
-    pub(super) fn new_surface(
-        state: Entity<AppState>,
-        boot: EngineBootConfig,
-        key: String,
-        (owner, sidebar_pane, sidebar_scroll): (
-            gpui::WeakEntity<Shell>,
-            Entity<SidebarPane>,
-            gpui::ScrollHandle,
-        ),
-        cx: &mut Context<Shell>,
-    ) -> Shell {
-        let mut shell = Shell::new(state, boot, cx);
-        shell.computer_key = key;
-        shell.follow_sidebar_owner(owner, sidebar_pane, sidebar_scroll);
-        shell
-    }
-
-    fn follow_sidebar_owner(
-        &mut self,
-        owner: gpui::WeakEntity<Shell>,
-        sidebar_pane: Entity<SidebarPane>,
-        sidebar_scroll: gpui::ScrollHandle,
-    ) {
-        self.sidebar_owner = Some(owner);
-        self.sidebar_pane = sidebar_pane;
-        self.sidebar_scroll = sidebar_scroll;
-        self.computers.follow();
-    }
-
     /// All checkouts remain available to the shared project filter, including remote-only projects.
     pub(super) fn sidebar_project_spaces(&self, cx: &App) -> Vec<zuse_protocol::Space> {
-        if self.sidebar_owner.is_some() {
-            return self.sidebar_project_catalog.clone();
-        }
         self.computer_sources(cx)
             .into_iter()
             .flat_map(|source| source.state.read(cx).spaces.clone())
@@ -490,7 +397,7 @@ impl Shell {
             }
         }
         // Every computer's Zapper rows, each drawn from its own state.
-        for on in self.row_computers() {
+        for on in self.row_computers(cx) {
             sections.push(self.render_zapper_sidebar_rows(&on, theme, cx));
         }
         div()
@@ -531,18 +438,9 @@ impl Shell {
 
     fn start_zapper_on_computer(&mut self, key: &str, cx: &mut Context<Self>) {
         self.zapper_ui.choosing_computer = false;
-        if key == "local" {
-            self.computers.set_focus(None);
+        if let Some(key) = self.computers.canonical_key(key) {
+            self.zapper_ui.computer = key;
             self.open_new_zapper(cx);
-        } else if let Some(index) = self
-            .computers
-            .remote()
-            .iter()
-            .position(|workspace| workspace.key == key)
-        {
-            self.computers.set_focus(Some(index));
-            let shell = self.computers.remote()[index].surface.clone();
-            shell.update(cx, |shell, cx| shell.open_new_zapper(cx));
         }
         cx.notify();
     }
@@ -614,124 +512,20 @@ impl Shell {
         })
     }
 
+    /// Open a row's chat: its computer comes in front of the one chat area
+    /// and the chat opens there, read and written through that computer's
+    /// engine. A chat saved under a key that merged into another computer
+    /// (an alias) opens on that computer.
     pub(super) fn open_computer_chat(&mut self, target: ComputerRow, cx: &mut Context<Self>) {
-        if let Some(owner) = self.sidebar_owner.clone() {
-            cx.defer(move |cx| {
-                let _ = owner.update(cx, |owner, cx| owner.open_computer_chat(target, cx));
-            });
-            return;
-        }
-        // A chat saved under a key that merged into another computer (an
-        // alias) opens on that computer.
-        let computer = self
-            .computers
-            .canonical_key(&target.computer)
-            .unwrap_or_else(|| target.computer.clone());
-        if computer == "local" {
+        // A cloud row runs through this computer whichever computer lists it.
+        let key = if target.row.is_cloud() {
+            crate::computers::LOCAL
+        } else {
+            target.computer.as_str()
+        };
+        if self.bind_computer(key, cx) {
             self.open_sidebar_row(target.row, cx);
-        } else if let Some(index) = self
-            .computers
-            .remote()
-            .iter()
-            .position(|workspace| workspace.key == computer)
-        {
-            self.computers.set_focus(Some(index));
-            self.computers.remote()[index]
-                .surface
-                .clone()
-                .update(cx, |shell, cx| shell.open_sidebar_row(target.row, cx));
             cx.notify();
-        }
-    }
-
-    /// The surface of the other computer whose chat is in front, if any.
-    pub(super) fn front_surface(&self) -> Option<Entity<Shell>> {
-        if self.sidebar_owner.is_some() {
-            return None;
-        }
-        self.computers
-            .focused()
-            .map(|remote| remote.surface.clone())
-    }
-
-    /// The chat page with another computer's chat in front: that computer's
-    /// surface (conversation, its tabs and side panels, built on its own
-    /// engine) beneath this window's sidebar, controls and dialogs.
-    pub(super) fn render_surface_page(
-        &mut self,
-        surface: Entity<Shell>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        let sidebar_width = self.sidebar_now(cx);
-        surface.update(cx, |surface, _| {
-            surface.surface_sidebar.set(Some(sidebar_width))
-        });
-        let sidebar = self.render_sidebar(cx);
-        let gutter = self.workspace_gutter();
-        let handle = (sidebar_width > 0.5).then(|| {
-            self.resize_handle(
-                "sidebar-resize",
-                PaneResizeKind::Sidebar,
-                || SidebarResize,
-                |shell, cx| shell.reset_panel_widths(PaneResizeKind::Sidebar, cx),
-                cx,
-            )
-            .left(px(-PANE_RESIZE_HITBOX_HALF_WIDTH))
-        });
-        let seam = div()
-            .w(px(gutter))
-            .h_full()
-            .flex_none()
-            .relative()
-            .children(handle);
-        let voice_stage = self.render_voice_stage(window, cx);
-        let overlays = self.render_overlays(window.viewport_size(), window, cx);
-        div()
-            .size_full()
-            .relative()
-            .child(
-                div()
-                    .id("computer-surface")
-                    .debug_selector(|| "computer-surface".into())
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .child(surface),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .h_full()
-                    .flex()
-                    .flex_row()
-                    .child(sidebar)
-                    .child(seam),
-            )
-            .children(voice_stage)
-            .when(gutter == 0. || sidebar_width < 1., |view| {
-                view.child(self.render_titlebar_cluster(cx))
-                    .children(self.render_sidebar_options_titlebar(cx))
-            })
-            .child(self.workspace_sidebar_header(cx))
-            .children(overlays)
-    }
-
-    /// Record another computer's chat in front in this window's history, so
-    /// Back and Forward cross computers. This computer's chats record
-    /// themselves as they open.
-    pub(super) fn record_front_history(&mut self, cx: &App) {
-        if self.sidebar_owner.is_some()
-            || self.computers.focused().is_none()
-            || !matches!(self.route, Route::Chat)
-        {
-            return;
-        }
-        if let Some(front) = self.computers.front(cx) {
-            self.nav.push(NavEntry::ComputerChat(front));
         }
     }
 
@@ -741,31 +535,12 @@ impl Shell {
         slot: Option<usize>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if let Some(owner) = self.sidebar_owner.clone() {
-            cx.defer(move |cx| {
-                let _ = owner.update(cx, |owner, cx| {
-                    owner.navigate_computer_chat(forward, slot, cx);
-                });
-            });
-            return true;
-        }
         if self.computers.remote().is_empty() {
             return false;
         }
-        let active = self
-            .computers
-            .focus()
-            .and_then(|index| self.computers.remote().get(index))
-            .map(|workspace| workspace.key.as_str())
-            .unwrap_or("local");
-        let selected = if let Some(index) = self.computers.focus() {
-            self.computers.remote()[index]
-                .surface
-                .read(cx)
-                .current_sidebar_thread(cx)
-        } else {
-            self.current_sidebar_thread(cx)
-        };
+        let active = self.front_key(cx);
+        let active = active.as_str();
+        let selected = self.current_sidebar_thread(cx);
         let navigation = self.computer_navigation(cx);
         let current = navigation.iter().position(|target| {
             target.computer == active
@@ -905,7 +680,7 @@ impl Shell {
     /// Every row a jump or cycle reaches across computers, top to bottom,
     /// read from each computer's sidebar model.
     pub(super) fn computer_navigation(&self, cx: &App) -> Vec<ComputerRow> {
-        let computers = self.row_computers();
+        let computers = self.row_computers(cx);
         if self.shared_project_layout() {
             let view = SharedProjectView {
                 collapsed: &self.sidebar_collapsed_groups,
@@ -1029,8 +804,8 @@ impl Shell {
     }
 
     fn render_shared_projects(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let computers = self.row_computers();
-        let hints = self.computer_jump_hints && !self.overlay_owns_keyboard(cx);
+        let computers = self.row_computers(cx);
+        let hints = self.jump_hints && !self.overlay_owns_keyboard(cx);
         let navigation = self.computer_navigation(cx);
         let collapsed_groups = self.sidebar_collapsed_groups.clone();
         let expanded_groups = self.sidebar_threads_expanded.clone();
@@ -1184,7 +959,7 @@ impl Shell {
     }
 
     pub(super) fn sidebar_owns_device(&self, state: &AppState, device: &str) -> bool {
-        (self.sidebar_owner.is_none() && self.computers.remote().is_empty())
+        self.computers.remote().is_empty()
             || state
                 .local_device_id
                 .as_deref()
@@ -1210,36 +985,22 @@ impl Shell {
     /// Several pairing links or routes can resolve to the same computer.
     /// Keep its existing view, including drafts, when the stable identity arrives.
     pub(super) fn reconcile_computer_identities(&mut self, cx: &mut Context<Self>) {
-        let changed = self.computers.reconcile_identities(cx);
-        if self.computers.remote().is_empty() {
-            self.sidebar_is_active = true;
+        if !self.computers.reconcile_identities(cx) {
+            return;
         }
-        if changed {
-            cx.notify();
+        // The computer in front merged into another: its chat stays in
+        // front on the kept one (its key is now an alias), or this
+        // computer's canvas comes back when it turned out to be this one.
+        let front = self.front_key(cx);
+        match self.computers.canonical_key(&front) {
+            Some(kept) if kept != front => {
+                self.chat_surface
+                    .update(cx, |chat, _| chat.computer_key = kept);
+            }
+            Some(_) => {}
+            None => self.with_chat(cx, |chat, cx| chat.bind_local(cx)),
         }
-    }
-
-    /// Route a navigation action to its computer without replacing the shared sidebar.
-    pub(super) fn activate_sidebar_computer(&mut self, cx: &mut Context<Self>) {
-        if let Some(owner) = self.sidebar_owner.clone() {
-            let shell = cx.entity();
-            cx.defer(move |cx| {
-                let _ = owner.update(cx, |owner, cx| {
-                    if let Some(index) = owner
-                        .computers
-                        .remote()
-                        .iter()
-                        .position(|workspace| workspace.surface == shell)
-                    {
-                        owner.computers.set_focus(Some(index));
-                        cx.notify();
-                    }
-                });
-            });
-        } else if self.computers.focus().is_some() {
-            self.computers.set_focus(None);
-            cx.notify();
-        }
+        cx.notify();
     }
 
     #[cfg(feature = "appshots-fixture")]
@@ -1264,22 +1025,11 @@ impl Shell {
             state.spaces_synced = true;
             state
         });
-        let owner = cx.entity().downgrade();
-        let shell = cx.new(|cx| {
-            let mut shell = Shell::new(state.clone(), self.boot.clone(), cx);
-            shell.follow_sidebar_owner(
-                owner,
-                self.sidebar_pane.clone(),
-                self.sidebar_scroll.clone(),
-            );
-            shell
-        });
         let remote = RemoteComputer::new(
             "fixture-remote".into(),
             "Build server".into(),
             Recipe::Unsaved,
             state,
-            shell,
             cx,
         );
         self.computers.add(remote);
@@ -1301,9 +1051,9 @@ impl Shell {
         self.open_remote_computer(key, label, routes, Vec::new(), cx);
     }
 
-    /// Connect another computer over its routes, or bring it to the front
-    /// when it is already listed under this key, an alias or one of the
-    /// routes. Returns its index.
+    /// Connect another computer over its routes, unless it is already
+    /// listed under this key, an alias or one of the routes. Connecting adds
+    /// its rows to the sidebar; the chat in front stays. Returns its index.
     pub(super) fn open_remote_computer(
         &mut self,
         key: String,
@@ -1317,8 +1067,6 @@ impl Shell {
             .chain(routes.keys())
             .find_map(|known| self.computers.position(&known));
         if let Some(index) = known {
-            self.computers.set_focus(Some(index));
-            cx.notify();
             return Some(index);
         }
         let recipe = Recipe::Routes(routes.clone());
@@ -1332,22 +1080,9 @@ impl Shell {
         });
         crate::desktop_analytics::register(&state, cx);
         AppState::bootstrap(state.clone(), boot.clone(), cx);
-        let owner = cx.entity().downgrade();
-        let shared_sidebar = self.sidebar_pane.clone();
-        let shared_scroll = self.sidebar_scroll.clone();
-        let shell = cx.new(|cx| {
-            Shell::new_surface(
-                state.clone(),
-                boot,
-                key.clone(),
-                (owner, shared_sidebar, shared_scroll),
-                cx,
-            )
-        });
-        let mut remote = RemoteComputer::new(key, label, recipe, state, shell, cx);
+        let mut remote = RemoteComputer::new(key, label, recipe, state, cx);
         remote.aliases = aliases;
         let index = self.computers.add(remote);
-        self.computers.set_focus(Some(index));
         cx.notify();
         Some(index)
     }
@@ -1451,12 +1186,9 @@ impl Shell {
                     .p(px(3.))
                     .hover(|el| el.bg(theme.glass_hover()))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.on_row_computer(&computer, cx, |this, on, cx| {
-                            this.focus_row_computer(on, cx);
-                            this.on_chat_surface(on, cx, |surface, cx| {
-                                surface.open_new_session(None, cx)
-                            });
-                        });
+                        if this.bind_computer(&computer, cx) {
+                            this.open_new_session(None, cx);
+                        }
                     }))
                     .child(icon(icons::PLUS).size(px(12.)).text_color(theme.text_muted)),
             )
@@ -1483,22 +1215,10 @@ impl Shell {
 
     /// Layout is shared.
     pub(super) fn sync_computer_sidebar_layout(&mut self, cx: &mut Context<Self>) {
-        self.sync_sidebar_computer_sources(cx);
         self.pull_settings(cx);
-        let layout = self.settings.sidebar_layout;
-        let catalog = self.sidebar_project_spaces(cx);
-        self.sidebar_project_catalog = catalog.clone();
-        for workspace in self.computers.remote() {
-            workspace.surface.update(cx, |shell, cx| {
-                shell.sidebar_project_catalog = catalog.clone();
-                shell.pull_settings(cx);
-                shell.settings.sidebar_layout = layout;
-                shell.settings.sidebar_show_working = self.settings.sidebar_show_working;
-            });
-        }
         // Each computer's own sidebar upkeep: its pins and sections, snooze
         // deadlines and a custom snooze opened on a scope that changed.
-        for on in self.row_computers() {
+        for on in self.row_computers(cx) {
             if !on.is_local() {
                 self.reconcile_sidebar_pins(&on, cx);
                 self.schedule_attention_wake(&on, cx);
@@ -1569,14 +1289,13 @@ impl Shell {
 
     fn render_shared_activity(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let mut entries = Vec::new();
-        for on in self.row_computers() {
+        for on in self.row_computers(cx) {
             let listed = self.activity_entries_for_filter(&on, None, cx);
             self.schedule_activity_wake(&on, cx);
             entries.extend(listed.into_iter().map(|entry| (on.clone(), entry)));
         }
         let entries = self.merge_activity(entries, cx);
         let navigation = self.activity_navigation(&entries);
-        self.jump_hints = self.computer_jump_hints;
         let rows = entries
             .into_iter()
             .map(|(mut on, entry, shown)| {
@@ -1634,7 +1353,7 @@ impl Shell {
     fn sync_row_computer_names(&mut self, cx: &mut Context<Self>) {
         let now = Utc::now();
         let filter = self.settings.space_filter.clone();
-        let computers = self.row_computers();
+        let computers = self.row_computers(cx);
         let names = self.computer_layout() != ComputerLayout::Groups
             && rows_name_computers(computers.iter().map(|on| {
                 let state = on.state.read(cx);
@@ -1705,9 +1424,8 @@ impl Shell {
     /// One group per computer, each under its heading.
     fn render_computer_groups(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let navigation = self.computer_navigation(cx);
-        self.jump_hints = self.computer_jump_hints;
         let mut groups = Vec::new();
-        for mut on in self.row_computers() {
+        for mut on in self.row_computers(cx) {
             on.slots = Some(computer_slots(&navigation, &on.key));
             let index = self.computers.position(&on.key);
             let label = if on.is_local() {
@@ -1744,14 +1462,25 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::computers::ChatRef;
     use gpui::TestAppContext;
 
-    #[gpui::test]
-    fn computer_connections_reuse_one_window_and_retain_workspace_drafts(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
+    fn test_boot(dir: &std::path::Path) -> EngineBootConfig {
+        EngineBootConfig {
+            target: None,
+            data_dir: dir.into(),
+            ipc_port: 0,
+            edge_url: "http://127.0.0.1:1".into(),
+            edge_token: None,
+            org_id: None,
+            workos_client_id: None,
+            default_harness: zuse_protocol::HarnessId::Mock,
+        }
+    }
+
+    fn init_app(dir: &std::path::Path, cx: &mut TestAppContext) {
         cx.update(|cx| {
-            gpui_tokio::init(cx);
-            settings::init(settings::UiSettings::default(), dir.path(), cx);
+            settings::init(settings::UiSettings::default(), dir, cx);
             crate::history::init(
                 Default::default(),
                 Default::default(),
@@ -1762,17 +1491,203 @@ mod tests {
             gpui_base::init(cx);
             cx.set_global(Theme::default());
             crate::app_menus::init(cx);
+            crate::shell::apply_keymap(
+                cx,
+                &settings::KeymapConfig::default(),
+                settings::ComposerSendBehavior::default(),
+            );
         });
-        let boot = EngineBootConfig {
-            target: None,
-            data_dir: dir.path().into(),
-            ipc_port: 0,
-            edge_url: "http://127.0.0.1:1".into(),
-            edge_token: None,
-            org_id: None,
-            workos_client_id: None,
-            default_harness: zuse_protocol::HarnessId::Mock,
-        };
+    }
+
+    /// A computer's state as its engine reported it: its device, two
+    /// projects and one chat.
+    fn seed_state(state: &Entity<AppState>, name: &str, device: &str, cx: &mut App) {
+        state.update(cx, |state, cx| {
+            state.connection = ConnectionStatus::Ready;
+            state.workspace_scope = Some(WorkspaceScope::Local);
+            state.local_device_id = Some(name.into());
+            state.spaces = ["project", "empty"].into_iter().map(|id| serde_json::from_value(serde_json::json!({
+                "id": id, "deviceId": name, "path": format!("/{name}/{id}"), "createdAt": Utc::now()
+            })).unwrap()).collect();
+            state.chats = vec![serde_json::from_value(serde_json::json!({
+                "id": format!("{name}-chat"), "title": format!("{name} thread"), "spaceId": "project",
+                "deviceId": name, "archived": false, "createdAt": Utc::now(),
+                "config": {"harness": "claude-code", "model": "claude-haiku-4-5",
+                    "reasoning": null, "modelOptions": {}, "sandbox": "read-only"}
+            })).unwrap()];
+            state.devices = vec![
+                serde_json::from_value(serde_json::json!({
+                    "id": name, "name": device, "platform": "linux", "lastSeenAt": null
+                }))
+                .unwrap(),
+            ];
+            state.chats_synced = true;
+            state.spaces_synced = true;
+            cx.notify();
+        });
+    }
+
+    fn seed_computer(shell: &mut Shell, name: &str, cx: &mut Context<Shell>) {
+        shell.settings.sidebar_organization = SidebarOrganization::ByProject;
+        shell.reduced_motion = true;
+        let state = shell.state.clone();
+        seed_state(&state, name, "Laptop", cx);
+    }
+
+    struct SidebarHost(Entity<Shell>, bool);
+    impl Render for SidebarHost {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            if self.1 {
+                div().size_full().child(self.0.clone())
+            } else {
+                div()
+                    .w(px(300.))
+                    .h(px(850.))
+                    .child(self.0.read(cx).sidebar_pane.clone())
+            }
+        }
+    }
+
+    fn menu_redraw(cx: &mut gpui::VisualTestContext) {
+        cx.run_until_parked();
+        let exit = crate::motion::MENU_OUT
+            .total()
+            .mul_f32(crate::motion::speed_scale());
+        std::thread::sleep(exit);
+        cx.executor().advance_clock(exit);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        })
+    }
+
+    /// The text of the composer in front: the front computer's.
+    fn prompt(shell: &Entity<Shell>, cx: &mut gpui::VisualTestContext) -> String {
+        shell.read_with(cx, |shell, cx| {
+            shell
+                .chat(cx)
+                .composer
+                .read(cx)
+                .input
+                .read(cx)
+                .text()
+                .to_owned()
+        })
+    }
+
+    fn focus_prompt(shell: &Entity<Shell>, cx: &mut gpui::VisualTestContext) {
+        let input = shell.read_with(cx, |shell, cx| {
+            shell
+                .chat(cx)
+                .composer
+                .read(cx)
+                .input
+                .read(cx)
+                .focus_handle(cx)
+        });
+        cx.update(|window, cx| window.focus(&input, cx));
+    }
+
+    /// This computer plus two others, `macbook` and `server`, each listed
+    /// with its own state and no surface of its own. Returns the server's
+    /// state.
+    fn composer_menu_fixture(
+        cx: &mut TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        Entity<Shell>,
+        Entity<AppState>,
+        &mut gpui::VisualTestContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        init_app(dir.path(), cx);
+        let boot = test_boot(dir.path());
+        let (host, cx) = cx.add_window_view(|_, cx| {
+            let root = cx.new(|cx| {
+                let state = cx.new(|_| AppState::new());
+                let mut shell = Shell::new(state, boot.clone(), cx);
+                seed_computer(&mut shell, "local", cx);
+                shell
+            });
+            root.update(cx, |root, cx| {
+                for (name, device) in [("macbook", "MacBook"), ("server", "Server")] {
+                    let state = cx.new(|_| AppState::new());
+                    seed_state(&state, name, device, cx);
+                    let remote = RemoteComputer::new(
+                        name.into(),
+                        format!("http://{name}:27657"),
+                        Recipe::Unsaved,
+                        state,
+                        cx,
+                    );
+                    root.computers.add(remote);
+                }
+            });
+            SidebarHost(root, true)
+        });
+        let root = host.read_with(cx, |host, _| host.0.clone());
+        let server = remote_state(&root, "server", cx);
+        menu_redraw(cx);
+        focus_prompt(&root, cx);
+        cx.simulate_input("Carry this prompt");
+        (dir, root, server, cx)
+    }
+
+    fn remote_state(
+        root: &Entity<Shell>,
+        key: &str,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Entity<AppState> {
+        root.read_with(cx, |root, _| root.computers.state_of(key).unwrap())
+    }
+
+    fn settings_redraw(cx: &mut gpui::VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        })
+    }
+
+    /// Open chat `chat` on computer `computer` from its sidebar row.
+    fn open_on(root: &Entity<Shell>, computer: &str, chat: &str, cx: &mut gpui::VisualTestContext) {
+        cx.update(|_, cx| {
+            root.update(cx, |root, cx| {
+                root.open_computer_chat(
+                    ComputerRow {
+                        computer: computer.into(),
+                        row: RowId::Chat(chat.into()),
+                    },
+                    cx,
+                )
+            })
+        });
+        settings_redraw(cx);
+    }
+
+    fn front(root: &Entity<Shell>, cx: &mut gpui::VisualTestContext) -> Option<ChatRef> {
+        root.read_with(cx, |root, cx| root.front_chat(cx))
+    }
+
+    /// Which computers' states have a selected chat: only the one in front
+    /// may.
+    fn selections(root: &Entity<Shell>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
+        root.read_with(cx, |root, cx| {
+            root.computers
+                .iter()
+                .filter(|computer| computer.state.read(cx).selected_chat.is_some())
+                .map(|computer| computer.key.clone())
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn computer_connections_reuse_one_window_and_retain_workspace_drafts(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(gpui_tokio::init);
+        init_app(dir.path(), cx);
+        let boot = test_boot(dir.path());
         let authority = zuse_remote::authority::Authority::open(dir.path()).unwrap();
         let (_, invitation) = authority.create("Remote test").unwrap();
         let target = crate::state::RemoteTarget::Paired(
@@ -1802,49 +1717,42 @@ mod tests {
                 assert_eq!(shell.settings.space_filter.as_deref(), Some("keep-project"));
                 assert_eq!(cx.windows().len(), 1);
                 assert_eq!(shell.computers.remote().len(), 1);
-                let remote = shell.computers.remote()[0].surface.clone();
-                remote.update(cx, |shell, cx| {
-                    shell.chat(cx).composer.clone().update(cx, |composer, cx| {
-                        composer.suggest_prompt("Keep my remote draft", cx)
-                    });
+                // Connecting adds its rows; this computer stays in front.
+                assert_eq!(shell.front_key(cx), crate::computers::LOCAL);
+                let key = shell.computers.remote()[0].key.clone();
+                let remote_state = shell.computers.remote()[0].state.clone();
+
+                // A new chat on it: the one chat area binds to it.
+                assert!(shell.bind_computer(&key, cx));
+                let remote_composer = shell.chat(cx).composer.clone();
+                assert_ne!(remote_composer, local_composer);
+                remote_composer.update(cx, |composer, cx| {
+                    composer.suggest_prompt("Keep my remote draft", cx)
                 });
-                shell.computers.set_focus(None);
+                shell.with_chat(cx, |chat, cx| chat.bind_local(cx));
+
+                // Connecting it again finds it; nothing switches.
                 shell.open_remote_workspace(target, cx);
-                assert_eq!(shell.computers.focus(), Some(0));
                 assert_eq!(shell.computers.remote().len(), 1);
-                assert_eq!(shell.computers.remote()[0].surface, remote);
+                assert_eq!(shell.computers.remote()[0].state, remote_state);
                 assert_eq!(shell.state, local_state);
+                assert_eq!(shell.front_key(cx), crate::computers::LOCAL);
                 assert_eq!(shell.chat(cx).composer, local_composer);
                 assert!(local_composer.read(cx).has_draft(cx));
-                assert!(remote.read(cx).chat(cx).composer.read(cx).has_draft(cx));
+                assert!(remote_composer.read(cx).has_draft(cx));
                 assert_eq!(cx.windows().len(), 1);
 
-                // Remote sync cannot validate a filter belonging to the owner.
-                remote.update(cx, |remote, cx| {
-                    remote.state.update(cx, |state, _| {
-                        state.spaces.clear();
-                        state.spaces_synced = true;
-                        state.no_project = false;
-                    });
-                    remote.on_state_changed(&remote.state.clone(), cx);
-                    assert_eq!(
-                        remote.settings.space_filter.as_deref(),
-                        Some("keep-project")
-                    );
+                // Another computer's spaces never invalidate this window's filter.
+                remote_state.update(cx, |state, _| {
+                    state.spaces.clear();
+                    state.spaces_synced = true;
+                    state.no_project = false;
                 });
-                assert_eq!(
-                    settings::current(cx).space_filter.as_deref(),
-                    Some("keep-project")
-                );
-                shell.pull_settings(cx);
+                shell.on_computer_state_changed(&key, &remote_state, cx);
                 assert_eq!(shell.settings.space_filter.as_deref(), Some("keep-project"));
+                remote_state.update(cx, |state, _| state.spaces_synced = false);
 
-                // Deleting the owner's own filtered project still heals it.
-                remote.update(cx, |remote, cx| {
-                    remote
-                        .state
-                        .update(cx, |state, _| state.spaces_synced = false)
-                });
+                // Deleting this computer's own filtered project still heals it.
                 shell.state.update(cx, |state, _| {
                     state.spaces.clear();
                     state.spaces_synced = true;
@@ -1856,256 +1764,68 @@ mod tests {
             })
             .unwrap();
     }
-    struct SidebarHost(Entity<Shell>, bool);
-    impl Render for SidebarHost {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            if self.1 {
-                div().size_full().child(self.0.clone())
-            } else {
-                div()
-                    .w(px(300.))
-                    .h(px(850.))
-                    .child(self.0.read(cx).sidebar_pane.clone())
-            }
-        }
-    }
-
-    fn seed_computer(shell: &mut Shell, name: &str, cx: &mut Context<Shell>) {
-        shell.settings.sidebar_organization = SidebarOrganization::ByProject;
-        shell.reduced_motion = true;
-        shell.state.update(cx, |state, cx| {
-            state.connection = ConnectionStatus::Ready;
-            state.workspace_scope = Some(WorkspaceScope::Local);
-            state.local_device_id = Some(name.into());
-            state.spaces = ["project", "empty"].into_iter().map(|id| serde_json::from_value(serde_json::json!({
-                "id": id, "deviceId": name, "path": format!("/{name}/{id}"), "createdAt": Utc::now()
-            })).unwrap()).collect();
-            state.chats = vec![serde_json::from_value(serde_json::json!({
-                "id": format!("{name}-chat"), "title": format!("{name} thread"), "spaceId": "project",
-                "deviceId": name, "archived": false, "createdAt": Utc::now()
-            })).unwrap()];
-            cx.notify();
-        });
-    }
-
-    fn menu_redraw(cx: &mut gpui::VisualTestContext) {
-        cx.run_until_parked();
-        let exit = crate::motion::MENU_OUT
-            .total()
-            .mul_f32(crate::motion::speed_scale());
-        std::thread::sleep(exit);
-        cx.executor().advance_clock(exit);
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        })
-    }
-
-    fn prompt(shell: &Entity<Shell>, cx: &mut gpui::VisualTestContext) -> String {
-        shell.read_with(cx, |shell, cx| {
-            shell
-                .chat(cx)
-                .composer
-                .read(cx)
-                .input
-                .read(cx)
-                .text()
-                .to_owned()
-        })
-    }
-
-    fn focus_prompt(shell: &Entity<Shell>, cx: &mut gpui::VisualTestContext) {
-        let input = shell.read_with(cx, |shell, cx| {
-            shell
-                .chat(cx)
-                .composer
-                .read(cx)
-                .input
-                .read(cx)
-                .focus_handle(cx)
-        });
-        cx.update(|window, cx| window.focus(&input, cx));
-    }
-
-    fn composer_menu_fixture(
-        cx: &mut TestAppContext,
-    ) -> (
-        tempfile::TempDir,
-        Entity<Shell>,
-        Entity<Shell>,
-        &mut gpui::VisualTestContext,
-    ) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            settings::init(settings::UiSettings::default(), dir.path(), cx);
-            crate::history::init(
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                cx,
-            );
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-            crate::shell::apply_keymap(
-                cx,
-                &settings::KeymapConfig::default(),
-                settings::ComposerSendBehavior::default(),
-            );
-        });
-        let boot = EngineBootConfig {
-            target: None,
-            data_dir: dir.path().into(),
-            ipc_port: 0,
-            edge_url: "http://127.0.0.1:1".into(),
-            edge_token: None,
-            org_id: None,
-            workos_client_id: None,
-            default_harness: zuse_protocol::HarnessId::Mock,
-        };
-        let seed = |shell: &mut Shell, name: &str, device: &str, cx: &mut Context<Shell>| {
-            seed_computer(shell, name, cx);
-            shell.state.update(cx, |state, _| {
-                state.devices = vec![
-                    serde_json::from_value(serde_json::json!({
-                        "id": name, "name": device, "platform": "linux", "lastSeenAt": null
-                    }))
-                    .unwrap(),
-                ];
-            });
-        };
-        let (host, cx) = cx.add_window_view(|_, cx| {
-            let root = cx.new(|cx| {
-                let state = cx.new(|_| AppState::new());
-                let mut shell = Shell::new(state, boot.clone(), cx);
-                seed(&mut shell, "local", "Laptop", cx);
-                shell
-            });
-            root.update(cx, |root, cx| {
-                for (name, device) in [("macbook", "MacBook"), ("server", "Server")] {
-                    let owner = cx.entity().downgrade();
-                    let sidebar = root.sidebar_pane.clone();
-                    let scroll = root.sidebar_scroll.clone();
-                    let state = cx.new(|_| AppState::new());
-                    let shell = cx.new(|cx| {
-                        let mut shell = Shell::new(state.clone(), boot.clone(), cx);
-                        shell.follow_sidebar_owner(owner, sidebar, scroll);
-                        seed(&mut shell, name, device, cx);
-                        shell
-                    });
-                    let remote = RemoteComputer::new(
-                        name.into(),
-                        format!("http://{name}:27657"),
-                        Recipe::Unsaved,
-                        state,
-                        shell,
-                        cx,
-                    );
-                    root.computers.add(remote);
-                }
-            });
-            SidebarHost(root, true)
-        });
-        let root = host.read_with(cx, |host, _| host.0.clone());
-        let server = root.read_with(cx, |root, _| root.computers.remote()[1].surface.clone());
-        menu_redraw(cx);
-        focus_prompt(&root, cx);
-        cx.simulate_input("Carry this prompt");
-        (dir, root, server, cx)
-    }
-
-    fn settings_redraw(cx: &mut gpui::VisualTestContext) {
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        })
-    }
 
     #[gpui::test]
-    fn remote_palette_lists_threads_while_both_shells_are_updating(cx: &mut TestAppContext) {
-        let (_dir, root, server, cx) = composer_menu_fixture(cx);
+    fn the_palette_lists_every_computers_threads(cx: &mut TestAppContext) {
+        let (_dir, root, _server, cx) = composer_menu_fixture(cx);
+        open_on(&root, "server", "server-chat", cx);
         cx.update(|window, cx| {
-            server.update(cx, |shell, cx| shell.toggle_command_palette(window, cx));
-            root.update(cx, |root, cx| root.sync_computer_sidebar_layout(cx));
-            server.update(cx, |shell, cx| {
-                let matches = shell.global_thread_matches("", 100, cx).unwrap();
+            root.update(cx, |root, cx| {
+                root.toggle_command_palette(window, cx);
+                root.sync_computer_sidebar_layout(cx);
+                let matches = root.global_thread_matches("", 100, cx).unwrap();
                 assert!(matches.iter().any(|row| row.computer == "local"));
                 assert!(matches.iter().any(|row| row.computer == "server"));
                 assert!(
-                    shell
-                        .render_command_palette(window.viewport_size(), window, cx)
+                    root.render_command_palette(window.viewport_size(), window, cx)
                         .is_some()
                 );
-            });
-            root.update(cx, |root, cx| {
-                root.sync_computer_sidebar_layout(cx);
-                server.update(cx, |shell, cx| {
-                    let matches = shell.global_thread_matches("", 100, cx).unwrap();
-                    assert!(matches.iter().any(|row| row.computer == "local"));
-                    assert!(matches.iter().any(|row| row.computer == "server"));
-                    assert!(
-                        shell
-                            .render_command_palette(window.viewport_size(), window, cx)
-                            .is_some()
-                    );
-                });
             });
         });
     }
 
-    /// Another computer's chat shows under this window's own sidebar and
-    /// controls; history records it with its computer, Back returns to this
-    /// computer, and settings opened from it open in this window.
+    /// Another computer's chat shows in this window's one chat area under
+    /// its own sidebar and controls; history records it with its computer,
+    /// Back returns to this computer, and settings open in this window.
     #[gpui::test]
     fn another_computers_chat_keeps_this_windows_chrome(cx: &mut TestAppContext) {
         let (_dir, root, server, cx) = composer_menu_fixture(cx);
-        cx.update(|_, cx| {
-            root.update(cx, |root, cx| root.open_chat("local-chat".into(), cx));
-            root.update(cx, |root, cx| {
-                root.open_computer_chat(
-                    ComputerRow {
-                        computer: "server".into(),
-                        row: RowId::Chat("server-chat".into()),
-                    },
-                    cx,
-                )
-            });
-        });
-        settings_redraw(cx);
-        assert!(cx.debug_bounds("computer-surface").is_some());
+        open_on(&root, "local", "local-chat", cx);
+        open_on(&root, "server", "server-chat", cx);
         assert!(
             cx.debug_bounds("sidebar-column").is_some(),
             "this window's sidebar"
         );
         assert!(cx.debug_bounds("conversation-column").is_some(), "its chat");
         root.read_with(cx, |root, cx| {
-            assert_eq!(root.computers.focus(), Some(1));
             assert_eq!(
                 *root.nav.current(),
-                NavEntry::ComputerChat(crate::computers::ChatRef::new("server", "server-chat"))
+                NavEntry::ComputerChat(ChatRef::new("server", "server-chat"))
             );
-            // The chat in front runs on its own computer's state.
             assert_eq!(
-                root.computers.front(cx),
-                Some(crate::computers::ChatRef::new("server", "server-chat"))
+                root.front_chat(cx),
+                Some(ChatRef::new("server", "server-chat"))
             );
-            assert_eq!(server.read(cx).route, Route::Chat);
+            // The chat in front is read through its own computer's state.
+            assert_eq!(root.front_state(cx), server);
+            assert_eq!(root.chat(cx).composer.read(cx).state_entity(), server);
+            assert_eq!(root.front_computer_name(cx).as_deref(), Some("Server"));
         });
+        assert_eq!(selections(&root, cx), ["server"]);
 
-        // Settings asked for from its chat open in this window.
         cx.update(|_, cx| {
-            server.update(cx, |server, cx| {
-                server.set_route(Route::Settings(SettingsSection::Harnesses), cx)
+            root.update(cx, |root, cx| {
+                root.set_route(Route::Settings(SettingsSection::Harnesses), cx)
             })
         });
         settings_redraw(cx);
         root.read_with(cx, |root, cx| {
             assert_eq!(root.route, Route::Settings(SettingsSection::Harnesses));
-            assert_eq!(server.read(cx).route, Route::Chat);
-            assert_eq!(root.settings_return_route, Route::Chat);
+            assert_eq!(
+                root.front_chat(cx),
+                Some(ChatRef::new("server", "server-chat")),
+                "a page leaves the chat in front alone"
+            );
         });
         assert!(
             cx.debug_bounds("settings-computer-picker").is_some(),
@@ -2113,23 +1833,169 @@ mod tests {
         );
         cx.update(|_, cx| root.update(cx, |root, cx| root.close_settings(cx)));
         settings_redraw(cx);
-        assert!(cx.debug_bounds("computer-surface").is_some());
 
         // Back crosses computers.
         cx.update(|_, cx| root.update(cx, |root, cx| root.navigate_back(cx)));
         settings_redraw(cx);
-        root.read_with(cx, |root, cx| {
-            assert_eq!(root.computers.focus(), None);
+        root.read_with(cx, |root, _| {
             assert_eq!(*root.nav.current(), NavEntry::Chat("local-chat".into()));
-            assert_eq!(
-                root.computers.front(cx),
-                Some(crate::computers::ChatRef::local("local-chat"))
-            );
         });
-        assert!(cx.debug_bounds("computer-surface").is_none());
+        assert_eq!(front(&root, cx), Some(ChatRef::local("local-chat")));
+        assert_eq!(selections(&root, cx), ["local"]);
         cx.update(|_, cx| root.update(cx, |root, cx| root.navigate_forward(cx)));
         settings_redraw(cx);
-        root.read_with(cx, |root, _| assert_eq!(root.computers.focus(), Some(1)));
+        assert_eq!(
+            front(&root, cx),
+            Some(ChatRef::new("server", "server-chat"))
+        );
+    }
+
+    /// Only one sidebar row is ever drawn selected, whichever computers'
+    /// chats were opened before, and even when another computer's state
+    /// still names a chat of its own (what an older build left behind).
+    #[gpui::test]
+    fn only_one_sidebar_row_is_ever_selected_across_computers(cx: &mut TestAppContext) {
+        let (_dir, root, _server, cx) = composer_menu_fixture(cx);
+        for organization in [
+            SidebarOrganization::InOneList,
+            SidebarOrganization::ByProject,
+            SidebarOrganization::ByDevice,
+        ] {
+            root.update(cx, |root, _| {
+                root.settings.sidebar_organization = organization
+            });
+            for (computer, chat) in [
+                ("server", "server-chat"),
+                ("local", "local-chat"),
+                ("macbook", "macbook-chat"),
+                ("server", "server-chat"),
+            ] {
+                open_on(&root, computer, chat, cx);
+                crate::shell::selected_rows::take();
+                settings_redraw(cx);
+                assert_eq!(
+                    crate::shell::selected_rows::take(),
+                    [(computer.to_owned(), chat.to_owned())],
+                    "{organization:?}: exactly the chat in front is selected"
+                );
+                assert_eq!(selections(&root, cx), [computer]);
+            }
+        }
+        // A computer state that still holds a selection of its own never
+        // draws a second highlight: rows read only the window's front chat.
+        let macbook = remote_state(&root, "macbook", cx);
+        macbook.update(cx, |state, cx| {
+            state.selected_chat = Some("macbook-chat".into());
+            cx.notify();
+        });
+        crate::shell::selected_rows::take();
+        settings_redraw(cx);
+        assert_eq!(
+            crate::shell::selected_rows::take(),
+            [("server".to_owned(), "server-chat".to_owned())]
+        );
+        root.read_with(cx, |root, cx| {
+            let navigation = root.computer_navigation(cx);
+            assert!(navigation.iter().any(|row| row.computer == "macbook"));
+            assert_eq!(
+                root.current_sidebar_thread(cx).as_deref(),
+                Some("server-chat"),
+                "keyboard navigation starts from the chat in front"
+            );
+        });
+    }
+
+    /// Another computer's chat, then a cloud chat, then a chat here: exactly
+    /// one chat is in front each time, and history walks back across them.
+    #[gpui::test]
+    fn another_computers_chat_then_cloud_then_local_leaves_one_front(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        cx.update(gpui_tokio::init);
+        let (_dir, root, server, cx) = composer_menu_fixture(cx);
+        open_on(&root, "server", "server-chat", cx);
+        assert_eq!(selections(&root, cx), ["server"]);
+
+        let view = root.update(cx, |root, cx| {
+            // Signed in here as the cloud chat's owner.
+            root.state.update(cx, |state, _| {
+                state.apply_cloud_account(serde_json::json!({"user":{"id":"owner"},"orgId":null}))
+            });
+            root.state.update(cx, |state, _| {
+                state.apply_cloud_account(serde_json::json!({"user":{"id":"owner"},"orgId":null}))
+            });
+            let target = crate::state::CloudTarget {
+                controller: crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
+                    std::sync::Arc::new(PendingCloud),
+                )),
+                subject: "owner".into(),
+                organization: None,
+                workspace: "task".into(),
+                initial_session: "session".into(),
+            };
+            let boot = root.boot.clone();
+            let view = cx.new(|cx| {
+                crate::shell::cloud_conversation::CloudConversation::new(
+                    target,
+                    serde_json::json!({"workspaceId": "task", "state": "running"}),
+                    serde_json::Value::Null,
+                    boot,
+                    cx,
+                )
+            });
+            root.retain_cloud_tab(&view, cx);
+            root.show_front(front_conversation::Front::Cloud(view.clone()), cx);
+            view
+        });
+        settings_redraw(cx);
+        root.read_with(cx, |root, cx| {
+            assert_eq!(
+                root.front_key(cx),
+                crate::computers::LOCAL,
+                "cloud runs here"
+            );
+            assert_eq!(root.front_chat(cx), None);
+            assert_eq!(
+                root.chat(cx).front.cloud().map(|front| front.entity_id()),
+                Some(view.entity_id())
+            );
+        });
+        assert!(
+            selections(&root, cx).is_empty(),
+            "no computer has a chat in front"
+        );
+        server.read_with(cx, |state, _| assert!(state.selected_chat.is_none()));
+
+        open_on(&root, "local", "local-chat", cx);
+        root.read_with(cx, |root, cx| {
+            assert!(root.chat(cx).front.cloud().is_none());
+            assert_eq!(root.front_chat(cx), Some(ChatRef::local("local-chat")));
+            assert!(
+                root.chat(cx)
+                    .cloud_tabs
+                    .conversations()
+                    .iter()
+                    .any(|tab| tab.entity_id() == view.entity_id()),
+                "the cloud chat keeps its tab"
+            );
+        });
+        assert_eq!(selections(&root, cx), ["local"]);
+        crate::shell::selected_rows::take();
+        settings_redraw(cx);
+        assert_eq!(
+            crate::shell::selected_rows::take(),
+            [("local".to_owned(), "local-chat".to_owned())]
+        );
+        cx.update(|_, cx| root.update(cx, |root, cx| root.navigate_back(cx)));
+        settings_redraw(cx);
+        assert_eq!(
+            front(&root, cx),
+            Some(ChatRef::new("server", "server-chat"))
+        );
+        assert_eq!(selections(&root, cx), ["server"]);
     }
 
     /// One list across computers names each row's computer only once chats
@@ -2205,30 +2071,9 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        cx.update(|cx| {
-            gpui_tokio::init_from_handle(cx, runtime.handle().clone());
-            settings::init(settings::UiSettings::default(), dir.path(), cx);
-            crate::history::init(
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                cx,
-            );
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-        });
-        let boot = EngineBootConfig {
-            target: None,
-            data_dir: dir.path().into(),
-            ipc_port: 0,
-            edge_url: "http://127.0.0.1:1".into(),
-            edge_token: None,
-            org_id: None,
-            workos_client_id: None,
-            default_harness: zuse_protocol::HarnessId::Mock,
-        };
+        cx.update(|cx| gpui_tokio::init_from_handle(cx, runtime.handle().clone()));
+        init_app(dir.path(), cx);
+        let boot = test_boot(dir.path());
         let authority = zuse_remote::authority::Authority::open(dir.path()).unwrap();
         let window = cx.add_window(|_, cx| {
             let state = cx.new(|_| AppState::new());
@@ -2247,21 +2092,18 @@ mod tests {
                     zuse_remote::PairedTarget::new("http://127.0.0.1:1", invitation).unwrap(),
                 );
                 root.open_remote_workspace(target, cx);
-                let remote = root.computers.remote().last().unwrap().surface.clone();
-                remote.update(cx, |remote, cx| {
-                    remote.state.update(cx, |state, cx| {
-                        state.local_device_id = Some(name.into());
-                        state.devices = vec![
-                            serde_json::from_value(serde_json::json!({
-                                "id": name, "name": device, "platform": "linux", "lastSeenAt": null
-                            }))
-                            .unwrap(),
-                        ];
-                        cx.notify();
-                    })
+                let state = root.computers.remote().last().unwrap().state.clone();
+                state.update(cx, |state, cx| {
+                    state.local_device_id = Some(name.into());
+                    state.devices = vec![
+                        serde_json::from_value(serde_json::json!({
+                            "id": name, "name": device, "platform": "linux", "lastSeenAt": null
+                        }))
+                        .unwrap(),
+                    ];
+                    cx.notify();
                 });
             }
-            root.computers.set_focus(None);
             root.open_settings(SettingsSection::Devices, cx);
         });
         settings_redraw(cx_ref);
@@ -2270,15 +2112,15 @@ mod tests {
     }
 
     fn seed_cloud_catalog(
-        shell: &mut Shell,
+        state: &Entity<AppState>,
         (account, organization, origin): (&str, Option<&str>, &str),
         archived: bool,
-        cx: &mut Context<Shell>,
+        cx: &mut App,
     ) {
         let owner = organization
             .map(|org| format!("organization:{org}"))
             .unwrap_or_else(|| account.to_owned());
-        shell.state.update(cx, |state, cx| {
+        state.update(cx, |state, cx| {
             state.apply_cloud_account(serde_json::json!({"user":{"id":account},"orgId":organization}));
             state.set_test_engine(crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(std::sync::Arc::new(PendingCloud))));
             assert!(state.apply_cloud_sidebar_catalog(
@@ -2303,9 +2145,9 @@ mod tests {
         })
     }
 
-    /// Cloud chats are this computer's: another desktop's shell never lists
-    /// them, whatever account or API it reports, and they list once from
-    /// this computer whichever computer fed the shared catalog.
+    /// Cloud chats are this computer's: another desktop never lists them,
+    /// whatever account or API it reports, and they list once from this
+    /// computer whichever computer fed the shared catalog.
     #[gpui::test]
     fn cloud_rows_list_once_from_this_computer(cx: &mut TestAppContext) {
         let (_dir, runtime, _, root, mut cx) = saved_computers_fixture(cx);
@@ -2313,20 +2155,17 @@ mod tests {
         cx.update(|window, cx| {
             window.replace_root(cx, |_, _| SidebarHost(root.clone(), false));
         });
-        let remote = root.read_with(&mut cx, |root, _| {
-            root.computers.remote()[0].surface.clone()
-        });
+        let remote = remote_state(&root, &workspace_keys(&root, &mut cx)[0], &mut cx);
         root.update(&mut cx, |root, cx| {
-            seed_cloud_catalog(root, ("owner", None, "https://cloud.test"), true, cx)
+            let state = root.state.clone();
+            seed_cloud_catalog(&state, ("owner", None, "https://cloud.test"), true, cx)
         });
         for scope in [
             ("other-owner", None, "https://cloud.test"),
             ("owner", Some("team"), "https://cloud.test"),
             ("owner", None, "https://other-cloud.test"),
         ] {
-            remote.update(&mut cx, |remote, cx| {
-                seed_cloud_catalog(remote, scope, false, cx)
-            });
+            cx.update(|_, cx| seed_cloud_catalog(&remote, scope, false, cx));
             settings_redraw(&mut cx);
             assert!(
                 cloud_rows(&root, "cloud:task", &mut cx).is_empty(),
@@ -2334,8 +2173,8 @@ mod tests {
             );
         }
         // The other desktop feeding this computer's catalog lists it here.
-        remote.update(&mut cx, |remote, cx| {
-            seed_cloud_catalog(remote, ("owner", None, "https://cloud.test"), false, cx)
+        cx.update(|_, cx| {
+            seed_cloud_catalog(&remote, ("owner", None, "https://cloud.test"), false, cx)
         });
         settings_redraw(&mut cx);
         assert_eq!(cloud_rows(&root, "cloud:task", &mut cx), ["local"]);
@@ -2349,28 +2188,42 @@ mod tests {
         assert!(cloud_rows(&root, "cloud:task", &mut cx).is_empty());
     }
 
-    fn seed_server_chat(server: &Entity<Shell>, cx: &mut gpui::VisualTestContext) {
-        server.update(cx, |server, cx| {
-            server.state.update(cx, |state, cx| {
-                state.spaces = vec![
-                    serde_json::from_value(serde_json::json!({
-                        "id": "project", "deviceId": "server", "path": "/server/project",
-                        "createdAt": Utc::now()
-                    }))
-                    .unwrap(),
-                ];
-                state.chats = vec![
-                    serde_json::from_value(serde_json::json!({
-                        "id": "server-chat", "title": "Server thread", "spaceId": "project",
-                        "deviceId": "server", "archived": false, "createdAt": Utc::now()
-                    }))
-                    .unwrap(),
-                ];
-                cx.notify();
-            })
+    /// The server's chat, opened in the one chat area. Returns the server's
+    /// key and state.
+    fn seed_server_chat(
+        root: &Entity<Shell>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> (String, Entity<AppState>) {
+        let key = root.read_with(cx, |root, _| {
+            root.computers
+                .remote()
+                .iter()
+                .find(|remote| remote.label.contains("server") || remote.key == "server")
+                .or_else(|| root.computers.remote().last())
+                .unwrap()
+                .key
+                .clone()
         });
-        server.update(cx, |server, cx| server.open_chat("server-chat".into(), cx));
-        settings_redraw(cx);
+        let server = remote_state(root, &key, cx);
+        server.update(cx, |state, cx| {
+            state.spaces = vec![
+                serde_json::from_value(serde_json::json!({
+                    "id": "project", "deviceId": "server", "path": "/server/project",
+                    "createdAt": Utc::now()
+                }))
+                .unwrap(),
+            ];
+            state.chats = vec![
+                serde_json::from_value(serde_json::json!({
+                    "id": "server-chat", "title": "Server thread", "spaceId": "project",
+                    "deviceId": "server", "archived": false, "createdAt": Utc::now()
+                }))
+                .unwrap(),
+            ];
+            cx.notify();
+        });
+        open_on(root, &key, "server-chat", cx);
+        (key, server)
     }
 
     fn set_prompt(
@@ -2391,19 +2244,16 @@ mod tests {
         cx: &mut gpui::VisualTestContext,
     ) -> Vec<SharedString> {
         root.update(cx, |root, cx| {
-            root.computers.set_focus(None);
-            root.open_settings(SettingsSection::Devices, cx);
+            root.open_settings(SettingsSection::Devices, cx)
         });
         settings_click("saved-computer-remove-Server", cx);
         assert_eq!(workspace_keys(root, cx).len(), 2, "Server was removed");
-        root.read_with(cx, |root, _| assert_eq!(root.computers.focus(), Some(1)));
         cx.update(|_, cx| crate::toast::messages(cx))
     }
 
     fn removing_server_succeeds(root: &Entity<Shell>, cx: &mut gpui::VisualTestContext) {
         root.update(cx, |root, cx| {
-            root.computers.set_focus(None);
-            root.open_settings(SettingsSection::Devices, cx);
+            root.open_settings(SettingsSection::Devices, cx)
         });
         settings_click("saved-computer-remove-Server", cx);
         assert_eq!(workspace_keys(root, cx).len(), 1);
@@ -2413,9 +2263,9 @@ mod tests {
     fn a_draft_behind_a_question_blocks_removing_its_computer(cx: &mut TestAppContext) {
         let (_dir, _runtime, _, root, mut cx) = saved_computers_fixture(cx);
         let cx = &mut cx;
-        let server = root.read_with(cx, |root, _| root.computers.remote()[1].surface.clone());
-        let composer = server.read_with(cx, |server, cx| server.chat(cx).composer.clone());
-        seed_server_chat(&server, cx);
+        let (_, server) = seed_server_chat(&root, cx);
+        let composer = root.read_with(cx, |root, cx| root.chat(cx).composer.clone());
+        assert_eq!(composer.read_with(cx, |c, _| c.state_entity()), server);
         set_prompt(&composer, "Follow-up", cx);
         let question = |resolved: bool| zuse_doc::SessionMessageEntry {
             duration_ms: None,
@@ -2443,16 +2293,14 @@ mod tests {
             }],
         };
         let deliver = |entry, cx: &mut gpui::VisualTestContext| {
-            server.update(cx, |server, cx| {
-                server.state.update(cx, |state, cx| {
-                    state.transcript = vec![entry];
-                    cx.notify();
-                })
+            server.update(cx, |state, cx| {
+                state.transcript = vec![entry];
+                cx.notify();
             });
             settings_redraw(cx);
         };
         deliver(question(false), cx);
-        assert_eq!(prompt(&server, cx), "");
+        assert_eq!(prompt(&root, cx), "");
         let toasts = removing_server_is_blocked(&root, cx);
         assert!(
             toasts
@@ -2461,19 +2309,25 @@ mod tests {
             "{toasts:?}"
         );
         deliver(question(true), cx);
-        assert_eq!(prompt(&server, cx), "Follow-up");
+        assert_eq!(prompt(&root, cx), "Follow-up");
         set_prompt(&composer, "", cx);
         removing_server_succeeds(&root, cx);
+        root.read_with(cx, |root, cx| {
+            assert_eq!(
+                root.front_key(cx),
+                crate::computers::LOCAL,
+                "its chat left with it"
+            );
+        });
     }
 
     #[gpui::test]
     fn parked_files_screenshots_and_notes_block_removing_their_computer(cx: &mut TestAppContext) {
         let (_dir, _runtime, _, root, mut cx) = saved_computers_fixture(cx);
         let cx = &mut cx;
-        let server = root.read_with(cx, |root, _| root.computers.remote()[1].surface.clone());
-        let composer = server.read_with(cx, |server, cx| server.chat(cx).composer.clone());
-        seed_server_chat(&server, cx);
-        server.update(cx, |server, cx| server.open_new_session(None, cx));
+        let (_, server) = seed_server_chat(&root, cx);
+        let composer = root.read_with(cx, |root, cx| root.chat(cx).composer.clone());
+        root.update(cx, |root, cx| root.open_new_session(None, cx));
         settings_redraw(cx);
         let mut png = std::io::Cursor::new(Vec::new());
         image::RgbImage::new(1, 1)
@@ -2513,37 +2367,29 @@ mod tests {
             "Tighten this",
         );
         let comment_id = comment.id.clone();
-        server.update(cx, |server, cx| {
-            server.state.update(cx, |state, _| {
-                state.add_review_comment("server-chat", comment)
-            })
+        server.update(cx, |state, _| {
+            state.add_review_comment("server-chat", comment)
         });
         blocked_by_parked(cx);
-        server.update(cx, |server, cx| {
-            server.state.update(cx, |state, _| {
-                state.remove_review_comment("server-chat", &comment_id)
-            })
+        server.update(cx, |state, _| {
+            state.remove_review_comment("server-chat", &comment_id)
         });
 
-        server.update(cx, |server, cx| {
-            server.state.update(cx, |state, _| {
-                state.add_context_item(
-                    "server-chat",
-                    crate::context_items::ContextItem {
-                        id: "note".into(),
-                        source_key: "note".into(),
-                        label: "Note".into(),
-                        body: "Keep this in mind".into(),
-                        browser_annotation: None,
-                    },
-                )
-            })
+        server.update(cx, |state, _| {
+            state.add_context_item(
+                "server-chat",
+                crate::context_items::ContextItem {
+                    id: "note".into(),
+                    source_key: "note".into(),
+                    label: "Note".into(),
+                    body: "Keep this in mind".into(),
+                    browser_annotation: None,
+                },
+            )
         });
         blocked_by_parked(cx);
-        server.update(cx, |server, cx| {
-            server.state.update(cx, |state, _| {
-                state.remove_context_item("server-chat", "note")
-            })
+        server.update(cx, |state, _| {
+            state.remove_context_item("server-chat", "note")
         });
         removing_server_succeeds(&root, cx);
     }
@@ -2574,12 +2420,10 @@ mod tests {
         let (_dir, _runtime, _, root, mut cx) = saved_computers_fixture(cx);
         let _guard = _runtime.enter();
         let cx = &mut cx;
-        let server = root.read_with(cx, |root, _| root.computers.remote()[1].surface.clone());
-        seed_server_chat(&server, cx);
+        let (key, _) = seed_server_chat(&root, cx);
         root.update(cx, |root, cx| {
             root.settings.sidebar_organization = SidebarOrganization::ByDevice;
-            let key = root.computers.remote()[1].key.clone();
-            let on = root.row_computer(&key).unwrap();
+            let on = root.row_computer(&key, cx).unwrap();
             let state = on.state.read(cx);
             let chat = state
                 .chats
@@ -2592,8 +2436,8 @@ mod tests {
             elsewhere.device_id = "studio".into();
             assert!(root.sidebar_group(state, &elsewhere).is_some());
         });
-        server.read_with(cx, |server, cx| {
-            assert_eq!(server.front_computer_name(cx).as_deref(), Some("Server"));
+        root.read_with(cx, |root, cx| {
+            assert_eq!(root.front_computer_name(cx).as_deref(), Some("Server"));
         });
     }
 
@@ -2604,7 +2448,8 @@ mod tests {
         let _guard = _runtime.enter();
         let cx = &mut cx;
         root.update(cx, |root, cx| {
-            root.computers.set_focus(Some(1));
+            let key = root.computers.remote()[1].key.clone();
+            assert!(root.bind_computer(&key, cx));
             // The fixture's computers never connect.
             root.reset_settings_target(cx);
             assert_eq!(
@@ -2619,31 +2464,28 @@ mod tests {
         let (_dir, _runtime, _, root, mut cx) = saved_computers_fixture(cx);
         let _guard = _runtime.enter();
         let cx = &mut cx;
-        let server = root.read_with(cx, |root, _| root.computers.remote()[1].surface.clone());
-        seed_server_chat(&server, cx);
-        let held = hold_server_engine(&server, cx);
-        server.update(cx, |server, cx| {
-            server.set_chat_archived(&server.own_rows(), "server-chat".into(), true, cx)
+        let (key, server) = seed_server_chat(&root, cx);
+        let held = hold_engine(&server, cx);
+        root.update(cx, |root, cx| {
+            let on = root.row_computer(&key, cx).unwrap();
+            root.set_chat_archived(&on, "server-chat".into(), true, cx)
         });
         cx.run_until_parked();
-        server.update(cx, |server, cx| {
-            server
-                .state
-                .update(cx, |state, _| state.runtime_generation += 1)
-        });
+        server.update(cx, |state, _| state.runtime_generation += 1);
         root.update(cx, |root, cx| {
             root.undo_sidebar_change(cx);
         });
-        server.read_with(cx, |server, cx| {
-            assert!(server.state.read(cx).chat_is_archived("server-chat"))
+        server.read_with(cx, |state, _| {
+            assert!(state.chat_is_archived("server-chat"))
         });
         drop(held);
         _runtime.block_on(tokio::time::sleep(Duration::from_millis(20)));
         cx.run_until_parked();
     }
 
-    fn hold_server_engine(
-        server: &Entity<Shell>,
+    /// Give a computer's state an engine that records every request.
+    fn hold_engine(
+        state: &Entity<AppState>,
         cx: &mut gpui::VisualTestContext,
     ) -> (
         tokio::sync::mpsc::Receiver<String>,
@@ -2653,16 +2495,29 @@ mod tests {
         let (reply, receive) = tokio::sync::mpsc::channel(256);
         let engine =
             crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, receive));
-        server.update(cx, |server, cx| {
-            server._state_observation = cx.observe(&server.state, |_, _, _| {});
-            server.state.update(cx, |state, cx| {
-                state.set_test_engine(engine);
-                state.connection = ConnectionStatus::Ready;
-                state.workspace_scope = Some(WorkspaceScope::Local);
-                cx.notify();
-            });
+        state.update(cx, |state, cx| {
+            state.set_test_engine(engine);
+            state.connection = ConnectionStatus::Ready;
+            state.workspace_scope = Some(WorkspaceScope::Local);
+            cx.notify();
         });
         (requests, reply)
+    }
+
+    /// [`hold_engine`] for this computer, whose own runtime upkeep the test
+    /// leaves out.
+    fn hold_root_engine(
+        root: &Entity<Shell>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> (
+        tokio::sync::mpsc::Receiver<String>,
+        tokio::sync::mpsc::Sender<String>,
+    ) {
+        let state = root.update(cx, |root, cx| {
+            root._state_observation = cx.observe(&root.state, |_, _, _| {});
+            root.state.clone()
+        });
+        hold_engine(&state, cx)
     }
 
     struct PendingCloud;
@@ -2685,32 +2540,53 @@ mod tests {
             .collect()
     }
 
+    /// Run until settled, answering every `Mutate` (a new chat's
+    /// `createChat` waits on it), and return every request sent.
+    fn settle_answering(
+        requests: &mut tokio::sync::mpsc::Receiver<String>,
+        reply: &tokio::sync::mpsc::Sender<String>,
+        runtime: &tokio::runtime::Runtime,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Vec<serde_json::Value> {
+        let mut all = Vec::new();
+        for _ in 0..8 {
+            runtime.block_on(tokio::time::sleep(Duration::from_millis(5)));
+            settings_redraw(cx);
+            let frames = drain(requests);
+            for frame in &frames {
+                if frame["method"] == "Mutate" {
+                    let _ = reply
+                        .try_send(serde_json::json!({"id": frame["id"], "ok": null}).to_string());
+                }
+            }
+            all.extend(frames);
+        }
+        all
+    }
+
+    fn mentions(frames: &[serde_json::Value], text: &str) -> bool {
+        frames.iter().any(|frame| frame.to_string().contains(text))
+    }
+
     /// A Zapper row the root draws for another computer opens its chat on
-    /// that computer, bringing it to the front, never on this computer.
+    /// that computer, never on this computer.
     #[gpui::test]
     fn zapper_rows_act_on_their_own_computer(cx: &mut TestAppContext) {
         let (_dir, root, server, cx) = composer_menu_fixture(cx);
-        seed_server_chat(&server, cx);
-        server.update(cx, |server, cx| server.open_new_session(None, cx));
         root.update(cx, |root, cx| {
-            root.computers.set_focus(None);
             root.open_zapper_chat_on("server", "server-chat".into(), cx);
         });
         settings_redraw(cx);
+        assert_eq!(
+            front(&root, cx),
+            Some(ChatRef::new("server", "server-chat"))
+        );
+        server.read_with(cx, |state, _| {
+            assert_eq!(state.selected_chat.as_deref(), Some("server-chat"))
+        });
         root.read_with(cx, |root, cx| {
-            assert_eq!(root.computers.focus(), Some(1));
-            assert_eq!(
-                root.computers.remote()[1]
-                    .state
-                    .read(cx)
-                    .selected_chat
-                    .as_deref(),
-                Some("server-chat")
-            );
-            assert_ne!(
-                root.state.read(cx).selected_chat.as_deref(),
-                Some("server-chat")
-            );
+            assert!(root.state.read(cx).selected_chat.is_none());
+            assert_eq!(root.zapper_state(cx), server);
         });
     }
 
@@ -2725,55 +2601,19 @@ mod tests {
         let _entered = runtime.enter();
         cx.update(gpui_tokio::init);
         let (_dir, root, server, cx) = composer_menu_fixture(cx);
-        seed_server_chat(&server, cx);
-        let (mut on_server, _server_replies) = hold_server_engine(&server, cx);
-        let (mut on_root, _root_replies) = hold_server_engine(&root, cx);
+        let (mut on_server, _server_replies) = hold_engine(&server, cx);
+        let (mut on_root, _root_replies) = hold_root_engine(&root, cx);
         settings_redraw(cx);
         drain(&mut on_server);
         drain(&mut on_root);
-        let mentions_chat = |frames: &[serde_json::Value]| {
-            frames
-                .iter()
-                .any(|frame| frame.to_string().contains("server-chat"))
-        };
 
-        // Open: the row's computer comes to the front at that chat.
-        cx.update(|_, cx| {
-            root.update(cx, |root, cx| {
-                root.open_computer_chat(
-                    ComputerRow {
-                        computer: "server".into(),
-                        row: RowId::Chat("server-chat".into()),
-                    },
-                    cx,
-                )
-            })
-        });
-        settings_redraw(cx);
-        root.read_with(cx, |root, cx| {
-            assert_eq!(root.computers.focus(), Some(1));
-            assert_eq!(
-                root.computers.remote()[1]
-                    .state
-                    .read(cx)
-                    .selected_chat
-                    .as_deref(),
-                Some("server-chat")
-            );
-            assert_ne!(
-                root.state.read(cx).selected_chat.as_deref(),
-                Some("server-chat")
-            );
-        });
+        open_on(&root, "server", "server-chat", cx);
+        assert_eq!(selections(&root, cx), ["server"]);
 
         // Rename, pin and archive, as the root's row and menu send them.
-        server.update(cx, |server, cx| {
-            server
-                .state
-                .update(cx, |state, _| state.sidebar_preferences.synced = true)
-        });
+        server.update(cx, |state, _| state.sidebar_preferences.synced = true);
         root.update(cx, |root, cx| {
-            let on = root.row_computer("server").expect("the server's rows");
+            let on = root.row_computer("server", cx).expect("the server's rows");
             assert!(!on.is_local());
             root.mutate(
                 &on,
@@ -2791,15 +2631,13 @@ mod tests {
             .collect();
         assert!(ops.contains(&"renameChat"), "{sent:?}");
         assert!(ops.contains(&"setChatArchived"), "{sent:?}");
-        assert!(mentions_chat(&sent));
+        assert!(mentions(&sent, "server-chat"));
         assert!(
-            !mentions_chat(&drain(&mut on_root)),
+            !mentions(&drain(&mut on_root), "server-chat"),
             "nothing about the other computer's chat reaches this computer"
         );
-        // A local profile keeps pins in this app's settings: the pin is the
-        // server's, under its own profile, never this computer's.
         root.read_with(cx, |root, cx| {
-            let on = root.row_computer("server").unwrap();
+            let on = root.row_computer("server", cx).unwrap();
             let profile = root.active_sidebar_pin_profile_key(&on, cx).unwrap();
             assert_eq!(profile, "local:computer:server");
             assert!(
@@ -2814,18 +2652,18 @@ mod tests {
         });
 
         // A side panel on that chat reads through its computer too.
-        cx.update(|window, cx| {
-            server.update(cx, |server, cx| server.toggle_files_panel(window, cx))
-        });
+        open_on(&root, "server", "server-chat", cx);
+        cx.update(|window, cx| root.update(cx, |root, cx| root.toggle_files_panel(window, cx)));
         settings_redraw(cx);
         let _ = drain(&mut on_server);
-        assert!(!mentions_chat(&drain(&mut on_root)));
+        assert!(!mentions(&drain(&mut on_root), "server-chat"));
     }
 
-    /// Moving the chat in front between computers keeps each computer's
-    /// own tabs and side panels as they were.
+    /// Panels belong to the chat in front, in the one chat area: each chat
+    /// (on whichever computer) keeps its own as the front moves between
+    /// computers.
     #[gpui::test]
-    fn switching_computers_keeps_each_ones_panels(cx: &mut TestAppContext) {
+    fn each_chats_panels_stay_with_it_across_computers(cx: &mut TestAppContext) {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -2833,62 +2671,360 @@ mod tests {
         let _entered = runtime.enter();
         cx.update(gpui_tokio::init);
         let (_dir, root, server, cx) = composer_menu_fixture(cx);
-        seed_server_chat(&server, cx);
-        let (_on_server, _server_replies) = hold_server_engine(&server, cx);
-        let open_server = |cx: &mut gpui::VisualTestContext| {
-            root.update(cx, |root, cx| {
-                root.open_computer_chat(
-                    ComputerRow {
-                        computer: "server".into(),
-                        row: RowId::Chat("server-chat".into()),
-                    },
-                    cx,
-                )
-            });
-            settings_redraw(cx);
+        let (_on_server, _server_replies) = hold_engine(&server, cx);
+        open_on(&root, "local", "local-chat", cx);
+        let shown = |cx: &mut gpui::VisualTestContext| {
+            root.read_with(cx, |root, cx| root.files_tab_shown(cx))
         };
-        open_server(cx);
-        cx.update(|window, cx| {
-            server.update(cx, |server, cx| server.toggle_files_panel(window, cx))
+        let local_before = shown(cx);
+        open_on(&root, "server", "server-chat", cx);
+        cx.update(|window, cx| root.update(cx, |root, cx| root.toggle_files_panel(window, cx)));
+        settings_redraw(cx);
+        assert!(shown(cx));
+        open_on(&root, "local", "local-chat", cx);
+        assert_eq!(shown(cx), local_before);
+        open_on(&root, "server", "server-chat", cx);
+        assert!(shown(cx), "the server chat's panel is as it was");
+        assert_eq!(selections(&root, cx), ["server"]);
+    }
+
+    /// A message written in another computer's chat is sent to that
+    /// computer's engine, never this computer's.
+    #[gpui::test]
+    fn a_send_in_another_computers_chat_goes_to_that_computers_engine(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        cx.update(gpui_tokio::init);
+        let (_dir, root, server, cx) = composer_menu_fixture(cx);
+        let (mut on_server, _server_replies) = hold_engine(&server, cx);
+        let (mut on_root, _root_replies) = hold_root_engine(&root, cx);
+        open_on(&root, "server", "server-chat", cx);
+        server.update(cx, |state, cx| {
+            state.confirm_configuration_for_test();
+            cx.notify();
         });
         settings_redraw(cx);
-        let shown = |shell: &Entity<Shell>, cx: &mut gpui::VisualTestContext| {
-            shell.read_with(cx, |shell, cx| shell.files_tab_shown(cx))
-        };
-        assert!(shown(&server, cx));
-        let root_before = shown(&root, cx);
+        drain(&mut on_server);
+        drain(&mut on_root);
+        let composer = root.read_with(cx, |root, cx| root.chat(cx).composer.clone());
+        assert_eq!(composer.read_with(cx, |c, _| c.state_entity()), server);
+        set_prompt(&composer, "relay this to the server", cx);
+        composer.update(cx, |composer, cx| composer.submit_for_test(cx));
+        settings_redraw(cx);
+        let sent = drain(&mut on_server);
+        assert!(mentions(&sent, "relay this to the server"), "{sent:?}");
+        assert!(mentions(&sent, "server-chat"), "{sent:?}");
+        assert!(
+            !mentions(&drain(&mut on_root), "relay this to the server"),
+            "this computer's engine never sees it"
+        );
+    }
 
-        // This computer in front: the server keeps its panel, and this
-        // computer's panels are as they were.
-        root.update(cx, |root, cx| {
-            let on = root.own_rows();
-            root.focus_row_computer(&on, cx);
+    /// Another computer offline: its chat's transcript stays readable, Send
+    /// holds the message, and it goes to that computer once it is back.
+    #[gpui::test]
+    fn a_held_send_in_an_offline_computers_chat_sends_when_it_is_back(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        cx.update(gpui_tokio::init);
+        let (_dir, root, server, cx) = composer_menu_fixture(cx);
+        let (mut on_server, _server_replies) = hold_engine(&server, cx);
+        let (mut on_root, _root_replies) = hold_root_engine(&root, cx);
+        open_on(&root, "server", "server-chat", cx);
+        server.update(cx, |state, cx| {
+            state.show_cached_transcript(vec![zuse_doc::SessionMessageEntry {
+                duration_ms: None,
+                id: "cached".into(),
+                role: zuse_doc::MessageRole::Assistant,
+                created_at: 0,
+                device_id: "server".into(),
+                status: None,
+                continuation_of: None,
+                parts: vec![zuse_doc::MessagePart::Text {
+                    id: "t".into(),
+                    text: "What it last said".into(),
+                }],
+            }]);
+            state.reset_configuration_transport();
+            state.remote_reconnecting = true;
+            cx.notify();
         });
         settings_redraw(cx);
-        root.read_with(cx, |root, _| assert_eq!(root.computers.focus(), None));
-        assert!(shown(&server, cx));
-        assert_eq!(shown(&root, cx), root_before);
-
-        // And back.
-        open_server(cx);
-        root.read_with(cx, |root, _| assert_eq!(root.computers.focus(), Some(1)));
-        assert!(shown(&server, cx));
-        assert_eq!(shown(&root, cx), root_before);
-        server.read_with(cx, |server, cx| {
+        drain(&mut on_server);
+        let composer = root.read_with(cx, |root, cx| root.chat(cx).composer.clone());
+        set_prompt(&composer, "send when you are back", cx);
+        composer.update(cx, |composer, cx| composer.submit_for_test(cx));
+        settings_redraw(cx);
+        composer.read_with(cx, |composer, cx| {
             assert_eq!(
-                server.state.read(cx).selected_chat.as_deref(),
-                Some("server-chat")
+                composer
+                    .pending_held_send(cx)
+                    .map(|held| held.text.as_str()),
+                Some("send when you are back")
             );
+        });
+        server.read_with(cx, |state, _| {
+            assert!(!state.transcript.is_empty(), "the cached transcript stays")
+        });
+        assert!(!mentions(&drain(&mut on_server), "send when you are back"));
+
+        server.update(cx, |state, cx| {
+            state.remote_reconnecting = false;
+            state.confirm_configuration_for_test();
+            cx.notify();
+        });
+        settings_redraw(cx);
+        assert!(mentions(&drain(&mut on_server), "send when you are back"));
+        assert!(!mentions(&drain(&mut on_root), "send when you are back"));
+    }
+
+    /// A new chat on this computer, with another computer registered,
+    /// starts on this computer's engine.
+    #[gpui::test]
+    fn a_new_local_chat_with_another_computer_registered_starts_here(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        cx.update(gpui_tokio::init);
+        let (_dir, root, server, cx) = composer_menu_fixture(cx);
+        let (mut on_server, _server_replies) = hold_engine(&server, cx);
+        let (mut on_root, root_replies) = hold_root_engine(&root, cx);
+        // A chat on the other computer was in front before.
+        open_on(&root, "server", "server-chat", cx);
+        cx.update(|_, cx| {
+            root.update(cx, |root, cx| {
+                assert!(root.bind_computer(crate::computers::LOCAL, cx));
+                root.open_new_session(Some("project".into()), cx);
+            })
+        });
+        settings_redraw(cx);
+        drain(&mut on_server);
+        drain(&mut on_root);
+        let composer = root.read_with(cx, |root, cx| root.chat(cx).composer.clone());
+        let local = root.read_with(cx, |root, _| root.state.clone());
+        assert_eq!(composer.read_with(cx, |c, _| c.state_entity()), local);
+        assert_eq!(
+            local.read_with(cx, |state, _| state.effective_device_id()),
+            Some("local".into())
+        );
+        local.update(cx, |state, cx| {
+            state.confirm_configuration_for_test();
+            cx.notify();
+        });
+        set_prompt(&composer, "start here please", cx);
+        composer.update(cx, |composer, cx| composer.submit_for_test(cx));
+        let sent = settle_answering(&mut on_root, &root_replies, &runtime, cx);
+        assert!(
+            sent.iter()
+                .any(|frame| frame["params"]["op"] == "createChat"),
+            "{sent:?}"
+        );
+        assert!(mentions(&sent, "start here please"), "{sent:?}");
+        assert!(!mentions(&drain(&mut on_server), "start here please"));
+    }
+
+    /// A new chat's target is always the computer it is created on: the
+    /// saved new-chat picks (this computer's device and project) never
+    /// carry over to another computer's canvas.
+    #[gpui::test]
+    fn a_new_chats_target_matches_its_computer(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        cx.update(gpui_tokio::init);
+        let (dir, root, server, cx) = composer_menu_fixture(cx);
+        crate::settings::composer::ComposerDefaults {
+            device: Some("local".into()),
+            project: Some("project".into()),
+            ..Default::default()
+        }
+        .save(dir.path())
+        .unwrap();
+        let (mut on_server, server_replies) = hold_engine(&server, cx);
+        let (mut on_root, _root_replies) = hold_root_engine(&root, cx);
+        server.update(cx, |state, _| state.data_dir = Some(dir.path().into()));
+        cx.update(|_, cx| {
+            root.update(cx, |root, cx| {
+                assert!(root.bind_computer("server", cx));
+                root.open_new_session(None, cx);
+            })
+        });
+        settings_redraw(cx);
+        server.read_with(cx, |state, _| {
+            assert_eq!(state.effective_device_id(), Some("server".into()));
+            assert!(
+                state
+                    .selected_space_row()
+                    .is_none_or(|space| space.device_id == "server")
+            );
+        });
+        drain(&mut on_server);
+        drain(&mut on_root);
+        let composer = root.read_with(cx, |root, cx| root.chat(cx).composer.clone());
+        assert_eq!(composer.read_with(cx, |c, _| c.state_entity()), server);
+        server.update(cx, |state, cx| {
+            state.confirm_configuration_for_test();
+            cx.notify();
+        });
+        set_prompt(&composer, "a new chat over there", cx);
+        composer.update(cx, |composer, cx| composer.submit_for_test(cx));
+        let sent = settle_answering(&mut on_server, &server_replies, &runtime, cx);
+        assert!(!mentions(&drain(&mut on_root), "a new chat over there"));
+        assert!(mentions(&sent, "a new chat over there"), "{sent:?}");
+        assert!(
+            sent.iter()
+                .any(|frame| frame["params"]["op"] == "createChat"
+                    && frame["params"]["deviceId"] == "server"),
+            "the new chat is created on the server's own device: {sent:?}"
+        );
+        assert!(
+            !sent.iter().any(|frame| {
+                let text = frame.to_string();
+                text.contains("a new chat over there") && text.contains("\"local\"")
+            }),
+            "never targets this computer's device: {sent:?}"
+        );
+    }
+
+    /// The chat saved in front on another computer (by a build that saved
+    /// it as `active` and that computer's selection) opens again in the one
+    /// chat area, with its cached transcript while the computer is offline.
+    #[gpui::test]
+    fn a_saved_front_chat_on_another_computer_is_restored(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        cx.update(|cx| gpui_tokio::init_from_handle(cx, runtime.handle().clone()));
+        init_app(dir.path(), cx);
+        let authority = zuse_remote::authority::Authority::open(dir.path()).unwrap();
+        let (_, invitation) = authority.create("Desk").unwrap();
+        let link = zuse_remote::PairedTarget::new("http://127.0.0.1:1", invitation)
+            .unwrap()
+            .export_link()
+            .unwrap();
+        let chat = serde_json::json!({
+            "id": "desk-chat", "title": "Desk thread", "deviceId": "desk",
+            "archived": false, "createdAt": Utc::now()
+        });
+        // An older build's file: no `front`, the computer in front as
+        // `active` and its own selection in its snapshot.
+        let old = serde_json::json!({
+            "version": 1,
+            "active": "desk",
+            "computers": [{
+                "key": "desk",
+                "label": "Desk",
+                "recipe": {"kind": "paired", "link": link},
+                "snapshot": {"device": "desk", "spaces": [], "chats": [chat], "selected": "desk-chat"}
+            }]
+        });
+        crate::computers::saved::write(dir.path(), &serde_json::to_vec(&old).unwrap()).unwrap();
+        let cached = zuse_doc::SessionMessageEntry {
+            duration_ms: None,
+            id: "cached".into(),
+            role: zuse_doc::MessageRole::Assistant,
+            created_at: 0,
+            device_id: "desk".into(),
+            status: None,
+            continuation_of: None,
+            parts: vec![zuse_doc::MessagePart::Text {
+                id: "t".into(),
+                text: "What it last said".into(),
+            }],
+        };
+        crate::computers::saved::write_transcript(
+            dir.path(),
+            "desk",
+            &crate::computers::saved::CachedChat {
+                chat: "desk-chat".into(),
+                entries: vec![cached],
+            },
+        )
+        .unwrap();
+        let boot = test_boot(dir.path());
+        let window = cx.add_window(|_, cx| {
+            let state = cx.new(|_| AppState::new());
+            let mut shell = Shell::new(state, boot, cx);
+            seed_computer(&mut shell, "local", cx);
+            shell
+        });
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let root = window.root(&mut cx).unwrap();
+        settings_redraw(&mut cx);
+        assert_eq!(workspace_keys(&root, &mut cx), ["desk"]);
+        assert_eq!(
+            front(&root, &mut cx),
+            Some(ChatRef::new("desk", "desk-chat"))
+        );
+        assert_eq!(selections(&root, &mut cx), ["desk"]);
+        let desk = remote_state(&root, "desk", &mut cx);
+        desk.read_with(&cx, |state, _| {
+            assert!(
+                state.transcript.iter().any(|entry| entry.id == "cached"),
+                "the cached transcript reads while it is offline"
+            );
+        });
+        // Saved again, the window's front is written with its computer.
+        root.update(&mut cx, |root, cx| {
+            let front = root.front_chat(cx);
+            let saved: crate::computers::saved::Saved =
+                serde_json::from_slice(&root.computers.encode(front, cx).unwrap()).unwrap();
+            assert_eq!(saved.front, Some(ChatRef::new("desk", "desk-chat")));
+            assert_eq!(saved.active.as_deref(), Some("desk"));
         });
     }
 
+    struct TwoShells(Entity<Shell>, Entity<Shell>);
+    impl Render for TwoShells {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(self.0.clone())
+                .child(self.1.clone())
+        }
+    }
+
+    /// A window draws exactly one shell: with another computer connected
+    /// it still draws one, and a second shell in the same window is caught.
     #[gpui::test]
-    fn a_cloud_chat_draft_blocks_removing_its_computer(cx: &mut TestAppContext) {
+    #[should_panic(expected = "a second Shell drew in one window")]
+    fn a_window_draws_exactly_one_shell(cx: &mut TestAppContext) {
+        let (_dir, _root, _server, cx) = composer_menu_fixture(cx);
+        settings_redraw(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let boot = test_boot(dir.path());
+        cx.update(|window, cx| {
+            window.replace_root(cx, |_, cx| {
+                let shell = |cx: &mut Context<TwoShells>| {
+                    cx.new(|cx| Shell::new(cx.new(|_| AppState::new()), boot.clone(), cx))
+                };
+                TwoShells(shell(cx), shell(cx))
+            });
+        });
+        settings_redraw(cx);
+    }
+
+    /// Cloud chats run through this computer: a cloud chat's draft never
+    /// keeps another computer from being removed.
+    #[gpui::test]
+    fn a_cloud_chat_draft_never_blocks_removing_another_computer(cx: &mut TestAppContext) {
         let (_dir, runtime, _, root, mut cx) = saved_computers_fixture(cx);
         let cx = &mut cx;
-        let server = root.read_with(cx, |root, _| root.computers.remote()[1].surface.clone());
         let _entered = runtime.enter();
-        let view = server.update(cx, |server, cx| {
+        let view = root.update(cx, |root, cx| {
             let target = crate::state::CloudTarget {
                 controller: crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
                     std::sync::Arc::new(PendingCloud),
@@ -2898,7 +3034,7 @@ mod tests {
                 workspace: "task".into(),
                 initial_session: "session".into(),
             };
-            let boot = server.boot.clone();
+            let boot = root.boot.clone();
             let view = cx.new(|cx| {
                 crate::shell::cloud_conversation::CloudConversation::new(
                     target,
@@ -2908,14 +3044,11 @@ mod tests {
                     cx,
                 )
             });
-            server.retain_cloud_tab(&view, cx);
+            root.retain_cloud_tab(&view, cx);
             view
         });
         let cloud_composer = view.read_with(cx, |view, _| view.composer.clone());
         set_prompt(&cloud_composer, "Cloud draft", cx);
-        assert_eq!(prompt(&server, cx), "");
-        removing_server_is_blocked(&root, cx);
-        set_prompt(&cloud_composer, "", cx);
         removing_server_succeeds(&root, cx);
     }
 }

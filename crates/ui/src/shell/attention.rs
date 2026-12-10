@@ -437,7 +437,7 @@ impl Shell {
                         cx.stop_propagation();
                         this.close_chat_menu(cx);
                         this.close_zapper_menu(cx);
-                        let Some(on) = &this.row_computer(&computer) else {
+                        let Some(on) = &this.row_computer(&computer, cx) else {
                             return;
                         };
                         let target = target.clone();
@@ -586,7 +586,7 @@ impl Shell {
         let Some(on) = self
             .snooze_dialog
             .as_ref()
-            .and_then(|dialog| self.row_computer(&dialog.computer))
+            .and_then(|dialog| self.row_computer(&dialog.computer, cx))
         else {
             self.snooze_dialog = None;
             cx.notify();

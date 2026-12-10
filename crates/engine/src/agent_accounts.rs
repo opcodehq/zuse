@@ -775,6 +775,29 @@ struct Inner {
     logins: Mutex<login_status::LoginCache>,
 }
 
+/// `user_id` has a login slot saved in its isolated store.
+fn has_personal_logins(root: &Path, user_id: &str) -> bool {
+    let isolated = AgentAccountsConfig::for_user(root, user_id).root_dir();
+    std::fs::read_dir(&isolated)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().is_dir())
+        .any(|entry| {
+            std::fs::read_dir(entry.path())
+                .ok()
+                .into_iter()
+                .flatten()
+                .filter_map(Result::ok)
+                .any(|file| {
+                    file.path()
+                        .extension()
+                        .is_some_and(|extension| extension == "json")
+                })
+        })
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -870,6 +893,17 @@ impl AgentAccounts {
         });
         Ok(Some(entry.clone()))
     }
+    /// The signed-in account saved logins of its own, apart from this
+    /// computer's device logins. Its runs use those.
+    pub(crate) fn account_has_own_logins(&self) -> bool {
+        self.personal.as_ref().is_some_and(|personal| {
+            personal
+                .account
+                .status()
+                .user
+                .is_some_and(|user| has_personal_logins(&personal.root, &user.id))
+        })
+    }
     /// Explicitly associate historical device logins with one General account.
     /// A second account cannot claim or silently inherit them.
     pub fn adopt_legacy_accounts(&self) -> Result<(), EngineError> {
@@ -889,26 +923,7 @@ impl AgentAccounts {
         }
         // Import must not hide or overwrite personal logins already created in
         // the isolated store. A later merge workflow can reconcile both sets.
-        let isolated = AgentAccountsConfig::for_user(&personal.root, &user.id).root_dir();
-        if std::fs::read_dir(&isolated)
-            .ok()
-            .into_iter()
-            .flatten()
-            .filter_map(Result::ok)
-            .filter(|entry| entry.path().is_dir())
-            .any(|entry| {
-                std::fs::read_dir(entry.path())
-                    .ok()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Result::ok)
-                    .any(|file| {
-                        file.path()
-                            .extension()
-                            .is_some_and(|extension| extension == "json")
-                    })
-            })
-        {
+        if has_personal_logins(&personal.root, &user.id) {
             return Err(EngineError::Other("Personal logins already exist. Importing device logins requires an explicit merge; your existing logins were left unchanged.".into()));
         }
         let staged = stage_file_atomic(&path, value.as_bytes(), true)?;

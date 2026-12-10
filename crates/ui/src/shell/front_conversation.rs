@@ -1,8 +1,10 @@
-//! The conversation in front of the chat area: a local chat, a cloud
-//! conversation, the new-chat canvas, or a new cloud chat still being
-//! created. Every navigation goes through [`Shell::show_front`], the one
-//! writer of the local selection, the cloud view and what the shell listens
-//! to on it, the active chat and its panel key, and the history entry.
+//! The conversation in front of the chat area: a chat on the computer in
+//! front (this one or another), a cloud conversation, the new-chat canvas, or
+//! a new cloud chat still being created. Every navigation goes through
+//! [`Shell::show_front`], the one writer of the selection, the cloud view and
+//! what the shell listens to on it, the active chat and its panel key, and
+//! the history entry. Which computer is in front is set first with
+//! [`ChatSurface::bind_computer`]; only that computer has a selected chat.
 use super::cloud_conversation::{CloudConversation, CloudConversationEvent};
 use super::*;
 use crate::state::CloudTarget;
@@ -14,8 +16,8 @@ pub(super) enum Front {
     /// The canvas of a new cloud chat still being created. The caller puts
     /// back its project, device and space.
     Launch,
-    /// A local chat, recorded in history.
-    Local(String),
+    /// A chat on the computer in front, recorded in history.
+    Chat(String),
     /// A cloud conversation.
     Cloud(Entity<CloudConversation>),
 }
@@ -54,28 +56,27 @@ impl ChatSurface {
     ///
     /// | to | cloud view | local selection | active chat | history |
     /// |---|---|---|---|---|
-    /// | `Local(id)` | none | `id` | follows the selection | `id` |
+    /// | `Chat(id)` | none | `id` | follows the selection | `id` |
     /// | `Canvas` | none | none | follows the selection | canvas |
     /// | `Launch` | none | none | cleared | unchanged |
     /// | `Cloud(view)` | `view`, listened to | none | its session, panels restored | unchanged |
+    ///
+    /// A cloud conversation runs through this computer, so it brings this
+    /// computer in front first.
     pub(super) fn show_front(&mut self, front: Front, cx: &mut Context<Self>) {
-        // This computer's own chat, canvas or cloud chat takes the main pane
-        // from another computer's.
+        if matches!(front, Front::Cloud(_) | Front::Launch) {
+            self.bind_local(cx);
+        }
         let history = match &front {
-            Front::Local(id) => Some(NavEntry::Chat(id.clone())),
+            Front::Chat(id) => Some(self.nav_entry(id)),
             Front::Canvas => Some(NavEntry::Chat(String::new())),
             Front::Launch | Front::Cloud(_) => None,
         };
-        self.defer_root(cx, move |shell, _| {
-            if shell.sidebar_owner.is_none() && shell.computers.focus().is_some() {
-                shell.computers.set_focus(None);
-            }
-            if let Some(entry) = history {
-                shell.nav.push(entry);
-            }
-        });
+        if let Some(entry) = history {
+            self.defer_root(cx, move |shell, _| shell.nav.push(entry));
+        }
         let selection = match front {
-            Front::Local(id) => {
+            Front::Chat(id) => {
                 self.chat.front = FrontConversation::default();
                 Some(id)
             }
@@ -110,6 +111,19 @@ impl ChatSurface {
             state.select_chat(selection, cx);
             cx.notify();
         });
+    }
+
+    /// The history entry for chat `id` on the computer in front (the canvas
+    /// for an empty id).
+    pub(super) fn nav_entry(&self, id: &str) -> NavEntry {
+        if id.is_empty() || self.computer_key == crate::computers::LOCAL {
+            NavEntry::Chat(id.to_owned())
+        } else {
+            NavEntry::ComputerChat(crate::computers::ChatRef::new(
+                self.computer_key.clone(),
+                id,
+            ))
+        }
     }
 
     /// The account changed under the cloud conversation in front: it goes
@@ -227,7 +241,7 @@ impl ChatSurface {
         // zuse's `/` route redirected into the last-used chat, leaving no
         // dead Back target. Walking history lands here too, but the
         // destination already equals `current()`, so the push dedups.
-        let entry = NavEntry::Chat(self.chat.active_chat.clone());
+        let entry = self.nav_entry(&self.chat.active_chat);
         self.defer_root(cx, move |shell, _| {
             if matches!(shell.route, Route::Chat) {
                 if shell.nav.len() == 1 && *shell.nav.current() == NavEntry::Chat(String::new()) {
@@ -334,7 +348,7 @@ impl ChatSurface {
                 }
                 CloudConversationEvent::RefreshOpenTargets => this.refresh_open_targets(cx),
                 CloudConversationEvent::OpenLocalChat(chat_id) => {
-                    this.show_front(Front::Local(chat_id.clone()), cx)
+                    this.show_front(Front::Chat(chat_id.clone()), cx)
                 }
                 CloudConversationEvent::OpenSubagent {
                     chat_id,

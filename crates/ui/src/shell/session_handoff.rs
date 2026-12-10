@@ -326,7 +326,7 @@ impl ChatSurface {
                     .tip("Continued in a new chat on this device")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.close_session_info_overlay(cx);
-                        this.show_front(front_conversation::Front::Local(back.clone()), cx);
+                        this.show_front(front_conversation::Front::Chat(back.clone()), cx);
                     }))
                     .child(popover::picker_icon_slot(row_glyph(icons::LAPTOP, theme)))
                     .child(div().flex_1().min_w_0().truncate().child("Moved back"))
@@ -733,7 +733,7 @@ impl ChatSurface {
                                     let from = shell.moved_tab_key(&chat_id, cx);
                                     shell.replace_moved_tab(&from, tab);
                                 });
-                                this.show_front(front_conversation::Front::Local(local), cx);
+                                this.show_front(front_conversation::Front::Chat(local), cx);
                             }
                         } else if let Some(workspace) = done.workspace_id {
                             let (chat_id, tab) = (chat_id.clone(), RowId::cloud_key(&workspace));

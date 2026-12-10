@@ -170,13 +170,10 @@ impl Shell {
     }
 
     /// Cloud chats are this computer's: they list once, from this computer's
-    /// shell, never again under each connected desktop. Another computer's
-    /// shell lists none. Shells that read one catalog otherwise (a cloud
-    /// window beside the main one) leave it to one of them.
+    /// shell, never again under each connected desktop. Shells that read one
+    /// catalog otherwise (a cloud window beside the main one) leave it to one
+    /// of them.
     pub(super) fn lists_cloud_catalog(&self, cx: &App) -> bool {
-        if self.sidebar_owner.is_some() {
-            return false;
-        }
         self.state
             .read(cx)
             .cloud_catalog_lister(cx)

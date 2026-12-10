@@ -507,7 +507,7 @@ impl Shell {
             .slack_links
             .computer
             .as_deref()
-            .and_then(|key| self.row_computer(key))
+            .and_then(|key| self.row_computer(key, cx))
             .map_or_else(|| self.state.clone(), |on| on.state);
         let engine = crate::computers::serving_engine(state.read(cx), cx);
         let unavailable = tr(cx, msg::shell::slack_link_unavailable);
@@ -669,7 +669,7 @@ impl Shell {
                 .menu
                 .as_open()
                 .and_then(|(computer, zapper_id, _)| {
-                    self.row_computer(computer)?
+                    self.row_computer(computer, cx)?
                         .state
                         .read(cx)
                         .zappers

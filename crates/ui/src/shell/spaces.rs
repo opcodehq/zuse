@@ -1516,17 +1516,7 @@ impl Shell {
         self.settings.space_filter = filter.clone();
         self.close_spaces_menu(cx);
         self.schedule_save(cx);
-        let catalog = self.sidebar_project_spaces(cx);
-        if let Some(index) = self.computers.focus() {
-            self.computers.remote()[index]
-                .surface
-                .clone()
-                .update(cx, |shell, cx| {
-                    shell.sidebar_project_catalog = catalog;
-                    shell.settings.space_filter = filter;
-                    shell.apply_canvas_project_filter(cx);
-                });
-        } else {
+        {
             self.apply_canvas_project_filter(cx);
         }
         if let Some(page) = self.pull_requests_page.as_ref() {
@@ -1545,12 +1535,14 @@ impl Shell {
         if self.sidebar_filter_space(&filter, cx).is_none() {
             return;
         }
-        self.state.update(cx, |state, _| state.no_project = false);
-        if let Some(id) = self.computer_project_filter(&self.own_rows(), Some(&filter), cx)
-            && self.state.read(cx).space_row(&id).is_some()
+        // The canvas in front is on the computer in front.
+        let front = self.front_state(cx);
+        front.update(cx, |state, _| state.no_project = false);
+        let on = self.row_computer(&self.front_key(cx), cx);
+        if let Some(id) = on.and_then(|on| self.computer_project_filter(&on, Some(&filter), cx))
+            && front.read(cx).space_row(&id).is_some()
         {
-            self.state
-                .update(cx, |state, cx| state.select_space(Some(id), cx));
+            front.update(cx, |state, cx| state.select_space(Some(id), cx));
         } else {
             self.route_filtered_canvas(cx);
         }
@@ -1805,7 +1797,7 @@ impl Shell {
         payload: &SidebarSessionDrag,
         cx: &App,
     ) -> bool {
-        let Some(on) = &self.row_computer(&payload.computer) else {
+        let Some(on) = &self.row_computer(&payload.computer, cx) else {
             return false;
         };
         if payload.filter != self.settings.space_filter
@@ -2196,7 +2188,7 @@ impl Shell {
         over: usize,
         cx: &mut Context<Self>,
     ) {
-        let Some(on) = self.row_computer(&payload.computer) else {
+        let Some(on) = self.row_computer(&payload.computer, cx) else {
             self.cancel_pinned_session_drag(cx);
             return;
         };
@@ -2399,7 +2391,7 @@ impl Shell {
         let Some(drag) = self.pinned_session_drag.as_ref() else {
             return true;
         };
-        let Some(on) = &self.row_computer(&drag.computer) else {
+        let Some(on) = &self.row_computer(&drag.computer, cx) else {
             return false;
         };
         if !self.pinned_open
@@ -3983,9 +3975,8 @@ impl Shell {
             })
             .filter(|drag| drag.payload.computer == on.key)
             .map(|drag| drag.payload.chat_id.clone());
-        let mut keep: HashSet<RowId> = state
-            .selected_chat_row()
-            .map(|chat| chat.thread_id().to_owned())
+        let mut keep: HashSet<RowId> = self
+            .front_thread_on(on, cx)
             .into_iter()
             .chain(drag)
             .chain(
@@ -4428,11 +4419,8 @@ impl Shell {
             }
         }
 
-        let selected = on
-            .state
-            .read(cx)
-            .selected_chat_row()
-            .map(|chat| chat.thread_id().to_owned());
+        // Only the window's chat in front reads as selected.
+        let selected = self.front_thread_on(on, cx);
         // Re-checked at render so the chips drop the FRAME a popover opens,
         // not on the next modifier event — the jumps are suppressed under it.
         let jump_hints = self.jump_hints && !self.overlay_owns_keyboard(cx);
@@ -4859,10 +4847,9 @@ impl Shell {
                         let computer = on.key.clone();
                         move |this, event: &gpui::ClickEvent, _, cx| {
                             cx.stop_propagation();
-                            let Some(on) = this.row_computer(&computer) else {
+                            let Some(on) = this.row_computer(&computer, cx) else {
                                 return;
                             };
-                            this.focus_row_computer(&on, cx);
                             this.space_menu_active = 0;
                             this.space_menu
                                 .open((on.key, project.clone(), event.position()));
@@ -5118,7 +5105,6 @@ impl Shell {
     }
 
     pub(super) fn open_add_space(&mut self, cx: &mut Context<Self>) {
-        self.activate_sidebar_computer(cx);
         self.open_project_setup(None, cx);
     }
 
@@ -6656,7 +6642,7 @@ impl Shell {
         };
         let name = dialog.input.read(cx).text().trim().to_string();
         if !name.is_empty()
-            && let Some(on) = &self.row_computer(&dialog.computer)
+            && let Some(on) = &self.row_computer(&dialog.computer, cx)
         {
             self.mutate(on, serde_json::json!({ "op": "renameSpace", "spaceId": dialog.space_id, "name": name }),
                 cx,
@@ -6751,7 +6737,7 @@ impl Shell {
                     )
                     .child(tr(cx, msg::chat::archived_chats_page_archived_chats))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(on) = this.row_computer(&archive_computer) {
+                        if let Some(on) = this.row_computer(&archive_computer, cx) {
                             this.open_project_archives(&on, archive_id.clone(), window, cx)
                         }
                     })),
@@ -6923,7 +6909,7 @@ impl Shell {
         }
 
         if let Some((computer, space_id)) = self.delete_space_confirm.clone()
-            && let Some(on) = self.row_computer(&computer)
+            && let Some(on) = self.row_computer(&computer, cx)
         {
             let (name, device, count) = {
                 let state = on.state.read(cx);

@@ -25,8 +25,10 @@ async function start() {
   for (let attempt = 0; attempt < 200; attempt++) {
     if (server.exitCode !== null) throw new Error(`Test engine exited with code ${server.exitCode}`);
     const port = output.match(/Open http:\/\/127\.0\.0\.1:(\d+)/)?.[1];
-    if (port) {
-      const discovery = JSON.parse(await readFile(discoveryFile, 'utf8'));
+    // Discovery can land just after the port is printed.
+    const discoveryText = port ? await readFile(discoveryFile, 'utf8').catch(() => null) : null;
+    if (discoveryText) {
+      const discovery = JSON.parse(discoveryText);
       endpoint = `ws://127.0.0.1:${port}/api/control`;
       api = createZuseClient({ endpoint, token: discovery.token });
       await api.info({ signal: AbortSignal.timeout(10000) });
