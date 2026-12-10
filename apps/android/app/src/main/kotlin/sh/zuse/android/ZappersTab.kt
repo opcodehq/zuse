@@ -453,7 +453,7 @@ private fun ZapperFirstRun(create: (ZapperStarter?) -> Unit) {
 
 /** Name a Zapper, pick its project and model, and give it a face. */
 @Composable
-private fun NewZapperSheet(
+internal fun NewZapperSheet(
     workspace: WorkspaceViewModel,
     starter: ZapperStarter?,
     onDismiss: () -> Unit,

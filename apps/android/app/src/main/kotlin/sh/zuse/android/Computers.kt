@@ -164,20 +164,8 @@ fun ComputersSheet(
         Column(
             Modifier.fillMaxWidth().heightIn(max = LocalConfiguration.current.screenHeightDp.dp * .92f)
         ) {
-            val title =
-                when {
-                    page == "list" -> "Computers"
-                    page == "add" -> "Add computer"
-                    page == "ssh" -> "Connect with SSH"
-                    page.startsWith("check:") -> "Check connection"
-                    page.startsWith("access:") -> "Phone access"
-                    page.startsWith("detail:") ->
-                        workspace.places.firstOrNull { it.first == page.removePrefix("detail:") }?.second
-                            ?: "Computer"
-                    else -> ""
-                }
             PaneHeader(
-                title,
+                computersTitle(workspace, page),
                 leading = {
                     if (stack.size > 1) SmallIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", ::back)
                 },
@@ -205,36 +193,60 @@ fun ComputersSheet(
                         .imePadding(),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    when {
-                        current == "list" ->
-                            ComputerList(
-                                workspace,
-                                onOpen = { go("detail:$it") },
-                                onAdd = { go("add") },
-                                onCloud = onCloud,
-                                onSignIn = { workspace.signIn(openUri) },
-                            )
-                        current == "add" -> AddComputer(workspace, onSsh = { go("ssh") }, onDone = onClose)
-                        current == "ssh" -> SshConnect(workspace, onDone = onClose)
-                        current.startsWith("detail:") ->
-                            ComputerDetail(
-                                workspace,
-                                current.removePrefix("detail:"),
-                                onCheck = { go("check:$it") },
-                                onAccess = { go("access:$it") },
-                                onShowChats = onClose,
-                                onForgotten = ::back,
-                            )
-                        current.startsWith("check:") ->
-                            workspace.devices.firstOrNull { it.id == current.removePrefix("check:") }?.let {
-                                CheckConnection(workspace, it)
-                            }
-                        current.startsWith("access:") ->
-                            ComputerAccess(workspace, current.removePrefix("access:"))
-                    }
+                    ComputersPage(workspace, openUri, current, ::go, ::back, onCloud, onClose)
                 }
             }
         }
+    }
+}
+
+/** The title of a page in the computers stack. */
+internal fun computersTitle(workspace: WorkspaceViewModel, page: String): String =
+    when {
+        page == "list" -> "Computers"
+        page == "add" -> "Add computer"
+        page == "ssh" -> "Connect with SSH"
+        page.startsWith("check:") -> "Check connection"
+        page.startsWith("access:") -> "Phone access"
+        page.startsWith("detail:") ->
+            workspace.places.firstOrNull { it.first == page.removePrefix("detail:") }?.second ?: "Computer"
+        else -> ""
+    }
+
+/** One page of the computers stack: the list, adding one, or one computer and its checks. */
+@Composable
+internal fun ComputersPage(
+    workspace: WorkspaceViewModel,
+    openUri: (Uri) -> Unit,
+    current: String,
+    go: (String) -> Unit,
+    back: () -> Unit,
+    onCloud: () -> Unit,
+    onClose: () -> Unit,
+) {
+    when {
+        current == "list" ->
+            ComputerList(
+                workspace,
+                onOpen = { go("detail:$it") },
+                onAdd = { go("add") },
+                onCloud = onCloud,
+                onSignIn = { workspace.signIn(openUri) },
+            )
+        current == "add" -> AddComputer(workspace, onSsh = { go("ssh") }, onDone = onClose)
+        current == "ssh" -> SshConnect(workspace, onDone = onClose)
+        current.startsWith("detail:") ->
+            ComputerDetail(
+                workspace,
+                current.removePrefix("detail:"),
+                onCheck = { go("check:$it") },
+                onAccess = { go("access:$it") },
+                onShowChats = onClose,
+                onForgotten = back,
+            )
+        current.startsWith("check:") ->
+            workspace.devices.firstOrNull { it.id == current.removePrefix("check:") }?.let { CheckConnection(workspace, it) }
+        current.startsWith("access:") -> ComputerAccess(workspace, current.removePrefix("access:"))
     }
 }
 
