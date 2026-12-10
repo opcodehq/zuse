@@ -233,7 +233,7 @@ impl Socket {
         };
         let ready = futures::select_biased! {
             ready = ready_rx.fuse() => ready == Ok(true),
-            _ = super::connection::delay(5_000).fuse() => false,
+            _ = super::connection::delay(15_000).fuse() => false,
         };
         if !ready {
             return Err("Could not reach engine".into());
@@ -884,7 +884,7 @@ impl Socket {
         )
         .await?;
         owner.send(&serde_json::json!({"protocol":zuse_protocol::managed_connection::PROTOCOL,"connectToken":grant.connect_token}).to_string())?;
-        let first = futures::select_biased! {value=owner.raw().fuse()=>value?,_=super::connection::delay(10000).fuse()=>return Err("Account authentication timed out".into())};
+        let first = futures::select_biased! {value=owner.raw().fuse()=>value?,_=super::connection::delay(20_000).fuse()=>return Err("Account authentication timed out".into())};
         let Incoming::Text(first) = first else {
             return Err("Invalid account authentication response".into());
         };
@@ -923,7 +923,7 @@ impl Socket {
             }
             if account.pong.is_none() && now >= account.ping_at {
                 let nonce = uuid::Uuid::new_v4().to_string();
-                account.pong = Some((nonce.clone(), now + 10000.));
+                account.pong = Some((nonce.clone(), now + 20_000.));
                 self.send(&serde_json::json!({"protocol":zuse_protocol::managed_connection::PROTOCOL,"ping":nonce}).to_string())?;
             }
             enum Next {
@@ -958,7 +958,7 @@ impl Socket {
                             }
                             if grant.expires_at > account.until.saturating_add(1000) {
                                 let frame=serde_json::json!({"protocol":zuse_protocol::managed_connection::PROTOCOL,"connectToken":grant.connect_token}).to_string();
-                                account.awaiting = Some((grant, js_sys::Date::now() + 10000.));
+                                account.awaiting = Some((grant, js_sys::Date::now() + 20_000.));
                                 self.send(&frame)?;
                                 continue;
                             }

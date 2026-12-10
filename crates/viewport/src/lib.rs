@@ -1960,11 +1960,28 @@ impl WorkspaceView {
                 }
                 methods::LIST_REPOS => self.repos = value.as_array().cloned().unwrap_or_default(),
                 methods::WATCH_DEVICES => {
-                    self.archive_devices =
-                        serde_json::from_value(value.clone()).unwrap_or_default();
+                    if zuse_protocol::list_delta::apply_typed(
+                        &mut self.archive_devices,
+                        value,
+                        |d| d.id.as_str(),
+                    )
+                    .is_err()
+                    {
+                        self.cancel(id);
+                        self.call(methods::WATCH_DEVICES, json!({"delta":true}));
+                        return;
+                    }
                 }
                 methods::WATCH_SPACES => {
-                    self.spaces = serde_json::from_value(value.clone()).unwrap_or_default()
+                    if zuse_protocol::list_delta::apply_typed(&mut self.spaces, value, |s| {
+                        s.id.as_str()
+                    })
+                    .is_err()
+                    {
+                        self.cancel(id);
+                        self.call(methods::WATCH_SPACES, json!({"delta":true}));
+                        return;
+                    }
                 }
                 methods::ADD_REPO => {
                     self.project = Some(value.clone());

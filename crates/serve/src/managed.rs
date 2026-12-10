@@ -181,7 +181,7 @@ async fn session(server: BrowserServer, mut socket: WebSocket, compressed: bool)
     };
     let grant = tokio::select! {biased;
         _ = server.shutdown.cancelled() => return,
-        result = tokio::time::timeout(Duration::from_secs(10), authenticate) => {
+        result = tokio::time::timeout(Duration::from_secs(20), authenticate) => {
             let Ok(Some(grant)) = result else { let _ = socket.close().await; return; };
             Arc::new(grant)
         }
@@ -196,7 +196,7 @@ async fn session(server: BrowserServer, mut socket: WebSocket, compressed: bool)
         _ = grant.account_closed.cancelled() => return,
         _ = grant.host_closed.cancelled() => return,
         _ = tokio::time::sleep_until(grant.deadline.into()) => return,
-        result = tokio::time::timeout(Duration::from_secs(10), acknowledge) => {
+        result = tokio::time::timeout(Duration::from_secs(20), acknowledge) => {
             if !matches!(result, Ok(Ok(()))) {return;}
         }
     }

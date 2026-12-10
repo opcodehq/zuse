@@ -2083,22 +2083,22 @@ impl CloudApi {
                 }
                 let value = match method {
                     zuse_protocol::methods::CLOUD_CAPABILITIES => {
-                        self.request_scoped(
+                        self.request_conditional_json(
                             &token,
-                            &["v1", "cloud", "capabilities"],
-                            None,
+                            &account,
                             org.as_deref(),
-                            &[],
+                            "capabilities",
+                            &["v1", "cloud", "capabilities"],
                         )
                         .await?
                     }
                     zuse_protocol::methods::CLOUD_AGENT_CONNECTIONS => {
-                        self.request_scoped(
+                        self.request_conditional_json(
                             &token,
-                            &["v1", "cloud", "agents"],
-                            None,
+                            &account,
                             org.as_deref(),
-                            &[],
+                            "agents",
+                            &["v1", "cloud", "agents"],
                         )
                         .await?
                     }
@@ -2449,12 +2449,12 @@ impl CloudApi {
                         .await?
                     }
                     zuse_protocol::methods::CLOUD_GITHUB => {
-                        self.request_scoped(
+                        self.request_conditional_json(
                             &token,
-                            &["v1", "cloud", "github"],
-                            None,
+                            &account,
                             org.as_deref(),
-                            &[],
+                            "github",
+                            &["v1", "cloud", "github"],
                         )
                         .await?
                     }
