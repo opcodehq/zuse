@@ -345,7 +345,6 @@ impl Identity for WorkosIdentity {
             .ok_or_else(|| ApiError::unavailable("workos_auth_not_configured"))?;
         let mut result = Vec::new();
         let mut cursor: Option<String> = None;
-        let mut seen = std::collections::HashSet::new();
         for _ in 0..10 {
             let mut request = self
                 .http
@@ -369,15 +368,13 @@ impl Identity for WorkosIdentity {
             if rows.len() > 100 || rows.iter().any(|m| m.organization_id != organization) {
                 return Err(ApiError::unavailable("workos_auth_invalid_response"));
             }
-            result.extend(rows.into_iter().filter(|m| m.status == "active"));
+            result.extend(rows);
             match body["list_metadata"]["after"]
                 .as_str()
                 .filter(|s| !s.is_empty())
             {
                 None => return Ok(result),
-                Some(next) if next.len() <= 256 && seen.insert(next.to_owned()) => {
-                    cursor = Some(next.into())
-                }
+                Some(next) if next.len() <= 256 => cursor = Some(next.into()),
                 _ => return Err(ApiError::unavailable("workos_auth_invalid_response")),
             }
         }

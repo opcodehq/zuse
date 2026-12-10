@@ -46,13 +46,11 @@ pub mod mailbox;
 mod object_writes;
 mod orchestration_creation;
 pub mod preparation;
-pub mod preview_controls;
 pub mod previews;
 mod project_preparation;
 pub mod provider;
 pub mod provider_reconciliation;
-mod publication_routes;
-mod publications;
+pub mod publications;
 pub mod recovery;
 pub mod recreation;
 pub mod repair;
@@ -148,7 +146,7 @@ pub struct RuntimeControl {
     preview_cache: std::sync::Mutex<std::collections::HashMap<String, previews::Cached>>,
     pub(crate) staging_candidate: Option<Arc<crate::managed_bases::candidate::StagingBasePin>>,
     scope_authority: std::sync::OnceLock<Arc<scope::ScopeAuthority>>,
-    pub(crate) pool: PgPool,
+    pool: PgPool,
     admission_batch_schema: tokio::sync::OnceCell<bool>,
     /// Set once the attachment release schema is seen; never cached as absent.
     asset_release_schema: std::sync::atomic::AtomicBool,
@@ -168,8 +166,8 @@ pub struct RuntimeControl {
     grant_issuer: Option<Arc<dyn grants::GrantIssuer>>,
     authority: Option<Arc<crate::connections::ConnectionControl>>,
     transcript_objects: Option<Arc<dyn crate::objects::Objects>>,
-    pub(crate) publications: Option<crate::publications::Config>,
-    pub(crate) publication_verifications: tokio::sync::Semaphore,
+    pub(crate) publications: Option<publications::Config>,
+    publication_verifications: tokio::sync::Semaphore,
     recovery_enabled: bool,
     recovery_workspaces: Vec<String>,
     object_writes: Arc<tokio::sync::Semaphore>,
@@ -274,7 +272,7 @@ impl RuntimeControl {
         let mut control = Self::from_pool(pool, config.master, config.signer);
         control.preview_provider = crate::tunnels::previews::PreviewProvider::from_env()?;
         control.transcript_objects = crate::objects::R2::from_env()?;
-        control.publications = crate::publications::Config::from_env()?;
+        control.publications = publications::Config::from_env()?;
         control.runtime_releases = runtime_updates::RuntimeReleaseConfig::from_env()?;
         control.harness_bundles = harness_updates::HarnessBundleConfig::from_env()?;
         control.idle_ms = config.idle_ms;
@@ -1828,6 +1826,50 @@ pub(super) fn log_fence(site: &'static str, id: &str, row: &Value, credential: &
     } else {
         tracing::warn!(workspace = %id, site, reason, generation, state, runtime_state, "Cloud runtime fenced");
     }
+}
+impl RuntimeControl {
+    fn preview_provider(&self) -> Result<&crate::tunnels::previews::PreviewProvider, ApiError> {
+        self.preview_provider
+            .as_ref()
+            .ok_or_else(|| ApiError::unavailable("cloud_previews_disabled"))
+    }
+    /// A ready runtime's own workspace row, locked, for previews and publishing.
+    async fn runtime_workspace(
+        &self,
+        id: &str,
+        credential: &str,
+        activity: bool,
+    ) -> Result<(Transaction<'static, Postgres>, Value), ApiError> {
+        let now = chrono::Utc::now().timestamp_millis();
+        self.runtime_scope_access(id, credential, now).await?;
+        let mut tx = self.pool.begin().await?;
+        let (row, _, _) = locked_workspace(&mut tx, id).await?;
+        authenticate(&row, credential, now)?;
+        if activity {
+            self.record_activity_tx(&mut tx, &row, now, false).await?;
+        }
+        Ok((tx, row))
+    }
+}
+/// Also fences a runtime whose generation, gateway epoch or storage is unknown.
+fn authenticate(row: &Value, credential: &str, now: i64) -> Result<(), ApiError> {
+    mailbox::runtime_auth(row, credential, now)?;
+    let config = &row["request_config"];
+    if blocked(row)
+        || row["desired_state"] != "ready"
+        || config["runtimeGeneration"]
+            .as_i64()
+            .is_none_or(|value| value <= 0)
+        || config["gatewayEpoch"]
+            .as_i64()
+            .is_none_or(|value| value <= 0)
+        || config["rustRuntimeStorage"]["storageIncarnationId"]
+            .as_str()
+            .is_none_or(|value| value.is_empty() || value.len() > 128)
+    {
+        return Err(ApiError::unauthorized("workspace_runtime_fenced"));
+    }
+    Ok(())
 }
 fn required<'a>(row: &'a Value, key: &str) -> Result<&'a str, ApiError> {
     row[key].as_str().ok_or_else(rejected)

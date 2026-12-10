@@ -1,35 +1,25 @@
 //! Private app links backed by leased, runtime-owned Cloudflare connectors.
 use crate::{Authority, now_ms};
 use anyhow::{Result, ensure};
-use std::{
-    collections::{BTreeMap, HashSet},
-    path::PathBuf,
-    time::Duration,
-};
+use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
-use zuse_preview::{PreviewService, catalog::Catalog};
+use zuse_preview::{PreviewService, catalog::is_https_origin, proxy::cloud_eligible};
 use zuse_protocol::{
     cloud::CloudRuntimeBootstrap,
-    cloud_previews::{ProvisionRequest, ProvisionResponse, ServiceRequest},
+    cloud_previews::{ProvisionRequest, ProvisionResponse, ServiceGrant, ServiceRequest},
 };
 
+/// One published app, retired when its process changes or the task ends.
 struct Entry {
     process: (u32, u64, u16),
-    stop: CancellationToken,
-    task: Option<tokio::task::JoinHandle<()>>,
-}
-impl Drop for Entry {
-    fn drop(&mut self) {
-        self.stop.cancel();
-    }
+    stop: tokio_util::sync::DropGuard,
+    task: tokio::task::JoinHandle<()>,
 }
 impl Entry {
-    async fn retire(&mut self) {
-        self.stop.cancel();
-        if let Some(task) = self.task.take() {
-            let _ = task.await;
-        }
+    async fn retire(self) {
+        drop(self.stop);
+        let _ = self.task.await;
     }
 }
 
@@ -47,68 +37,54 @@ pub async fn run(
     let mut retry = tokio::time::interval(Duration::from_secs(20));
     retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut binding = None;
-    loop {
-        if stop.is_cancelled() {
-            break;
-        }
+    while !stop.is_cancelled() {
         let boot = credentials.borrow_and_update().clone();
         let current = (
             boot.workspace_id,
             boot.runtime_generation,
             boot.gateway_epoch,
         );
-        if binding.as_ref().is_some_and(|old| old != &current) {
-            for entry in entries.values_mut() {
-                entry.retire().await;
-            }
-            entries.clear();
-        }
+        let rebound = binding.as_ref().is_some_and(|old| old != &current);
         binding = Some(current);
+        changes.borrow_and_update();
         let services: Vec<_> = catalog
             .local_services()
             .into_iter()
-            .filter(|s| {
-                PathBuf::from(&s.project_cwd) == checkout
-                    && s.port >= 1024
-                    && !matches!(s.port, 7331 | 27665 | 27666 | 27667)
-            })
+            .filter(|s| PathBuf::from(&s.project_cwd) == checkout && cloud_eligible(s))
             .take(8)
             .collect();
-        changes.borrow_and_update();
-        let old_ids: Vec<_> = entries.keys().cloned().collect();
-        for id in old_ids {
-            let entry = &entries[&id];
-            let matches = services
-                .iter()
-                .any(|s| s.id == id && entry.process == (s.pid, s.started_at, s.port));
-            if !matches
-                || entry.stop.is_cancelled()
-                || entry.task.as_ref().is_some_and(|task| task.is_finished())
-            {
-                let mut entry = entries.remove(&id).unwrap();
-                entry.retire().await;
-            }
+        let retired: Vec<_> = entries
+            .iter()
+            .filter(|(id, entry)| {
+                rebound
+                    || entry.task.is_finished()
+                    || !services
+                        .iter()
+                        .any(|s| s.id == **id && entry.process == (s.pid, s.started_at, s.port))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in retired {
+            entries.remove(&id).unwrap().retire().await;
         }
         for service in services {
             if entries.contains_key(&service.id) {
                 continue;
             }
             let retired = stop.child_token();
-            let process = (service.pid, service.started_at, service.port);
-            let task = tokio::spawn(publish(
-                previews.clone(),
-                authority.clone(),
-                credentials.clone(),
-                root.clone(),
-                service.clone(),
-                retired.clone(),
-            ));
             entries.insert(
-                service.id,
+                service.id.clone(),
                 Entry {
-                    process,
-                    stop: retired,
-                    task: Some(task),
+                    process: (service.pid, service.started_at, service.port),
+                    stop: retired.clone().drop_guard(),
+                    task: tokio::spawn(publish(
+                        previews.clone(),
+                        authority.clone(),
+                        credentials.clone(),
+                        root.clone(),
+                        service,
+                        retired,
+                    )),
                 },
             );
         }
@@ -119,12 +95,12 @@ pub async fn run(
             result = changes.changed() => { if result.is_err() { break; } },
         }
     }
-    for entry in entries.values_mut() {
+    for (_, entry) in entries {
         entry.retire().await;
     }
-    let _ = catalog.set_cloud_urls(Default::default());
 }
 
+/// Keep one app's grant renewed and its connector running until `stop`.
 async fn publish(
     previews: PreviewService,
     authority: Authority,
@@ -134,15 +110,12 @@ async fn publish(
     stop: CancellationToken,
 ) {
     let catalog = previews.catalog().clone();
-    let port = match previews
+    let Ok(port) = previews
         .cloud_ingress(service.id.clone(), stop.clone())
         .await
-    {
-        Ok(port) => port,
-        Err(_) => {
-            stop.cancel();
-            return;
-        }
+    else {
+        stop.cancel();
+        return;
     };
     let mut request = ProvisionRequest {
         services: vec![ServiceRequest {
@@ -155,7 +128,7 @@ async fn publish(
     };
     let (renew, lease) = watch::channel(0);
     let mut connector_task = None;
-    let mut token_hash = None;
+    let mut granted = None;
     let mut refresh = tokio::time::interval(Duration::from_secs(20));
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -176,30 +149,32 @@ async fn publish(
                 )
                 .await?;
             let response: ProvisionResponse = serde_json::from_value(value)?;
-            validate_grants(&request, &response, now_ms())?;
-            Ok::<_, anyhow::Error>(response)
+            let lease = response.lease_expires_at;
+            Ok::<_, anyhow::Error>((validate_grant(&service.id, response, now_ms())?, lease))
         };
         let response =
             tokio::select! { biased; _ = stop.cancelled() => break, result = provision => result };
         match response {
-            Ok(response) => {
+            Ok((grant, lease_expires_at)) => {
                 catalog.set_cloud_error(&service.id, None);
-                let grant = response.services.into_iter().next().unwrap();
                 use sha2::{Digest, Sha256};
-                let hash = Sha256::digest(grant.connector_token.as_bytes());
-                if token_hash.as_ref().is_some_and(|(old, url, scope)| {
-                    old != &hash || url != &grant.url || scope != &grant.access
-                }) {
+                // A changed token, URL or audience is a new resource: republish.
+                let identity = (
+                    Sha256::digest(grant.connector_token.as_bytes()),
+                    grant.url.clone(),
+                    grant.access.clone(),
+                );
+                if granted.as_ref().is_some_and(|old| old != &identity) {
                     break;
                 }
-                token_hash = Some((hash, grant.url.clone(), grant.access.clone()));
-                renew.send_replace(response.lease_expires_at.min(now_ms() + 60_000));
+                granted = Some(identity);
+                renew.send_replace(lease_expires_at.min(now_ms() + 60_000));
                 if connector_task.is_none() {
                     connector_task = Some(tokio::spawn(connector(
                         root.clone(),
                         grant,
                         lease.clone(),
-                        catalog.clone(),
+                        previews.clone(),
                         stop.clone(),
                     )));
                 }
@@ -225,77 +200,58 @@ async fn publish(
     if let Some(task) = connector_task {
         let _ = task.await;
     }
-    let _ = catalog.set_cloud_url(&service.id, None);
+    let _ = catalog.set_cloud_link(&service.id, None);
     catalog.set_cloud_error(&service.id, None);
 }
 
-fn validate_grants(
-    request: &ProvisionRequest,
-    response: &ProvisionResponse,
-    now: i64,
-) -> Result<()> {
+fn validate_grant(id: &str, response: ProvisionResponse, now: i64) -> Result<ServiceGrant> {
     ensure!(
         response.lease_expires_at > now && response.lease_expires_at <= now + 65_000,
         "preview_lease_invalid"
     );
-    let expected: HashSet<_> = request.services.iter().map(|s| s.id.as_str()).collect();
-    let mut received = HashSet::new();
-    for grant in &response.services {
-        let scope = grant
-            .access
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("preview_access_missing"))?;
-        let issuer = reqwest::Url::parse(&scope.issuer)?;
-        ensure!(
-            !scope.subjects.is_empty()
-                && scope.subjects.len() <= 1000
-                && scope.subjects.iter().all(|s| !s.is_empty()
-                    && s.len() <= 128
-                    && s.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
-                && !scope.audience.is_empty()
-                && scope.audience.len() <= 256
-                && issuer.scheme() == "https"
-                && issuer.username().is_empty()
-                && issuer.password().is_none()
-                && issuer.port().is_none()
-                && issuer.path() == "/"
-                && issuer.query().is_none()
-                && issuer.fragment().is_none()
-                && issuer
-                    .host_str()
-                    .is_some_and(|host| host.ends_with(".cloudflareaccess.com")),
-            "preview_access_invalid"
-        );
-        let url = reqwest::Url::parse(&grant.url)?;
-        ensure!(
-            expected.contains(grant.id.as_str())
-                && received.insert(grant.id.as_str())
-                && !grant.connector_token.is_empty()
-                && grant.connector_token.len() <= 16384
-                && !grant.connector_token.chars().any(char::is_control)
-                && url.scheme() == "https"
-                && url.host_str().is_some()
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.port().is_none()
-                && url.path() == "/"
-                && url.query().is_none()
-                && url.fragment().is_none(),
-            "preview_grant_invalid"
-        );
-    }
-    ensure!(received == expected, "preview_grant_missing");
-    Ok(())
+    let mut grants = response.services.into_iter();
+    let (Some(grant), None) = (grants.next(), grants.next()) else {
+        anyhow::bail!("preview_grant_missing");
+    };
+    let scope = grant
+        .access
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("preview_access_missing"))?;
+    ensure!(
+        !scope.subjects.is_empty()
+            && scope.subjects.len() <= 1000
+            && scope.subjects.iter().all(|s| !s.is_empty()
+                && s.len() <= 128
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+            && !scope.audience.is_empty()
+            && scope.audience.len() <= 256
+            && is_https_origin(&scope.issuer)
+            && reqwest::Url::parse(&scope.issuer)?
+                .host_str()
+                .is_some_and(|host| host.ends_with(".cloudflareaccess.com")),
+        "preview_access_invalid"
+    );
+    ensure!(
+        grant.id == id
+            && !grant.connector_token.is_empty()
+            && grant.connector_token.len() <= 16384
+            && !grant.connector_token.chars().any(char::is_control)
+            && is_https_origin(&grant.url),
+        "preview_grant_invalid"
+    );
+    Ok(grant)
 }
 
+/// Serve `grant` until `stop` or until the lease runs out without renewal.
 async fn connector(
     root: PathBuf,
-    mut grant: zuse_protocol::cloud_previews::ServiceGrant,
+    mut grant: ServiceGrant,
     lease: watch::Receiver<i64>,
-    catalog: Catalog,
+    previews: PreviewService,
     stop: CancellationToken,
 ) {
+    let catalog = previews.catalog();
     let watchdog = tokio::spawn(watch_lease(lease, stop.clone(), now_ms));
     let access = grant.access.take().expect("validated preview access");
     let child = zuse_engine::managed_access::host::start_connector(
@@ -308,15 +264,14 @@ async fn connector(
     grant.connector_token.zeroize();
     if let Ok(child) = child {
         if !stop.is_cancelled() {
-            catalog.set_cloud_access(&grant.id, access);
-            let _ = catalog.set_cloud_url(&grant.id, Some(grant.url));
+            let _ = catalog.set_cloud_link(&grant.id, Some((grant.url, access)));
         }
         stop.cancelled().await;
         let _ = child.await;
     }
     stop.cancel();
     let _ = watchdog.await;
-    let _ = catalog.set_cloud_url(&grant.id, None);
+    let _ = catalog.set_cloud_link(&grant.id, None);
 }
 
 async fn watch_lease(
@@ -348,21 +303,32 @@ async fn watch_lease(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zuse_protocol::cloud_previews::ServiceGrant;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+    };
 
-    #[tokio::test(start_paused = true)]
-    async fn lost_authority_expires_the_connector_lease() {
-        use std::sync::{
-            Arc,
-            atomic::{AtomicI64, Ordering},
-        };
+    fn watch_with_clock(
+        expires: i64,
+    ) -> (
+        watch::Sender<i64>,
+        Arc<AtomicI64>,
+        CancellationToken,
+        tokio::task::JoinHandle<()>,
+    ) {
         let now = Arc::new(AtomicI64::new(100_000));
-        let (renew, lease) = watch::channel(110_000);
+        let (renew, lease) = watch::channel(expires);
         let stop = CancellationToken::new();
         let clock = now.clone();
         let task = tokio::spawn(watch_lease(lease, stop.clone(), move || {
             clock.load(Ordering::SeqCst)
         }));
+        (renew, now, stop, task)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn lost_authority_expires_the_connector_lease() {
+        let (renew, now, stop, task) = watch_with_clock(110_000);
         tokio::task::yield_now().await;
         now.store(105_000, Ordering::SeqCst);
         tokio::time::advance(Duration::from_secs(5)).await;
@@ -387,19 +353,9 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_clock_rollback_cannot_extend_an_existing_lease() {
-        use std::sync::{
-            Arc,
-            atomic::{AtomicI64, Ordering},
-        };
-        let clock = Arc::new(AtomicI64::new(100_000));
-        let (_renew, lease) = watch::channel(110_000);
-        let stop = CancellationToken::new();
-        let now = clock.clone();
-        let task = tokio::spawn(watch_lease(lease, stop.clone(), move || {
-            now.load(Ordering::SeqCst)
-        }));
+        let (_renew, now, stop, task) = watch_with_clock(110_000);
         tokio::task::yield_now().await;
-        clock.store(90_000, Ordering::SeqCst);
+        now.store(90_000, Ordering::SeqCst);
         tokio::time::advance(Duration::from_secs(11)).await;
         task.await.unwrap();
         assert!(stop.is_cancelled());
@@ -408,51 +364,52 @@ mod tests {
     #[test]
     fn grants_cannot_change_resource_identity_or_escape_https() {
         let now = now_ms();
-        let request = ProvisionRequest {
-            services: vec![ServiceRequest {
-                id: "app".into(),
-                name: "App".into(),
-                port: 41000,
-                app_port: 5173,
-                active_at: None,
-            }],
-        };
-        let mut response = ProvisionResponse {
+        let response = |id: &str, url: &str, issuer: &str, lease: i64| ProvisionResponse {
             services: vec![ServiceGrant {
-                id: "app".into(),
-                url: "https://app.preview.example".into(),
+                id: id.into(),
+                url: url.into(),
                 connector_token: "secret".into(),
                 access: Some(zuse_protocol::cloud_previews::AccessScope {
                     subjects: vec!["user-owner".into()],
                     audience: "audience".into(),
-                    issuer: "https://team.cloudflareaccess.com".into(),
+                    issuer: issuer.into(),
                 }),
             }],
-            lease_expires_at: now + 60_000,
+            lease_expires_at: now + lease,
         };
-        assert!(validate_grants(&request, &response, now).is_ok());
-        response.lease_expires_at = now + 62_000;
-        assert!(
-            validate_grants(&request, &response, now).is_ok(),
-            "Small server clock skew is tolerated; the runtime caps its local lease at 60 seconds"
+        let (url, issuer) = (
+            "https://app.preview.example",
+            "https://team.cloudflareaccess.com",
         );
-        for url in [
-            "http://app.preview.example",
-            "https://user:secret@app.preview.example",
-            "https://app.preview.example/path",
-            "https://app.preview.example?secret=value",
-            "https://app.preview.example:8443",
-        ] {
-            response.services[0].url = url.into();
-            assert!(validate_grants(&request, &response, now).is_err(), "{url}");
+        // Small server clock skew is tolerated; the runtime caps its local lease at 60 seconds.
+        for lease in [60_000, 62_000] {
+            assert!(validate_grant("app", response("app", url, issuer, lease), now).is_ok());
         }
-        response.services[0].url = "https://app.preview.example".into();
-        response.services[0].id = "other-workspace-app".into();
-        assert!(validate_grants(&request, &response, now).is_err());
-        response.services[0].id = "app".into();
-        response.lease_expires_at = now;
-        assert!(validate_grants(&request, &response, now).is_err());
-        response.lease_expires_at = now + 65_001;
-        assert!(validate_grants(&request, &response, now).is_err());
+        for (id, url, issuer, lease) in [
+            ("app", "http://app.preview.example", issuer, 60_000),
+            (
+                "app",
+                "https://user:secret@app.preview.example",
+                issuer,
+                60_000,
+            ),
+            ("app", "https://app.preview.example/path", issuer, 60_000),
+            (
+                "app",
+                "https://app.preview.example?secret=value",
+                issuer,
+                60_000,
+            ),
+            ("app", "https://app.preview.example:8443", issuer, 60_000),
+            ("other-workspace-app", url, issuer, 60_000),
+            ("app", url, "https://issuer.example", 60_000),
+            ("app", url, issuer, 0),
+            ("app", url, issuer, 65_001),
+        ] {
+            assert!(
+                validate_grant("app", response(id, url, issuer, lease), now).is_err(),
+                "{id} {url} {issuer} {lease}"
+            );
+        }
     }
 }
