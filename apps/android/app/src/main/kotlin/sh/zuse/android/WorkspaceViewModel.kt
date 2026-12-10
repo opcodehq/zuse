@@ -1113,8 +1113,14 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     /** Ask the chat composer to take focus once, so a just-created chat keeps the keyboard up. */
     var focusComposer by mutableStateOf(false)
 
-    fun openNewChat() {
-        prepareNewChat()
+    /** The new chat page opens on Zuse Cloud: asked for, or a cloud chat was open. */
+    var newChatStartsInCloud by mutableStateOf(false)
+        private set
+
+    fun openNewChat(inCloud: Boolean = false) {
+        newChatStartsInCloud = signedIn && (inCloud || source is Source.Cloud)
+        // A computer chat starts on a computer that answers; a cloud one needs none.
+        if (!newChatStartsInCloud && !NewChatMemory.choices.cloud) prepareNewChat()
         createError = null
         newChatOpen = true
     }

@@ -59,15 +59,13 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
     val scope = rememberCoroutineScope()
     var settings by rememberSaveable { mutableStateOf(false) }
     var settingsPage by rememberSaveable { mutableStateOf("home") }
-    var cloud by rememberSaveable { mutableStateOf(false) }
     var computers by rememberSaveable { mutableStateOf<String?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val error = workspace.error
-    LaunchedEffect(error, settings, cloud, computers) {
+    LaunchedEffect(error, settings, computers) {
         if (
             error != null &&
                 !settings &&
-                !cloud &&
                 computers == null &&
                 workspace.pairingLink == null
         ) {
@@ -79,19 +77,19 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
         settingsPage = page
         settings = true
     }
-    val startNewChat = {
+    // A new chat opens on its own page, running on a computer or in Zuse Cloud as last time.
+    val newChat = { inCloud: Boolean ->
         val preview = BuildConfig.DEBUG && workspace.selectedSession?.id == "preview-session"
-        workspace.prepareNewChat()
         when {
-            (workspace.source != null && workspace.source !is Source.Cloud) || preview -> {
-                workspace.openNewChat()
+            workspace.source != null || preview || workspace.signedIn -> {
+                workspace.openNewChat(inCloud)
                 scope.launch { navigator.navigateTo(ListDetailPaneScaffoldRole.Detail, "new") }
             }
-            workspace.signedIn -> cloud = true
             else -> computers = "add"
         }
         Unit
     }
+    val startNewChat = { newChat(false) }
     // Leaving an unsent new chat leaves nothing behind but its draft.
     val back: () -> Unit = {
         scope.launch {
@@ -159,7 +157,6 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
                                     navigator.scaffoldValue[ListDetailPaneScaffoldRole.List] ==
                                         PaneAdaptedValue.Hidden,
                                 onBack = back,
-                                onCloud = { cloud = true },
                             )
                         else
                             key(workspace.chatKey) {
@@ -186,7 +183,7 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
             initialPage = settingsPage,
             onCloud = {
                 settings = false
-                cloud = true
+                newChat(true)
             },
             onComputers = {
                 settings = false
@@ -204,7 +201,7 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
             initialPage = computers ?: "add",
             onCloud = {
                 computers = null
-                cloud = true
+                newChat(true)
             },
             onClose = {
                 computers = null
@@ -212,7 +209,6 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
                 workspace.resetSsh()
             },
         )
-    if (cloud) CloudSheet(workspace, openUri, onClose = { cloud = false })
     AccountDeletedAlert(workspace)
     AIConsentHost(openUri)
     LaunchedEffect(workspace.selectedSession?.id) {

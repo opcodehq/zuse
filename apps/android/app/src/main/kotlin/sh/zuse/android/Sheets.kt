@@ -353,7 +353,7 @@ private fun AccountPage(
         return
     }
     Group {
-        NavRow(Icons.Outlined.CloudQueue, "Zuse Cloud and agents", "Workspaces and agent connections", onClick = onCloud)
+        NavRow(Icons.Outlined.CloudQueue, "Zuse Cloud", "Start a chat that runs in the cloud", onClick = onCloud)
         InsetDivider()
         NavRow(
             Icons.Outlined.Refresh,

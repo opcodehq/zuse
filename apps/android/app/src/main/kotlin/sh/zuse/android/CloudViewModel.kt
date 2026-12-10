@@ -56,7 +56,6 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
         private set
 
     var failure by mutableStateOf<String?>(null)
-        private set
 
     var pendingLaunch by mutableStateOf<JsonElement>(JsonNull)
         private set

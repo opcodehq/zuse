@@ -39,7 +39,73 @@ fun NewChatPane(
     workspace: WorkspaceViewModel,
     showBack: Boolean,
     onBack: () -> Unit,
-    onCloud: () -> Unit,
+) {
+    // Where the last chat ran, or the only place there is.
+    var cloud by remember {
+        mutableStateOf(
+            workspace.signedIn &&
+                (NewChatMemory.choices.cloud ||
+                    workspace.newChatStartsInCloud ||
+                    (workspace.devices.isEmpty() && workspace.computers.isEmpty() && workspace.source == null))
+        )
+    }
+    val where: @Composable () -> Unit = {
+        WhereChip(workspace, cloud && workspace.signedIn, enabled = !workspace.busy) { toCloud, key ->
+            cloud = toCloud
+            NewChatMemory.update { it.copy(cloud = toCloud) }
+            if (!toCloud && key == null) workspace.prepareNewChat()
+            // Opening the computer already in use would only reconnect it.
+            if (!toCloud && key != null && key != workspace.currentPlace) workspace.targetFor(key)?.let(workspace::connect)
+        }
+    }
+    if (cloud && workspace.signedIn) CloudLaunchPane(workspace, showBack, onBack, where)
+    else ComputerNewChat(workspace, showBack, onBack, where)
+}
+
+/** Where a new chat runs: Zuse Cloud, or one of the computers. */
+@Composable
+private fun WhereChip(
+    workspace: WorkspaceViewModel,
+    cloud: Boolean,
+    enabled: Boolean,
+    choose: (cloud: Boolean, place: String?) -> Unit,
+) {
+    val places = workspace.places
+    if (places.size <= 1 && !cloud) return
+    var open by remember { mutableStateOf(false) }
+    Box {
+        SetupChip(
+            if (cloud) Icons.Outlined.CloudQueue else Icons.Outlined.Computer,
+            if (cloud) "Cloud" else workspace.sourceLabel,
+            enabled = enabled,
+            label = "Run on",
+        ) {
+            open = true
+        }
+        ZuseMenu(open, { open = false }, alignEnd = false, minWidth = 220.dp) {
+            if (workspace.signedIn)
+                MenuItem("Cloud", Icons.Outlined.CloudQueue, selected = cloud) {
+                    open = false
+                    choose(true, null)
+                }
+            val computers = places.filter { it.first != WorkspaceViewModel.CLOUD_PLACE }
+            if (computers.isNotEmpty()) MenuDivider()
+            computers.forEach { (key, name) ->
+                MenuItem(name, Icons.Outlined.Computer, selected = !cloud && key == workspace.currentPlace) {
+                    open = false
+                    choose(false, key)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ComputerNewChat(
+    workspace: WorkspaceViewModel,
+    showBack: Boolean,
+    onBack: () -> Unit,
+    where: @Composable () -> Unit,
 ) {
     val memory = NewChatMemory.choices
     var agent by remember { mutableStateOf(memory.agent.orEmpty()) }
@@ -176,22 +242,7 @@ fun NewChatPane(
                 .padding(horizontal = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (places.size > 1) {
-                var open by remember { mutableStateOf(false) }
-                Box {
-                    SetupChip(Icons.Outlined.Computer, workspace.sourceLabel, enabled = !creating) {
-                        open = true
-                    }
-                    ZuseMenu(open, { open = false }, alignEnd = false, minWidth = 220.dp) {
-                        places.forEach { (key, name) ->
-                            MenuItem(name, selected = key == workspace.currentPlace) {
-                                if (key == WorkspaceViewModel.CLOUD_PLACE) onCloud()
-                                else workspace.targetFor(key)?.let(workspace::connect)
-                            }
-                        }
-                    }
-                }
-            }
+            where()
             val projectChoice = repositoryChoices(workspace.projects).firstOrNull { it.first == projectId }
             SetupChip(
                 Icons.Outlined.FolderOpen,
