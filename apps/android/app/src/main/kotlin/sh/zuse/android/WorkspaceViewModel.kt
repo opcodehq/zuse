@@ -1764,7 +1764,12 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                             client
                                 .stream(
                                     "WatchDocMessages",
-                                    obj("chatId" to session.id.json(), "openingTail" to true.json()),
+                                    obj(
+                                        "chatId" to session.id.json(),
+                                        "openingTail" to true.json(),
+                                        // What a finished tool call ran and printed loads when opened.
+                                        "summarizeSteps" to true.json(),
+                                    ),
                                 )
                                 .collect { update ->
                                     ensureActive()

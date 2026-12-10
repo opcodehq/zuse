@@ -169,6 +169,7 @@ private suspend fun followSubagent(
                 obj(
                     "chatId" to id.json(),
                     "openingTail" to true.json(),
+                    "summarizeSteps" to true.json(),
                     "tailLimit" to (if (tail) 2 else null)?.json(),
                     "tailBytes" to (if (tail) 8 * 1024 else null)?.json(),
                 )
@@ -257,7 +258,7 @@ fun SubagentPane(reference: String, client: RpcClient?) {
                 items(groups.asReversed(), key = { it.id }) { group ->
                     when {
                         group.agents -> AgentsView(group, live = false, client = client)
-                        group.isActivity -> ToolActivityGroup(group, live = group.hasRunningTool)
+                        group.isActivity -> ToolActivityGroup(group, live = group.hasRunningTool, client = client)
                         else -> MessageRow(group.rows[0].message)
                     }
                 }
