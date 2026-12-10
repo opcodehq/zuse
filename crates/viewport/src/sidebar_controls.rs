@@ -26,14 +26,6 @@ pub enum Event {
     FullUsage,
 }
 type Owner = (String, Option<String>);
-/// The Upgrade key's dither ink, following the active theme's accent.
-struct PlanInk(Hsla);
-impl Global for PlanInk {}
-
-pub fn set_plan_ink(ink: Hsla, cx: &mut App) {
-    cx.set_global(PlanInk(ink));
-}
-
 pub struct SidebarControls {
     properties: Properties,
     owner: Option<Owner>,
@@ -147,7 +139,7 @@ impl SidebarControls {
             .filter(|n| !n.is_empty())
             .map(|n| SharedString::from(n.to_owned()));
         let plan_label = match label {
-            "Upgrade" => Some("Upgrade to Cloud"),
+            "Free" => Some("Upgrade to Cloud"),
             "Cloud" => Some("Cloud plan"),
             "Account" => Some("Plan and billing"),
             _ => None,
@@ -818,7 +810,7 @@ fn account_plan_label(signed_in: bool, subscribed: Option<bool>, failed: bool) -
     } else {
         match subscribed {
             Some(true) => "Cloud",
-            Some(false) => "Upgrade",
+            Some(false) => "Free",
             None => "Checking plan",
         }
     }

@@ -1977,7 +1977,6 @@ fn scrollbar_thumb_colors(theme: &Theme) -> (Hsla, Hsla, Hsla) {
 }
 
 fn sync_gpui_base_scrollbar(theme: &Theme, cx: &mut App) {
-    zuse_viewport::sidebar_controls::set_plan_ink(crate::popover::dither_ink(theme), cx);
     zuse_viewport::palette::set_accent(crate::popover::themed_accent(theme));
     zuse_viewport::palette::set_settings(
         (!matches!(theme.variant_id.as_ref(), "zuse-dark" | "zuse-light")
