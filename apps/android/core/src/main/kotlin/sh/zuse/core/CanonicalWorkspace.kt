@@ -241,9 +241,14 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
     }
 
     /** The chat's live config (model, sandbox, plan…) from the host's chat list. */
-    suspend fun chatConfig(chatId: String): JsonElement =
-        snapshot("WatchChats").firstOrNull { it.text("id") == chatId }?.field("config")
-            ?: throw ClientException("This chat no longer exists.")
+    suspend fun chatConfig(chatId: String, addedTo: String? = null): JsonElement =
+        row(chatId, addedTo)?.field("config") ?: throw ClientException("This chat no longer exists.")
+
+    /** A chat's row, or for a session not listed yet, the row of the chat it was added to. */
+    private suspend fun row(id: String, addedTo: String?): JsonElement? {
+        val rows = snapshot("WatchChats")
+        return rows.firstOrNull { it.text("id") == id } ?: addedTo?.let { chat -> rows.firstOrNull { it.text("id") == chat } }
+    }
 
     /** Changes the access level of a computer's chat; the next message runs under it. */
     suspend fun setAccess(chatId: String, level: String) {
@@ -361,10 +366,14 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
      * The run a message starts, from the chat's resolved agent and folder. A cloud chat's message
      * carries the model and permissions picked for it ([choices]).
      */
-    suspend fun runCommand(item: PendingMessage, choices: CloudChatChoices? = null): JsonObject {
+    suspend fun runCommand(
+        item: PendingMessage,
+        choices: CloudChatChoices? = null,
+        addedTo: String? = null,
+    ): JsonObject {
         val paths =
             item.attachments.map {
-                requireNotNull(it.text("path")) {
+                requireNotNull((it.text("path") ?: it.text("id"))?.takeIf { path -> path.startsWith("/") }) {
                     "Upload this attachment to the connected host again."
                 }
             }
@@ -375,13 +384,14 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
                     MessageQueue.ATTACHMENT_NOTE +
                     paths.joinToString("\n") { "- $it" })
         // Checks before QueueCommand fail as IllegalArgumentException: the message was never sent.
+        // A session added to a cloud chat isn't listed until its first message; its chat's row stands in.
         val chat =
-            requireNotNull(snapshot("WatchChats").firstOrNull { it.text("id") == item.sessionId }) {
+            requireNotNull(row(item.sessionId, addedTo)) {
                 "This chat is no longer on the host."
             }
         val config = choices?.applied(chat.field("config"), item.sessionId) ?: chat.field("config")
         val harness = requireNotNull(config.text("harness")) { "Choose an agent for this chat." }
-        val sandbox = config.text("sandbox") ?: AccessLevel.ASK
+        val sandbox = AccessLevel.sandbox(config.text("sandbox") ?: AccessLevel.ASK)
         val request =
             obj(
                 "prompt" to prompt.json(),
@@ -400,7 +410,8 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
                 // Full access runs with automatic approval; the cloud rejects the pair
                 // (danger-full-access, autoApprove: false) as an invalid permission policy.
                 "autoApprove" to (sandbox == AccessLevel.FULL).json(),
-                "resume" to chat.field("harnessSessionId"),
+                // The computer resumes what belongs to the agent itself.
+                "resume" to JsonNull,
             )
         return obj(
             "kind" to "run".json(),
