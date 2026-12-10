@@ -3161,6 +3161,26 @@ pub struct Shell {
     _state_observation: Subscription,
 }
 
+/// Sidebar rows drawn as selected since the last [`selected_rows::take`],
+/// with their computer: tests check that only one row is ever selected.
+#[cfg(test)]
+pub(crate) mod selected_rows {
+    use std::cell::RefCell;
+    thread_local! {
+        static DRAWN: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+    }
+    pub(crate) fn note(computer: &str, chat: &str) {
+        DRAWN.with(|drawn| drawn.borrow_mut().push((computer.to_owned(), chat.to_owned())));
+    }
+    /// The distinct rows drawn as selected since the last call.
+    pub(crate) fn take() -> Vec<(String, String)> {
+        let mut rows = DRAWN.with(|drawn| std::mem::take(&mut *drawn.borrow_mut()));
+        rows.sort();
+        rows.dedup();
+        rows
+    }
+}
+
 /// The tooltip of a setup chat's sidebar mark.
 pub(crate) const SETUP_CHAT_TIP: &str = "Setup chat — can change the machine image";
 
@@ -10687,6 +10707,10 @@ impl Shell {
                     | Route::Usage
                     | Route::Zapper
             );
+        #[cfg(test)]
+        if selected && search_query.is_none() {
+            selected_rows::note(&on.key, &id);
+        }
         // Cards show an activity mark or the elapsed time in the top-right
         // corner. Row hover offers Archive and More in that same corner.
         // Compact rows keep their leading status and trailing controls.

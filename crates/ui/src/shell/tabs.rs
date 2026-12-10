@@ -561,6 +561,8 @@ impl ChatSurface {
                 .filter(|id| state.space_row(id).is_some())
         };
         let defaults = crate::settings::composer::ComposerDefaults::load(&self.data_dir);
+        // The saved opt-out's device is one of this computer's devices.
+        let local = self.computer_key == crate::computers::LOCAL;
         // Leaving a chat puts the canvas's own target back; the filter
         // (an explicit standing choice) then applies on top of it.
         let restores = self.state.read(cx).canvas_target.is_some();
@@ -569,7 +571,7 @@ impl ChatSurface {
         self.state.update(cx, |s, cx| {
             if target.is_some() {
                 s.select_space(target, cx);
-            } else if !restores && defaults.no_project {
+            } else if !restores && defaults.no_project && local {
                 // No canvas target was set aside (e.g. after a runtime swap):
                 // fall back to the saved new-session opt-out.
                 s.select_space(None, cx);

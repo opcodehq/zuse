@@ -692,9 +692,9 @@ mod tests {
         boot: &EngineBootConfig,
         cx: &mut Context<Shell>,
     ) -> RemoteComputer {
+        let _ = boot;
         let state = cx.new(|_| AppState::new());
-        let shell = cx.new(|cx| Shell::new(state.clone(), boot.clone(), cx));
-        RemoteComputer::new(key.into(), key.into(), recipe, state, shell, cx)
+        RemoteComputer::new(key.into(), key.into(), recipe, state, cx)
     }
 
     /// The engine answered with this device id.
@@ -732,24 +732,12 @@ mod tests {
                 assert_eq!(sources, [LOCAL, "server", "macbook"]);
                 assert_eq!(computers.sources()[0].state, f.local);
 
-                computers.set_focus(Some(1));
                 computers.retain(|remote| remote.key != "server");
                 assert_eq!(keys(&computers), [LOCAL, "macbook"]);
-                assert_eq!(computers.focus(), Some(0), "focus follows its computer");
+                assert_eq!(computers.state_of(LOCAL), Some(f.local.clone()));
+                assert!(computers.state_of("server").is_none());
                 computers.retain(|_| false);
                 assert_eq!(keys(&computers), [LOCAL]);
-                assert_eq!(computers.focus(), None);
-
-                // A follower lists what its owner published, in the same order.
-                computers.add(remote("server", Recipe::Unsaved, &f.boot, cx));
-                let mut follower = Computers::new(cx.new(|_| AppState::new()));
-                follower.follow();
-                assert!(follower.local().is_none());
-                assert!(follower.sources().is_empty());
-                follower.receive(computers.publish());
-                let sources: Vec<_> = follower.sources().into_iter().map(|s| s.key).collect();
-                assert_eq!(sources, [LOCAL, "server"]);
-                assert_eq!(follower.sources()[0].state, f.local);
             })
             .unwrap();
     }
@@ -773,15 +761,15 @@ mod tests {
                     state.local_device_id = Some("macbook".into());
                 });
                 verify(&state(3, &computers), "laptop", cx);
-                computers.set_focus(Some(1));
-
                 assert!(computers.reconcile_identities(cx));
                 assert_eq!(keys(&computers), [LOCAL, "paired-a", "unverified"]);
+                // A chat in front on the dropped duplicate resolves to the kept one.
                 assert_eq!(
-                    computers.focused().map(|remote| remote.key.as_str()),
-                    Some("paired-a"),
-                    "focus on a dropped duplicate moves to the kept one"
+                    computers.canonical_key("paired-b").as_deref(),
+                    Some("paired-a")
                 );
+                // One that turned out to be this computer is gone.
+                assert_eq!(computers.canonical_key("back-to-me"), None);
                 assert_eq!(computers.get("macbook", cx).unwrap().key, "paired-a");
                 assert_eq!(computers.get("paired-a", cx).unwrap().id(cx), "macbook");
                 assert_eq!(
@@ -879,13 +867,19 @@ mod tests {
                     let remote = remote(key, recipe(), &f.boot, cx);
                     remote.state.update(cx, |state, _| {
                         state.local_device_id = Some(key.into());
-                        state.selected_chat = Some(format!("{key}-chat"));
                     });
                     computers.add(remote);
                 }
+                // The window's chat in front, on the server. A computer holds
+                // no selection of its own; its snapshot names the window's.
+                let front = ChatRef::new("server", "server-chat");
                 let saved = |computers: &Computers, cx: &App| -> Vec<(String, Option<String>)> {
-                    let saved: saved::Saved =
-                        serde_json::from_slice(&computers.encode(cx).unwrap()).unwrap();
+                    let saved: saved::Saved = serde_json::from_slice(
+                        &computers.encode(Some(front.clone()), cx).unwrap(),
+                    )
+                    .unwrap();
+                    assert_eq!(saved.front.as_ref(), Some(&front));
+                    assert_eq!(saved.active.as_deref(), Some("server"));
                     saved
                         .computers
                         .into_iter()
@@ -894,7 +888,7 @@ mod tests {
                 };
                 let both = vec![
                     ("server".to_owned(), Some("server-chat".to_owned())),
-                    ("macbook".to_owned(), Some("macbook-chat".to_owned())),
+                    ("macbook".to_owned(), None),
                 ];
                 assert_eq!(saved(&computers, cx), both);
 
@@ -915,7 +909,11 @@ mod tests {
                 .unwrap();
                 computers.forget("server", &root);
                 assert_eq!(keys(&computers), [LOCAL, "macbook"]);
-                assert_eq!(saved(&computers, cx), both[1..]);
+                assert_eq!(
+                    saved(&computers, cx),
+                    [("macbook".to_owned(), None)],
+                    "the removed computer is gone"
+                );
                 assert!(saved::read_transcript(&root, "server").is_none());
             })
             .unwrap();
@@ -943,7 +941,6 @@ mod tests {
                 let server_state = computers.remote()[0].state.clone();
                 server_state.update(cx, |state, _| state.set_test_engine(server.clone()));
                 verify(&server_state, "server-device", cx);
-                computers.set_focus(Some(0));
 
                 let same = |engine: Option<EngineHandle>, expected: &EngineHandle| {
                     engine.is_some_and(|engine| engine.same_connection(expected))
@@ -959,67 +956,6 @@ mod tests {
                 assert!(computers.engine_for("asleep", cx).is_none(), "no fallback");
                 assert!(computers.engine_for("unknown", cx).is_none());
 
-                let mut follower = Computers::new(server_state.clone());
-                follower.follow();
-                follower.receive(computers.publish());
-                assert!(same(follower.local_engine(cx), &local));
-                assert!(same(follower.engine_for("server-device", cx), &server));
-                assert!(follower.engine_for("asleep", cx).is_none());
-            })
-            .unwrap();
-    }
-
-    /// The chat in the main pane names its computer, and sending to it uses
-    /// that computer's engine, whichever computer was in front before.
-    #[gpui::test]
-    fn the_focused_chat_runs_on_its_own_computer(cx: &mut TestAppContext) {
-        let f = fixture(cx);
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let _entered = runtime.enter();
-        let (local, server) = (engine(), engine());
-        f.window
-            .update(cx, |_, _, cx| {
-                let mut computers = Computers::new(f.local.clone());
-                f.local.update(cx, |state, _| {
-                    state.set_test_engine(local.clone());
-                    state.selected_chat = Some("here".into());
-                });
-                let desk = remote("server", Recipe::Unsaved, &f.boot, cx);
-                desk.state.update(cx, |state, _| {
-                    state.set_test_engine(server.clone());
-                    state.selected_chat = Some("there".into());
-                });
-                computers.add(desk);
-                let same = |engine: Option<EngineHandle>, expected: &EngineHandle| {
-                    engine.is_some_and(|engine| engine.same_connection(expected))
-                };
-
-                let front = computers.front(cx).unwrap();
-                assert_eq!(front, ChatRef::local("here"));
-                assert!(same(computers.engine_for(&front.computer, cx), &local));
-
-                computers.set_focus(Some(0));
-                let front = computers.front(cx).unwrap();
-                assert_eq!(front, ChatRef::new("server", "there"));
-                assert!(same(computers.engine_for(&front.computer, cx), &server));
-                assert!(
-                    same(computers.local_engine(cx), &local),
-                    "cloud work stays on this computer"
-                );
-
-                // Its computer has no engine right now: no other one stands in.
-                let asleep = remote("asleep", Recipe::Unsaved, &f.boot, cx);
-                asleep
-                    .state
-                    .update(cx, |state, _| state.selected_chat = Some("later".into()));
-                computers.add(asleep);
-                computers.set_focus(Some(1));
-                let front = computers.front(cx).unwrap();
-                assert_eq!(front, ChatRef::new("asleep", "later"));
-                assert!(computers.engine_for(&front.computer, cx).is_none());
             })
             .unwrap();
     }
@@ -1070,7 +1006,7 @@ mod tests {
                 }
                 assert_eq!(computers.remote()[0].offline_drops, 2);
                 assert!(computers.remote()[0].often_offline());
-                assert!(!computers.local().unwrap().often_offline());
+                assert!(!computers.local().often_offline());
             })
             .unwrap();
     }
@@ -1097,7 +1033,6 @@ mod tests {
                 let server_state = remote.state.clone();
                 server_state.update(cx, |state, _| state.set_test_engine(server.clone()));
                 computers.add(remote);
-                computers.set_focus(Some(0));
 
                 // The first shell claimed this computer; another computer's
                 // shell opening later does not take its place.
@@ -1177,7 +1112,7 @@ mod tests {
                 assert_eq!(computers.remote()[1].freshness(cx), Freshness::Live);
 
                 let saved: saved::Saved =
-                    serde_json::from_slice(&computers.encode(cx).unwrap()).unwrap();
+                    serde_json::from_slice(&computers.encode(None, cx).unwrap()).unwrap();
                 let seen: Vec<_> = saved
                     .computers
                     .iter()

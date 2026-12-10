@@ -10783,6 +10783,12 @@ impl Composer {
         self.submit_with(SubmitIntent::Enter, cx);
     }
 
+    /// Press Send, as Enter does.
+    #[cfg(test)]
+    pub(crate) fn submit_for_test(&mut self, cx: &mut Context<Self>) {
+        self.submit_with(SubmitIntent::Enter, cx);
+    }
+
     fn submit_with(&mut self, intent: SubmitIntent, cx: &mut Context<Self>) {
         // An open list owns Enter; with no row to take it must not send the
         // search query or an empty composer.
