@@ -73,8 +73,8 @@ launcher, it keeps that command's old interface.
   set -e
   installer=$(mktemp)
   trap 'rm -f "$installer"' EXIT
-  curl -fsSL https://github.com/opcodehq/zuse/releases/download/v0.28.0/install.sh -o "$installer"
-  sh "$installer" --version 0.28.0
+  curl -fsSL https://github.com/opcodehq/zuse/releases/download/v0.27.19/install.sh -o "$installer"
+  sh "$installer" --version 0.27.19
 )
 ```
 

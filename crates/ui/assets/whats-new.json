@@ -1,4 +1,31 @@
 {
+	"0.28.0-preview.1": {
+		"summary": "Team workspaces",
+		"scene": "team-workspaces",
+		"tint": "slate",
+		"highlights": [
+			{
+				"icon": "sparkle",
+				"title": "Team workspaces",
+				"body": "Invite your team with roles, share chats to view or edit, use one pool of hours, and share setup, keys and plugins."
+			},
+			{
+				"icon": "monitor",
+				"title": "Computers as environments",
+				"body": "One chat list across your computers and a Run on picker in the composer. An offline computer's chats stay readable."
+			},
+			{
+				"icon": "cloud",
+				"title": "Hand off in place",
+				"body": "The same chat moves to Cloud and carries on there, marked by a Moved to Cloud divider."
+			},
+			{
+				"icon": "globe",
+				"title": "Cloud previews",
+				"body": "Private live links to apps running on a cloud computer, and published sites and files that stay up after it sleeps."
+			}
+		]
+	},
 	"0.28.0": {
 		"summary": "Team workspaces",
 		"scene": "team-workspaces",

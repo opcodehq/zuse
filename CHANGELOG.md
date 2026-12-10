@@ -26,7 +26,7 @@
 - A steered Devin turn no longer leaves the running command's chip stuck before the steer.
 - Devin retries reopening a conversation another process still holds for about five seconds before starting a fresh session; if it stays locked, the new session starts without the earlier context.
 
-## 0.28.0 - 2026-12-10
+## 0.28.0-preview.1 - 2026-12-10
 
 ### Added
 
