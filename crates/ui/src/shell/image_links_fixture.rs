@@ -139,10 +139,12 @@ impl Shell {
             cx,
         );
     }
+}
 
+impl ChatSurface {
     /// Click the reply's image link, as the transcript does.
     pub fn fixture_click_image_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = self.front.cloud().cloned() else {
+        let Some(view) = self.chat.front.cloud().cloned() else {
             return;
         };
         let transcript = view.read(cx).transcript_for_test().clone();
@@ -161,11 +163,13 @@ impl Shell {
 
     /// The wake did not reach the computer.
     pub fn fixture_fail_wake(&mut self, cx: &mut Context<Self>) {
-        if let Some(view) = self.front.cloud().cloned() {
+        if let Some(view) = self.chat.front.cloud().cloned() {
             view.update(cx, |view, cx| view.fail_wake_for_fixture(cx));
         }
     }
+}
 
+impl Shell {
     /// The computer wakes and its tools connect, serving `png`.
     pub fn fixture_wake_with_image(&mut self, png: Vec<u8>, cx: &mut Context<Self>) {
         let engine = crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(

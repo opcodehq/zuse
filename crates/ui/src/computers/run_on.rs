@@ -58,6 +58,25 @@ pub(crate) fn default_for(candidates: &[Candidate], last_used: Option<&str>) -> 
 }
 
 /// What the picker says about its computer: nothing while it is online.
+/// A computer's glyph by what kind it is, when its platform says: a laptop
+/// for a Mac, a server for Linux, else a monitor.
+pub(crate) fn device_icon(platform: Option<&str>) -> &'static str {
+    match platform {
+        Some("macos") => crate::icons::LAPTOP,
+        Some("linux") => crate::icons::REMOTE_SERVER,
+        _ => crate::icons::DITHER_MONITOR,
+    }
+}
+
+/// A computer's label inside a sentence: "this computer" is not a name.
+pub(crate) fn mid_sentence(label: &str) -> std::borrow::Cow<'_, str> {
+    if label == "This computer" {
+        "this computer".into()
+    } else {
+        label.into()
+    }
+}
+
 pub(crate) fn offline_note(label: &str) -> String {
     format!("{label} is offline")
 }

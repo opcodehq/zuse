@@ -2,7 +2,8 @@
 //! accounts, plugins and archived chats) name the computer they edit. With
 //! more than one computer, one "Settings for" selector at the top of
 //! Settings chooses it for every such page. It starts on the computer of the
-//! chat in front (else this computer) each time Settings opens. "All
+//! chat in front when that one is connected (else this computer) each time
+//! Settings opens. "All
 //! computers" is an explicit edit of every connected computer, while offline
 //! ones keep their values; a control whose value differs between them shows
 //! "Mixed". Pages whose values cannot be shared (sign-ins, plugin
@@ -145,9 +146,14 @@ impl Shell {
         )
     }
 
-    /// Settings open on the computer of the chat in front.
-    pub(super) fn reset_settings_target(&mut self) {
-        let front = self.computers.focused().map(|remote| remote.key.clone());
+    /// Settings open on the computer of the chat in front while it is
+    /// connected, else on this computer (an offline one stays pickable).
+    pub(super) fn reset_settings_target(&mut self, cx: &App) {
+        let front = self
+            .computers
+            .focused()
+            .filter(|remote| remote.health(cx) == crate::computers::Health::Connected)
+            .map(|remote| remote.key.clone());
         self.settings_target = default_target(front.as_deref());
     }
 
@@ -340,6 +346,7 @@ impl Shell {
     pub(super) fn render_settings_computer_picker(
         &mut self,
         section: SettingsSection,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         // App preferences live on this device: no scope shows on them.
@@ -369,16 +376,14 @@ impl Shell {
             options.into_iter().map(|(target, label, online)| {
                 let option = settings::widgets::SelectOption::new(label);
                 match (target, online) {
-                    (SettingsTarget::All, _) => {
-                        option.detail("Offline computers keep their values")
-                    }
+                    (SettingsTarget::All, _) => option.note("Offline computers keep their values"),
                     (_, false) => option.detail("Offline"),
                     _ => option,
                 }
             }),
             selected,
         )
-        .width(220.)
+        .width(240.)
         .on_select(move |this, index, _, cx| {
             if let Some(target) = targets.get(index) {
                 this.settings_target = target.clone();
@@ -386,15 +391,27 @@ impl Shell {
             }
         })
         .render(&self.settings_computer_select, cx);
+        // Sits on the page's own column, just above its title.
+        let padding = settings::widgets::page_padding(window);
         Some(
             div()
                 .id("settings-computer-picker")
                 .debug_selector(|| "settings-computer-picker".into())
                 .flex_none()
-                .flex()
-                .justify_end()
-                .px(px(24.))
+                .w_full()
+                .max_w(px(768. + 2. * padding))
+                .mx_auto()
+                .px(px(padding))
                 .pt(px(Theme::TITLEBAR_HEIGHT))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_size(crate::typography::text_xs())
+                        .text_color(theme.text_muted)
+                        .child("Settings for"),
+                )
                 .child(select)
                 .into_any_element(),
         )

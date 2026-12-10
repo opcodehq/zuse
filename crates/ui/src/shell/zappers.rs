@@ -14,7 +14,7 @@ pub(super) struct ZapperUi {
     pub(super) choosing_computer: bool,
     pub(super) dialog: Option<Form>,
     pub(super) panel_hidden: bool,
-    tabs: ZapperPanelTabs,
+    pub(super) tabs: ZapperPanelTabs,
     /// The Zapper `tabs` belong to; another Zapper starts on a bare Overview.
     tabs_zapper: Option<String>,
     /// The strip's `…` menu.
@@ -56,7 +56,8 @@ pub(super) struct ZapperUi {
     /// The Threads tab's "Finished" group (released threads) is expanded.
     finished_open: bool,
     /// Right-click menu of a sidebar Zapper row: its id and where it opened.
-    pub(super) menu: popover::Popup<(String, Point<Pixels>)>,
+    /// The Zapper row menu: (computer key, Zapper id, window position).
+    pub(super) menu: popover::Popup<(String, String, Point<Pixels>)>,
     /// The menu's Slack submenu (linking the coordinator chat) is open.
     pub(super) slack_open: bool,
     pub(super) submenu: super::slack_link::Submenu,
@@ -339,7 +340,7 @@ fn thread_dot(chat: &str, phase: ThreadPhase) -> AnyElement {
         .into_any_element()
 }
 
-impl Shell {
+impl ChatSurface {
     /// The placeholder for the selected Zapper thread, when it has no
     /// conversation yet (queued, or delegated and still starting).
     pub(super) fn selected_thread_placeholder(&self, cx: &App) -> Option<ThreadPlaceholder> {
@@ -430,21 +431,30 @@ impl Shell {
             )
             .into_any_element()
     }
+}
 
+impl Shell {
     pub(super) fn selected_zapper(&self, cx: &App) -> Option<Zapper> {
-        let state = self.state.read(cx);
-        state
-            .zappers
-            .iter()
-            .find(|z| {
-                let selected = state.selected_chat.as_ref();
-                Some(&z.coordinator_chat_id) == selected
-                    || z.previous_coordinator_chats
-                        .iter()
-                        .any(|c| Some(c) == selected)
-            })
-            .cloned()
+        selected_zapper(self.state.read(cx))
     }
+}
+
+/// The Zapper whose coordinator chat is selected, if any.
+pub(super) fn selected_zapper(state: &AppState) -> Option<Zapper> {
+    state
+        .zappers
+        .iter()
+        .find(|z| {
+            let selected = state.selected_chat.as_ref();
+            Some(&z.coordinator_chat_id) == selected
+                || z.previous_coordinator_chats
+                    .iter()
+                    .any(|c| Some(c) == selected)
+        })
+        .cloned()
+}
+
+impl Shell {
     pub(super) fn new_zapper_selected(&self, cx: &App) -> bool {
         self.zapper_ui.choosing_computer
             || self
@@ -474,12 +484,16 @@ impl Shell {
             .into_any_element()
     }
 
+    /// `on`'s Zapper rows: drawn from its state, and every listener acts on
+    /// that computer.
     pub(super) fn render_zapper_sidebar_rows(
         &mut self,
+        on: &RowComputer,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let state = self.state.read(cx);
+        let state_entity = on.state.clone();
+        let state = state_entity.read(cx);
         if !state
             .engine()
             .is_some_and(|e| e.engine_info().supports(zuse_protocol::zappers::CAPABILITY))
@@ -497,7 +511,7 @@ impl Shell {
         let selected = state
             .selected_chat
             .clone()
-            .filter(|_| !creating && self.sidebar_is_active);
+            .filter(|_| !creating && on.front);
         let titles: std::collections::HashMap<String, String> = state
             .chats
             .iter()
@@ -530,14 +544,14 @@ impl Shell {
                     .iter()
                     .filter(|i| i.details.status == ZapperIssueStatus::NeedsYou)
                     .count();
-            let (coordinator, _) = self.zapper_thread_phase(&id, cx);
+            let (coordinator, _) = zapper_thread_phase_in(state, &id);
             // Finished threads leave the sidebar and stay under the Threads tab.
             let threads: Vec<_> = zapper
                 .workers
                 .iter()
-                .filter(|worker| !self.zapper_thread_archived(&worker.chat_id, cx))
+                .filter(|worker| !self.zapper_thread_archived_in(state, &worker.chat_id))
                 .map(|worker| {
-                    let (phase, awaiting) = self.zapper_thread_phase(&worker.chat_id, cx);
+                    let (phase, awaiting) = zapper_thread_phase_in(state, &worker.chat_id);
                     (worker, worker_phase(worker, phase), awaiting)
                 })
                 .filter(|(worker, phase, _)| {
@@ -559,8 +573,10 @@ impl Shell {
                 .zapper_ui
                 .menu
                 .get()
-                .is_some_and(|(menu_zapper, _)| menu_zapper == &zapper.id);
-            let face = self.zapper_face(&zapper, cx);
+                .is_some_and(|(computer, menu_zapper, _)| {
+                    computer == &on.key && menu_zapper == &zapper.id
+                });
+            let face = super::zapper_avatar::zapper_face_in(state, &zapper);
             list = list.child(
                 div()
                     .id(SharedString::from(format!("zapper-{}", zapper.id)))
@@ -648,19 +664,29 @@ impl Shell {
                                 .child(div().size(px(6.0)).rounded_full().bg(theme.warning)),
                         )
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_chat(id.clone(), cx)))
+                    .on_click({
+                        let computer = on.key.clone();
+                        cx.listener(move |this, _, _, cx| {
+                            this.open_zapper_chat_on(&computer, id.clone(), cx)
+                        })
+                    })
                     .on_mouse_down(MouseButton::Right, {
                         let zapper_id = zapper.id.clone();
+                        let computer = on.key.clone();
                         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                            this.activate_sidebar_computer(cx);
+                            this.on_row_computer(&computer, cx, |this, on, cx| {
+                                this.focus_row_computer(on, cx)
+                            });
                             if this.zapper_ui.menu.is_open() {
                                 this.slack_links.menu_closed();
                             }
                             this.zapper_ui.slack_open = false;
                             this.zapper_ui.submenu.reset();
-                            this.zapper_ui
-                                .menu
-                                .open((zapper_id.clone(), event.position));
+                            this.zapper_ui.menu.open((
+                                computer.clone(),
+                                zapper_id.clone(),
+                                event.position,
+                            ));
                             cx.stop_propagation();
                             cx.notify();
                         })
@@ -672,6 +698,7 @@ impl Shell {
                 let current = selected.as_deref() == Some(chat.as_str());
                 let label = thread_label(&zapper, &chat, titles.get(&chat).map(String::as_str));
                 let menu_target = self.chat_menu_targets(&chat);
+                let computer = on.key.clone();
                 // Only the row under the pointer (or whose menu is open)
                 // shows its archive button.
                 let hovered =
@@ -701,10 +728,13 @@ impl Shell {
                                 .text_color(theme.text_muted),
                         )
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.archive_zapper_thread(&zapper, chat.clone(), cx)
-                        }))
+                        .on_click({
+                            let computer = computer.clone();
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.archive_zapper_thread_on(&computer, &zapper, chat.clone(), cx)
+                            })
+                        })
                 });
                 let label_selector = format!("zapper-thread-label-{chat}");
                 let actions_selector = format!("zapper-thread-actions-{chat}");
@@ -789,29 +819,37 @@ impl Shell {
                         })
                         .on_mouse_down(MouseButton::Right, {
                             let chat = chat.clone();
+                            let computer = computer.clone();
                             cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                this.chat_menu.open(super::ChatMenuState {
-                                    tab: None,
-                                    chat_id: chat.clone(),
-                                    position: event.position,
-                                    page: super::ChatMenuPage::Root,
-                                    sidebar_actions: false,
-                                });
+                                this.open_row_menu(
+                                    &computer,
+                                    chat.clone(),
+                                    event.position,
+                                    super::ChatMenuPage::Root,
+                                    false,
+                                    cx,
+                                );
                                 cx.stop_propagation();
-                                cx.notify();
                             })
                         })
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.open_chat(chat.clone(), cx)),
-                        ),
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_zapper_chat_on(&computer, chat.clone(), cx)
+                        })),
                 );
             }
         }
         list.into_any_element()
     }
+
     /// Archived threads leave every Zapper list and live under Archived.
     fn zapper_thread_archived(&self, chat: &str, cx: &App) -> bool {
-        self.state.read(cx).chat_is_archived(chat)
+        self.zapper_thread_archived_in(self.state.read(cx), chat)
+    }
+
+    /// [`Self::zapper_thread_archived`] for a thread on the computer whose
+    /// state is `state`.
+    fn zapper_thread_archived_in(&self, state: &AppState, chat: &str) -> bool {
+        state.chat_is_archived(chat)
             || self
                 .zapper_ui
                 .archiving
@@ -886,8 +924,12 @@ impl Shell {
         let theme = Theme::of(cx).for_popup();
         let zappers = self.state.read(cx).zappers.clone();
         let mut overlays = Vec::new();
-        if let Some((zapper_id, position)) = self.zapper_ui.menu.get().cloned() {
-            match zappers.iter().find(|z| z.id == zapper_id).cloned() {
+        if let Some((computer, zapper_id, position)) = self.zapper_ui.menu.get().cloned() {
+            let menu_zappers = self
+                .row_computer(&computer)
+                .map(|on| on.state.read(cx).zappers.clone())
+                .unwrap_or_default();
+            match menu_zappers.iter().find(|z| z.id == zapper_id).cloned() {
                 Some(zapper) => {
                     let row = |key: &str, glyph: &'static str, label: &str, danger: bool| {
                         let tone = if danger {
@@ -901,21 +943,32 @@ impl Shell {
                             .child(icon(glyph).size(px(16.0)).text_color(tone))
                             .child(SharedString::from(label.to_owned()))
                     };
+                    // Each action runs where the Zapper lives: this shell for
+                    // this computer, that computer's chat surface for another.
                     let z = zapper.clone();
+                    let on = computer.clone();
                     let new_thread = row("thread", icons::PLUS, "New thread", false).on_click(
                         cx.listener(move |this, _, _, cx| {
                             this.close_zapper_menu(cx);
-                            this.open_zapper_dialog(z.clone(), Kind::Thread(None), cx);
+                            let z = z.clone();
+                            this.on_zapper_computer(&on, cx, move |this, cx| {
+                                this.open_zapper_dialog(z, Kind::Thread(None), cx)
+                            });
                         }),
                     );
                     let z = zapper.clone();
+                    let on = computer.clone();
                     let settings = row("settings", icons::SETTINGS, "Settings", false).on_click(
                         cx.listener(move |this, _, _, cx| {
                             this.close_zapper_menu(cx);
-                            this.open_zapper_editor(z.clone(), cx);
+                            let z = z.clone();
+                            this.on_zapper_computer(&on, cx, move |this, cx| {
+                                this.open_zapper_editor(z, cx)
+                            });
                         }),
                     );
                     let z = zapper.clone();
+                    let on = computer.clone();
                     let archive = row(
                         "archive",
                         icons::ARCHIVE_MINIMALISTIC,
@@ -924,25 +977,33 @@ impl Shell {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.close_zapper_menu(cx);
-                        let after = this.after_removing(&z);
-                        this.send_zapper_command(
-                            z.id.clone(),
-                            Some(z.revision),
-                            ZapperAction::SetStatus {
-                                status: ZapperStatus::Archived,
-                            },
-                            after,
-                            cx,
-                        );
+                        let z = z.clone();
+                        this.on_zapper_computer(&on, cx, move |this, cx| {
+                            let after = this.after_removing(&z);
+                            this.send_zapper_command(
+                                z.id.clone(),
+                                Some(z.revision),
+                                ZapperAction::SetStatus {
+                                    status: ZapperStatus::Archived,
+                                },
+                                after,
+                                cx,
+                            );
+                        });
                     }));
                     let z = zapper.clone();
+                    let on = computer.clone();
                     let delete = row("delete", icons::TRASH_BIN_MINIMALISTIC, "Delete…", true)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.close_zapper_menu(cx);
-                            this.zapper_ui.delete_confirm = Some(z.id.clone());
-                            cx.notify();
+                            let id = z.id.clone();
+                            this.on_zapper_computer(&on, cx, move |this, cx| {
+                                this.zapper_ui.delete_confirm = Some(id);
+                                cx.notify();
+                            });
                         }));
                     use super::slack_link::{SubmenuHost, ZAPPER_MENU_ROW_SLACK};
+                    self.slack_links.set_computer(&computer);
                     let slack = self.render_slack_trigger(
                         SubmenuHost::Zapper,
                         &zapper.coordinator_chat_id,
@@ -1075,17 +1136,9 @@ impl Shell {
         chat: &str,
         cx: &App,
     ) -> (ThreadPhase, Option<zuse_protocol::AwaitingInputKind>) {
-        let state = self.state.read(cx);
-        let Some(row) = state.chats.iter().find(|c| c.id == chat) else {
-            return (ThreadPhase::NotStarted, None);
-        };
-        let status = state.display_status_for(row, chrono::Utc::now());
-        let awaiting = state.session_for(chat).and_then(|s| s.awaiting_input);
-        (
-            thread_phase(status, row.last_message_at.is_some()),
-            awaiting,
-        )
+        zapper_thread_phase_in(self.state.read(cx), chat)
     }
+
     /// Live run state of one thread, ignoring rows a crashed host left behind.
     fn zapper_thread_status(&self, chat: &str, cx: &App) -> Option<zuse_protocol::SessionStatus> {
         self.state
@@ -1095,6 +1148,7 @@ impl Shell {
             .find(|s| s.chat_id == chat && (chrono::Utc::now() - s.updated_at).num_seconds() < 45)
             .map(|s| s.status.clone())
     }
+
     fn zapper_history_view(&self) -> bool {
         *self.zapper_ui.tabs.active() == ZapperPage::History
     }
@@ -1144,22 +1198,6 @@ impl Shell {
         self.sync_zapper_tabs(&zapper.id, cx);
         self.zapper_ui.panel_hidden = false;
         self.show_zapper_page(page, cx);
-    }
-
-    /// The checkout review open as a Zapper panel tab, if any.
-    pub(super) fn zapper_review_page(&self, cx: &App) -> Option<u64> {
-        self.zapper_ui
-            .tabs
-            .open_tabs()
-            .iter()
-            .find_map(|page| match page {
-                ZapperPage::Diff(id) => self
-                    .diffs
-                    .get(id)
-                    .filter(|changes| changes.read(cx).is_review())
-                    .map(|_| *id),
-                _ => None,
-            })
     }
 
     /// Close a tab and return to the page shown before it.
@@ -1479,7 +1517,7 @@ impl Shell {
                 glyph(icons::HISTORY),
             ),
             ZapperPage::Subagent(id) => {
-                let tab = self.subagent_tabs.get(id);
+                let tab = self.chat(cx).subagent_tabs.get(id);
                 (
                     format!("subagent-{id}"),
                     tab.map_or_else(|| "Subagent".to_owned(), |t| t.title.to_string()),
@@ -1975,6 +2013,7 @@ impl Shell {
         });
         panel.into_any_element()
     }
+
     /// The Overview's header: face, name and state, the purpose, and anything
     /// waiting on the user. Open work follows from the shared issue surface.
     fn zapper_overview(
@@ -3280,5 +3319,71 @@ impl Shell {
         self.zapper_ui.loaded =
             Some((zapper.id.clone(), zapper.revision, zapper.activity_revision));
         cx.notify();
+    }
+}
+
+/// A Zapper thread's phase and what it awaits, on the computer whose state is
+/// `state`.
+fn zapper_thread_phase_in(
+    state: &AppState,
+    chat: &str,
+) -> (ThreadPhase, Option<zuse_protocol::AwaitingInputKind>) {
+    let Some(row) = state.chats.iter().find(|c| c.id == chat) else {
+        return (ThreadPhase::NotStarted, None);
+    };
+    let status = state.display_status_for(row, chrono::Utc::now());
+    let awaiting = state.session_for(chat).and_then(|s| s.awaiting_input);
+    (
+        thread_phase(status, row.last_message_at.is_some()),
+        awaiting,
+    )
+}
+
+impl Shell {
+    /// Run a Zapper action where the computer `key` keeps its Zappers: this
+    /// shell for this computer, that computer's chat surface for another.
+    fn on_zapper_computer(
+        &mut self,
+        key: &str,
+        cx: &mut Context<Self>,
+        action: impl FnOnce(&mut Shell, &mut Context<Shell>) + 'static,
+    ) {
+        self.on_row_computer(key, cx, |this, on, cx| {
+            this.on_chat_surface(on, cx, action);
+        });
+    }
+
+    /// Open a Zapper's chat (its coordinator or a thread) on its computer,
+    /// bringing that computer to the front.
+    pub(super) fn open_zapper_chat_on(
+        &mut self,
+        key: &str,
+        chat_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.on_row_computer(key, cx, |this, on, cx| {
+            this.focus_row_computer(on, cx);
+            this.on_chat_surface(on, cx, |this, cx| this.open_chat(chat_id, cx));
+        });
+    }
+
+    /// Archive a Zapper thread from its row. The row leaves this sidebar at
+    /// once; the command goes to the thread's computer.
+    fn archive_zapper_thread_on(
+        &mut self,
+        key: &str,
+        zapper: &Zapper,
+        chat_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        if key != crate::computers::LOCAL {
+            self.zapper_ui
+                .archiving
+                .insert(chat_id.clone(), std::time::Instant::now());
+        }
+        let zapper = zapper.clone();
+        self.on_zapper_computer(key, cx, move |this, cx| {
+            this.archive_zapper_thread(&zapper, chat_id, cx)
+        });
     }
 }

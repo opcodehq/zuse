@@ -126,7 +126,7 @@ impl Shell {
             let state = self.state.read(cx);
             match (state.cloud_user_id(), state.cloud_organization_id()) {
                 (Some(account), Some(organization)) => {
-                    if let Some(conversation) = self.front.cloud() {
+                    if let Some(conversation) = self.chat(cx).front.cloud() {
                         let target = &conversation.read(cx).target;
                         if target.subject == account
                             && target.organization.as_deref() == Some(organization)

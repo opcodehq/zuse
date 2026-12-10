@@ -10,14 +10,14 @@ use super::*;
 /// Files kept per chat for the command palette's Recent Files.
 const RECENT_FILES_PER_CHAT: usize = 20;
 
-impl Shell {
+impl ChatSurface {
     /// Record `path` as the chat's most recently opened file.
     pub(super) fn note_recent_file(&mut self, chat_id: &str, path: &str, cx: &App) {
         if chat_id.is_empty() {
             return;
         }
         let key = self.panel_cache_key(chat_id, cx);
-        let recent = self.recent_files.entry(key).or_default();
+        let recent = self.chat.recent_files.entry(key).or_default();
         recent.retain(|candidate| candidate != path);
         recent.push_front(path.to_owned());
         recent.truncate(RECENT_FILES_PER_CHAT);
@@ -25,7 +25,8 @@ impl Shell {
 
     /// The chat's opened files, most recent first.
     pub(super) fn recent_files(&self, chat_id: &str, cx: &App) -> impl Iterator<Item = &String> {
-        self.recent_files
+        self.chat
+            .recent_files
             .get(&self.panel_cache_key(chat_id, cx))
             .into_iter()
             .flatten()
@@ -75,20 +76,21 @@ fn files_panel_layout(
     }
 }
 
-impl Shell {
+impl ChatSurface {
     pub(super) fn files_column_open(&self, cx: &App) -> bool {
-        matches!(self.route, Route::Chat)
-            && !self.active_chat.is_empty()
-            && self.panels.get(&self.panel_key(cx)).files_open
+        matches!(self.chrome.route, Route::Chat)
+            && !self.chat.active_chat.is_empty()
+            && self.chat.panels.get(&self.panel_key(cx)).files_open
     }
 
     fn files_layout(&self, visible: f32, cx: &App) -> FilesPanelLayout {
         let fit = self.horizontal_fit();
         files_panel_layout(
-            self.viewport_width,
+            self.chrome.viewport_width,
             self.sidebar_now(),
-            if fit.files && (self.files_column_open(cx) || self.tween_active(self.files_tween)) {
-                self.settings.files_panel_width
+            if fit.files && (self.files_column_open(cx) || self.tween_active(self.chat.files_tween))
+            {
+                self.chrome.settings.files_panel_width
             } else {
                 0.0
             },
@@ -100,7 +102,7 @@ impl Shell {
                 self.fit_exit_width(1)
                     .map_or(0.0, |width| (width / RIGHT_PANE_MIN).clamp(0.0, 1.0))
             },
-            self.right_pane_expanded && fit.right,
+            self.chat.right_pane_expanded && fit.right,
         )
     }
 
@@ -110,6 +112,7 @@ impl Shell {
         // What the host actually occupies, up to its minimum: continuous
         // through reversals, which restart the tween from a partial width.
         match self
+            .chat
             .right_tween
             .filter(|tween| self.tween_active(Some(*tween)))
         {
@@ -123,7 +126,7 @@ impl Shell {
     pub(super) fn files_target(&self, cx: &App) -> f32 {
         self.files_layout(
             if self.files_column_open(cx) {
-                self.settings.files_panel_width
+                self.chrome.settings.files_panel_width
             } else {
                 0.0
             },
@@ -133,17 +136,17 @@ impl Shell {
     }
 
     pub(super) fn files_visible_width(&self, cx: &App) -> f32 {
-        if !matches!(self.route, Route::Chat) || self.active_chat.is_empty() {
+        if !matches!(self.chrome.route, Route::Chat) || self.chat.active_chat.is_empty() {
             return 0.0;
         }
         if !self.horizontal_fit().files
             && let Some(exiting) = self.fit_exit_width(2)
         {
             // Exits clamp in layout order so the columns never overflow.
-            return exiting.min((self.viewport_width - self.sidebar_now()).max(0.0));
+            return exiting.min((self.chrome.viewport_width - self.sidebar_now()).max(0.0));
         }
         self.files_layout(
-            self.ease_toward(self.files_tween, self.files_target(cx)),
+            self.ease_toward(self.chat.files_tween, self.files_target(cx)),
             cx,
         )
         .width
@@ -164,18 +167,18 @@ impl Shell {
     /// as the conversation and the surface host's minimums leave room.
     pub(super) fn files_width_for(&self, fit: HorizontalPanelFit, sidebar: f32, cx: &App) -> f32 {
         let preferred = if fit.files && self.files_column_open(cx) {
-            self.settings.files_panel_width
+            self.chrome.settings.files_panel_width
         } else {
             0.0
         };
         let right = fit.right && self.right_pane_open(cx);
         files_panel_layout(
-            self.viewport_width,
+            self.chrome.viewport_width,
             sidebar,
             preferred,
             preferred,
             if right { 1.0 } else { 0.0 },
-            self.right_pane_expanded && right,
+            self.chat.right_pane_expanded && right,
         )
         .width
     }
@@ -188,17 +191,19 @@ impl Shell {
     pub(super) fn right_visible_width(&self, cx: &App) -> f32 {
         if !self.horizontal_fit().right {
             let available =
-                (self.viewport_width - self.sidebar_now() - self.files_visible_width(cx)).max(0.0);
+                (self.chrome.viewport_width - self.sidebar_now() - self.files_visible_width(cx))
+                    .max(0.0);
             return self
                 .fit_exit_width(1)
                 .map_or(0.0, |width| width.min(available));
         }
         let available =
-            (self.viewport_width - self.sidebar_now() - self.files_visible_width(cx)).max(0.0);
+            (self.chrome.viewport_width - self.sidebar_now() - self.files_visible_width(cx))
+                .max(0.0);
         // Leaving takeover returns the conversation's width over the same
         // tween. Applying its settled minimum here jumps the seam by 300px
         // before that first frame (and breaks mid-flight reversals).
-        let max = if self.tween_active(self.main_takeover_tween) {
+        let max = if self.tween_active(self.chat.main_takeover_tween) {
             available
         } else {
             self.surface_max_width(cx)
@@ -209,8 +214,8 @@ impl Shell {
     pub(super) fn files_content_width(&self, cx: &App) -> f32 {
         self.column_content_width(
             (2, self.horizontal_fit().files),
-            self.files_tween,
-            self.files_content_tween,
+            self.chat.files_tween,
+            self.chat.files_content_tween,
             self.files_target(cx),
         )
     }
@@ -220,8 +225,8 @@ impl Shell {
     pub(super) fn transition_files(&mut self, from: f32, content: f32, to: f32) {
         let (content_from, content_to) = panel_content_tween(content, from, to);
         let mask = self.panel_tween(from, to);
-        self.files_tween = Some(mask);
-        self.files_content_tween = Some(WidthTween {
+        self.chat.files_tween = Some(mask);
+        self.chat.files_content_tween = Some(WidthTween {
             from: content_from,
             to: content_to,
             ..mask
@@ -234,7 +239,7 @@ impl Shell {
         source: &Entity<FilesSurface>,
         cx: &App,
     ) -> bool {
-        matches!(self.route, Route::Chat)
+        matches!(self.chrome.route, Route::Chat)
             && self.panel_key(cx) == owner
             && source.read(cx).is_current_target(cx)
     }
@@ -251,10 +256,11 @@ impl Shell {
             .map(|chat| format!("{prefix}{}", chat.thread_id()))
             .collect::<std::collections::HashSet<_>>();
         for view in self
+            .chat
             .cloud_tabs
             .conversations()
             .iter()
-            .chain(self.front.cloud())
+            .chain(self.chat.front.cloud())
         {
             live.insert(format!(
                 "{prefix}{}",
@@ -264,15 +270,20 @@ impl Shell {
         // Hidden profile editors retain their drafts; they are never rebound to
         // the foreground AppState and cannot be found through its panel keys.
         for key in self
+            .chat
             .files
             .keys()
             .filter(|key| key.starts_with(&prefix) && !live.contains(*key))
         {
-            self.panels.update(key, |panels| panels.files_open = false);
+            self.chat
+                .panels
+                .update(key, |panels| panels.files_open = false);
         }
-        self.files
+        self.chat
+            .files
             .retain(|key, _| !key.starts_with(&prefix) || live.contains(key));
-        self.files_subs
+        self.chat
+            .files_subs
             .retain(|key, _| !key.starts_with(&prefix) || live.contains(key));
     }
 
@@ -281,10 +292,10 @@ impl Shell {
         let Some(id) = self.active_main_file(cx) else {
             return;
         };
-        let Some(path) = self.file_surface_paths.get(&id).cloned() else {
+        let Some(path) = self.chat.file_surface_paths.get(&id).cloned() else {
             return;
         };
-        if let Some(files) = self.files.get(&self.panel_key(cx)).cloned() {
+        if let Some(files) = self.chat.files.get(&self.panel_key(cx)).cloned() {
             files.update(cx, |files, cx| files.reveal_file(path, cx));
         }
     }
@@ -303,22 +314,23 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<Entity<FilesSurface>> {
         if self
+            .chat
             .front
             .cloud()
             .is_some_and(|view| !view.read(cx).ready(cx))
         {
             return None;
         }
-        if self.active_chat.is_empty() {
+        if self.chat.active_chat.is_empty() {
             return None;
         }
         let key = self.panel_key(cx);
-        if !self.files.contains_key(&key) {
+        if !self.chat.files.contains_key(&key) {
             let files = cx.new(|cx| {
                 FilesSurface::new_explorer(
                     self.conversation_state(cx),
-                    self.active_chat.clone(),
-                    self.settings.files_show_all,
+                    self.chat.active_chat.clone(),
+                    self.chrome.settings.files_show_all,
                     cx,
                 )
             });
@@ -333,9 +345,10 @@ impl Shell {
                     match event {
                         FilesEvent::HoldMutation { origin, paths } => {
                             let surfaces = this
+                                .chat
                                 .files
                                 .values()
-                                .chain(this.file_surfaces.values())
+                                .chain(this.chat.file_surfaces.values())
                                 .filter(|s| s.read(cx).shares_workspace(origin))
                                 .cloned()
                                 .collect::<Vec<_>>();
@@ -355,7 +368,7 @@ impl Shell {
                                     crate::files::WorkspacePathSource::Tree,
                                     None,
                                 );
-                            let composer = this.composer.clone();
+                            let composer = this.chat.composer.clone();
                             this.attach_workspace_drag(&payload, &composer, window, cx);
                         }
                         FilesEvent::Mutate(intent)
@@ -394,10 +407,10 @@ impl Shell {
                     }
                 },
             );
-            self.files.insert(key.clone(), files);
-            self.files_subs.insert(key.clone(), sub);
+            self.chat.files.insert(key.clone(), files);
+            self.chat.files_subs.insert(key.clone(), sub);
         }
-        self.files.get(&key).cloned()
+        self.chat.files.get(&key).cloned()
     }
 
     pub(super) fn add_files_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -406,7 +419,7 @@ impl Shell {
         };
         let key = self.panel_key(cx);
         push_unique_right_surface(
-            self.right_tabs.entry(key.clone()).or_default(),
+            self.chat.right_tabs.entry(key.clone()).or_default(),
             RightSurface::Files,
         );
         self.set_surfaces_open(true, cx);
@@ -415,7 +428,8 @@ impl Shell {
             files.ensure_loaded(cx);
             files.focus_explorer(window, cx);
         });
-        self.composer
+        self.chat
+            .composer
             .update(cx, |composer, _| composer.focus_pending = false);
         cx.notify();
     }
@@ -424,6 +438,7 @@ impl Shell {
     #[cfg(feature = "browser-fixture")]
     pub(super) fn close_files_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let has_tab = self
+            .chat
             .right_tabs
             .get(&self.panel_key(cx))
             .is_some_and(|tabs| tabs.contains(&RightSurface::Files));
@@ -437,7 +452,7 @@ impl Shell {
     pub(super) fn toggle_files_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.files_tab_shown(cx) && self.horizontal_fit().right {
             self.set_surfaces_open(false, cx);
-            window.focus(&self.composer.focus_handle(cx), cx);
+            window.focus(&self.chat.composer.focus_handle(cx), cx);
             cx.notify();
             return;
         }
@@ -448,3 +463,42 @@ impl Shell {
 #[cfg(all(test, target_os = "linux"))]
 #[path = "files_panel_workspace_tests.rs"]
 mod workspace_tests;
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn add_files_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.add_files_surface(window, cx))
+    }
+
+    pub(super) fn files_reserved_width(&self, cx: &App) -> f32 {
+        self.chat_surface.read(cx).files_reserved_width(cx)
+    }
+
+    pub(super) fn files_visible_width(&self, cx: &App) -> f32 {
+        self.chat_surface.read(cx).files_visible_width(cx)
+    }
+
+    pub(super) fn prune_file_explorers(&mut self, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.prune_file_explorers(cx))
+    }
+
+    pub(super) fn right_visible_width(&self, cx: &App) -> f32 {
+        self.chat_surface.read(cx).right_visible_width(cx)
+    }
+
+    pub(super) fn surface_max_width(&self, cx: &App) -> f32 {
+        self.chat_surface.read(cx).surface_max_width(cx)
+    }
+
+    pub(super) fn toggle_files_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.toggle_files_panel(window, cx))
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    #[cfg(test)]
+    pub(super) fn files_tab_shown(&self, cx: &App) -> bool {
+        self.chat_surface.read(cx).files_tab_shown(cx)
+    }
+}

@@ -3303,7 +3303,10 @@ impl Composer {
 
 /// The row under a message held for an offline computer.
 pub(crate) fn held_send_note(computer: &str) -> String {
-    format!("Sends when {computer} is back")
+    format!(
+        "Sends when {} is back",
+        crate::computers::run_on::mid_sentence(computer)
+    )
 }
 
 /// What an offline computer's tray row calls it: its own device name.
@@ -3319,6 +3322,22 @@ pub(crate) fn offline_computer_name(state: &crate::state::AppState) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A computer offline since launch never sent its device list: the tray
+    /// names it by its label, never as this computer.
+    #[test]
+    fn an_offline_computer_is_named_by_its_label() {
+        let mut state = crate::state::AppState::new();
+        state.local_device_id = Some("studio".into());
+        state.computer_label = Some("Studio".into());
+        assert_eq!(offline_computer_name(&state), "Studio");
+        assert_eq!(
+            held_send_note(&offline_computer_name(&state)),
+            "Sends when Studio is back"
+        );
+        state.computer_label = None;
+        assert_eq!(offline_computer_name(&state), "This computer");
+    }
 
     #[gpui::test]
     fn an_account_sign_in_never_resumes_a_chat_its_proxy_refused(cx: &mut gpui::TestAppContext) {

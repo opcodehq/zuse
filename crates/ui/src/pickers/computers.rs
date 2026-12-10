@@ -12,9 +12,13 @@ pub(crate) struct ComputerChoice {
     /// The projects it holds, by repository identity
     /// (`remote_workspaces::shared_project_key`).
     pub projects: Vec<String>,
+    /// Each of `projects` with the name it shows, for the project picker.
+    pub project_names: Vec<(String, String)>,
 }
 
-pub(crate) struct ComputerPicked(pub String);
+/// A new chat goes to computer `.0`; `.1` is the project (by repository
+/// identity) picked there, when the pick named one this computer lacks.
+pub(crate) struct ComputerPicked(pub String, pub Option<String>);
 impl gpui::EventEmitter<ComputerPicked> for Pickers {}
 
 impl Pickers {

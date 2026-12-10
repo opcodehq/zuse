@@ -98,11 +98,12 @@ impl Shell {
             return;
         }
         let computers = self.computer_choices(cx);
-        let pickers = std::iter::once(self.composer.read(cx).pickers().clone())
+        let pickers = std::iter::once(self.chat(cx).composer.read(cx).pickers().clone())
             .chain(self.computers.remote().iter().map(|workspace| {
                 workspace
                     .surface
                     .read(cx)
+                    .chat(cx)
                     .composer
                     .read(cx)
                     .pickers()
@@ -133,12 +134,13 @@ impl Shell {
                     .iter()
                     .find(|computer| computer.key == source.key)
                     .is_some_and(|computer| computer.often_offline());
-                let projects = state
+                let project_names: Vec<(String, String)> = state
                     .spaces
                     .iter()
                     .filter(|space| &space.device_id == device)
-                    .map(shared_project_key)
+                    .map(|space| (shared_project_key(space), space.display_name().to_string()))
                     .collect();
+                let projects = project_names.iter().map(|(key, _)| key.clone()).collect();
                 Some(crate::pickers::ComputerChoice {
                     key: source.key.clone(),
                     device_id: device.clone(),
@@ -153,6 +155,7 @@ impl Shell {
                     online: matches!(state.connection, ConnectionStatus::Ready),
                     often_offline,
                     projects,
+                    project_names,
                 })
             })
             .collect()
@@ -214,28 +217,33 @@ impl Shell {
         self.route_filtered_project(true, cx)
     }
 
-    fn route_filtered_project(&mut self, carry_draft: bool, cx: &mut Context<Self>) -> bool {
+    /// The sidebar's project filter when only another computer holds it.
+    pub(super) fn filtered_project_elsewhere(&self, cx: &App) -> Option<zuse_protocol::Space> {
         // Standalone engines already route their own synced checkouts and Cloud destinations.
         if self.sidebar_owner.is_none() && self.computers.remote().is_empty() {
-            return false;
+            return None;
         }
-        let Some(space) = self
+        let space = self
             .settings
             .space_filter
             .as_deref()
-            .and_then(|id| self.sidebar_filter_space(id, cx))
-        else {
-            return false;
-        };
+            .and_then(|id| self.sidebar_filter_space(id, cx))?;
         let key = shared_project_key(&space);
         let state = self.state.read(cx);
         if state.spaces.iter().any(|own| {
             Some(own.device_id.as_str()) == state.local_device_id.as_deref()
                 && shared_project_key(own) == key
         }) {
-            return false;
+            return None;
         }
-        let from = carry_draft.then(|| self.composer.clone());
+        Some(space)
+    }
+
+    fn route_filtered_project(&mut self, carry_draft: bool, cx: &mut Context<Self>) -> bool {
+        let Some(space) = self.filtered_project_elsewhere(cx) else {
+            return false;
+        };
+        let from = carry_draft.then(|| self.chat(cx).composer.clone());
         if let Some(owner) = self.sidebar_owner.clone() {
             cx.defer(move |cx| {
                 let _ = owner.update(cx, |owner, cx| {
@@ -281,6 +289,7 @@ impl Shell {
             })
             .collect();
         let last = self
+            .chat(cx)
             .composer
             .read(cx)
             .pickers()
@@ -341,7 +350,7 @@ impl Shell {
         };
         // Reset the owning engine's surface, then apply the explicit computer
         // destination after restored canvas/sidebar defaults have been read.
-        let pickers = self.composer.read(cx).pickers().clone();
+        let pickers = self.chat(cx).composer.read(cx).pickers().clone();
         pickers.update(cx, |pickers, cx| pickers.leave_cloud_canvas(cx));
         self.reset_new_session_canvas(space.clone(), cx);
         pickers.update(cx, |pickers, cx| pickers.select_computer_canvas(space, cx));
@@ -353,7 +362,7 @@ impl Shell {
                 && !self.onboarding.read(cx).visible()
         };
         if composer_on_screen {
-            let to = self.composer.clone();
+            let to = self.chat(cx).composer.clone();
             cx.defer(move |cx| {
                 let prompt = from.update(cx, |from, cx| from.take_prompt(cx));
                 if !prompt.is_empty() {
@@ -480,17 +489,9 @@ impl Shell {
                 );
             }
         }
-        sections.push(self.render_zapper_sidebar_rows(theme, cx));
-        let shells: Vec<_> = self
-            .computers
-            .remote()
-            .iter()
-            .filter(|workspace| !workspace.removed)
-            .map(|workspace| workspace.surface.clone())
-            .collect();
-        for shell in shells {
-            sections
-                .push(shell.update(cx, |shell, cx| shell.render_zapper_sidebar_rows(theme, cx)));
+        // Every computer's Zapper rows, each drawn from its own state.
+        for on in self.row_computers() {
+            sections.push(self.render_zapper_sidebar_rows(&on, theme, cx));
         }
         div()
             .flex()
@@ -587,10 +588,15 @@ impl Shell {
     }
 
     /// Resolve a shared filter to this engine's checkout, never another engine's raw space ID.
-    pub(super) fn computer_project_filter(&self, filter: Option<&str>, cx: &App) -> Option<String> {
+    pub(super) fn computer_project_filter(
+        &self,
+        on: &RowComputer,
+        filter: Option<&str>,
+        cx: &App,
+    ) -> Option<String> {
         let id = filter?;
         let selected = self.sidebar_filter_space(id, cx);
-        let state = self.state.read(cx);
+        let state = on.state.read(cx);
         Some(match selected {
             Some(selected) => {
                 let key = shared_project_key(&selected);
@@ -657,7 +663,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let sidebar_width = self.sidebar_now();
+        let sidebar_width = self.sidebar_now(cx);
         surface.update(cx, |surface, _| {
             surface.surface_sidebar.set(Some(sidebar_width))
         });
@@ -899,94 +905,87 @@ impl Shell {
     /// Every row a jump or cycle reaches across computers, top to bottom,
     /// read from each computer's sidebar model.
     pub(super) fn computer_navigation(&self, cx: &App) -> Vec<ComputerRow> {
+        let computers = self.row_computers();
         if self.shared_project_layout() {
             let view = SharedProjectView {
                 collapsed: &self.sidebar_collapsed_groups,
                 expanded: &self.sidebar_threads_expanded,
             };
-            let mut computers = Vec::new();
+            let mut parts = Vec::new();
             let mut keep = Vec::new();
-            let shells = std::iter::once(("local".to_owned(), self)).chain(
-                self.computers
-                    .remote()
-                    .iter()
-                    .map(|workspace| (workspace.key.clone(), workspace.surface.read(cx))),
-            );
-            for (key, shell) in shells {
-                let model = shell.sidebar_listing(Some(view), cx).model;
-                let state = shell.state.read(cx);
+            for on in &computers {
+                let model = self.sidebar_listing(on, Some(view), cx).model;
+                let state = on.state.read(cx);
                 keep.extend(model.keep.iter().map(|row| ComputerRow {
-                    computer: key.clone(),
+                    computer: on.key.clone(),
                     row: row.clone(),
                 }));
-                computers.push((
-                    key,
+                parts.push((
+                    on.key.clone(),
                     model.shared_parts(|group| merged_project_key(state, group)),
                 ));
             }
             return sidebar_model::shared_navigation(&sidebar_model::merge_shared(
-                &computers,
+                &parts,
                 view.collapsed,
                 view.expanded,
                 &keep,
             ));
         }
         if self.one_computer_list() {
-            let entries = std::iter::once((None, self))
-                .chain(
-                    self.computers
-                        .remote()
-                        .iter()
-                        .enumerate()
-                        .map(|(index, workspace)| (Some(index), workspace.surface.read(cx))),
-                )
-                .flat_map(|(index, shell)| {
-                    shell
-                        .peek_activity_entries(None, cx)
+            let entries = computers
+                .iter()
+                .flat_map(|on| {
+                    self.peek_activity_entries(on, None, cx)
                         .into_iter()
-                        .map(move |entry| (index, entry))
+                        .map(move |entry| (on.clone(), entry))
                 })
                 .collect();
             return self.activity_navigation(&self.merge_activity(entries, cx));
         }
-        let local = (!self.local_computer_collapsed).then(|| ("local".to_owned(), self));
-        let remote = self
-            .computers
-            .remote()
+        computers
             .iter()
-            .filter(|workspace| !workspace.collapsed)
-            .map(|workspace| (workspace.key.clone(), workspace.surface.read(cx)));
-        local
-            .into_iter()
-            .chain(remote)
-            .flat_map(|(key, shell)| {
-                shell
-                    .sidebar_visible_order(cx)
+            .filter(|on| !self.computer_collapsed(&on.key))
+            .flat_map(|on| {
+                self.sidebar_visible_order(on, cx)
                     .into_iter()
                     .map(move |row| ComputerRow {
-                        computer: key.clone(),
+                        computer: on.key.clone(),
                         row,
                     })
             })
             .collect()
     }
 
+    /// Whether `key`'s group is collapsed when the sidebar groups by computer.
+    fn computer_collapsed(&self, key: &str) -> bool {
+        if key == crate::computers::LOCAL {
+            self.local_computer_collapsed
+        } else {
+            self.computers
+                .remote()
+                .iter()
+                .any(|remote| remote.key == key && remote.collapsed)
+        }
+    }
+
     /// This computer's part of the multi-computer project layout: what its
     /// model lists, and the elements that draw it.
     fn collect_shared_project_rows(
         &mut self,
+        on: &RowComputer,
         view: SharedProjectView<'_>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> SharedComputerRows {
         self.pull_settings(cx);
-        let mut rows = self.render_active_rows_for_computer(theme, Some(view), cx);
+        let mut rows = self.render_active_rows_for_computer(on, theme, Some(view), cx);
         let moving = rows
             .moving_row
             .take()
             .map(|(row, height)| self.render_moving_sidebar_session(row, height, theme));
         let parts = {
-            let state = self.state.read(cx);
+            let state = on.state.read(cx);
             rows.model
                 .shared_parts(|group| merged_project_key(state, group))
         };
@@ -1017,7 +1016,7 @@ impl Shell {
         if !pinned.is_empty() {
             elements.insert(
                 SharedPlace::Pinned,
-                self.render_pinned_section(pinned, pinned_height, theme, cx),
+                self.render_pinned_section(on, pinned, pinned_height, theme, cx),
             );
         }
         SharedComputerRows {
@@ -1030,34 +1029,8 @@ impl Shell {
     }
 
     fn render_shared_projects(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let computers: Vec<_> =
-            std::iter::once((None, "local".to_owned(), "This computer".to_owned(), None))
-                .chain(
-                    self.computers
-                        .remote()
-                        .iter()
-                        .enumerate()
-                        .map(|(index, workspace)| {
-                            (
-                                Some(index),
-                                workspace.key.clone(),
-                                workspace.label.clone(),
-                                Some(workspace.surface.clone()),
-                            )
-                        }),
-                )
-                .collect();
-        let overlay = self
-            .computers
-            .focus()
-            .map(|index| {
-                self.computers.remote()[index]
-                    .surface
-                    .read(cx)
-                    .overlay_owns_keyboard(cx)
-            })
-            .unwrap_or_else(|| self.overlay_owns_keyboard(cx));
-        let hints = self.computer_jump_hints && !overlay;
+        let computers = self.row_computers();
+        let hints = self.computer_jump_hints && !self.overlay_owns_keyboard(cx);
         let navigation = self.computer_navigation(cx);
         let collapsed_groups = self.sidebar_collapsed_groups.clone();
         let expanded_groups = self.sidebar_threads_expanded.clone();
@@ -1069,27 +1042,17 @@ impl Shell {
         let mut keep = Vec::new();
         let mut drawn = Vec::new();
         let mut moving_rows = Vec::new();
-        for (index, key, label, shell) in computers {
-            let slots = computer_slots(&navigation, &key);
-            let mut rows = if let Some(shell) = shell {
-                shell.update(cx, |shell, cx| {
-                    shell.sidebar_is_active = self.computers.focus() == index;
-                    shell.computer_jump_slots = Some(slots);
-                    shell.jump_hints = hints;
-                    shell.collect_shared_project_rows(view, theme, cx)
-                })
-            } else {
-                self.sidebar_is_active = self.computers.focus().is_none();
-                self.computer_jump_slots = Some(slots);
-                self.jump_hints = hints;
-                self.collect_shared_project_rows(view, theme, cx)
-            };
+        self.jump_hints = hints;
+        for mut on in computers {
+            on.slots = Some(computer_slots(&navigation, &on.key));
+            let label = self.computer_label(&on, cx);
+            let mut rows = self.collect_shared_project_rows(&on, view, theme, cx);
             moving_rows.extend(rows.moving.take());
             keep.extend(rows.keep.drain().map(|row| ComputerRow {
-                computer: key.clone(),
+                computer: on.key.clone(),
                 row,
             }));
-            parts.push((key, std::mem::take(&mut rows.parts)));
+            parts.push((on.key.clone(), std::mem::take(&mut rows.parts)));
             drawn.push((label, rows));
         }
         let groups =
@@ -1186,9 +1149,9 @@ impl Shell {
         }
         let header = self.render_computer_sidebar_header(theme, cx);
         div()
-            .w(px(
-                (self.sidebar_content_width() - self.workspace_gutter()).max(0.)
-            ))
+            .w(px((self.sidebar_content_width(cx)
+                - self.workspace_gutter())
+            .max(0.)))
             .h_full()
             .flex()
             .flex_col()
@@ -1230,12 +1193,13 @@ impl Shell {
 
     pub(super) fn computer_sidebar_chats<'a>(
         &self,
+        on: &RowComputer,
         state: &'a AppState,
         now: chrono::DateTime<Utc>,
         filter: Option<&str>,
         cx: &App,
     ) -> Vec<(zuse_protocol::ChatIndicator, &'a zuse_protocol::Chat)> {
-        let filter = self.computer_project_filter(filter, cx);
+        let filter = self.computer_project_filter(on, filter, cx);
         state
             .sidebar_chats(now, filter.as_deref())
             .into_iter()
@@ -1362,6 +1326,7 @@ impl Shell {
         boot.target = Some(crate::state::RemoteTarget::Routes(routes));
         let state = cx.new(|cx| {
             let mut state = AppState::new();
+            state.computer_label = Some(label.clone());
             state.watch_clock_transitions(cx);
             state
         });
@@ -1389,6 +1354,7 @@ impl Shell {
 
     fn computer_heading(
         &self,
+        on: &RowComputer,
         index: Option<usize>,
         label: String,
         collapsed: bool,
@@ -1396,7 +1362,8 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let active = self.computers.focus() == index;
+        let active = on.front;
+        let computer = on.key.clone();
         let id = index.map_or_else(
             || "local-computer".to_owned(),
             |index| format!("remote-computer-{index}"),
@@ -1484,14 +1451,12 @@ impl Shell {
                     .p(px(3.))
                     .hover(|el| el.bg(theme.glass_hover()))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(index) = index {
-                            this.computers.remote()[index]
-                                .surface
-                                .clone()
-                                .update(cx, |shell, cx| shell.open_new_session(None, cx));
-                        } else {
-                            this.open_new_session(None, cx);
-                        }
+                        this.on_row_computer(&computer, cx, |this, on, cx| {
+                            this.focus_row_computer(on, cx);
+                            this.on_chat_surface(on, cx, |surface, cx| {
+                                surface.open_new_session(None, cx)
+                            });
+                        });
                     }))
                     .child(icon(icons::PLUS).size(px(12.)).text_color(theme.text_muted)),
             )
@@ -1500,9 +1465,9 @@ impl Shell {
 
     /// The heading's word for this computer's health, and a note on how old
     /// what it shows is (and why it is blocked) while it is not connected.
-    fn computer_status(&self, cx: &App) -> (&'static str, Option<String>) {
+    fn computer_status(&self, on: &RowComputer, cx: &App) -> (&'static str, Option<String>) {
         use crate::computers::{Freshness, Health};
-        let state = self.state.read(cx);
+        let state = on.state.read(cx);
         let health = Health::of(state);
         let freshness = Freshness::of(state).note(Utc::now());
         let note = match &health {
@@ -1526,29 +1491,29 @@ impl Shell {
         for workspace in self.computers.remote() {
             workspace.surface.update(cx, |shell, cx| {
                 shell.sidebar_project_catalog = catalog.clone();
-                if shell.settings.sidebar_layout != layout {
-                    shell.cancel_sidebar_session_transfer(cx);
-                    shell.sidebar_prev_order.clear();
-                }
                 shell.pull_settings(cx);
                 shell.settings.sidebar_layout = layout;
                 shell.settings.sidebar_show_working = self.settings.sidebar_show_working;
-                if self.one_computer_list() {
-                    shell.settings.sidebar_collapsed_shelves =
-                        self.settings.sidebar_collapsed_shelves.clone();
-                    shell.pinned_open = self.pinned_open;
-                }
             });
+        }
+        // Each computer's own sidebar upkeep: its pins and sections, snooze
+        // deadlines and a custom snooze opened on a scope that changed.
+        for on in self.row_computers() {
+            if !on.is_local() {
+                self.reconcile_sidebar_pins(&on, cx);
+                self.schedule_attention_wake(&on, cx);
+                self.close_stale_snooze_dialog(&on, cx);
+            }
         }
     }
 
-    /// Activity across computers: `entries` from every computer (`None` is
-    /// this one) as one list in display order, and whether each row shows.
+    /// Activity across computers: `entries` from every computer as one list
+    /// in display order, and whether each row shows.
     fn merge_activity(
         &self,
-        mut entries: Vec<(Option<usize>, ActivityEntry)>,
+        mut entries: Vec<(RowComputer, ActivityEntry)>,
         cx: &App,
-    ) -> Vec<(Option<usize>, ActivityEntry, bool)> {
+    ) -> Vec<(RowComputer, ActivityEntry, bool)> {
         // Match each checkout by repository identity. Space IDs differ between computers.
         if let Some(filter) = self.settings.space_filter.as_deref() {
             let project = self
@@ -1563,117 +1528,65 @@ impl Shell {
                 .then(b.rank.cmp(&a.rank))
                 .then_with(|| a.id.key().cmp(&b.id.key()))
         });
-        let selected = |index: Option<usize>, entry: &ActivityEntry| {
-            let shell = index.map_or(self, |index| {
-                self.computers.remote()[index].surface.read(cx)
-            });
-            entry.selected(shell, cx)
-        };
         // Several computers can list the same cloud chat. Use the computer with that chat open
         // so its selection stays accurate.
         let open: std::collections::HashSet<RowId> = entries
             .iter()
-            .filter(|(index, entry)| {
-                entry.id.is_cloud() && *index == self.computers.focus() && selected(*index, entry)
-            })
+            .filter(|(on, entry)| entry.id.is_cloud() && on.front && entry.selected(self, on, cx))
             .map(|(_, entry)| entry.id.clone())
             .collect();
         let mut seen = std::collections::HashSet::new();
-        entries.retain(|(index, entry)| {
+        entries.retain(|(on, entry)| {
             !entry.id.is_cloud()
-                || ((!open.contains(&entry.id) || *index == self.computers.focus())
-                    && seen.insert(entry.id.clone()))
+                || ((!open.contains(&entry.id) || on.front) && seen.insert(entry.id.clone()))
         });
         let shown = self.activity_shown(
             entries
                 .iter()
-                .map(|(index, entry)| (entry.shelf, selected(*index, entry))),
+                .map(|(on, entry)| (entry.shelf, entry.selected(self, on, cx))),
         );
         entries
             .into_iter()
             .zip(shown)
-            .map(|((index, entry), shown)| (index, entry, shown))
+            .map(|((on, entry), shown)| (on, entry, shown))
             .collect()
-    }
-
-    fn computer_key(&self, index: Option<usize>) -> String {
-        index.map_or_else(
-            || "local".into(),
-            |index| self.computers.remote()[index].key.clone(),
-        )
     }
 
     /// The rows a jump or cycle reaches in [`Self::merge_activity`]'s list.
     fn activity_navigation(
         &self,
-        entries: &[(Option<usize>, ActivityEntry, bool)],
+        entries: &[(RowComputer, ActivityEntry, bool)],
     ) -> Vec<ComputerRow> {
         entries
             .iter()
             .filter(|(_, _, shown)| *shown)
-            .map(|(index, entry, _)| ComputerRow {
-                computer: self.computer_key(*index),
+            .map(|(on, entry, _)| ComputerRow {
+                computer: on.key.clone(),
                 row: entry.id.clone(),
             })
             .collect()
     }
 
     fn render_shared_activity(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        self.sidebar_is_active = self.computers.focus().is_none();
-        let mut entries: Vec<_> = self
-            .activity_entries_for_filter(None, cx)
-            .into_iter()
-            .map(|entry| (None, entry))
-            .collect();
-        self.schedule_activity_wake(cx);
-        let computers: Vec<_> = self
-            .computers
-            .remote()
-            .iter()
-            .enumerate()
-            .map(|(index, workspace)| (index, workspace.surface.clone()))
-            .collect();
-        for (index, shell) in &computers {
-            entries.extend(shell.update(cx, |shell, cx| {
-                shell.sidebar_is_active = self.computers.focus() == Some(*index);
-                let entries = shell.activity_entries_for_filter(None, cx);
-                shell.schedule_activity_wake(cx);
-                entries
-                    .into_iter()
-                    .map(|entry| (Some(*index), entry))
-                    .collect::<Vec<_>>()
-            }));
+        let mut entries = Vec::new();
+        for on in self.row_computers() {
+            let listed = self.activity_entries_for_filter(&on, None, cx);
+            self.schedule_activity_wake(&on, cx);
+            entries.extend(listed.into_iter().map(|entry| (on.clone(), entry)));
         }
         let entries = self.merge_activity(entries, cx);
         let navigation = self.activity_navigation(&entries);
-        let slots = |computer: &str| computer_slots(&navigation, computer);
-        self.computer_jump_slots = Some(slots("local"));
         self.jump_hints = self.computer_jump_hints;
-        for (index, shell) in &computers {
-            let slots = slots(&self.computers.remote()[*index].key);
-            shell.update(cx, |shell, _| {
-                shell.computer_jump_slots = Some(slots);
-                shell.jump_hints = self.computer_jump_hints;
-            });
-        }
         let rows = entries
             .into_iter()
-            .map(|(index, entry, shown)| {
-                let slots = slots(&self.computer_key(index));
-                let row = if let Some(index) = index {
-                    self.computers.remote()[index]
-                        .surface
-                        .clone()
-                        .update(cx, |shell, cx| {
-                            shell.render_activity_entry(&entry, &slots, theme, cx)
-                        })
-                } else {
-                    self.render_activity_entry(&entry, &slots, theme, cx)
-                };
+            .map(|(mut on, entry, shown)| {
+                let slots = computer_slots(&navigation, &on.key);
+                on.slots = Some(slots.clone());
+                let row = self.render_activity_entry(&on, &entry, &slots, theme, cx);
                 let row = div()
                     .id(SharedString::from(format!(
                         "activity-computer-{}-{}",
-                        index.map_or_else(|| "local".into(), |index| index.to_string()),
+                        on.key,
                         entry.id.key()
                     )))
                     .child(row)
@@ -1691,15 +1604,29 @@ impl Shell {
     }
 
     /// The name a row uses for its computer: the computer's own device name,
-    /// else its label.
-    fn computer_row_label(shell: &Shell, fallback: &str, cx: &App) -> String {
-        let state = shell.state.read(cx);
+    /// else its connection's label.
+    fn computer_row_name(&self, on: &RowComputer, cx: &App) -> String {
+        let state = on.state.read(cx);
         state
             .local_device_id
             .as_deref()
             .and_then(|device| state.device_name(device))
-            .unwrap_or(fallback)
-            .to_owned()
+            .map(str::to_owned)
+            .unwrap_or_else(|| self.computer_label(on, cx))
+    }
+
+    /// A computer's heading: "This computer", or another computer's
+    /// connection label.
+    fn computer_label(&self, on: &RowComputer, _cx: &App) -> String {
+        if on.is_local() {
+            return "This computer".into();
+        }
+        self.computers
+            .remote()
+            .iter()
+            .find(|remote| remote.key == on.key)
+            .map(|remote| remote.label.clone())
+            .unwrap_or_default()
     }
 
     /// Rows name their computer only while the list holds chats from more
@@ -1707,35 +1634,21 @@ impl Shell {
     fn sync_row_computer_names(&mut self, cx: &mut Context<Self>) {
         let now = Utc::now();
         let filter = self.settings.space_filter.clone();
-        let shells = std::iter::once(self as &Shell)
-            .chain(
-                self.computers
-                    .remote()
-                    .iter()
-                    .filter(|remote| !remote.removed)
-                    .map(|remote| remote.surface.read(cx)),
-            )
-            .collect::<Vec<_>>();
+        let computers = self.row_computers();
         let names = self.computer_layout() != ComputerLayout::Groups
-            && rows_name_computers(shells.iter().map(|shell| {
-                let state = shell.state.read(cx);
-                shell
-                    .computer_sidebar_chats(state, now, filter.as_deref(), cx)
+            && rows_name_computers(computers.iter().map(|on| {
+                let state = on.state.read(cx);
+                self.computer_sidebar_chats(on, state, now, filter.as_deref(), cx)
                     .len()
             }));
-        let local = names.then(|| Self::computer_row_label(self, "This computer", cx));
-        self.row_computer = local;
-        let remotes: Vec<_> = self
-            .computers
-            .remote()
-            .iter()
-            .map(|remote| (remote.surface.clone(), remote.label.clone()))
-            .collect();
-        for (shell, label) in remotes {
-            shell.update(cx, |shell, cx| {
-                shell.row_computer = names.then(|| Self::computer_row_label(shell, &label, cx));
-            });
-        }
+        self.row_computer_names = if names {
+            computers
+                .iter()
+                .map(|on| (on.key.clone(), self.computer_row_name(on, cx)))
+                .collect()
+        } else {
+            Default::default()
+        };
     }
 
     pub(super) fn render_multi_computer_sidebar(
@@ -1766,9 +1679,9 @@ impl Shell {
             .child(self.render_sidebar_list_heading(theme, cx))
             .children(groups);
         div()
-            .w(px(
-                (self.sidebar_content_width() - self.workspace_gutter()).max(0.)
-            ))
+            .w(px((self.sidebar_content_width(cx)
+                - self.workspace_gutter())
+            .max(0.)))
             .h_full()
             .flex()
             .flex_col()
@@ -1791,78 +1704,35 @@ impl Shell {
 
     /// One group per computer, each under its heading.
     fn render_computer_groups(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        self.sidebar_is_active = self.computers.focus().is_none();
         let navigation = self.computer_navigation(cx);
-        let slots = |computer: &str| computer_slots(&navigation, computer);
-        self.computer_jump_slots = Some(slots("local"));
         self.jump_hints = self.computer_jump_hints;
-        let SidebarSessionItems {
-            list: local,
-            moving_row: moving,
-        } = self.render_sidebar_session_items(theme, cx);
-        let mut groups = vec![
-            div()
-                .id("computer-local-projects")
-                .flex()
-                .flex_col()
-                .child(self.computer_heading(
-                    None,
-                    "This computer".into(),
-                    self.local_computer_collapsed,
-                    self.computer_status(cx),
-                    theme,
-                    cx,
-                ))
-                .when(!self.local_computer_collapsed, |el| {
-                    el.child(local).children(moving)
-                })
-                .into_any_element(),
-        ];
-        // Clone handles first: every row still dispatches to the computer that owns it.
-        let computers: Vec<_> = self
-            .computers
-            .remote()
-            .iter()
-            .enumerate()
-            .map(|(index, workspace)| {
-                (
-                    index,
-                    workspace.label.clone(),
-                    workspace.collapsed,
-                    workspace.surface.clone(),
-                )
-            })
-            .collect();
-        for (index, label, collapsed, shell) in computers {
-            let key = self.computers.remote()[index].key.clone();
-            let (label, status, items, moving) = shell.update(cx, |shell, cx| {
-                shell.pull_settings(cx);
-                let label = {
-                    let state = shell.state.read(cx);
-                    state
-                        .devices
-                        .iter()
-                        .find(|device| Some(device.id.as_str()) == state.local_device_id.as_deref())
-                        .map(|device| device.name.clone())
-                        .unwrap_or(label)
-                };
-                shell.sidebar_is_active = self.computers.focus() == Some(index);
-                let status = shell.computer_status(cx);
-                shell.computer_jump_slots = Some(slots(&key));
-                shell.jump_hints = self.computer_jump_hints;
-                let SidebarSessionItems {
-                    list: items,
-                    moving_row: moving,
-                } = shell.render_sidebar_session_items(theme, cx);
-                (label, status, items, moving)
-            });
-            groups.push(
-                div()
+        let mut groups = Vec::new();
+        for mut on in self.row_computers() {
+            on.slots = Some(computer_slots(&navigation, &on.key));
+            let index = self.computers.position(&on.key);
+            let label = if on.is_local() {
+                self.computer_label(&on, cx)
+            } else {
+                self.computer_row_name(&on, cx)
+            };
+            let collapsed = self.computer_collapsed(&on.key);
+            let status = self.computer_status(&on, cx);
+            let SidebarSessionItems {
+                list: items,
+                moving_row: moving,
+            } = self.render_sidebar_session_items(&on, theme, cx);
+            let heading = self.computer_heading(&on, index, label, collapsed, status, theme, cx);
+            let group = match index {
+                None => div().id("computer-local-projects"),
+                Some(index) => div()
                     .id(("computer-remote-projects", index))
-                    .debug_selector(move || format!("computer-remote-projects-{index}"))
+                    .debug_selector(move || format!("computer-remote-projects-{index}")),
+            };
+            groups.push(
+                group
                     .flex()
                     .flex_col()
-                    .child(self.computer_heading(Some(index), label, collapsed, status, theme, cx))
+                    .child(heading)
                     .when(!collapsed, |el| el.child(items).children(moving))
                     .into_any_element(),
             );
@@ -1915,7 +1785,7 @@ mod tests {
         window
             .update(cx, |shell, _, cx| {
                 let local_state = shell.state.clone();
-                let local_composer = shell.composer.clone();
+                let local_composer = shell.chat(cx).composer.clone();
                 local_composer.update(cx, |composer, cx| {
                     composer.suggest_prompt("Keep my local draft", cx)
                 });
@@ -1934,7 +1804,7 @@ mod tests {
                 assert_eq!(shell.computers.remote().len(), 1);
                 let remote = shell.computers.remote()[0].surface.clone();
                 remote.update(cx, |shell, cx| {
-                    shell.composer.update(cx, |composer, cx| {
+                    shell.chat(cx).composer.clone().update(cx, |composer, cx| {
                         composer.suggest_prompt("Keep my remote draft", cx)
                     });
                 });
@@ -1944,9 +1814,9 @@ mod tests {
                 assert_eq!(shell.computers.remote().len(), 1);
                 assert_eq!(shell.computers.remote()[0].surface, remote);
                 assert_eq!(shell.state, local_state);
-                assert_eq!(shell.composer, local_composer);
+                assert_eq!(shell.chat(cx).composer, local_composer);
                 assert!(local_composer.read(cx).has_draft(cx));
-                assert!(remote.read(cx).composer.read(cx).has_draft(cx));
+                assert!(remote.read(cx).chat(cx).composer.read(cx).has_draft(cx));
                 assert_eq!(cx.windows().len(), 1);
 
                 // Remote sync cannot validate a filter belonging to the owner.
@@ -2034,13 +1904,26 @@ mod tests {
 
     fn prompt(shell: &Entity<Shell>, cx: &mut gpui::VisualTestContext) -> String {
         shell.read_with(cx, |shell, cx| {
-            shell.composer.read(cx).input.read(cx).text().to_owned()
+            shell
+                .chat(cx)
+                .composer
+                .read(cx)
+                .input
+                .read(cx)
+                .text()
+                .to_owned()
         })
     }
 
     fn focus_prompt(shell: &Entity<Shell>, cx: &mut gpui::VisualTestContext) {
         let input = shell.read_with(cx, |shell, cx| {
-            shell.composer.read(cx).input.read(cx).focus_handle(cx)
+            shell
+                .chat(cx)
+                .composer
+                .read(cx)
+                .input
+                .read(cx)
+                .focus_handle(cx)
         });
         cx.update(|window, cx| window.focus(&input, cx));
     }
@@ -2531,7 +2414,7 @@ mod tests {
         let (_dir, _runtime, _, root, mut cx) = saved_computers_fixture(cx);
         let cx = &mut cx;
         let server = root.read_with(cx, |root, _| root.computers.remote()[1].surface.clone());
-        let composer = server.read_with(cx, |server, _| server.composer.clone());
+        let composer = server.read_with(cx, |server, cx| server.chat(cx).composer.clone());
         seed_server_chat(&server, cx);
         set_prompt(&composer, "Follow-up", cx);
         let question = |resolved: bool| zuse_doc::SessionMessageEntry {
@@ -2588,7 +2471,7 @@ mod tests {
         let (_dir, _runtime, _, root, mut cx) = saved_computers_fixture(cx);
         let cx = &mut cx;
         let server = root.read_with(cx, |root, _| root.computers.remote()[1].surface.clone());
-        let composer = server.read_with(cx, |server, _| server.composer.clone());
+        let composer = server.read_with(cx, |server, cx| server.chat(cx).composer.clone());
         seed_server_chat(&server, cx);
         server.update(cx, |server, cx| server.open_new_session(None, cx));
         settings_redraw(cx);
@@ -2683,6 +2566,54 @@ mod tests {
         root.update(cx, |root, cx| assert!(!root.undo_sidebar_change(cx)));
     }
 
+    /// Under one heading per computer, a computer's own chats get no second
+    /// heading naming its device, and the open chat's title row names its
+    /// computer.
+    #[gpui::test]
+    fn computer_groups_name_each_computer_once(cx: &mut TestAppContext) {
+        let (_dir, _runtime, _, root, mut cx) = saved_computers_fixture(cx);
+        let _guard = _runtime.enter();
+        let cx = &mut cx;
+        let server = root.read_with(cx, |root, _| root.computers.remote()[1].surface.clone());
+        seed_server_chat(&server, cx);
+        root.update(cx, |root, cx| {
+            root.settings.sidebar_organization = SidebarOrganization::ByDevice;
+            let key = root.computers.remote()[1].key.clone();
+            let on = root.row_computer(&key).unwrap();
+            let state = on.state.read(cx);
+            let chat = state
+                .chats
+                .iter()
+                .find(|chat| chat.id == "server-chat")
+                .unwrap();
+            assert_eq!(root.sidebar_group(state, chat), None);
+            // A chat of another device keeps its device heading.
+            let mut elsewhere = chat.clone();
+            elsewhere.device_id = "studio".into();
+            assert!(root.sidebar_group(state, &elsewhere).is_some());
+        });
+        server.read_with(cx, |server, cx| {
+            assert_eq!(server.front_computer_name(cx).as_deref(), Some("Server"));
+        });
+    }
+
+    /// Settings open on the front chat's computer only while it is connected.
+    #[gpui::test]
+    fn settings_open_on_an_offline_front_computer_start_on_this_one(cx: &mut TestAppContext) {
+        let (_dir, _runtime, _, root, mut cx) = saved_computers_fixture(cx);
+        let _guard = _runtime.enter();
+        let cx = &mut cx;
+        root.update(cx, |root, cx| {
+            root.computers.set_focus(Some(1));
+            // The fixture's computers never connect.
+            root.reset_settings_target(cx);
+            assert_eq!(
+                root.settings_target,
+                super::super::settings_computers::SettingsTarget::This
+            );
+        });
+    }
+
     #[gpui::test]
     fn sidebar_undo_never_restores_a_previous_account(cx: &mut TestAppContext) {
         let (_dir, _runtime, _, root, mut cx) = saved_computers_fixture(cx);
@@ -2692,7 +2623,7 @@ mod tests {
         seed_server_chat(&server, cx);
         let held = hold_server_engine(&server, cx);
         server.update(cx, |server, cx| {
-            server.set_chat_archived("server-chat".into(), true, cx)
+            server.set_chat_archived(&server.own_rows(), "server-chat".into(), true, cx)
         });
         cx.run_until_parked();
         server.update(cx, |server, cx| {
@@ -2754,6 +2685,35 @@ mod tests {
             .collect()
     }
 
+    /// A Zapper row the root draws for another computer opens its chat on
+    /// that computer, bringing it to the front, never on this computer.
+    #[gpui::test]
+    fn zapper_rows_act_on_their_own_computer(cx: &mut TestAppContext) {
+        let (_dir, root, server, cx) = composer_menu_fixture(cx);
+        seed_server_chat(&server, cx);
+        server.update(cx, |server, cx| server.open_new_session(None, cx));
+        root.update(cx, |root, cx| {
+            root.computers.set_focus(None);
+            root.open_zapper_chat_on("server", "server-chat".into(), cx);
+        });
+        settings_redraw(cx);
+        root.read_with(cx, |root, cx| {
+            assert_eq!(root.computers.focus(), Some(1));
+            assert_eq!(
+                root.computers.remote()[1]
+                    .state
+                    .read(cx)
+                    .selected_chat
+                    .as_deref(),
+                Some("server-chat")
+            );
+            assert_ne!(
+                root.state.read(cx).selected_chat.as_deref(),
+                Some("server-chat")
+            );
+        });
+    }
+
     /// Row actions (open, rename, pin, archive) and a side panel on another
     /// computer's chat reach that computer's engine, never this computer's.
     #[gpui::test]
@@ -2806,14 +2766,22 @@ mod tests {
             );
         });
 
-        // Rename, pin and archive, as the row's menu sends them.
+        // Rename, pin and archive, as the root's row and menu send them.
         server.update(cx, |server, cx| {
-            server.mutate(
+            server
+                .state
+                .update(cx, |state, _| state.sidebar_preferences.synced = true)
+        });
+        root.update(cx, |root, cx| {
+            let on = root.row_computer("server").expect("the server's rows");
+            assert!(!on.is_local());
+            root.mutate(
+                &on,
                 serde_json::json!({"op": "renameChat", "chatId": "server-chat", "title": "Renamed"}),
                 cx,
             );
-            server.set_chat_pinned("server-chat".into(), true, cx);
-            server.archive_chat("server-chat".into(), cx);
+            root.set_chat_pinned(&on, "server-chat".into(), true, cx);
+            root.archive_chat(&on, "server-chat".into(), cx);
         });
         settings_redraw(cx);
         let sent = drain(&mut on_server);
@@ -2828,6 +2796,22 @@ mod tests {
             !mentions_chat(&drain(&mut on_root)),
             "nothing about the other computer's chat reaches this computer"
         );
+        // A local profile keeps pins in this app's settings: the pin is the
+        // server's, under its own profile, never this computer's.
+        root.read_with(cx, |root, cx| {
+            let on = root.row_computer("server").unwrap();
+            let profile = root.active_sidebar_pin_profile_key(&on, cx).unwrap();
+            assert_eq!(profile, "local:computer:server");
+            assert!(
+                root.raw_sidebar_pins(&on, cx)
+                    .contains(&"server-chat".to_owned())
+            );
+            assert!(
+                !root
+                    .raw_sidebar_pins(&root.own_rows(), cx)
+                    .contains(&"server-chat".to_owned())
+            );
+        });
 
         // A side panel on that chat reads through its computer too.
         cx.update(|window, cx| {
@@ -2836,6 +2820,66 @@ mod tests {
         settings_redraw(cx);
         let _ = drain(&mut on_server);
         assert!(!mentions_chat(&drain(&mut on_root)));
+    }
+
+    /// Moving the chat in front between computers keeps each computer's
+    /// own tabs and side panels as they were.
+    #[gpui::test]
+    fn switching_computers_keeps_each_ones_panels(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        cx.update(gpui_tokio::init);
+        let (_dir, root, server, cx) = composer_menu_fixture(cx);
+        seed_server_chat(&server, cx);
+        let (_on_server, _server_replies) = hold_server_engine(&server, cx);
+        let open_server = |cx: &mut gpui::VisualTestContext| {
+            root.update(cx, |root, cx| {
+                root.open_computer_chat(
+                    ComputerRow {
+                        computer: "server".into(),
+                        row: RowId::Chat("server-chat".into()),
+                    },
+                    cx,
+                )
+            });
+            settings_redraw(cx);
+        };
+        open_server(cx);
+        cx.update(|window, cx| {
+            server.update(cx, |server, cx| server.toggle_files_panel(window, cx))
+        });
+        settings_redraw(cx);
+        let shown = |shell: &Entity<Shell>, cx: &mut gpui::VisualTestContext| {
+            shell.read_with(cx, |shell, cx| shell.files_tab_shown(cx))
+        };
+        assert!(shown(&server, cx));
+        let root_before = shown(&root, cx);
+
+        // This computer in front: the server keeps its panel, and this
+        // computer's panels are as they were.
+        root.update(cx, |root, cx| {
+            let on = root.own_rows();
+            root.focus_row_computer(&on, cx);
+        });
+        settings_redraw(cx);
+        root.read_with(cx, |root, _| assert_eq!(root.computers.focus(), None));
+        assert!(shown(&server, cx));
+        assert_eq!(shown(&root, cx), root_before);
+
+        // And back.
+        open_server(cx);
+        root.read_with(cx, |root, _| assert_eq!(root.computers.focus(), Some(1)));
+        assert!(shown(&server, cx));
+        assert_eq!(shown(&root, cx), root_before);
+        server.read_with(cx, |server, cx| {
+            assert_eq!(
+                server.state.read(cx).selected_chat.as_deref(),
+                Some("server-chat")
+            );
+        });
     }
 
     #[gpui::test]

@@ -1164,7 +1164,7 @@ impl Render for HarnessesPage {
                         .child(
                             widgets::settings_page_column(window)
                                 .max_w(px(1040. + 2. * widgets::page_padding(window)))
-                                .child(widgets::section_title_with_action(&theme, &tr(cx, msg::settings::settings_page_providers), None, "The coding agents on this computer, the accounts they sign in with, and the models they offer.", Some(div().flex().items_center().gap(px(6.)).child(check).into_any_element())))
+                                .child(widgets::section_title_with_action(&theme, &tr(cx, msg::settings::settings_page_providers), None, if self.also.is_empty() { "The coding agents on this computer, the accounts they sign in with, and the models they offer." } else { "The coding agents on all connected computers, the accounts they sign in with, and the models they offer." }, Some(div().flex().items_center().gap(px(6.)).child(check).into_any_element())))
                                 .child(div().mt(px(20.)).flex().flex_col().gap(px(16.))
                                     .children(update_error)
                                     .child(body)
