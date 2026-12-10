@@ -504,8 +504,17 @@ impl RuntimeControl {
             } else {
                 sqlx::query_scalar("SELECT owner_id FROM cloud_agent_connections WHERE owner_id IN ($1,$2) AND connection_id=$3 AND agent=$4 AND state='connected'").bind(owner).bind(&access.actor.account_id).bind(connection).bind(agent).fetch_optional(&mut *tx).await?
             };
-            connection_owner =
-                Some(selected.ok_or_else(|| ApiError::conflict("agent_connection_required"))?);
+            let selected =
+                selected.ok_or_else(|| ApiError::conflict("agent_connection_required"))?;
+            if !crate::connections::connection_usable(
+                agent,
+                &selected,
+                owner,
+                &access.actor.account_id,
+            ) {
+                return Err(ApiError::forbidden("agent_connection_personal_only"));
+            }
+            connection_owner = Some(selected);
         }
         if !staging_allowance {
             crate::billing::require_hosted_creation_capacity(&mut tx, owner, now).await?;

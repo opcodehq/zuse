@@ -9,6 +9,7 @@ fn executable_var(agent: &str) -> &'static str {
     match agent {
         "codex" => "CODEX_EXECUTABLE",
         "grok" => "GROK_EXECUTABLE",
+        "antigravity" => "ANTIGRAVITY_EXECUTABLE",
         _ => "CLAUDE_CODE_EXECUTABLE",
     }
 }

@@ -119,7 +119,7 @@ def clean_home(paths, uid=10001):
         require(all(p.name == '.runtime-supervision' for p in paths.data.iterdir()),
                 'managed_base_contains_task')
     for relative in ('.codex/auth.json', '.claude/.credentials.json', '.grok/auth.json',
-                     '.config/gh', '.zuse-github-cli', '.git-credentials', '.netrc'):
+                     '.gemini/antigravity-cli', '.config/gh', '.zuse-github-cli', '.git-credentials', '.netrc'):
         require(not (paths.home / relative).exists() and not (paths.home / relative).is_symlink(),
                 'managed_base_contains_credentials')
 
