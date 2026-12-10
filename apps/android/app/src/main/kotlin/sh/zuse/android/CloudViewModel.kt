@@ -1,15 +1,11 @@
 package sh.zuse.android
 
 import android.app.Application
-import android.os.SystemClock
 import androidx.compose.runtime.*
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.*
-import okhttp3.HttpUrl
 import sh.zuse.core.*
 
 class CloudViewModel(application: Application) : AndroidViewModel(application) {
@@ -17,7 +13,15 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
         get() = getApplication<ZuseApplication>()
 
     private val cloud
-        get() = CloudClient(BuildConfig.API_URL, app.account::token, allowLoopbackHttp = BuildConfig.DEBUG && BuildConfig.DEPLOYMENT_PROFILE == "staging")
+        get() = CloudClient(
+            BuildConfig.API_URL,
+            app.account::token,
+            allowLoopbackHttp = BuildConfig.DEBUG && BuildConfig.DEPLOYMENT_PROFILE == "staging",
+            // The personal workspace, as on desktop and the server's default: a token's org_id
+            // claim is not a choice to work in that organization, and organization workspaces
+            // are opt-in.
+            organizationId = null,
+        )
 
     /** Launch choices from `/cloud/context` and capabilities; null until they first load. */
     var options by mutableStateOf<CloudLaunchOptions?>(null)
@@ -46,12 +50,6 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
     /** Files already uploaded, and the request they belong to, so a retry doesn't send them twice. */
     private var uploads: Pair<String, Map<String, JsonElement>>? = null
 
-    var auth by mutableStateOf<JsonElement>(JsonNull)
-        private set
-
-    var operation by mutableStateOf<JsonElement>(JsonNull)
-        private set
-
     var busy by mutableStateOf(false)
         private set
 
@@ -63,23 +61,7 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
     var pendingRepository by mutableStateOf<JsonElement>(JsonNull)
         private set
 
-    private var polling: Job? = null
-    private val visible = MutableStateFlow(true)
     private var activeIntentKey: String? = null
-
-    /** Sign-in polling runs only while the cloud sheet is on screen. */
-    fun setVisible(value: Boolean) {
-        visible.value = value
-    }
-
-    private fun encoded(value: String) =
-        HttpUrl.Builder()
-            .scheme("https")
-            .host("local")
-            .addPathSegment(value)
-            .build()
-            .encodedPath
-            .removePrefix("/")
 
     private fun action(block: suspend () -> Unit) =
         viewModelScope.launch {
@@ -113,10 +95,8 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
         // Capabilities add allocation blockers; context alone is enough when they fail.
         val contextRequest = async { cloud.context() }
         val capabilitiesRequest = async { runCatching { cloud.capabilities() }.getOrNull() }
-        val authRequest = async { runCatching { cloud.request("/v1/cloud/auth") }.getOrNull() }
         val context = contextRequest.await()
         val capabilities = capabilitiesRequest.await()
-        val a = authRequest.await()
         check(identity == app.account.identity)
         val value = CloudLaunchOptions(context, capabilities)
         options = value
@@ -126,7 +106,6 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
             { provider = ""; providerProblem = it.message },
         )
         catalog = (value.catalog(provider) ?: context.agentCatalog ?: CloudAgentCatalog()).modelProviders()
-        if (a != null) auth = a
         pendingRepository =
             app.vault
                 .read("cloud-intent:$identity:repository")
@@ -311,83 +290,5 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
         } finally {
             uploading = false
         }
-    }
-
-    private suspend fun ensureAuthority() {
-        if (auth.text("authorityState") != "ready")
-            auth = cloud.request("/v1/cloud/auth/provision", "POST", obj())
-    }
-
-    fun login(provider: String) = action {
-        ensureAuthority()
-        val identity = app.account.identity
-        operation =
-            cloud.request(
-                "/v1/cloud/auth/login/start",
-                "POST",
-                obj("providerId" to provider.json()),
-            )
-        polling?.cancel()
-        polling =
-            viewModelScope.launch {
-                try {
-                    val id = operation.text("operationId") ?: return@launch
-                    val started = SystemClock.elapsedRealtime()
-                    while (
-                        operation.text("state") == "authorizing" && identity == app.account.identity
-                    ) {
-                        // Leaving the screen pauses polling; returning (often from the browser)
-                        // checks right away.
-                        withTimeoutOrNull(
-                            PollSchedule.loginDelay(SystemClock.elapsedRealtime() - started)
-                        ) {
-                            visible.first { !it }
-                        }
-                        visible.first { it }
-                        val next = cloud.request("/v1/cloud/auth/login/${encoded(id)}")
-                        if (identity != app.account.identity) return@launch
-                        operation = next
-                    }
-                    if (operation.text("state") == "error")
-                        failure = "Agent sign-in failed. Try again."
-                    if (identity == app.account.identity) loadData()
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    failure = error.message
-                }
-            }
-    }
-
-    fun cancelLogin() = action {
-        val id = operation.text("operationId") ?: return@action
-        cloud.request("/v1/cloud/auth/login/${encoded(id)}/cancel", "POST")
-        polling?.cancel()
-        operation = JsonNull
-        loadData()
-    }
-
-    fun configure(provider: String, method: String, secret: String, done: () -> Unit) = action {
-        ensureAuthority()
-        val keyId =
-            auth.text("encryptionKeyId")
-                ?: throw ClientException(
-                    "Cloud authentication is still starting. Try again shortly."
-                )
-        val jwk =
-            auth.text("encryptionPublicJwk")
-                ?: throw ClientException("Missing cloud encryption key.")
-        val sealed = withContext(Dispatchers.Default) { CloudSecret.seal(secret, jwk) }
-        cloud.request(
-            "/v1/cloud/auth/configure",
-            "POST",
-            obj(
-                "providerId" to provider.json(),
-                "method" to method.json(),
-                "sealedSecret" to obj("keyId" to keyId.json(), "ciphertext" to sealed.json()),
-            ),
-        )
-        done()
-        loadData()
     }
 }

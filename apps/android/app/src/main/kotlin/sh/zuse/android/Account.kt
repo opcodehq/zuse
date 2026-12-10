@@ -195,9 +195,21 @@ class Account(private val vault: Vault) {
             }
             .getOrDefault(JsonNull)
 
+    /**
+     * The identity older versions kept the account's records under, when the token names an
+     * organization: they used its `org_id` claim where "personal" is now.
+     */
+    suspend fun formerIdentity(): String? {
+        val credentials = vault.read("account")?.let(WireJson::parseToJsonElement) ?: return null
+        val organization = claims(credentials.text("access_token").orEmpty()).text("org_id") ?: return null
+        return identityOf(credentials).substringBeforeLast('|') + "|" + organization
+    }
+
     private fun identityOf(credentials: JsonElement): String {
         val claims = claims(credentials.text("access_token").orEmpty())
-        return "${BuildConfig.API_URL}|${claims.text("sub") ?: throw ClientException("Missing account identity.")}|${claims.text("org_id") ?: "personal"}"
+        // Cloud requests act in the personal workspace, so what is kept for them is the personal
+        // workspace's too.
+        return "${BuildConfig.API_URL}|${claims.text("sub") ?: throw ClientException("Missing account identity.")}|personal"
     }
 }
 

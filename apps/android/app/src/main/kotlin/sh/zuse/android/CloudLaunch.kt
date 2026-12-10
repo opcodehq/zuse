@@ -22,7 +22,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import sh.zuse.core.*
 
@@ -75,11 +74,6 @@ fun CloudLaunchPane(
             cloud.failure = it
             dictation.problem = null
         }
-    }
-    // Sign-in polling pauses while the app is in the background or the page is closed.
-    LifecycleStartEffect(cloud) {
-        cloud.setVisible(true)
-        onStopOrDispose { cloud.setVisible(false) }
     }
     // A message that didn't go through comes back with its choices, to send again.
     LaunchedEffect(cloud.pendingLaunch) {
@@ -149,7 +143,17 @@ fun CloudLaunchPane(
             }
             workspace.newChatPrompt = ""
             workspace.newChatFiles.clear()
-            workspace.openCloudLaunch(launched.chat, launched.prompt, launched.agent, launched.model)
+            // Straight into the conversation while its computer boots in the background.
+            workspace.openCloud(
+                launched.chat,
+                provisional =
+                    Session(launched.chat.sessionId, launched.chat.projectId, "New chat", launched.agent, launched.model),
+                prompt = launched.prompt,
+                repository = chosen.displayName,
+                agent = cloud.catalog.firstOrNull { it.id == launched.agent }?.name
+                    ?: CloudAgent.of(launched.agent)?.let(CloudAgent::title),
+            )
+            workspace.refreshCloud()
         }
     }
     Column(Modifier.fillMaxHeight().widthIn(max = 760.dp).fillMaxWidth()) {

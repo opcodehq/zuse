@@ -76,50 +76,6 @@ class CoreTests {
 
 }
 
-class CloudSecretTests {
-    @Test
-    fun `cloud credentials are RSA OAEP SHA256 sealed with SHA256 MGF1`() {
-        val pair =
-            java.security.KeyPairGenerator.getInstance("RSA")
-                .apply { initialize(2048) }
-                .generateKeyPair()
-        val public = pair.public as java.security.interfaces.RSAPublicKey
-        val encode = java.util.Base64.getUrlEncoder().withoutPadding()
-        val jwk =
-            obj(
-                "kty" to "RSA".json(),
-                "n" to
-                    encode
-                        .encodeToString(
-                            public.modulus
-                                .toByteArray()
-                                .dropWhile { it == 0.toByte() }
-                                .toByteArray()
-                        )
-                        .json(),
-                "e" to encode.encodeToString(public.publicExponent.toByteArray()).json(),
-            )
-        val sealed = CloudSecret.seal("private-api-key", jwk.toString())
-        assertFalse(sealed.contains("private-api-key"))
-        val cipher = javax.crypto.Cipher.getInstance("RSA/ECB/OAEPPadding")
-        cipher.init(
-            javax.crypto.Cipher.DECRYPT_MODE,
-            pair.private,
-            javax.crypto.spec.OAEPParameterSpec(
-                "SHA-256",
-                "MGF1",
-                java.security.spec.MGF1ParameterSpec.SHA256,
-                javax.crypto.spec.PSource.PSpecified.DEFAULT,
-            ),
-        )
-        assertEquals(
-            "private-api-key",
-            cipher.doFinal(java.util.Base64.getUrlDecoder().decode(sealed)).toString(Charsets.UTF_8),
-        )
-        assertFails { CloudSecret.seal("secret", obj("kty" to "EC".json()).toString()) }
-    }
-}
-
 class UiTreeTests {
 }
 

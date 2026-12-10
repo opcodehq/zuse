@@ -236,7 +236,15 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     private fun uuid() = UUID.randomUUID().toString()
 
     private val cloud
-        get() = CloudClient(BuildConfig.API_URL, account::token, allowLoopbackHttp = BuildConfig.DEBUG && BuildConfig.DEPLOYMENT_PROFILE == "staging")
+        get() = CloudClient(
+            BuildConfig.API_URL,
+            account::token,
+            allowLoopbackHttp = BuildConfig.DEBUG && BuildConfig.DEPLOYMENT_PROFILE == "staging",
+            // The personal workspace, as on desktop and the server's default: a token's org_id
+            // claim is not a choice to work in that organization, and organization workspaces
+            // are opt-in.
+            organizationId = null,
+        )
 
     private fun identity(): String =
         when (val source = source) {
@@ -286,6 +294,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             }
             account.hydrate()
             signedIn = account.signedIn
+            // Records from before the vault kept an index join it, so deleting the account can
+            // tell them apart.
+            if (vault.hasUnindexed()) runCatching { vault.adopt(accountLegacyRecords()) }
             if (signedIn) refreshCloud()
             val previous = vault.read("last-source")?.let(WireJson::parseToJsonElement)
             if (previous != null) {
@@ -441,7 +452,13 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     private suspend fun clearAccount() {
         if (source is Source.Cloud || source is Source.Computer) disconnect()
+        val identity = account.identity
         account.signOut()
+        hydratedCatalog = null
+        startedSessions.clear()
+        forgetLaunches()
+        // Signing out erases what was cached for the account, as on iPhone.
+        vault.write(catalogCacheKey(identity), null)
         signedIn = false
         cloudChoices = CloudChatChoices()
         vault.write("cloud-chat-choices", null)
@@ -459,25 +476,58 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     /** The records that belong to the signed-in account, as iPhone erases them on signing out. */
     private fun accountRecords(identity: String): (String) -> Boolean = { record ->
-        record.contains(identity) ||
+        // Also what older versions kept under the token's organization rather than "personal".
+        record.contains(identity.substringBeforeLast('|') + "|") ||
             record.startsWith("catalog:computer:") ||
             record.startsWith("cloud-intent:") ||
             record in setOf("account", "oauth", "cloud-chat-choices")
     }
 
     /**
-     * What a directly paired computer keeps, named for records saved before the vault kept an
-     * index: its pairing, lists, last chat, and the chats its connection knows.
+     * The account's records as older versions named them, for the vault to adopt into its index:
+     * file names are one-way hashes, so a record from before the index is only known by a name
+     * worked out here. Whatever isn't named stays, as it could be a directly paired computer's.
      */
-    private fun directRecords(): Set<String> =
-        PAIRING_RECORDS + "last-source" +
-            devices.flatMap { device ->
-                val place = "device:${device.id}"
-                val chats = connections[place]?.let { it.chats + it.archived + it.addedSessions }.orEmpty() +
-                    computerInboxes[place]?.let { it.chats + it.archived }.orEmpty()
-                listOf("catalog:$place", "last-session:$place") +
-                    chats.map { it.id }.distinct().flatMap { listOf("archive:$place|$it", "history:$place|$it") }
+    private suspend fun accountLegacyRecords(): Set<String> {
+        val names = mutableSetOf("account", "oauth", "cloud-chat-choices")
+        if (!account.signedIn) return names
+        val identities = listOfNotNull(account.identity, account.formerIdentity()).distinct()
+        val places =
+            (computers.map { it.environmentId } + devices.mapNotNull { it.environmentId }).distinct().map {
+                "computer:$it"
             }
+        val placeChats =
+            places.associateWith { place ->
+                val saved =
+                    runCatching {
+                            vault.read("catalog:$place")?.let(WireJson::parseToJsonElement)?.field("chats")
+                                ?.decode<List<Session>>()
+                        }
+                        .getOrNull()
+                        .orEmpty()
+                val live = connections[place]?.let { it.chats + it.archived + it.addedSessions }.orEmpty() +
+                    computerInboxes[place]?.let { it.chats + it.archived }.orEmpty()
+                (saved + live).map { it.id }.distinct()
+            }
+        places.forEach { names += "catalog:$it" }
+        for (identity in identities) {
+            names += listOf("cloud-catalog:$identity", "cloud-intent:$identity:launch", "cloud-intent:$identity:repository")
+            for (chat in cloudChats) {
+                val place = "$identity|workspace:${chat.workspaceId}"
+                names += listOf("last-session:$place", "cloud-intent:$identity:lifecycle:${chat.workspaceId}")
+                names += "chat-create:$identity:${chat.projectId}"
+                (listOf(chat.sessionId, chat.initialSessionId, chat.chatId) + startedSessions.map { it.id })
+                    .distinct()
+                    .forEach { names += listOf("archive:$place|$it", "history:$place|$it") }
+            }
+            for ((computer, chats) in placeChats) {
+                val place = "$identity|$computer"
+                names += "last-session:$place"
+                chats.forEach { names += listOf("archive:$place|$it", "history:$place|$it") }
+            }
+        }
+        return names
+    }
 
     var accountDeletionFailure by mutableStateOf<String?>(null)
         private set
@@ -507,9 +557,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             }
             try {
                 val scoped = accountRecords(account.identity)
-                val keep = directRecords()
+                val legacy = accountLegacyRecords()
                 clearAccount()
-                vault.wipeAccount(scoped, keep)
+                vault.wipeAccount(scoped, legacy)
                 accountDeleted = true
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -533,11 +583,38 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun cloudActionKey(workspaceId: String) = "cloud-intent:${account.identity}:lifecycle:$workspaceId"
 
+    /** The account's cloud chats and computers as last loaded, so they show at launch. */
+    private fun catalogCacheKey(identity: String) = "cloud-catalog:$identity"
+
+    /** The account whose cached catalog is on screen, so it is read once per sign-in. */
+    private var hydratedCatalog: String? = null
+
     private suspend fun refreshCloudNow() {
         if (!signedIn || cloudLoading) return
         cloudLoading = true
         try {
             val epoch = account.identity
+            // What the account had last time shows at once, while the cloud is asked again.
+            if (hydratedCatalog != epoch) {
+                val cached =
+                    runCatching { vault.read(catalogCacheKey(epoch))?.let(WireJson::parseToJsonElement) }
+                        .getOrNull()
+                if (epoch != account.identity || !signedIn) return
+                if (cached != null) {
+                    cloudChats.clear()
+                    cloudChats.addAll(
+                        runCatching { cached.field("chats").decode<List<CloudChat>>() }.getOrNull().orEmpty()
+                    )
+                    computers.clear()
+                    computers.addAll(
+                        runCatching { cached.field("environments").decode<List<RemoteEnvironment>>() }
+                            .getOrNull()
+                            .orEmpty()
+                    )
+                    syncConnections()
+                }
+                hydratedCatalog = epoch
+            }
             supervisorScope {
                 // Archived ones too: the list's archive filter shows them, ready to restore.
                 val chats = async { runCatching { cloud.chats(CloudChatScope.All) } }
@@ -568,6 +645,12 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             }
             pendingCloudActions.keys.retainAll(pending.keys)
             pendingCloudActions.putAll(pending)
+            val snapshot =
+                obj(
+                    "chats" to WireJson.encodeToJsonElement(cloudChats.toList()),
+                    "environments" to WireJson.encodeToJsonElement(computers.toList()),
+                )
+            runCatching { vault.write(catalogCacheKey(epoch), snapshot.toString()) }
         } finally {
             cloudLoading = false
         }
@@ -633,7 +716,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             refreshCloudNow()
             if (epoch != account.identity) return false
             if (action == CloudWorkspaceAction.Resume)
-                cloudChats.firstOrNull { it.workspaceId == id }?.let { connect(Source.Cloud(it)) }
+                cloudChats.firstOrNull { it.workspaceId == id }?.let { openCloud(it) }
             return true
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -845,7 +928,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 archiveFilter = ArchiveFilter.Active
                 // A workspace still coming back from the archive opens once it is ready.
                 cloudChats.firstOrNull { it.workspaceId == chat.workspaceId }?.takeIf { !it.isArchived }?.let {
-                    connect(Source.Cloud(it))
+                    openCloud(it)
                 }
             }
             return
@@ -907,14 +990,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     fun openChat(row: ChatRow) {
         newChatOpen = false
         if (row.placeKey == CLOUD_PLACE) {
-            val chat = cloudChats.firstOrNull { it.chatId == row.chatId } ?: return
-            when {
-                // An action whose outcome isn't known is repeated before anything else.
-                pendingCloudActions[chat.workspaceId] != null ->
-                    error = "Retry this workspace's pending cloud action before opening it."
-                chat.isArchived -> error = "Restore this workspace from Archived before opening it."
-                else -> connect(Source.Cloud(chat))
-            }
+            cloudChats.firstOrNull { it.chatId == row.chatId }?.let { openCloud(it) }
             return
         }
         val inbox = computerInboxes[row.placeKey]
@@ -1024,57 +1100,87 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     /** A new cloud chat on its way up: its machine, then its agent. */
     data class CloudLaunch(
         val workspaceId: String,
-        val sessionId: String,
-        val prompt: String,
         val repository: String?,
         val agent: String?,
-        val progress: CloudStartupProgress,
+        val progress: CloudStartupProgress = CloudStartupProgress(null, repository, agent),
         /** One per failure, so an unanswered "Try again" can be repeated safely. */
         val retryId: String = UUID.randomUUID().toString(),
     )
 
-    /** The open cloud chat's start-up, until its agent can answer. */
-    var cloudLaunch by mutableStateOf<CloudLaunch?>(null)
-        private set
+    /** New cloud chats that aren't up yet, by session. */
+    private val launches = mutableStateMapOf<String, CloudLaunch>()
+
+    /** What each new cloud chat was started with, by session, shown until its transcript has it. */
+    private val launchMessages = mutableStateMapOf<String, String>()
+
+    /** The open cloud chat's start-up, until its machine and agent are up. */
+    val cloudLaunch: CloudLaunch?
+        get() = selectedSession?.takeIf { source is Source.Cloud }?.let { launches[it.id] }
+
+    /** The first message the open cloud chat was started with, until its transcript has it. */
+    val launchMessage: String?
+        get() =
+            selectedSession?.takeIf { source is Source.Cloud }?.let { launchMessages[it.id] }
+                // Rows the transcript streams in one at a time can bring it before a rebuild does.
+                ?.takeIf { messages.none { it.role == "user" } }
+
+    /** The open cloud chat is up and its agent has the first message, before it answers. */
+    val cloudThinking: Boolean
+        get() =
+            launchMessage != null && cloudLaunch?.progress?.finished != false && connectionIssue == null &&
+                activeTurnId == null
 
     private var launchJob: Job? = null
 
     /**
-     * Opens a cloud chat the server just accepted. Its first message went with the request; it
-     * shows under the chat with the machine and agent coming up until the agent answers.
+     * Opens a cloud chat. [provisional] and [prompt] describe one that was just created, so it opens
+     * at once on its first message (already carried in the create request) while its computer
+     * boots in the background; the reply streams in under it once the runtime connects.
      */
-    fun openCloudLaunch(chat: CloudChat, prompt: String, agent: String, model: String) {
-        val agentName = catalog.firstOrNull { it.id == agent }?.name ?: CloudAgent.of(agent)?.let(CloudAgent::title)
-        connect(
-            Source.Cloud(chat),
-            initialSession = Session(chat.sessionId, chat.projectId, "New chat", agent, model),
-        )
-        cloudLaunch =
-            CloudLaunch(
-                chat.workspaceId,
-                chat.sessionId,
-                prompt,
-                chat.repositoryDisplayName,
-                agentName,
-                CloudStartupProgress(null, chat.repositoryDisplayName, agentName),
-            )
-        followLaunch()
-        refreshCloud()
+    fun openCloud(
+        chat: CloudChat,
+        provisional: Session? = null,
+        prompt: String = "",
+        repository: String? = null,
+        agent: String? = null,
+    ) {
+        val listed = cloudChats.firstOrNull { it.workspaceId == chat.workspaceId }
+        when {
+            !signedIn -> error = "Sign in to open cloud chats."
+            // An action whose outcome isn't known is repeated before anything else.
+            pendingCloudActions[chat.workspaceId] != null ->
+                error = "Retry this workspace's pending cloud action before opening it."
+            listed?.isArchived == true -> error = "Restore this workspace from Archived before opening it."
+            else -> {
+                val sessionId = chat.sessionId
+                prompt.trim().takeIf { it.isNotEmpty() }?.let { launchMessages[sessionId] = it }
+                val known = listed ?: chat
+                // Also a chat started elsewhere, or before the app was last closed.
+                if (
+                    launches[sessionId] == null &&
+                        (provisional != null || known.state in listOf("queued", "provisioning", "setup", "failed"))
+                )
+                    launches[sessionId] = CloudLaunch(chat.workspaceId, repository ?: known.repositoryName, agent)
+                connect(Source.Cloud(known))
+                // The chat goes on screen at once with what the list knows and its saved messages;
+                // it fills in as its cloud computer wakes and connects.
+                if (selectedSession == null)
+                    selectSession(
+                        provisional ?: Session(sessionId, known.projectId, known.title, providerId = "", model = "")
+                    )
+                if (launches[sessionId] != null) followLaunch(sessionId)
+            }
+        }
     }
 
     /** Watches a new cloud chat come up while it is on screen. */
-    private fun followLaunch() {
+    private fun followLaunch(sessionId: String) {
         launchJob?.cancel()
         launchJob =
             viewModelScope.launch {
                 while (isActive) {
-                    val launch = cloudLaunch ?: return@launch
-                    val open = (source as? Source.Cloud)?.chat?.workspaceId == launch.workspaceId
-                    if (!open) {
-                        cloudLaunch = null
-                        return@launch
-                    }
-                    if (foreground) {
+                    val launch = launches[sessionId] ?: return@launch
+                    if (foreground && selectedSession?.id == sessionId && source is Source.Cloud) {
                         val row =
                             try {
                                 cloud.workspace(launch.workspaceId)
@@ -1083,41 +1189,53 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                             } catch (_: Exception) {
                                 null
                             }
-                        if (row != null && cloudLaunch?.workspaceId == launch.workspaceId) {
+                        if (row != null && launches[sessionId]?.workspaceId == launch.workspaceId) {
                             val progress = CloudStartupProgress(row, launch.repository, launch.agent)
                             if (progress.settled) {
-                                cloudLaunch = null
+                                launches.remove(sessionId)
                                 return@launch
                             }
-                            if (progress != cloudLaunch?.progress)
-                                cloudLaunch = cloudLaunch?.copy(progress = progress)
+                            launches[sessionId]?.let { current ->
+                                if (progress != current.progress) launches[sessionId] = current.copy(progress = progress)
+                            }
                         }
                     }
                     // A failed start can still be fixed from somewhere else.
-                    delay(if (cloudLaunch?.progress?.failure != null) 10_000 else 2_000)
+                    delay(if (launches[sessionId]?.progress?.failure != null) 10_000 else 2_000)
                 }
             }
     }
 
     /** Starts the open cloud chat's machine again after it failed. */
     fun retryCloudStart() {
+        val open = selectedSession?.id ?: return
         val launch = cloudLaunch ?: return
         val retry = launch.progress.retry ?: return
         launchJob?.cancel()
-        cloudLaunch = launch.copy(progress = CloudStartupProgress(null, launch.repository, launch.agent))
+        var next = CloudLaunch(launch.workspaceId, launch.repository, launch.agent)
+        launches[open] = next
         viewModelScope.launch {
             try {
                 cloud.retryStart(launch.workspaceId, retry, launch.retryId)
-                cloudLaunch = cloudLaunch?.copy(retryId = uuid())
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                cloudLaunch = launch
+                next = launch
                 error = "Couldn’t start it again. Check your connection and try once more."
             }
-            followLaunch()
-            reconnect()
+            if (launches[open] == null) return@launch
+            launches[open] = next
+            if (selectedSession?.id != open) return@launch
+            followLaunch(open)
+            if (next.progress.failure == null) reconnect()
         }
+    }
+
+    /** Forgets every cloud chat's start-up and first message, as when signing out. */
+    private fun forgetLaunches() {
+        launchJob?.cancel()
+        launches.clear()
+        launchMessages.clear()
     }
 
     /** Ask the chat composer to take focus once, so a just-created chat keeps the keyboard up. */
@@ -1391,10 +1509,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         releaseRpc()
         generation = UUID.randomUUID()
         sessionGeneration = UUID.randomUUID()
-        if (cloudLaunch?.workspaceId != (next as? Source.Cloud)?.chat?.workspaceId) {
-            cloudLaunch = null
-            launchJob?.cancel()
-        }
+        launchJob?.cancel()
         source = next
         // Retries come sooner for the computer in front.
         connections.forEach { (key, connection) -> connection.eager = key == placeKey(next) }
@@ -1984,7 +2099,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                         transcript.restore(history)
                         rebuildRows()
                     }
-                    if (rpc == null && source is Source.Cloud && cloudLaunch?.sessionId != session.id)
+                    if (rpc == null && source is Source.Cloud && launches[session.id] == null)
                         loadCloudHistory(session, key)
                     val client = rpc ?: return@launch
                     if (client.canonical) {
@@ -2121,6 +2236,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     private fun rebuildRows() {
         messages.clear()
         messages.addAll(transcript.messages)
+        // A new cloud chat's first message shows until its transcript has it.
+        selectedSession?.id?.let { open ->
+            if (launchMessages[open] != null && messages.any { it.role == "user" }) launchMessages.remove(open)
+        }
         rowIndices.clear()
         messages.forEachIndexed { index, row -> rowIndices[row.id] = index }
     }
@@ -3906,9 +4025,6 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     companion object {
         const val CLOUD_PLACE = ChatList.CLOUD_PLACE
-        /** What deleting the account leaves: computers paired directly and how to reach them. */
-        private val PAIRING_RECORDS =
-            setOf("devices", "device-id", "ssh-identity", "new-chat-modes", "last-seen", "computer-routes")
         /** How long computers stay connected after leaving the app, for a quick return. */
         private const val BACKGROUND_GRACE_MS = 120_000L
         private const val DIRECT_BEFORE_SSH_MS = 8_000L
