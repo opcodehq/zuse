@@ -152,7 +152,7 @@ impl Shell {
                     };
                 let queued = this
                     .update(cx, |shell, cx| {
-                        let on = shell.row_computer(&computer)?;
+                        let on = shell.row_computer(&computer, cx)?;
                         shell.finish_sidebar_pin_write(&on, id, result, cx)
                     })
                     .ok()

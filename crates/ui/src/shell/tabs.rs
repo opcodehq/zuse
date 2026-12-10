@@ -321,7 +321,7 @@ impl ChatSurface {
         // Opening any session steps the voice stage aside — including the one
         // already selected under it. The call keeps running in the background.
         self.set_voice_stage_open(false, cx);
-        self.show_front(super::front_conversation::Front::Local(chat_id), cx);
+        self.show_front(super::front_conversation::Front::Chat(chat_id), cx);
         self.set_route(Route::Chat, cx);
         self.focus_composer(cx);
         cx.notify();
@@ -561,6 +561,8 @@ impl ChatSurface {
                 .filter(|id| state.space_row(id).is_some())
         };
         let defaults = crate::settings::composer::ComposerDefaults::load(&self.data_dir);
+        // The saved opt-out's device is one of this computer's devices.
+        let local = self.computer_key == crate::computers::LOCAL;
         // Leaving a chat puts the canvas's own target back; the filter
         // (an explicit standing choice) then applies on top of it.
         let restores = self.state.read(cx).canvas_target.is_some();
@@ -569,7 +571,7 @@ impl ChatSurface {
         self.state.update(cx, |s, cx| {
             if target.is_some() {
                 s.select_space(target, cx);
-            } else if !restores && defaults.no_project {
+            } else if !restores && defaults.no_project && local {
                 // No canvas target was set aside (e.g. after a runtime swap):
                 // fall back to the saved new-session opt-out.
                 s.select_space(None, cx);
@@ -1165,7 +1167,7 @@ impl Shell {
                     cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                         cx.stop_propagation();
                         this.chat_menu.open(ChatMenuState {
-                            computer: this.computer_key.clone(),
+                            computer: this.front_key(cx),
                             chat_id: menu_id.clone(),
                             tab: None,
                             position: event.position,

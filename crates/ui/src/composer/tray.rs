@@ -1136,10 +1136,15 @@ impl Composer {
                     .child("Connecting…")
                     .into_any_element()
             } else {
-                let target = self.state.clone();
+                // Weak: a built row can outlive its frame (elements live in
+                // an arena until the next draw), and must not keep the
+                // computer's state alive.
+                let target = self.state.downgrade();
                 tray_text_action("tray-device-offline-retry", "Retry", None, theme)
                     .on_click(move |_, _, cx| {
-                        crate::state::AppState::retry_computer(target.clone(), cx)
+                        if let Some(target) = target.upgrade() {
+                            crate::state::AppState::retry_computer(target, cx)
+                        }
                     })
                     .into_any_element()
             };
@@ -2735,6 +2740,7 @@ impl Composer {
                 };
                 match result {
                     Ok(_) => {
+                        crate::pickers::agent_accounts_changed(cx);
                         if let Some(login) = this.tray.login.take()
                             && let Some(error_id) = login.error_id
                         {
@@ -2773,6 +2779,7 @@ impl Composer {
         let finished = match result {
             Ok(poll) => match poll.status {
                 AgentLoginStatus::Done => {
+                    crate::pickers::agent_accounts_changed(cx);
                     // Signed in: the auth failure is resolved, so the chat
                     // carries on without waiting for another send.
                     if let Some(login) = self.tray.login.take()

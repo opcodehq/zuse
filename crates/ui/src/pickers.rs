@@ -117,6 +117,22 @@ pub fn bump_harness_catalog(cx: &mut App) {
     cx.default_global::<HarnessCatalogChanged>();
 }
 
+/// Marker global: [`agent_accounts_changed`] pokes it whenever an agent
+/// account changes (a sign-in lands, an account is added, switched to,
+/// removed, or device logins are imported). Pages that show sign-in state
+/// observe it and re-read it from the engine.
+#[derive(Default)]
+pub struct AgentAccountsChanged;
+
+impl gpui::Global for AgentAccountsChanged {}
+
+/// An agent account changed: every page and composer picker that shows
+/// harness sign-in state re-reads the harness list and statuses.
+pub fn agent_accounts_changed(cx: &mut App) {
+    cx.default_global::<AgentAccountsChanged>();
+    bump_harness_catalog(cx);
+}
+
 // ---------------------------------------------------------------------------
 // Draft config (what the pickers accumulate)
 // ---------------------------------------------------------------------------
@@ -1102,7 +1118,13 @@ impl Pickers {
             .map(ComposerDefaults::load)
             .unwrap_or_default();
         // Restore explicit opt-outs as well as project picks before the first frame.
-        if title.is_none() && !default_settings {
+        // The saved device and project are ids on this computer: another
+        // computer's view starts on its own device and never reads them, so
+        // a new chat there can never target this computer's device.
+        if title.is_none()
+            && !default_settings
+            && crate::computers::is_this_computer(state.entity_id(), cx)
+        {
             state.update(cx, |s, _| s.restore_composer_target(&defaults));
         }
         let settings_observe =
@@ -2965,6 +2987,11 @@ impl Pickers {
     /// Persist the device/project picks — the "last selected" defaults the
     /// next boot's canvas restores.
     fn remember_target(&mut self, cx: &App) {
+        // Device and project ids name this computer's devices and projects;
+        // picks on another computer's view are not saved over them.
+        if !crate::computers::is_this_computer(self.state.entity_id(), cx) {
+            return;
+        }
         {
             let state = self.state.read(cx);
             self.defaults.device = state

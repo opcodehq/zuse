@@ -7546,6 +7546,11 @@ impl Composer {
         }
     }
 
+    /// The state this composer reads and sends through: its computer's.
+    pub(crate) fn state_entity(&self) -> Entity<AppState> {
+        self.state.clone()
+    }
+
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         cx.on_release(|this, cx| {
             this.input.update(cx, |input, _| input.cancel_dictation());
@@ -10775,6 +10780,12 @@ impl Composer {
     }
 
     fn on_submit(&mut self, cx: &mut Context<Self>) {
+        self.submit_with(SubmitIntent::Enter, cx);
+    }
+
+    /// Press Send, as Enter does.
+    #[cfg(test)]
+    pub(crate) fn submit_for_test(&mut self, cx: &mut Context<Self>) {
         self.submit_with(SubmitIntent::Enter, cx);
     }
 

@@ -248,8 +248,9 @@ impl HarnessesPage {
             |page, result, cx| {
                 page.logins.busy = None;
                 if page.apply_snapshot(result) {
-                    // Sign-in state feeds the list dots and the composer.
-                    page.load(cx);
+                    // Sign-in state feeds the list dots and the composer;
+                    // this page reloads through the same notice.
+                    crate::pickers::agent_accounts_changed(cx);
                 }
             },
         );
@@ -359,7 +360,7 @@ impl HarnessesPage {
                                     AgentLoginStatus::Done => {
                                         page.logins.login = None;
                                         page.refresh_usage(cx);
-                                        page.load(cx);
+                                        crate::pickers::agent_accounts_changed(cx);
                                         true
                                     }
                                     AgentLoginStatus::Error => {
@@ -409,7 +410,7 @@ impl HarnessesPage {
                 Ok(value) => {
                     page.logins.login = None;
                     page.apply_snapshot(Ok(value));
-                    page.load(cx);
+                    crate::pickers::agent_accounts_changed(cx);
                 }
                 Err(error) => {
                     if let Some(login) = page.logins.login.as_mut() {
