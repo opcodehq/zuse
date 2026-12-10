@@ -3366,6 +3366,163 @@ fn computers_relay_scene(theme: &Theme, k: Scale) -> AnyElement {
         .into_any_element()
 }
 
+/// Computers like cloud scene in scene units: one chat from another
+/// computer open in this window, its tabs on that computer and a send
+/// held until the computer comes back.
+const LIKE_CLOUD_WIDTH: f32 = 380.0;
+const LIKE_CLOUD_HEIGHT: f32 = 156.0;
+const LIKE_CLOUD_TAB_HEIGHT: f32 = 28.0;
+const LIKE_CLOUD_TAB_WIDTH: f32 = 150.0;
+const LIKE_CLOUD_TABS: usize = 2;
+const LIKE_CLOUD_HEADER_HEIGHT: f32 = 30.0;
+const LIKE_CLOUD_COMPOSER_HEIGHT: f32 = 28.0;
+const LIKE_CLOUD_BODY_MIN: f32 = 52.0;
+
+/// Other computers like cloud chats (`computers-like-cloud`): a Studio
+/// Mac chat opens here with its tabs on Studio Mac, and a message written
+/// while it's offline waits to go out when it's back.
+fn computers_like_cloud_scene(theme: &Theme, k: Scale) -> AnyElement {
+    let tab = |title: &'static str, selected: bool| {
+        div()
+            .flex_none()
+            .w(k.px(LIKE_CLOUD_TAB_WIDTH))
+            .h_full()
+            .px(k.px(9.0))
+            .flex()
+            .items_center()
+            .gap(k.px(5.0))
+            .border_r_1()
+            .border_color(theme.border)
+            .text_size(k.px(10.5))
+            .text_color(theme.text_muted)
+            .when(selected, |s| {
+                s.bg(theme.muted_fill()).text_color(theme.text_strong)
+            })
+            .child(
+                icon(icons::LAPTOP)
+                    .flex_none()
+                    .size(k.px(10.0))
+                    .text_color(theme.text_muted),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(title))
+    };
+    let tabs = div()
+        .flex_none()
+        .h(k.px(LIKE_CLOUD_TAB_HEIGHT))
+        .flex()
+        .flex_row()
+        .border_b_1()
+        .border_color(theme.border)
+        .child(tab("Fix the flaky login test", true))
+        .child(tab("Fork: add retry logs", false));
+    // The chat names the computer it runs on, offline for now.
+    let source = div()
+        .flex_none()
+        .h(k.px(18.0))
+        .px(k.px(7.0))
+        .flex()
+        .items_center()
+        .gap(k.px(3.0))
+        .rounded_full()
+        .bg(theme.pill_bg())
+        .text_size(k.px(10.0))
+        .text_color(theme.text_muted)
+        .child(
+            icon(icons::LAPTOP)
+                .size(k.px(10.0))
+                .text_color(theme.text_muted),
+        )
+        .child("Studio Mac · Offline");
+    let header = div()
+        .flex_none()
+        .h(k.px(LIKE_CLOUD_HEADER_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .gap(k.px(6.0))
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(k.px(11.5))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.text_strong)
+                .child("Fix the flaky login test"),
+        )
+        .child(source);
+    let bubble = div()
+        .flex_none()
+        .self_end()
+        .px(k.px(9.0))
+        .py(k.px(3.0))
+        .rounded(k.px(9.0))
+        .bg(theme.muted_fill())
+        .text_size(k.px(10.5))
+        .line_height(k.px(15.0))
+        .text_color(theme.text)
+        .child("Run the tests again");
+    let held = div()
+        .flex_none()
+        .self_end()
+        .flex()
+        .items_center()
+        .gap(k.px(4.0))
+        .text_size(k.px(9.5))
+        .text_color(theme.text_faint)
+        .child(
+            icon(icons::CLOCK_CIRCLE)
+                .size(k.px(10.0))
+                .text_color(theme.text_faint),
+        )
+        .child("Sends when Studio Mac is back");
+    let composer = div()
+        .flex_none()
+        .mx(k.px(10.0))
+        .mb(k.px(10.0))
+        .h(k.px(LIKE_CLOUD_COMPOSER_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .rounded(k.px(9.0))
+        .border_1()
+        .border_color(theme.card_border())
+        .bg(theme.card_bg())
+        .text_size(k.px(10.5))
+        .text_color(theme.text_faint)
+        .child("Reply on Studio Mac");
+    let panel = scene_panel(theme, k, LIKE_CLOUD_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(LIKE_CLOUD_HEIGHT))
+        .flex_col()
+        .overflow_hidden()
+        .child(tabs)
+        .child(header)
+        .child(
+            div()
+                .flex_1()
+                .p(k.px(10.0))
+                .flex()
+                .flex_col()
+                .justify_end()
+                .gap(k.px(4.0))
+                .child(bubble)
+                .child(held),
+        )
+        .child(composer);
+    div()
+        .w(k.px(LIKE_CLOUD_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(panel)
+        .into_any_element()
+}
+
 /// The release's stage, or `None` when its notes name no scene: the scene
 /// rising from the bottom edge of a grain field in the release's tint. `top_radius` and `bottom_radius` are the frame's rounding, which
 /// the field's cells stay inside.
@@ -3426,6 +3583,10 @@ fn stage(
         ),
         "computers-relay" => (
             computers_relay_scene(theme, fit_scale(k, height, RELAY_HEIGHT)),
+            None,
+        ),
+        "computers-like-cloud" => (
+            computers_like_cloud_scene(theme, fit_scale(k, height, LIKE_CLOUD_HEIGHT)),
             None,
         ),
         _ => return None,
@@ -4102,7 +4263,7 @@ mod tests {
     use super::*;
 
     /// Scene names usable in `whats-new.json`; each needs an arm in [`stage`].
-    const SCENES: [&str; 14] = [
+    const SCENES: [&str; 15] = [
         "update-channel",
         "model-picker",
         "computer-approval",
@@ -4117,6 +4278,7 @@ mod tests {
         "chat-move",
         "team-workspaces",
         "computers-relay",
+        "computers-like-cloud",
     ];
 
     /// Release guard: the version being built and the newest changelog
@@ -4201,5 +4363,28 @@ mod tests {
         assert!(RELAY_WIDTH <= STAGE_DESIGN_WIDTH);
         assert!(RELAY_SIDEBAR_WIDTH * 2.0 < RELAY_WIDTH);
         assert!(RELAY_SIDEBAR_CONTENT <= RELAY_HEIGHT);
+    }
+
+    #[test]
+    fn computers_like_cloud_scene_fits_short_stages_and_its_width() {
+        assert_eq!(
+            fit_scale(Scale(1.0), STAGE_HEIGHT, LIKE_CLOUD_HEIGHT).0,
+            1.0
+        );
+        let compact = fit_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT, LIKE_CLOUD_HEIGHT).0;
+        assert!(
+            (LIKE_CLOUD_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
+            "computers like cloud scene overflows the sidebar thumbnail"
+        );
+        assert!(LIKE_CLOUD_WIDTH <= STAGE_DESIGN_WIDTH);
+        assert!(LIKE_CLOUD_TAB_WIDTH * LIKE_CLOUD_TABS as f32 <= LIKE_CLOUD_WIDTH);
+        assert!(
+            LIKE_CLOUD_TAB_HEIGHT
+                + LIKE_CLOUD_HEADER_HEIGHT
+                + LIKE_CLOUD_BODY_MIN
+                + LIKE_CLOUD_COMPOSER_HEIGHT
+                + 10.0
+                <= LIKE_CLOUD_HEIGHT
+        );
     }
 }
