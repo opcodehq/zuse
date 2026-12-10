@@ -111,20 +111,42 @@ class Vault(context: Context) {
 
     suspend fun write(identity: String, value: String?) = storage { writeUnsafe(identity, value) }
 
-    /**
-     * Removes the account's records, which [accountScoped] picks out, keeping everything of the
-     * computers paired directly. Records from before the index existed can't be named, so they go
-     * too unless [keep] names them.
-     */
-    suspend fun wipeAccount(accountScoped: (String) -> Boolean, keep: Set<String>) = storage {
+    /** Whether records written before the index existed are still on disk, unnamed. */
+    suspend fun hasUnindexed(): Boolean = storage {
+        val named = (indexUnsafe() + INDEX).map { file(it).baseFile.name }.toSet()
+        directory.listFiles().orEmpty().any { it.name.removeSuffix(".new").removeSuffix(".bak") !in named }
+    }
+
+    private fun adoptUnsafe(identities: Collection<String>) {
         val known = indexUnsafe()
-        known.filter(accountScoped).forEach { file(it).delete() }
-        known.removeAll(accountScoped)
-        val kept = (known + keep.filterNot(accountScoped) + INDEX).map { file(it).baseFile.name }.toSet()
-        directory.listFiles()?.forEach { record ->
+        val found = identities.filter { it != INDEX && it !in known && file(it).baseFile.exists() }
+        if (found.isEmpty()) return
+        known.addAll(found)
+        storeUnsafe(INDEX, WireJson.encodeToString(known.toSet()))
+    }
+
+    /**
+     * Names records written before the index existed: each of [identities] that has a record
+     * joins the index. File names are one-way hashes, so this is how old records get known.
+     */
+    suspend fun adopt(identities: Collection<String>) = storage { adoptUnsafe(identities) }
+
+    /**
+     * Removes the account's records, which [accountScoped] picks out of the index, after adopting
+     * whichever of [legacy] predate it. Records still unnamed are kept: nothing proves they are the
+     * account's rather than a directly paired computer's.
+     */
+    suspend fun wipeAccount(accountScoped: (String) -> Boolean, legacy: Collection<String>) = storage {
+        adoptUnsafe(legacy)
+        val known = indexUnsafe()
+        val removed = known.filter(accountScoped).toSet()
+        removed.forEach { identity ->
+            val record = file(identity)
+            record.delete()
             // AtomicFile keeps its in-progress and backup copies beside the record.
-            if (record.name.removeSuffix(".new").removeSuffix(".bak") !in kept) record.delete()
+            listOf(".new", ".bak").forEach { File(directory, record.baseFile.name + it).delete() }
         }
+        known.removeAll(removed)
         storeUnsafe(INDEX, WireJson.encodeToString(known.toSet()))
     }
 

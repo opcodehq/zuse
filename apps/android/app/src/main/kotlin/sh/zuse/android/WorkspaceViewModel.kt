@@ -293,6 +293,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             }
             account.hydrate()
             signedIn = account.signedIn
+            // Records from before the vault kept an index join it, so deleting the account can
+            // tell them apart.
+            if (vault.hasUnindexed()) runCatching { vault.adopt(accountLegacyRecords()) }
             if (signedIn) refreshCloud()
             val previous = vault.read("last-source")?.let(WireJson::parseToJsonElement)
             if (previous != null) {
@@ -478,18 +481,50 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     /**
-     * What a directly paired computer keeps, named for records saved before the vault kept an
-     * index: its pairing, lists, last chat, and the chats its connection knows.
+     * The account's records as older versions named them, for the vault to adopt into its index:
+     * file names are one-way hashes, so a record from before the index is only known by a name
+     * worked out here. Whatever isn't named stays, as it could be a directly paired computer's.
      */
-    private fun directRecords(): Set<String> =
-        PAIRING_RECORDS + "last-source" +
-            devices.flatMap { device ->
-                val place = "device:${device.id}"
-                val chats = connections[place]?.let { it.chats + it.archived + it.addedSessions }.orEmpty() +
-                    computerInboxes[place]?.let { it.chats + it.archived }.orEmpty()
-                listOf("catalog:$place", "last-session:$place") +
-                    chats.map { it.id }.distinct().flatMap { listOf("archive:$place|$it", "history:$place|$it") }
+    private suspend fun accountLegacyRecords(): Set<String> {
+        val names = mutableSetOf("account", "oauth", "cloud-chat-choices")
+        if (!account.signedIn) return names
+        val identities = listOfNotNull(account.identity, account.formerIdentity()).distinct()
+        val places =
+            (computers.map { it.environmentId } + devices.mapNotNull { it.environmentId }).distinct().map {
+                "computer:$it"
             }
+        val placeChats =
+            places.associateWith { place ->
+                val saved =
+                    runCatching {
+                            vault.read("catalog:$place")?.let(WireJson::parseToJsonElement)?.field("chats")
+                                ?.decode<List<Session>>()
+                        }
+                        .getOrNull()
+                        .orEmpty()
+                val live = connections[place]?.let { it.chats + it.archived + it.addedSessions }.orEmpty() +
+                    computerInboxes[place]?.let { it.chats + it.archived }.orEmpty()
+                (saved + live).map { it.id }.distinct()
+            }
+        places.forEach { names += "catalog:$it" }
+        for (identity in identities) {
+            names += listOf("cloud-catalog:$identity", "cloud-intent:$identity:launch", "cloud-intent:$identity:repository")
+            for (chat in cloudChats) {
+                val place = "$identity|workspace:${chat.workspaceId}"
+                names += listOf("last-session:$place", "cloud-intent:$identity:lifecycle:${chat.workspaceId}")
+                names += "chat-create:$identity:${chat.projectId}"
+                (listOf(chat.sessionId, chat.initialSessionId, chat.chatId) + startedSessions.map { it.id })
+                    .distinct()
+                    .forEach { names += listOf("archive:$place|$it", "history:$place|$it") }
+            }
+            for ((computer, chats) in placeChats) {
+                val place = "$identity|$computer"
+                names += "last-session:$place"
+                chats.forEach { names += listOf("archive:$place|$it", "history:$place|$it") }
+            }
+        }
+        return names
+    }
 
     var accountDeletionFailure by mutableStateOf<String?>(null)
         private set
@@ -519,9 +554,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             }
             try {
                 val scoped = accountRecords(account.identity)
-                val keep = directRecords()
+                val legacy = accountLegacyRecords()
                 clearAccount()
-                vault.wipeAccount(scoped, keep)
+                vault.wipeAccount(scoped, legacy)
                 accountDeleted = true
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -3947,9 +3982,6 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     companion object {
         const val CLOUD_PLACE = ChatList.CLOUD_PLACE
-        /** What deleting the account leaves: computers paired directly and how to reach them. */
-        private val PAIRING_RECORDS =
-            setOf("devices", "device-id", "ssh-identity", "new-chat-modes", "last-seen", "computer-routes")
         /** How long computers stay connected after leaving the app, for a quick return. */
         private const val BACKGROUND_GRACE_MS = 120_000L
         private const val DIRECT_BEFORE_SSH_MS = 8_000L
