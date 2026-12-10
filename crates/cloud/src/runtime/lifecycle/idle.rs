@@ -67,10 +67,13 @@ impl RuntimeControl {
         let quiet = self
             .idle_ms
             .saturating_add(crate::runtime::activity::COALESCE_MS);
+        let background = crate::runtime::background_work::Bounds::current();
         let idle: Option<i64> = sqlx::query_scalar(include_str!("idle_deadline.sql"))
             .bind(self.creation_accounts.filter())
             .bind(quiet)
             .bind(zuse_protocol::cloud_task_commands::MODE)
+            .bind(background.stall_ms)
+            .bind(background.max_ms)
             .fetch_one(&self.pool)
             .await?;
         let credit: Option<i64> = if let Some((hold, _)) = self.hold_condition().await? {
@@ -107,11 +110,14 @@ impl RuntimeControl {
         let cutoff = now
             .saturating_sub(self.idle_ms)
             .saturating_sub(crate::runtime::activity::COALESCE_MS);
+        let background = crate::runtime::background_work::Bounds::current();
         let candidate: Option<String> = sqlx::query_scalar(include_str!("idle_candidates.sql"))
             .bind(self.creation_accounts.filter())
             .bind(cutoff)
             .bind(now)
             .bind(zuse_protocol::cloud_task_commands::MODE)
+            .bind(background.stall_ms)
+            .bind(background.max_ms)
             .fetch_optional(&self.pool)
             .await?;
         let Some(id) = candidate else {
@@ -140,7 +146,21 @@ impl RuntimeControl {
         if busy {
             return Ok(false);
         }
-        self.admit_credit_or_idle_sleep(tx, row, generation, now, "idle-timeout")
+        // Live background work that still shows progress holds it; work past
+        // a bound no longer does, and the sleep says which bound.
+        let hold = crate::runtime::background_work::hold(&row["request_config"], now, background);
+        if matches!(hold, crate::runtime::background_work::Hold::Live { .. }) {
+            return Ok(false);
+        }
+        if hold != crate::runtime::background_work::Hold::None {
+            tracing::warn!(
+                workspace = %id,
+                reason = hold.sleep_reason(),
+                tasks = row["request_config"]["rustBackgroundWork"]["tasks"].as_i64().unwrap_or(0),
+                "Cloud computer sleeping with background work still reported"
+            );
+        }
+        self.admit_credit_or_idle_sleep(tx, row, generation, now, hold.sleep_reason())
             .await
     }
     /// The billing hold condition over period `p` and computer `w` for this
@@ -214,10 +234,10 @@ impl RuntimeControl {
         config["rustLifecycleOperation"]["reason"] = json!(reason);
         let command = format!(
             "{}:{generation}:{}",
-            if reason == "idle-timeout" {
-                "idle"
-            } else {
+            if matches!(reason, "credits-exhausted" | "member-limit") {
                 "credit"
+            } else {
+                "idle"
             },
             row["next_action_at"].as_i64().unwrap_or(0)
         );

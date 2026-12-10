@@ -44,6 +44,17 @@ use crate::registry::{HarnessDescriptor, HarnessRegistry};
 use crate::run_journal::RunJournal;
 use crate::{EngineError, new_id, now_ms};
 
+/// Background work the chat runtimes hold (see
+/// [`SessionsEngine::background_work`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackgroundWork {
+    /// Background subagents, tasks and shells still running, at least one
+    /// per runtime that reports any.
+    pub tasks: usize,
+    /// Epoch ms any of those runtimes last showed progress.
+    pub progress_at: i64,
+}
+
 /// One journaled event: the durable seq plus the event, as broadcast to subscribers.
 #[derive(Debug, Clone)]
 pub struct JournaledEvent {
@@ -1087,6 +1098,25 @@ impl SessionsEngine {
         lock(&self.inner.runs)
             .get(chat_id)
             .is_some_and(|h| h.turn.background_live())
+    }
+
+    /// The background work every live runtime holds beside its turns, with
+    /// when any of those runtimes last showed progress. `None` when no
+    /// runtime holds background work.
+    pub fn background_work(&self) -> Option<BackgroundWork> {
+        let runs = lock(&self.inner.runs);
+        let mut out: Option<BackgroundWork> = None;
+        for handle in runs.values().filter(|h| h.turn.background_live()) {
+            let work = out.get_or_insert(BackgroundWork {
+                tasks: 0,
+                progress_at: 0,
+            });
+            work.tasks = work
+                .tasks
+                .saturating_add(handle.turn.background_count().max(1));
+            work.progress_at = work.progress_at.max(handle.turn.activity_at());
+        }
+        out
     }
 
     /// Any run currently working or blocked on input — the auto-updater's
@@ -5034,7 +5064,12 @@ async fn drive_run(
                 }
                 Some(event) = engine_rx.recv() => event,
                 next = stream.next() => match next {
-                    Some(Ok(event)) => event,
+                    Some(Ok(event)) => {
+                        // Progress the cloud computer's background-work
+                        // report carries (see `background_work`).
+                        turn.note_activity();
+                        event
+                    }
                     // A stream error while PARKED is a post-turn child death —
                     // the turn was already finalized, so the run ends clean
                     // instead of stamping a completed session Errored.

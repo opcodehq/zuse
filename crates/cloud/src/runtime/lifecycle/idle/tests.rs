@@ -362,3 +362,159 @@ async fn idle_deadline_respects_recent_work_busy_states_scope_and_durable_pause(
         .unwrap();
     admin.close().await;
 }
+
+/// Background work holds a computer awake with no turn running, its end
+/// gives it a full idle window, and work that stops showing progress no
+/// longer holds it: it sleeps with that reason, which the app shows.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn background_work_holds_idle_sleep_within_its_bounds() {
+    use crate::runtime::background_work::{Bounds, STALLED_REASON};
+    use zuse_protocol::cloud_task_commands::BackgroundWork;
+    let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").unwrap();
+    assert!(matches!(
+        reqwest::Url::parse(&url).unwrap().host_str(),
+        Some("127.0.0.1" | "localhost" | "::1")
+    ));
+    let admin = PgPool::connect(&url).await.unwrap();
+    let schema = format!("idle_bg_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        .execute(&admin)
+        .await
+        .unwrap();
+    let scope = schema.clone();
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(5)
+        .after_connect(move |connection, _| {
+            let scope = scope.clone();
+            Box::pin(async move {
+                sqlx::query(&format!("SET search_path={scope}"))
+                    .execute(connection)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect(&url)
+        .await
+        .unwrap();
+    for ddl in [
+        include_str!("../../../../tests/fixtures/legacy-catalog.sql"),
+        jobs::MIGRATION,
+        MIGRATION,
+        include_str!("../../../../migrations/0012_provider_receipts.sql"),
+    ] {
+        sqlx::raw_sql(ddl).execute(&pool).await.unwrap();
+    }
+    sqlx::raw_sql("CREATE TABLE zuse_rust_task_command_execution(workspace_id text NOT NULL,command_id text NOT NULL,state text NOT NULL,updated_at bigint NOT NULL,runtime_generation bigint NOT NULL DEFAULT 2,session_id text NOT NULL DEFAULT 'session-bob',PRIMARY KEY(workspace_id,command_id)); INSERT INTO zuse_rust_control_owners VALUES('workspace','ws-bob','rust',2,0)").execute(&pool).await.unwrap();
+    let control = control(pool.clone());
+    let bounds = Bounds::current();
+    let quiet = control.idle_ms + crate::runtime::activity::COALESCE_MS;
+    let report = |tasks, quiet_ms| BackgroundWork {
+        storage_incarnation_id: "retained-disk".into(),
+        tasks,
+        quiet_ms,
+    };
+    let row = || async {
+        sqlx::query_scalar::<_, Value>(
+            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id='ws-bob'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    // The turn finished long ago; only background agents still run.
+    let start = 10_000_000;
+    sqlx::query("UPDATE api_cloud_workspaces SET request_config=$1,last_activity_at=$2,next_action_at=0,runtime_credential_hash=$3 WHERE workspace_id='ws-bob'")
+        .bind(config()).bind(start - quiet - 1).bind(hash("runtime-credential")).execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO zuse_rust_task_command_execution VALUES('ws-bob','turn','completed',$1)",
+    )
+    .bind(start - quiet - 1)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let answer = control
+        .background_work_report("ws-bob", "runtime-credential", &report(6, 0), start)
+        .await
+        .unwrap();
+    assert_eq!(answer["held"], true);
+    // An hour of background work with progress every few minutes: awake.
+    let mut now = start;
+    while now < start + 60 * 60 * 1000 {
+        now += 60_000;
+        control
+            .background_work_report("ws-bob", "runtime-credential", &report(6, 90_000), now)
+            .await
+            .unwrap();
+        assert!(
+            !control.idle_sleep_once(now).await.unwrap(),
+            "background work keeps the computer awake at {now}"
+        );
+    }
+    assert_eq!(
+        control.idle_sleep_due(now).await.unwrap(),
+        Some(now - 90_000 + bounds.stall_ms),
+        "held until its progress would go stale"
+    );
+    assert_eq!(
+        row().await["request_config"]["rustBackgroundWork"]["since"],
+        start
+    );
+    // The work ends: a full idle window follows, then the computer sleeps.
+    let ended = now + 60_000;
+    let answer = control
+        .background_work_report("ws-bob", "runtime-credential", &report(0, 0), ended)
+        .await
+        .unwrap();
+    assert_eq!(answer["held"], false);
+    assert!(row().await["request_config"]["rustBackgroundWork"].is_null());
+    assert!(!control.idle_sleep_once(ended + quiet - 1).await.unwrap());
+    assert!(control.idle_sleep_once(ended + quiet).await.unwrap());
+    let slept = row().await;
+    assert_eq!(slept["state"], "pausing");
+    assert_eq!(
+        slept["request_config"]["rustLifecycleOperation"]["reason"],
+        "idle-timeout"
+    );
+    // A second computer life: background work that keeps reporting but never
+    // shows progress stops holding it after the stall bound, and sleeps with
+    // that reason.
+    sqlx::query("DELETE FROM zuse_rust_lifecycle_operations")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE api_cloud_workspaces SET state='ready',desired_state='ready',status_code='ready',request_config=$1,last_activity_at=$2,next_action_at=0 WHERE workspace_id='ws-bob'")
+        .bind(config()).bind(start).execute(&pool).await.unwrap();
+    let stuck = start + quiet;
+    control
+        .background_work_report("ws-bob", "runtime-credential", &report(1, 0), stuck)
+        .await
+        .unwrap();
+    let mut now = stuck;
+    while now < stuck + bounds.stall_ms - 60_000 {
+        now += 60_000;
+        control
+            .background_work_report("ws-bob", "runtime-credential", &report(1, now - stuck), now)
+            .await
+            .unwrap();
+        assert!(!control.idle_sleep_once(now).await.unwrap());
+    }
+    let past = stuck + bounds.stall_ms;
+    assert_eq!(control.idle_sleep_due(now).await.unwrap(), Some(past));
+    assert!(control.idle_sleep_once(past).await.unwrap());
+    let slept = row().await;
+    assert_eq!(slept["state"], "pausing");
+    assert_eq!(
+        slept["request_config"]["rustLifecycleOperation"]["reason"],
+        STALLED_REASON
+    );
+    // The app reads why it slept.
+    let card = crate::store::Workspace { row: slept.clone() }.public();
+    assert_eq!(card["pauseReason"], STALLED_REASON);
+    pool.close().await;
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+}
