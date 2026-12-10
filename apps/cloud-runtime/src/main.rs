@@ -622,6 +622,8 @@ async fn run() -> Result<()> {
         HarnessId::Codex
     } else if selected_agent == "grok" {
         HarnessId::Grok
+    } else if selected_agent == "antigravity" {
+        HarnessId::Antigravity
     } else {
         HarnessId::ClaudeCode
     };
@@ -747,6 +749,7 @@ async fn run() -> Result<()> {
                 "claude" | "claude-code" => zuse_protocol::cloud_auth::CloudAuthProvider::Claude,
                 "codex" => zuse_protocol::cloud_auth::CloudAuthProvider::Codex,
                 "grok" => zuse_protocol::cloud_auth::CloudAuthProvider::Grok,
+                "antigravity" => zuse_protocol::cloud_auth::CloudAuthProvider::Antigravity,
                 _ => anyhow::bail!("runtime_agent_unsupported"),
             };
             let broker = zuse_cloud_runtime::grants::ProviderBroker::new(
@@ -770,7 +773,8 @@ async fn run() -> Result<()> {
         if fast_start {
             for provider in [zuse_protocol::cloud_auth::CloudAuthProvider::Claude,
                 zuse_protocol::cloud_auth::CloudAuthProvider::Codex,
-                zuse_protocol::cloud_auth::CloudAuthProvider::Grok] {
+                zuse_protocol::cloud_auth::CloudAuthProvider::Grok,
+                zuse_protocol::cloud_auth::CloudAuthProvider::Antigravity] {
                 let broker = zuse_cloud_runtime::preparation::reuse_selected(selected_broker.as_ref(), provider, || {
                     let broker = zuse_cloud_runtime::grants::ProviderBroker::new(
                         identity.grant_recipient(&bootstrap)?, provider, authority.clone(), updates.clone());
@@ -1243,7 +1247,7 @@ async fn run() -> Result<()> {
         || bootstrap.extra.get("codexAuthMode") == Some(&serde_json::json!("broker-v1"))
     {
         let registry = zuse_engine::HarnessRegistry::new();
-        ensure!(matches!(selected_agent, "claude" | "claude-code" | "codex" | "grok"), "runtime_agent_unsupported");
+        ensure!(matches!(selected_agent, "claude" | "claude-code" | "codex" | "grok" | "antigravity"), "runtime_agent_unsupported");
         let managed_catalogs: std::collections::BTreeMap<String, zuse_protocol::cloud_catalog::CloudAgentModels> = bootstrap.extra.get("managedAgentCatalogs")
             .map(|value| serde_json::from_value(value.clone())).transpose()?.unwrap_or_default();
         let mut brokers = Vec::new();
@@ -1251,6 +1255,7 @@ async fn run() -> Result<()> {
             zuse_protocol::cloud_auth::CloudAuthProvider::Claude,
             zuse_protocol::cloud_auth::CloudAuthProvider::Codex,
             zuse_protocol::cloud_auth::CloudAuthProvider::Grok,
+            zuse_protocol::cloud_auth::CloudAuthProvider::Antigravity,
         ] {
         let broker = zuse_cloud_runtime::preparation::reuse_selected(
             early_brokers.iter().find(|(id, _)| *id == provider).or(selected_broker.as_ref()), provider, || {
@@ -1326,6 +1331,18 @@ async fn run() -> Result<()> {
                         credentials,
                         workload.clone(),
                     ));
+                registry.register(Arc::new(match source {
+                    Some(source) => harness.with_executable_source(source),
+                    None => harness,
+                }));
+            }
+            #[cfg(unix)]
+            zuse_protocol::cloud_auth::CloudAuthProvider::Antigravity => {
+                let harness = zuse_cloud_runtime::antigravity_auth::harness(
+                    broker,
+                    &directory,
+                    workload.clone(),
+                )?;
                 registry.register(Arc::new(match source {
                     Some(source) => harness.with_executable_source(source),
                     None => harness,

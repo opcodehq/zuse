@@ -194,9 +194,16 @@ impl GrantRecipient {
                 .method
                 .filter(|m| matches!(m.as_str(), "subscription" | "api-key" | "custom" | "proxy"))
                 .ok_or_else(|| anyhow::anyhow!("provider_grant_method_unsupported"))?;
+            // Antigravity alone receives agy's whole token file; no other
+            // provider may be handed a file to write.
             let kind = value
                 .credential_kind
-                .filter(|k| matches!(k.as_str(), "api-key" | "oauth-token"))
+                .filter(|k| {
+                    matches!(k.as_str(), "api-key" | "oauth-token")
+                        || (provider == CloudAuthProvider::Antigravity
+                            && k == zuse_protocol::cloud_auth::antigravity::CREDENTIAL_KIND
+                            && method == "subscription")
+                })
                 .ok_or_else(|| anyhow::anyhow!("provider_grant_kind_unsupported"))?;
             (method, kind, value.secret)
         };
@@ -214,6 +221,34 @@ impl GrantRecipient {
             proxy_base_url: value.proxy_base_url,
         })
     }
+}
+/// The tokens inside an Antigravity token-file grant, so transcripts and tool
+/// output hide them even if the agent prints agy's file.
+fn token_file_secrets(credential: &Credential) -> Vec<Zeroizing<String>> {
+    use zuse_protocol::cloud_auth::antigravity;
+    if credential.kind != antigravity::CREDENTIAL_KIND {
+        return Vec::new();
+    }
+    let Ok(file) = serde_json::from_str::<antigravity::TokenFile>(&credential.secret) else {
+        return Vec::new();
+    };
+    let contents = Zeroizing::new(file.contents);
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&contents) else {
+        return Vec::new();
+    };
+    let token = value.get("token").unwrap_or(&value);
+    [
+        "access_token",
+        "refresh_token",
+        "id_token",
+        "accessToken",
+        "refreshToken",
+    ]
+    .iter()
+    .filter_map(|key| token[*key].as_str())
+    .filter(|s| s.len() >= 8)
+    .map(|s| Zeroizing::new(s.to_owned()))
+    .collect()
 }
 struct State {
     cached: Option<Credential>,
@@ -422,6 +457,9 @@ impl ProviderBroker {
         #[cfg(feature = "engine")]
         if let Some(filter) = self.secret_filter.get() {
             filter.record(&value.secret)?;
+            for token in token_file_secrets(&value) {
+                filter.record(&token)?;
+            }
         }
         let copy = value.copy();
         state.rejected = false;

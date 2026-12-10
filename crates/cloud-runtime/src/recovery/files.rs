@@ -899,3 +899,30 @@ pub(super) fn install(layout: &Layout, binding: &Binding, stage: &Path) -> Resul
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod login_exclusion_tests {
+    use super::*;
+
+    /// Backups carry an allow-list of roots. Antigravity's Google sign-in in
+    /// `~/.gemini` is never one of them, nor inside one.
+    #[test]
+    fn backups_never_include_the_antigravity_sign_in() {
+        let home = PathBuf::from("/home/zuse");
+        let layout = Layout {
+            data: home.join(".zuse-data"),
+            repositories: home.join("repositories"),
+            work: home.join(".zuse-recovery/operation"),
+            home: home.clone(),
+        };
+        let gemini = home.join(zuse_protocol::cloud_auth::antigravity::GEMINI_DIR);
+        let token = home.join(zuse_protocol::cloud_auth::antigravity::TOKEN_FILE_IN_HOME);
+        for (name, root) in roots(&layout) {
+            assert!(
+                !token.starts_with(&root),
+                "{name} would back up agy's token"
+            );
+            assert!(!root.starts_with(&gemini), "{name} lies inside ~/.gemini");
+        }
+    }
+}

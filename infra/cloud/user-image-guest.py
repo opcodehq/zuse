@@ -62,7 +62,7 @@ REQUIRED_PINS = {'runtimeSha256', 'supervisorSha256', 'serviceSha256', 'helperSh
 # Agent logins and Git/cloud credentials: the same set fresh boot refuses.
 CREDENTIALS = (
     '.codex/auth.json', '.claude/.credentials.json', '.grok/auth.json',
-    '.config/grok/auth.json', '.config/gh', '.zuse-github-cli', '.git-credentials', '.netrc',
+    '.config/grok/auth.json', '.gemini/antigravity-cli', '.config/gh', '.zuse-github-cli', '.git-credentials', '.netrc',
     '.zuse/cloud-auth', '.zuse-image/provider-secrets.json', '.aws', '.docker/config.json',
     '.kube', '.pypirc', '.gnupg',
 )

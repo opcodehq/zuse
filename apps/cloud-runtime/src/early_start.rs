@@ -80,6 +80,12 @@ pub fn install(
                     )),
             ));
         }
+        CloudAuthProvider::Antigravity => {
+            core.registry
+                .register(Arc::new(zuse_cloud_runtime::antigravity_auth::harness(
+                    broker, data, workload,
+                )?))
+        }
         _ => anyhow::bail!("runtime_agent_unsupported"),
     }
     if let Some(catalogs) = boot.extra.get("managedAgentCatalogs") {

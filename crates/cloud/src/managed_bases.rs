@@ -149,6 +149,7 @@ fn validate_content(
             AgentId::Claude => zuse_protocol::HarnessId::ClaudeCode,
             AgentId::Codex => zuse_protocol::HarnessId::Codex,
             AgentId::Grok => zuse_protocol::HarnessId::Grok,
+            AgentId::Antigravity => zuse_protocol::HarnessId::Antigravity,
         };
         let mut model_ids = std::collections::HashSet::new();
         if !agents.insert(harness.agent.as_str())
