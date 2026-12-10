@@ -512,3 +512,110 @@ private final class Counter: @unchecked Sendable {
   #expect(requests[5].value(forHTTPHeaderField: "If-None-Match") == nil)
   #expect(requests[7].value(forHTTPHeaderField: "If-None-Match") == nil)
 }
+
+@Test func cloudClientHistoryCachesCursorAndRevalidatesWithNotModified() async throws {
+  let probe = RequestProbe()
+  let host = UUID().uuidString.lowercased() + ".test"
+  let counter = Counter()
+  let entries: [JSONValue] = (0..<25).map { idx in
+    .object([
+      "id": .string("msg-\(idx)"),
+      "role": .string(idx % 2 == 0 ? "user" : "assistant"),
+      "createdAt": .number(1_796_832_000_000 + Double(idx) * 1000),
+      "parts": .array([
+        .object([
+          "id": .string("t-\(idx)"),
+          "kind": .string("text"),
+          "text": .string(
+            "Completed workspace verification pass \(idx) with cached head metadata."),
+        ])
+      ]),
+    ])
+  }
+  let runtimeReply: JSONValue = .object([
+    "source": .string("runtime"),
+    "head": .object([
+      "runtimeGeneration": .number(3),
+      "cursor": .object(["epoch": .string("ep-1"), "version": .number(42)]),
+      "transcript": .object(["reset": .array(entries)]),
+    ]),
+  ])
+  let notModifiedReply: JSONValue = .object([
+    "source": .string("not-modified"),
+    "sessionId": .string("sess-1"),
+    "runtimeGeneration": .number(3),
+    "cursor": .object(["epoch": .string("ep-1"), "version": .number(42)]),
+  ])
+  let fullBytes = try JSONEncoder().encode(runtimeReply)
+  let revalidatedBytes = try JSONEncoder().encode(notModifiedReply)
+
+  MockHTTP.configureWithHeaders(host) { request in
+    probe.record(request)
+    if request.httpMethod == "POST" {
+      return (200, [:], try? JSONEncoder().encode(JSONValue.object(["ok": .bool(true)])))
+    }
+    if request.value(forHTTPHeaderField: "Authorization") == "Bearer expired" {
+      return (
+        401, [:], try? JSONEncoder().encode(JSONValue.object(["error": .string("unauthorized")]))
+      )
+    }
+    let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+    let gen = query.first { $0.name == "knownGeneration" }?.value
+    let epoch = query.first { $0.name == "knownEpoch" }?.value
+    let version = query.first { $0.name == "knownVersion" }?.value
+    if gen == "3", epoch == "ep-1", version == "42" {
+      return (200, [:], revalidatedBytes)
+    }
+    _ = counter.next()
+    return (200, [:], fullBytes)
+  }
+
+  let config = URLSessionConfiguration.ephemeral
+  config.protocolClasses = [MockHTTP.self]
+  let session = URLSession(configuration: config)
+  defer {
+    session.invalidateAndCancel()
+    MockHTTP.configureWithHeaders(host, handler: nil)
+  }
+  let baseURL = URL(string: "https://" + host)!
+  final class TokenBox: @unchecked Sendable { var value = "good" }
+  let box = TokenBox()
+  let personal = CloudClient(baseURL: baseURL, organizationID: nil, session: session) { box.value }
+  let orgClient = CloudClient(baseURL: baseURL, organizationID: "org_1", session: session) {
+    box.value
+  }
+
+  let first = try await personal.history(workspaceID: "ws-1", sessionID: "sess-1")
+  let second = try await personal.history(workspaceID: "ws-1", sessionID: "sess-1")
+  let orgFirst = try await orgClient.history(workspaceID: "ws-1", sessionID: "sess-1")
+  #expect(first.count == 25)
+  #expect(second == first)
+  #expect(orgFirst == first)
+
+  // Non-GET mutation and 401 each clear the cached cursor for personal scope.
+  _ = try await personal.request(
+    "/v1/cloud/workspaces/ws-1/rename", method: "POST", body: .object([:]))
+  _ = try await personal.history(workspaceID: "ws-1", sessionID: "sess-1")
+  box.value = "expired"
+  await #expect(throws: ClientError.self) {
+    _ = try await personal.history(workspaceID: "ws-1", sessionID: "sess-1")
+  }
+  box.value = "good"
+  _ = try await personal.history(workspaceID: "ws-1", sessionID: "sess-1")
+
+  let requests = probe.snapshot()
+  #expect(requests.count == 7)
+  #expect(requests[0].url?.query == nil)
+  #expect(requests[1].url?.query?.contains("knownGeneration=3") == true)
+  #expect(requests[1].url?.query?.contains("knownEpoch=ep-1") == true)
+  #expect(requests[1].url?.query?.contains("knownVersion=42") == true)
+  #expect(requests[2].url?.query == nil)
+  #expect(requests[4].url?.query == nil)
+  #expect(requests[6].url?.query == nil)
+
+  let saved = 100.0 * (1.0 - Double(revalidatedBytes.count) / Double(fullBytes.count))
+  print(
+    "MEASURED_PR15_IOS_HISTORY_REVALIDATE full=\(fullBytes.count) revalidated=\(revalidatedBytes.count) saved=\(String(format: "%.1f", saved))%"
+  )
+  #expect(revalidatedBytes.count * 5 < fullBytes.count)
+}
