@@ -10,7 +10,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !on.state.read(cx).spaces.iter().any(|s| s.id == project) {
+        if !on.source.read(cx).spaces.iter().any(|s| s.id == project) {
             return;
         }
         if self.archive_project.as_deref() != Some(&project) {
@@ -24,7 +24,7 @@ impl Shell {
             }
         }
         if !self.project_archives.contains_key(&project) {
-            let state = on.state.clone();
+            let state = on.source.client(cx);
             let computer = on.key.clone();
             let id = project.clone();
             let page =

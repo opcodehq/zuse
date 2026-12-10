@@ -27,7 +27,7 @@ impl ChatSurface {
             );
         }
         (
-            self.source(),
+            self.source().client(cx),
             self.chat.transcript().clone(),
             self.chat.composer().clone(),
         )
@@ -399,7 +399,7 @@ impl ChatSurface {
             return;
         }
         let chat_id = chat.id.clone();
-        let parent = self.source();
+        let parent = self.source().client(cx);
         let state = cx.new(|cx| AppState::side_chat_state(&parent, chat, unsaved, cx));
         let transcript = cx.new(|cx| Transcript::new(state.clone(), cx));
         // Workspace file links open the editor and web links honor the

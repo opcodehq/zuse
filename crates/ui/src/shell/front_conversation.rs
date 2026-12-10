@@ -134,10 +134,7 @@ impl ChatSurface {
         };
         // Notified even when the selection stays (a cloud conversation
         // leaving for the canvas), so the active chat follows it.
-        self.source().update(cx, |state, cx| {
-            state.select_chat(selection, cx);
-            cx.notify();
-        });
+        self.source().select_chat(selection, cx);
     }
 
     /// The history entry for chat `id` on the computer in front (the canvas
@@ -190,7 +187,7 @@ impl ChatSurface {
             .front
             .cloud()
             .map(|view| view.read(cx).state.clone())
-            .unwrap_or_else(|| self.source())
+            .unwrap_or_else(|| self.source().client(cx))
     }
 
     /// Conversation tabs share their thread's panels and surface tabs: a
@@ -240,8 +237,7 @@ impl ChatSurface {
         };
         if let Some(first) = first {
             self.focus_composer(cx);
-            self.source()
-                .update(cx, |s, cx| s.select_chat(Some(first), cx));
+            self.source().select_chat(Some(first), cx);
         }
     }
 

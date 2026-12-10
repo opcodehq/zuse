@@ -2,10 +2,11 @@
 //! computer's chat is in front of the window's one chat area.
 //!
 //! A row belongs to one computer. The shell draws it from that computer's
-//! state ([`RowComputer`]) and every listener it registers captures the
-//! computer's key, so opening, renaming, pinning, archiving, dragging or a
-//! menu action on the row reaches that computer's engine and state, never
-//! this computer's.
+//! data source ([`RowComputer`]: this computer's state or another
+//! computer's [`crate::computers::RemoteComputerSource`]) and every listener
+//! it registers captures the computer's key, so opening, renaming, pinning,
+//! archiving, dragging or a menu action on the row reaches that computer's
+//! engine, never this computer's.
 use super::*;
 
 /// The computer whose sidebar rows are being drawn or acted on.
@@ -13,7 +14,8 @@ use super::*;
 pub(crate) struct RowComputer {
     /// Its key in [`crate::computers::Computers`]; [`crate::computers::LOCAL`] for this one.
     pub(super) key: String,
-    pub(super) state: Entity<AppState>,
+    /// Where its rows are read from and its row actions go.
+    pub(super) source: crate::computers::ChatSource,
     /// What its rows call it while the list holds chats from several computers.
     pub(super) name: Option<String>,
     /// It is the computer in front of the chat area.
@@ -72,8 +74,8 @@ impl Shell {
     /// The computer `key` names (an alias included), for its rows.
     pub(super) fn row_computer(&self, key: &str, cx: &App) -> Option<RowComputer> {
         let key = self.computers.canonical_key(key)?;
-        let state = self.computers.state_of(&key)?;
-        Some(self.row_computer_for(key, state, cx))
+        let source = self.computers.source_of(&key)?;
+        Some(self.row_computer_for(key, source, cx))
     }
 
     /// This computer, for its rows and chats.
@@ -85,17 +87,22 @@ impl Shell {
                 .cloned(),
             front: false,
             key: crate::computers::LOCAL.to_owned(),
-            state: self.state.clone(),
+            source: crate::computers::ChatSource::Local(self.state.clone()),
             slots: None,
         }
     }
 
-    fn row_computer_for(&self, key: String, state: Entity<AppState>, cx: &App) -> RowComputer {
+    fn row_computer_for(
+        &self,
+        key: String,
+        source: crate::computers::ChatSource,
+        cx: &App,
+    ) -> RowComputer {
         RowComputer {
             name: self.row_computer_names.get(&key).cloned(),
             front: self.front_key(cx) == key,
             key,
-            state,
+            source,
             slots: None,
         }
     }
@@ -111,7 +118,7 @@ impl Shell {
                     .iter()
                     .all(|remote| remote.key != source.key || !remote.removed)
             })
-            .map(|source| self.row_computer_for(source.key, source.state, cx))
+            .map(|source| self.row_computer_for(source.key, source.data, cx))
             .collect()
     }
 
@@ -186,7 +193,7 @@ impl Shell {
 
     /// Where the chat in front is read from: another computer's data source
     /// while its remote conversation is in front, else this computer's state.
-    pub(super) fn front_source(&self, cx: &App) -> Entity<AppState> {
+    pub(super) fn front_source(&self, cx: &App) -> crate::computers::ChatSource {
         self.chat_surface.read(cx).source()
     }
 
@@ -199,7 +206,9 @@ impl Shell {
         if surface.chat.front.cloud().is_some() {
             return None;
         }
-        let chat = surface.source().read(cx).selected_chat.clone()?;
+        // Another computer's chat in front is the one its source streams,
+        // chosen by `ChatRef`; this computer's is its selected chat.
+        let chat = surface.source().open_chat(cx)?;
         Some(crate::computers::ChatRef::new(surface.computer_key(), chat))
     }
 
@@ -216,7 +225,7 @@ impl Shell {
         if front.computer != on.key {
             return None;
         }
-        let state = on.state.read(cx);
+        let state = on.source.read(cx);
         let chat = state.chats.iter().find(|chat| chat.id == front.chat)?;
         Some(chat.thread_id().to_owned())
     }
@@ -236,7 +245,7 @@ impl Shell {
             cx.notify();
             return true;
         }
-        let Some(source) = self.computers.state_of(&key) else {
+        let Some(source) = self.computers.remote_source(&key) else {
             return false;
         };
         self.zapper_ui.computer = key.clone();
@@ -245,19 +254,15 @@ impl Shell {
         true
     }
 
-    /// Another computer's state changed: redraw, and note its sessions'
+    /// Another computer's source changed: redraw, and note its sessions'
     /// alerts and snooze deadlines as this computer's own are noted.
-    pub(crate) fn on_computer_state_changed(
-        &mut self,
-        key: &str,
-        state: &Entity<AppState>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn on_computer_state_changed(&mut self, key: &str, cx: &mut Context<Self>) {
         if let Some(on) = self.row_computer(key, cx) {
             self.schedule_attention_wake(&on, cx);
             self.close_stale_snooze_dialog(&on, cx);
+            let client = on.source.client(cx);
+            self.notify_sessions(key, &client, cx);
         }
-        self.notify_sessions(key, state, cx);
         // Its remote conversation is in front: the active chat follows its
         // stream, as this computer's state changes are followed.
         if self.front_key(cx) == key {

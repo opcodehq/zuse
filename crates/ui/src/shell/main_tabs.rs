@@ -173,7 +173,7 @@ impl ChatSurface {
         if self.chat.active_chat.is_empty() {
             return;
         }
-        let changes = cx.new(|cx| Changes::for_commit(self.source(), commit, cx));
+        let changes = cx.new(|cx| Changes::for_commit(self.source().client(cx), commit, cx));
         self.push_main_tab(changes, window, cx);
     }
 

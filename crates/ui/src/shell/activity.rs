@@ -108,7 +108,7 @@ impl Shell {
         filter: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Vec<ActivityEntry> {
-        let generation = on.state.read(cx).runtime_generation;
+        let generation = on.source.read(cx).runtime_generation;
         let rows = self.rows_of(&on.key);
         let mut tracker = std::mem::take(&mut rows.activity_tracker);
         if rows.activity_generation != generation {
@@ -132,7 +132,7 @@ impl Shell {
         let pins = self.active_sidebar_pins(on, cx);
         let selected_filter = filter.and_then(|id| self.sidebar_filter_space(id, cx));
         let local_filter = self.computer_project_filter(on, filter, cx);
-        let state = on.state.read(cx);
+        let state = on.source.read(cx);
         if self
             .rows_ref(&on.key)
             .is_none_or(|rows| rows.activity_generation != state.runtime_generation)
@@ -423,7 +423,7 @@ impl Shell {
         self.cancel_sidebar_session_transfer(cx);
         let now = Utc::now();
         let target = self.attention_target_for_row(on, chat_id, cx);
-        let state = on.state.read(cx);
+        let state = on.source.read(cx);
         let quiet = target
             .as_ref()
             .and_then(|target| state.attention_policy(target))
@@ -498,7 +498,7 @@ impl Shell {
             }
         };
         let data = {
-            let state = on.state.read(cx);
+            let state = on.source.read(cx);
             self.sidebar_chat_data(on, entry.status, chat.clone(), state)
         };
         let drag = profile_key.clone().map(|profile_key| SidebarSessionDrag {
@@ -513,7 +513,7 @@ impl Shell {
             .sidebar_show_harness
             .then(|| chat.config.as_ref().map(|c| c.harness))
             .flatten();
-        let background = on.state.read(cx).background_work_for(&chat.id, now);
+        let background = on.source.read(cx).background_work_for(&chat.id, now);
         let attention = entry.attention;
         let full_label = match attention {
             AttentionState::Snoozed { until } => format!(

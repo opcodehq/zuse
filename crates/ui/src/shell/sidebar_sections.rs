@@ -20,13 +20,13 @@ impl Shell {
         on: &RowComputer,
         cx: &App,
     ) -> Vec<SidebarSection> {
-        let local = on.state.read(cx).workspace_scope == Some(WorkspaceScope::Local);
+        let local = on.source.read(cx).workspace_scope == Some(WorkspaceScope::Local);
         let mut sections = if local {
             self.active_sidebar_pin_profile_key(on, cx)
                 .and_then(|key| self.settings.sidebar_sections_by_profile.get(&key).cloned())
                 .unwrap_or_default()
         } else {
-            on.state.read(cx).sidebar_preferences.sections.clone()
+            on.source.read(cx).sidebar_preferences.sections.clone()
         };
         if !local
             && self.optimistic_sidebar_pins(on, cx).is_some()
@@ -69,7 +69,7 @@ impl Shell {
         let Some(key) = self.active_sidebar_pin_profile_key(on, cx) else {
             return false;
         };
-        if on.state.read(cx).workspace_scope == Some(WorkspaceScope::Local) {
+        if on.source.read(cx).workspace_scope == Some(WorkspaceScope::Local) {
             if let SidebarSectionChange::Assign {
                 session_id,
                 section_id,
@@ -105,7 +105,7 @@ impl Shell {
             cx.notify();
             true
         } else {
-            if !on.state.read(cx).sidebar_preferences.can_edit() {
+            if !on.source.read(cx).sidebar_preferences.can_edit() {
                 self.show_notice(
                     crate::toast::ToastKind::Error,
                     "Sidebar is still syncing. Try again shortly.",
@@ -119,7 +119,7 @@ impl Shell {
     }
 
     pub(super) fn migrate_sidebar_sections(&mut self, on: &RowComputer, cx: &mut Context<Self>) {
-        let state = on.state.read(cx);
+        let state = on.source.read(cx);
         if state.workspace_scope == Some(WorkspaceScope::Local) || !state.sidebar_preferences.synced
         {
             return;
@@ -244,7 +244,7 @@ impl Shell {
         else {
             return;
         };
-        let state = on.state.read(cx);
+        let state = on.source.read(cx);
         let ids: Vec<_> = state
             .chats
             .iter()

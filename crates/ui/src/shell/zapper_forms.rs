@@ -2074,7 +2074,7 @@ impl Shell {
         if projects {
             let state_entity = self
                 .computers
-                .state_of(&self.zapper_ui.computer)
+                .client_of(&self.zapper_ui.computer)
                 .unwrap_or_else(|| self.state.clone());
             let state = state_entity.read(cx);
             let names: Vec<(String, String)> = form

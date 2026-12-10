@@ -11,23 +11,30 @@
 //! computer's composer, transcript and terminals stay where they are.
 //!
 //! Each other computer keeps its remote conversation while it is listed, so
-//! its chats' drafts and held sends (keyed by chat id in its composer, so by
-//! `ChatRef`) wait for the user to come back. Only the conversation in front
-//! streams a transcript: leaving it stops that computer's stream.
+//! its chats' drafts (keyed by chat id in its composer, so by `ChatRef`) wait
+//! for the user to come back. Messages held while the computer is offline are
+//! kept by its source, per `ChatRef`, and go when it is back even if the user
+//! has left the chat. Only the conversation in front streams a transcript:
+//! leaving it stops that computer's stream.
 use super::*;
+use crate::computers::{ChatSource, RemoteComputerSource};
 
 /// One other computer's conversation views and the data source they read.
 pub(crate) struct RemoteConversation {
     /// Its computer's data source: the engine client (with its routes,
-    /// health and identity checks) and the data that engine keeps current.
-    /// The chat it streams is the one open in this conversation.
-    pub(super) source: Entity<AppState>,
+    /// health and identity checks), the chat list, the stream of the chat
+    /// open in this conversation and the messages held for the computer.
+    pub(super) source: Entity<RemoteComputerSource>,
     pub(super) views: ConversationViews,
 }
 
 impl RemoteConversation {
-    fn new(source: Entity<AppState>, cx: &mut Context<ChatSurface>) -> Self {
-        let views = ConversationViews::new(&source, cx);
+    fn new(source: Entity<RemoteComputerSource>, cx: &mut Context<ChatSurface>) -> Self {
+        let client = source.read(cx).client().clone();
+        let views = ConversationViews::new(&client, cx);
+        views.composer.update(cx, |composer, cx| {
+            composer.hold_sends_in(source.clone(), cx);
+        });
         Self { source, views }
     }
 }
@@ -111,11 +118,36 @@ impl ChatSurface {
     /// Where the chat in front is read from and written to: the remote
     /// conversation's computer, else this computer's state. The window's own
     /// state is `local_state`; it never changes.
-    pub(super) fn source(&self) -> Entity<AppState> {
+    pub(super) fn source(&self) -> ChatSource {
         self.chat
             .remote_front()
-            .map(|(_, remote)| remote.source.clone())
-            .unwrap_or_else(|| self.local_state.clone())
+            .map(|(_, remote)| ChatSource::Remote(remote.source.clone()))
+            .unwrap_or_else(|| ChatSource::Local(self.local_state.clone()))
+    }
+
+    /// The source of the computer `key` names, as the chat area knows it:
+    /// this computer's state, or the source of another computer whose
+    /// conversation it holds. Flows that started on one computer (a new
+    /// thread tab, a side chat, a handoff) finish there through this, even
+    /// if another computer's chat came in front meanwhile.
+    pub(super) fn source_for(&self, key: &str) -> Option<ChatSource> {
+        if key == crate::computers::LOCAL {
+            return Some(ChatSource::Local(self.local_state.clone()));
+        }
+        self.chat
+            .remote
+            .get(key)
+            .map(|remote| ChatSource::Remote(remote.source.clone()))
+    }
+
+    /// The chat in front with its computer, if a chat (not the canvas or a
+    /// cloud conversation) is in front.
+    pub(super) fn front_chat_ref(&self, cx: &App) -> Option<crate::computers::ChatRef> {
+        if self.chat.front.cloud().is_some() {
+            return None;
+        }
+        let chat = self.source().open_chat(cx)?;
+        Some(crate::computers::ChatRef::new(self.computer_key(), chat))
     }
 
     /// The key of the computer whose chat (or new-chat canvas) is in front
@@ -134,7 +166,7 @@ impl ChatSurface {
     pub(super) fn show_remote(
         &mut self,
         key: String,
-        source: Entity<AppState>,
+        source: Entity<RemoteComputerSource>,
         cx: &mut Context<Self>,
     ) {
         if self.chat.front.remote() == Some(key.as_str())
@@ -176,10 +208,7 @@ impl ChatSurface {
     /// The chat in front stops: its computer's stream ends (another
     /// computer) or this computer's selection clears.
     fn leave_front_source(&mut self, cx: &mut Context<Self>) {
-        self.source().update(cx, |state, cx| {
-            state.select_chat(None, cx);
-            cx.notify();
-        });
+        self.source().select_chat(None, cx);
     }
 
     /// A computer was removed: its conversation goes, and if it was in
@@ -192,11 +221,41 @@ impl ChatSurface {
     }
 
     /// A computer turned out to be another one already listed: its
-    /// conversation (drafts included) moves to the kept key.
-    pub(super) fn rekey_computer(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
+    /// conversation (drafts included) moves to the kept key, and its held
+    /// messages to the kept computer's source (`kept`).
+    pub(super) fn rekey_computer(
+        &mut self,
+        from: &str,
+        to: &str,
+        kept: Option<Entity<RemoteComputerSource>>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(remote) = self.chat.remote.remove(from) else {
             return;
         };
+        if let Some(kept) = kept.filter(|kept| *kept != remote.source) {
+            let held: Vec<(String, String)> = {
+                let source = remote.source.read(cx);
+                source
+                    .held_chats()
+                    .filter_map(|chat| {
+                        let text = source.held(&chat.chat)?.text.clone();
+                        Some((chat.chat, text))
+                    })
+                    .collect()
+            };
+            kept.update(cx, |kept, cx| {
+                for (chat, text) in held {
+                    if kept.held(&chat).is_none() {
+                        kept.hold(chat, text, cx);
+                    }
+                }
+            });
+        } else {
+            remote
+                .source
+                .update(cx, |source, _| source.rekey(to.to_owned()));
+        }
         let front = self.chat.front.remote() == Some(from);
         self.chat.remote.entry(to.to_owned()).or_insert(remote);
         if front {

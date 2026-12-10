@@ -1,0 +1,332 @@
+//! Another computer as a data source for this window.
+//!
+//! The window has one state, this computer's `AppState`. Every other
+//! computer is a [`RemoteComputerSource`]: its engine client (with the
+//! connection's routes, health and identity checks), the chat list its
+//! sidebar rows are drawn from, the transcript stream of the one chat open
+//! on it (chosen by [`ChatRef`]), and the messages held for it while it is
+//! offline (also by [`ChatRef`]). It holds no window UI: no selection, no
+//! tabs, no panels.
+//!
+//! Code that reads "a computer's chats" takes a [`ChatSource`], this
+//! computer's state or another computer's source, and never needs to know
+//! which.
+
+use super::ChatRef;
+use crate::state::{AppState, EngineHandle};
+use gpui::{App, Context, Entity, EventEmitter, Subscription, Task};
+use std::collections::{BTreeMap, HashMap};
+use zuse_protocol::{capabilities, methods};
+
+/// A message Send was pressed on in one of this computer's chats while it
+/// was offline. It goes once the computer is back, whichever chat is open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HeldMessage {
+    pub(crate) text: String,
+}
+
+/// What happened to a held message the source sent itself (its chat was
+/// not open when its computer came back).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum HeldEvent {
+    /// It went: the chat's draft that still reads `text` can go.
+    Sent { chat: ChatRef, text: String },
+    /// Its computer refused it: it stays a draft, with `error` shown.
+    Failed {
+        chat: ChatRef,
+        text: String,
+        error: String,
+    },
+}
+
+/// One other computer's data, as this window reads and addresses it.
+pub(crate) struct RemoteComputerSource {
+    key: String,
+    /// The engine client and the data it keeps current: the connection
+    /// (routes, reconnect, health, identity), the chat list, projects and
+    /// devices, and the transcript of the chat open here.
+    client: Entity<AppState>,
+    /// The chat whose transcript streams: the one open in this computer's
+    /// conversation, if it is in front. At most one.
+    open: Option<String>,
+    /// Messages held until this computer is back, by chat (the computer is
+    /// this one, so the chat id is the whole `ChatRef`).
+    held: BTreeMap<String, HeldMessage>,
+    /// Held messages on their way to the engine.
+    sending: HashMap<String, Task<()>>,
+    _client: Subscription,
+}
+
+impl EventEmitter<HeldEvent> for RemoteComputerSource {}
+
+impl RemoteComputerSource {
+    pub(crate) fn new(key: String, client: Entity<AppState>, cx: &mut Context<Self>) -> Self {
+        let observation = cx.observe(&client, |this: &mut Self, client, cx| {
+            // A chat the client let go (archived, deleted) is no longer open.
+            if this.open.is_some() && client.read(cx).selected_chat.is_none() {
+                this.open = None;
+            }
+            this.release_held(cx);
+            cx.notify();
+        });
+        Self {
+            key,
+            client,
+            open: None,
+            held: BTreeMap::new(),
+            sending: HashMap::new(),
+            _client: observation,
+        }
+    }
+
+    /// Its key in [`super::Computers`].
+    pub(crate) fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// The engine client and the data it keeps current. Views of this
+    /// computer's open chat (transcript, composer, terminals) render from it.
+    pub(crate) fn client(&self) -> &Entity<AppState> {
+        &self.client
+    }
+
+    pub(crate) fn engine(&self, cx: &App) -> Option<EngineHandle> {
+        self.client.read(cx).engine().cloned()
+    }
+
+    /// Two connections turned out to be the same computer: this one is now
+    /// known by `key`.
+    pub(crate) fn rekey(&mut self, key: String) {
+        self.key = key;
+    }
+
+    /// The chat open on this computer, the one whose transcript streams.
+    pub(crate) fn open_chat(&self) -> Option<ChatRef> {
+        self.open
+            .as_ref()
+            .map(|chat| ChatRef::new(self.key.clone(), chat.clone()))
+    }
+
+    /// Open `chat` (one of this computer's) and stream its transcript, or
+    /// stop streaming with `None`. A chat on another computer is refused.
+    pub(crate) fn open(&mut self, chat: Option<&ChatRef>, cx: &mut Context<Self>) {
+        let chat = match chat {
+            Some(chat) if chat.computer != self.key => {
+                tracing::warn!(
+                    computer = %self.key,
+                    chat = %chat.storage_key(),
+                    "refused to open another computer's chat"
+                );
+                return;
+            }
+            Some(chat) => Some(chat.chat.clone()),
+            None => None,
+        };
+        self.open_id(chat, cx);
+    }
+
+    /// [`Self::open`] by chat id on this computer.
+    pub(crate) fn open_id(&mut self, chat: Option<String>, cx: &mut Context<Self>) {
+        self.open = chat.clone().filter(|chat| !chat.is_empty());
+        self.client.update(cx, |client, cx| {
+            if client.selected_chat != chat {
+                client.select_chat(chat, cx);
+            }
+            cx.notify();
+        });
+        // A chat left with a message held goes out from here now.
+        self.release_held(cx);
+        cx.notify();
+    }
+
+    /// The message held for `chat`, if any.
+    pub(crate) fn held(&self, chat: &str) -> Option<&HeldMessage> {
+        self.held.get(chat)
+    }
+
+    /// Every chat with a held message.
+    pub(crate) fn held_chats(&self) -> impl Iterator<Item = ChatRef> + '_ {
+        self.held
+            .keys()
+            .map(|chat| ChatRef::new(self.key.clone(), chat.clone()))
+    }
+
+    /// Hold `text` for `chat` until this computer is back.
+    pub(crate) fn hold(&mut self, chat: String, text: String, cx: &mut Context<Self>) {
+        if chat.is_empty() {
+            return;
+        }
+        self.held.insert(chat, HeldMessage { text });
+        cx.notify();
+    }
+
+    /// Don't send `chat`'s held message: it stays a draft.
+    pub(crate) fn cancel_held(&mut self, chat: &str, cx: &mut Context<Self>) {
+        self.sending.remove(chat);
+        if self.held.remove(chat).is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Take `chat`'s held message to send it another way (its chat is open
+    /// and its composer sends it).
+    pub(crate) fn take_held(&mut self, chat: &str, cx: &mut Context<Self>) -> Option<HeldMessage> {
+        self.sending.remove(chat);
+        let held = self.held.remove(chat);
+        if held.is_some() {
+            cx.notify();
+        }
+        held
+    }
+
+    /// Whether this computer answers again, so held messages may go.
+    pub(crate) fn back(&self, cx: &App) -> bool {
+        let client = self.client.read(cx);
+        client.engine().is_some() && !client.computer_offline()
+    }
+
+    /// This computer is back: send each held message whose chat is not
+    /// open (the open chat's composer sends its own, once the chat's
+    /// configuration is read again). It goes to the chat's queue, which the
+    /// chat's host sends at once when idle, or after the running turn.
+    fn release_held(&mut self, cx: &mut Context<Self>) {
+        if self.held.is_empty() || !self.back(cx) {
+            return;
+        }
+        let Some(engine) = self.engine(cx) else {
+            return;
+        };
+        if !engine
+            .engine_info()
+            .supports(capabilities::MESSAGE_QUEUE_V1)
+        {
+            return;
+        }
+        let ready: Vec<(String, HeldMessage)> = {
+            let client = self.client.read(cx);
+            self.held
+                .iter()
+                .filter(|(chat, _)| self.open.as_deref() != Some(chat.as_str()))
+                .filter(|(chat, _)| !self.sending.contains_key(chat.as_str()))
+                .filter(|(chat, _)| {
+                    client.chat_host_supports(chat, capabilities::MESSAGE_QUEUE_V1)
+                        && client
+                            .chats
+                            .iter()
+                            .any(|row| row.id == **chat && !row.archived)
+                })
+                .map(|(chat, held)| (chat.clone(), held.clone()))
+                .collect()
+        };
+        for (chat, held) in ready {
+            let engine = engine.clone();
+            let params = serde_json::json!({
+                "chatId": chat,
+                "text": held.text,
+                "attachments": [],
+                "holdForTurnEnd": true,
+            });
+            let task_chat = chat.clone();
+            let task = cx.spawn(async move |this, cx| {
+                let result = engine.client().call(methods::QUEUE_MESSAGE, params).await;
+                this.update(cx, |this, cx| {
+                    this.sending.remove(&task_chat);
+                    // Cancelled, edited or sent another way meanwhile.
+                    if this.held.get(&task_chat) != Some(&held) {
+                        return;
+                    }
+                    this.held.remove(&task_chat);
+                    let chat = ChatRef::new(this.key.clone(), task_chat.clone());
+                    match result {
+                        Ok(_) => cx.emit(HeldEvent::Sent {
+                            chat,
+                            text: held.text.clone(),
+                        }),
+                        Err(error) => {
+                            tracing::warn!(%error, "held message refused");
+                            cx.emit(HeldEvent::Failed {
+                                chat,
+                                text: held.text.clone(),
+                                error: format!("Send failed: {error}"),
+                            })
+                        }
+                    }
+                    cx.notify();
+                })
+                .ok();
+            });
+            self.sending.insert(chat, task);
+        }
+    }
+}
+
+/// Where a computer's chats are read from and written to: this computer's
+/// state, or another computer's [`RemoteComputerSource`]. Sidebar rows, the
+/// chat in front and the chat area's own flows take one of these.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ChatSource {
+    Local(Entity<AppState>),
+    Remote(Entity<RemoteComputerSource>),
+}
+
+impl ChatSource {
+    /// Its engine client and the data it keeps current.
+    pub(crate) fn client(&self, cx: &App) -> Entity<AppState> {
+        match self {
+            Self::Local(state) => state.clone(),
+            Self::Remote(source) => source.read(cx).client.clone(),
+        }
+    }
+
+    pub(crate) fn read<'a>(&self, cx: &'a App) -> &'a AppState {
+        match self {
+            Self::Local(state) => state.read(cx),
+            Self::Remote(source) => source.read(cx).client.read(cx),
+        }
+    }
+
+    pub(crate) fn update<R>(
+        &self,
+        cx: &mut App,
+        f: impl FnOnce(&mut AppState, &mut Context<AppState>) -> R,
+    ) -> R {
+        let client = self.client(cx);
+        client.update(cx, f)
+    }
+
+    /// Another computer's source; `None` for this computer.
+    pub(crate) fn remote(&self) -> Option<&Entity<RemoteComputerSource>> {
+        match self {
+            Self::Local(_) => None,
+            Self::Remote(source) => Some(source),
+        }
+    }
+
+    /// The chat open on it: this computer's selected chat, or the chat
+    /// another computer streams.
+    pub(crate) fn open_chat(&self, cx: &App) -> Option<String> {
+        match self {
+            Self::Local(state) => state.read(cx).selected_chat.clone(),
+            Self::Remote(source) => source.read(cx).open.clone(),
+        }
+    }
+
+    /// Open chat `chat` on it (`None`: none), streaming it on another
+    /// computer.
+    pub(crate) fn select_chat(&self, chat: Option<String>, cx: &mut App) {
+        match self {
+            Self::Local(state) => state.update(cx, |state, cx| {
+                state.select_chat(chat, cx);
+                cx.notify();
+            }),
+            Self::Remote(source) => source.update(cx, |source, cx| source.open_id(chat, cx)),
+        }
+    }
+
+    pub(crate) fn entity_id(&self) -> gpui::EntityId {
+        match self {
+            Self::Local(state) => state.entity_id(),
+            Self::Remote(source) => source.entity_id(),
+        }
+    }
+}

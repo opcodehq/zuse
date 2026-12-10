@@ -74,7 +74,7 @@ impl Shell {
         let states: Vec<_> = self
             .computer_sources(cx)
             .into_iter()
-            .map(|source| source.state)
+            .map(|source| source.data.client(cx))
             .collect();
         states
             .into_iter()

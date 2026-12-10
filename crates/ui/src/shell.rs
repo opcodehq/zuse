@@ -4844,7 +4844,7 @@ impl ChatSurface {
         if let Some(terminal) = self.chat.right_terminal() {
             return terminal.clone();
         }
-        let terminal = cx.new(|cx| TerminalPanel::new_embedded(self.source(), cx));
+        let terminal = cx.new(|cx| TerminalPanel::new_embedded(self.source().client(cx), cx));
         *self.chat.right_terminal_slot() = Some(terminal.clone());
         terminal
     }
@@ -5863,7 +5863,7 @@ impl ChatSurface {
         let owner_state = self
             .link_owner(chat_id, cx)
             .map(|(_, state)| state)
-            .unwrap_or_else(|| self.source());
+            .unwrap_or_else(|| self.source().client(cx));
         let roots = owner_state.read(cx).file_link_roots(chat_id);
         let root_refs: Vec<&str> = roots.iter().map(|root| root.root.as_str()).collect();
         use crate::workspace_links::FileLinkResolution;
@@ -5945,7 +5945,7 @@ impl ChatSurface {
     /// The dedicated History surface. Keeping it as its own tab preserves its
     /// graph/search state while Diff tabs retain their ordinary scope picker.
     fn add_history_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let history = cx.new(|cx| Changes::for_history(self.source(), cx));
+        let history = cx.new(|cx| Changes::for_history(self.source().client(cx), cx));
         self.register_diff_surface(history, window, cx);
     }
 
@@ -6104,7 +6104,7 @@ impl ChatSurface {
         cx: &mut Context<Self>,
     ) {
         use zuse_viewport::ui_block::PluginAction;
-        let plugins = settings::plugins::PluginsCard::shared(self.source(), cx);
+        let plugins = settings::plugins::PluginsCard::shared(self.source().client(cx), cx);
         match action {
             PluginAction::SignIn => plugins.update(cx, |plugins, cx| plugins.sign_in_from_chat(cx)),
             PluginAction::Connect { plugin_id } | PluginAction::AddAccount { plugin_id } => {
@@ -6251,7 +6251,7 @@ impl ChatSurface {
         frozen: bool,
         cx: &mut Context<Self>,
     ) {
-        let state = self.source();
+        let state = self.source().client(cx);
         self.add_subagent_surface_in(state, chat_id, doc_id, title, frozen, cx);
     }
 
@@ -6734,7 +6734,7 @@ impl ChatSurface {
         if let Some(terminal) = self.chat.terminal() {
             return terminal.clone();
         }
-        let terminal = cx.new(|cx| TerminalPanel::new(self.source(), cx));
+        let terminal = cx.new(|cx| TerminalPanel::new(self.source().client(cx), cx));
         *self.chat.terminal_slot() = Some(terminal.clone());
         terminal
     }
@@ -7181,7 +7181,7 @@ impl Shell {
                 let _ = shell.update(cx, |this, cx| {
                     if !this.deleting_chat
                         && this.row_computer(&computer, cx).is_some_and(|on| {
-                            on.state
+                            on.source
                                 .read(cx)
                                 .chats
                                 .iter()
@@ -7205,7 +7205,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let chat = on
-            .state
+            .source
             .read(cx)
             .chats
             .iter()
@@ -7306,7 +7306,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let link = {
-            let state = on.state.read(cx);
+            let state = on.source.read(cx);
             let workspace = if RowId::parse(chat_id).is_cloud() {
                 state.cloud_user_id().map(|account| {
                     crate::links::cloud_workspace_locator(account, state.cloud_organization_id())
@@ -7345,7 +7345,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let link = on
-            .state
+            .source
             .read(cx)
             .chats
             .iter()
@@ -7365,7 +7365,7 @@ impl Shell {
 
     fn copy_harness_session_id(&mut self, on: &RowComputer, chat_id: &str, cx: &mut Context<Self>) {
         let id = on
-            .state
+            .source
             .read(cx)
             .chats
             .iter()
@@ -7385,7 +7385,7 @@ impl Shell {
 
     fn copy_chat_path(&mut self, on: &RowComputer, chat_id: &str, cx: &mut Context<Self>) {
         let path = on
-            .state
+            .source
             .read(cx)
             .chats
             .iter()
@@ -8071,7 +8071,7 @@ impl Shell {
 
     /// Fire a Mutate op; failures surface in the sidebar notice strip.
     fn mutate(&mut self, on: &RowComputer, params: serde_json::Value, cx: &mut Context<Self>) {
-        let Some(engine) = on.state.read(cx).engine().cloned() else {
+        let Some(engine) = on.source.read(cx).engine().cloned() else {
             self.show_notice(crate::toast::ToastKind::Error, "Engine not connected", cx);
             cx.notify();
             return;
@@ -8095,7 +8095,7 @@ impl Shell {
             self.finish_rename_chat(true, cx);
         }
         let Some((current, parent, archived)) = on
-            .state
+            .source
             .read(cx)
             .chats
             .iter()
@@ -8206,7 +8206,7 @@ impl Shell {
             return;
         };
         let unchanged = on
-            .state
+            .source
             .read(cx)
             .chats
             .iter()
@@ -8303,7 +8303,7 @@ impl Shell {
         else {
             return;
         };
-        let state = on.state.read(cx);
+        let state = on.source.read(cx);
         let listed = match RowId::parse(chat_id) {
             RowId::Cloud(workspace) => state.cloud_sidebar_workspace(&workspace, cx).is_some(),
             RowId::Launch(_) => false,
@@ -8323,7 +8323,7 @@ impl Shell {
         let Some(profile_key) = self.active_sidebar_pin_profile_key(on, cx) else {
             return;
         };
-        let state = on.state.read(cx);
+        let state = on.source.read(cx);
         if state.workspace_scope == Some(WorkspaceScope::Local) {
             if !state.chats_synced {
                 return;
@@ -8343,7 +8343,7 @@ impl Shell {
     }
 
     fn active_sidebar_pin_profile_key(&self, on: &RowComputer, cx: &App) -> Option<String> {
-        let state = on.state.read(cx);
+        let state = on.source.read(cx);
         let key = sidebar_pin_profile_key(
             state.workspace_scope,
             state.auth.as_ref(),
@@ -8376,7 +8376,7 @@ impl Shell {
         if let Some(pins) = self.optimistic_sidebar_pins(on, cx) {
             return pins;
         }
-        let state = on.state.read(cx);
+        let state = on.source.read(cx);
         match state.workspace_scope {
             Some(WorkspaceScope::Local) => self
                 .active_sidebar_pin_profile_key(on, cx)
@@ -8411,7 +8411,7 @@ impl Shell {
         if self.active_sidebar_pin_profile_key(on, cx).as_deref() != Some(profile_key) {
             return false;
         }
-        let state = on.state.read(cx);
+        let state = on.source.read(cx);
         let remote = matches!(
             state.workspace_scope,
             Some(WorkspaceScope::Synced | WorkspaceScope::Development)
@@ -8444,7 +8444,7 @@ impl Shell {
         {
             return false;
         }
-        match on.state.read(cx).workspace_scope {
+        match on.source.read(cx).workspace_scope {
             Some(WorkspaceScope::Local) => {
                 if pinned_session_ids.is_empty() {
                     self.settings
@@ -8479,7 +8479,7 @@ impl Shell {
         };
         if !RowId::parse(&chat_id).is_cloud()
             && !on
-                .state
+                .source
                 .read(cx)
                 .chats
                 .iter()
@@ -8532,7 +8532,7 @@ impl Shell {
                 },
                 cx,
             );
-            if pinned && on.state.read(cx).workspace_scope == Some(WorkspaceScope::Local) {
+            if pinned && on.source.read(cx).workspace_scope == Some(WorkspaceScope::Local) {
                 self.assign_sidebar_section(on, &chat_id, None, cx);
             }
         }
@@ -8576,12 +8576,12 @@ impl Shell {
         if archived {
             motion::set_hover(&format!("chat-{chat_id}-hover"), false, true);
         }
-        let Some(engine) = on.state.read(cx).engine().cloned() else {
+        let Some(engine) = on.source.read(cx).engine().cloned() else {
             self.show_notice(crate::toast::ToastKind::Error, "Engine not connected", cx);
             cx.notify();
             return;
         };
-        let before = on.state.read(cx).chat_is_archived(&chat_id);
+        let before = on.source.read(cx).chat_is_archived(&chat_id);
         if before != archived {
             self.remember_sidebar_change(
                 on,
@@ -8598,13 +8598,13 @@ impl Shell {
                 cx,
             );
         }
-        let start = on.state.update(cx, |state, cx| {
+        let start = on.source.update(cx, |state, cx| {
             let start = state.begin_chat_archive(&chat_id, archived);
             cx.notify();
             start
         });
         if let Some(mut write) = start {
-            let state = on.state.clone();
+            let state = on.source.client(cx);
             let computer = on.key.clone();
             cx.spawn(async move |this, cx| {
                 loop {
@@ -8828,7 +8828,7 @@ impl Shell {
         }
         // Its panels are keyed under the computer in front; another
         // computer's chat that is not in front has none open.
-        let in_front = self.front_source(cx) == *state;
+        let in_front = self.front_source(cx).client(cx) == *state;
         let panel_key = self.panel_cache_key(&chat_id, cx);
         let chat_tabs = in_front
             .then(|| self.chat(cx).right_tabs.get(&panel_key).cloned())
@@ -10684,7 +10684,7 @@ impl Shell {
         } else {
             spaces::SIDEBAR_PROJECT_AVATAR_SIZE
         };
-        let state = on.state.read(cx);
+        let state = on.source.read(cx);
         let chat = state.chats.iter().find(|chat| chat.id == id);
         let pr_error = chat
             .and_then(|chat| state.change_request_error_for_chat(chat))
@@ -10739,7 +10739,7 @@ impl Shell {
         // pending pill tells the truth instead of faking a spinner.
         let (queued, undelivered, awaiting) = {
             let now = Utc::now();
-            let state = on.state.read(cx);
+            let state = on.source.read(cx);
             (
                 state.send_queued(&id, now),
                 state.send_undelivered(&id, now),
@@ -14440,7 +14440,7 @@ impl Shell {
             let chat_menu_closing = self.chat_menu.closing_since();
             let is_side_chat = matches!(menu_state.tab, Some((_, RightSurface::SideChat(_))))
                 || on
-                    .state
+                    .source
                     .read(cx)
                     .chats
                     .iter()
@@ -14667,7 +14667,7 @@ impl Shell {
             let row = RowId::parse(&chat_id);
             let workspace = row.workspace();
             let title = transcript::single_line(
-                &on.state
+                &on.source
                     .read(cx)
                     .chats
                     .iter()
@@ -14684,7 +14684,7 @@ impl Shell {
             );
             let cloud = workspace.is_some()
                 || on
-                    .state
+                    .source
                     .read(cx)
                     .engine()
                     .is_some_and(|engine| engine.cloud_target().is_some());
@@ -14730,7 +14730,7 @@ impl Shell {
                                         // Another computer deletes it; its
                                         // own failures come back as notices.
                                         this.delete_confirm = None;
-                                        this.delete_chat_on(on.state.clone(), chat_id.clone(), cx);
+                                        this.delete_chat_on(on.source.client(cx), chat_id.clone(), cx);
                                         cx.notify();
                                     }
                                 })),
@@ -15553,7 +15553,7 @@ impl ChatSurface {
             return None;
         }
         if self.chat.machine_setup_watch.is_none() {
-            let cards = crate::machine_setup_cards::MachineSetupCards::shared(self.source(), cx);
+            let cards = crate::machine_setup_cards::MachineSetupCards::shared(self.source().client(cx), cx);
             self.chat.machine_setup_watch = Some(cx.observe(&cards, |_, _, cx| cx.notify()));
         }
         let composer = self.chat.composer().downgrade();

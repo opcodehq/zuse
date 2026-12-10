@@ -998,7 +998,7 @@ impl ChatSurface {
         if !was_open {
             self.chat.right_tween = Some(WidthTween::new(from, self.right_target(cx)));
         }
-        let owner = (self.chat.active_chat.clone(), self.source());
+        let owner = (self.chat.active_chat.clone(), self.source().client(cx));
         self.add_file_surface_at(owner, path, location, window, cx);
     }
 }
@@ -1160,7 +1160,7 @@ impl Shell {
                     .computer_sources(cx)
                     .into_iter()
                     .find(|source| source.key == target.computer)?;
-                let state = source.state.read(cx);
+                let state = source.data.read(cx);
                 let chat = state
                     .chats
                     .iter()

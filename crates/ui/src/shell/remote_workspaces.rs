@@ -111,7 +111,7 @@ impl Shell {
         self.computer_sources(cx)
             .into_iter()
             .filter_map(|source| {
-                let state = source.state.read(cx);
+                let state = source.data.read(cx);
                 let device = state.local_device_id.as_ref()?;
                 if self
                     .computers
@@ -237,7 +237,7 @@ impl Shell {
             .computer_sources(cx)
             .into_iter()
             .filter_map(|source| {
-                let state = source.state.read(cx);
+                let state = source.data.read(cx);
                 let own = state.spaces.iter().find(|own| {
                     Some(own.device_id.as_str()) == state.local_device_id.as_deref()
                         && shared_project_key(own) == project
@@ -337,14 +337,14 @@ impl Shell {
     pub(super) fn sidebar_project_spaces(&self, cx: &App) -> Vec<zuse_protocol::Space> {
         self.computer_sources(cx)
             .into_iter()
-            .flat_map(|source| source.state.read(cx).spaces.clone())
+            .flat_map(|source| source.data.read(cx).spaces.clone())
             .collect()
     }
 
     pub(super) fn sidebar_project_online(&self, space: &zuse_protocol::Space, cx: &App) -> bool {
         let key = shared_project_key(space);
         self.computer_sources(cx).iter().any(|source| {
-            let state = source.state.read(cx);
+            let state = source.data.read(cx);
             matches!(state.connection, ConnectionStatus::Ready)
                 && state.spaces.iter().any(|member| {
                     shared_project_key(member) == key
@@ -416,7 +416,7 @@ impl Shell {
                     .iter()
                     .find(|source| source.key == choice.key)
                     .is_some_and(|source| {
-                        source.state.read(cx).engine().is_some_and(|engine| {
+                        source.data.read(cx).engine().is_some_and(|engine| {
                             engine
                                 .engine_info()
                                 .supports(zuse_protocol::zappers::CAPABILITY)
@@ -474,7 +474,7 @@ impl Shell {
         };
         let sources = self.computer_sources(cx);
         for source in &sources {
-            let state = source.state.read(cx);
+            let state = source.data.read(cx);
             if state.local_device_id.as_deref() == Some(&device) {
                 return state.spaces_synced;
             }
@@ -482,7 +482,7 @@ impl Shell {
         // A not-yet-identified connection might still be the selected computer.
         !sources
             .iter()
-            .any(|source| source.state.read(cx).local_device_id.is_none())
+            .any(|source| source.data.read(cx).local_device_id.is_none())
     }
 
     /// Resolve a shared filter to this engine's checkout, never another engine's raw space ID.
@@ -494,7 +494,7 @@ impl Shell {
     ) -> Option<String> {
         let id = filter?;
         let selected = self.sidebar_filter_space(id, cx);
-        let state = on.state.read(cx);
+        let state = on.source.read(cx);
         Some(match selected {
             Some(selected) => {
                 let key = shared_project_key(&selected);
@@ -579,7 +579,7 @@ impl Shell {
         let now = Utc::now();
         let mut ranked = Vec::new();
         for source in sources {
-            let state = source.state.read(cx);
+            let state = source.data.read(cx);
             let attention = state.attention_view();
             let device_label = format!(
                 "{} {}",
@@ -690,7 +690,7 @@ impl Shell {
             let mut keep = Vec::new();
             for on in &computers {
                 let model = self.sidebar_listing(on, Some(view), cx).model;
-                let state = on.state.read(cx);
+                let state = on.source.read(cx);
                 keep.extend(model.keep.iter().map(|row| ComputerRow {
                     computer: on.key.clone(),
                     row: row.clone(),
@@ -760,7 +760,7 @@ impl Shell {
             .take()
             .map(|(row, height)| self.render_moving_sidebar_session(row, height, theme));
         let parts = {
-            let state = on.state.read(cx);
+            let state = on.source.read(cx);
             rows.model
                 .shared_parts(|group| merged_project_key(state, group))
         };
@@ -1005,7 +1005,10 @@ impl Shell {
                     self.with_chat(cx, |chat, cx| chat.forget_computer(&key, cx));
                 }
                 Some(kept) if kept != key => {
-                    self.with_chat(cx, |chat, cx| chat.rekey_computer(&key, &kept, cx));
+                    let source = self.computers.remote_source(&kept);
+                    self.with_chat(cx, |chat, cx| {
+                        chat.rekey_computer(&key, &kept, source, cx)
+                    });
                 }
                 Some(_) => {}
                 None => self.with_chat(cx, |chat, cx| chat.forget_computer(&key, cx)),
@@ -1210,7 +1213,7 @@ impl Shell {
     /// what it shows is (and why it is blocked) while it is not connected.
     fn computer_status(&self, on: &RowComputer, cx: &App) -> (&'static str, Option<String>) {
         use crate::computers::{Freshness, Health};
-        let state = on.state.read(cx);
+        let state = on.source.read(cx);
         let health = Health::of(state);
         let freshness = Freshness::of(state).note(Utc::now());
         let note = match &health {
@@ -1336,7 +1339,7 @@ impl Shell {
     /// The name a row uses for its computer: the computer's own device name,
     /// else its connection's label.
     fn computer_row_name(&self, on: &RowComputer, cx: &App) -> String {
-        let state = on.state.read(cx);
+        let state = on.source.read(cx);
         state
             .local_device_id
             .as_deref()
@@ -1367,7 +1370,7 @@ impl Shell {
         let computers = self.row_computers(cx);
         let names = self.computer_layout() != ComputerLayout::Groups
             && rows_name_computers(computers.iter().map(|on| {
-                let state = on.state.read(cx);
+                let state = on.source.read(cx);
                 self.computer_sidebar_chats(on, state, now, filter.as_deref(), cx)
                     .len()
             }));
@@ -1650,7 +1653,7 @@ mod tests {
         key: &str,
         cx: &mut gpui::VisualTestContext,
     ) -> Entity<AppState> {
-        root.read_with(cx, |root, _| root.computers.state_of(key).unwrap())
+        root.read_with(cx, |root, _| root.computers.client_of(key).unwrap())
     }
 
     fn settings_redraw(cx: &mut gpui::VisualTestContext) {
@@ -1687,7 +1690,7 @@ mod tests {
         root.read_with(cx, |root, cx| {
             root.computers
                 .iter()
-                .filter(|computer| computer.state.read(cx).selected_chat.is_some())
+                .filter(|computer| computer.client.read(cx).selected_chat.is_some())
                 .map(|computer| computer.key.clone())
                 .collect()
         })
@@ -1731,7 +1734,7 @@ mod tests {
                 // Connecting adds its rows; this computer stays in front.
                 assert_eq!(shell.front_key(cx), crate::computers::LOCAL);
                 let key = shell.computers.remote()[0].key.clone();
-                let remote_state = shell.computers.remote()[0].state.clone();
+                let remote_state = shell.computers.remote()[0].client.clone();
 
                 // A new chat on it: the one chat area binds to it.
                 assert!(shell.front_computer(&key, cx));
@@ -1745,7 +1748,7 @@ mod tests {
                 // Connecting it again finds it; nothing switches.
                 shell.open_remote_workspace(target, cx);
                 assert_eq!(shell.computers.remote().len(), 1);
-                assert_eq!(shell.computers.remote()[0].state, remote_state);
+                assert_eq!(shell.computers.remote()[0].client, remote_state);
                 assert_eq!(shell.state, local_state);
                 assert_eq!(shell.front_key(cx), crate::computers::LOCAL);
                 assert_eq!(*shell.chat(cx).composer(), local_composer);
@@ -1759,7 +1762,7 @@ mod tests {
                     state.spaces_synced = true;
                     state.no_project = false;
                 });
-                shell.on_computer_state_changed(&key, &remote_state, cx);
+                shell.on_computer_state_changed(&key, cx);
                 assert_eq!(shell.settings.space_filter.as_deref(), Some("keep-project"));
                 remote_state.update(cx, |state, _| state.spaces_synced = false);
 
@@ -1818,7 +1821,7 @@ mod tests {
                 Some(ChatRef::new("server", "server-chat"))
             );
             // The chat in front is read through its own computer's state.
-            assert_eq!(root.front_source(cx), server);
+            assert_eq!(root.front_source(cx).client(cx), server);
             assert_eq!(root.chat(cx).composer().read(cx).state_entity(), server);
             assert_eq!(root.front_computer_name(cx).as_deref(), Some("Server"));
         });
@@ -1952,7 +1955,7 @@ mod tests {
                     assert_eq!(surface.chat.front.remote(), Some(computer));
                     assert_ne!(*root.chat(cx).composer(), own_composer);
                     assert_ne!(*root.chat(cx).transcript(), own_transcript);
-                    assert_ne!(surface.source(), local);
+                    assert_ne!(surface.source(), crate::computers::ChatSource::Local(local.clone()));
                 }
             });
             assert_eq!(selections(&root, cx), [computer]);
@@ -2155,7 +2158,7 @@ mod tests {
                     zuse_remote::PairedTarget::new("http://127.0.0.1:1", invitation).unwrap(),
                 );
                 root.open_remote_workspace(target, cx);
-                let state = root.computers.remote().last().unwrap().state.clone();
+                let state = root.computers.remote().last().unwrap().client.clone();
                 state.update(cx, |state, cx| {
                     state.local_device_id = Some(name.into());
                     state.devices = vec![
@@ -2487,7 +2490,7 @@ mod tests {
         root.update(cx, |root, cx| {
             root.settings.sidebar_organization = SidebarOrganization::ByDevice;
             let on = root.row_computer(&key, cx).unwrap();
-            let state = on.state.read(cx);
+            let state = on.source.read(cx);
             let chat = state
                 .chats
                 .iter()
@@ -2828,6 +2831,7 @@ mod tests {
             assert_eq!(
                 composer
                     .pending_held_send(cx)
+                    .as_ref()
                     .map(|held| held.text.as_str()),
                 Some("send when you are back")
             );
