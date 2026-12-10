@@ -8,6 +8,7 @@
 - Link a chat or a Zapper to a Slack channel from its right-click menu. Finished replies post into a Slack thread, your replies in that thread come back to the chat, and Zappers post under their own name and avatar. Their worker threads get their own threads in the same channel. Requires the new Slack migration and re-authorizing the Slack app for its added scopes.
 - Devin Fusion's sidekick shows up as a subagent: each handoff gets a Sidekick chip you can open to watch its commands and edits, instead of its work mixing into the lead's.
 - Settings → General → Composer: turn off the runner game that plays above the composer while an agent works.
+- Settings → Bedtime: lock the desktop app every night at a chosen time. A full-window lock screen covers Zuse until it opens again on its own in the morning, including after a restart. A passcode someone else sets is needed to unlock early (15 minutes, an hour or the rest of the night) and to change or turn off the schedule; repeated wrong guesses pause unlocking. A heads-up toast appears ten minutes before bedtime, and running agents keep working while locked. The lock screen keeps to the moon, the time and when Zuse opens, with the night's progress, any agents still working and the passcode unlock kept small at the bottom.
 
 ### Changed
 
