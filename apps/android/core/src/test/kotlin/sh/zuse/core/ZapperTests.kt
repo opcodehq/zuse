@@ -207,6 +207,22 @@ class ZapperTests {
     }
 
     @Test
+    fun engineErrorRepliesAreNotRetried() = runTest {
+        var calls = 0
+        assertFailsWith<ZapperCommandError.StaleRevision> {
+            ZapperCommands.send(ZapperCommand("z", 7, ZapperAction.Delete), backoff = { 0 }) { _, _ ->
+                calls += 1
+                throw RpcRequestFailure("ZapperError", "revision conflict: expected 7, found 9")
+            }
+        }
+        assertEquals(1, calls)
+        assertIs<ZapperCommandError.Rejected>(ZapperCommands.classify(RpcRequestFailure("ZapperError", "issue not found: issue-9")))
+        assertIs<ZapperCommandError.Unconfirmed>(
+            ZapperCommands.classify(RpcRequestFailure(null, "transport closed before the reply"))
+        )
+    }
+
+    @Test
     fun unreadableRepliesStillCountAsApplied() = runTest {
         assertNull(ZapperCommands.send(ZapperCommand("z", 1, ZapperAction.Delete)) { _, _ -> JsonNull })
         assertNull(ZapperCommands.send(ZapperCommand("z", 1, ZapperAction.Delete)) { _, _ -> obj("odd" to true.json()) })

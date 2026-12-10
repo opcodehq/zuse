@@ -225,6 +225,16 @@ class PullRequestTests {
     }
 
     @Test
+    fun `engine error replies are definite outcomes`() {
+        // A merge GitHub refused came back from the engine: it didn't go through.
+        assertFalse(CommandOutcome.unknown(RpcRequestFailure("GhError", "Pull request is not mergeable")))
+        assertFalse(CommandOutcome.unknown(RpcRequestFailure(null, "Base branch was modified")))
+        // Unless the engine itself says it couldn't tell.
+        assertTrue(CommandOutcome.unknown(RpcRequestFailure("Timeout", "gh timed out; the outcome may be unknown")))
+        assertTrue(CommandOutcome.unknown(RuntimeException("socket reset")))
+    }
+
+    @Test
     fun `comments are checked before sending`() {
         assertFailsWith<ClientException> { PullRequestCommands.comment(link, "  \n") }
         assertFailsWith<ClientException> { PullRequestCommands.comment(link, "x".repeat(60_001)) }

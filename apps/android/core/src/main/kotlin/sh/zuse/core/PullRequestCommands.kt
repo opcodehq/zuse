@@ -140,11 +140,12 @@ object PullRequestCommands {
 /**
  * Whether a failed write may still have been applied. Mirrors `command_outcome_unknown` in the Rust
  * protocol, plus the client's own connection failures: anything other than a reply from the engine
- * counts as unknown.
+ * (including its [RpcRequestFailure] error replies) counts as unknown.
  */
 object CommandOutcome {
     fun unknown(error: Throwable): Boolean {
-        if (error !is ClientException && error !is IllegalStateException) return true
+        // The engine's own error reply is definite, unless it says the outcome is unknown.
+        if (error !is ClientException && error !is IllegalStateException && error !is RpcRequestFailure) return true
         val message = error.message.orEmpty().lowercase()
         return listOf(
                 "transport",
