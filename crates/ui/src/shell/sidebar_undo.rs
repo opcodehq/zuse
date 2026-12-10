@@ -36,6 +36,8 @@ pub(super) enum Change {
 
 pub(super) struct Undo {
     source: gpui::WeakEntity<Shell>,
+    /// The key of the computer the change was made on.
+    computer: String,
     generation: u64,
     expires: Instant,
     change: Change,
@@ -53,6 +55,7 @@ impl Shell {
 
     pub(super) fn remember_sidebar_change(
         &mut self,
+        on: &RowComputer,
         change: Change,
         message: &'static str,
         cx: &mut Context<Self>,
@@ -62,7 +65,8 @@ impl Shell {
         }
         let undo = Undo {
             source: cx.entity().downgrade(),
-            generation: self.state.read(cx).runtime_generation,
+            computer: on.key.clone(),
+            generation: on.state.read(cx).runtime_generation,
             expires: Instant::now() + WINDOW,
             change,
         };
@@ -126,7 +130,11 @@ impl Shell {
         }
         cx.defer(move |cx| {
             let _ = undo.source.update(cx, |source, cx| {
-                if source.state.read(cx).runtime_generation != undo.generation {
+                let Some(on) = source.row_computer(&undo.computer) else {
+                    return;
+                };
+                let on = &on;
+                if on.state.read(cx).runtime_generation != undo.generation {
                     return;
                 }
                 source.sidebar_undoing = true;
@@ -146,6 +154,7 @@ impl Shell {
                         archive,
                         outcome,
                     } => {
+                        let on = on.clone();
                         cx.spawn(async move |this, cx| {
                             let timeout =
                                 Box::pin(cx.background_executor().timer(Duration::from_secs(20)));
@@ -156,11 +165,11 @@ impl Shell {
                                 futures::future::Either::Right(_) => false,
                             };
                             let valid = this
-                                .update(cx, |source, cx| {
-                                    source.state.read(cx).runtime_generation == undo.generation
-                                        && source.state.read(cx).cloud_user_id()
+                                .update(cx, |_, cx| {
+                                    on.state.read(cx).runtime_generation == undo.generation
+                                        && on.state.read(cx).cloud_user_id()
                                             == Some(target.subject.as_str())
-                                        && source.state.read(cx).cloud_organization_id()
+                                        && on.state.read(cx).cloud_organization_id()
                                             == target.organization.as_deref()
                                 })
                                 .unwrap_or(false);
@@ -172,11 +181,11 @@ impl Shell {
                                 cx.update(|cx| archive.take_back(cx));
                             }
                             let _ = this.update(cx, |source, cx| {
-                                if source.state.read(cx).runtime_generation != undo.generation {
+                                if on.state.read(cx).runtime_generation != undo.generation {
                                     return;
                                 }
                                 match result {
-                                    Ok(_) => source
+                                    Ok(_) => on
                                         .state
                                         .update(cx, |state, cx| state.retry_cloud_sidebar(cx)),
                                     Err(error) => source.show_notice(
@@ -195,8 +204,8 @@ impl Shell {
                         before,
                         after,
                     } => {
-                        if source.state.read(cx).chat_is_archived(&chat) == after {
-                            source.set_chat_archived(chat, before, cx);
+                        if on.state.read(cx).chat_is_archived(&chat) == after {
+                            source.set_chat_archived(on, chat, before, cx);
                         }
                     }
                     Change::Pin {
@@ -205,12 +214,13 @@ impl Shell {
                         after,
                         position,
                     } => {
-                        if source.active_sidebar_pins(cx).contains(&chat) == after {
-                            source.set_chat_pinned(chat.clone(), before, cx);
+                        if source.active_sidebar_pins(on, cx).contains(&chat) == after {
+                            source.set_chat_pinned(on, chat.clone(), before, cx);
                             if before
-                                && let Some(profile) = source.active_sidebar_pin_profile_key(cx)
+                                && let Some(profile) = source.active_sidebar_pin_profile_key(on, cx)
                             {
                                 source.apply_sidebar_pin_change(
+                                    on,
                                     profile,
                                     zuse_protocol::SidebarPinChange::Move {
                                         session_id: chat,
@@ -229,11 +239,12 @@ impl Shell {
                     } => {
                         // Wait for the original write before Undo restores the previous policy.
                         // Cancel Undo if the policy or account scope changes.
+                        let on = on.clone();
                         cx.spawn(async move |this, cx| {
                             for _ in 0..400 {
                                 let done = this
                                     .update(cx, |source, cx| {
-                                        let state = source.state.read(cx);
+                                        let state = on.state.read(cx);
                                         if state.runtime_generation != undo.generation
                                             || state
                                                 .attention_policy(&target)
@@ -246,6 +257,7 @@ impl Shell {
                                             return false;
                                         }
                                         source.restore_attention_policy(
+                                            &on,
                                             target.clone(),
                                             before.clone(),
                                             cx,

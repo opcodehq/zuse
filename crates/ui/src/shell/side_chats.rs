@@ -7,18 +7,18 @@ pub(super) struct SideChatTab {
     _events: Vec<Subscription>,
 }
 
-impl Shell {
+impl ChatSurface {
     /// Conversation shortcuts follow the pane that owns keyboard focus.
     pub(super) fn shortcut_conversation(
         &self,
         window: &Window,
         cx: &App,
     ) -> (Entity<AppState>, Entity<Transcript>, Entity<Composer>) {
-        if matches!(self.route, Route::Chat)
+        if matches!(self.chrome.route, Route::Chat)
             && self.right_pane_open(cx)
-            && self.navigation_focus.in_right(window, cx)
+            && self.chrome.navigation_focus.in_right(window, cx)
             && let RightSurface::SideChat(id) = self.resolved_right_active(cx)
-            && let Some(side) = self.side_chats.get(&id)
+            && let Some(side) = self.chat.side_chats.get(&id)
         {
             return (
                 side.state.clone(),
@@ -28,8 +28,8 @@ impl Shell {
         }
         (
             self.state.clone(),
-            self.transcript.clone(),
-            self.composer.clone(),
+            self.chat.transcript.clone(),
+            self.chat.composer.clone(),
         )
     }
 
@@ -39,6 +39,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if let Some(side) = self
+            .chat
             .side_chats
             .values()
             .find(|side| side.transcript == *transcript)
@@ -59,11 +60,12 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let composer = self
+            .chat
             .side_chats
             .values()
             .find(|side| side.transcript == *transcript)
             .map(|side| side.composer.clone())
-            .unwrap_or_else(|| self.composer.clone());
+            .unwrap_or_else(|| self.chat.composer.clone());
         composer.update(cx, |composer, cx| composer.stage_context(context, cx));
     }
 
@@ -76,12 +78,13 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> bool {
         let composer = match self
+            .chat
             .side_chats
             .values()
             .find(|side| side.transcript == *transcript)
         {
             Some(side) => side.composer.clone(),
-            None if *transcript == self.transcript => self.composer.clone(),
+            None if *transcript == self.chat.transcript => self.chat.composer.clone(),
             None => return false,
         };
         composer.update(cx, |composer, cx| composer.send_reply(text, cx))
@@ -91,13 +94,13 @@ impl Shell {
         let empty = if key == self.panel_key(cx) {
             self.right_surface_rows(cx).is_empty()
         } else {
-            self.right_tabs.get(key).is_none_or(Vec::is_empty)
+            self.chat.right_tabs.get(key).is_none_or(Vec::is_empty)
         };
         if empty {
             if key == self.panel_key(cx) && self.right_pane_open(cx) {
                 self.toggle_right_pane(cx);
             } else {
-                self.panels.update(key, |p| p.changes_open = false);
+                self.chat.panels.update(key, |p| p.changes_open = false);
             }
         }
     }
@@ -106,7 +109,8 @@ impl Shell {
     /// device error): say why in the conversation's composer.
     fn show_side_chat_error(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
         let message = message.into();
-        self.composer
+        self.chat
+            .composer
             .update(cx, |composer, cx| composer.show_error(message, cx));
     }
 
@@ -123,7 +127,7 @@ impl Shell {
         target: ForkTarget,
         cx: &mut Context<Self>,
     ) {
-        if self.side_chat_creating {
+        if self.chat.side_chat_creating {
             return;
         }
         let (engine, worktree, remote) = {
@@ -152,7 +156,7 @@ impl Shell {
             .clone()
             .filter(|branch| !branch.trim().is_empty())
             .unwrap_or_else(|| "HEAD".to_owned());
-        self.side_chat_creating = true;
+        self.chat.side_chat_creating = true;
         cx.spawn(async move |this, cx| {
             let mut setup = None;
             let placement = match (target, worktree) {
@@ -192,7 +196,7 @@ impl Shell {
                                 {
                                     return;
                                 }
-                                this.side_chat_creating = false;
+                                this.chat.side_chat_creating = false;
                                 this.show_side_chat_error(
                                     format!("Couldn't create a worktree for the fork: {error}"),
                                     cx,
@@ -224,7 +228,7 @@ impl Shell {
                 {
                     return;
                 }
-                this.side_chat_creating = false;
+                this.chat.side_chat_creating = false;
                 match result {
                     // A host too old to place forks makes a side chat: show
                     // it where side chats open.
@@ -291,7 +295,7 @@ impl Shell {
         action: &crate::pull_request_detail::StartPullRequestSession,
         cx: &App,
     ) -> bool {
-        matches!(self.route, Route::Chat)
+        matches!(self.chrome.route, Route::Chat)
             && action.own_chat.is_some()
             && self.state.read(cx).selected_chat.as_deref() == action.own_chat.as_deref()
     }
@@ -302,10 +306,10 @@ impl Shell {
         &mut self,
         cx: &mut Context<Self>,
     ) -> Option<Entity<Composer>> {
-        let before = self.side_chat_seq;
+        let before = self.chat.side_chat_seq;
         self.create_child_chat(None, cx);
-        (self.side_chat_seq != before)
-            .then(|| self.side_chats.get(&self.side_chat_seq))
+        (self.chat.side_chat_seq != before)
+            .then(|| self.chat.side_chats.get(&self.chat.side_chat_seq))
             .flatten()
             .map(|tab| tab.composer.clone())
     }
@@ -336,16 +340,16 @@ impl Shell {
             // the fit hides the surface host even when it was just opened.
             // Give the requested conversation the main column's space so
             // clicking its tab always reveals it.
-            if self.viewport_width < CHAT_PANEL_MIN + RIGHT_PANE_MIN {
-                self.right_pane_expanded = true;
+            if self.chrome.viewport_width < CHAT_PANEL_MIN + RIGHT_PANE_MIN {
+                self.chat.right_pane_expanded = true;
             }
             // Programmatic, so an already-open pane is left alone.
             self.set_surfaces_open(true, cx);
         } else {
             // Rank the pane most recent, open or fit-hidden, so a narrow
             // window shows it on the next visit.
-            self.panels.update(key, |p| p.changes_open = true);
-            self.record_panel_open(AuxiliaryPanel::Right, key);
+            self.chat.panels.update(key, |p| p.changes_open = true);
+            self.record_panel_open(AuxiliaryPanel::Right, key, cx);
         }
     }
 
@@ -374,19 +378,21 @@ impl Shell {
         // beside the explorer first, for an existing tab too.
         self.open_surfaces_for(&key, cx);
         if let Some((&id, _)) = self
+            .chat
             .side_chats
             .iter()
             .find(|(_, tab)| tab.state.read(cx).selected_chat.as_deref() == Some(&chat.id))
         {
             // A closed tab kept for its draft is detached: re-attach it.
-            let tabs = self.right_tabs.entry(key.clone()).or_default();
+            let tabs = self.chat.right_tabs.entry(key.clone()).or_default();
             if !tabs.contains(&RightSurface::SideChat(id)) {
                 tabs.push(RightSurface::SideChat(id));
             }
             if key == self.panel_key(cx) {
                 self.set_right_active(RightSurface::SideChat(id), cx);
             } else {
-                self.panels
+                self.chat
+                    .panels
                     .update(&key, |p| p.right_active = RightSurface::SideChat(id));
             }
             cx.notify();
@@ -428,7 +434,7 @@ impl Shell {
                             cx,
                         ),
                         ComposerEvent::WorkspaceCommand(command) => {
-                            this.pending_workspace_command = Some(*command);
+                            this.chat.pending_workspace_command = Some(*command);
                             cx.notify();
                         }
                         // A side chat is already selected before its composer
@@ -479,9 +485,9 @@ impl Shell {
                 cx.notify();
             }),
         ];
-        self.side_chat_seq += 1;
-        let id = self.side_chat_seq;
-        self.side_chats.insert(
+        self.chat.side_chat_seq += 1;
+        let id = self.chat.side_chat_seq;
+        self.chat.side_chats.insert(
             id,
             SideChatTab {
                 state,
@@ -490,14 +496,16 @@ impl Shell {
                 _events: events,
             },
         );
-        self.right_tabs
+        self.chat
+            .right_tabs
             .entry(key.clone())
             .or_default()
             .push(RightSurface::SideChat(id));
         if key == self.panel_key(cx) {
             self.set_right_active(RightSurface::SideChat(id), cx);
         } else {
-            self.panels
+            self.chat
+                .panels
                 .update(&key, |p| p.right_active = RightSurface::SideChat(id));
         }
         cx.notify();
@@ -505,15 +513,17 @@ impl Shell {
 
     fn remove_deleted_side_chats(&mut self, cx: &mut Context<Self>) {
         let removed: Vec<_> = self
+            .chat
             .side_chats
             .iter()
             .filter(|(_, tab)| tab.state.read(cx).selected_chat.is_none())
             .map(|(&id, _)| id)
             .collect();
         for id in removed {
-            self.side_chats.remove(&id);
+            self.chat.side_chats.remove(&id);
             let surface = RightSurface::SideChat(id);
             let keys: Vec<_> = self
+                .chat
                 .right_tabs
                 .iter_mut()
                 .filter_map(|(key, tabs)| {
@@ -523,12 +533,17 @@ impl Shell {
                 })
                 .collect();
             for key in keys {
-                self.panels.forget_right_surface(&key, surface);
-                let fallback = self.panels.right_surface_fallback(
+                self.chat.panels.forget_right_surface(&key, surface);
+                let fallback = self.chat.panels.right_surface_fallback(
                     &key,
-                    self.right_tabs.get(&key).into_iter().flatten().copied(),
+                    self.chat
+                        .right_tabs
+                        .get(&key)
+                        .into_iter()
+                        .flatten()
+                        .copied(),
                 );
-                self.panels.update(&key, |panel| {
+                self.chat.panels.update(&key, |panel| {
                     if panel.right_active == surface {
                         panel.right_active = fallback;
                     }
@@ -540,6 +555,7 @@ impl Shell {
 
     pub(super) fn render_side_chat(&mut self, id: u64, cx: &mut Context<Self>) -> AnyElement {
         let Some(tab) = self
+            .chat
             .side_chats
             .get(&id)
             .filter(|tab| tab.state.read(cx).selected_chat.is_some())
@@ -598,5 +614,32 @@ impl Shell {
             .child(div().flex_none().child(composer))
             .child(Self::mention_drop_overlay(Theme::of(cx)))
             .into_any_element()
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn open_side_chat_for_prompt(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Composer>> {
+        self.with_chat(cx, |chat, cx| chat.open_side_chat_for_prompt(cx))
+    }
+
+    pub(super) fn pull_request_is_selected_chats(
+        &self,
+        action: &crate::pull_request_detail::StartPullRequestSession,
+        cx: &App,
+    ) -> bool {
+        self.chat_surface
+            .read(cx)
+            .pull_request_is_selected_chats(action, cx)
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn open_child_chat_tab(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.open_child_chat_tab(chat_id, cx))
     }
 }

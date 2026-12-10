@@ -1973,18 +1973,18 @@ impl Render for CloudConversation {
     }
 }
 
-impl Shell {
+impl ChatSurface {
     /// A new cloud chat between Send and the conversation opening. It already
     /// reads as the conversation it becomes: the prompt is the first message,
     /// with the working line under it, laid out where the transcript puts
     /// them, so nothing moves when the conversation takes over.
     pub(super) fn render_cloud_launch_outlet(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::of(cx).clone();
-        let Some(prompt) = self.composer.read(cx).cloud_launch_prompt() else {
+        let Some(prompt) = self.chat.composer.read(cx).cloud_launch_prompt() else {
             return div().into_any_element();
         };
         // A failed start says why on the status line; nothing spins here.
-        let working = self.composer.read(cx).cloud_launch_working();
+        let working = self.chat.composer.read(cx).cloud_launch_working();
         let width = crate::settings::transcript_width(cx);
         // The first message sits where the transcript puts a new chat's
         // first message when its send anchors it (the top, the reply below),
@@ -2057,10 +2057,11 @@ impl Shell {
     ) {
         let workspace = view.read(cx).target.workspace.clone();
         let drafted = self
+            .chat
             .front
             .cloud()
             .into_iter()
-            .chain(self.cloud_tabs.conversations())
+            .chain(self.chat.cloud_tabs.conversations())
             .map(|tab| tab.read(cx))
             .find(|tab| {
                 tab.target.workspace == workspace
@@ -2096,7 +2097,7 @@ impl Shell {
         if !self.cloud_tab_navigation_ready(cx) {
             return;
         }
-        if let Some(front) = self.front.cloud().cloned()
+        if let Some(front) = self.chat.front.cloud().cloned()
             && front.read(cx).target.same_conversation(&target)
         {
             self.show_front(super::front_conversation::Front::Cloud(front), cx);
@@ -2104,9 +2105,10 @@ impl Shell {
             return;
         }
         // Chats left with a single tab are forgotten as this one opens.
-        self.cloud_tabs
+        self.chat
+            .cloud_tabs
             .forget_single_tab_chats(&target.workspace, cx);
-        if let Some(view) = self.cloud_tabs.retained(&target, cx) {
+        if let Some(view) = self.chat.cloud_tabs.retained(&target, cx) {
             self.select_cloud_view(view, cx);
             return;
         }
@@ -2123,6 +2125,7 @@ impl Shell {
         self.set_route(Route::Chat, cx);
         cx.notify();
     }
+
     /// A cloud conversation view for `target`, its row enriched with the
     /// repository's name from the account's project list.
     pub(super) fn new_cloud_conversation_view(
@@ -2163,6 +2166,21 @@ impl Shell {
         view.update(cx, |view, cx| view.set_link_handler(links, cx));
         self.track_cloud_conversation(&view, cx);
         view
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn open_cloud_conversation(
+        &mut self,
+        target: CloudTarget,
+        row: Value,
+        launch: Value,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_chat(cx, |chat, cx| {
+            chat.open_cloud_conversation(target, row, launch, cx)
+        })
     }
 }
 

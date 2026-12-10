@@ -589,6 +589,14 @@ struct ProjectRow {
     name: String,
 }
 
+/// A project row for a project only another computer holds is keyed by
+/// this prefix and the project's repository identity.
+const ELSEWHERE_PROJECT: &str = "elsewhere:";
+
+fn elsewhere_project_key(project: &str) -> String {
+    format!("{ELSEWHERE_PROJECT}{project}")
+}
+
 /// One device-picker row: a device, and the picked project's checkout on it.
 #[derive(Clone, Debug, PartialEq)]
 struct DeviceRow {
@@ -2773,6 +2781,29 @@ impl Pickers {
                 });
             rows.push(ProjectRow { key, name });
         }
+        // Projects only another computer holds, merged by repository: picking
+        // one runs the chat there.
+        let here: std::collections::HashSet<String> = state
+            .spaces
+            .iter()
+            .map(crate::shell::shared_project_key)
+            .collect();
+        let local = state.local_device_id.as_deref();
+        for computer in &self.computers {
+            if local == Some(computer.device_id.as_str()) {
+                continue;
+            }
+            for (project, name) in &computer.project_names {
+                let key = elsewhere_project_key(project);
+                if here.contains(project) || rows.iter().any(|row| row.key == key) {
+                    continue;
+                }
+                rows.push(ProjectRow {
+                    key,
+                    name: name.clone(),
+                });
+            }
+        }
         rows.sort_by_key(|row| (row.name.to_lowercase(), row.key.clone()));
         rows
     }
@@ -2837,6 +2868,10 @@ impl Pickers {
     /// the current checkout, else one on the current device, else this
     /// device's, else the first.
     fn pick_project(&mut self, key: String, cx: &mut Context<Self>) {
+        if let Some(project) = key.strip_prefix(ELSEWHERE_PROJECT) {
+            self.pick_project_elsewhere(project.to_owned(), cx);
+            return;
+        }
         let space_id = {
             let state = self.state.read(cx);
             let Some(member) = state
@@ -2865,6 +2900,29 @@ impl Pickers {
         }
     }
 
+    /// A project only other computers hold: the new chat goes to the one
+    /// last used for it if it holds it, else one that is online, else the
+    /// first.
+    fn pick_project_elsewhere(&mut self, project: String, cx: &mut Context<Self>) {
+        let local = self.state.read(cx).local_device_id.clone();
+        let holders: Vec<&ComputerChoice> = self
+            .computers
+            .iter()
+            .filter(|computer| local.as_deref() != Some(computer.device_id.as_str()))
+            .filter(|computer| computer.projects.contains(&project))
+            .collect();
+        let Some(computer) = holders
+            .iter()
+            .find(|computer| computer.online)
+            .or(holders.first())
+            .map(|computer| computer.key.clone())
+        else {
+            return;
+        };
+        self.close(cx);
+        cx.emit(ComputerPicked(computer, Some(project)));
+    }
+
     /// Re-home the canvas onto another project. The state observer does the
     /// heavy lifting: branch draft, ref cache, and the per-device
     /// harness/model catalogs all invalidate on the project change.
@@ -2878,7 +2936,7 @@ impl Pickers {
         self.close(cx);
         // The project's chats run where it was last used, even offline.
         if let Some(computer) = self.default_computer_elsewhere(cx) {
-            cx.emit(ComputerPicked(computer));
+            cx.emit(ComputerPicked(computer, None));
         }
     }
 
@@ -3151,7 +3209,7 @@ impl Pickers {
         self.remember_project_computer(row.device_id.clone(), cx);
         if let Some(computer) = row.computer {
             self.dismiss(cx);
-            cx.emit(ComputerPicked(computer));
+            cx.emit(ComputerPicked(computer, None));
             return;
         }
         match row.space {
@@ -3952,7 +4010,10 @@ impl Pickers {
         let chip_tip = if offline {
             crate::computers::run_on::offline_note(&device_label)
         } else {
-            format!("Run on {device_label}")
+            format!(
+                "Run on {}",
+                crate::computers::run_on::mid_sentence(&device_label)
+            )
         };
         let device_chip = self
             .tray_chip(
@@ -3961,7 +4022,15 @@ impl Pickers {
                 if self.state.read(cx).cloud_project.is_some() {
                     crate::icons::DITHER_CLOUD
                 } else {
-                    crate::icons::DITHER_MONITOR
+                    let state = self.state.read(cx);
+                    let platform = state.effective_device_id().and_then(|device| {
+                        state
+                            .devices
+                            .iter()
+                            .find(|known| known.id == device)
+                            .map(|known| known.platform.clone())
+                    });
+                    crate::computers::run_on::device_icon(platform.as_deref())
                 },
                 device_label,
                 &theme,
@@ -6880,6 +6949,64 @@ mod tests {
             claude_default: false,
         }
     }
+    /// The new-chat project picker lists projects every computer holds;
+    /// one only another computer has runs the chat there.
+    #[gpui::test]
+    fn a_project_only_another_computer_holds_is_listed_and_runs_there(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            cx.set_global(Theme::dark());
+            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
+        });
+        let picker = cx.add_window(|_, cx| {
+            let state = cx.new(|_| AppState::new());
+            state.update(cx, |state, _| {
+                state.data_dir = Some(dir.path().into());
+                state.local_device_id = Some("desk".into());
+            });
+            Pickers::new(state, cx)
+        });
+        let picked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        cx.update(|cx| {
+            let entity = picker.entity(cx).unwrap();
+            let picked = picked.clone();
+            cx.subscribe(&entity, move |_, event: &ComputerPicked, _| {
+                picked.borrow_mut().push((event.0.clone(), event.1.clone()))
+            })
+            .detach();
+        });
+        picker
+            .update(cx, |p, _, cx| {
+                p.set_computers(
+                    vec![ComputerChoice {
+                        key: "build".into(),
+                        device_id: "build".into(),
+                        label: "Build server".into(),
+                        online: true,
+                        often_offline: false,
+                        projects: vec!["github.com/acme/api".into()],
+                        project_names: vec![("github.com/acme/api".into(), "api".into())],
+                    }],
+                    cx,
+                );
+                let rows = p.project_rows(cx);
+                let row = rows
+                    .iter()
+                    .find(|row| row.name == "api")
+                    .expect("another computer's project is listed")
+                    .clone();
+                p.pick_project(row.key, cx);
+            })
+            .unwrap();
+        assert_eq!(
+            picked.borrow().as_slice(),
+            &[("build".to_owned(), Some("github.com/acme/api".to_owned()))],
+            "Run on moves to the computer holding it"
+        );
+    }
+
     #[cfg(unix)]
     #[gpui::test]
     fn a_save_never_replaces_composer_defaults_it_could_not_read(cx: &mut gpui::TestAppContext) {

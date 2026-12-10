@@ -182,12 +182,13 @@ Canvas release builds remain available with `bash scripts/build-web.sh --wasm
 --release`. They use the `web-release` size profile and Binaryen 123 with
 shared-memory features enabled.
 The Node.js post-build hook writes deterministic Brotli and gzip sidecars and a
-`network-budget.json` report. Release builds fail if compressed assets exceed
-9 MiB in total (override explicitly with `ZUSE_WEB_MAX_BROTLI_BYTES`). This cap
-is based on the November 9, 2026 build with offline CJK fonts and localization,
-when CI measured 8,354,245 Brotli bytes. Use the generated `network-budget.json`
-for the current size. The earlier 5 MiB target and startup timings came from a
-pre-localization build. The report's
+`network-budget.json` report. Release builds fail if what a first visit
+downloads (every asset except the per-language fonts under `fonts/languages/`,
+which load only for CJK and Korean locales) exceeds 6 MiB compressed (override
+with `ZUSE_WEB_MAX_BOOT_BROTLI_BYTES`), or if all assets together exceed
+12 MiB (override with `ZUSE_WEB_MAX_BROTLI_BYTES`). The 0.28.0 build measured
+5,269,743 Brotli bytes at boot and 11,051,761 in total. Use the generated
+`network-budget.json` for the current size. The report's
 400 kbps estimate is transfer time only, excluding compilation and latency.
 
 Both the direct engine and relay negotiate sidecars; builds without them use

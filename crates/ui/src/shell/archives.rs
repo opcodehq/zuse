@@ -1,13 +1,16 @@
 //! Main-pane archive navigation keeps the active conversation and draft intact.
 use super::*;
 impl Shell {
+    /// Open the archived chats of `on`'s project `project`, read from and
+    /// restored on that computer.
     pub(super) fn open_project_archives(
         &mut self,
+        on: &RowComputer,
         project: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.state.read(cx).spaces.iter().any(|s| s.id == project) {
+        if !on.state.read(cx).spaces.iter().any(|s| s.id == project) {
             return;
         }
         if self.archive_project.as_deref() != Some(&project) {
@@ -21,7 +24,8 @@ impl Shell {
             }
         }
         if !self.project_archives.contains_key(&project) {
-            let state = self.state.clone();
+            let state = on.state.clone();
+            let computer = on.key.clone();
             let id = project.clone();
             let page =
                 cx.new(|cx| crate::project_archive::ProjectArchive::new(state, id, window, cx));
@@ -33,7 +37,13 @@ impl Shell {
                 if matches!(this.route, Route::Archives)
                     && this.archive_project.as_ref() == Some(&scope)
                 {
-                    this.open_chat(id.clone(), cx);
+                    this.open_computer_chat(
+                        sidebar_model::ComputerRow {
+                            computer: computer.clone(),
+                            row: RowId::Chat(id.clone()),
+                        },
+                        cx,
+                    );
                 }
             });
             self.project_archive_events

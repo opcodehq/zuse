@@ -46,14 +46,14 @@ fn format_branch_error(branch: &str, error: &str) -> String {
     }
 }
 
-impl Shell {
+impl ChatSurface {
     pub(super) fn render_session_branch(
         &mut self,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let target = self.branch_target(cx)?;
-        let open = self.branch_menu.menu.is_open();
+        let open = self.chat.branch_menu.menu.is_open();
         let mut row = super::session_info::action_row(theme, "session-info-branch")
             .debug_selector(|| "session-info-branch".into())
             .relative()
@@ -64,11 +64,11 @@ impl Shell {
             .when(open, |row| row.bg(theme.ink(0.06)))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| this.branch_menu.menu.note_trigger_press()),
+                cx.listener(|this, _, _, _| this.chat.branch_menu.menu.note_trigger_press()),
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
-                if this.branch_menu.menu.take_press_was_open() {
+                if this.chat.branch_menu.menu.take_press_was_open() {
                     this.close_branch_menu(cx);
                 } else {
                     this.close_summary_pr_menu(cx);
@@ -110,13 +110,13 @@ impl Shell {
             .as_ref()
             .map(|source| source.repo_root.clone())
             .or_else(|| chat.cwd.clone());
-        let target_device = (self.front.cloud().is_none()
+        let target_device = (self.chat.front.cloud().is_none()
             && state.local_device_id.as_deref() != Some(chat.device_id.as_str()))
         .then(|| chat.device_id.clone());
         if let Some(path) = &repo_path {
             let key = format!("{}:{path}", target_device.as_deref().unwrap_or("local"));
-            if self.branch_menu.loaded_for.as_deref() == Some(key.as_str()) {
-                if let Some(current) = &self.branch_menu.current_branch {
+            if self.chat.branch_menu.loaded_for.as_deref() == Some(key.as_str()) {
+                if let Some(current) = &self.chat.branch_menu.current_branch {
                     branch = current.clone();
                 }
             }
@@ -129,7 +129,9 @@ impl Shell {
             dirty: state.dirty_files_for_chat(chat),
         })
     }
+}
 
+impl Shell {
     /// Keep a separate tab row only when the expanded pane occupies the titlebar.
     pub(super) fn conversation_tab_row_visible(&self, cx: &App) -> bool {
         matches!(self.route, Route::Chat)
@@ -154,7 +156,7 @@ impl Shell {
             .right_0()
             .h(px(CONVERSATION_TAB_ROW_HEIGHT))
             .pl(px((self.overview_content_left(cx)
-                - self.sidebar_now()
+                - self.sidebar_now(cx)
                 - self.workspace_gutter())
             .max(Theme::SPACE_SM)))
             .pr(px(Theme::SPACE_SM))
@@ -169,7 +171,9 @@ impl Shell {
             .child(tabs)
             .into_any_element()
     }
+}
 
+impl ChatSurface {
     fn copy_branch_name(&mut self, branch: String, cx: &mut Context<Self>) {
         self.close_branch_menu(cx);
         cx.write_to_clipboard(ClipboardItem::new_string(branch));
@@ -177,15 +181,15 @@ impl Shell {
     }
 
     fn open_branch_menu(&mut self, cx: &mut Context<Self>) {
-        self.branch_menu.menu.open(());
-        self.branch_menu.error = None;
+        self.chat.branch_menu.menu.open(());
+        self.chat.branch_menu.error = None;
         self.refresh_branch_list(cx);
         cx.notify();
     }
 
     pub(super) fn close_branch_menu(&mut self, cx: &mut Context<Self>) {
-        if self.branch_menu.menu.begin_close() {
-            popover::reap_popup(cx, |shell: &mut Self| &mut shell.branch_menu.menu);
+        if self.chat.branch_menu.menu.begin_close() {
+            popover::reap_popup(cx, |shell: &mut Self| &mut shell.chat.branch_menu.menu);
         }
         cx.notify();
     }
@@ -206,19 +210,19 @@ impl Shell {
             "{}:{repo_path}",
             target.target_device.as_deref().unwrap_or("local")
         );
-        if self.branch_menu.loaded_for.as_deref() != Some(key.as_str()) {
-            self.branch_menu.branches.clear();
-            self.branch_menu.current_branch = None;
+        if self.chat.branch_menu.loaded_for.as_deref() != Some(key.as_str()) {
+            self.chat.branch_menu.branches.clear();
+            self.chat.branch_menu.current_branch = None;
         }
-        self.branch_menu.loaded_for = Some(key.clone());
-        self.branch_menu.loading = true;
+        self.chat.branch_menu.loaded_for = Some(key.clone());
+        self.chat.branch_menu.loading = true;
         let mut params = serde_json::Map::new();
         params.insert("repoPath".into(), repo_path.into());
         params.insert("chatId".into(), target.chat_id.into());
         if let Some(device) = target.target_device {
             params.insert("targetDeviceId".into(), device.into());
         }
-        self.branch_menu.task = Some(cx.spawn(async move |this, cx| {
+        self.chat.branch_menu.task = Some(cx.spawn(async move |this, cx| {
             let refs_params = serde_json::Value::Object(params.clone());
             let result = engine
                 .client()
@@ -226,13 +230,13 @@ impl Shell {
                 .await;
             let refs = engine.client().call(methods::LIST_REFS, refs_params).await;
             let _ = this.update(cx, |this, cx| {
-                if this.branch_menu.loaded_for.as_deref() != Some(key.as_str()) {
+                if this.chat.branch_menu.loaded_for.as_deref() != Some(key.as_str()) {
                     return;
                 }
-                this.branch_menu.loading = false;
+                this.chat.branch_menu.loading = false;
                 if let Ok(value) = refs {
                     if let Ok(refs) = serde_json::from_value::<Vec<zuse_protocol::RepoRef>>(value) {
-                        this.branch_menu.current_branch = refs
+                        this.chat.branch_menu.current_branch = refs
                             .into_iter()
                             .find(|item| item.current)
                             .map(|item| item.name);
@@ -240,10 +244,10 @@ impl Shell {
                 }
                 match result {
                     Ok(value) => {
-                        this.branch_menu.branches =
+                        this.chat.branch_menu.branches =
                             serde_json::from_value::<Vec<String>>(value).unwrap_or_default();
                     }
-                    Err(error) => this.branch_menu.error = Some(error.to_string().into()),
+                    Err(error) => this.chat.branch_menu.error = Some(error.to_string().into()),
                 }
                 cx.notify();
             });
@@ -253,7 +257,7 @@ impl Shell {
     /// Check out `branch` in the conversation's checkout. Git refuses when
     /// uncommitted changes conflict; its message shows in the menu.
     fn switch_top_bar_branch(&mut self, branch: String, cx: &mut Context<Self>) {
-        if self.branch_menu.switching.is_some() {
+        if self.chat.branch_menu.switching.is_some() {
             return;
         }
         let Some(target) = self.branch_target(cx) else {
@@ -279,21 +283,21 @@ impl Shell {
         if let Some(device) = target.target_device {
             params.insert("targetDeviceId".into(), device.into());
         }
-        self.branch_menu.error = None;
-        self.branch_menu.switching = Some(branch.clone());
-        self.branch_menu.task = Some(cx.spawn(async move |this, cx| {
+        self.chat.branch_menu.error = None;
+        self.chat.branch_menu.switching = Some(branch.clone());
+        self.chat.branch_menu.task = Some(cx.spawn(async move |this, cx| {
             let result = engine
                 .client()
                 .call(methods::SWITCH_REF, serde_json::Value::Object(params))
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.branch_menu.loaded_for.as_deref() != Some(key.as_str()) {
+                if this.chat.branch_menu.loaded_for.as_deref() != Some(key.as_str()) {
                     return;
                 }
-                this.branch_menu.switching = None;
+                this.chat.branch_menu.switching = None;
                 match result {
                     Ok(value) => {
-                        this.branch_menu.current_branch = Some(
+                        this.chat.branch_menu.current_branch = Some(
                             value
                                 .get("branch")
                                 .and_then(|value| value.as_str())
@@ -303,7 +307,7 @@ impl Shell {
                         this.close_branch_menu(cx)
                     }
                     Err(error) => {
-                        this.branch_menu.error =
+                        this.chat.branch_menu.error =
                             Some(format_branch_error(&branch, &error.to_string()).into())
                     }
                 }
@@ -332,9 +336,10 @@ impl Shell {
                 .text_color(theme.text_muted)
                 .child(label)
         };
-        let loading = self.branch_menu.loading && self.branch_menu.branches.is_empty();
-        let switching = self.branch_menu.switching.clone();
+        let loading = self.chat.branch_menu.loading && self.chat.branch_menu.branches.is_empty();
+        let switching = self.chat.branch_menu.switching.clone();
         let rows = self
+            .chat
             .branch_menu
             .branches
             .iter()
@@ -377,6 +382,7 @@ impl Shell {
         let empty = rows.is_empty();
         let copy_branch = current.clone();
         let longest = self
+            .chat
             .branch_menu
             .branches
             .iter()
@@ -424,7 +430,7 @@ impl Shell {
                     )),
             )
             .child(popover::menu_separator())
-            .when_some(self.branch_menu.error.clone(), |card, error| {
+            .when_some(self.chat.branch_menu.error.clone(), |card, error| {
                 let (title, detail) = error
                     .split_once('\n')
                     .map(|(title, detail)| (title.to_owned(), detail.to_owned()))
@@ -493,10 +499,10 @@ impl Shell {
 }
 
 #[cfg(feature = "browser-fixture")]
-impl Shell {
+impl ChatSurface {
     /// Open the branch menu over a fixed branch list (no engine to ask).
     pub(super) fn fixture_open_branch_menu(&mut self, cx: &mut Context<Self>) {
-        self.branch_menu.branches = [
+        self.chat.branch_menu.branches = [
             "main",
             "alex/connection-handoff",
             "alex/file-tree-icons",
@@ -504,7 +510,20 @@ impl Shell {
         ]
         .map(str::to_owned)
         .to_vec();
-        self.branch_menu.menu.open(());
+        self.chat.branch_menu.menu.open(());
         cx.notify();
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn close_branch_menu(&mut self, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.close_branch_menu(cx))
+    }
+
+    #[cfg(feature = "browser-fixture")]
+    #[cfg(feature = "browser-fixture")]
+    pub(super) fn fixture_open_branch_menu(&mut self, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.fixture_open_branch_menu(cx))
     }
 }

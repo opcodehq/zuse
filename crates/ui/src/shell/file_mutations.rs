@@ -5,7 +5,7 @@ use zuse_protocol::{
     DeleteWorkspaceEntryRequest, MoveWorkspaceEntryRequest, WorkspaceMutationOutcome,
 };
 
-impl Shell {
+impl ChatSurface {
     pub(super) fn start_file_mutation(
         &mut self,
         source: Entity<FilesSurface>,
@@ -48,9 +48,10 @@ impl Shell {
             return;
         };
         let surfaces = self
+            .chat
             .files
             .values()
-            .chain(self.file_surfaces.values())
+            .chain(self.chat.file_surfaces.values())
             .filter(|surface| surface.read(cx).shares_workspace(&intent.origin))
             .cloned()
             .collect::<Vec<_>>();
@@ -119,7 +120,7 @@ impl Shell {
                 }
                 let owner_active = shell
                     .update(cx, |shell, cx| {
-                        matches!(shell.route, Route::Chat)
+                        matches!(shell.chrome.route, Route::Chat)
                             && intent.origin.context.target.chat_id.as_deref()
                                 == Some(shell.panel_key(cx).as_str())
                     })

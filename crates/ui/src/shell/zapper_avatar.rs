@@ -79,27 +79,31 @@ impl Shell {
     /// A Zapper's face as the shell shows it, with its mood: what the
     /// coordinator and its threads are doing right now.
     pub(super) fn zapper_face(&self, zapper: &Zapper, cx: &App) -> ZapperFace {
-        let state = self.state.read(cx);
-        let now = chrono::Utc::now();
-        let status = |chat: &str| {
-            state
-                .chats
-                .iter()
-                .find(|c| c.id == chat)
-                .map(|row| state.display_status_for(row, now))
-        };
-        let workers: Vec<_> = zapper
-            .workers
-            .iter()
-            .filter_map(|w| status(&w.chat_id))
-            .collect();
-        ZapperFace::of(zapper).with_mood(mood_of(
-            zapper,
-            state.device_online(&zapper.config.home_device_id, now),
-            status(&zapper.coordinator_chat_id),
-            &workers,
-        ))
+        zapper_face_in(self.state.read(cx), zapper)
     }
+}
+
+/// [`Shell::zapper_face`] for a Zapper on the computer whose state is `state`.
+pub(super) fn zapper_face_in(state: &AppState, zapper: &Zapper) -> ZapperFace {
+    let now = chrono::Utc::now();
+    let status = |chat: &str| {
+        state
+            .chats
+            .iter()
+            .find(|c| c.id == chat)
+            .map(|row| state.display_status_for(row, now))
+    };
+    let workers: Vec<_> = zapper
+        .workers
+        .iter()
+        .filter_map(|w| status(&w.chat_id))
+        .collect();
+    ZapperFace::of(zapper).with_mood(mood_of(
+        zapper,
+        state.device_online(&zapper.config.home_device_id, now),
+        status(&zapper.coordinator_chat_id),
+        &workers,
+    ))
 }
 
 /// What a Zapper's mascot should show, from the same state the rest of the
