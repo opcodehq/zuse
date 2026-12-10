@@ -1,4 +1,26 @@
 {
+	"0.28.0-preview.4": {
+		"summary": "Your logins, as before",
+		"scene": "local-logins",
+		"tint": "olive",
+		"highlights": [
+			{
+				"icon": "laptop",
+				"title": "Your logins, as before",
+				"body": "Local agents use this computer's logins, whichever Zuse account you're in."
+			},
+			{
+				"icon": "chat",
+				"title": "A cleaner top bar",
+				"body": "No Earlier chats clock or computer name in the chat's top bar."
+			},
+			{
+				"icon": "agent",
+				"title": "Signed in means signed in",
+				"body": "Providers shows your signed-in agents correctly."
+			}
+		]
+	},
 	"0.28.0-preview.3": {
 		"summary": "Other computers, like cloud chats",
 		"scene": "computers-like-cloud",

@@ -27,6 +27,18 @@
 - A steered Devin turn no longer leaves the running command's chip stuck before the steer.
 - Devin retries reopening a conversation another process still holds for about five seconds before starting a fresh session; if it stays locked, the new session starts without the earlier context.
 
+## 0.28.0-preview.4 - 2026-12-11
+
+### Changed
+
+- Local agents use this computer's own logins again, whichever Zuse account or workspace you're signed into. There are no ownership checks or Import button, and logins saved per account are carried over. If you connected ChatGPT or SuperGrok for the built-in agent on a preview build, reconnect it once.
+- The settings computer picker sits in the page title row.
+- The chat top bar no longer shows the Earlier chats clock or the computer name.
+
+### Fixed
+
+- Providers shows signed-in agents as signed in.
+
 ## 0.28.0-preview.3 - 2026-12-10
 
 ### Changed
