@@ -26,6 +26,18 @@
 - A steered Devin turn no longer leaves the running command's chip stuck before the steer.
 - Devin retries reopening a conversation another process still holds for about five seconds before starting a fresh session; if it stays locked, the new session starts without the earlier context.
 
+## 0.28.0-preview.3 - 2026-12-10
+
+### Changed
+
+- Your other computers' chats open in this window the way cloud chats do. This computer's state always stays in charge, and sends, terminals and files go to the computer the chat runs on. New chats start on this computer unless Run on picks another one.
+- Messages written while a computer is offline go out when it comes back, even after you leave the chat.
+- Thread tabs, forks and handoffs finish on the computer they started from.
+
+### Fixed
+
+- A rejected message always shows its reason.
+
 ## 0.28.0-preview.2 - 2026-12-10
 
 ### Added

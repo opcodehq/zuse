@@ -1,4 +1,26 @@
 {
+	"0.28.0-preview.3": {
+		"summary": "Other computers, like cloud chats",
+		"scene": "computers-like-cloud",
+		"tint": "teal",
+		"highlights": [
+			{
+				"icon": "laptop",
+				"title": "Other computers, like cloud chats",
+				"body": "Their chats open right here. Sends, terminals and files go to that computer."
+			},
+			{
+				"icon": "history",
+				"title": "Sends wait for offline computers",
+				"body": "Messages go out when the computer is back, even if you've left the chat."
+			},
+			{
+				"icon": "chat",
+				"title": "Tabs stay on their computer",
+				"body": "Thread tabs, forks and handoffs finish where they started."
+			}
+		]
+	},
 	"0.28.0-preview.2": {
 		"summary": "One computer in control",
 		"scene": "computers-relay",
