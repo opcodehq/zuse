@@ -321,7 +321,7 @@ impl ChatSurface {
         // Opening any session steps the voice stage aside — including the one
         // already selected under it. The call keeps running in the background.
         self.set_voice_stage_open(false, cx);
-        self.show_front(super::front_conversation::Front::Local(chat_id), cx);
+        self.show_front(super::front_conversation::Front::Chat(chat_id), cx);
         self.set_route(Route::Chat, cx);
         self.focus_composer(cx);
         cx.notify();
@@ -1165,7 +1165,7 @@ impl Shell {
                     cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                         cx.stop_propagation();
                         this.chat_menu.open(ChatMenuState {
-                            computer: this.computer_key.clone(),
+                            computer: this.front_key(cx),
                             chat_id: menu_id.clone(),
                             tab: None,
                             position: event.position,

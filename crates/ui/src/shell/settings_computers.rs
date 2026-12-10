@@ -151,7 +151,8 @@ impl Shell {
     pub(super) fn reset_settings_target(&mut self, cx: &App) {
         let front = self
             .computers
-            .focused()
+            .position(&self.front_key(cx))
+            .map(|index| &self.computers.remote()[index])
             .filter(|remote| remote.health(cx) == crate::computers::Health::Connected)
             .map(|remote| remote.key.clone());
         self.settings_target = default_target(front.as_deref());

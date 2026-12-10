@@ -232,7 +232,7 @@ impl Shell {
         row.hover_card(move |_, cx| {
             let peek = shell.upgrade().and_then(|shell| {
                 let shell = shell.read(cx);
-                let on = shell.row_computer(&computer)?;
+                let on = shell.row_computer(&computer, cx)?;
                 shell.chat_peek(&on, &id, status, &time_ago, cx)
             });
             cx.new(|_| ChatPeekCard { peek }).into()

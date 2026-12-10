@@ -199,7 +199,7 @@ impl Shell {
         let Some(dialog) = self.section_dialog.as_ref() else {
             return;
         };
-        let Some(on) = self.row_computer(&dialog.computer) else {
+        let Some(on) = self.row_computer(&dialog.computer, cx) else {
             self.section_dialog = None;
             cx.notify();
             return;
@@ -433,7 +433,7 @@ impl Shell {
         id: &str,
         cx: &mut Context<Self>,
     ) {
-        let Some(on) = self.row_computer(computer) else {
+        let Some(on) = self.row_computer(computer, cx) else {
             self.section_menu = None;
             return;
         };
@@ -453,7 +453,7 @@ impl Shell {
         let theme = Theme::of(cx).for_popup();
         let mut overlays = Vec::new();
         if let Some((computer, id, position)) = self.section_menu.clone() {
-            let Some(on) = self.row_computer(&computer) else {
+            let Some(on) = self.row_computer(&computer, cx) else {
                 self.section_menu = None;
                 return overlays;
             };

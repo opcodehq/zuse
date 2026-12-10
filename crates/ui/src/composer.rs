@@ -7546,6 +7546,11 @@ impl Composer {
         }
     }
 
+    /// The state this composer reads and sends through: its computer's.
+    pub(crate) fn state_entity(&self) -> Entity<AppState> {
+        self.state.clone()
+    }
+
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         cx.on_release(|this, cx| {
             this.input.update(cx, |input, _| input.cancel_dictation());

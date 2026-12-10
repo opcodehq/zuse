@@ -134,11 +134,10 @@ impl Shell {
             crate::toast::error(cx, format!("Connect to {} to open this chat.", host.label));
             return;
         };
-        self.computers.set_focus(Some(index));
-        self.computers.remote()[index]
-            .surface
-            .clone()
-            .update(cx, |shell, cx| shell.open_chat(chat, cx));
+        let key = self.computers.remote()[index].key.clone();
+        if self.bind_computer(&key, cx) {
+            self.open_chat(chat, cx);
+        }
         cx.notify();
     }
 }

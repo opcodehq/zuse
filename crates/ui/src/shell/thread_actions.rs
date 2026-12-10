@@ -253,7 +253,7 @@ impl Shell {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.close_chat_menu(cx);
-                        let Some(on) = &this.row_computer(&computer) else {
+                        let Some(on) = &this.row_computer(&computer, cx) else {
                             return;
                         };
                         match action {
@@ -263,10 +263,9 @@ impl Shell {
                             }
                             "new-tab" => {
                                 let id = id.clone();
-                                this.focus_row_computer(on, cx);
-                                this.on_chat_surface(on, cx, move |surface, cx| {
-                                    surface.open_sidebar_thread_tab(id, cx)
-                                });
+                                if this.bind_computer(&on.key, cx) {
+                                    this.open_sidebar_thread_tab(id, cx);
+                                }
                             }
                             "rename" => {
                                 if let Some(workspace) = RowId::parse(&id).workspace() {

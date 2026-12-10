@@ -68,6 +68,8 @@ use crate::theme::Theme;
 use crate::transcript::{self, ForkTarget, Transcript, TranscriptEvent};
 
 mod actions_ui;
+#[cfg(debug_assertions)]
+pub(crate) mod one_shell_per_window;
 mod activity;
 mod attention;
 mod automations;
@@ -2470,13 +2472,19 @@ impl Default for ChatFrame {
     }
 }
 
-/// One computer's chat area as an entity: its `ChatArea`, bound to that
-/// computer's `AppState` and engine. The window (`Shell`) owns one per
-/// computer and lays it out beside its sidebar.
+/// The window's one chat area as an entity: its `ChatArea`, bound to the
+/// computer whose chat (or new-chat canvas) is in front. A chat on another
+/// computer is shown here, read and written through that computer's engine;
+/// nothing else in the window changes (see internal-docs/computers.md).
 pub struct ChatSurface {
     chat: ChatArea,
+    /// The state of the computer in front: this computer's, or the one whose
+    /// chat is open. Only that computer has a selected chat.
     state: Entity<AppState>,
+    /// The key of the computer in front ([`crate::computers::LOCAL`] for this one).
     computer_key: String,
+    /// This computer's state. Cloud chats always run through it.
+    local_state: Entity<AppState>,
     root: gpui::WeakEntity<Shell>,
     chrome: std::rc::Rc<ChatChrome>,
     motion_active: std::rc::Rc<std::cell::Cell<bool>>,
@@ -2530,6 +2538,7 @@ impl ChatSurface {
         });
         let surface = cx.new(|cx| ChatSurface {
             chat: ChatArea::new(&state, cx),
+            local_state: state.clone(),
             state,
             computer_key,
             root,
@@ -2544,6 +2553,74 @@ impl ChatSurface {
         });
         cx.observe(&surface, |_, _, cx| cx.notify()).detach();
         surface
+    }
+
+    /// Bring the computer `key` (with `state`) in front: the chat area reads
+    /// and writes through its engine from here on. The computer that leaves
+    /// stops streaming its chat, so only one computer ever has a selected
+    /// chat. Its transcript and composer (with its chats' drafts) are set
+    /// aside for when one of its chats comes back.
+    pub(super) fn bind_computer(
+        &mut self,
+        key: String,
+        state: Entity<AppState>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.computer_key == key && self.state == state {
+            return;
+        }
+        self.chat.front = front_conversation::FrontConversation::default();
+        self.state.update(cx, |state, cx| {
+            state.select_chat(None, cx);
+            cx.notify();
+        });
+        let incoming = match self.chat.parked_views.remove(&key) {
+            Some(views) => views,
+            None => ConversationViews::new(&state, cx),
+        };
+        let outgoing = ConversationViews {
+            transcript: std::mem::replace(&mut self.chat.transcript, incoming.transcript),
+            composer: std::mem::replace(&mut self.chat.composer, incoming.composer),
+            events: std::mem::replace(&mut self.chat._view_events, incoming.events),
+            terminal: std::mem::replace(&mut self.chat.terminal, incoming.terminal),
+            right_terminal: std::mem::replace(
+                &mut self.chat.right_terminal,
+                incoming.right_terminal,
+            ),
+        };
+        let previous = std::mem::replace(&mut self.computer_key, key);
+        self.chat.parked_views.insert(previous, outgoing);
+        self.state = state;
+        self.chat.active_chat.clear();
+        cx.notify();
+    }
+
+    /// Bring this computer back in front.
+    pub(super) fn bind_local(&mut self, cx: &mut Context<Self>) {
+        let local = self.local_state.clone();
+        self.bind_computer(crate::computers::LOCAL.to_owned(), local, cx);
+    }
+
+    /// A computer was removed: its set-aside views go, and if it was in
+    /// front, this computer's canvas takes its place.
+    pub(super) fn forget_computer(&mut self, key: &str, cx: &mut Context<Self>) {
+        if self.computer_key == key {
+            self.bind_local(cx);
+        }
+        self.chat.parked_views.remove(key);
+    }
+
+    /// Every composer the chat area holds with the state it writes to: the
+    /// one in front and each set-aside computer's.
+    pub(super) fn computer_composers(&self) -> Vec<(String, Entity<Composer>)> {
+        std::iter::once((self.computer_key.clone(), self.chat.composer.clone()))
+            .chain(
+                self.chat
+                    .parked_views
+                    .iter()
+                    .map(|(key, views)| (key.clone(), views.composer.clone())),
+            )
+            .collect()
     }
 
     /// Run `f` on the window once the current update ends. A chat area
@@ -2709,10 +2786,13 @@ pub(super) struct ChatArea {
     terminal_tween_task: Option<Task<()>>,
     /// Height-drag anchor: (pointer y, height) at mouse-down on the handle.
     terminal_drag_anchor: Option<(f32, f32)>,
-    _composer_events: Subscription,
-    _computer_picker_events: Subscription,
-    /// The primary transcript's spawn-chip events (subagent tabs).
-    _transcript_events: Subscription,
+    /// What the window listens to on the transcript and composer in front.
+    _view_events: [Subscription; 3],
+    /// Other computers' transcript and composer, set aside while a chat on
+    /// another computer is in front, by computer key. They read and write
+    /// through that computer's engine and hold its chats' drafts; they hold
+    /// no selection, tabs or panels (see internal-docs/computers.md).
+    parked_views: std::collections::HashMap<String, ConversationViews>,
     _transcript_invalidation: Subscription,
     /// The tab the strip last scrolled into view; a newly active tab (one
     /// just opened, usually at the end) is revealed once.
@@ -2734,19 +2814,10 @@ pub struct Shell {
     /// What rows call each computer while the list holds chats from several.
     row_computer_names: std::collections::HashMap<String, String>,
     sidebar_undoing: bool,
-    computer_jump_hints: bool,
-    /// Every computer this window holds a connection to. On a remote
-    /// computer's shell, a follower of the root shell's.
+    /// Every computer this window holds a connection to: each one's
+    /// connection and data. The UI (the chat in front, tabs, panels) is this
+    /// shell's and its chat area's alone.
     computers: crate::computers::Computers,
-    /// The key of the computer this shell's state belongs to
-    /// ([`crate::computers::LOCAL`] for this computer).
-    computer_key: String,
-    /// On another computer's surface: the width of its window's sidebar this
-    /// frame, which the surface lays out beside.
-    surface_sidebar: std::rc::Rc<std::cell::Cell<Option<f32>>>,
-    sidebar_project_catalog: Vec<zuse_protocol::Space>,
-    sidebar_owner: Option<gpui::WeakEntity<Shell>>,
-    sidebar_is_active: bool,
     local_computer_collapsed: bool,
     update_restart: Option<update_restart::RestartPlan>,
     update_restart_task: Option<Task<()>>,
@@ -2950,7 +3021,8 @@ pub struct Shell {
     space_boot_applied: bool,
     /// Last seen session status per chat — the chime trigger compares against
     /// it (a row's FIRST appearance never chimes, so boot stays silent).
-    sound_prev: zuse_protocol::notifications::NotificationBaselines,
+    /// Per computer key: chat ids live on one computer's engine.
+    sound_prev: std::collections::HashMap<String, zuse_protocol::notifications::NotificationBaselines>,
     /// Startup-aware durable connectivity notification baseline.
     connectivity_notifications: crate::sound::ConnectivityNotificationState,
     /// Persistent across AppState observer callbacks so simultaneous session
@@ -3095,6 +3167,34 @@ pub(crate) const SETUP_CHAT_TIP: &str = "Setup chat — can change the machine i
 impl ChatArea {
     /// A computer's chat area, built on its `state`: the conversation and
     /// composer entities and the subscriptions that feed them.
+    fn new(state: &Entity<AppState>, cx: &mut Context<ChatSurface>) -> Self {
+        let ConversationViews {
+            transcript,
+            composer,
+            events: view_events,
+            ..
+        } = ConversationViews::new(state, cx);
+        // Parent notifications carry presentation changes (session status,
+        // elapsed labels, menus); sibling animation/caret ticks do not.
+        let transcript_invalidation = cx.observe_self(|shell, cx| {
+            shell.chat.transcript.update(cx, |_, cx| cx.notify());
+        });
+        Self::with_views(transcript, composer, view_events, transcript_invalidation)
+    }
+}
+
+/// The transcript and composer a computer's chats are read and written
+/// through, with what the window listens to on them.
+pub(super) struct ConversationViews {
+    transcript: Entity<Transcript>,
+    composer: Entity<Composer>,
+    events: [Subscription; 3],
+    /// Its terminals run on that computer.
+    terminal: Option<Entity<TerminalPanel>>,
+    right_terminal: Option<Entity<TerminalPanel>>,
+}
+
+impl ConversationViews {
     fn new(state: &Entity<AppState>, cx: &mut Context<ChatSurface>) -> Self {
         let transcript = cx.new(|cx| Transcript::new(state.clone(), cx));
         transcript.update(cx, |transcript, _| transcript.retain_for_route_exit());
@@ -3253,11 +3353,23 @@ impl ChatArea {
         });
         // Spawn chips open their subagent's transcript as a right-pane tab.
         let transcript_events = cx.subscribe(&transcript, ChatSurface::on_transcript_event);
-        // Parent notifications carry presentation changes (session status,
-        // elapsed labels, menus); sibling animation/caret ticks do not.
-        let transcript_invalidation = cx.observe_self(|shell, cx| {
-            shell.chat.transcript.update(cx, |_, cx| cx.notify());
-        });
+        Self {
+            transcript,
+            composer,
+            events: [composer_events, computer_picker_events, transcript_events],
+            terminal: None,
+            right_terminal: None,
+        }
+    }
+}
+
+impl ChatArea {
+    fn with_views(
+        transcript: Entity<Transcript>,
+        composer: Entity<Composer>,
+        view_events: [Subscription; 3],
+        transcript_invalidation: Subscription,
+    ) -> Self {
         Self {
             front: Default::default(),
             machine_setup_watch: None,
@@ -3342,9 +3454,8 @@ impl ChatArea {
             terminal_geometry: Default::default(),
             terminal_tween_task: None,
             terminal_drag_anchor: None,
-            _composer_events: composer_events,
-            _computer_picker_events: computer_picker_events,
-            _transcript_events: transcript_events,
+            _view_events: view_events,
+            parked_views: Default::default(),
             _transcript_invalidation: transcript_invalidation,
             right_tab_revealed: None,
             right_tab_hovered: None,
@@ -3745,17 +3856,11 @@ impl Shell {
             runtime_change_error: None,
             import_task: None,
             import_current: None,
-            computer_jump_hints: false,
             sidebar_undo: None,
             computer_rows: Default::default(),
             row_computer_names: Default::default(),
             sidebar_undoing: false,
             computers: crate::computers::Computers::new(state.clone()),
-            computer_key: crate::computers::LOCAL.to_owned(),
-            surface_sidebar: Default::default(),
-            sidebar_project_catalog: Vec::new(),
-            sidebar_owner: None,
-            sidebar_is_active: true,
             local_computer_collapsed: false,
             boot,
             data_dir,
@@ -4140,106 +4245,7 @@ impl Shell {
                 });
             }
         }
-        // Banners and chimes share one session detector. Completion markers survive
-        // queue handoffs and never advance for interrupts or stale activity.
-        // A row's first appearance seeds the baseline silently (boot/replay).
-        // Pending sends consume completion changes silently, while questions
-        // still ring immediately. Output settings do not affect the baseline.
-        {
-            let now = Utc::now();
-            type Ping = (
-                String,
-                crate::sound::SessionNotificationState,
-                bool,
-                Option<String>,
-                zuse_protocol::notifications::AlertGate,
-            );
-            let (sessions, connectivity, connectivity_observed) = {
-                let state = state.read(cx);
-                let sessions: Vec<Ping> = state
-                    .sessions
-                    .iter()
-                    .map(|s| {
-                        let status = crate::sound::SessionNotificationState::new(s, now);
-                        let send_pending = state.send_pending(&s.chat_id, now);
-                        let chat = state.chats.iter().find(|c| c.id == s.chat_id);
-                        let title = chat.and_then(|c| c.title.clone());
-                        let gate = state.attention_alert_gate(&s.chat_id, now);
-                        (s.chat_id.clone(), status, send_pending, title, gate)
-                    })
-                    .collect();
-                (
-                    sessions,
-                    state.connectivity.state,
-                    state.connectivity_observed,
-                )
-            };
-            // Background-only banners: `active_window()` is app-level (any
-            // Zuse window being key), so a ping for a *background chat* in a
-            // focused app still stays a chime — you're already looking at
-            // Zuse; the sidebar dot carries the rest.
-            let app_focused = cx.active_window().is_some();
-            // Index live session ids once: pruning otherwise rescans every
-            // session for every retained baseline (O(baselines × sessions)).
-            let live: std::collections::HashSet<&str> =
-                sessions.iter().map(|(id, ..)| id.as_str()).collect();
-            self.sound_prev.retain(|chat| live.contains(chat));
-            for (chat_id, status, send_pending, title, gate) in sessions {
-                // Baselines advance for every row; suppressed rows (quiet,
-                // side chats) and gate changes reseed
-                // silently, so nothing replays when attention returns.
-                if let Some(sound) =
-                    self.sound_prev
-                        .observe(&chat_id, status, gate, send_pending, now)
-                {
-                    if self.settings.session_sound_enabled(sound) {
-                        let should_play = sound != crate::sound::Sound::Attention
-                            || self
-                                .attention_sound_gate
-                                .should_play(std::time::Instant::now());
-                        if should_play {
-                            crate::sound::play_with_completion_preset(
-                                sound,
-                                self.settings.completion_sound_preset,
-                            );
-                        }
-                    }
-                    if self.settings.notifications_enabled
-                        && !(self.settings.notifications_background_only && app_focused)
-                    {
-                        let title = title.unwrap_or_else(|| "New session".into());
-                        let body = match sound {
-                            crate::sound::Sound::Done => "Run finished",
-                            crate::sound::Sound::Request => "Waiting on your input",
-                            crate::sound::Sound::Attention => "Run failed",
-                        };
-                        crate::notify::post(&title, body, Some(&chat_id));
-                    }
-                }
-            }
-            if let Some(sound) = self.connectivity_notifications.update(
-                connectivity,
-                connectivity_observed,
-                std::time::Instant::now(),
-            ) {
-                if self.settings.session_sound_enabled(sound)
-                    && self
-                        .attention_sound_gate
-                        .should_play(std::time::Instant::now())
-                {
-                    crate::sound::play(sound);
-                }
-                if self.settings.notifications_enabled
-                    && !(self.settings.notifications_background_only && app_focused)
-                {
-                    let body = match connectivity {
-                        zuse_protocol::ConnectivityState::Offline => "Your device is offline",
-                        _ => "Zuse is trying to reconnect",
-                    };
-                    crate::notify::post("Connection unavailable", body, None);
-                }
-            }
-        }
+        self.notify_sessions(crate::computers::LOCAL, state, cx);
         // Agent release discoveries finish independently (bounded provider
         // concurrency), so debounce the transition and deliver one aggregate
         // banner. Versioned releases deduplicate by version. Versionless
@@ -4362,8 +4368,7 @@ impl Shell {
         // Heal a dangling sidebar filter (space deleted, possibly elsewhere):
         // fall back to "All" rather than filtering everything out. Only the
         // owner can validate the saved filter against its own spaces.
-        if self.sidebar_owner.is_none()
-            && state.read(cx).spaces_synced
+        if state.read(cx).spaces_synced
             && let Some(filter) = self.settings.space_filter.clone()
             && self.sidebar_filter_is_missing(&filter, cx)
         {
@@ -4398,6 +4403,121 @@ impl Shell {
     }
 
     // ---- layout state ----
+}
+
+
+impl Shell {
+    /// Chimes and banners for computer `key`'s sessions, and for this
+    /// computer, its connectivity.
+    fn notify_sessions(&mut self, key: &str, state: &Entity<AppState>, cx: &mut Context<Self>) {
+        // Banners and chimes share one session detector. Completion markers survive
+        // queue handoffs and never advance for interrupts or stale activity.
+        // A row's first appearance seeds the baseline silently (boot/replay).
+        // Pending sends consume completion changes silently, while questions
+        // still ring immediately. Output settings do not affect the baseline.
+        {
+            let now = Utc::now();
+            type Ping = (
+                String,
+                crate::sound::SessionNotificationState,
+                bool,
+                Option<String>,
+                zuse_protocol::notifications::AlertGate,
+            );
+            let (sessions, connectivity, connectivity_observed) = {
+                let state = state.read(cx);
+                let sessions: Vec<Ping> = state
+                    .sessions
+                    .iter()
+                    .map(|s| {
+                        let status = crate::sound::SessionNotificationState::new(s, now);
+                        let send_pending = state.send_pending(&s.chat_id, now);
+                        let chat = state.chats.iter().find(|c| c.id == s.chat_id);
+                        let title = chat.and_then(|c| c.title.clone());
+                        let gate = state.attention_alert_gate(&s.chat_id, now);
+                        (s.chat_id.clone(), status, send_pending, title, gate)
+                    })
+                    .collect();
+                (
+                    sessions,
+                    state.connectivity.state,
+                    state.connectivity_observed,
+                )
+            };
+            // Background-only banners: `active_window()` is app-level (any
+            // Zuse window being key), so a ping for a *background chat* in a
+            // focused app still stays a chime — you're already looking at
+            // Zuse; the sidebar dot carries the rest.
+            let app_focused = cx.active_window().is_some();
+            // Index live session ids once: pruning otherwise rescans every
+            // session for every retained baseline (O(baselines × sessions)).
+            let live: std::collections::HashSet<&str> =
+                sessions.iter().map(|(id, ..)| id.as_str()).collect();
+            let baselines = self.sound_prev.entry(key.to_owned()).or_default();
+            baselines.retain(|chat| live.contains(chat));
+            for (chat_id, status, send_pending, title, gate) in sessions {
+                // Baselines advance for every row; suppressed rows (quiet,
+                // side chats) and gate changes reseed
+                // silently, so nothing replays when attention returns.
+                let observed = self
+                    .sound_prev
+                    .entry(key.to_owned())
+                    .or_default()
+                    .observe(&chat_id, status, gate, send_pending, now);
+                if let Some(sound) = observed
+                {
+                    if self.settings.session_sound_enabled(sound) {
+                        let should_play = sound != crate::sound::Sound::Attention
+                            || self
+                                .attention_sound_gate
+                                .should_play(std::time::Instant::now());
+                        if should_play {
+                            crate::sound::play_with_completion_preset(
+                                sound,
+                                self.settings.completion_sound_preset,
+                            );
+                        }
+                    }
+                    if self.settings.notifications_enabled
+                        && !(self.settings.notifications_background_only && app_focused)
+                    {
+                        let title = title.unwrap_or_else(|| "New session".into());
+                        let body = match sound {
+                            crate::sound::Sound::Done => "Run finished",
+                            crate::sound::Sound::Request => "Waiting on your input",
+                            crate::sound::Sound::Attention => "Run failed",
+                        };
+                        crate::notify::post(&title, body, Some(&chat_id));
+                    }
+                }
+            }
+            if key != crate::computers::LOCAL {
+                return;
+            }
+            if let Some(sound) = self.connectivity_notifications.update(
+                connectivity,
+                connectivity_observed,
+                std::time::Instant::now(),
+            ) {
+                if self.settings.session_sound_enabled(sound)
+                    && self
+                        .attention_sound_gate
+                        .should_play(std::time::Instant::now())
+                {
+                    crate::sound::play(sound);
+                }
+                if self.settings.notifications_enabled
+                    && !(self.settings.notifications_background_only && app_focused)
+                {
+                    let body = match connectivity {
+                        zuse_protocol::ConnectivityState::Offline => "Your device is offline",
+                        _ => "Zuse is trying to reconnect",
+                    };
+                    crate::notify::post("Connection unavailable", body, None);
+                }
+            }
+        }
+    }
 }
 
 impl Shell {
@@ -4458,9 +4578,10 @@ impl Shell {
         current_panel_cache_prefix(self.state.read(cx))
     }
 
-    /// UI-only keys. Raw creator chat IDs are still passed separately to RPCs.
+    /// UI-only keys, as the chat area keys them for the computer in front.
+    /// Raw creator chat IDs are still passed separately to RPCs.
     fn panel_cache_key(&self, chat: &str, cx: &App) -> String {
-        format!("{}{chat}", self.current_panel_cache_prefix(cx))
+        self.chat_surface.read(cx).panel_cache_key(chat, cx)
     }
 }
 
@@ -4518,8 +4639,15 @@ impl ChatSurface {
         }
     }
 
+    /// The panel key prefix: the profile's, and another computer's key for
+    /// its chats, so panels of chats on different computers never meet.
     fn current_panel_cache_prefix(&self, cx: &App) -> String {
-        current_panel_cache_prefix(self.state.read(cx))
+        let prefix = current_panel_cache_prefix(self.state.read(cx));
+        if self.computer_key == crate::computers::LOCAL {
+            prefix
+        } else {
+            format!("{prefix}computer:{}:", self.computer_key)
+        }
     }
 
     /// UI-only keys. Raw creator chat IDs are still passed separately to RPCs.
@@ -6482,22 +6610,11 @@ impl ChatSurface {
 
 impl Shell {
     pub fn prepare_window_close(&mut self, cx: &mut Context<Self>) -> bool {
-        for (index, workspace) in self.computers.remote().iter().enumerate() {
-            if !workspace
-                .surface
-                .update(cx, |shell, cx| shell.prepare_window_close(cx))
-            {
-                self.computers.set_focus(Some(index));
-                cx.notify();
-                return false;
-            }
-        }
         let ready = self.prepare_exit(PendingExit::CloseWindow, cx);
         if ready && !self.flush_computers(cx) {
             return false;
         }
         if !ready {
-            self.computers.set_focus(None);
             cx.notify();
         }
         ready
@@ -6513,11 +6630,6 @@ impl Shell {
     /// closes — the same cascade browsers use. The native traffic-light close
     /// deliberately skips this rung: it always closes the window.
     pub fn close_active_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if let Some(index) = self.computers.focus() {
-            return self.computers.remote()[index]
-                .surface
-                .update(cx, |shell, cx| shell.close_active_surface(window, cx));
-        }
         // The Pull requests route's pane holds pull request tabs instead.
         if matches!(self.route, Route::PullRequests) {
             return self.close_active_pull_request_tab(cx);
@@ -6556,22 +6668,11 @@ impl Shell {
     }
 
     pub fn prepare_quit(&mut self, cx: &mut Context<Self>) -> bool {
-        for (index, workspace) in self.computers.remote().iter().enumerate() {
-            if !workspace
-                .surface
-                .update(cx, |shell, cx| shell.prepare_quit(cx))
-            {
-                self.computers.set_focus(Some(index));
-                cx.notify();
-                return false;
-            }
-        }
         let ready = self.prepare_exit(PendingExit::Quit, cx);
         if ready && !self.flush_computers(cx) {
             return false;
         }
         if !ready {
-            self.computers.set_focus(None);
             cx.notify();
         }
         ready
@@ -6996,29 +7097,6 @@ impl Shell {
     }
 
     fn set_route(&mut self, route: Route, cx: &mut Context<Self>) {
-        // A computer's surface shows only its chat: settings and every other
-        // page open in its window, beside this window's own chrome.
-        if !matches!(route, Route::Chat)
-            && let Some(owner) = self.sidebar_owner.clone()
-        {
-            cx.defer(move |cx| {
-                let _ = owner.update(cx, |owner, cx| {
-                    if let Route::Settings(_) = route
-                        && !matches!(owner.route, Route::Settings(_))
-                    {
-                        owner.settings_return_route = Route::Chat;
-                    }
-                    owner.set_route(route, cx);
-                    cx.notify();
-                });
-            });
-            return;
-        }
-        // A computer's surface coming to its chat brings it in front. This
-        // window's own pages leave whatever chat is in front alone.
-        if self.sidebar_owner.is_some() {
-            self.activate_sidebar_computer(cx);
-        }
         self.record_route(route, cx);
         if route == Route::Settings(SettingsSection::Workspace)
             && self.route != route
@@ -7142,7 +7220,7 @@ impl Shell {
             move |_, cx| {
                 let _ = shell.update(cx, |this, cx| {
                     if !this.deleting_chat
-                        && this.row_computer(&computer).is_some_and(|on| {
+                        && this.row_computer(&computer, cx).is_some_and(|on| {
                             on.state
                                 .read(cx)
                                 .chats
@@ -7612,13 +7690,13 @@ impl Shell {
             }
             NavEntry::Chat(chat_id) => {
                 // This computer's chat takes the main pane back.
-                self.computers.set_focus(None);
+                self.with_chat(cx, |chat, cx| chat.bind_local(cx));
                 // The stack already points here, so the front's push dedups.
                 self.show_front(
                     if chat_id.is_empty() {
                         front_conversation::Front::Canvas
                     } else {
-                        front_conversation::Front::Local(chat_id)
+                        front_conversation::Front::Chat(chat_id)
                     },
                     cx,
                 );
@@ -8052,7 +8130,6 @@ impl Shell {
     /// Start editing `chat_id`'s title in place on its row: the sidebar's
     /// session row, or — for a side chat — its conversation tab.
     fn open_rename_chat(&mut self, on: &RowComputer, chat_id: String, cx: &mut Context<Self>) {
-        self.activate_sidebar_computer(cx);
         self.close_chat_menu(cx);
         if self.chat_rename.is_some() {
             self.finish_rename_chat(true, cx);
@@ -8164,7 +8241,7 @@ impl Shell {
             return;
         };
         let title = rename.input.read(cx).text().trim().to_string();
-        let Some(on) = &self.row_computer(&rename.computer) else {
+        let Some(on) = &self.row_computer(&rename.computer, cx) else {
             cx.notify();
             return;
         };
@@ -8685,22 +8762,6 @@ impl Shell {
     }
 
     pub(super) fn set_jump_hints(&mut self, visible: bool, cx: &mut Context<Self>) {
-        if let Some(owner) = self.sidebar_owner.clone() {
-            cx.defer(move |cx| {
-                let _ = owner.update(cx, |owner, cx| owner.set_jump_hints(visible, cx));
-            });
-            return;
-        }
-        if !self.computers.remote().is_empty() && self.computer_jump_hints != visible {
-            self.computer_jump_hints = visible;
-            for workspace in self.computers.remote() {
-                workspace.surface.update(cx, |shell, cx| {
-                    shell.jump_hints = visible;
-                    cx.notify();
-                });
-            }
-            cx.notify();
-        }
         if self.jump_hints != visible {
             self.jump_hints = visible;
             cx.notify();
@@ -8708,17 +8769,25 @@ impl Shell {
     }
 
     fn delete_chat(&mut self, chat_id: String, cx: &mut Context<Self>) {
+        self.delete_chat_on(self.state.clone(), chat_id, cx);
+    }
+
+    /// Delete chat `chat_id` on the computer whose state is `state`; its
+    /// own failures come back as notices.
+    fn delete_chat_on(&mut self, state: Entity<AppState>, chat_id: String, cx: &mut Context<Self>) {
         if self.deleting_chat {
             return;
         }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(engine) = state.read(cx).engine().cloned() else {
             self.show_notice(crate::toast::ToastKind::Error, "Engine not connected", cx);
             cx.notify();
             return;
         };
         // Take a Zapper thread off its Zapper first, so the Zapper stops
         // counting it and sending it work.
-        if let Some(zapper) = self.zapper_of_thread(&chat_id, cx) {
+        if state == self.state
+            && let Some(zapper) = self.zapper_of_thread(&chat_id, cx)
+        {
             self.send_zapper_command(
                 zapper.id.clone(),
                 Some(zapper.revision),
@@ -8729,8 +8798,7 @@ impl Shell {
                 cx,
             );
         }
-        let owner = self
-            .state
+        let owner = state
             .read(cx)
             .chats
             .iter()
@@ -8761,8 +8829,7 @@ impl Shell {
             };
             let _ = this.update(cx, |this, cx| {
                 this.deleting_chat = false;
-                if !this
-                    .state
+                if !state
                     .read(cx)
                     .engine()
                     .is_some_and(|current| current.same_connection(&engine))
@@ -8771,7 +8838,7 @@ impl Shell {
                     return;
                 }
                 match result {
-                    Ok(_) => this.finish_delete_chat(chat_id, cx),
+                    Ok(_) => this.finish_delete_chat(&state, chat_id, cx),
                     Err(error) => {
                         this.show_notice(crate::toast::ToastKind::Error, format!("{error}"), cx)
                     }
@@ -8783,13 +8850,23 @@ impl Shell {
         cx.notify();
     }
 
-    fn finish_delete_chat(&mut self, chat_id: String, cx: &mut Context<Self>) {
+    fn finish_delete_chat(
+        &mut self,
+        state: &Entity<AppState>,
+        chat_id: String,
+        cx: &mut Context<Self>,
+    ) {
         self.cloud_delete_commands.remove(&chat_id);
         if self.delete_confirm.as_ref().map(|(_, chat)| chat) == Some(&chat_id) {
             self.delete_confirm = None;
         }
+        // Its panels are keyed under the computer in front; another
+        // computer's chat that is not in front has none open.
+        let in_front = self.front_state(cx) == *state;
         let panel_key = self.panel_cache_key(&chat_id, cx);
-        let chat_tabs = self.chat(cx).right_tabs.get(&panel_key).cloned();
+        let chat_tabs = in_front
+            .then(|| self.chat(cx).right_tabs.get(&panel_key).cloned())
+            .flatten();
         if let Some(tabs) = chat_tabs {
             for surface in tabs {
                 if let RightSurface::Browser(id) = surface {
@@ -8815,13 +8892,15 @@ impl Shell {
                 }
             }
         }
-        if self.state.read(cx).selected_chat.as_deref() == Some(chat_id.as_str()) {
-            self.state.update(cx, |s, cx| s.select_chat(None, cx));
+        if state.read(cx).selected_chat.as_deref() == Some(chat_id.as_str()) {
+            state.update(cx, |s, cx| s.select_chat(None, cx));
         }
-        self.chat(cx)
-            .composer
-            .clone()
-            .update(cx, |composer, cx| composer.purge_chat(&chat_id, cx));
+        let composers = self.chat_surface.read(cx).computer_composers();
+        for (_, composer) in composers {
+            if composer.read(cx).state_entity() == *state {
+                composer.update(cx, |composer, cx| composer.purge_chat(&chat_id, cx));
+            }
+        }
         cx.notify();
     }
 }
@@ -9457,10 +9536,6 @@ impl Shell {
     // ---- render pieces ----
 
     pub(super) fn sidebar_now(&self, cx: &App) -> f32 {
-        // A surface lays out beside its window's sidebar.
-        if let Some(width) = self.surface_sidebar.get() {
-            return width;
-        }
         let fit = self.horizontal_fit(cx);
         if !fit.sidebar {
             return self.sidebar_exit_width().unwrap_or(0.0);
@@ -10604,7 +10679,6 @@ impl Shell {
     ) -> AnyElement {
         // The Plugins page owns the main area, so no chat reads as current.
         let selected = selected
-            && self.sidebar_is_active
             && !matches!(
                 self.route,
                 Route::Plugins
@@ -11109,10 +11183,9 @@ impl Shell {
                         if cloud_locked {
                             return;
                         }
-                        let Some(on) = this.row_computer(&menu_computer) else {
+                        let Some(on) = this.row_computer(&menu_computer, cx) else {
                             return;
                         };
-                        this.focus_row_computer(&on, cx);
                         this.chat_menu.open(ChatMenuState {
                             computer: on.key,
                             tab: None,
@@ -12051,7 +12124,7 @@ impl Shell {
                                     .position(|center| window.mouse_position().y < *center)
                                     .unwrap_or(count)
                             });
-                        match this.row_computer(&computer) {
+                        match this.row_computer(&computer, cx) {
                             Some(on) => this.finish_sidebar_session_transfer(
                                 &on,
                                 payload,
@@ -14237,12 +14310,12 @@ impl Shell {
                 "end" => self.space_menu_active = 4,
                 "enter" | "space" => match self.space_menu_active {
                     0 => {
-                        if let Some(on) = self.row_computer(&computer) {
+                        if let Some(on) = self.row_computer(&computer, cx) {
                             self.open_rename_space(&on, project, cx);
                         }
                     }
                     1 => {
-                        if let Some(on) = self.row_computer(&computer) {
+                        if let Some(on) = self.row_computer(&computer, cx) {
                             self.open_project_archives(&on, project, window, cx);
                         }
                     }
@@ -14389,7 +14462,7 @@ impl Shell {
         overlays.extend(self.render_zapper_overlays(viewport, cx));
 
         if let Some(menu_state) = self.chat_menu.get().cloned()
-            && let Some(on) = self.row_computer(&menu_state.computer)
+            && let Some(on) = self.row_computer(&menu_state.computer, cx)
         {
             let on = &on;
             let chat_id = menu_state.chat_id;
@@ -14619,7 +14692,7 @@ impl Shell {
         }
 
         if let Some((computer, chat_id)) = self.delete_confirm.clone()
-            && let Some(on) = self.row_computer(&computer)
+            && let Some(on) = self.row_computer(&computer, cx)
         {
             let row = RowId::parse(&chat_id);
             let workspace = row.workspace();
@@ -14687,10 +14760,7 @@ impl Shell {
                                         // Another computer deletes it; its
                                         // own failures come back as notices.
                                         this.delete_confirm = None;
-                                        let chat_id = chat_id.clone();
-                                        this.on_chat_surface(&on, cx, move |surface, cx| {
-                                            surface.delete_chat(chat_id, cx)
-                                        });
+                                        this.delete_chat_on(on.state.clone(), chat_id.clone(), cx);
                                         cx.notify();
                                     }
                                 })),
@@ -17599,14 +17669,9 @@ impl Shell {
     fn render_bedtime_lock(
         &mut self,
         locked: crate::bedtime::Locked,
-        embedded: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if embedded {
-            // The owning window draws the lock over this surface's space.
-            return div().size_full().into_any_element();
-        }
         let lock = match &self.bedtime_lock {
             Some(lock) => lock.clone(),
             None => {
@@ -17688,20 +17753,12 @@ impl Render for Shell {
         self.restore_computers(cx);
         self.reconcile_computer_identities(cx);
         self.sync_computer_choices(cx);
-        self.sync_sidebar_computer_sources(cx);
         self.persist_computers(cx);
         self.computers.note_health(cx);
-        self.record_front_history(cx);
         // The chat area lays out against this frame's chrome.
         self.sync_chat_chrome(cx);
-        // Another computer's chat in front: this window keeps its own chrome
-        // and shows that chat's surface, built on its computer's engine.
-        let surface = self.front_surface();
-        // A surface only ever shows its chat; anything else opens here.
-        let embedded = self.sidebar_owner.is_some();
-        if embedded && !matches!(self.route, Route::Chat) {
-            self.route = Route::Chat;
-        }
+        #[cfg(debug_assertions)]
+        one_shell_per_window::check(window.window_handle().window_id(), &cx.weak_entity());
         self.sync_cloud_tab_scope(cx);
         // A local chat handed off elsewhere takes no messages here; read
         // once where the chat in front moved.
@@ -17715,9 +17772,7 @@ impl Render for Shell {
         if let Some(chat) = local_chat {
             self.read_chat_move(&chat, cx);
         }
-        if self.sidebar_owner.is_none() {
-            self.read_chat_moves(cx);
-        }
+        self.read_chat_moves(cx);
         // Every repaint (state frame, input, or the clock firing) reschedules
         // the next clock-driven one; the sidebar and transcript follow this
         // view's notifications.
@@ -17757,11 +17812,11 @@ impl Render for Shell {
         let wake = crate::bedtime::next_change(cx).map_or(wake, |change| wake.min(change));
         self.clock
             .arm(wake, now, |shell: &mut Shell| &mut shell.clock, cx);
-        if !embedded && let Some(message) = crate::bedtime::take_heads_up(cx) {
+        if let Some(message) = crate::bedtime::take_heads_up(cx) {
             crate::toast::info(cx, message);
         }
         if let Some(locked) = crate::bedtime::locked(cx) {
-            return self.render_bedtime_lock(locked, embedded, window, cx);
+            return self.render_bedtime_lock(locked, window, cx);
         }
         self.bedtime_lock = None;
         let active_files_key = self.panel_key(cx);
@@ -18052,8 +18107,7 @@ impl Render for Shell {
             .flex()
             .flex_row()
             .size_full()
-            // A surface lies over its window's own frost.
-            .when(!embedded, |root| root.bg(frost))
+            .bg(frost)
             // Linux CSD: a floating window rounds its corners against the
             // desktop (the window composites with alpha — see
             // `Theme::window_background_appearance`); tiled/maximized keeps
@@ -18499,16 +18553,6 @@ impl Render for Shell {
                 // The Pull requests route shares this layout with its own
                 // side pane: opened pull requests as tabs beside the board.
                 let on_chat = matches!(self.route, Route::Chat);
-                if on_chat && let Some(surface) = surface {
-                    let page = self.render_surface_page(surface, window, cx);
-                    let sidebar_tone =
-                        Self::sidebar_tone(self.sidebar_now(cx), Theme::of(cx).border, window);
-                    break 'ready root
-                        .when(self.workspace_gutter() == 0., |view| {
-                            view.child(sidebar_tone)
-                        })
-                        .child(motion::fade_in("phase-app", page));
-                }
                 let on_pull_requests = matches!(self.route, Route::PullRequests);
                 if on_pull_requests && let Some((url, device)) = self.pending_pull_request.take() {
                     self.show_pull_request_detail(url, device, window, cx);
@@ -18543,20 +18587,11 @@ impl Render for Shell {
                 // The chat area lays out against this frame's chrome.
                 self.sync_chat_chrome(cx);
 
-                // A surface leaves its window's sidebar where it is.
-                let sidebar = if embedded {
-                    div()
-                        .w(px(self.sidebar_now(cx)))
-                        .h_full()
-                        .flex_none()
-                        .into_any_element()
-                } else {
-                    self.render_sidebar(cx)
-                };
+                let sidebar = self.render_sidebar(cx);
                 // A collapsed or fit-hidden sidebar has no seam: the window's
                 // own left edge sits there, and a press must resize the window
                 // rather than drag the sidebar open.
-                let sidebar_handle = (!embedded && self.sidebar_now(cx) > 0.5).then(|| {
+                let sidebar_handle = (self.sidebar_now(cx) > 0.5).then(|| {
                     self.resize_handle(
                         "sidebar-resize",
                         PaneResizeKind::Sidebar,
@@ -18691,17 +18726,15 @@ impl Render for Shell {
                     // the cluster: the sidebar toggle and navigation stay live.
                     .children(voice_stage)
                     .when(
-                        !embedded && (self.workspace_gutter() == 0. || self.sidebar_now(cx) < 1.),
+                        self.workspace_gutter() == 0. || self.sidebar_now(cx) < 1.,
                         |view| {
                             view.child(self.render_titlebar_cluster(cx))
                                 .children(self.render_sidebar_options_titlebar(cx))
                         },
                     )
-                    .when(!embedded, |view| {
-                        view.child(self.workspace_sidebar_header(cx))
-                    })
+                    .child(self.workspace_sidebar_header(cx))
                     .children(overlays);
-                root.when(!embedded && self.workspace_gutter() == 0., |view| {
+                root.when(self.workspace_gutter() == 0., |view| {
                     view.child(sidebar_tone)
                 })
                 .child(motion::fade_in("phase-app", page))
@@ -18735,9 +18768,7 @@ impl Render for Shell {
         };
         // Devices asking to connect, then toasts, float over every phase and
         // route, once per window.
-        let root = if embedded {
-            root
-        } else {
+        let root = {
             root.children(crate::pair_alert::render(&self.state, cx))
                 .children(crate::toast::render_toaster(window, cx))
         };
@@ -18752,7 +18783,6 @@ impl Render for Shell {
 
         // Boot splash overlay: visible → crossfades out on Ready → removed.
         let root = match self.splash {
-            _ if embedded => root,
             SplashPhase::Visible => {
                 let theme = Theme::of(cx).clone();
                 root.child(loaders::splash_overlay(&theme, false, cx.entity_id(), cx))
@@ -18780,7 +18810,6 @@ impl Render for Shell {
         // there); macOS drags gate windows natively.
         let root = if (!restart_required && matches!(gate, GatePhase::Ready) && !onboarding)
             || cfg!(target_os = "macos")
-            || embedded
         {
             root
         } else {
@@ -18797,9 +18826,7 @@ impl Render for Shell {
                 ),
             )
         };
-        let root = if embedded {
-            root
-        } else {
+        let root = {
             root.children(self.render_windows_caption_controls(window, cx))
                 .children(self.render_linux_caption_controls(window, cx))
                 // Last so the invisible CSD resize strips sit above every
@@ -18808,20 +18835,11 @@ impl Render for Shell {
         };
         self.render_time = None;
         // A connection gate belongs to one computer, while the shared sidebar
-        // must remain usable to reach every other computer. A surface's gate
-        // sits beside its window's sidebar.
-        if (embedded || !self.computers.remote().is_empty())
+        // must remain usable to reach every other computer.
+        if !self.computers.remote().is_empty()
             && (!matches!(gate, GatePhase::Ready) || onboarding || restart_required)
         {
-            let sidebar = if embedded {
-                div()
-                    .w(px(self.sidebar_now(cx)))
-                    .h_full()
-                    .flex_none()
-                    .into_any_element()
-            } else {
-                self.render_sidebar(cx)
-            };
+            let sidebar = self.render_sidebar(cx);
             div()
                 .size_full()
                 .flex()
