@@ -3433,7 +3433,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 require(pin == null) {
                     "Native invitations use the server's trusted TLS certificate."
                 }
-                if (Invitation.parse(link)?.loopbackOnly == true) throw ClientException(LOOPBACK_LINK)
+                // Debug staging builds reach a local desktop's loopback through `adb reverse`.
+                val loopbackReachable = BuildConfig.DEBUG && BuildConfig.DEPLOYMENT_PROFILE == "staging"
+                if (!loopbackReachable && Invitation.parse(link)?.loopbackOnly == true) throw ClientException(LOOPBACK_LINK)
                 val started =
                     withContext(Dispatchers.IO) {
                         NativePairing.request(
