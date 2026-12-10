@@ -1217,17 +1217,32 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
                     ) { item ->
                         PendingRow(workspace, item)
                     }
-                    workspace.cloudLaunch
-                        ?.takeIf { it.sessionId == session.id }
-                        ?.let { launch ->
-                            if (!launch.progress.finished)
-                                item("launch-progress") {
-                                    CloudStartupSteps(launch.progress, workspace::retryCloudStart)
-                                }
-                            // The first message went with the request; it shows until the chat has it.
-                            if (launch.prompt.isNotBlank() && workspace.messages.none { it.role == "user" })
-                                item("launch-message") { LaunchMessage(launch.prompt) }
+                    if (workspace.selectedSession?.id == session.id) {
+                        workspace.cloudLaunch?.takeIf { !it.progress.finished }?.let { launch ->
+                            item("launch-progress") { CloudStartupSteps(launch.progress, workspace::retryCloudStart) }
                         }
+                        if (workspace.cloudThinking)
+                            item("launch-thinking") {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.semantics(mergeDescendants = true) {},
+                                ) {
+                                    CircularProgressIndicator(
+                                        Modifier.size(12.dp),
+                                        strokeWidth = 1.5.dp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        "Thinking…",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        // The first message went with the request; it shows until the chat has it.
+                        workspace.launchMessage?.let { prompt -> item("launch-message") { LaunchMessage(prompt) } }
+                    }
                     val lastGroup = groups.lastOrNull()
                     val lastUser = groups.indexOfLast { TranscriptTimeline.startsTurn(it.rows[0].message) }
                     val turnStart = TranscriptTimeline.turnStart(groups)

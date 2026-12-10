@@ -143,7 +143,17 @@ fun CloudLaunchPane(
             }
             workspace.newChatPrompt = ""
             workspace.newChatFiles.clear()
-            workspace.openCloudLaunch(launched.chat, launched.prompt, launched.agent, launched.model)
+            // Straight into the conversation while its computer boots in the background.
+            workspace.openCloud(
+                launched.chat,
+                provisional =
+                    Session(launched.chat.sessionId, launched.chat.projectId, "New chat", launched.agent, launched.model),
+                prompt = launched.prompt,
+                repository = chosen.displayName,
+                agent = cloud.catalog.firstOrNull { it.id == launched.agent }?.name
+                    ?: CloudAgent.of(launched.agent)?.let(CloudAgent::title),
+            )
+            workspace.refreshCloud()
         }
     }
     Column(Modifier.fillMaxHeight().widthIn(max = 760.dp).fillMaxWidth()) {

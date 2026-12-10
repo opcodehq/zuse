@@ -454,6 +454,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         val identity = account.identity
         account.signOut()
         hydratedCatalog = null
+        startedSessions.clear()
+        forgetLaunches()
         // Signing out erases what was cached for the account, as on iPhone.
         vault.write(catalogCacheKey(identity), null)
         signedIn = false
@@ -713,7 +715,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             refreshCloudNow()
             if (epoch != account.identity) return false
             if (action == CloudWorkspaceAction.Resume)
-                cloudChats.firstOrNull { it.workspaceId == id }?.let { connect(Source.Cloud(it)) }
+                cloudChats.firstOrNull { it.workspaceId == id }?.let { openCloud(it) }
             return true
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -925,7 +927,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 archiveFilter = ArchiveFilter.Active
                 // A workspace still coming back from the archive opens once it is ready.
                 cloudChats.firstOrNull { it.workspaceId == chat.workspaceId }?.takeIf { !it.isArchived }?.let {
-                    connect(Source.Cloud(it))
+                    openCloud(it)
                 }
             }
             return
@@ -987,14 +989,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     fun openChat(row: ChatRow) {
         newChatOpen = false
         if (row.placeKey == CLOUD_PLACE) {
-            val chat = cloudChats.firstOrNull { it.chatId == row.chatId } ?: return
-            when {
-                // An action whose outcome isn't known is repeated before anything else.
-                pendingCloudActions[chat.workspaceId] != null ->
-                    error = "Retry this workspace's pending cloud action before opening it."
-                chat.isArchived -> error = "Restore this workspace from Archived before opening it."
-                else -> connect(Source.Cloud(chat))
-            }
+            cloudChats.firstOrNull { it.chatId == row.chatId }?.let { openCloud(it) }
             return
         }
         val inbox = computerInboxes[row.placeKey]
@@ -1104,57 +1099,87 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     /** A new cloud chat on its way up: its machine, then its agent. */
     data class CloudLaunch(
         val workspaceId: String,
-        val sessionId: String,
-        val prompt: String,
         val repository: String?,
         val agent: String?,
-        val progress: CloudStartupProgress,
+        val progress: CloudStartupProgress = CloudStartupProgress(null, repository, agent),
         /** One per failure, so an unanswered "Try again" can be repeated safely. */
         val retryId: String = UUID.randomUUID().toString(),
     )
 
-    /** The open cloud chat's start-up, until its agent can answer. */
-    var cloudLaunch by mutableStateOf<CloudLaunch?>(null)
-        private set
+    /** New cloud chats that aren't up yet, by session. */
+    private val launches = mutableStateMapOf<String, CloudLaunch>()
+
+    /** What each new cloud chat was started with, by session, shown until its transcript has it. */
+    private val launchMessages = mutableStateMapOf<String, String>()
+
+    /** The open cloud chat's start-up, until its machine and agent are up. */
+    val cloudLaunch: CloudLaunch?
+        get() = selectedSession?.takeIf { source is Source.Cloud }?.let { launches[it.id] }
+
+    /** The first message the open cloud chat was started with, until its transcript has it. */
+    val launchMessage: String?
+        get() =
+            selectedSession?.takeIf { source is Source.Cloud }?.let { launchMessages[it.id] }
+                // Rows the transcript streams in one at a time can bring it before a rebuild does.
+                ?.takeIf { messages.none { it.role == "user" } }
+
+    /** The open cloud chat is up and its agent has the first message, before it answers. */
+    val cloudThinking: Boolean
+        get() =
+            launchMessage != null && cloudLaunch?.progress?.finished != false && connectionIssue == null &&
+                activeTurnId == null
 
     private var launchJob: Job? = null
 
     /**
-     * Opens a cloud chat the server just accepted. Its first message went with the request; it
-     * shows under the chat with the machine and agent coming up until the agent answers.
+     * Opens a cloud chat. [provisional] and [prompt] describe one that was just created, so it opens
+     * at once on its first message (already carried in the create request) while its computer
+     * boots in the background; the reply streams in under it once the runtime connects.
      */
-    fun openCloudLaunch(chat: CloudChat, prompt: String, agent: String, model: String) {
-        val agentName = catalog.firstOrNull { it.id == agent }?.name ?: CloudAgent.of(agent)?.let(CloudAgent::title)
-        connect(
-            Source.Cloud(chat),
-            initialSession = Session(chat.sessionId, chat.projectId, "New chat", agent, model),
-        )
-        cloudLaunch =
-            CloudLaunch(
-                chat.workspaceId,
-                chat.sessionId,
-                prompt,
-                chat.repositoryDisplayName,
-                agentName,
-                CloudStartupProgress(null, chat.repositoryDisplayName, agentName),
-            )
-        followLaunch()
-        refreshCloud()
+    fun openCloud(
+        chat: CloudChat,
+        provisional: Session? = null,
+        prompt: String = "",
+        repository: String? = null,
+        agent: String? = null,
+    ) {
+        val listed = cloudChats.firstOrNull { it.workspaceId == chat.workspaceId }
+        when {
+            !signedIn -> error = "Sign in to open cloud chats."
+            // An action whose outcome isn't known is repeated before anything else.
+            pendingCloudActions[chat.workspaceId] != null ->
+                error = "Retry this workspace's pending cloud action before opening it."
+            listed?.isArchived == true -> error = "Restore this workspace from Archived before opening it."
+            else -> {
+                val sessionId = chat.sessionId
+                prompt.trim().takeIf { it.isNotEmpty() }?.let { launchMessages[sessionId] = it }
+                val known = listed ?: chat
+                // Also a chat started elsewhere, or before the app was last closed.
+                if (
+                    launches[sessionId] == null &&
+                        (provisional != null || known.state in listOf("queued", "provisioning", "setup", "failed"))
+                )
+                    launches[sessionId] = CloudLaunch(chat.workspaceId, repository ?: known.repositoryName, agent)
+                connect(Source.Cloud(known))
+                // The chat goes on screen at once with what the list knows and its saved messages;
+                // it fills in as its cloud computer wakes and connects.
+                if (selectedSession == null)
+                    selectSession(
+                        provisional ?: Session(sessionId, known.projectId, known.title, providerId = "", model = "")
+                    )
+                if (launches[sessionId] != null) followLaunch(sessionId)
+            }
+        }
     }
 
     /** Watches a new cloud chat come up while it is on screen. */
-    private fun followLaunch() {
+    private fun followLaunch(sessionId: String) {
         launchJob?.cancel()
         launchJob =
             viewModelScope.launch {
                 while (isActive) {
-                    val launch = cloudLaunch ?: return@launch
-                    val open = (source as? Source.Cloud)?.chat?.workspaceId == launch.workspaceId
-                    if (!open) {
-                        cloudLaunch = null
-                        return@launch
-                    }
-                    if (foreground) {
+                    val launch = launches[sessionId] ?: return@launch
+                    if (foreground && selectedSession?.id == sessionId && source is Source.Cloud) {
                         val row =
                             try {
                                 cloud.workspace(launch.workspaceId)
@@ -1163,41 +1188,53 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                             } catch (_: Exception) {
                                 null
                             }
-                        if (row != null && cloudLaunch?.workspaceId == launch.workspaceId) {
+                        if (row != null && launches[sessionId]?.workspaceId == launch.workspaceId) {
                             val progress = CloudStartupProgress(row, launch.repository, launch.agent)
                             if (progress.settled) {
-                                cloudLaunch = null
+                                launches.remove(sessionId)
                                 return@launch
                             }
-                            if (progress != cloudLaunch?.progress)
-                                cloudLaunch = cloudLaunch?.copy(progress = progress)
+                            launches[sessionId]?.let { current ->
+                                if (progress != current.progress) launches[sessionId] = current.copy(progress = progress)
+                            }
                         }
                     }
                     // A failed start can still be fixed from somewhere else.
-                    delay(if (cloudLaunch?.progress?.failure != null) 10_000 else 2_000)
+                    delay(if (launches[sessionId]?.progress?.failure != null) 10_000 else 2_000)
                 }
             }
     }
 
     /** Starts the open cloud chat's machine again after it failed. */
     fun retryCloudStart() {
+        val open = selectedSession?.id ?: return
         val launch = cloudLaunch ?: return
         val retry = launch.progress.retry ?: return
         launchJob?.cancel()
-        cloudLaunch = launch.copy(progress = CloudStartupProgress(null, launch.repository, launch.agent))
+        var next = CloudLaunch(launch.workspaceId, launch.repository, launch.agent)
+        launches[open] = next
         viewModelScope.launch {
             try {
                 cloud.retryStart(launch.workspaceId, retry, launch.retryId)
-                cloudLaunch = cloudLaunch?.copy(retryId = uuid())
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                cloudLaunch = launch
+                next = launch
                 error = "Couldn’t start it again. Check your connection and try once more."
             }
-            followLaunch()
-            reconnect()
+            if (launches[open] == null) return@launch
+            launches[open] = next
+            if (selectedSession?.id != open) return@launch
+            followLaunch(open)
+            if (next.progress.failure == null) reconnect()
         }
+    }
+
+    /** Forgets every cloud chat's start-up and first message, as when signing out. */
+    private fun forgetLaunches() {
+        launchJob?.cancel()
+        launches.clear()
+        launchMessages.clear()
     }
 
     /** Ask the chat composer to take focus once, so a just-created chat keeps the keyboard up. */
@@ -1467,10 +1504,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         releaseRpc()
         generation = UUID.randomUUID()
         sessionGeneration = UUID.randomUUID()
-        if (cloudLaunch?.workspaceId != (next as? Source.Cloud)?.chat?.workspaceId) {
-            cloudLaunch = null
-            launchJob?.cancel()
-        }
+        launchJob?.cancel()
         source = next
         // Retries come sooner for the computer in front.
         connections.forEach { (key, connection) -> connection.eager = key == placeKey(next) }
@@ -2060,7 +2094,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                         transcript.restore(history)
                         rebuildRows()
                     }
-                    if (rpc == null && source is Source.Cloud && cloudLaunch?.sessionId != session.id)
+                    if (rpc == null && source is Source.Cloud && launches[session.id] == null)
                         loadCloudHistory(session, key)
                     val client = rpc ?: return@launch
                     if (client.canonical) {
@@ -2197,6 +2231,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     private fun rebuildRows() {
         messages.clear()
         messages.addAll(transcript.messages)
+        // A new cloud chat's first message shows until its transcript has it.
+        selectedSession?.id?.let { open ->
+            if (launchMessages[open] != null && messages.any { it.role == "user" }) launchMessages.remove(open)
+        }
         rowIndices.clear()
         messages.forEachIndexed { index, row -> rowIndices[row.id] = index }
     }
