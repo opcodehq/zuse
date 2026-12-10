@@ -22,7 +22,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import sh.zuse.core.*
 
@@ -75,11 +74,6 @@ fun CloudLaunchPane(
             cloud.failure = it
             dictation.problem = null
         }
-    }
-    // Sign-in polling pauses while the app is in the background or the page is closed.
-    LifecycleStartEffect(cloud) {
-        cloud.setVisible(true)
-        onStopOrDispose { cloud.setVisible(false) }
     }
     // A message that didn't go through comes back with its choices, to send again.
     LaunchedEffect(cloud.pendingLaunch) {
