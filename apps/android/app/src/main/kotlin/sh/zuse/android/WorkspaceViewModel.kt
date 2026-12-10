@@ -189,7 +189,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             rpc = null
             rpcShared = false
             sharedConnection()?.takeIf { it.client === client }?.reopen()
-        } else client.close()
+        } else {
+            rpc = null
+            client.close()
+        }
     }
 
     /** Browse reads share the active connection; callers cancel them when leaving a tab. */
@@ -1682,9 +1685,16 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                         rpc = null
                         rpcShared = false
                         val healthyFor = readyAt?.let { (System.nanoTime() - it) / 1_000_000 } ?: 0L
-                        // A shared connection's owner decides when to try again.
                         if (shared == null) delay(backoff.nextDelay(healthyFor))
-                        else backoff.nextDelay(healthyFor)
+                        else if (client?.isOpen == true) {
+                            // The computer's connection is fine; a read on it failed. Try again on
+                            // the same connection after a pause rather than waiting for a new one.
+                            previous = null
+                            delay(backoff.nextDelay(healthyFor))
+                        } else {
+                            // A closed shared connection: its owner decides when to try again.
+                            backoff.nextDelay(healthyFor)
+                        }
                     } finally {
                         if ((!isActive || current != generation) && shared == null) client?.close()
                     }
@@ -2102,77 +2112,101 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     if (rpc == null && source is Source.Cloud && launches[session.id] == null)
                         loadCloudHistory(session, key)
                     val client = rpc ?: return@launch
-                    if (client.canonical) {
-                        coroutineScope {
-                            var runtimeRow: JsonElement? = null
-                            fun publishRuntime() {
-                                val live = CanonicalRuntime.status(runtimeRow, session.id)
-                                activeTurnId =
-                                    if (live in listOf("working", "awaitingInput"))
-                                        "canonical:${session.id}"
-                                    else null
-                                if (synced)
-                                    status =
-                                        when (live) {
-                                            "working" -> "Working"
-                                            "awaitingInput" -> "Waiting for your answer"
-                                            "errored" -> "Run failed"
-                                            null -> "Connected · status unavailable"
-                                            else -> "Connected"
+                    val backoff = RetryBackoff()
+                    while (true) {
+                        val startedAt = System.nanoTime()
+                        try {
+                            if (client.canonical) {
+                                coroutineScope {
+                                    var runtimeRow: JsonElement? = null
+                                    fun publishRuntime() {
+                                        val live = CanonicalRuntime.status(runtimeRow, session.id)
+                                        activeTurnId =
+                                            if (live in listOf("working", "awaitingInput"))
+                                                "canonical:${session.id}"
+                                            else null
+                                        if (synced)
+                                            status =
+                                                when (live) {
+                                                    "working" -> "Working"
+                                                    "awaitingInput" -> "Waiting for your answer"
+                                                    "errored" -> "Run failed"
+                                                    null -> "Connected · status unavailable"
+                                                    else -> "Connected"
+                                                }
+                                    }
+                                    launch {
+                                        while (isActive) {
+                                            delay(5000)
+                                            check(current == sessionGeneration)
+                                            publishRuntime()
                                         }
-                            }
-                            launch {
-                                while (isActive) {
-                                    delay(5000)
-                                    check(current == sessionGeneration)
-                                    publishRuntime()
-                                }
-                            }
+                                    }
 
-                            launch {
-                                client.stream("WatchSessions").collect { frame ->
-                                    ensureActive()
-                                    check(current == sessionGeneration)
-                                    runtimeRow =
-                                        (frame as? JsonArray)?.firstOrNull {
-                                            it.text("chatId") == session.id
+                                    launch {
+                                        client.stream("WatchSessions").collect { frame ->
+                                            ensureActive()
+                                            check(current == sessionGeneration)
+                                            runtimeRow =
+                                                (frame as? JsonArray)?.firstOrNull {
+                                                    it.text("chatId") == session.id
+                                                }
+                                            publishRuntime()
                                         }
-                                    publishRuntime()
+                                        throw ClientException("Runtime status stream ended. Reconnecting…")
+                                    }
+                                    launch { followQueue(client, session.id, current) }
+                                    val canonicalTranscript = CanonicalTranscript()
+                                    client
+                                        .stream(
+                                            "WatchDocMessages",
+                                            obj(
+                                                "chatId" to session.id.json(),
+                                                "openingTail" to true.json(),
+                                                // What a finished tool call ran and printed loads when opened.
+                                                "summarizeSteps" to true.json(),
+                                            ),
+                                        )
+                                        .collect { update ->
+                                            ensureActive()
+                                            check(current == sessionGeneration)
+                                            val (rows, inputs) =
+                                                withContext(Dispatchers.Default) {
+                                                    canonicalTranscript.apply(update)
+                                                    canonicalTranscript.messages(session.id) to
+                                                        canonicalTranscript.interactions()
+                                                }
+                                            ensureActive()
+                                            check(current == sessionGeneration)
+                                            interactions = inputs
+                                            transcript.replace(rows)
+                                            // Keep unchanged Compose rows stable during live deltas.
+                                            if (messages.map { it.id } == rows.map { it.id }) {
+                                                rows.forEachIndexed { index, row ->
+                                                    if (messages[index] != row) messages[index] = row
+                                                }
+                                            } else rebuildRows()
+                                            if (!update.flag("historyPending")) {
+                                                synced = true
+                                                status = "Connected"
+                                                flushOutbox()
+                                            }
+                                            scheduleCheckpoint(key, current)
+                                        }
+                                    throw ClientException("Transcript stream ended. Reconnecting…")
                                 }
-                                throw ClientException("Runtime status stream ended. Reconnecting…")
                             }
-                            launch { followQueue(client, session.id, current) }
-                            val canonicalTranscript = CanonicalTranscript()
                             client
                                 .stream(
-                                    "WatchDocMessages",
-                                    obj(
-                                        "chatId" to session.id.json(),
-                                        "openingTail" to true.json(),
-                                        // What a finished tool call ran and printed loads when opened.
-                                        "summarizeSteps" to true.json(),
-                                    ),
+                                    "session.events",
+                                    obj("sessionId" to session.id.json(), "includeRuntime" to true.json()),
                                 )
-                                .collect { update ->
+                                .collect { frame ->
                                     ensureActive()
                                     check(current == sessionGeneration)
-                                    val (rows, inputs) =
-                                        withContext(Dispatchers.Default) {
-                                            canonicalTranscript.apply(update)
-                                            canonicalTranscript.messages(session.id) to
-                                                canonicalTranscript.interactions()
-                                        }
-                                    ensureActive()
-                                    check(current == sessionGeneration)
-                                    interactions = inputs
-                                    transcript.replace(rows)
-                                    // Keep unchanged Compose rows stable during live deltas.
-                                    if (messages.map { it.id } == rows.map { it.id }) {
-                                        rows.forEachIndexed { index, row ->
-                                            if (messages[index] != row) messages[index] = row
-                                        }
-                                    } else rebuildRows()
-                                    if (!update.flag("historyPending")) {
+                                    transcript.apply(frame, session.id)
+                                    publishFrame(frame)
+                                    if (frame.text("kind") == "synchronized") {
                                         synced = true
                                         status = "Connected"
                                         flushOutbox()
@@ -2180,26 +2214,18 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                                     scheduleCheckpoint(key, current)
                                 }
                             throw ClientException("Transcript stream ended. Reconnecting…")
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: Throwable) {
+                            if (current != sessionGeneration || rpc !== client) return@launch
+                            // Only a closed connection needs replacing; otherwise follow the transcript again.
+                            if (!client.isOpen) throw failure
+                            synced = false
+                            connectionIssue = failure.message
+                            val healthyFor = (System.nanoTime() - startedAt) / 1_000_000
+                            delay(backoff.nextDelay(healthyFor).coerceAtLeast(1000))
                         }
                     }
-                    client
-                        .stream(
-                            "session.events",
-                            obj("sessionId" to session.id.json(), "includeRuntime" to true.json()),
-                        )
-                        .collect { frame ->
-                            ensureActive()
-                            check(current == sessionGeneration)
-                            transcript.apply(frame, session.id)
-                            publishFrame(frame)
-                            if (frame.text("kind") == "synchronized") {
-                                synced = true
-                                status = "Connected"
-                                flushOutbox()
-                            }
-                            scheduleCheckpoint(key, current)
-                        }
-                    throw ClientException("Transcript stream ended. Reconnecting…")
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Throwable) {
