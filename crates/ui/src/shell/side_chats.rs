@@ -130,6 +130,10 @@ impl ChatSurface {
         if self.chat.side_chat_creating {
             return;
         }
+        // The fork is made on the source chat's computer, named once here:
+        // the rest of the flow addresses it by key, whichever computer's chat
+        // is in front when the engine answers.
+        let computer = self.computer_key();
         let (engine, worktree, remote) = {
             let state = self.source().read(cx);
             let Some(engine) = state.engine().cloned() else {
@@ -187,16 +191,10 @@ impl ChatSurface {
                         }
                         Err(error) => {
                             let _ = this.update(cx, |this, cx| {
-                                if this.source().read(cx).workspace_content_revoked
-                                    || !this
-                                        .source()
-                                        .read(cx)
-                                        .engine()
-                                        .is_some_and(|current| current.same_connection(&engine))
-                                {
+                                this.chat.side_chat_creating = false;
+                                if !this.serves(&computer, &engine, cx) {
                                     return;
                                 }
-                                this.chat.side_chat_creating = false;
                                 this.show_side_chat_error(
                                     format!("Couldn't create a worktree for the fork: {error}"),
                                     cx,
@@ -219,28 +217,29 @@ impl ChatSurface {
                 .call_as::<zuse_protocol::Chat>(methods::FORK_SIDE_CHAT, params)
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.source().read(cx).workspace_content_revoked
-                    || !this
-                        .source()
-                        .read(cx)
-                        .engine()
-                        .is_some_and(|current| current.same_connection(&engine))
-                {
+                this.chat.side_chat_creating = false;
+                if !this.serves(&computer, &engine, cx) {
                     return;
                 }
-                this.chat.side_chat_creating = false;
+                let Some(source) = this.source_for(&computer) else {
+                    return;
+                };
                 match result {
                     // A host too old to place forks makes a side chat: show
                     // it where side chats open.
                     Ok(chat) if chat.parent_chat_id.is_some() => this.open_side_chat(chat, key, cx),
                     Ok(chat) => {
                         let id = chat.id.clone();
-                        this.source().update(cx, |state, _| {
+                        source.update(cx, |state, _| {
                             if !state.chats.iter().any(|row| row.id == id) {
                                 state.chats.push(chat);
                             }
                         });
-                        this.open_chat(id.clone(), cx);
+                        // Opened only while its computer is still in front;
+                        // otherwise it waits in the sidebar.
+                        if this.computer_key() == computer {
+                            this.open_chat(id.clone(), cx);
+                        }
                         if let Some((setup_action, setup_error)) = setup {
                             this.attach_worktree_setup(id, setup_action, setup_error, remote, cx);
                         }
@@ -252,6 +251,23 @@ impl ChatSurface {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Whether computer `computer` is still listed here, still on `engine`,
+    /// and still allowed to show its content: a flow it started may finish.
+    pub(super) fn serves(
+        &self,
+        computer: &str,
+        engine: &crate::state::EngineHandle,
+        cx: &App,
+    ) -> bool {
+        self.source_for(computer).is_some_and(|source| {
+            let state = source.read(cx);
+            !state.workspace_content_revoked
+                && state
+                    .engine()
+                    .is_some_and(|current| current.same_connection(engine))
+        })
     }
 
     /// A fresh, empty side chat under `parent_id` (the active chat when

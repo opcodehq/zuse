@@ -692,13 +692,27 @@ impl Shell {
 
 impl ChatSurface {
     /// The strip's `+`: a new conversation in the selected thread, sharing
-    /// its checkout, opened as the active tab.
+    /// its checkout, opened as the active tab. The thread's computer is
+    /// named once, by the `ChatRef` of the tab it was added from: the
+    /// conversation is created, reconciled and opened on that computer even
+    /// if another computer's chat comes in front meanwhile.
     pub(super) fn add_thread_conversation(&mut self, cx: &mut Context<Self>) {
         if self.chat.thread_conversation_creating {
             return;
         }
-        let state = self.source().read(cx);
-        let Some(selected) = state.selected_chat_row().filter(|chat| !chat.archived) else {
+        let Some(origin) = self.front_chat_ref(cx) else {
+            return;
+        };
+        let Some(source) = self.source_for(&origin.computer) else {
+            return;
+        };
+        let state = source.read(cx);
+        let Some(selected) = state
+            .chats
+            .iter()
+            .find(|chat| chat.id == origin.chat)
+            .filter(|chat| !chat.archived)
+        else {
             return;
         };
         let Some(engine) = state.engine().cloned() else {
@@ -706,7 +720,6 @@ impl ChatSurface {
         };
         let root = selected.thread_id().to_owned();
         let device = selected.device_id.clone();
-        let origin = selected.id.clone();
         let runtime_generation = state.runtime_generation;
         self.chat.thread_conversation_creating = true;
         cx.spawn(async move |this, cx| {
@@ -714,17 +727,21 @@ impl ChatSurface {
                 serde_json::json!({"chatId": uuid::Uuid::new_v4().to_string(), "threadId": root, "targetDeviceId": device})).await;
             let created = result.as_ref().ok().map(|chat| (chat.id.clone(), chat.device_id.clone()));
             let _ = this.update(cx, |this, cx| {
-                if this.source().read(cx).workspace_content_revoked || !this.source().read(cx).engine().is_some_and(|current|current.same_connection(&engine)){return;}
                 this.chat.thread_conversation_creating = false;
+                let Some(source) = this.source_for(&origin.computer) else { return; };
+                let state = source.read(cx);
+                if state.workspace_content_revoked || !state.engine().is_some_and(|current| current.same_connection(&engine)) { return; }
                 this.finish_thread_conversation(runtime_generation, &origin, result.map_err(|error| error.to_string()), cx);
                 cx.notify();
             });
             if let Some((id, device)) = created {
                 loop {
                     let pending = this.update(cx, |this, cx| {
-                        let state = this.source().read(cx);
-                        state.runtime_generation == runtime_generation
-                            && state.created_chat(&id).is_some()
+                        this.source_for(&origin.computer).is_some_and(|source| {
+                            let state = source.read(cx);
+                            state.runtime_generation == runtime_generation
+                                && state.created_chat(&id).is_some()
+                        })
                     }).unwrap_or(false);
                     if !pending { break; }
                     let result = engine.client().call_as::<serde_json::Value>(
@@ -735,7 +752,8 @@ impl ChatSurface {
                         && let Some(chat) = value.get("chat")
                         && let Ok(chat) = serde_json::from_value::<Option<zuse_protocol::Chat>>(chat.clone()) {
                         let _ = this.update(cx, |this, cx| {
-                            this.source().update(cx, |state, cx| {
+                            let Some(source) = this.source_for(&origin.computer) else { return; };
+                            source.update(cx, |state, cx| {
                                 if state.runtime_generation != runtime_generation { return; }
                                 if state.reconcile_pending_thread_conversation(&id, chat) {
                                     cx.notify();
@@ -750,23 +768,28 @@ impl ChatSurface {
         cx.notify();
     }
 
+    /// A conversation added to `origin`'s thread was created (or failed):
+    /// it joins `origin`'s computer's chats, and opens if `origin` is still
+    /// the chat in front.
     pub(super) fn finish_thread_conversation(
         &mut self,
         runtime_generation: u64,
-        origin: &str,
+        origin: &crate::computers::ChatRef,
         result: Result<zuse_protocol::Chat, String>,
         cx: &mut Context<Self>,
     ) {
-        if self.source().read(cx).runtime_generation != runtime_generation {
+        let Some(source) = self.source_for(&origin.computer) else {
+            return;
+        };
+        if source.read(cx).runtime_generation != runtime_generation {
             return;
         }
         let still_selected = matches!(self.chrome.route, Route::Chat)
-            && self.chat.front.cloud().is_none()
-            && self.source().read(cx).selected_chat.as_deref() == Some(origin);
+            && self.front_chat_ref(cx).as_ref() == Some(origin);
         match result {
             Ok(chat) => {
                 let id = chat.id.clone();
-                self.source().update(cx, |state, cx| {
+                source.update(cx, |state, cx| {
                     if !state.chats.iter().any(|row| row.id == id) {
                         state.note_created_chat(chat);
                         cx.notify();

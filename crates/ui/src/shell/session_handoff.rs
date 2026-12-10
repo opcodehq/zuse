@@ -22,8 +22,10 @@ pub(super) struct Handoff {
     /// The destinations beside the card are open.
     pub(super) menu_open: bool,
     row_bounds: Option<Bounds<Pixels>>,
-    /// The chat the running (or last) move is for.
-    chat: Option<String>,
+    /// The chat the running (or last) move is for, with its computer: the
+    /// move reads and writes that computer's chats when it ends, whichever
+    /// computer's chat is in front by then.
+    chat: Option<crate::computers::ChatRef>,
     run: Option<Task<()>>,
     progress: Option<MoveProgress>,
     /// Moving back rather than to the cloud.
@@ -84,7 +86,7 @@ impl ChatSurface {
     ) -> Vec<AnyElement> {
         self.read_chat_move(&chat.id, cx);
         let running = self.chat.session_handoff.run.is_some();
-        let current = self.chat.session_handoff.chat.as_deref() == Some(chat.id.as_str());
+        let current = self.chat.session_handoff.chat.as_ref() == Some(&self.chat_ref(&chat.id));
         if !(running && current)
             && let Some(Some(entry)) = self.source().read(cx).chat_moves.get(&chat.id).cloned()
         {
@@ -334,7 +336,7 @@ impl ChatSurface {
             ],
             Moved::Away { name } => {
                 let workspace = entry.workspace_id.clone();
-                let error = (self.chat.session_handoff.chat.as_deref() == Some(chat.id.as_str()))
+                let error = (self.chat.session_handoff.chat.as_ref() == Some(&self.chat_ref(&chat.id)))
                     .then(|| self.chat.session_handoff.error.clone())
                     .flatten();
                 let connected =
@@ -400,12 +402,21 @@ impl ChatSurface {
         self.reread_chat_move(chat_id, cx);
     }
 
-    /// Read where `chat_id` moved, replacing what is shown once it answers.
+    /// Read where `chat_id` (on the computer in front) moved, replacing
+    /// what is shown once it answers.
     fn reread_chat_move(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+        let computer = self.computer_key();
+        self.reread_chat_move_on(&computer, chat_id, cx);
+    }
+
+    /// Read where `chat_id` on computer `computer` moved.
+    fn reread_chat_move_on(&mut self, computer: &str, chat_id: &str, cx: &mut Context<Self>) {
         if self.chat.session_handoff.read.is_some() {
             return;
         }
-        let source = self.source();
+        let Some(source) = self.source_for(computer) else {
+            return;
+        };
         let Some(engine) = source.read(cx).engine().cloned() else {
             return;
         };
@@ -501,9 +512,9 @@ impl ChatSurface {
         composer_width: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let selected = self.source().read(cx).selected_chat.clone()?;
+        let selected = self.front_chat_ref(cx)?;
         let handoff = &self.chat.session_handoff;
-        if handoff.chat.as_deref() != Some(selected.as_str()) {
+        if handoff.chat.as_ref() != Some(&selected) {
             return None;
         }
         let seam = seam(
@@ -572,12 +583,21 @@ impl ChatSurface {
     }
 
     /// Run the failed move of `chat` again, as a new move.
-    fn retry_handoff(&mut self, chat: &str, back: bool, cx: &mut Context<Self>) {
+    /// Retry the move of `chat`, from its own computer's chat in front.
+    fn retry_handoff(
+        &mut self,
+        chat: &crate::computers::ChatRef,
+        back: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if chat.computer != self.computer_key() {
+            return;
+        }
         self.chat.session_handoff.error = None;
         if back {
-            self.start_move_back(chat, cx);
+            self.start_move_back(&chat.chat, cx);
         } else {
-            self.start_move_to_cloud(chat, cx);
+            self.start_move_to_cloud(&chat.chat, cx);
         }
         cx.notify();
     }
@@ -662,8 +682,9 @@ impl ChatSurface {
         cx: &mut Context<Self>,
     ) {
         let chat_id = chat_id.to_owned();
+        let computer = self.computer_key();
         let handoff = &mut self.chat.session_handoff;
-        handoff.chat = Some(chat_id.clone());
+        handoff.chat = Some(crate::computers::ChatRef::new(computer.clone(), chat_id.clone()));
         handoff.back = back;
         handoff.error = None;
         handoff.progress = Some(MoveProgress::at(MoveStage::Preparing));
@@ -701,7 +722,13 @@ impl ChatSurface {
                 // Where the chat is now, at once: the row it continues in
                 // replaces it in the same frame (no second row, no flash).
                 // Anything else is read again from the engine.
-                this.source().update(cx, |state, _| {
+                let Some(source) = this.source_for(&computer) else {
+                    this.chat.session_handoff.run = None;
+                    this.chat.session_handoff.progress = None;
+                    cx.notify();
+                    return;
+                };
+                source.update(cx, |state, _| {
                     let previous = state.chat_moved(&chat_id).cloned();
                     match done
                         .as_ref()
@@ -717,7 +744,7 @@ impl ChatSurface {
                 });
                 // The engine's record (account, times) replaces it.
                 this.chat.session_handoff.read = None;
-                this.reread_chat_move(&chat_id, cx);
+                this.reread_chat_move_on(&computer, &chat_id, cx);
                 let handoff = &mut this.chat.session_handoff;
                 handoff.run = None;
                 handoff.progress = None;
@@ -738,7 +765,19 @@ impl ChatSurface {
                                     let from = shell.moved_tab_key(&chat_id, cx);
                                     shell.replace_moved_tab(&from, tab);
                                 });
-                                this.show_front(front_conversation::Front::Chat(local), cx);
+                                // The chat that continues it is on the
+                                // computer the move started from.
+                                if this.computer_key() == computer {
+                                    this.show_front(front_conversation::Front::Chat(local), cx);
+                                } else {
+                                    let target = sidebar_model::ComputerRow {
+                                        computer: computer.clone(),
+                                        row: RowId::Chat(local),
+                                    };
+                                    this.defer_root(cx, move |shell, cx| {
+                                        shell.open_computer_chat(target, cx)
+                                    });
+                                }
                             }
                         } else if let Some(workspace) = done.workspace_id {
                             let (chat_id, tab) = (chat_id.clone(), RowId::cloud_key(&workspace));
@@ -801,11 +840,13 @@ impl ChatSurface {
             cx.notify();
             Some(chat)
         });
+        let computer = self.computer_key();
         let handoff = &mut self.chat.session_handoff;
         handoff.fixture_cloud = true;
         match variant {
             "stopping" => {
-                handoff.chat = selected;
+                handoff.chat =
+                    selected.map(|chat| crate::computers::ChatRef::new(computer.clone(), chat));
                 handoff.progress = Some(MoveProgress::at(MoveStage::Preparing));
                 handoff.run = Some(Task::ready(()));
             }

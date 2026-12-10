@@ -140,6 +140,11 @@ impl ChatSurface {
             .map(|remote| ChatSource::Remote(remote.source.clone()))
     }
 
+    /// Chat `chat` on the computer in front.
+    pub(super) fn chat_ref(&self, chat: &str) -> crate::computers::ChatRef {
+        crate::computers::ChatRef::new(self.computer_key(), chat)
+    }
+
     /// The chat in front with its computer, if a chat (not the canvas or a
     /// cloud conversation) is in front.
     pub(super) fn front_chat_ref(&self, cx: &App) -> Option<crate::computers::ChatRef> {
