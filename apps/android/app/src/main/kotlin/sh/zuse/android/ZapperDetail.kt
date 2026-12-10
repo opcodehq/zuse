@@ -577,6 +577,10 @@ private fun ReportRow(event: ZapperEvent, source: String, onMarkRead: (() -> Uni
             else -> Icons.Outlined.Info to MaterialTheme.colorScheme.onSurfaceVariant
         }
     Box {
+        SwipeActionsRow(
+            trailing =
+                listOfNotNull(onMarkRead?.let { SwipeAction("Mark as read", Icons.Outlined.Done, MaterialTheme.colorScheme.primary, it) })
+        ) {
         Row(
             Modifier.fillMaxWidth()
                 .combinedClickable(onClick = open, onLongClick = { if (onMarkRead != null) menu = true })
@@ -612,6 +616,7 @@ private fun ReportRow(event: ZapperEvent, source: String, onMarkRead: (() -> Uni
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
         }
+        }
         ZuseMenu(menu, { menu = false }) {
             if (onMarkRead != null) MenuItem("Mark as read", Icons.Outlined.Done, onClick = onMarkRead)
         }
@@ -637,25 +642,32 @@ private fun ThreadRow(
             rank == ZapperThreadRank.Idle && store.chats[worker.chatId]?.lastMessageAt == null -> "Hasn’t started yet"
             else -> rank.label
         }
+    val archive = { scope.launch { store.perform(ZapperAction.ArchiveWorker(worker.chatId), zapper, "Archive") }; Unit }
+    val stop = { scope.launch { store.perform(ZapperAction.StopWorker(worker.chatId), zapper, "Stop") }; Unit }
     Box {
-        ZapperRow(
-            title,
-            if (title == worker.objective) state else "$state · ${worker.objective}",
-            leading = { ZapperThreadMark(rank) },
-            onLongClick = { menu = true },
-            onClick = if (worker.queued) null else ({ openChat(worker.chatId, worker.objective) }),
-        )
+        SwipeActionsRow(
+            leading = listOf(SwipeAction("Message", Icons.AutoMirrored.Outlined.Reply, MaterialTheme.colorScheme.primary) { message(worker) }),
+            trailing =
+                listOf(
+                    SwipeAction("Archive", Icons.Outlined.Archive, Color.Gray, archive),
+                    SwipeAction("Stop", Icons.Outlined.Stop, ZapperTint.attention, stop),
+                ),
+        ) {
+            ZapperRow(
+                title,
+                if (title == worker.objective) state else "$state · ${worker.objective}",
+                leading = { ZapperThreadMark(rank) },
+                onLongClick = { menu = true },
+                onClick = if (worker.queued) null else ({ openChat(worker.chatId, worker.objective) }),
+            )
+        }
         ZuseMenu(menu, { menu = false }) {
             MenuItem("Message…", Icons.AutoMirrored.Outlined.Reply) { message(worker) }
-            MenuItem("Stop", Icons.Outlined.Stop) {
-                scope.launch { store.perform(ZapperAction.StopWorker(worker.chatId), zapper, "Stop") }
-            }
+            MenuItem("Stop", Icons.Outlined.Stop, onClick = stop)
             MenuItem("Release from Zapper", Icons.AutoMirrored.Outlined.Undo) {
                 scope.launch { store.perform(ZapperAction.ReleaseWorker(worker.chatId), zapper, "Release") }
             }
-            MenuItem("Archive", Icons.Outlined.Archive, destructive = true) {
-                scope.launch { store.perform(ZapperAction.ArchiveWorker(worker.chatId), zapper, "Archive") }
-            }
+            MenuItem("Archive", Icons.Outlined.Archive, destructive = true, onClick = archive)
         }
     }
 }
@@ -680,7 +692,7 @@ private fun LazyListScope.threads(
             ZapperGroup(
                 title = "Threads",
                 footer =
-                    "Up to ${zapper.config.maxConcurrentWorkers} run at once. Touch and hold a thread to message, stop, release or archive it.",
+                    "Up to ${zapper.config.maxConcurrentWorkers} run at once. Swipe or touch and hold a thread to message, stop, release or archive it.",
             ) {
                 ordered.forEachIndexed { index, worker ->
                     if (index > 0) ZapperDivider(48.dp)
