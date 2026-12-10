@@ -9,13 +9,6 @@ pub(super) struct Invitations {
     pub(super) error: Option<String>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Onboarding {
-    Choose,
-    Create,
-    Join,
-}
-
 impl TeamCard {
     pub(super) fn needs_team(&self) -> bool {
         self.selected_id().is_none() && self.workspaces_loaded && self.workspaces.is_empty()
@@ -153,94 +146,35 @@ impl TeamCard {
         })
     }
 
-    pub(super) fn onboarding_section(&self, cx: &mut Context<Self>) -> Div {
-        let selected = self.onboarding.unwrap_or(Onboarding::Choose);
-        let cards = kit::choice_cards(
-            [
-                (
-                    Onboarding::Create,
-                    "Create a team",
-                    "Start a workspace and invite people.",
-                ),
-                (
-                    Onboarding::Join,
-                    "Join a team",
-                    "Accept an invitation to a workspace.",
-                ),
-            ]
-            .into_iter()
-            .map(|(choice, title, detail)| kit::Choice {
-                title: title.into(),
-                detail: detail.into(),
-                selected: selected == choice,
-                locked: None,
-                action: Some(Box::new(cx.listener(move |card, _, _, cx| {
-                    card.onboarding = Some(choice);
-                    if choice == Onboarding::Join {
-                        card.refresh_invitations(cx);
-                    }
-                    cx.notify();
-                }))),
-            })
-            .collect(),
-        );
-        let body = div()
-            .flex()
-            .flex_col()
-            .child(div().p(px(kit::INSET)).child(cards));
-        let body = match selected {
-            Onboarding::Choose => body,
-            Onboarding::Create => body.child(
-                s::row(false)
-                    .flex_nowrap()
-                    .child(
-                        s::field()
-                            .border_color(s::card_border())
-                            .child(self.name.clone()),
-                    )
-                    .child(
-                        kit::primary_button(
-                            "workspace-create-confirm",
-                            "Create team",
-                            self.pending.is_none(),
-                        )
-                        .on_click(cx.listener(|card, _, _, cx| card.create_team(cx))),
-                    ),
-            ),
-            Onboarding::Join if !self.incoming.rows.is_empty() => {
-                body.child(self.invitation_rows(&cx.entity(), "onboarding"))
-            }
-            Onboarding::Join => {
-                let (title, detail) = if self.incoming.error.is_some() {
-                    ("Could not load invitations", "")
-                } else if !self.incoming.loaded {
-                    ("Loading invitations…", "")
-                } else {
-                    (
-                        "No invitations yet",
-                        "Ask a team admin to send an invite to your sign-in email.",
-                    )
-                };
-                let refresh = self.incoming.request.is_none().then(|| {
-                    kit::quiet_button("workspace-inbox-refresh", "Refresh")
-                        .on_click(cx.listener(|card, _, _, cx| card.refresh_invitations(cx)))
-                        .into_any_element()
-                });
-                body.child(kit::empty_state("automation-mail", title, detail, refresh))
-            }
-        };
-        let done = (!self.needs_team()).then(|| {
-            kit::quiet_button("workspace-onboarding-done", "Cancel")
-                .on_click(cx.listener(|card, _, _, cx| {
-                    card.onboarding = None;
-                    cx.notify();
-                }))
-                .into_any_element()
+    /// The workspace name field; Enter creates the workspace.
+    pub(super) fn name_input(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<TextInput>, Subscription) {
+        let input = cx.new(|cx| TextInput::new("Workspace name", window, cx));
+        let submit = cx.subscribe(&input, |card, _, _: &crate::input::Submitted, cx| {
+            card.create_team(cx)
         });
-        kit::section("Create or join a team", "", done, body)
+        (input, submit)
     }
 
-    fn create_team(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn open_create(&mut self, cx: &mut Context<Self>) {
+        self.switcher_open = false;
+        self.create_open = true;
+        self.error = None;
+        self.name.update(cx, |input, cx| input.focus(cx));
+        cx.notify();
+    }
+
+    pub(super) fn close_create(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.pending, Some((_, Kind::Create))) {
+            return;
+        }
+        self.create_open = false;
+        cx.notify();
+    }
+
+    pub(super) fn create_team(&mut self, cx: &mut Context<Self>) {
         if self.pending.is_some() {
             return;
         }
