@@ -88,7 +88,10 @@ pub(super) const READINESS_WINDOW_MS: i64 = 180_000;
 pub(super) const READINESS_TIMEOUT: &str = "runtime_repair_readiness_timeout";
 /// Whether an unfinished repair has outlived its readiness window.
 pub(super) fn readiness_timed_out(op: &Value, now: i64) -> Result<bool, ApiError> {
-    if matches!(op["phase"].as_str(), Some("ready" | "attention-required" | "failed")) {
+    if matches!(
+        op["phase"].as_str(),
+        Some("ready" | "attention-required" | "failed")
+    ) {
         return Ok(false);
     }
     Ok(now - op["run_started_at"].as_i64().ok_or_else(fenced)? > READINESS_WINDOW_MS)
@@ -338,7 +341,10 @@ impl RuntimeControl {
             return Err(ApiError::conflict("cloud_provider_identity_mismatch"));
         }
         self.worker_job_scope_access(job, "repair", now).await?;
-        if matches!(op["phase"].as_str(), Some("ready" | "attention-required" | "failed")) {
+        if matches!(
+            op["phase"].as_str(),
+            Some("ready" | "attention-required" | "failed")
+        ) {
             jobs::finish(&self.pool, job, "workspace", now).await?;
             return Ok(());
         }

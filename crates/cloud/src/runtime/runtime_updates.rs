@@ -886,7 +886,10 @@ mod tests {
         // newer version stays blocked behind it.
         let rebuild = release('b', "0.27.10+g05af06ad7e0c", 20);
         let both = vec![rebuild.clone(), newer[0].clone()];
-        assert_eq!(gate.target(pinned, Some(base.clone()), both.clone()), Some(rebuild));
+        assert_eq!(
+            gate.target(pinned, Some(base.clone()), both.clone()),
+            Some(rebuild)
+        );
         assert!(gate.blocks_newer(pinned, &both));
         // Nothing newer than what it runs: current, no recreation.
         let older = vec![release('d', "0.27.8", 5)];
@@ -903,7 +906,10 @@ mod tests {
         let pinned = Some((base.sha256.as_str(), &version, 10));
         let newer = vec![release('c', "0.28.0", 30)];
         assert!(!gate.blocks_newer(pinned, &newer));
-        assert_eq!(gate.target(pinned, Some(base.clone()), newer.clone()), Some(newer[0].clone()));
+        assert_eq!(
+            gate.target(pinned, Some(base.clone()), newer.clone()),
+            Some(newer[0].clone())
+        );
         // No managed base at all: also judged by nothing.
         assert!(!HarnessGate::of_base(None, None).blocks_newer(None, &newer));
     }

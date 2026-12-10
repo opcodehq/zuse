@@ -939,12 +939,32 @@ mod tests {
     fn the_repository_grant_is_reused_for_minutes_but_never_near_expiry() {
         let now = 1_000_000_000;
         let hour = now + 3_600_000;
-        assert!(fresh(&credential(hour, now - 60_000), REPOSITORY_REUSE_MS, now));
-        assert!(fresh(&credential(hour, now - 4 * 60_000), REPOSITORY_REUSE_MS, now));
-        assert!(!fresh(&credential(hour, now - 5 * 60_000), REPOSITORY_REUSE_MS, now));
+        assert!(fresh(
+            &credential(hour, now - 60_000),
+            REPOSITORY_REUSE_MS,
+            now
+        ));
+        assert!(fresh(
+            &credential(hour, now - 4 * 60_000),
+            REPOSITORY_REUSE_MS,
+            now
+        ));
+        assert!(!fresh(
+            &credential(hour, now - 5 * 60_000),
+            REPOSITORY_REUSE_MS,
+            now
+        ));
         // The 60 s expiry margin still wins over the reuse window.
-        assert!(!fresh(&credential(now + 60_000, now), REPOSITORY_REUSE_MS, now));
-        assert!(fresh(&credential(now + 61_000, now), REPOSITORY_REUSE_MS, now));
+        assert!(!fresh(
+            &credential(now + 60_000, now),
+            REPOSITORY_REUSE_MS,
+            now
+        ));
+        assert!(fresh(
+            &credential(now + 61_000, now),
+            REPOSITORY_REUSE_MS,
+            now
+        ));
     }
 
     #[test]

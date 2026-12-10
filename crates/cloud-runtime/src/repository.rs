@@ -444,16 +444,42 @@ mod tests {
             source_commit: None,
             repository_url: None,
         };
-        assert!(!already_prepared(&data, &checkout, "workspace", "storage", &plan));
+        assert!(!already_prepared(
+            &data,
+            &checkout,
+            "workspace",
+            "storage",
+            &plan
+        ));
         prepare(&data, &checkout, "workspace", "storage", &plan).unwrap();
-        assert!(already_prepared(&data, &checkout, "workspace", "storage", &plan));
-        assert!(!already_prepared(&data, &checkout, "other", "storage", &plan));
-        assert!(!already_prepared(&data, &checkout, "workspace", "other", &plan));
+        assert!(already_prepared(
+            &data,
+            &checkout,
+            "workspace",
+            "storage",
+            &plan
+        ));
+        assert!(!already_prepared(
+            &data, &checkout, "other", "storage", &plan
+        ));
+        assert!(!already_prepared(
+            &data,
+            &checkout,
+            "workspace",
+            "other",
+            &plan
+        ));
         let other = CheckoutPlan {
             branch: "cloud/other".into(),
             ..plan.clone()
         };
-        assert!(!already_prepared(&data, &checkout, "workspace", "storage", &other));
+        assert!(!already_prepared(
+            &data,
+            &checkout,
+            "workspace",
+            "storage",
+            &other
+        ));
     }
     #[test]
     fn conflicting_branch_is_not_reset() {

@@ -870,9 +870,10 @@ impl Room {
         // the destination detached or another runtime took over.
         let still_routed = !state.closed
             && state.peers.get(&to).is_some_and(|p| !p.detached)
-            && state.peers.get(id).is_some_and(|p| {
-                !p.grant.runtime || state.runtime.as_deref() == Some(id)
-            });
+            && state
+                .peers
+                .get(id)
+                .is_some_and(|p| !p.grant.runtime || state.runtime.as_deref() == Some(id));
         match reserved {
             Ok(Some((budget, slot))) if still_routed => slot.send(Buffered {
                 message,
