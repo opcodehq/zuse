@@ -2057,6 +2057,7 @@ impl CloudApi {
             | zuse_protocol::methods::CLOUD_AGENT_LOGIN
             | zuse_protocol::methods::CLOUD_AGENT_LOGIN_STATUS
             | zuse_protocol::methods::CLOUD_AGENT_LOGIN_CANCEL
+            | zuse_protocol::methods::CLOUD_AGENT_LOGIN_CODE
             | zuse_protocol::methods::CLOUD_AGENT_DISCONNECT
             | zuse_protocol::methods::CLOUD_PROJECT_ENVIRONMENT
             | zuse_protocol::methods::CLOUD_PROJECT_ENVIRONMENT_SAVE
@@ -2143,6 +2144,29 @@ impl CloudApi {
                             } else {
                                 reqwest::Method::GET
                             },
+                        )
+                        .await?
+                    }
+                    zuse_protocol::methods::CLOUD_AGENT_LOGIN_CODE => {
+                        let id = input["operationId"]
+                            .as_str()
+                            .filter(|s| !s.is_empty() && s.len() <= 200)
+                            .ok_or_else(|| anyhow::anyhow!("Choose a pending agent login."))?
+                            .to_owned();
+                        // Only the pasted code travels on; never logged.
+                        let request: zuse_protocol::cloud_connections::SubmitLoginCode =
+                            serde_json::from_value(json!({"code":input["code"]}))
+                                .map_err(|_| anyhow::anyhow!("Paste the code Google showed."))?;
+                        ensure!(
+                            request.normalized().is_some(),
+                            "Paste the code Google showed."
+                        );
+                        self.request_scoped(
+                            &token,
+                            &["v1", "cloud", "agents", "operations", &id, "code"],
+                            Some(serde_json::to_value(request)?),
+                            org.as_deref(),
+                            &[],
                         )
                         .await?
                     }
