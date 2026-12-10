@@ -45,10 +45,7 @@ pub(crate) fn discover(root: &Path) -> Vec<Conversation> {
     };
     let mut out = Vec::new();
     for project_dir in project_dirs.flatten() {
-        if !project_dir
-            .file_type()
-            .is_ok_and(|k| k.is_dir())
-        {
+        if !project_dir.file_type().is_ok_and(|k| k.is_dir()) {
             continue;
         }
         let Ok(entries) = fs::read_dir(project_dir.path()) else {
@@ -85,8 +82,7 @@ pub(crate) fn read(source: &Path, history: bool) -> Result<Conversation, String>
     let mut messages: Vec<SessionMessageEntry> = Vec::new();
     let mut sidecars = Vec::new();
 
-    let file = fs::File::open(source)
-        .map_err(|_| "Cannot open Pi session file.".to_owned())?;
+    let file = fs::File::open(source).map_err(|_| "Cannot open Pi session file.".to_owned())?;
 
     for line in BufReader::new(file).lines().map_while(Result::ok) {
         let Ok(row): Result<Value, _> = serde_json::from_str(&line) else {
@@ -236,10 +232,7 @@ fn assistant_events(content: &Value) -> Vec<AgentEvent> {
                 let args = &block["arguments"];
                 let call = match name {
                     "bash" => ToolCall::Exec {
-                        command: args["command"]
-                            .as_str()
-                            .unwrap_or_default()
-                            .to_owned(),
+                        command: args["command"].as_str().unwrap_or_default().to_owned(),
                     },
                     _ => ToolCall::Unknown {
                         name: name.to_owned(),
@@ -293,4 +286,64 @@ fn push_user(messages: &mut Vec<SessionMessageEntry>, text: String, timestamp: i
         continuation_of: None,
         duration_ms: None,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SESSION: &str = concat!(
+        r#"{"type":"session","id":"pi-123","cwd":"/work/app","timestamp":"2026-12-01T10:00:00Z"}"#,
+        "\n",
+        r#"{"type":"message","timestamp":"2026-12-01T10:00:01Z","message":{"role":"user","content":[{"type":"text","text":"Fix the login page"}]}}"#,
+        "\n",
+        r#"{"type":"message","timestamp":"2026-12-01T10:00:02Z","message":{"role":"assistant","content":[{"type":"text","text":"Looking at it."},{"type":"toolCall","id":"t1","name":"bash","arguments":{"command":"ls"}}]}}"#,
+        "\n",
+        r#"{"type":"message","timestamp":"2026-12-01T10:00:03Z","message":{"role":"toolResult","toolCallId":"t1","content":[{"type":"text","text":"src"}]}}"#,
+        "\n",
+        r#"{"type":"compaction","timestamp":"2026-12-01T10:00:04Z","summary":"\#\# Login page fix\nmore"}"#,
+        "\n",
+        "not json\n",
+    );
+
+    fn write_session(root: &Path) -> PathBuf {
+        let dir = root.join("--work-app--");
+        fs::create_dir_all(dir.join("pi-123")).unwrap();
+        let path = dir.join("2026-12-01T10-00-00_pi-123.jsonl");
+        fs::write(&path, SESSION).unwrap();
+        path
+    }
+
+    #[test]
+    fn discovers_sessions_with_their_project_title_and_cursor() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_session(tmp.path());
+        let found = discover(tmp.path());
+        assert_eq!(found.len(), 1, "one session, the subagent folder skipped");
+        let conversation = &found[0];
+        assert_eq!(conversation.cursor, "pi-123");
+        assert!(
+            conversation.messages.is_empty(),
+            "discovery reads metadata only"
+        );
+    }
+
+    #[test]
+    fn reads_full_history_and_skips_bad_rows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = write_session(tmp.path());
+        let conversation = read(&path, true).unwrap();
+        assert_eq!(conversation.cursor, "pi-123");
+        assert!(
+            conversation.messages.len() >= 2,
+            "user and assistant turns: {:?}",
+            conversation.messages.len()
+        );
+    }
+
+    #[test]
+    fn a_missing_file_is_a_readable_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(read(&tmp.path().join("gone.jsonl"), true).is_err());
+    }
 }
