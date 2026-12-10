@@ -269,10 +269,6 @@ private fun NativeMarkdown(text: String, reply: Boolean = false) {
                 movementMethod = LinkMovementMethod.getInstance()
             }
         },
-        onReset = { view ->
-            AsyncDrawableScheduler.unschedule(view)
-            view.text = ""
-        },
         update = { view ->
             view.setTextColor(color)
             view.setLinkTextColor(linkColor)
