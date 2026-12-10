@@ -59,16 +59,12 @@ class ModelChoiceTests {
         assertEquals("opus", choices.value(CloudChatChoices.Field.Model, "c", "sonnet"))
         // Set back on another device, it stays back.
         assertEquals(AccessLevel.ASK, choices.value(CloudChatChoices.Field.Sandbox, "c", AccessLevel.ASK))
-        // Settling only the agent leaves the permission pick alone.
-        val partial =
+        // A chat whose saved sandbox is missing from its config no longer has the one picked over.
+        val settled =
             CloudChatChoices()
                 .pick(CloudChatChoices.Field.Sandbox, AccessLevel.FULL, "c", AccessLevel.ASK)
-                .settle(
-                    "c",
-                    obj("harness" to "claude-code".json(), "model" to "sonnet".json()),
-                    only = listOf(CloudChatChoices.Field.Harness, CloudChatChoices.Field.Model),
-                )
-        assertEquals(AccessLevel.FULL, partial.value(CloudChatChoices.Field.Sandbox, "c", AccessLevel.ASK))
+                .settle("c", obj("harness" to "claude-code".json(), "model" to "sonnet".json()))
+        assertEquals(AccessLevel.ASK, settled.value(CloudChatChoices.Field.Sandbox, "c", AccessLevel.ASK))
     }
 
     @Test

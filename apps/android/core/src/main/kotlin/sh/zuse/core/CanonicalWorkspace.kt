@@ -508,8 +508,9 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
          * Top-level rows for the chat list: a session added to a chat shows inside that chat, so it
          * is left out wherever its chat is listed too.
          */
-        fun listed(chats: List<JsonElement>): List<JsonElement> {
+        fun listed(chats: List<JsonElement>, listingSessions: Boolean = false): List<JsonElement> {
             val top = chats.filter { it.text("parentChatId") == null && it.text("id") != null }
+            if (listingSessions) return top
             val known = top.mapNotNull { it.text("id") }.toSet()
             return top.filter { row -> row.text("threadId")?.let { it in known } != true }
         }

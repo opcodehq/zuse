@@ -9,9 +9,10 @@ import kotlinx.serialization.json.JsonElement
 import sh.zuse.core.*
 
 /**
- * One saved computer the app talks to: its connection, its lists and how it is doing. Every saved
- * computer has one, so they connect side by side and one that is off never holds up the others.
- * The workspace shows a chat through whichever one is in focus, over this same connection.
+ * One computer the app talks to, or one Zuse Cloud workspace: its connection, its lists and how it
+ * is doing. Every saved computer has one, so they connect side by side and one that is off never
+ * holds up the others; a cloud chat gets one while it is open. The workspace shows a chat through
+ * whichever one is in focus, over this same connection.
  *
  * [ConnectionOwner] makes every decision about opening, checking and replacing the connection;
  * this carries out its steps. Everything here runs on the main thread.
@@ -21,9 +22,18 @@ class ComputerConnection(
     target: Source,
     private val scope: CoroutineScope,
     /** Opens and verifies a connection, reporting the paired link's route as it changes. */
-    private val dial: suspend (target: Source, onRoute: (PairedRouteStatus) -> Unit) -> RpcClient,
+    private val dial: suspend (target: Source, dialing: Dialing) -> RpcClient,
     private val listener: Listener,
 ) {
+    /** How one attempt is made, and what it reports while it is under way. */
+    class Dialing(
+        /** A paused cloud computer is woken by this attempt. */
+        val wake: Boolean,
+        val onRoute: (PairedRouteStatus) -> Unit,
+        /** The attempt got somewhere, like a cloud computer reporting it is waking. */
+        val onProgress: () -> Unit,
+    )
+
     interface Listener {
         /** The projects or chats changed, or how the computer is doing. */
         fun changed(connection: ComputerConnection)
@@ -85,6 +95,19 @@ class ComputerConnection(
 
     var loading by mutableStateOf(false)
         private set
+
+    /** The chat rows as the computer last listed them, with each chat's saved settings. */
+    var chatRows: List<JsonElement> = emptyList()
+        private set
+
+    /**
+     * A cloud computer you asked to open is woken by its attempts until it connects; a reconnect
+     * to one you were already in never wakes a computer that went to sleep.
+     */
+    var wakesCloud = false
+
+    val isCloud: Boolean
+        get() = target is Source.Cloud
 
     /** The connection being opened or open. */
     private val current = MutableStateFlow<RpcClient?>(null)
@@ -200,15 +223,29 @@ class ComputerConnection(
         problem = null
         // Retrying keeps the quiet grace period running, so a computer that's off says so in time.
         movePhase(if (phase == Phase.Reconnecting) Phase.Reconnecting else Phase.Connecting)
-        val slow = (target as? Source.Device)?.device?.ssh != null
+        // A cloud computer may have to wake, and reaching a computer over SSH can include signing in.
+        val slow = isCloud || (target as? Source.Device)?.device?.ssh != null
         note { it.opening(ConnectionOwner.limit(slow), now()) }
         attemptJob =
             scope.launch {
                 try {
                     val opened =
-                        dial(target) { status ->
-                            scope.launch { if (attempt == this@ComputerConnection.attempt) updateRoute(status) }
-                        }
+                        dial(
+                            target,
+                            Dialing(
+                                wakesCloud,
+                                onRoute = { status ->
+                                    scope.launch { if (attempt == this@ComputerConnection.attempt) updateRoute(status) }
+                                },
+                                // Each state a waking cloud computer reports restarts the deadline: a
+                                // slow wake is progress, only silence is a stall.
+                                onProgress = {
+                                    scope.launch {
+                                        if (attempt == this@ComputerConnection.attempt) note { it.progressed(now()) }
+                                    }
+                                },
+                            ),
+                        )
                     if (attempt != this@ComputerConnection.attempt) {
                         opened.close()
                         return@launch
@@ -344,6 +381,7 @@ class ComputerConnection(
         when (next) {
             Phase.Connected,
             Phase.NotConnected -> {
+                if (next == Phase.Connected) wakesCloud = false
                 issueJob?.cancel()
                 issueJob = null
                 issue = false
@@ -405,6 +443,7 @@ class ComputerConnection(
             }
         if (current.value !== client) return
         publish(listed, sessions, emptyList())
+        Unit
     }
 
     /**
@@ -462,21 +501,29 @@ class ComputerConnection(
                     CanonicalRuntime.status(row, id, now)?.let { id to it }
                 }
                 .toMap()
-        val (stored, active) = CanonicalWorkspace.listed(rows).partition { it.flag("archived") }
+        // Every conversation on a cloud computer is a session of its one chat.
+        val (stored, active) =
+            CanonicalWorkspace.listed(rows, listingSessions = isCloud).partition { it.flag("archived") }
         val added = CanonicalWorkspace.addedSessions(rows)
+        // A chat's settings may change without changing how it lists, like its access level.
+        val changed = rows != chatRows || added != addedSessions
+        chatRows = rows
         if (added != addedSessions) addedSessions = added
-        publish(
-            CanonicalWorkspace.projects(spaces),
-            active.map { CanonicalWorkspace.session(it).copy(status = live[it.text("id")]) },
-            stored.map(CanonicalWorkspace::session),
-        )
+        val published =
+            publish(
+                CanonicalWorkspace.projects(spaces),
+                active.map { CanonicalWorkspace.session(it).copy(status = live[it.text("id")]) },
+                stored.map(CanonicalWorkspace::session),
+            )
+        if (!published && changed) listener.changed(this)
     }
 
-    private fun publish(projects: List<Project>, chats: List<Session>, archived: List<Session>) {
-        if (projects == this.projects && chats == this.chats && archived == this.archived) return
+    private fun publish(projects: List<Project>, chats: List<Session>, archived: List<Session>): Boolean {
+        if (projects == this.projects && chats == this.chats && archived == this.archived) return false
         this.projects = projects
         this.chats = chats
         this.archived = archived
         listener.changed(this)
+        return true
     }
 }

@@ -65,22 +65,11 @@ data class CloudChatChoices(private val picks: Map<String, Map<String, Pick>> = 
             .setting("modelOptions", obj())
     }
 
-    /**
-     * Forgets picks made over a setting the chat no longer has. Only the fields in [only] are
-     * checked, for callers that know just some of the chat's settings.
-     */
-    fun settle(
-        chat: String,
-        config: JsonElement,
-        only: Collection<Field> = Field.entries,
-    ): CloudChatChoices {
+    /** Forgets picks made over a setting the chat no longer has. */
+    fun settle(chat: String, config: JsonElement): CloudChatChoices {
         if (config !is JsonObject) return this
         val chosen = picks[chat] ?: return this
-        val checked = only.map { it.key }.toSet()
-        val kept =
-            chosen
-                .filter { (key, pick) -> key !in checked || pick.over == config.text(key).orEmpty() }
-                .toMutableMap()
+        val kept = chosen.filter { (key, pick) -> pick.over == config.text(key).orEmpty() }.toMutableMap()
         val agent = listOf(Field.Harness.key, Field.Model.key)
         if (agent.any { chosen[it] != null && kept[it] == null }) agent.forEach { kept.remove(it) }
         if (kept.size == chosen.size) return this
