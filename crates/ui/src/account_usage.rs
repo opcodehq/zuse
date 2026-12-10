@@ -264,6 +264,7 @@ impl AccountUsage {
                         cx.default_global::<AccountsSnapshotCache>()
                             .0
                             .insert(key, snapshot);
+                        crate::pickers::agent_accounts_changed(cx);
                     }
                     Ok(Err(_)) => usage.load(false, cx),
                     Err(err) => {

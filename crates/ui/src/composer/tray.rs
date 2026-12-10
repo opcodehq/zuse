@@ -2735,6 +2735,7 @@ impl Composer {
                 };
                 match result {
                     Ok(_) => {
+                        crate::pickers::agent_accounts_changed(cx);
                         if let Some(login) = this.tray.login.take()
                             && let Some(error_id) = login.error_id
                         {
@@ -2773,6 +2774,7 @@ impl Composer {
         let finished = match result {
             Ok(poll) => match poll.status {
                 AgentLoginStatus::Done => {
+                    crate::pickers::agent_accounts_changed(cx);
                     // Signed in: the auth failure is resolved, so the chat
                     // carries on without waiting for another send.
                     if let Some(login) = self.tray.login.take()

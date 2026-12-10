@@ -725,6 +725,9 @@ impl AccountsPage {
                             .0
                             .insert(key, snapshot.clone());
                         page.snapshot = Loadable::Ready(snapshot);
+                        if adopt_legacy {
+                            crate::pickers::agent_accounts_changed(cx);
+                        }
                     }
                     // A failed revalidation keeps the painted rows.
                     Err(err) if matches!(page.snapshot, Loadable::Ready(_)) => {
@@ -801,6 +804,7 @@ impl AccountsPage {
                             .insert(key, snapshot.clone());
                         page.snapshot = Loadable::Ready(snapshot);
                         page.account_rows.update(cx, |rows,cx| rows.finish(Ok(()),cx));
+                        crate::pickers::agent_accounts_changed(cx);
                     }
                     // An older engine's reply without the list: fetch it.
                     Ok(Err(_)) => {
@@ -977,6 +981,7 @@ impl AccountsPage {
                         page.login = None;
                         page.load(force_usage_for(LoadTrigger::PostLogin), cx);
                         note_sign_in(harness, page.target_device.clone(), cx);
+                        crate::pickers::agent_accounts_changed(cx);
                     }
                     Err(err) => {
                         flow.step = LoginStep::PasteCode {
@@ -1050,6 +1055,7 @@ impl AccountsPage {
                     self.login = None;
                     self.load(force_usage_for(LoadTrigger::PostLogin), cx);
                     note_sign_in(harness, self.target_device.clone(), cx);
+                    crate::pickers::agent_accounts_changed(cx);
                     true
                 }
                 AgentLoginStatus::Error => {
