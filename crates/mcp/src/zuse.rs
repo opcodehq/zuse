@@ -282,14 +282,15 @@ impl Zuse {
     }
 
     /// Mutating external tools cannot be retried after an uncertain transport failure.
+    /// A closed socket is dropped so the next call reconnects; this one is not replayed.
     pub async fn call_once(&self, method: &str, params: Value) -> anyhow::Result<Value> {
         let (method, params) = self.operation(method, params);
         let method = method.as_str();
-        self.client()
-            .await?
-            .call_scoped(method, params)
-            .await
-            .map_err(|e| anyhow!("{method}: {e}"))
+        let reply = self.client().await?.call_scoped(method, params).await;
+        if matches!(reply, Err(RpcError::Closed)) {
+            self.forget_client().await;
+        }
+        reply.map_err(|e| anyhow!("{method}: {e}"))
     }
 
     /// Open a watch stream (reconnecting once if the socket is gone).
@@ -813,6 +814,9 @@ mod delivery_tests {
         let zuse = Zuse::new(url, Origin::default());
         assert!(zuse.queue_message("chat", "one message").await.is_err());
         assert_eq!(accepted.load(Ordering::SeqCst), 1);
+        // A different message afterwards reconnects instead of failing on the dead socket.
+        assert!(zuse.queue_message("chat", "next message").await.is_err());
+        assert_eq!(accepted.load(Ordering::SeqCst), 2);
         server.abort();
     }
 }

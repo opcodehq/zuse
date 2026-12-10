@@ -475,14 +475,16 @@ computer's projects. The destination keeps a derived grant
 (`delegated:<grant id>`) and runs the call through its own `Scoped`, so the
 project, folder, approval and running-work checks happen where the work runs,
 and chats it starts there are bound to the derived grant. Their agents therefore
-get the same restricted tools as agents on the entry point. A derived grant
-cannot delegate again, and the destination refuses a `DelegatedMcpRequest` that
+get the same restricted tools as agents on the entry point. Creating a chat there
+waits up to five seconds for its row to sync, so follow-up tools can find it. A
+derived grant cannot delegate again, and the destination refuses a `DelegatedMcpRequest` that
 names another computer. The method is guest-blocked and absent from the control
 method list; it only ever narrows what an account-route caller could already do.
 
-Revoking a grant records a pending revocation for each other computer it
-reaches, deletes the grant, then delivers the revocations. A computer that does
-not answer gets its pending revocations before any later delegated call to it.
+Revoking a grant records a pending revocation for every other computer that
+holds one of its projects, whether or not it is reachable, deletes the grant,
+then delivers the revocations. A computer that does not answer gets them when
+its heartbeats return and before any later delegated call to it.
 The destination keeps a tombstone, so a call already in flight cannot recreate
 the derived grant. Revocation does not undo accepted work.
 

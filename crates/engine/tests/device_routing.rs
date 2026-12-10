@@ -401,6 +401,29 @@ async fn an_external_connection_runs_granted_work_on_another_computer_of_the_acc
     )
     .await;
     assert!(refused.is_err() || refused.unwrap()["isError"] == true);
+    // Stands in for account sync: the host's chats reach the entry computer's list.
+    let mirror = {
+        let (from, to) = (host.workspace.clone(), entry.workspace.clone());
+        tokio::spawn(async move {
+            let mut chats = from.watch_chats();
+            loop {
+                for chat in chats.borrow_and_update().clone() {
+                    if to.chat(&chat.id).ok().flatten().is_none() {
+                        let _ = to.create_chat(
+                            &chat.id,
+                            chat.space_id.as_deref(),
+                            Some(&chat.device_id),
+                            None,
+                            None,
+                        );
+                    }
+                }
+                if chats.changed().await.is_err() {
+                    return;
+                }
+            }
+        })
+    };
     let created = mcp_tool(
         &client,
         token,
@@ -429,10 +452,6 @@ async fn an_external_connection_runs_granted_work_on_another_computer_of_the_acc
     );
     let chat = host.workspace.read_chats().unwrap().remove(0);
     assert_eq!(chat.device_id, "mcp-host");
-    entry
-        .workspace
-        .create_chat(&chat.id, Some("shared"), Some("mcp-host"), None, None)
-        .unwrap();
     let transcript = tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             let read = mcp_tool(&client, token, "read_chat", json!({"chat":chat.id}))
@@ -475,6 +494,7 @@ async fn an_external_connection_runs_granted_work_on_another_computer_of_the_acc
         )
         .await;
     assert!(late.is_err());
+    mirror.abort();
     entry.shutdown().await;
     host.shutdown().await;
 }

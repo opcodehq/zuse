@@ -35,24 +35,28 @@ impl EngineRpc {
             .cloned()
             .collect()
     }
+    /// Every other computer that may hold a copy, reachable right now or not.
     pub(super) fn remote_computers(&self, grant: &Grant) -> BTreeSet<String> {
         grant
             .projects
             .iter()
             .filter_map(|id| self.workspace.space(id).ok().flatten())
             .map(|space| space.device_id)
-            .filter(|device| device != self.doc_host.device_id() && self.reaches(device))
+            .filter(|device| device != self.doc_host.device_id())
             .collect()
     }
-    /// Unreachable computers keep their revocation until the next call to them.
+    /// A computer that does not answer keeps its revocations until it is back.
     pub(super) async fn deliver_revocations(&self, computers: &BTreeSet<String>) {
-        let Some(access) = &self.mcp_access else {
+        let (Some(access), Some(links)) = (&self.mcp_access, &self.links) else {
             return;
         };
         futures::stream::iter(computers)
             .for_each_concurrent(4, |computer| async move {
-                let _ = tokio::time::timeout(Duration::from_secs(5), access.flush(self, computer))
-                    .await;
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    access.deliver_pending(links, computer),
+                )
+                .await;
             })
             .await;
     }
@@ -145,7 +149,25 @@ impl EngineRpc {
 }
 
 impl Access {
-    async fn flush(&self, engine: &EngineRpc, computer: &str) -> Result<(), RpcError> {
+    pub(crate) fn has_pending(&self, computer: &str) -> bool {
+        self.db.lock().is_ok_and(|db| {
+            db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pending_revocations WHERE computer=?1)",
+                [computer],
+                |r| r.get(0),
+            )
+            .unwrap_or(false)
+        })
+    }
+    pub(crate) async fn deliver_pending(
+        &self,
+        links: &Arc<zuse_rpc::LinkCache>,
+        computer: &str,
+    ) -> Result<(), RpcError> {
+        if !self.has_pending(computer) {
+            return Ok(());
+        }
+        let client = links.client(computer).await?;
         let grants = {
             let db = self.db.lock().map_err(|_| denied())?;
             let mut statement = db
@@ -158,9 +180,8 @@ impl Access {
                 .map_err(failure)?
         };
         for id in grants {
-            engine
-                .forward(
-                    computer,
+            client
+                .call(
                     methods::DELEGATED_MCP_REQUEST,
                     json!({"targetDeviceId":computer,"action":"revoke","grantId":id}),
                 )
@@ -220,7 +241,8 @@ impl Scoped {
         if self.grant.id.starts_with(DELEGATED) || projects.is_empty() {
             return Err(denied());
         }
-        self.access.flush(&self.engine, target).await?;
+        let links = self.engine.links.as_ref().ok_or_else(denied)?;
+        self.access.deliver_pending(links, target).await?;
         let created = (method == methods::MUTATE && params["op"] == "createChat")
             .then(|| params["chatId"].as_str().map(str::to_owned))
             .flatten();
@@ -247,11 +269,20 @@ impl Scoped {
             )
             .await?;
         if let Some(chat) = created {
-            let mut chats = self.access.remote_chats.lock().map_err(|_| denied())?;
-            if chats.len() >= 1024 {
-                chats.clear();
+            {
+                let mut chats = self.access.remote_chats.lock().map_err(|_| denied())?;
+                if chats.len() >= 1024 {
+                    chats.clear();
+                }
+                chats.insert(chat.clone(), target.to_owned());
             }
-            chats.insert(chat, target.to_owned());
+            // Follow-up tools find chats in the synced list, so give its row a moment to arrive.
+            let mut rows = self.engine.workspace.watch_chats();
+            let _ = tokio::time::timeout(
+                Duration::from_secs(5),
+                rows.wait_for(|rows| rows.iter().any(|row| row.id == chat)),
+            )
+            .await;
         }
         Ok(reply)
     }

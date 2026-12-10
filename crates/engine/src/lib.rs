@@ -1602,9 +1602,23 @@ impl Engine {
             }));
             let links = zuse_rpc::LinkCache::new(link_config);
             let links_for_presence = links.clone();
+            let mcp_access = core.mcp_access.clone();
             core.workspace
                 .set_peer_alive_hook(Arc::new(move |device_id: &str| {
                     links_for_presence.reset_cooldown(device_id);
+                    // Revocations it missed while away reach it before anything else.
+                    if mcp_access.has_pending(device_id)
+                        && let Ok(runtime) = tokio::runtime::Handle::try_current()
+                    {
+                        let (access, links, device) = (
+                            mcp_access.clone(),
+                            links_for_presence.clone(),
+                            device_id.to_owned(),
+                        );
+                        runtime.spawn(async move {
+                            let _ = access.deliver_pending(&links, &device).await;
+                        });
+                    }
                 }));
             core.set_links(links);
             core.start_host_relay(&edge.url)

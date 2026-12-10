@@ -87,7 +87,24 @@ fn unauthorized(origin: &str) -> Response {
     );
     response
 }
+/// The runtime host serves only calls bound to the workspace in front, as the
+/// app's own clients are; a plain engine reports no binding and needs none.
+async fn bound(service: &dyn RpcService, mut params: Value) -> Value {
+    if let Ok(zuse_rpc::RpcReply::Value(info)) = service
+        .handle(zuse_rpc::methods::ENGINE_INFO, json!({}))
+        .await
+        && let Some(binding) = info["capabilities"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find_map(|value| value.as_str()?.strip_prefix("workspace-runtime-binding:"))
+    {
+        params["_zuseProfile"] = json!(binding);
+    }
+    params
+}
 async fn call(server: &BrowserServer, method: &str, params: Value) -> Result<Value, StatusCode> {
+    let params = bound(server.service.as_ref(), params).await;
     match server.service.handle(method, params).await {
         Ok(zuse_rpc::RpcReply::Value(value)) => Ok(value),
         Err(zuse_rpc::RpcError::Capability(_)) => Err(StatusCode::UNAUTHORIZED),
@@ -169,11 +186,18 @@ async fn request(
         }
         let task = server.connections.spawn(async move {
             let _ = ready.await;
+            let params = bound(
+                service.as_ref(),
+                json!({"token":token,"resource":resource,"request":input}),
+            )
+            .await;
             let reply = tokio::select! {
-                reply = service.handle("ExternalMcpRequest", json!({"token":token,"resource":resource,"request":input})) => reply,
+                reply = service.handle("ExternalMcpRequest", params) => reply,
                 _ = shutdown.cancelled() => Err(zuse_rpc::RpcError::Closed),
             };
-            if let Ok(mut running) = requests.running.lock() { running.remove(&task_key); }
+            if let Ok(mut running) = requests.running.lock() {
+                running.remove(&task_key);
+            }
             reply
         });
         running.insert(key, task.abort_handle());
@@ -476,5 +500,50 @@ async fn manage(
     {
         Ok(_) => Redirect::to("/mcp/connect").into_response(),
         Err(status) => status.into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+    use zuse_rpc::{RpcError, RpcReply};
+
+    /// Answers like the runtime host: unbound calls are refused.
+    struct WorkspaceHost;
+    #[async_trait::async_trait]
+    impl RpcService for WorkspaceHost {
+        async fn handle(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
+            if method == zuse_rpc::methods::ENGINE_INFO {
+                return RpcReply::value(
+                    &json!({"capabilities":["workspace-runtime-binding:front"]}),
+                );
+            }
+            if params["_zuseProfile"] != "front" {
+                return Err(RpcError::Failed("Workspace changed".into()));
+            }
+            RpcReply::value(&json!({"client_id":"app"}))
+        }
+    }
+
+    #[tokio::test]
+    async fn oauth_registration_reaches_the_workspace_in_front() {
+        let app = BrowserServer::new(Arc::new(WorkspaceHost), "a".repeat(64), None)
+            .unwrap()
+            .router(std::path::PathBuf::from("missing-fixture-assets"));
+        let request = Request::builder()
+            .method("POST")
+            .uri("/mcp/oauth/register")
+            .header("host", "localhost:27656")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"client_name":"App","redirect_uris":["http://127.0.0.1:1/cb"]}).to_string(),
+            ))
+            .unwrap();
+        assert_eq!(
+            app.oneshot(request).await.unwrap().status(),
+            StatusCode::CREATED
+        );
     }
 }

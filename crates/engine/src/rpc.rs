@@ -2476,6 +2476,22 @@ impl Drop for WorkspaceSelectionPause {
 #[async_trait]
 impl RpcService for EngineRpc {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        let external_mcp = matches!(
+            method,
+            methods::DELEGATED_MCP_REQUEST
+                | mcp_access::REQUEST
+                | mcp_access::MANAGE
+                | "ExternalMcpOperation"
+                | "ExternalMcpOAuth"
+        );
+        // Revoking stays available after losing workspace membership.
+        if external_mcp
+            && !(method == mcp_access::MANAGE
+                && matches!(params["action"].as_str(), Some("list" | "revoke")))
+        {
+            self.check_workspace_account_profile()?;
+            self.check_workspace_membership().await?;
+        }
         if method == methods::DELEGATED_MCP_REQUEST {
             if params["targetDeviceId"]
                 .as_str()

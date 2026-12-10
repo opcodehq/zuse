@@ -57,43 +57,6 @@ impl Access {
             remote_chats: Arc::default(),
         })
     }
-    fn issue(
-        &self,
-        name: String,
-        projects: BTreeSet<String>,
-        execute: bool,
-        resource: Option<String>,
-    ) -> Result<Value> {
-        ensure!(
-            !name.trim().is_empty() && name.len() <= 100,
-            "Connection name must contain 1 to 100 bytes"
-        );
-        ensure!(
-            !projects.is_empty() && projects.len() <= 200,
-            "Select at least one project, up to 200"
-        );
-        let token = format!(
-            "{}{}",
-            uuid::Uuid::new_v4().simple(),
-            uuid::Uuid::new_v4().simple()
-        );
-        let grant = Grant {
-            id: uuid::Uuid::new_v4().to_string(),
-            name,
-            projects,
-            execute,
-            expires_at: now() + MAX_AGE,
-            resource,
-        };
-        self.db
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Connection storage unavailable"))?
-            .execute(
-                "INSERT INTO grants VALUES (?1, ?2, ?3)",
-                params![grant.id, hash(&token), serde_json::to_string(&grant)?],
-            )?;
-        Ok(json!({"connection":grant,"token":token,"expiresIn":MAX_AGE}))
-    }
     fn get(&self, token: &str) -> Result<Grant> {
         ensure!(token.len() == 64, "Invalid external connection");
         let value: Option<String> = self
@@ -149,6 +112,41 @@ impl Access {
         self.changed.send_modify(|n| *n = n.wrapping_add(1));
         Ok(())
     }
+}
+/// Stores a new connection inside the caller's transaction or connection.
+fn issue_in(
+    db: &Connection,
+    name: String,
+    projects: BTreeSet<String>,
+    execute: bool,
+    resource: Option<String>,
+) -> Result<Value> {
+    ensure!(
+        !name.trim().is_empty() && name.len() <= 100,
+        "Connection name must contain 1 to 100 bytes"
+    );
+    ensure!(
+        !projects.is_empty() && projects.len() <= 200,
+        "Select at least one project, up to 200"
+    );
+    let token = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    let grant = Grant {
+        id: uuid::Uuid::new_v4().to_string(),
+        name,
+        projects,
+        execute,
+        expires_at: now() + MAX_AGE,
+        resource,
+    };
+    db.execute(
+        "INSERT INTO grants VALUES (?1, ?2, ?3)",
+        params![grant.id, hash(&token), serde_json::to_string(&grant)?],
+    )?;
+    Ok(json!({"connection":grant,"token":token,"expiresIn":MAX_AGE}))
 }
 fn hash(token: &str) -> String {
     format!("{:x}", Sha256::digest(token.as_bytes()))
@@ -440,6 +438,14 @@ impl Scoped {
             methods::WATCH_DOC_MESSAGES => {
                 self.chat(params["chatId"].as_str().ok_or_else(denied)?)?;
             }
+            // A saved tool output is named `<chat>/<part>`; only granted chats' outputs.
+            methods::FETCH_TOOL_BLOB => {
+                let (chat, _) = params["blobRef"]
+                    .as_str()
+                    .and_then(|reference| reference.split_once('/'))
+                    .ok_or_else(denied)?;
+                self.chat(chat)?;
+            }
             methods::MUTATE => {
                 if !self.grant.execute {
                     return Err(denied());
@@ -529,9 +535,12 @@ impl Scoped {
                 {
                     return Err(denied());
                 }
-                self.access
-                    .bind(&chat.id, &self.grant.id)
-                    .map_err(failure)?;
+                // A stop starts no work, so it never claims the conversation.
+                if !interrupt {
+                    self.access
+                        .bind(&chat.id, &self.grant.id)
+                        .map_err(failure)?;
+                }
                 params["automated"] = json!(true);
             }
             _ => return Err(denied()),
@@ -828,7 +837,7 @@ impl Access {
                     .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b)),
             "Invalid verifier"
         );
-        let code: Code = {
+        let (execute, issued) = {
             let mut db = self
                 .db
                 .lock()
@@ -853,12 +862,19 @@ impl Access {
                 "DELETE FROM oauth_codes WHERE hash=?1",
                 [hash(field("code")?)],
             )?;
+            // The code is spent only if the connection is stored with it.
+            let issued = issue_in(
+                &tx,
+                code.name,
+                code.projects,
+                code.execute,
+                Some(code.resource),
+            )?;
             tx.commit()?;
-            code
+            (code.execute, issued)
         };
-        let issued = self.issue(code.name, code.projects, code.execute, Some(code.resource))?;
         Ok(
-            json!({"access_token":issued["token"],"token_type":"Bearer","expires_in":MAX_AGE,"scope":if code.execute {"read execute"}else{"read"}}),
+            json!({"access_token":issued["token"],"token_type":"Bearer","expires_in":MAX_AGE,"scope":if execute {"read execute"}else{"read"}}),
         )
     }
 }
@@ -1065,14 +1081,14 @@ mod tests {
     fn scoped(core: &EngineCore, execute: bool) -> Scoped {
         let engine = core.rpc_service().as_ref().clone();
         let access = engine.mcp_access.as_ref().unwrap().clone();
-        let issued = access
-            .issue(
-                "Test app".into(),
-                BTreeSet::from(["allowed".into()]),
-                execute,
-                None,
-            )
-            .unwrap();
+        let issued = issue_in(
+            &access.db.lock().unwrap(),
+            "Test app".into(),
+            BTreeSet::from(["allowed".into()]),
+            execute,
+            None,
+        )
+        .unwrap();
         let token = issued["token"].as_str().unwrap().to_owned();
         let grant = access.get(&token).unwrap();
         Scoped {
@@ -1140,6 +1156,20 @@ mod tests {
         let RpcReply::Value(read) = scoped.engine.external_mcp(json!({"token":scoped.token,"request":{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_chat","arguments":{"chat":"visible-chat"}}}})).await.unwrap() else { panic!() };
         assert_ne!(read["result"]["isError"], true, "{read}");
         assert!(scoped.engine.external_mcp(json!({"token":scoped.token,"request":{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"respond_to_input","arguments":{"chat":"visible-chat"}}}})).await.is_err());
+        // Saved tool output is readable for granted chats only.
+        let blob = |chat: &str| json!({"blobRef":format!("{chat}/part"),"offset":0});
+        assert!(matches!(
+            scoped
+                .handle(methods::FETCH_TOOL_BLOB, blob("hidden-chat"))
+                .await,
+            Err(RpcError::Capability(_))
+        ));
+        assert!(!matches!(
+            scoped
+                .handle(methods::FETCH_TOOL_BLOB, blob("visible-chat"))
+                .await,
+            Err(RpcError::Capability(_))
+        ));
         core.shutdown().await;
     }
 
@@ -1147,6 +1177,15 @@ mod tests {
     async fn execution_connection_cannot_escape_its_project_or_raise_permissions() {
         let (dir, core) = fixture().await;
         let scoped = scoped(&core, true);
+        // Stopping the owner's conversation does not put it under this connection.
+        scoped
+            .handle(
+                methods::QUEUE_COMMAND,
+                json!({"chatId":"visible-chat","command":{"kind":"interrupt"}}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(scoped.access.bound_grant("visible-chat").unwrap(), None);
         let config =
             json!({"harness":"mock","model":null,"reasoning":null,"sandbox":"workspace-write"});
         let valid = json!({"op":"createChat","chatId":"new-chat","deviceId":core.device_id,"spaceId":"allowed","config":config});
