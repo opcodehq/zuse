@@ -456,6 +456,13 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     private suspend fun clearAccount() {
         if (source is Source.Cloud || source is Source.Computer) disconnect()
         val identity = account.identity
+        // The account's chats as kept on this phone, as iPhone erases its archives on signing out.
+        // Launch intents stay, and so do directly paired computers' chats.
+        val conversations: (String) -> Boolean = { record ->
+            (record.startsWith("archive:") || record.startsWith("history:") || record.startsWith("last-session:")) &&
+                record.contains(identity.substringBeforeLast('|') + "|")
+        }
+        val legacyConversations = accountLegacyRecords().filter(conversations)
         account.signOut()
         hydratedCatalog = null
         startedSessions.clear()
@@ -471,7 +478,12 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         cloudRequestsBusy.clear()
         cloudPoll?.cancel()
         computers.clear()
+        // Nothing of the account stays connected or listed.
+        cloudConnections.values.forEach { it.close() }
+        cloudConnections.clear()
+        syncConnections()
         AccountPictures.clear(app)
+        vault.wipeAccount(conversations, legacyConversations)
     }
 
     var deletingAccount by mutableStateOf(false)
