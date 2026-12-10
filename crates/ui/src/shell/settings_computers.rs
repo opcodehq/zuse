@@ -1,7 +1,7 @@
 //! Settings that live on a computer (its providers and agent updates,
 //! accounts, plugins and archived chats) name the computer they edit. With
-//! more than one computer, one "Settings for" selector at the top of
-//! Settings chooses it for every such page. It starts on the computer of the
+//! more than one computer, one "Settings for" selector at the end of each
+//! such page's title line chooses it for all of them. It starts on the computer of the
 //! chat in front when that one is connected (else this computer) each time
 //! Settings opens. "All
 //! computers" is an explicit edit of every connected computer, while offline
@@ -170,9 +170,10 @@ impl Shell {
     /// In place of a computer page that cannot show: its computer is offline,
     /// or "All computers" is picked for a page edited one at a time.
     pub(super) fn render_settings_scope_note(
-        &self,
+        &mut self,
         section: SettingsSection,
-        cx: &App,
+        window: &Window,
+        cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let theme = Theme::of(cx).for_settings_surface();
         let (title, body) = match self.settings_scope(section, cx) {
@@ -184,10 +185,13 @@ impl Shell {
             ),
             Scope::PickOne => (
                 "Pick one computer".to_owned(),
-                "These settings are kept on each computer separately. Choose one in Settings for."
+                "These settings are kept on each computer separately. Choose one beside the title."
                     .to_owned(),
             ),
         };
+        // The page keeps its title line, selector included, so another
+        // computer is one click away.
+        let picker = self.render_settings_computer_picker(section, cx);
         Some(
             div()
                 .id("settings-scope-note")
@@ -195,20 +199,40 @@ impl Shell {
                 .size_full()
                 .flex()
                 .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(6.))
                 .child(
-                    div()
-                        .text_size(crate::typography::text_sm())
-                        .text_color(theme.text)
-                        .child(title),
+                    settings::widgets::settings_page_column(window)
+                        .flex_none()
+                        .pb(px(0.))
+                        .child(settings::widgets::section_title_full(
+                            &theme,
+                            section.label(),
+                            None,
+                            "",
+                            None,
+                            picker,
+                        )),
                 )
                 .child(
                     div()
-                        .text_size(crate::typography::text_xs())
-                        .text_color(theme.text_muted)
-                        .child(body),
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .text_size(crate::typography::text_sm())
+                                .text_color(theme.text)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(crate::typography::text_xs())
+                                .text_color(theme.text_muted)
+                                .child(body),
+                        ),
                 )
                 .into_any_element(),
         )
@@ -342,12 +366,13 @@ impl Shell {
         }
     }
 
-    /// The one "Settings for" selector, at the top of every page whose values
-    /// live on a computer, once there is more than one computer.
+    /// The one "Settings for" selector, ending the title line of every page
+    /// whose values live on a computer, once there is more than one
+    /// computer: a quiet pill (computer glyph, the picked name, a chevron)
+    /// named by its tooltip rather than a label.
     pub(super) fn render_settings_computer_picker(
         &mut self,
         section: SettingsSection,
-        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         // App preferences live on this device: no scope shows on them.
@@ -373,6 +398,9 @@ impl Shell {
             &theme,
             |this: &mut Shell| &mut this.settings_computer_select,
         )
+        .quiet()
+        .trigger_icon(icons::LAPTOP)
+        .menu_width(240.)
         .options(
             options.into_iter().map(|(target, label, online)| {
                 let option = settings::widgets::SelectOption::new(label);
@@ -384,38 +412,43 @@ impl Shell {
             }),
             selected,
         )
-        .width(240.)
         .on_select(move |this, index, _, cx| {
             if let Some(target) = targets.get(index) {
                 this.settings_target = target.clone();
                 cx.notify();
             }
         })
-        .render(&self.settings_computer_select, cx);
-        // Sits on the page's own column, just above its title.
-        let padding = settings::widgets::page_padding(window);
+        .render(&self.settings_computer_select, cx)
+        .tooltip(settings::widgets::text_tooltip("Settings for"));
         Some(
             div()
                 .id("settings-computer-picker")
                 .debug_selector(|| "settings-computer-picker".into())
                 .flex_none()
-                .w_full()
-                .max_w(px(768. + 2. * padding))
-                .mx_auto()
-                .px(px(padding))
-                .pt(px(Theme::TITLEBAR_HEIGHT))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .text_size(crate::typography::text_xs())
-                        .text_color(theme.text_muted)
-                        .child("Settings for"),
-                )
                 .child(select)
                 .into_any_element(),
         )
+    }
+
+    /// Publish the selector to the pages that render their own header (see
+    /// [`settings::widgets::title_trailing`]). It follows the open section,
+    /// so it shows nothing outside Settings or on app preferences.
+    pub(super) fn publish_settings_computer_picker(&self, cx: &mut Context<Self>) {
+        let shell = cx.weak_entity();
+        settings::widgets::set_title_trailing(
+            Some(std::rc::Rc::new(move |cx: &mut App| {
+                shell
+                    .update(cx, |shell, cx| match shell.route {
+                        Route::Settings(section) => {
+                            shell.render_settings_computer_picker(section.canonical(), cx)
+                        }
+                        _ => None,
+                    })
+                    .ok()
+                    .flatten()
+            })),
+            cx,
+        );
     }
 }
 

@@ -2299,7 +2299,7 @@ impl Render for AccountsPage {
                     .track_scroll(&self.scroll.scroll)
                     .child(
                         widgets::settings_page_column(window)
-                            .child(widgets::section_title_with_action(
+                            .child(widgets::section_title_full(
                                 &theme,
                                 "Accounts",
                                 account_count,
@@ -2336,6 +2336,7 @@ impl Render for AccountsPage {
                                     )
                                     .into_any_element(),
                                 ),
+                                widgets::title_trailing(cx),
                             ))
                             .child(
                                 widgets::section_stack()

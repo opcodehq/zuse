@@ -1685,10 +1685,13 @@ impl Render for ArchivedPage {
                         .track_scroll(&self.scroll.scroll)
                         .child(
                             widgets::settings_page_column(window)
-                                .child(widgets::section_title(
+                                .child(widgets::section_title_full(
                                     &theme,
                                     "Archived chats",
+                                    None,
                                     "Find archived chats and restore the ones you want to keep using.",
+                                    None,
+                                    widgets::title_trailing(cx),
                                 ))
                                 .child(widgets::section_stack()
                                     .child(div().flex().flex_wrap().items_center()

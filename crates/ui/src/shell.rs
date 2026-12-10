@@ -7717,7 +7717,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if Self::settings_live_on_computer(section)
-            && let Some(note) = self.render_settings_scope_note(section, cx)
+            && let Some(note) = self.render_settings_scope_note(section, window, cx)
         {
             return note;
         }
@@ -7756,6 +7756,8 @@ impl Shell {
             }
 
             SettingsSection::Plugins => {
+                // Rendered inside the shell, so it builds the selector itself.
+                let picker = self.render_settings_computer_picker(section, cx);
                 let card = self.computer_plugins_card(cx);
                 let theme = Theme::of(cx).for_settings_surface();
                 div()
@@ -7764,10 +7766,13 @@ impl Shell {
                     .overflow_y_scroll()
                     .child(
                         settings::widgets::settings_page_column(window)
-                            .child(settings::widgets::section_title(
+                            .child(settings::widgets::section_title_full(
                                 &theme,
                                 "Plugins & MCP",
+                                None,
                                 "Turn plugins and MCP servers on or off for your agents, or import the ones already on this computer.",
+                                None,
+                                picker,
                             ))
                             .child(settings::widgets::section_stack().child(card)),
                     )
@@ -10313,19 +10318,10 @@ impl Shell {
         };
         settings::widgets::set_sidebar_width(sidebar_width, cx);
         let nav = self.render_settings_nav(section, &theme, window, cx);
-        // Settings that live on a computer say which one they edit.
-        let picker = self.render_settings_computer_picker(section, window, cx);
+        // Settings that live on a computer say which one they edit, at the
+        // end of each page's title line.
+        self.publish_settings_computer_picker(cx);
         let outlet = self.settings_outlet(section, window, cx);
-        let outlet = match picker {
-            Some(picker) => div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .child(picker)
-                .child(div().flex_1().min_h_0().child(outlet))
-                .into_any_element(),
-            None => outlet,
-        };
         let back = div()
             .id("settings-back")
             .debug_selector(|| "settings-back".into())
