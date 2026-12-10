@@ -109,6 +109,8 @@ pub mod rpc;
 pub mod run_journal;
 mod secret_broker;
 pub mod sessions;
+#[cfg(test)]
+mod signed_in_execution_tests;
 pub mod slack_links;
 pub mod source_control;
 mod source_control_refresh;
@@ -629,14 +631,24 @@ impl EngineCore {
         }
         let account_for_watch = account.clone();
         sessions.stop_on_account_change(account_for_watch.watch());
+        let execution_agent_accounts = agent_accounts.clone();
         sessions.set_execution_admission(Arc::new(move |harness| {
-            let account=execution_account.clone();let root=execution_root.clone();let workspace=execution_workspace.clone();let authority=execution_authority.clone();
+            let account=execution_account.clone();let root=execution_root.clone();let workspace=execution_workspace.clone();let authority=execution_authority.clone();let agent_accounts=execution_agent_accounts.clone();
             Box::pin(async move {
                 let Some(user)=account.status().user else { return Ok(tokio_util::sync::CancellationToken::new()); };
                 let lifetime=account.session_cancellation();
                 if harness!=HarnessId::Zuse {
-                    let owner=std::fs::read_to_string(root.join("legacy-agent-account-owner.json")).ok().and_then(|text|serde_json::from_str::<String>(&text).ok());
-                    if owner.as_deref()!=Some(user.id.as_str()) { return Err(EngineError::Other("Import device credentials explicitly before running a legacy CLI while signed in. You can use Zuse's personal model connections without importing.".into())); }
+                    let owner_path=root.join("legacy-agent-account-owner.json");
+                    let read_owner=||std::fs::read_to_string(&owner_path).ok().and_then(|text|serde_json::from_str::<String>(&text).ok());
+                    // This computer's agent logins that no account has claimed
+                    // yet (every computer upgrading from a build before
+                    // per-account logins) go to the signed-in account on its
+                    // first run, exactly as the explicit import would. Logins
+                    // another account already claimed stay refused.
+                    if read_owner().is_none() && let Err(error)=agent_accounts.adopt_legacy_accounts() {
+                        tracing::warn!(%error, "device agent logins not claimed for this account");
+                    }
+                    if read_owner().as_deref()!=Some(user.id.as_str()) { return Err(EngineError::Other("Import device credentials explicitly before running a legacy CLI while signed in. You can use Zuse's personal model connections without importing.".into())); }
                 }
                 if let Some((_,profile_user))=workspace {
                     if user.id!=profile_user { return Err(EngineError::Other("The active account does not own this workspace profile.".into())); }
