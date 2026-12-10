@@ -3170,6 +3170,202 @@ fn team_workspaces_scene(theme: &Theme, k: Scale) -> AnyElement {
         .into_any_element()
 }
 
+/// Computers relay scene in scene units: one window, its sidebar listing
+/// this computer's chats and the other computers' chats relayed into it,
+/// and the selected relayed chat open beside it.
+const RELAY_WIDTH: f32 = 436.0;
+const RELAY_HEIGHT: f32 = 160.0;
+const RELAY_SIDEBAR_WIDTH: f32 = 168.0;
+const RELAY_PAD: f32 = 8.0;
+const RELAY_LABEL_HEIGHT: f32 = 18.0;
+const RELAY_ROW_HEIGHT: f32 = 24.0;
+/// One computer per group: its label row and one chat row.
+const RELAY_GROUPS: usize = 3;
+const RELAY_GROUP_GAP: f32 = 4.0;
+const RELAY_SIDEBAR_CONTENT: f32 = RELAY_PAD * 2.0
+    + (RELAY_LABEL_HEIGHT + RELAY_ROW_HEIGHT) * RELAY_GROUPS as f32
+    + RELAY_GROUP_GAP * (RELAY_GROUPS - 1) as f32;
+
+/// One window in control (`computers`): the sidebar lists this Mac's chats
+/// with the other computers' chats relayed in under their names, and
+/// clicking one opens its chat here while this Mac stays the main computer.
+fn computers_relay_scene(theme: &Theme, k: Scale) -> AnyElement {
+    let label = |glyph: &'static str, name: &'static str| {
+        div()
+            .flex_none()
+            .h(k.px(RELAY_LABEL_HEIGHT))
+            .px(k.px(6.0))
+            .flex()
+            .items_center()
+            .gap(k.px(5.0))
+            .text_size(k.px(10.0))
+            .text_color(theme.text_muted)
+            .child(
+                icon(glyph)
+                    .flex_none()
+                    .size(k.px(10.0))
+                    .text_color(theme.text_muted),
+            )
+            .child(name)
+    };
+    let row = |title: &'static str, selected: bool| {
+        div()
+            .flex_none()
+            .h(k.px(RELAY_ROW_HEIGHT))
+            .px(k.px(8.0))
+            .flex()
+            .items_center()
+            .rounded(k.px(6.0))
+            .text_size(k.px(11.0))
+            .text_color(theme.text)
+            .when(selected, |s| {
+                s.bg(theme.accent_fill()).text_color(theme.text_strong)
+            })
+            .child(div().flex_1().min_w_0().truncate().child(title))
+    };
+    let group = |glyph: &'static str, name: &'static str, title: &'static str, selected| {
+        div()
+            .flex()
+            .flex_col()
+            .child(label(glyph, name))
+            .child(row(title, selected))
+    };
+    let sidebar = div()
+        .flex_none()
+        .w(k.px(RELAY_SIDEBAR_WIDTH))
+        .h_full()
+        .p(k.px(RELAY_PAD))
+        .flex()
+        .flex_col()
+        .gap(k.px(RELAY_GROUP_GAP))
+        .border_r_1()
+        .border_color(theme.border)
+        .child(group(
+            icons::MONITOR,
+            "This Mac",
+            "Update the README",
+            false,
+        ))
+        .child(group(
+            icons::LAPTOP,
+            "Studio Mac",
+            "Fix the flaky login test",
+            true,
+        ))
+        .child(group(icons::CLOUD, "Cloud", "Try the new parser", false));
+    // Placeholder lines for the agent's reply.
+    let lines = div()
+        .flex()
+        .flex_col()
+        .gap(k.px(5.0))
+        .children([150.0, 118.0].map(|width| {
+            div()
+                .flex_none()
+                .h(k.px(4.0))
+                .w(k.px(width))
+                .rounded(k.px(2.0))
+                .bg(theme.text_faint.opacity(0.35))
+        }));
+    let bubble = div()
+        .flex_none()
+        .self_end()
+        .px(k.px(9.0))
+        .py(k.px(3.0))
+        .rounded(k.px(9.0))
+        .bg(theme.muted_fill())
+        .text_size(k.px(10.5))
+        .line_height(k.px(15.0))
+        .text_color(theme.text)
+        .child("Run the tests again");
+    // The chat names the computer it runs on; nothing else switches.
+    let source = div()
+        .flex_none()
+        .h(k.px(18.0))
+        .px(k.px(7.0))
+        .flex()
+        .items_center()
+        .gap(k.px(3.0))
+        .rounded_full()
+        .bg(theme.pill_bg())
+        .text_size(k.px(10.0))
+        .text_color(theme.text)
+        .child(
+            icon(icons::LAPTOP)
+                .size(k.px(10.0))
+                .text_color(theme.text_muted),
+        )
+        .child("Studio Mac");
+    let header = div()
+        .flex_none()
+        .h(k.px(30.0))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .gap(k.px(6.0))
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(k.px(11.5))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.text_strong)
+                .child("Fix the flaky login test"),
+        )
+        .child(source);
+    let composer = div()
+        .flex_none()
+        .mx(k.px(10.0))
+        .mb(k.px(10.0))
+        .h(k.px(28.0))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .rounded(k.px(9.0))
+        .border_1()
+        .border_color(theme.card_border())
+        .bg(theme.card_bg())
+        .text_size(k.px(10.5))
+        .text_color(theme.text_faint)
+        .child("Reply on Studio Mac");
+    let chat = div()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .flex()
+        .flex_col()
+        .child(header)
+        .child(
+            div()
+                .flex_1()
+                .p(k.px(10.0))
+                .flex()
+                .flex_col()
+                .gap(k.px(8.0))
+                .child(bubble)
+                .child(lines),
+        )
+        .child(composer);
+    let panel = scene_panel(theme, k, RELAY_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(RELAY_HEIGHT))
+        .flex_row()
+        .overflow_hidden()
+        .child(sidebar)
+        .child(chat);
+    div()
+        .w(k.px(RELAY_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(panel)
+        .into_any_element()
+}
+
 /// The release's stage, or `None` when its notes name no scene: the scene
 /// rising from the bottom edge of a grain field in the release's tint. `top_radius` and `bottom_radius` are the frame's rounding, which
 /// the field's cells stay inside.
@@ -3226,6 +3422,10 @@ fn stage(
         ),
         "team-workspaces" => (
             team_workspaces_scene(theme, fit_scale(k, height, TEAM_HEIGHT)),
+            None,
+        ),
+        "computers-relay" => (
+            computers_relay_scene(theme, fit_scale(k, height, RELAY_HEIGHT)),
             None,
         ),
         _ => return None,
@@ -3902,7 +4102,7 @@ mod tests {
     use super::*;
 
     /// Scene names usable in `whats-new.json`; each needs an arm in [`stage`].
-    const SCENES: [&str; 13] = [
+    const SCENES: [&str; 14] = [
         "update-channel",
         "model-picker",
         "computer-approval",
@@ -3916,6 +4116,7 @@ mod tests {
         "pr-status",
         "chat-move",
         "team-workspaces",
+        "computers-relay",
     ];
 
     /// Release guard: the version being built and the newest changelog
@@ -3987,5 +4188,18 @@ mod tests {
         assert!(TEAM_WIDTH <= STAGE_DESIGN_WIDTH);
         assert!(TEAM_MEMBERS_WIDTH + TEAM_GAP + 2.0 * TEAM_PAD < TEAM_WIDTH);
         assert!(TEAM_SHARED_HEIGHT + 8.0 + 40.0 <= TEAM_CARD_HEIGHT);
+    }
+
+    #[test]
+    fn computers_relay_scene_fits_short_stages_and_its_width() {
+        assert_eq!(fit_scale(Scale(1.0), STAGE_HEIGHT, RELAY_HEIGHT).0, 1.0);
+        let compact = fit_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT, RELAY_HEIGHT).0;
+        assert!(
+            (RELAY_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
+            "computers relay scene overflows the sidebar thumbnail"
+        );
+        assert!(RELAY_WIDTH <= STAGE_DESIGN_WIDTH);
+        assert!(RELAY_SIDEBAR_WIDTH * 2.0 < RELAY_WIDTH);
+        assert!(RELAY_SIDEBAR_CONTENT <= RELAY_HEIGHT);
     }
 }
