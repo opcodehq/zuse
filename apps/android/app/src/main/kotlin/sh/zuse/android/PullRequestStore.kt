@@ -58,13 +58,28 @@ class PullRequestStore(private val workspace: WorkspaceViewModel) {
      */
     suspend fun prepare() {
         if (!available) {
+            detach()
             resolvingRepositories = false
             return
         }
         resolving.withLock {
             if (resolvedKey == connectionKey) return
+            // Another computer or connection: the last one's repositories and count don't apply.
+            if (shownKey != connectionKey) detach()
             resolveRepositories()
         }
+    }
+
+    /** The connection whose repositories and count are shown. */
+    private var shownKey: Any? = null
+
+    /** Forgets the last connection's repositories and count, as iPhone does on detaching. */
+    private fun detach() {
+        shownKey = connectionKey
+        resolvedKey = null
+        resolvingRepositories = true
+        repositories = emptyList()
+        openCount = null
     }
 
     /** Every local project's GitHub repository, in project order, without duplicates. */
