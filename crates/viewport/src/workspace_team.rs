@@ -261,7 +261,7 @@ impl TeamCard {
                 if self.owner.is_none() {
                     "Local workspace".into()
                 } else {
-                    "Choose workspace".into()
+                    "Personal".into()
                 }
             })
     }
