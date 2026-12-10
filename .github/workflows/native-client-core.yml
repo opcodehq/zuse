@@ -33,7 +33,7 @@ permissions:
 
 jobs:
   portable:
-    runs-on: ubuntu-24.04
+    runs-on: instabox-medium
     timeout-minutes: 4
     steps:
       - uses: actions/checkout@v4
@@ -41,7 +41,7 @@ jobs:
 
   apple-builds:
     # Project and syntax validation stays on the automatic path.
-    runs-on: ubuntu-24.04
+    runs-on: instabox-medium
     timeout-minutes: 4
     steps:
       - uses: actions/checkout@v4
