@@ -1,0 +1,267 @@
+---
+title: "Codex app on Linux and Windows: the official app, the CLI and other GUIs"
+seoTitle: "Codex App on Linux and Windows: Every Option"
+description: "Is there a Codex app for Linux or Windows? What OpenAI ships on each OS, the Linux preview's distros and limits, CLI install and sign-in, WSL and sandbox fixes, and other Codex GUIs. Updated 9 Dec 2026."
+date: "2026-12-09"
+category: "Guide"
+related: ["switch-coding-agents-mid-task", "run-cloud-coding-agents-on-your-claude-chatgpt-plan", "git-worktrees-for-every-chat"]
+timeToRead: "11 min read"
+authorName: "Zuse team"
+authorRole: "Product and engineering"
+authorAvatar: "/app-icon.png"
+labels: [{ name: "Guide", hex: "#c9f34e" }]
+faq:
+  - q: "Is there an official Codex app for Linux?"
+    a: "Yes, in preview. Codex is part of the ChatGPT desktop app, which OpenAI released for Linux in preview on 11 August 2026 with packages for Ubuntu 24.04 and 26.04, Debian 13, Fedora 43 and 44, and Arch Linux, on x64 and ARM64."
+  - q: "Is there a Codex app for Windows?"
+    a: "Yes. The Codex app came to Windows on 4 March 2026 and has been part of the ChatGPT desktop app since 9 July 2026. Install it from the Microsoft Store or with winget install --id 9PLM9XGG6VKS -s msstore."
+  - q: "What happened to the standalone Codex app?"
+    a: "On 9 July 2026 OpenAI merged the Codex app into the new ChatGPT desktop app on Mac and Windows. Existing Codex installs updated into it, and you can make Codex the default view and use the Codex icon."
+  - q: "Does the Codex CLI need WSL on Windows?"
+    a: "No. The CLI and the desktop app run natively in PowerShell with a Windows sandbox. WSL2 is optional, for Linux tooling or repositories that already live in WSL; WSL1 stopped being supported in Codex 0.115."
+  - q: "Why does Codex warn about bubblewrap on Linux?"
+    a: "The Linux sandbox uses bwrap. Install it with sudo apt install bubblewrap or sudo dnf install bubblewrap. On Ubuntu 24.04 you may also need to load the bwrap-userns-restrict AppArmor profile from the apparmor-profiles package."
+  - q: "How do I sign in to Codex on a headless Linux server?"
+    a: "Enable device code login in your ChatGPT security settings, then run codex login --device-auth, open the link on any device and enter the code. Alternatives are copying ~/.codex/auth.json from a machine that has signed in, or forwarding port 1455 over SSH."
+  - q: "What is missing from the Linux Codex app?"
+    a: "OpenAI's docs say Computer Use is not yet available on Linux, native Wayland is experimental, and mobile remote control is documented for Mac and Windows hosts. Other distributions may work but are not formally supported."
+  - q: "Can I use Codex for free on Linux or Windows?"
+    a: "OpenAI's pricing page lists Codex on the Free and Go plans only in the desktop app, subject to rollout. The CLI, IDE extension and Codex Cloud start at Plus, or you can use an API key in the CLI and IDE extension."
+  - q: "What third-party Codex GUIs run on Linux and Windows?"
+    a: "Zuse (AGPL-3.0), T3 Code (MIT), Orca (MIT) and Emdash Classic (Apache-2.0) all ship desktop apps for macOS, Windows and Linux and drive your installed Codex CLI with your own login."
+  - q: "Does Codex work on Linux ARM64 or Windows on ARM?"
+    a: "Yes. The Linux desktop preview has ARM64 packages, and Codex CLI 0.175.0 publishes aarch64 builds for both Linux and Windows."
+---
+
+**Short answer:** Yes, there is an official Codex app for both. Since July 2026 the Codex app is part of the **ChatGPT desktop app**, which runs on macOS and Windows and, since 11 August 2026, on **Linux in preview** (Ubuntu, Debian, Fedora and Arch, x64 and ARM64). On Windows it runs natively in PowerShell with its own sandbox, so you do not need WSL. If you are on another distro, a headless server, or you want to run Codex next to Claude Code and other agents, use the **Codex CLI**, the **VS Code extension**, **Codex Cloud** in the browser, or a third-party GUI such as [Zuse](/), T3 Code, Orca or Emdash Classic that drives the CLI you already signed in to.
+
+We build Zuse, so read the third-party section as a vendor's view and follow the links. Everything about Codex links to OpenAI's docs at [learn.chatgpt.com](https://learn.chatgpt.com/docs/app) (the old developers.openai.com/codex URLs redirect there), fetched on 9 December 2026. The latest stable CLI at the time of writing is [0.175.0](https://github.com/openai/codex/releases).
+
+## What OpenAI ships on each platform
+
+The naming changed twice this year, which is most of the confusion in search results:
+
+- **2 February 2026:** OpenAI [introduced the Codex app](https://openai.com/index/introducing-the-codex-app/), Mac only.
+- **4 March 2026:** the Codex app [came to Windows](https://community.openai.com/t/the-codex-app-is-now-on-windows/1375704) with a native agent sandbox and PowerShell support.
+- **9 July 2026:** OpenAI [merged the Codex app into a new ChatGPT desktop app](https://openai.com/index/chatgpt-for-your-most-ambitious-work/) on Mac and Windows. Existing Codex installs updated into it, and the old ChatGPT app became "ChatGPT Classic." You can make Codex the default view and pick the Codex logo as the app icon.
+- **11 August 2026:** the ChatGPT desktop app, with Codex inside, [arrived on Linux in preview](https://community.openai.com/t/codex-in-chatgpt-desktop-app-for-linux-is-now-in-preview/1390027). The [GitHub issue asking for a Linux Codex app](https://github.com/openai/codex/issues/11023) had 207 comments when it was closed that day.
+
+So "the Codex app" today means the Codex view in the ChatGPT desktop app. Here is where each Codex surface runs:
+
+| Surface | macOS | Windows | Linux | Notes |
+| --- | --- | --- | --- | --- |
+| ChatGPT desktop app (Codex view) | Yes | Yes, native or WSL2 agent | Preview: Ubuntu 24.04/26.04, Debian 13, Fedora 43/44, Arch; x64 and ARM64 | [Docs](https://learn.chatgpt.com/docs/app) |
+| Codex CLI | Yes | Yes, native PowerShell or WSL2 | Yes, any distro; x64 and ARM64 | [Docs](https://learn.chatgpt.com/docs/codex/cli) |
+| IDE extension | VS Code, Cursor, Windsurf, JetBrains, Xcode | VS Code, Cursor, Windsurf, JetBrains | VS Code, Cursor, Windsurf, JetBrains | [Docs](https://learn.chatgpt.com/docs/codex/ide) |
+| Codex Cloud | Browser or app | Browser or app | Browser or app | Runs on OpenAI's machines ([docs](https://learn.chatgpt.com/docs/cloud)) |
+| Computer Use | Yes | Yes, foreground only | Not yet | [Docs](https://learn.chatgpt.com/docs/computer-use) |
+| Phone remote control of the host | Yes | Yes | Not documented | [Docs](https://learn.chatgpt.com/docs/remote-connections) |
+
+One plan detail catches people out. OpenAI's [pricing page](https://learn.chatgpt.com/docs/pricing) lists Codex on Free and Go ($8/month) only "in the desktop app, subject to rollout." Codex on the web, in the CLI and in the IDE extension starts at Plus ($20/month), or you can use an API key in the CLI and IDE extension at API prices. That also matters for third-party GUIs, which run the CLI.
+
+## Install the Codex app on Linux
+
+The [Linux install page](https://learn.chatgpt.com/docs/linux/linux-app) supports the desktop editions of Ubuntu 24.04 LTS and 26.04 LTS, Debian 13, Fedora 43 and 44, and current Arch Linux. Check your architecture with `uname -m` (`x86_64` is x64, `aarch64` is ARM64).
+
+Ubuntu or Debian, after downloading `chatgpt_amd64.deb` or `chatgpt_arm64.deb` from that page:
+
+```bash
+cd ~/Downloads
+sudo apt install ./chatgpt_amd64.deb
+```
+
+Fedora, with `chatgpt.x86_64.rpm` or `chatgpt.aarch64.rpm`:
+
+```bash
+cd ~/Downloads
+sudo dnf install ./chatgpt.x86_64.rpm
+```
+
+Arch uses a script that adds OpenAI's signed package repository and runs a full system upgrade:
+
+```bash
+curl --proto '=https' --tlsv1.2 -fL -o install-arch.sh \
+  https://persistent.oaistatic.com/codex-app-prod/linux/install-arch.sh
+sudo bash install-arch.sh
+```
+
+Launch **ChatGPT** from your app menu or run `chatgpt`, sign in, choose **Codex**, and open a folder. All three installs add a signed repository, so updates come through `apt`, `dnf` or `pacman -Syu`.
+
+What the preview does not do yet, per OpenAI's page:
+
+- **Computer Use** is macOS and Windows only for now. There is an [open request for Linux support](https://github.com/openai/codex/issues/42846).
+- **Wayland** is experimental. The app uses XWayland when it can. To force native Wayland, quit fully and run `chatgpt --ozone-platform=wayland`. Floating windows, window positioning, focus and keyboard shortcuts may misbehave.
+- **Other distros** "may work but aren't formally supported." There is no Flatpak, AppImage or Nix package from OpenAI.
+
+What users ran into in the [launch thread](https://community.openai.com/t/codex-in-chatgpt-desktop-app-for-linux-is-now-in-preview/1390027) and on GitHub:
+
+- **Blurry on HiDPI.** On Fedora 44 GNOME the app fell back to X11 and looked soft on a 4K display. Forcing Wayland is the fix, with the caveats above.
+- **Input methods.** Fcitx5 users typing Japanese or Korean on KDE Wayland reported broken input; one user fixed it by adding `--enable-wayland-ime`.
+- **CLI sessions do not show up as projects.** Chats you started with the Codex CLI on the same machine appear as standalone chats, not under the project.
+- **Packaging requests.** Users on NixOS and other distros asked for Flatpak or AppImage.
+- **Disk use.** One open issue reports the Linux app's Codex mode [leaving behind about 24.6 GB of staging directories](https://github.com/openai/codex/issues/56860). Check `du -sh ~/.codex` if your disk fills up.
+
+## Install the Codex app on Windows
+
+Get the [ChatGPT desktop app for Windows](https://learn.chatgpt.com/docs/windows/windows-app) from the Microsoft Store, or from a terminal:
+
+```powershell
+winget install --id 9PLM9XGG6VKS -s msstore
+```
+
+The Windows app supports worktrees, scheduled tasks, Git, the built-in browser, file previews, plugins and skills. By default the agent runs commands in PowerShell inside the [Windows sandbox](https://learn.chatgpt.com/docs/windows/windows-sandbox). OpenAI recommends the `mxc` sandbox on compatible devices, which needs no admin setup; `elevated` and `unelevated` are legacy fallbacks. Select **Ask for approval** under the composer to keep sandbox protections on.
+
+Install the tools the app expects, especially Git, which powers the review panel:
+
+```powershell
+winget install --id Git.Git
+winget install --id OpenJS.NodeJS.LTS
+winget install --id GitHub.cli
+gh auth login
+```
+
+Common Windows problems and the documented fixes:
+
+- **`npm.ps1 cannot be loaded because running scripts is disabled`.** Run `Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser` after reading Microsoft's policy guide. Without `-Scope CurrentUser` it targets the whole machine and needs an elevated session. A Group Policy set by your administrator can still override it.
+- **Non-ASCII characters in your user folder** broke first launch for some users in March; [setting `CODEX_HOME`](https://community.openai.com/t/the-codex-app-is-now-on-windows/1375704) to a plain path was the workaround.
+- **WSL projects.** Open them through `\\wsl$\` in the file picker, but OpenAI says the Windows-native agent is more reliable when the repository lives on a Windows drive and WSL reaches it at `/mnt/c/...`. Git may not be detected for projects opened from `\\wsl$`.
+- **Running the agent inside WSL2.** Open **Settings**, switch the agent from Windows native to WSL, and restart the app. WSL1 is no longer supported since Codex 0.115, when the Linux sandbox moved to bubblewrap. Several WSL-mode bugs have hit recent versions, including [project creation failing](https://github.com/openai/codex/issues/41463) (open), so test before you commit to it.
+- **Admin commands.** Start the app with **Run as administrator**; the agent inherits that level.
+- **Sandbox setup errors and freezes.** There are open reports of [sandbox setup failing with a sharing violation](https://github.com/openai/codex/issues/51601) and of the app [freezing on Windows 11](https://github.com/openai/codex/issues/20214). Updating is the first step; the CLI is a fallback while those are open.
+
+The Windows app keeps its config, auth and history in `%USERPROFILE%\.codex`. A Codex CLI inside WSL uses the Linux `~/.codex`, so they do not share sessions unless you point WSL at the Windows folder:
+
+```bash
+export CODEX_HOME="/mnt/c/Users/<windows-user>/.codex"
+```
+
+## Use the Codex CLI on Linux or Windows
+
+The CLI is the one surface that runs everywhere, including servers without a display and distros the app does not support. Release builds cover Linux x64 and ARM64 (static musl binaries) and Windows x64 and ARM64.
+
+Install on Linux (or macOS):
+
+```bash
+curl -fsSL https://chatgpt.com/codex/install.sh | sh
+```
+
+Install natively on Windows, from a new PowerShell window:
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex"
+```
+
+`npm install -g @openai/codex` works on both. Re-running the installer updates it. To run the CLI inside WSL2 instead, run `wsl --install` from an elevated PowerShell, then use the Linux installer inside the distro, and keep repositories under `~/code` rather than `/mnt/c` for speed ([WSL docs](https://learn.chatgpt.com/docs/windows/wsl)).
+
+### Sign in with your ChatGPT plan
+
+From the [auth docs](https://learn.chatgpt.com/docs/auth):
+
+```bash
+codex login            # opens a browser, ChatGPT sign-in
+codex login status     # shows which method is active
+```
+
+On a headless machine or over SSH, use device code login (in beta). Turn on device code login in your ChatGPT security settings first (workspace admins control this for Business and Enterprise), then:
+
+```bash
+codex login --device-auth
+```
+
+Open the link on any device and enter the one-time code. If device auth is not available to you, either forward the callback port and sign in through the tunnel:
+
+```bash
+ssh -L 1455:localhost:1455 user@remote
+codex login
+```
+
+or sign in on a machine with a browser and copy the credential file over:
+
+```bash
+ssh user@remote 'mkdir -p ~/.codex'
+scp ~/.codex/auth.json user@remote:~/.codex/auth.json
+```
+
+Treat `auth.json` like a password. To keep it in the OS keyring instead, set `cli_auth_credentials_store = "keyring"` (or `"auto"`, which falls back to the file) in `~/.codex/config.toml`. If another process holds port 1455, browser sign-in fails, so close it first.
+
+### Fix the Linux sandbox warning
+
+Codex sandboxes commands on Linux and WSL2 with bubblewrap ([sandbox docs](https://learn.chatgpt.com/docs/sandboxing)). Without a `bwrap` on your `PATH` it falls back to a bundled helper that needs unprivileged user namespaces, and prints a startup warning if it cannot create one. Install the package:
+
+```bash
+sudo apt install bubblewrap    # Ubuntu, Debian
+sudo dnf install bubblewrap    # Fedora
+```
+
+On Ubuntu 24.04, AppArmor can still block it. Load the profile OpenAI documents:
+
+```bash
+sudo apt install apparmor-profiles apparmor-utils
+sudo install -m 0644 \
+  /usr/share/apparmor/extra-profiles/bwrap-userns-restrict \
+  /etc/apparmor.d/bwrap-userns-restrict
+sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+```
+
+Only if that fails, disable the restriction globally with `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, and know that this weakens a system-wide protection. Ubuntu 25.04 and later ship the profile already. Earlier bwrap regressions, such as [approval prompts for almost every command](https://github.com/openai/codex/issues/14936) and a [mountinfo error after an update](https://github.com/openai/codex/issues/47345), were fixed in later releases, so update before you debug.
+
+### Terminal tips
+
+- Run `codex completion` to generate shell completions, and set `VISUAL` or `EDITOR` for long prompts.
+- `codex resume` reopens a recent chat in the current repository.
+- Commit before and after each task so you can roll back; OpenAI's own docs recommend Git checkpoints.
+- Use tmux or zellij on servers so a dropped SSH session doesn't kill a long turn.
+
+## The VS Code extension
+
+If you live in an editor, the [Codex IDE extension](https://learn.chatgpt.com/docs/codex/ide) (`openai.chatgpt` on the Marketplace) works in VS Code, Cursor and Windsurf on Linux and Windows, and JetBrains IDEs have their own Codex integration. It is the easiest GUI on any Linux distro, since it only needs the editor. With VS Code and WSL, open the folder from inside WSL (`code .` from the WSL shell) and install the CLI there. There have been extension regressions on Linux, such as a [blank webview](https://github.com/openai/codex/issues/32041), usually fixed by updating or pinning the previous version.
+
+## Codex Cloud for any OS
+
+[Codex Cloud](https://learn.chatgpt.com/docs/cloud) runs tasks on OpenAI's machines, so your OS does not matter. In the browser or desktop app, start a chat and choose **Work in → Cloud**, pick an environment, and review the diff or open a pull request when it finishes. It keeps working while your computer sleeps. It needs a ChatGPT sign-in, not an API key. The tradeoff is that the environment is OpenAI's, not your machine with your local tools. We compare it with other hosted options in [run cloud agents on your Claude or ChatGPT plan](/blog/run-cloud-coding-agents-on-your-claude-chatgpt-plan).
+
+## Third-party Codex GUIs for Linux and Windows
+
+These apps run the official `codex` CLI on your machine with your own login, so Codex usage stays on your ChatGPT plan. That also means they need a plan that includes the CLI (Plus and up) or an API key. All four below ship for macOS, Windows and Linux and also run Claude Code and other agents, which is the main reason to use one over OpenAI's app.
+
+### Zuse
+
+[Zuse](/) is an [AGPL-3.0](https://github.com/opcodehq/zuse) desktop workspace for Codex, Claude Code, Cursor, Grok, OpenCode and other agents. Builds cover macOS, Windows x64, and Linux x64 and ARM64 as DEB and RPM, plus a no-`sudo` installer ([install docs](https://docs.zuse.sh/start/install)). The Linux builds target Ubuntu 24.04's glibc and need WebKitGTK 4.1 and a working Vulkan driver.
+
+Zuse runs your installed CLI as `codex app-server`, so you get native Codex threads, steering, Plan mode, approvals, skills and subagents ([Codex in Zuse](https://docs.zuse.sh/providers/codex)). You can add several ChatGPT accounts and switch when one runs low. Each chat can get its own [Git worktree](https://docs.zuse.sh/projects/worktrees), so several Codex tasks don't collide ([why we do that](/blog/git-worktrees-for-every-chat)), and you can hand a chat to Claude Code partway through ([switching agents mid-task](/blog/switch-coding-agents-mid-task)). On a headless Linux box, [`zuse serve`](https://docs.zuse.sh/serve) runs the same workspace for a browser or another Zuse app. Local use is free during the beta; optional [Zuse Cloud](/pricing) is $1 for the first week, then $20/month.
+
+Where it falls short: Windows downloads are not code-signed yet, so SmartScreen warns on first launch; there is no Windows ARM build; and our docs say nothing about running agents inside WSL, so on Windows plan on the native Codex CLI. It does not have OpenAI's Computer Use, Work mode or Codex Cloud integration.
+
+### T3 Code
+
+[T3 Code](https://github.com/pingdotgg/t3code) (MIT, free) controls Codex, Claude Code, OpenCode, Grok Build and others, with desktop, web and phone clients. It has the widest Linux packaging of the group: AppImage (x86_64 and ARM64), `.deb`, AUR (`yay -S t3code-bin`) and Nix, and on Windows `winget install T3Tools.T3Code`. Its [install docs](https://github.com/pingdotgg/t3code/blob/main/docs/user/install.md) document picking a WSL distro under **Settings → Sharing & access** to run agents inside WSL, which none of the others here document. More in our [T3 Code alternative guide](/blog/t3-code-alternative).
+
+### Orca
+
+[Orca](https://github.com/stablyai/orca) (MIT, free) runs Codex, Claude Code and many other CLIs in a chat view or a real terminal, with iOS and Android apps. Linux gets an AppImage and an AUR package; Windows gets an `.exe` installer. It can also work on SSH hosts or a cloud VM per worktree.
+
+### Emdash Classic
+
+[Emdash Classic](https://github.com/generalaction/emdash) (Apache-2.0) runs Codex, Claude Code, OpenCode and others in separate worktrees, locally or over SSH, with diff review and PRs. It ships AppImage, DEB and RPM for both Linux x64 and ARM64, and a Windows installer.
+
+## Comparison table
+
+Updated 9 December 2026.
+
+| | ChatGPT desktop app | Codex CLI | IDE extension | Zuse | T3 Code | Orca | Emdash Classic |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Linux | Preview: 5 distros, x64/ARM64 | Any, x64/ARM64 | Where the editor runs | DEB, RPM, script; x64/ARM64 | AppImage, deb, AUR, Nix | AppImage, AUR | AppImage, DEB, RPM; x64/ARM64 |
+| Windows | Store/winget, native or WSL2 | Native or WSL2, x64/ARM64 | Yes | x64, unsigned | winget, scoop; WSL documented | .exe | x64 installer |
+| Agents | Codex (plus Chat, Work) | Codex | Codex | Codex, Claude Code and more | Codex, Claude Code and more | Codex, Claude Code and more | Codex, Claude Code and more |
+| Plan needed | Free and up | Plus and up, or API key | Plus and up, or API key | Same as CLI | Same as CLI | Same as CLI | Same as CLI |
+| Worktrees | Yes | Manual (`git worktree`) | Not documented | Per chat | Yes | Yes | Per task |
+| License | Proprietary | Apache-2.0 | Not stated | AGPL-3.0 | MIT | MIT | Apache-2.0 |
+
+## Bottom line
+
+- **On Ubuntu, Debian, Fedora or Arch and you only use Codex:** install the ChatGPT desktop app preview and accept Wayland rough edges. Install `bubblewrap` either way.
+- **On NixOS, openSUSE or a server:** use the Codex CLI with `codex login --device-auth`, or the VS Code extension.
+- **On Windows:** use the ChatGPT desktop app natively in PowerShell. Switch the agent to WSL2 only if your repositories and tooling already live there.
+- **On the Free plan:** the desktop app is your only Codex surface.
+- **Running Codex and Claude Code side by side on Linux or Windows:** try [Zuse](/) if you want worktree-per-chat, multiple accounts and optional cloud computers; T3 Code if you need WSL or Nix packaging; Orca or Emdash Classic if you prefer a terminal-first or SSH-first workflow.
+- **No local machine at all:** Codex Cloud from the browser.

@@ -25,6 +25,8 @@ export interface LandingCopy {
 	tabsTitle: string;
 	tabsBody: string;
 	tabs: { title: string; body: string }[];
+	/** Guides linked under the feature tabs; English only, since the guides are. */
+	tabsGuides?: { label: string; links: { text: string; href: string }[] };
 	pillarsTitle: string;
 	pillarsBody: string;
 	pillars: { title: string; body: string }[];
@@ -104,6 +106,14 @@ export const LANDING_EN: LandingCopy = {
 			body: "Run on your machine or move a thread to an isolated cloud computer, then follow along and get notified on your phone.",
 		},
 	],
+	tabsGuides: {
+		label: "Guides",
+		links: [
+			{ text: "Run agents in parallel", href: "/blog/run-multiple-claude-code-agents-in-parallel" },
+			{ text: "Resume in another agent after a usage limit", href: "https://docs.zuse.sh/how-to/resume-with-another-provider" },
+			{ text: "Review changes before you merge", href: "https://docs.zuse.sh/how-to/local-review-changes" },
+		],
+	},
 	pillarsTitle: "Yours, end to end.",
 	pillarsBody: "Your agents, your subscriptions, your code. Zuse is the open source layer that keeps them organized.",
 	pillars: [

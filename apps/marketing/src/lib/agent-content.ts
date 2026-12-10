@@ -93,6 +93,9 @@ Zuse includes twelve built-in agent integrations plus its own Zuse agent (Claude
 - [Resume a coding agent session with a different provider after a usage limit](https://docs.zuse.sh/how-to/resume-with-another-provider): Continue a task in Codex or another agent after Claude Code hits its limit: what carries over and what stays provider-specific.
 - [Switch coding agents mid-task](${siteConfig.url}/blog/switch-coding-agents-mid-task): Continue a repository task with another supported agent without reconstructing context.
 - [Clean up agent worktrees](${siteConfig.url}/blog/clean-up-agent-worktrees): Remove leftover Git worktrees after you merge.
+- [Run multiple Claude Code agents in parallel](${siteConfig.url}/blog/run-multiple-claude-code-agents-in-parallel): Worktrees, agent view and cloud sessions, plus fixes for usage limits, port and database collisions, and review overload.
+- [Claude Code on your phone](${siteConfig.url}/blog/claude-code-on-your-phone): Remote Control, cloud sessions, SSH with tmux and Tailscale, companion apps and Zuse mobile.
+- [Codex app on Linux and Windows](${siteConfig.url}/blog/codex-desktop-app-linux-windows): What OpenAI ships on each OS, CLI install and sign-in, sandbox fixes, and other Codex GUIs.
 
 ## Compare & alternatives
 
@@ -103,6 +106,10 @@ Zuse includes twelve built-in agent integrations plus its own Zuse agent (Claude
 - [Devin alternatives](${siteConfig.url}/blog/devin-alternatives)
 - [Synara alternative](${siteConfig.url}/blog/synara-alternative)
 - [Jules alternative](${siteConfig.url}/blog/jules-alternative)
+- [Vibe Kanban alternative](${siteConfig.url}/blog/vibe-kanban-alternative)
+- [Claude Squad alternative](${siteConfig.url}/blog/claude-squad-alternative)
+- [Best Claude Code GUI](${siteConfig.url}/blog/best-claude-code-gui)
+- [Open-source coding agent orchestrators](${siteConfig.url}/blog/open-source-coding-agent-orchestrators)
 
 ## Features
 

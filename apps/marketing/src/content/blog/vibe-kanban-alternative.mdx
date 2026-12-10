@@ -1,0 +1,178 @@
+---
+title: "Vibe Kanban alternative: what changed after Bloop shut down, and where to go"
+seoTitle: "Vibe Kanban Alternative: Options After Bloop"
+description: "Is Vibe Kanban dead? Bloop shut down, the kanban board moved to self-hosted only, and the app lives on as community open source. The forks and alternatives worth a look. Updated 9 Dec 2026."
+date: "2026-12-09"
+category: "Guide"
+related: ["conductor-alternative", "git-worktrees-for-every-chat", "parallel-agents-without-collisions"]
+timeToRead: "11 min read"
+authorName: "Zuse team"
+authorRole: "Product and engineering"
+authorAvatar: "/app-icon.png"
+labels: [{ name: "Comparison", hex: "#c9f34e" }]
+faq:
+  - q: "Is Vibe Kanban dead?"
+    a: "No, but it changed. Bloop, the company behind it, announced its shutdown on 10 April 2026. The open-source project kept shipping: version 0.1.48 came out on 5 December 2026 with security fixes, mostly from one community maintainer."
+  - q: "Did Vibe Kanban shut down?"
+    a: "The company and the hosted cloud did. The local app still runs with npx vibe-kanban. Since 0.1.47 (29 November 2026), release builds no longer connect to the hosted cloud and hide the cloud features unless you point them at a server you host yourself."
+  - q: "Where did the kanban board go in Vibe Kanban?"
+    a: "Issues, projects, organisations and the kanban board are now self-host only. Without a self-hosted server set through VK_SHARED_API_BASE, the app opens on local workspaces. The Klaviyo vibe-kanban-local fork keeps a single-user board running against a local SQLite database."
+  - q: "Is there a maintained fork of Vibe Kanban?"
+    a: "The upstream BloopAI/vibe-kanban repository is itself still maintained by the community. Of the forks, klaviyo/vibe-kanban-local is the most clearly maintained local-only one, with releases in November 2026, but it publishes only macOS Apple silicon binaries."
+  - q: "What is the closest Vibe Kanban alternative with a board?"
+    a: "Nimbalyst has a session kanban plus task trackers your agents can read and update, and it is MIT-licensed on macOS, Windows and Linux. Emdash Classic does not have a board but pulls issues from Linear, GitHub, Jira and others straight into an agent."
+  - q: "Can I export my Vibe Kanban data?"
+    a: "Local data lives in a SQLite file in the Vibe Kanban data directory, so copy that folder. Hosted-cloud projects could be exported in-app up to version 0.1.46; 0.1.47 and later removed that export."
+  - q: "Will my Vibe Kanban branches be lost if I uninstall it?"
+    a: "No. Branches and commits live in your repository. Deleting a workspace removes its worktree folder and conversation, but the branch stays. Push the branches you care about before you clean anything up."
+  - q: "Does Zuse have a kanban board like Vibe Kanban?"
+    a: "No. Zuse organizes work as chats in a sidebar, each with its own worktree, plus a pull request board. If the board itself is why you used Vibe Kanban, look at Nimbalyst or the local fork first."
+---
+
+**Short answer:** Vibe Kanban is not dead, but it is not the product it was. Bloop, the company behind it, [shut down in April 2026](https://www.vibekanban.com/blog/shutdown), the hosted cloud went away, and since version 0.1.47 the kanban board and issues only work if you [self-host the server](https://www.vibekanban.com/docs/self-hosting/overview). The local app still runs agents in worktrees and still gets community releases. If you want the board back without running a server, the [Klaviyo local fork](https://github.com/klaviyo/vibe-kanban-local) or [Nimbalyst](https://github.com/nimbalyst/nimbalyst) are the closest fits. If you mostly used Vibe Kanban to run several agents in separate worktrees and review their diffs, [Zuse](/), Paradev (formerly Superset), Emdash Classic and Claude Squad all do that, each with different trade-offs.
+
+We build Zuse, so read this as a vendor's guide and follow the links. Everything about Vibe Kanban below comes from its [repository](https://github.com/BloopAI/vibe-kanban), [docs](https://www.vibekanban.com/docs) and GitHub discussions, checked on 9 December 2026.
+
+## What actually happened to Vibe Kanban
+
+The timeline, from the repository and the official announcement:
+
+- **10 April 2026.** Bloop [announced it was shutting down](https://www.vibekanban.com/blog/shutdown). The stated reason: most users were on free plans and the team couldn't find a business model. Subscriptions were ended, invoices from the previous 30 days refunded, and remote services kept running for 30 days. The post said the project would continue as community-maintained open source. Version 0.1.42 shipped the same day with a data export feature.
+- **24 April 2026.** Version 0.1.44 added the "Vibe Kanban is sunsetting" banner that is still at the top of the README, and replaced the project kanban page with an export-only screen ([PR #3387](https://github.com/BloopAI/vibe-kanban/pull/3387)).
+- **April to September.** No commits for almost five months. In June the founder opened a discussion titled [What would a community edition of Vibe Kanban look like?](https://github.com/BloopAI/vibe-kanban/discussions/3424)
+- **September to December.** Community releases resumed: 0.1.45 (19 September), 0.1.46 (15 November), 0.1.47 (29 November), 0.1.48 (5 December). Most of the work since September is by one maintainer. It includes ACP registry support for installing agents, GitHub Copilot sign-in, analytics and crash reports turned off, and a run of security fixes for the local server, the preview proxy and relay signatures ([release list](https://github.com/BloopAI/vibe-kanban/releases)).
+- **0.1.47.** Release builds stopped connecting to the hosted cloud. The [self-hosting overview](https://www.vibekanban.com/docs/self-hosting/overview) now says organisations, shared projects, issues, the kanban board and list view, and remote access need a server you host yourself. Without one, the app is local workspaces only.
+
+So "is Vibe Kanban shut down?" has two answers. The company and the hosted service: yes. The Apache-2.0 app you run with `npx vibe-kanban`: no, and it is getting security fixes. The repository is not archived and has about 29,000 stars.
+
+## What people relied on it for
+
+Reading the [community edition discussion](https://github.com/BloopAI/vibe-kanban/discussions/3424), the [stability thread](https://github.com/BloopAI/vibe-kanban/discussions/3416) and the original [Show HN](https://news.ycombinator.com/item?id=44533004), users fall into two camps.
+
+**The orchestration camp.** One user put it plainly: their main use was running several OpenCode agents on the same project in parallel "without them influencing each other," and they didn't care about project management at all. Others listed worktree management, good commit hook defaults, prompt presets, PR visibility, and one place to find sessions across Claude Code and Codex. The built-in MCP server mattered too: an agent could plan a task and create the follow-up workspaces itself.
+
+**The board camp.** Others valued the board as a memory aid. "Which of the X coding agent terminal instances was the one where I wanted to solve Y," and "I am coming back to the project after a break, where was I?" For these readers the board was the product, and it is exactly the part that now needs a self-hosted server.
+
+The recurring complaints, from the same threads: queued messages that don't fire, slow session start compared with running the CLI directly, long chats that load slowly, too few tests in the codebase, and early concern on Hacker News about broad GitHub permissions and analytics that were on by default. Analytics are now off in the community builds.
+
+Work out which camp you are in before you pick a replacement. Most tools below are strong at orchestration and weak at boards.
+
+## Option 1: keep using Vibe Kanban, or a fork
+
+This is the honest first answer for a lot of people. If you only used local workspaces, upgrade to the latest release and keep going:
+
+```bash
+npx vibe-kanban@latest
+```
+
+Version 0.1.48 fixes several security issues, so don't stay on an old build if you expose the app on a LAN, a Tailscale name or a tunnel. From 0.1.47 you also need to list those hostnames in `VK_ALLOWED_HOSTS`, or requests get a 403.
+
+If you want the board and are willing to run a server, the docs cover a [Docker Compose deployment](https://www.vibekanban.com/docs/self-hosting/deploy-docker). You then start the app with `VK_SHARED_API_BASE=https://your-server npx vibe-kanban`. That is a real piece of infrastructure to own for a solo developer, and one user in the stability thread called the Docker dependency "a bit of a pain."
+
+**klaviyo/vibe-kanban-local.** A [fork](https://github.com/klaviyo/vibe-kanban-local) taken at the pre-sunset cutover that strips the cloud parts (auth, organisations, sync, relay, analytics) and keeps a single-user kanban, workspaces, the 10+ agent integrations, PR creation and the MCP server, all against a local SQLite database. It had releases on 10 and 23 November 2026. The catches: only `macos-arm64` binaries are published, other platforms build from source with Rust and pnpm, and it has very few stars, so you are trusting a small team's continued interest. For someone on an Apple silicon Mac who wants the board without a server, it is the most direct answer.
+
+Other forks exist. [dexloom/vibe-kanban-indie](https://github.com/dexloom/vibe-kanban-indie) is the most-starred fork, but its last push was 18 August 2026. Several maintainers in the discussion are building their own successors; none we found had a stable public release we could check.
+
+## Option 2: Zuse, for parallel agents in worktrees without a board
+
+[Zuse](/) is an [AGPL-3.0](https://github.com/opcodehq/zuse) desktop app for macOS (Apple silicon and Intel), Windows x64 and Linux x64 and ARM64 ([install](https://docs.zuse.sh/start/install)). Local use is free during the beta.
+
+How it maps to Vibe Kanban: a Vibe Kanban workspace is roughly a Zuse **chat** started in **Worktree** mode. Zuse creates the worktree with `git worktree add` under `~/.zuse/worktrees/<repo>/<name>/`, runs your setup action, and keeps terminals, the file panel, diffs and PR actions scoped to that checkout ([worktrees](https://docs.zuse.sh/projects/worktrees)). Extra conversation tabs in a chat share its checkout, which is handy for a second agent's review. **Create from…** starts a chat from a GitHub PR, branch or issue.
+
+The pieces Vibe Kanban users ask about:
+
+- **Agents.** Twelve built-in providers including Claude Code, Codex, Cursor and OpenCode, plus Gemini CLI, GitHub Copilot and others from the ACP registry ([providers](https://docs.zuse.sh/providers)). Amp is not on the list.
+- **Inline review.** Click **+** on a diff line to leave a comment; comments queue in the composer and go to the agent with your next message ([changes and pull requests](https://docs.zuse.sh/workspace/changes-pull-requests)).
+- **Agents creating work.** Agents Zuse launches get Zuse's MCP server, with tools like `create_chats`, `send_message` and `wait_for_turn`, so one agent can split a plan into several chats, each in its own worktree ([orchestration](https://docs.zuse.sh/composer/orchestration)). This is the closest thing to Vibe Kanban's "plan, then create tickets" MCP flow.
+- **Preview.** A built-in browser pane for local dev servers ([testing in the browser](https://docs.zuse.sh/how-to/local-test-in-browser)).
+- **Cloud, if you want it.** Zuse Cloud runs a chat on a computer Zuse hosts: $1 for the first week, then $20/month, or $50/month for Cloud Max ([pricing](/pricing)). It is optional.
+
+Where Zuse is weaker for Vibe Kanban users: **there is no kanban board or issue tracker.** Work shows up as chats in a sidebar that you can group into sections and pin, plus a board of pull requests across projects ([navigation](https://docs.zuse.sh/desktop/navigation)). If the board was your reason for using Vibe Kanban, Zuse will feel like a different shape of tool. It also has no Amp integration.
+
+## Option 3: Nimbalyst, if you want the board
+
+[Nimbalyst](https://github.com/nimbalyst/nimbalyst) (formerly Crystal) is MIT-licensed and free, with desktop builds for macOS, Windows and Linux and an iOS companion. It runs Codex and Claude Code side by side, with OpenCode and Copilot in alpha, each session in its own worktree. For Vibe Kanban's board camp, the relevant features are a **session kanban** for tracking every session and **task trackers** for plans, bugs and todos that agents can read and update. Content and status live as markdown in your repo, which avoids the "proprietary store" problem Vibe Kanban users just hit. Version 0.85.2 shipped on 7 December 2026.
+
+The trade-off: its agent list is shorter than Vibe Kanban's, and a lot of the product is about visual editing (markdown, mockups, Mermaid, Excalidraw), which you may not need. Nimbalyst also publishes its own [Vibe Kanban comparison](https://nimbalyst.com/compare/vibe-kanban/), so read that as a vendor page, like this one.
+
+## Option 4: Paradev (formerly Superset)
+
+[Paradev](https://github.com/ParadevAI/Paradev) is the renamed Superset: superset.sh now redirects to paradev.com and the `superset` CLI still works as an alias. It is MIT-licensed. Every task gets its own worktree, branch and terminal; it runs Claude Code, Codex, OpenCode, Gemini, Cursor Agent and any CLI agent; and it has a diff viewer where you select lines to send feedback, PR checks, an in-app browser, and a CLI plus MCP server so agents can drive the app.
+
+Platforms are the main limit: macOS, and an experimental Linux AppImage. Windows is "not yet available." The Free plan covers one user with local workspaces; Pro is $20 per user per month for remote access, mobile and Linear and Slack integrations; cloud workspaces start on Team at $60 per user per month ([pricing](https://paradev.com/pricing)). Paradev also has a [Vibe Kanban comparison page](https://paradev.com/compare/superset-vs-vibe-kanban).
+
+## Option 5: Emdash Classic, if your board is Linear or Jira
+
+[Emdash Classic](https://github.com/generalaction/emdash) is Apache-2.0, on macOS, Windows and Linux (x64 and ARM64). It runs Claude Code, Codex, Cursor, OpenCode, Amp, Devin, Qwen Code, Droid and GitHub Copilot in separate worktrees, locally or on your own machines over SSH, and lets you review diffs, check CI and merge. It stores state in local SQLite, and telemetry can be turned off.
+
+What makes it fit here: it sends issues from Linear, GitHub, Jira, GitLab, Asana, Monday.com and several others straight to an agent. Several people in the community discussion said they would rather keep planning in Linear and let the agent tool just run work. If that is you, Emdash skips the need for a separate board. It is also one of the few options that supports Amp, Droid and Qwen Code, which Vibe Kanban users may have set up.
+
+## Option 6: Claude Squad, if you live in the terminal
+
+[Claude Squad](https://github.com/smtg-ai/claude-squad) (AGPL-3.0) is a terminal UI that runs Claude Code, Codex, Gemini, Aider and other local agents in separate tmux sessions, each in its own git worktree. You create sessions with `n`, attach with `Enter`, review changes before applying them, and check out a branch before you push it. It needs tmux and `gh`. There is no board, no web UI and no diff viewer beyond what your terminal gives you. The latest release, v1.0.20, is from 20 August 2026, so it moves slower than the desktop apps. For people who found Vibe Kanban's web UI heavier than they wanted, it is the lightest option here.
+
+## Others worth knowing
+
+- **Conductor** is a polished worktree-per-task app but macOS only and closed source; see our [Conductor alternative guide](/blog/conductor-alternative).
+- **T3 Code** and **Orca** are MIT-licensed, free, and on macOS, Windows and Linux. Neither has a task board. See the [T3 Code alternative guide](/blog/t3-code-alternative).
+
+## Comparison table
+
+Checked 9 December 2026.
+
+| | Vibe Kanban 0.1.48 | Zuse | Nimbalyst | Paradev | Emdash Classic | Claude Squad |
+| --- | --- | --- | --- | --- | --- | --- |
+| Maintained by | Community | Zuse team | Nimbalyst | Paradev | General Action | smtg-ai |
+| Latest release | 5 Dec 2026 | 9 Dec 2026 | 7 Dec 2026 | 8 Dec 2026 | 9 Dec 2026 | 20 Aug 2026 |
+| License | Apache-2.0 | AGPL-3.0 | MIT | MIT | Apache-2.0 | AGPL-3.0 |
+| Platforms | macOS, Windows, Linux (npx) | macOS, Windows x64, Linux x64/ARM64 | macOS, Windows, Linux | macOS, Linux (experimental) | macOS, Windows, Linux | Terminal with tmux |
+| Task board | Self-hosted server only | No (PR board) | Session kanban + trackers | No | No; imports Linear, Jira, GitHub issues | No |
+| Worktree per task | Yes | Yes | Yes | Yes | Yes | Yes |
+| Agent MCP server | Yes (board tools need server) | Yes | MCP client | Yes | Not documented | No |
+| Price | Free | Free local (beta); Cloud from $1 first week | Free | Free solo; Pro $20/user/mo | Free | Free |
+
+## Moving off Vibe Kanban without losing work
+
+Your code is in Git, not in Vibe Kanban. The [workspace docs](https://www.vibekanban.com/docs/workspaces/managing-workspaces) say deleting a workspace removes its worktree folder and conversation, but never the branch or its commits. Still, do these in order.
+
+**1. Find and push every branch.** Vibe Kanban branches use the `vk/` prefix unless you changed it in Settings → General. From your main checkout:
+
+```bash
+git worktree list
+git branch --list 'vk/*'
+git status --short   # run inside each worktree path from the list above
+```
+
+Commit anything uncommitted inside each worktree, then push:
+
+```bash
+git push -u origin vk/your-branch-name
+```
+
+Worktrees live outside your repo by default: `/var/tmp/vibe-kanban/worktrees` on Linux, under the system temp folder on macOS and Windows, or `<your path>/.vibe-kanban-workspaces` if you set a custom Workspace Directory.
+
+**2. Back up the local database.** Conversation history, sessions and settings live in the app data directory, in `db.v2.sqlite` alongside `config.json` and `profiles.json`. The [troubleshooting page](https://www.vibekanban.com/docs/troubleshooting) gives the paths:
+
+- macOS: `~/Library/Application Support/ai.bloop.vibe-kanban/`
+- Linux: `~/.local/share/vibe-kanban/`
+- Windows: `%APPDATA%\bloop\vibe-kanban\`
+
+Stop Vibe Kanban first (quit the app or end the `npx vibe-kanban` process, and wait for any running agents to finish), then copy the whole folder somewhere safe. Copying a SQLite database while something is still writing to it can produce a backup that mixes old and new data. If you can't stop it, use `sqlite3 db.v2.sqlite ".backup backup.sqlite"`, which takes a consistent copy. None of the alternatives import it, but it is your record of what each agent did and why.
+
+**3. Hosted-cloud issues.** If your board lived in the hosted cloud, the in-app export exists only up to 0.1.46; the docs say to use that version "while the hosted service is still running" and give no end date. We could not confirm whether the hosted service still accepts sign-ins, so try `npx vibe-kanban@0.1.46` and its Export page soon if you need that data.
+
+**4. Write down your agent setup.** Agent profiles and variants (for example a Claude Code "PLAN" variant) live in `profiles.json`. Your setup scripts and dev server commands live in project settings. Copy the commands; every alternative has its own place for them. In Zuse that is [project actions](https://docs.zuse.sh/projects/scripts), with **Run automatically on worktree creation** for the setup command.
+
+**5. Clean up.** After branches are pushed or merged, delete workspaces in Vibe Kanban, or run `git worktree prune` once the folders are gone. Our [worktree cleanup guide](/blog/clean-up-agent-worktrees) covers the stale-worktree errors people hit.
+
+**6. Start one task in the new tool** on a pushed branch before you move everything. In Zuse, use **Create from…** → **Branches** to open an existing `vk/` branch in its own worktree.
+
+## Bottom line
+
+- **Stay on Vibe Kanban** if you used local workspaces and it still does the job. Update to 0.1.48 for the security fixes, and expect slow, volunteer-paced development.
+- **Use klaviyo/vibe-kanban-local** if you want the board back, are on an Apple silicon Mac, and don't want to run a server.
+- **Pick Nimbalyst** for a maintained, open-source app that still treats sessions and tasks as a board.
+- **Pick Emdash Classic** if your real board is Linear, Jira or GitHub Issues, or you rely on Amp or Droid.
+- **Pick Zuse** if what you used was parallel agents in worktrees with inline diff review, on any desktop OS, and you may want hosted cloud computers later. Don't pick it for the board.
+- **Pick Paradev** on a Mac if you want a polished worktree app and a paid team plan with cloud workspaces.
+- **Pick Claude Squad** if you want the smallest possible tool and are happy in tmux.
