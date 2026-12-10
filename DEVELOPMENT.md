@@ -30,6 +30,7 @@ For a small deployment, [single-host setup](infra/cloud/single-host/README.md) r
 isolated staging and production API/gateway/worker processes on one Hetzner machine,
 with external Supabase and Cloudflare DNS. [Live deployment status](internal-docs/hetzner-deployment.md)
 distinguishes verified hosting from the remaining real-agent launch work.
+The [network byte reduction & hill-climbing playbook](internal-docs/network-byte-reduction-playbook.md) documents the compression, delta-sync, caching, and slow-network methodology, verified scorecard, and guardrails for future performance PRs.
 
 ## Repository
 
