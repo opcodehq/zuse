@@ -156,6 +156,7 @@ private suspend fun followSubagent(
     client: RpcClient,
     id: String,
     tail: Boolean,
+    over: Boolean = false,
     onStart: () -> Unit = {},
     show: (List<Message>) -> Unit,
 ) {
@@ -172,12 +173,25 @@ private suspend fun followSubagent(
                 )
             onStart()
             var last = 0L
+            var opening = true
             client.stream("WatchDocMessages", request).collect { update ->
-                val messages =
+                var messages =
                     withContext(Dispatchers.Default) {
                         transcript.apply(update)
                         transcript.messages(id)
                     }
+                if (messages.isEmpty() && update.flag("historyPending")) return@collect
+                // A finished agent's conversation can be put away as one file beside its chat.
+                if (opening && messages.isEmpty() && over) {
+                    readSaved(client, id)?.let { saved ->
+                        messages =
+                            withContext(Dispatchers.Default) {
+                                transcript.apply(obj("reset" to saved))
+                                transcript.messages(id)
+                            }
+                    }
+                }
+                opening = false
                 // What arrives in quick succession is shown together.
                 val now = System.currentTimeMillis()
                 if (!tail || now - last > 500 || messages.isEmpty()) {
@@ -196,6 +210,19 @@ private suspend fun followSubagent(
     }
 }
 
+/** The saved conversation of a finished agent, or null when its computer has none. */
+private suspend fun readSaved(client: RpcClient, id: String): JsonElement? =
+    try {
+        val text = ToolBlobs.read(ToolBlobs.subagentReference(id), client)
+        withContext(Dispatchers.Default) {
+            WireJson.parseToJsonElement(text).takeIf { it is kotlinx.serialization.json.JsonArray }
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+
 /** What an agent was asked and everything it did, live while it works. */
 @Composable
 fun SubagentPane(reference: String, client: RpcClient?) {
@@ -203,7 +230,7 @@ fun SubagentPane(reference: String, client: RpcClient?) {
     var loading by remember(reference) { mutableStateOf(true) }
     LaunchedEffect(client, reference) {
         if (client == null) return@LaunchedEffect
-        followSubagent(client, reference, tail = false) {
+        followSubagent(client, reference, tail = false, over = true) {
             messages = it
             loading = false
         }
@@ -239,6 +266,6 @@ fun SubagentPane(reference: String, client: RpcClient?) {
             PaneUnavailable(Icons.Outlined.WifiOff, "What this agent did shows here once your computer is connected.")
         loading ->
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-        else -> PaneUnavailable(Icons.Outlined.Groups, "Your computer doesn't have what this agent did yet.")
+        else -> PaneUnavailable(Icons.Outlined.Groups, "Your computer doesn’t have what this agent did.")
     }
 }
