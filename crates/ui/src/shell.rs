@@ -92,6 +92,7 @@ mod panel_menu;
 mod pr_watch;
 mod project_setup;
 mod pull_request_links;
+mod remote_conversation;
 mod remote_workspaces;
 mod sidebar_undo;
 mod ssh_open;
@@ -2472,18 +2473,16 @@ impl Default for ChatFrame {
     }
 }
 
-/// The window's one chat area as an entity: its `ChatArea`, bound to the
-/// computer whose chat (or new-chat canvas) is in front. A chat on another
-/// computer is shown here, read and written through that computer's engine;
-/// nothing else in the window changes (see internal-docs/computers.md).
+/// The window's one chat area as an entity: its `ChatArea` over this
+/// computer's state, which never changes. A chat on another computer is put
+/// in front the way a cloud conversation is (see `remote_conversation`): it
+/// reads and writes through that computer's engine, and nothing else in the
+/// window changes (see internal-docs/computers.md).
 pub struct ChatSurface {
     chat: ChatArea,
-    /// The state of the computer in front: this computer's, or the one whose
-    /// chat is open. Only that computer has a selected chat.
-    state: Entity<AppState>,
-    /// The key of the computer in front ([`crate::computers::LOCAL`] for this one).
-    computer_key: String,
-    /// This computer's state. Cloud chats always run through it.
+    /// This computer's state: the window's one state. Selection, tabs and
+    /// panels are read from it and from `chat`; another computer's chat in
+    /// front is read through `ChatArea::remote_front` (see [`Self::source`]).
     local_state: Entity<AppState>,
     root: gpui::WeakEntity<Shell>,
     chrome: std::rc::Rc<ChatChrome>,
@@ -2500,7 +2499,6 @@ pub struct ChatSurface {
 impl ChatSurface {
     fn create(
         state: Entity<AppState>,
-        computer_key: String,
         (root, motion_active): (gpui::WeakEntity<Shell>, std::rc::Rc<std::cell::Cell<bool>>),
         (data_dir, boot): (PathBuf, EngineBootConfig),
         cx: &mut Context<Shell>,
@@ -2538,9 +2536,7 @@ impl ChatSurface {
         });
         let surface = cx.new(|cx| ChatSurface {
             chat: ChatArea::new(&state, cx),
-            local_state: state.clone(),
-            state,
-            computer_key,
+            local_state: state,
             root,
             chrome,
             motion_active,
@@ -2553,74 +2549,6 @@ impl ChatSurface {
         });
         cx.observe(&surface, |_, _, cx| cx.notify()).detach();
         surface
-    }
-
-    /// Bring the computer `key` (with `state`) in front: the chat area reads
-    /// and writes through its engine from here on. The computer that leaves
-    /// stops streaming its chat, so only one computer ever has a selected
-    /// chat. Its transcript and composer (with its chats' drafts) are set
-    /// aside for when one of its chats comes back.
-    pub(super) fn bind_computer(
-        &mut self,
-        key: String,
-        state: Entity<AppState>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.computer_key == key && self.state == state {
-            return;
-        }
-        self.chat.front = front_conversation::FrontConversation::default();
-        self.state.update(cx, |state, cx| {
-            state.select_chat(None, cx);
-            cx.notify();
-        });
-        let incoming = match self.chat.parked_views.remove(&key) {
-            Some(views) => views,
-            None => ConversationViews::new(&state, cx),
-        };
-        let outgoing = ConversationViews {
-            transcript: std::mem::replace(&mut self.chat.transcript, incoming.transcript),
-            composer: std::mem::replace(&mut self.chat.composer, incoming.composer),
-            events: std::mem::replace(&mut self.chat._view_events, incoming.events),
-            terminal: std::mem::replace(&mut self.chat.terminal, incoming.terminal),
-            right_terminal: std::mem::replace(
-                &mut self.chat.right_terminal,
-                incoming.right_terminal,
-            ),
-        };
-        let previous = std::mem::replace(&mut self.computer_key, key);
-        self.chat.parked_views.insert(previous, outgoing);
-        self.state = state;
-        self.chat.active_chat.clear();
-        cx.notify();
-    }
-
-    /// Bring this computer back in front.
-    pub(super) fn bind_local(&mut self, cx: &mut Context<Self>) {
-        let local = self.local_state.clone();
-        self.bind_computer(crate::computers::LOCAL.to_owned(), local, cx);
-    }
-
-    /// A computer was removed: its set-aside views go, and if it was in
-    /// front, this computer's canvas takes its place.
-    pub(super) fn forget_computer(&mut self, key: &str, cx: &mut Context<Self>) {
-        if self.computer_key == key {
-            self.bind_local(cx);
-        }
-        self.chat.parked_views.remove(key);
-    }
-
-    /// Every composer the chat area holds with the state it writes to: the
-    /// one in front and each set-aside computer's.
-    pub(super) fn computer_composers(&self) -> Vec<(String, Entity<Composer>)> {
-        std::iter::once((self.computer_key.clone(), self.chat.composer.clone()))
-            .chain(
-                self.chat
-                    .parked_views
-                    .iter()
-                    .map(|(key, views)| (key.clone(), views.composer.clone())),
-            )
-            .collect()
     }
 
     /// Run `f` on the window once the current update ends. A chat area
@@ -2646,8 +2574,10 @@ pub(super) struct ChatArea {
     cloud_tabs: cloud_tabs::CloudTabs,
     /// Live status reports from every open cloud conversation.
     cloud_activity: cloud_activity::CloudActivity,
-    transcript: Entity<Transcript>,
-    composer: Entity<Composer>,
+    /// This computer's transcript view; see `ChatArea::transcript` for the one in front.
+    own_transcript: Entity<Transcript>,
+    /// This computer's composer; see `ChatArea::composer` for the one in front.
+    own_composer: Entity<Composer>,
     /// Measured height of the bottom chrome stack (status strip + composer +
     /// terminal dock) the full-height transcript scrolls under. Paint-time
     /// measurement schedules another frame whenever this value changes.
@@ -2659,13 +2589,13 @@ pub(super) struct ChatArea {
     /// Shared route clock and measured prepaint geometry for the persistent composer.
     composer_dock: crate::composer_dock::SharedDock,
     /// Lazy panes: no entity (and no RPC) until first opened.
-    terminal: Option<Entity<TerminalPanel>>,
+    own_terminal: Option<Entity<TerminalPanel>>,
     /// Last resolved layout, for drag anchors and matching transcript clearance.
     terminal_geometry: crate::terminal::dock::SharedGeometry,
     /// Embedded terminal host for right-pane Terminal surfaces — a SEPARATE
     /// entity from the bottom drawer's (own PTYs, own grid geometry; one
     /// panel can only size one visible grid at a time).
-    right_terminal: Option<Entity<TerminalPanel>>,
+    own_right_terminal: Option<Entity<TerminalPanel>>,
     /// The surface-tab strip's `+` menu (see `panel_menu`).
     right_plus: popover::Popup<()>,
     right_plus_pr_picker: Option<panel_menu::RightPlusPrPicker>,
@@ -2788,11 +2718,11 @@ pub(super) struct ChatArea {
     terminal_drag_anchor: Option<(f32, f32)>,
     /// What the window listens to on the transcript and composer in front.
     _view_events: [Subscription; 3],
-    /// Other computers' transcript and composer, set aside while a chat on
-    /// another computer is in front, by computer key. They read and write
-    /// through that computer's engine and hold its chats' drafts; they hold
-    /// no selection, tabs or panels (see internal-docs/computers.md).
-    parked_views: std::collections::HashMap<String, ConversationViews>,
+    /// Other computers' conversations, by computer key: each one's
+    /// transcript, composer (with its chats' drafts and held sends, by chat
+    /// id) and terminals, fed by that computer's engine. The one in front is
+    /// `front`'s (see `remote_conversation`).
+    remote: std::collections::HashMap<String, remote_conversation::RemoteConversation>,
     _transcript_invalidation: Subscription,
     /// The tab the strip last scrolled into view; a newly active tab (one
     /// just opened, usually at the end) is revealed once.
@@ -3190,8 +3120,9 @@ pub(crate) mod selected_rows {
 pub(crate) const SETUP_CHAT_TIP: &str = "Setup chat — can change the machine image";
 
 impl ChatArea {
-    /// A computer's chat area, built on its `state`: the conversation and
-    /// composer entities and the subscriptions that feed them.
+    /// The window's chat area, built on this computer's `state`: its own
+    /// conversation and composer entities and the subscriptions that feed
+    /// them.
     fn new(state: &Entity<AppState>, cx: &mut Context<ChatSurface>) -> Self {
         let ConversationViews {
             transcript,
@@ -3202,25 +3133,26 @@ impl ChatArea {
         // Parent notifications carry presentation changes (session status,
         // elapsed labels, menus); sibling animation/caret ticks do not.
         let transcript_invalidation = cx.observe_self(|shell, cx| {
-            shell.chat.transcript.update(cx, |_, cx| cx.notify());
+            shell.chat.transcript().update(cx, |_, cx| cx.notify());
         });
         Self::with_views(transcript, composer, view_events, transcript_invalidation)
     }
 }
 
 /// The transcript and composer a computer's chats are read and written
-/// through, with what the window listens to on them.
+/// through, with what the window listens to on them: this computer's (built
+/// once, in `ChatArea::new`) and each other computer's remote conversation's.
 pub(super) struct ConversationViews {
-    transcript: Entity<Transcript>,
-    composer: Entity<Composer>,
-    events: [Subscription; 3],
+    pub(super) transcript: Entity<Transcript>,
+    pub(super) composer: Entity<Composer>,
+    pub(super) events: [Subscription; 3],
     /// Its terminals run on that computer.
-    terminal: Option<Entity<TerminalPanel>>,
-    right_terminal: Option<Entity<TerminalPanel>>,
+    pub(super) terminal: Option<Entity<TerminalPanel>>,
+    pub(super) right_terminal: Option<Entity<TerminalPanel>>,
 }
 
 impl ConversationViews {
-    fn new(state: &Entity<AppState>, cx: &mut Context<ChatSurface>) -> Self {
+    pub(super) fn new(state: &Entity<AppState>, cx: &mut Context<ChatSurface>) -> Self {
         let transcript = cx.new(|cx| Transcript::new(state.clone(), cx));
         transcript.update(cx, |transcript, _| transcript.retain_for_route_exit());
         let composer = cx.new(|cx| Composer::new(state.clone(), cx));
@@ -3233,12 +3165,12 @@ impl ConversationViews {
             &computer_picker,
             |this: &mut ChatSurface, _, event: &crate::pickers::ComputerPicked, cx| {
                 let project = event.1.clone().or_else(|| {
-                    this.state
+                    this.source()
                         .read(cx)
                         .selected_space_row()
                         .map(remote_workspaces::shared_project_key)
                 });
-                let from = this.chat.composer.clone();
+                let from = this.chat.composer().clone();
                 this.open_computer_canvas(event.0.clone(), project, from, cx);
             },
         );
@@ -3270,11 +3202,12 @@ impl ConversationViews {
                 } => {
                     // The tab's pending row goes with the launch: the sidebar
                     // lists the created chat from here on, without a gap.
-                    let current_account = this.state.read(cx).cloud_user_id()
+                    let current_account = this.local_state.read(cx).cloud_user_id()
                         == Some(account.as_str())
-                        && this.state.read(cx).cloud_organization_id() == organization.as_deref();
+                        && this.local_state.read(cx).cloud_organization_id()
+                            == organization.as_deref();
                     if current_account {
-                        this.state.update(cx, |state, cx| {
+                        this.local_state.update(cx, |state, cx| {
                             state.note_created_cloud_workspace(workspace, launch, cx);
                             cx.notify();
                         });
@@ -3401,15 +3334,15 @@ impl ChatArea {
             desktop_panel: Default::default(),
             cloud_tabs: Default::default(),
             cloud_activity: Default::default(),
-            transcript,
-            composer,
+            own_transcript: transcript,
+            own_composer: composer,
             // Seed with the compact composer stack's rough height so the
             // first frame's clearance isn't zero (the measure corrects it).
             bottom_stack: std::rc::Rc::new(std::cell::Cell::new(120.0)),
             bottom_stack_has_composer: std::rc::Rc::new(std::cell::Cell::new(false)),
             composer_dock: Default::default(),
-            terminal: None,
-            right_terminal: None,
+            own_terminal: None,
+            own_right_terminal: None,
             right_plus: popover::Popup::default(),
             right_plus_pr_picker: None,
             open_in: open_in::OpenIn::default(),
@@ -3480,7 +3413,7 @@ impl ChatArea {
             terminal_tween_task: None,
             terminal_drag_anchor: None,
             _view_events: view_events,
-            parked_views: Default::default(),
+            remote: Default::default(),
             _transcript_invalidation: transcript_invalidation,
             right_tab_revealed: None,
             right_tab_hovered: None,
@@ -3516,7 +3449,7 @@ impl Shell {
                         this.open_settings(SettingsSection::Archived, cx);
                     }
                 }
-                let pickers = this.chat(cx).composer.read(cx).pickers().clone();
+                let pickers = this.chat(cx).composer().read(cx).pickers().clone();
                 pickers.update(cx, |pickers, cx| {
                     pickers.reload_defaults();
                     cx.notify();
@@ -3537,7 +3470,7 @@ impl Shell {
                     this.open_add_space(cx);
                 }
                 this.pull_settings(cx);
-                let pickers = this.chat(cx).composer.read(cx).pickers().clone();
+                let pickers = this.chat(cx).composer().read(cx).pickers().clone();
                 pickers.update(cx, |pickers, cx| {
                     pickers.reload_defaults();
                     cx.notify();
@@ -3696,7 +3629,6 @@ impl Shell {
         let motion_active: std::rc::Rc<std::cell::Cell<bool>> = Default::default();
         let chat_surface = ChatSurface::create(
             state.clone(),
-            crate::computers::LOCAL.to_owned(),
             (cx.weak_entity(), motion_active.clone()),
             (data_dir.clone(), boot.clone()),
             cx,
@@ -3954,7 +3886,7 @@ impl Shell {
                 && self.state.read(cx).cloud_project.is_some()
             {
                 self.track_current_cloud_canvas(cx);
-                Some(self.chat(cx).composer.read(cx).current_key.clone())
+                Some(self.chat(cx).composer().read(cx).current_key.clone())
             } else {
                 None
             }
@@ -4019,7 +3951,7 @@ impl Shell {
                 .chat(cx)
                 .cloud_tabs
                 .composer_for_session(&key, cx)
-                .unwrap_or_else(|| self.chat(cx).composer.clone());
+                .unwrap_or_else(|| self.chat(cx).composer().clone());
             let accepted = composer.update(cx, |composer, cx| {
                 composer.stage_appshot_for(key.clone(), appshot, cx)
             });
@@ -4068,11 +4000,11 @@ impl Shell {
         if target.is_none() && self.state.read(cx).cloud_project.is_some() {
             self.track_current_cloud_canvas(cx);
         }
-        let key = target.unwrap_or_else(|| self.chat(cx).composer.read(cx).current_key.clone());
-        self.chat(cx).composer.clone().update(cx, |composer, cx| {
+        let key = target.unwrap_or_else(|| self.chat(cx).composer().read(cx).current_key.clone());
+        self.chat(cx).composer().clone().update(cx, |composer, cx| {
             composer.stage_appshot_for(key, appshot, cx)
         });
-        window.focus(&self.chat(cx).composer.focus_handle(cx), cx);
+        window.focus(&self.chat(cx).composer().focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -4084,10 +4016,10 @@ impl Shell {
     ) {
         self.set_route(Route::Chat, cx);
         self.chat(cx)
-            .composer
+            .composer()
             .clone()
             .update(cx, |composer, cx| composer.show_appshot_error(message, cx));
-        window.focus(&self.chat(cx).composer.focus_handle(cx), cx);
+        window.focus(&self.chat(cx).composer().focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -4648,8 +4580,12 @@ impl ChatSurface {
         self.chat.thread_conversation_creating = false;
         self.chat.chat_pull_requests.clear();
         self.drop_cloud_front();
-        self.chat.terminal = None;
-        self.chat.right_terminal = None;
+        self.chat.own_terminal = None;
+        self.chat.own_right_terminal = None;
+        for remote in self.chat.remote.values_mut() {
+            remote.views.terminal = None;
+            remote.views.right_terminal = None;
+        }
         self.chat.right_tab_drag = None;
         self.chat.pending_file_closes.clear();
         self.chat.right_plus = Default::default();
@@ -4667,11 +4603,10 @@ impl ChatSurface {
     /// The panel key prefix: the profile's, and another computer's key for
     /// its chats, so panels of chats on different computers never meet.
     fn current_panel_cache_prefix(&self, cx: &App) -> String {
-        let prefix = current_panel_cache_prefix(self.state.read(cx));
-        if self.computer_key == crate::computers::LOCAL {
-            prefix
-        } else {
-            format!("{prefix}computer:{}:", self.computer_key)
+        let prefix = current_panel_cache_prefix(self.local_state.read(cx));
+        match self.chat.front.remote() {
+            None => prefix,
+            Some(computer) => format!("{prefix}computer:{computer}:"),
         }
     }
 
@@ -4906,11 +4841,11 @@ impl ChatSurface {
                 terminal
             });
         }
-        if let Some(terminal) = &self.chat.right_terminal {
+        if let Some(terminal) = self.chat.right_terminal() {
             return terminal.clone();
         }
-        let terminal = cx.new(|cx| TerminalPanel::new_embedded(self.state.clone(), cx));
-        self.chat.right_terminal = Some(terminal.clone());
+        let terminal = cx.new(|cx| TerminalPanel::new_embedded(self.source().client(cx), cx));
+        *self.chat.right_terminal_slot() = Some(terminal.clone());
         terminal
     }
 
@@ -4938,7 +4873,7 @@ impl ChatSurface {
                     .front
                     .cloud()
                     .is_none()
-                    .then(|| self.chat.right_terminal.clone())
+                    .then(|| self.chat.right_terminal().cloned())
                     .flatten()
             });
         let terminals: Vec<(u64, SharedString, bool)> = terminal
@@ -5033,7 +4968,7 @@ impl ChatSurface {
             return;
         };
         let current = crate::files::client::FilesRequestContext::for_chat(
-            self.state.read(cx),
+            self.source().read(cx),
             &self.panel_key(cx),
         );
         if current.as_ref() != Some(&origin.context) || !matches!(self.chrome.route, Route::Chat) {
@@ -5290,7 +5225,7 @@ impl ChatSurface {
             RightSurface::Terminal(tab) => {
                 let panel = self.right_terminal_panel(cx);
                 self.chat
-                    .composer
+                    .composer()
                     .update(cx, |composer, _| composer.focus_pending = false);
                 panel.update(cx, |panel, cx| {
                     panel.select_tab_by_key(tab, cx);
@@ -5534,7 +5469,7 @@ impl ChatSurface {
 
     fn sync_browser_profile(&mut self, cx: &mut Context<Self>) {
         let browser_profile = {
-            let state = self.state.read(cx);
+            let state = self.source().read(cx);
             if state.has_workspace_runtime_host() && state.cloud_account.is_none() {
                 // Await the General account receipt before selecting any
                 // persistent cookie jar during foreground bootstrap.
@@ -5592,7 +5527,7 @@ impl ChatSurface {
             self.set_right_active(surface, cx);
             return;
         }
-        let state = self.state.read(cx);
+        let state = self.source().read(cx);
         let Some(engine) = state.engine().cloned() else {
             return;
         };
@@ -5626,7 +5561,7 @@ impl ChatSurface {
         self.sync_browser_profile(cx);
         let key = self.panel_key(cx);
         let remote = {
-            let state = self.state.read(cx);
+            let state = self.source().read(cx);
             state.selected_chat_row().is_some_and(|chat| {
                 Some(chat.device_id.as_str()) != state.local_device_id.as_deref()
             })
@@ -5641,7 +5576,7 @@ impl ChatSurface {
                 cx,
             )
         });
-        if let Some(handle) = self.state.read(cx).engine().cloned() {
+        if let Some(handle) = self.source().read(cx).engine().cloned() {
             let chat_id = self.chat.active_chat.clone();
             browser.update(cx, |browser, cx| {
                 browser.watch_previews(handle, chat_id, cx)
@@ -5663,7 +5598,7 @@ impl ChatSurface {
                     if this.panel_key(cx) == owner
                         && this.resolved_right_active(cx) == RightSurface::Browser(id)
                     {
-                        let composer = this.chat.composer.clone();
+                        let composer = this.chat.composer().clone();
                         let details = details.clone();
                         let draft_key = composer.read(cx).current_key.clone();
                         cx.defer(move |cx| {
@@ -5675,7 +5610,7 @@ impl ChatSurface {
                 }
                 crate::browser::BrowserEvent::AnnotationRemoved(id) => {
                     if this.panel_key(cx) == owner {
-                        let composer = this.chat.composer.clone();
+                        let composer = this.chat.composer().clone();
                         let draft_key = composer.read(cx).current_key.clone();
                         let id = id.clone();
                         cx.defer(move |cx| {
@@ -5844,7 +5779,7 @@ impl ChatSurface {
                                 crate::files::WorkspacePathSource::Tree,
                                 None,
                             );
-                        let composer = this.chat.composer.clone();
+                        let composer = this.chat.composer().clone();
                         this.attach_workspace_drag(&payload, &composer, window, cx);
                     }
                     FilesEvent::Mutate(intent) => {
@@ -5928,7 +5863,7 @@ impl ChatSurface {
         let owner_state = self
             .link_owner(chat_id, cx)
             .map(|(_, state)| state)
-            .unwrap_or_else(|| self.state.clone());
+            .unwrap_or_else(|| self.source().client(cx));
         let roots = owner_state.read(cx).file_link_roots(chat_id);
         let root_refs: Vec<&str> = roots.iter().map(|root| root.root.as_str()).collect();
         use crate::workspace_links::FileLinkResolution;
@@ -6010,7 +5945,7 @@ impl ChatSurface {
     /// The dedicated History surface. Keeping it as its own tab preserves its
     /// graph/search state while Diff tabs retain their ordinary scope picker.
     fn add_history_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let history = cx.new(|cx| Changes::for_history(self.state.clone(), cx));
+        let history = cx.new(|cx| Changes::for_history(self.source().client(cx), cx));
         self.register_diff_surface(history, window, cx);
     }
 
@@ -6132,7 +6067,7 @@ impl ChatSurface {
             // A reply's Fork menu: a new tab in this thread, or a new thread.
             TranscriptEvent::ForkChat { chat_id, target } => {
                 let source = self
-                    .state
+                    .source()
                     .read(cx)
                     .chats
                     .iter()
@@ -6169,7 +6104,7 @@ impl ChatSurface {
         cx: &mut Context<Self>,
     ) {
         use zuse_viewport::ui_block::PluginAction;
-        let plugins = settings::plugins::PluginsCard::shared(self.state.clone(), cx);
+        let plugins = settings::plugins::PluginsCard::shared(self.source().client(cx), cx);
         match action {
             PluginAction::SignIn => plugins.update(cx, |plugins, cx| plugins.sign_in_from_chat(cx)),
             PluginAction::Connect { plugin_id } | PluginAction::AddAccount { plugin_id } => {
@@ -6316,7 +6251,7 @@ impl ChatSurface {
         frozen: bool,
         cx: &mut Context<Self>,
     ) {
-        let state = self.state.clone();
+        let state = self.source().client(cx);
         self.add_subagent_surface_in(state, chat_id, doc_id, title, frozen, cx);
     }
 
@@ -6620,7 +6555,7 @@ impl ChatSurface {
     }
 
     pub(crate) fn cloud_pause_can_close(&self, cx: &App) -> bool {
-        !self.cloud_pause_has_unsaved_work(cx) && !self.chat.composer.read(cx).cloud_has_draft(cx)
+        !self.cloud_pause_has_unsaved_work(cx) && !self.chat.composer().read(cx).cloud_has_draft(cx)
     }
 
     pub(crate) fn cloud_pause_has_unsaved_work(&self, cx: &App) -> bool {
@@ -6796,11 +6731,11 @@ impl ChatSurface {
     }
 
     fn terminal_panel(&mut self, cx: &mut Context<Self>) -> Entity<TerminalPanel> {
-        if let Some(terminal) = &self.chat.terminal {
+        if let Some(terminal) = self.chat.terminal() {
             return terminal.clone();
         }
-        let terminal = cx.new(|cx| TerminalPanel::new(self.state.clone(), cx));
-        self.chat.terminal = Some(terminal.clone());
+        let terminal = cx.new(|cx| TerminalPanel::new(self.source().client(cx), cx));
+        *self.chat.terminal_slot() = Some(terminal.clone());
         terminal
     }
 
@@ -6848,7 +6783,7 @@ impl ChatSurface {
         panel.update(cx, |panel, cx| panel.set_open(open, cx));
         if open {
             self.chat
-                .composer
+                .composer()
                 .update(cx, |composer, _| composer.focus_pending = false);
             panel.update(cx, |panel, cx| panel.request_focus(cx));
             // Opening lands keyboard focus IN the shell — typing goes straight
@@ -6863,7 +6798,7 @@ impl ChatSurface {
             // hand focus to the composer. (Cmd+J is a pure toggle — a second
             // press closes even while the terminal is focused, as in zuse's
             // `useHotkey(toggleShortcut, ... setOpenScoped(!open))`.)
-            window.focus(&self.chat.composer.focus_handle(cx), cx);
+            window.focus(&self.chat.composer().focus_handle(cx), cx);
         }
         self.chat.terminal_tween_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -7246,7 +7181,7 @@ impl Shell {
                 let _ = shell.update(cx, |this, cx| {
                     if !this.deleting_chat
                         && this.row_computer(&computer, cx).is_some_and(|on| {
-                            on.state
+                            on.source
                                 .read(cx)
                                 .chats
                                 .iter()
@@ -7270,7 +7205,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let chat = on
-            .state
+            .source
             .read(cx)
             .chats
             .iter()
@@ -7371,7 +7306,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let link = {
-            let state = on.state.read(cx);
+            let state = on.source.read(cx);
             let workspace = if RowId::parse(chat_id).is_cloud() {
                 state.cloud_user_id().map(|account| {
                     crate::links::cloud_workspace_locator(account, state.cloud_organization_id())
@@ -7410,7 +7345,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let link = on
-            .state
+            .source
             .read(cx)
             .chats
             .iter()
@@ -7430,7 +7365,7 @@ impl Shell {
 
     fn copy_harness_session_id(&mut self, on: &RowComputer, chat_id: &str, cx: &mut Context<Self>) {
         let id = on
-            .state
+            .source
             .read(cx)
             .chats
             .iter()
@@ -7450,7 +7385,7 @@ impl Shell {
 
     fn copy_chat_path(&mut self, on: &RowComputer, chat_id: &str, cx: &mut Context<Self>) {
         let path = on
-            .state
+            .source
             .read(cx)
             .chats
             .iter()
@@ -7715,7 +7650,7 @@ impl Shell {
             }
             NavEntry::Chat(chat_id) => {
                 // This computer's chat takes the main pane back.
-                self.with_chat(cx, |chat, cx| chat.bind_local(cx));
+                self.with_chat(cx, |chat, cx| chat.show_local(cx));
                 // The stack already points here, so the front's push dedups.
                 self.show_front(
                     if chat_id.is_empty() {
@@ -8136,7 +8071,7 @@ impl Shell {
 
     /// Fire a Mutate op; failures surface in the sidebar notice strip.
     fn mutate(&mut self, on: &RowComputer, params: serde_json::Value, cx: &mut Context<Self>) {
-        let Some(engine) = on.state.read(cx).engine().cloned() else {
+        let Some(engine) = on.source.read(cx).engine().cloned() else {
             self.show_notice(crate::toast::ToastKind::Error, "Engine not connected", cx);
             cx.notify();
             return;
@@ -8160,7 +8095,7 @@ impl Shell {
             self.finish_rename_chat(true, cx);
         }
         let Some((current, parent, archived)) = on
-            .state
+            .source
             .read(cx)
             .chats
             .iter()
@@ -8222,7 +8157,7 @@ impl Shell {
         // A pending composer refocus (the first click of the double-click
         // opened the chat, or a side chat's tab) must not steal the field
         // before it is typed in.
-        let composers = std::iter::once(&self.chat(cx).composer)
+        let composers = std::iter::once(self.chat(cx).composer())
             .chain(self.chat(cx).side_chats.values().map(|tab| &tab.composer))
             .cloned()
             .collect::<Vec<_>>();
@@ -8271,7 +8206,7 @@ impl Shell {
             return;
         };
         let unchanged = on
-            .state
+            .source
             .read(cx)
             .chats
             .iter()
@@ -8368,7 +8303,7 @@ impl Shell {
         else {
             return;
         };
-        let state = on.state.read(cx);
+        let state = on.source.read(cx);
         let listed = match RowId::parse(chat_id) {
             RowId::Cloud(workspace) => state.cloud_sidebar_workspace(&workspace, cx).is_some(),
             RowId::Launch(_) => false,
@@ -8388,7 +8323,7 @@ impl Shell {
         let Some(profile_key) = self.active_sidebar_pin_profile_key(on, cx) else {
             return;
         };
-        let state = on.state.read(cx);
+        let state = on.source.read(cx);
         if state.workspace_scope == Some(WorkspaceScope::Local) {
             if !state.chats_synced {
                 return;
@@ -8408,7 +8343,7 @@ impl Shell {
     }
 
     fn active_sidebar_pin_profile_key(&self, on: &RowComputer, cx: &App) -> Option<String> {
-        let state = on.state.read(cx);
+        let state = on.source.read(cx);
         let key = sidebar_pin_profile_key(
             state.workspace_scope,
             state.auth.as_ref(),
@@ -8441,7 +8376,7 @@ impl Shell {
         if let Some(pins) = self.optimistic_sidebar_pins(on, cx) {
             return pins;
         }
-        let state = on.state.read(cx);
+        let state = on.source.read(cx);
         match state.workspace_scope {
             Some(WorkspaceScope::Local) => self
                 .active_sidebar_pin_profile_key(on, cx)
@@ -8476,7 +8411,7 @@ impl Shell {
         if self.active_sidebar_pin_profile_key(on, cx).as_deref() != Some(profile_key) {
             return false;
         }
-        let state = on.state.read(cx);
+        let state = on.source.read(cx);
         let remote = matches!(
             state.workspace_scope,
             Some(WorkspaceScope::Synced | WorkspaceScope::Development)
@@ -8509,7 +8444,7 @@ impl Shell {
         {
             return false;
         }
-        match on.state.read(cx).workspace_scope {
+        match on.source.read(cx).workspace_scope {
             Some(WorkspaceScope::Local) => {
                 if pinned_session_ids.is_empty() {
                     self.settings
@@ -8544,7 +8479,7 @@ impl Shell {
         };
         if !RowId::parse(&chat_id).is_cloud()
             && !on
-                .state
+                .source
                 .read(cx)
                 .chats
                 .iter()
@@ -8597,7 +8532,7 @@ impl Shell {
                 },
                 cx,
             );
-            if pinned && on.state.read(cx).workspace_scope == Some(WorkspaceScope::Local) {
+            if pinned && on.source.read(cx).workspace_scope == Some(WorkspaceScope::Local) {
                 self.assign_sidebar_section(on, &chat_id, None, cx);
             }
         }
@@ -8641,12 +8576,12 @@ impl Shell {
         if archived {
             motion::set_hover(&format!("chat-{chat_id}-hover"), false, true);
         }
-        let Some(engine) = on.state.read(cx).engine().cloned() else {
+        let Some(engine) = on.source.read(cx).engine().cloned() else {
             self.show_notice(crate::toast::ToastKind::Error, "Engine not connected", cx);
             cx.notify();
             return;
         };
-        let before = on.state.read(cx).chat_is_archived(&chat_id);
+        let before = on.source.read(cx).chat_is_archived(&chat_id);
         if before != archived {
             self.remember_sidebar_change(
                 on,
@@ -8663,13 +8598,13 @@ impl Shell {
                 cx,
             );
         }
-        let start = on.state.update(cx, |state, cx| {
+        let start = on.source.update(cx, |state, cx| {
             let start = state.begin_chat_archive(&chat_id, archived);
             cx.notify();
             start
         });
         if let Some(mut write) = start {
-            let state = on.state.clone();
+            let state = on.source.client(cx);
             let computer = on.key.clone();
             cx.spawn(async move |this, cx| {
                 loop {
@@ -8743,7 +8678,13 @@ impl Shell {
             || self.section_menu.is_some()
             || self.add_space.is_some()
             || self.snooze_dialog.is_some()
-            || self.chat(cx).composer.read(cx).pickers().read(cx).is_open()
+            || self
+                .chat(cx)
+                .composer()
+                .read(cx)
+                .pickers()
+                .read(cx)
+                .is_open()
             || self.open_side_chat_pickers(cx).is_some()
     }
 }
@@ -8781,7 +8722,7 @@ impl Shell {
         let queue_shortcut_revealed = matches!(self.route, Route::Chat)
             && !self.overlay_owns_keyboard(cx)
             && modifier_send_hint_visible(primary, mods.alt, mods.shift);
-        self.chat(cx).composer.clone().update(cx, |composer, cx| {
+        self.chat(cx).composer().clone().update(cx, |composer, cx| {
             composer.set_queue_shortcut_revealed(queue_shortcut_revealed, cx)
         });
     }
@@ -8887,7 +8828,7 @@ impl Shell {
         }
         // Its panels are keyed under the computer in front; another
         // computer's chat that is not in front has none open.
-        let in_front = self.front_state(cx) == *state;
+        let in_front = self.front_source(cx).client(cx) == *state;
         let panel_key = self.panel_cache_key(&chat_id, cx);
         let chat_tabs = in_front
             .then(|| self.chat(cx).right_tabs.get(&panel_key).cloned())
@@ -8939,7 +8880,7 @@ impl ChatSurface {
         else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(engine) = self.source().read(cx).engine().cloned() else {
             self.chat.discard_working_tree = Some(DiscardWorkingTreeFlow::Failed(
                 "Engine is not connected.".into(),
             ));
@@ -10743,7 +10684,7 @@ impl Shell {
         } else {
             spaces::SIDEBAR_PROJECT_AVATAR_SIZE
         };
-        let state = on.state.read(cx);
+        let state = on.source.read(cx);
         let chat = state.chats.iter().find(|chat| chat.id == id);
         let pr_error = chat
             .and_then(|chat| state.change_request_error_for_chat(chat))
@@ -10798,7 +10739,7 @@ impl Shell {
         // pending pill tells the truth instead of faking a spinner.
         let (queued, undelivered, awaiting) = {
             let now = Utc::now();
-            let state = on.state.read(cx);
+            let state = on.source.read(cx);
             (
                 state.send_queued(&id, now),
                 state.send_undelivered(&id, now),
@@ -14306,9 +14247,9 @@ impl Shell {
             cx.stop_propagation();
             return;
         }
-        if event.keystroke.key == "escape" && self.chat(cx).transcript.read(cx).find_open() {
+        if event.keystroke.key == "escape" && self.chat(cx).transcript().read(cx).find_open() {
             self.chat(cx)
-                .transcript
+                .transcript()
                 .clone()
                 .update(cx, |transcript, cx| transcript.close_find(cx));
             cx.stop_propagation();
@@ -14448,7 +14389,7 @@ impl Shell {
                     .contains_focused(window, cx)
             })
             .map(|tab| (tab.state.clone(), tab.composer.clone()))
-            .unwrap_or_else(|| (self.state.clone(), self.chat(cx).composer.clone()));
+            .unwrap_or_else(|| (self.state.clone(), self.chat(cx).composer().clone()));
         let selected_chat = state.read(cx).selected_chat.clone();
         let indicator = selected_chat
             .as_deref()
@@ -14499,7 +14440,7 @@ impl Shell {
             let chat_menu_closing = self.chat_menu.closing_since();
             let is_side_chat = matches!(menu_state.tab, Some((_, RightSurface::SideChat(_))))
                 || on
-                    .state
+                    .source
                     .read(cx)
                     .chats
                     .iter()
@@ -14726,7 +14667,7 @@ impl Shell {
             let row = RowId::parse(&chat_id);
             let workspace = row.workspace();
             let title = transcript::single_line(
-                &on.state
+                &on.source
                     .read(cx)
                     .chats
                     .iter()
@@ -14743,7 +14684,7 @@ impl Shell {
             );
             let cloud = workspace.is_some()
                 || on
-                    .state
+                    .source
                     .read(cx)
                     .engine()
                     .is_some_and(|engine| engine.cloud_target().is_some());
@@ -14789,7 +14730,7 @@ impl Shell {
                                         // Another computer deletes it; its
                                         // own failures come back as notices.
                                         this.delete_confirm = None;
-                                        this.delete_chat_on(on.state.clone(), chat_id.clone(), cx);
+                                        this.delete_chat_on(on.source.client(cx), chat_id.clone(), cx);
                                         cx.notify();
                                     }
                                 })),
@@ -15010,7 +14951,7 @@ impl ChatSurface {
         let theme = &theme_owned;
         let (border, text, faint) = (theme.border, theme.text, theme.text_faint);
         // Cloud setup is offered to Cloud subscribers.
-        let cloud_subscribed = self.state.read(cx).cloud_access().subscribed();
+        let cloud_subscribed = self.source().read(cx).cloud_access().subscribed();
         if let Some(conversation) = self.chat.front.cloud().cloned() {
             // The environment summary toggle works for cloud chats too.
             let reveal = self.session_info_reveal(true);
@@ -15039,12 +14980,13 @@ impl ChatSurface {
             return self.render_thread_placeholder(placeholder, cx);
         }
         let _ = (text, border);
-        let has_selection = self.state.read(cx).selected_chat.is_some();
-        let has_spaces = !self.state.read(cx).spaces.is_empty()
-            || !self.state.read(cx).cloud_sidebar_projects(cx).is_empty();
-        let cloud_starting = !has_selection && self.chat.composer.read(cx).cloud_launch_pending(cx);
-        let has_appshots = !self.chat.composer.read(cx).staged_appshots().is_empty();
-        let no_project = self.state.read(cx).no_project;
+        let has_selection = self.source().read(cx).selected_chat.is_some();
+        let has_spaces = !self.source().read(cx).spaces.is_empty()
+            || !self.source().read(cx).cloud_sidebar_projects(cx).is_empty();
+        let cloud_starting =
+            !has_selection && self.chat.composer().read(cx).cloud_launch_pending(cx);
+        let has_appshots = !self.chat.composer().read(cx).staged_appshots().is_empty();
+        let no_project = self.source().read(cx).no_project;
         let transcript_geometry_ready = bottom_stack_measurement_matches(
             self.chat.bottom_stack_has_composer.get(),
             (has_spaces || no_project || has_appshots) && has_selection,
@@ -15115,7 +15057,7 @@ impl ChatSurface {
         let hero_ink = artwork_frame
             .backdrop_is_dark(
                 hero.bounds(self.sidebar_now()),
-                self.chat.composer.read(cx).surface_bounds().get(),
+                self.chat.composer().read(cx).surface_bounds().get(),
                 wallpaper_look,
                 theme.bg,
                 new_thread_background_opacity(theme.is_frost())
@@ -15137,7 +15079,7 @@ impl ChatSurface {
             self.motion_active.set(true);
         }
         self.chat
-            .composer
+            .composer()
             .clone()
             .update(cx, |composer, cx| composer.set_dock_frame(dock_frame, cx));
         // The session card floats over the transcript once opened.
@@ -15145,7 +15087,7 @@ impl ChatSurface {
         // Panel open/close glides the composer width; a window resize or a
         // seam drag is direct manipulation, so the width tracks the pointer.
         // The Zapper panel leaves a narrow column; keep the composer off its edges.
-        let zapper_coordinator = self.state.read(cx).selected_chat_is_zapper_coordinator();
+        let zapper_coordinator = self.source().read(cx).selected_chat_is_zapper_coordinator();
         let direct_width = self.chrome.reduced_motion
             || self.chrome.viewport_resized
             || self.chrome.pane_resize_dragging.is_some();
@@ -15171,7 +15113,7 @@ impl ChatSurface {
             direct_width,
             frame_time,
         );
-        self.chat.composer.clone().update(cx, |composer, cx| {
+        self.chat.composer().clone().update(cx, |composer, cx| {
             composer.set_available_width(composer_width, cx)
         });
         let terminal_geometry =
@@ -15192,7 +15134,7 @@ impl ChatSurface {
                 {
                     window.request_animation_frame();
                 }
-                let bounds = self.chat.composer.read(cx).surface_bounds();
+                let bounds = self.chat.composer().read(cx).surface_bounds();
                 let opacity = new_thread_background_opacity(theme.is_frost());
                 let has_artwork = artwork_frame.current.is_some();
                 div()
@@ -15251,7 +15193,7 @@ impl ChatSurface {
             departing_transcript(has_selection, cloud_starting, dock_frame.transcript());
         if !has_selection && !departing_transcript {
             self.chat
-                .transcript
+                .transcript()
                 .clone()
                 .update(cx, |transcript, cx| transcript.finish_route_exit(cx));
         }
@@ -15271,7 +15213,7 @@ impl ChatSurface {
                         } else {
                             0.0
                         })
-                        .child(self.chat.transcript.clone()),
+                        .child(self.chat.transcript().clone()),
                 )
                 // A departing transcript is visual history, not an active
                 // interaction surface bound to the newly blank route.
@@ -15351,7 +15293,7 @@ impl ChatSurface {
                                 .hover(|view| view.text_color(theme.text))
                                 .child(tr(cx, msg::chat::start_without_project))
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.state
+                                    this.source()
                                         .update(cx, |state, cx| state.select_space(None, cx));
                                     this.focus_composer(cx);
                                 })),
@@ -15359,7 +15301,7 @@ impl ChatSurface {
                 ))
                 .into_any_element()
         } else {
-            let state = self.state.read(cx);
+            let state = self.source().read(cx);
             let project = state
                 .cloud_project
                 .as_ref()
@@ -15379,7 +15321,7 @@ impl ChatSurface {
                 .gap(px(12.))
                 .pb(px(self
                     .chat
-                    .composer
+                    .composer()
                     .read(cx)
                     .surface_bounds()
                     .get()
@@ -15396,7 +15338,7 @@ impl ChatSurface {
                         .text_color(hero_ink.map_or(theme.text_strong, |ink| ink.0))
                         .child(
                             if self
-                                .state
+                                .source()
                                 .read(cx)
                                 .cloud_project
                                 .as_ref()
@@ -15425,7 +15367,7 @@ impl ChatSurface {
                             .hover(move |d| d.text_color(hero_ink.map_or(theme.text, |ink| ink.0)))
                             .child(tr(cx, msg::chat::start_without_project))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                let pickers = this.chat.composer.read(cx).pickers().clone();
+                                let pickers = this.chat.composer().read(cx).pickers().clone();
                                 pickers.update(cx, |pickers, cx| pickers.start_without_project(cx));
                                 this.focus_composer(cx);
                             })),
@@ -15443,7 +15385,7 @@ impl ChatSurface {
                 - 24.0,
             cx,
         );
-        self.chat_dropzone("chat-dropzone", self.chat.composer.clone(), cx)
+        self.chat_dropzone("chat-dropzone", self.chat.composer().clone(), cx)
             .debug_selector(|| "chat-dropzone".into())
             .track_focus(&self.chrome.navigation_focus.main)
             .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
@@ -15500,7 +15442,7 @@ impl ChatSurface {
                             if has_selection || departing_transcript {
                                 // The transcript fades its scrolling content;
                                 // its find bar retains normal clipping and stacking.
-                                self.chat.transcript.clone().update(cx, |transcript, cx| {
+                                self.chat.transcript().clone().update(cx, |transcript, cx| {
                                     transcript.set_chrome_fade_bottom(bottom_band, cx);
                                 });
                                 div().size_full().child(outlet).into_any_element()
@@ -15531,7 +15473,7 @@ impl ChatSurface {
                 let measured = self.chat.bottom_stack.clone();
                 let measured_has_composer = self.chat.bottom_stack_has_composer.clone();
                 let contains_composer = (has_spaces || no_project || has_appshots) && has_selection;
-                let composer = self.chat.composer.clone();
+                let composer = self.chat.composer().clone();
                 div()
                     .flex_none()
                     .relative()
@@ -15577,7 +15519,7 @@ impl ChatSurface {
                                     }))
                                     .opacity(composer_opacity)
                                     .mx_auto()
-                                    .child(self.chat.composer.clone())
+                                    .child(self.chat.composer().clone())
                                     .children(if has_selection {
                                         self.render_jump_to_bottom(cx)
                                     } else {
@@ -15606,16 +15548,16 @@ impl ChatSurface {
         composer_width: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let proposals = self.chat.transcript.read(cx).machine_setup_proposals();
+        let proposals = self.chat.transcript().read(cx).machine_setup_proposals();
         if proposals.is_empty() {
             return None;
         }
         if self.chat.machine_setup_watch.is_none() {
             let cards =
-                crate::machine_setup_cards::MachineSetupCards::shared(self.state.clone(), cx);
+                crate::machine_setup_cards::MachineSetupCards::shared(self.source().client(cx), cx);
             self.chat.machine_setup_watch = Some(cx.observe(&cards, |_, _, cx| cx.notify()));
         }
-        let composer = self.chat.composer.downgrade();
+        let composer = self.chat.composer().downgrade();
         let fix: crate::machine_setup_cards::FixSender =
             std::rc::Rc::new(move |text, _window, cx| {
                 if let Some(composer) = composer.upgrade() {
@@ -15639,7 +15581,7 @@ impl ChatSurface {
     /// composer's measured dock transform and paints after it, outside the
     /// transcript fade.
     fn render_jump_to_bottom(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.chat.transcript.read(cx).jump_button_shown() {
+        if !self.chat.transcript().read(cx).jump_button_shown() {
             return None;
         }
         Some(
@@ -15656,7 +15598,7 @@ impl ChatSurface {
                 .child(self.jump_pill(
                     "jump-to-bottom",
                     "jump-pill",
-                    self.chat.transcript.clone(),
+                    self.chat.transcript().clone(),
                     cx,
                 ))
                 .into_any_element(),
@@ -15684,7 +15626,7 @@ impl ChatSurface {
             theme.surface_raised
         };
         let streaming = {
-            let state = self.state.read(cx);
+            let state = self.source().read(cx);
             state.selected_chat.as_deref().is_some_and(|chat| {
                 state.indicator_for(chat, Utc::now()) == crate::state::Indicator::Working
             })
@@ -15762,11 +15704,11 @@ impl ChatSurface {
         }
         // Defensive: an open flag needs its entity (and set_open) even if
         // toggle_terminal never created one.
-        if self.terminal_open(cx) && self.chat.terminal.is_none() {
+        if self.terminal_open(cx) && self.chat.terminal().is_none() {
             let panel = self.terminal_panel(cx);
             panel.update(cx, |panel, cx| panel.set_open(true, cx));
         }
-        let Some(panel) = self.chat.terminal.clone() else {
+        let Some(panel) = self.chat.terminal().cloned() else {
             return gpui::Empty.into_any_element();
         };
         // The dock spans the main column's bottom: when the sidebar is fully
@@ -15895,7 +15837,7 @@ impl ChatSurface {
     fn render_status_strip(&mut self, composer_width: f32, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::of(cx).clone();
         let now = Utc::now();
-        let state = self.state.read(cx);
+        let state = self.source().read(cx);
 
         // Keep notices aligned with the current composer width, including
         // the route glide. The inner gutter sits just inside the pill edge.
@@ -15928,7 +15870,7 @@ impl ChatSurface {
         let elapsed_secs = started
             .map(|t| now.signed_duration_since(t).num_seconds().max(0))
             .unwrap_or(0);
-        let sending = self.chat.composer.read(cx).is_sending();
+        let sending = self.chat.composer().read(cx).is_sending();
 
         // Unused here since the Working loader moved into the transcript
         // (its trailer computes its own elapsed).
@@ -16469,7 +16411,7 @@ impl ChatSurface {
                     .is_some_and(|b| b.read(cx).page.loading),
                 RightSurface::PullRequest(id) => self.chat_pull_request_loading(id, cx),
                 RightSurface::Subagent(id) => self.chat.subagent_tabs.get(&id).is_some_and(|tab| {
-                    self.state
+                    self.source()
                         .read(cx)
                         .sub_transcript(&tab.doc_id)
                         .last()
@@ -16586,7 +16528,7 @@ impl ChatSurface {
                         _ => String::new(),
                     };
                     let menu = ChatMenuState {
-                        computer: this.computer_key.clone(),
+                        computer: this.computer_key(),
                         chat_id,
                         tab: Some((this.panel_key(cx), surface)),
                         position: event.position,
@@ -17983,7 +17925,7 @@ impl Render for Shell {
             || self.chat(cx).front.cloud().is_some()
         {
             self.chat(cx)
-                .transcript
+                .transcript()
                 .clone()
                 .update(cx, |transcript, _| transcript.release_html_visuals());
         }
@@ -18076,7 +18018,7 @@ impl Render for Shell {
                     if !window.is_window_active() {
                         this.reset_command_palette_key_state();
                         this.set_jump_hints(false, cx);
-                        this.chat(cx).composer.clone().update(cx, |composer, cx| {
+                        this.chat(cx).composer().clone().update(cx, |composer, cx| {
                             composer.set_queue_shortcut_revealed(false, cx)
                         });
                     }
@@ -18101,7 +18043,7 @@ impl Render for Shell {
             let target = self
                 .settings_return_focus
                 .take()
-                .unwrap_or_else(|| self.chat(cx).composer.focus_handle(cx));
+                .unwrap_or_else(|| self.chat(cx).composer().focus_handle(cx));
             window.on_next_frame(move |window, cx| window.focus(&target, cx));
         }
         let shortcut_focus = self.shortcut_focus.clone();
@@ -18266,7 +18208,7 @@ impl Render for Shell {
                 |this, action: &crate::pull_request_card::SendToChat, _, cx| {
                     let text = action.0.clone();
                     this.chat(cx)
-                        .composer
+                        .composer()
                         .clone()
                         .update(cx, |composer, cx| composer.send_prompt(text, cx));
                 },
@@ -18274,7 +18216,7 @@ impl Render for Shell {
             .on_action(cx.listener(
                 |this, action: &crate::pull_request_detail::AddPullRequestContext, _, cx| {
                     this.set_route(Route::Chat, cx);
-                    stage_prompt(this.chat(cx).composer.clone(), action.0.clone(), None, cx);
+                    stage_prompt(this.chat(cx).composer().clone(), action.0.clone(), None, cx);
                 },
             ))
             .on_action(cx.listener(
@@ -18305,7 +18247,7 @@ impl Render for Shell {
             .on_action(cx.listener(
                 |this, action: &crate::pull_request_card::SendContextToChat, _, cx| {
                     let (text, context) = (action.text.clone(), action.context.clone());
-                    this.chat(cx).composer.clone().update(cx, |composer, cx| {
+                    this.chat(cx).composer().clone().update(cx, |composer, cx| {
                         composer.send_with_context(text, context, cx)
                     });
                 },
@@ -18381,7 +18323,7 @@ impl Render for Shell {
                     }
                     this.open_new_session(Some(action.project_id.clone()), cx);
                     stage_prompt(
-                        this.chat(cx).composer.clone(),
+                        this.chat(cx).composer().clone(),
                         action.prompt.clone(),
                         action.context.clone(),
                         cx,
@@ -18440,7 +18382,7 @@ impl Render for Shell {
                     if !this.right_pane_open(cx) {
                         // The hidden editor can retain a focus handle after unmounting.
                         // Restore a mounted target so the next shortcut can reopen it.
-                        window.focus(&this.chat(cx).composer.focus_handle(cx), cx);
+                        window.focus(&this.chat(cx).composer().focus_handle(cx), cx);
                     }
                 }
             }))
@@ -18470,7 +18412,7 @@ impl Render for Shell {
                 // chat's — takes the digit as its model shortcut.
                 let pickers = this
                     .open_side_chat_pickers(cx)
-                    .unwrap_or_else(|| this.chat(cx).composer.read(cx).pickers().clone());
+                    .unwrap_or_else(|| this.chat(cx).composer().read(cx).pickers().clone());
                 let handled = pickers.update(cx, |pickers, cx| pickers.jump_model_slot(jump.0, cx));
                 if !handled && !this.overlay_owns_keyboard(cx) {
                     this.jump_to_session(jump.0, cx)
@@ -18540,7 +18482,7 @@ impl Render for Shell {
                 if self.debug_dialog.as_deref() == Some("model") {
                     self.debug_dialog = None;
                     self.chat(cx)
-                        .composer
+                        .composer()
                         .clone()
                         .update(cx, |c, cx| c.open_model_menu(window, cx));
                 }
@@ -19236,11 +19178,15 @@ mod exit_regressions {
                     state.select_space(Some("unrelated".into()), cx);
                 });
                 shell.settings.space_filter = Some("unrelated".into());
-                shell.chat(cx).composer.clone().update(cx, |composer, cx| {
-                    composer
-                        .input
-                        .update(cx, |input, cx| input.set_text("half-written reply", cx))
-                });
+                shell
+                    .chat(cx)
+                    .composer()
+                    .clone()
+                    .update(cx, |composer, cx| {
+                        composer
+                            .input
+                            .update(cx, |input, cx| input.set_text("half-written reply", cx))
+                    });
             })
             .unwrap();
         cx.run_until_parked();
@@ -19269,7 +19215,7 @@ mod exit_regressions {
                     shell.state.read(cx).chats.is_empty(),
                     "adding context never creates or sends a chat"
                 );
-                let composer = shell.chat(cx).composer.read(cx);
+                let composer = shell.chat(cx).composer().read(cx);
                 assert_eq!(
                     composer.input.read(cx).text(),
                     "half-written reply\n\nReview feedback snapshot",
@@ -19388,7 +19334,7 @@ impl Shell {
             .update(cx, |t, cx| t.close_find(cx));
         match kind {
             "find" | "find-empty" => {
-                self.chat(cx).transcript.clone().update(cx, |t, cx| {
+                self.chat(cx).transcript().clone().update(cx, |t, cx| {
                     t.open_find(window, cx);
                     t.set_find_query(
                         if kind == "find" {
@@ -19418,8 +19364,8 @@ impl Shell {
 #[cfg(feature = "browser-fixture")]
 impl ChatSurface {
     pub fn fixture_browser_annotation_comments(&self, cx: &App) -> Vec<String> {
-        let composer = self.chat.composer.read(cx);
-        self.state
+        let composer = self.chat.composer().read(cx);
+        self.source()
             .read(cx)
             .context_items(&composer.current_key)
             .iter()
@@ -19533,7 +19479,7 @@ impl ChatSurface {
     /// `main` closes Settings; `settings/<slug>` opens that page.
     /// Opens the composer's model picker (review route `main/model-picker`).
     pub fn fixture_open_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let pickers = self.chat.composer.read(cx).pickers().clone();
+        let pickers = self.chat.composer().read(cx).pickers().clone();
         pickers.update(cx, |pickers, cx| {
             pickers.fixture_seed_catalog(cx);
             pickers.open_model_menu(window, cx);
@@ -19551,7 +19497,7 @@ impl Shell {
         if route.starts_with("new/") {
             self.open_new_session(None, cx);
         }
-        let composer = self.chat(cx).composer.clone();
+        let composer = self.chat(cx).composer().clone();
         let pickers = composer.read(cx).pickers().clone();
         if route.ends_with("access-auto-menu") {
             // "Approve for me" selected: the chip and the menu's check. Wait
@@ -19643,7 +19589,7 @@ impl ChatSurface {
 
     /// Give the selected chat a branch with an open pull request.
     fn fixture_seed_pull_request(&mut self, cx: &mut Context<Self>) {
-        self.state.update(cx, |state, cx| {
+        self.source().update(cx, |state, cx| {
             let selected = state.selected_chat.clone();
             let Some(chat) = state
                 .chats
@@ -19693,7 +19639,7 @@ impl ChatSurface {
     /// the right pane, beside a side chat's tab).
     pub fn fixture_open_panel(&mut self, route: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.fixture_reset_panels(cx);
-        self.state.update(cx, |state, cx| {
+        self.source().update(cx, |state, cx| {
             if let Some(space) = state.spaces.iter_mut().find(|space| space.id == "project") {
                 space.git_detected = true;
             }
@@ -19797,7 +19743,7 @@ impl ChatSurface {
                 }
             }
             "main/review" => {
-                self.state.update(cx, |state, cx| {
+                self.source().update(cx, |state, cx| {
                     let Some(mut side) = state.selected_chat_row().cloned() else {
                         return;
                     };
@@ -19908,7 +19854,7 @@ impl Shell {
         // worked conversation; `:usage-open` also pins the usage card open.
         if variant.starts_with("usage") {
             self.fixture_seed_transcript(false, cx);
-            self.chat(cx).composer.clone().update(cx, |composer, cx| {
+            self.chat(cx).composer().clone().update(cx, |composer, cx| {
                 composer.fixture_seed_usage(variant == "usage-open", cx)
             });
         }
@@ -19940,7 +19886,7 @@ impl Shell {
         }
         // `<route>:draft` types a prompt so the send key is live.
         if variant == "draft" {
-            self.chat(cx).composer.clone().update(cx, |composer, cx| {
+            self.chat(cx).composer().clone().update(cx, |composer, cx| {
                 composer.fixture_set_draft("Tidy the onboarding copy and add a test", cx)
             });
         }
@@ -20119,7 +20065,7 @@ impl Shell {
         // the `@` popover.
         if variant.starts_with("chips") {
             self.fixture_seed_link_transcript(cx);
-            self.chat(cx).composer.clone().update(cx, |composer, cx| {
+            self.chat(cx).composer().clone().update(cx, |composer, cx| {
                 composer.fixture_seed_chips(variant == "chips-mention", cx)
             });
         }
@@ -20416,11 +20362,11 @@ impl ChatSurface {
             .unwrap(),
         ];
         self.fixture_seed_pull_request(cx);
-        self.state.update(cx, |state, cx| {
+        self.source().update(cx, |state, cx| {
             state.apply_transcript(entries);
             cx.notify();
         });
-        self.chat.transcript.update(cx, |transcript, cx| {
+        self.chat.transcript().update(cx, |transcript, cx| {
             transcript.fixture_reload_pull_request_cards(cx)
         });
     }
@@ -20429,7 +20375,7 @@ impl ChatSurface {
     /// Create PR.
     fn fixture_seed_create_pull_request(&mut self, cx: &mut Context<Self>) {
         self.fixture_seed_transcript(false, cx);
-        self.state.update(cx, |state, cx| {
+        self.source().update(cx, |state, cx| {
             let selected = state.selected_chat.clone();
             if let Some(chat) = state
                 .chats
@@ -20592,11 +20538,11 @@ impl ChatSurface {
                 60_000,
             ));
         }
-        self.state.update(cx, |state, cx| {
+        self.source().update(cx, |state, cx| {
             state.apply_transcript(entries);
             cx.notify();
         });
-        self.chat.transcript.update(cx, |transcript, cx| {
+        self.chat.transcript().update(cx, |transcript, cx| {
             transcript.fixture_hover_entry("a1", cx);
         });
     }
@@ -20617,7 +20563,7 @@ impl Shell {
 #[cfg(feature = "appshots-fixture")]
 impl ChatSurface {
     pub fn fixture_appshots_composer(&self) -> Entity<Composer> {
-        self.chat.composer.clone()
+        self.chat.composer().clone()
     }
 }
 
@@ -20639,7 +20585,7 @@ impl Shell {
 #[cfg(feature = "appshots-fixture")]
 impl ChatSurface {
     pub fn fixture_transcript(&self) -> Entity<crate::transcript::Transcript> {
-        self.chat.transcript.clone()
+        self.chat.transcript().clone()
     }
 }
 

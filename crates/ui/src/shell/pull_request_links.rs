@@ -427,7 +427,7 @@ impl ChatSurface {
     }
 
     pub(super) fn linked_pr_rows(&self, row: &str, cx: &App) -> Vec<LinkedPrRow> {
-        linked_pr_rows(&self.chrome.linked_prs.owned, self.state.read(cx), row)
+        linked_pr_rows(&self.chrome.linked_prs.owned, self.source().read(cx), row)
     }
 
     pub(super) fn render_chat_pull_request_list(&mut self, cx: &mut Context<Self>) -> AnyElement {

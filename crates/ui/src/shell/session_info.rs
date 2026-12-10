@@ -515,7 +515,7 @@ impl ChatSurface {
         max_height: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if reveal <= 0.001 || self.state.read(cx).selected_chat_is_zapper_coordinator() {
+        if reveal <= 0.001 || self.source().read(cx).selected_chat_is_zapper_coordinator() {
             return None;
         }
         let theme = Theme::of(cx).for_popup();
@@ -533,7 +533,7 @@ impl ChatSurface {
             agents,
             background,
         ) = {
-            let state = self.state.read(cx);
+            let state = self.source().read(cx);
             let chat = state.selected_chat_row()?.clone();
             let device: SharedString = state
                 .device_name(&chat.device_id)
@@ -1186,7 +1186,7 @@ impl ChatSurface {
         task_id: &str,
         cx: &mut Context<Self>,
     ) {
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(engine) = self.source().read(cx).engine().cloned() else {
             return;
         };
         if !self.chat.background_stops.insert(task_id.to_owned()) {

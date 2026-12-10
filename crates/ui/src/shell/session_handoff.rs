@@ -22,8 +22,10 @@ pub(super) struct Handoff {
     /// The destinations beside the card are open.
     pub(super) menu_open: bool,
     row_bounds: Option<Bounds<Pixels>>,
-    /// The chat the running (or last) move is for.
-    chat: Option<String>,
+    /// The chat the running (or last) move is for, with its computer: the
+    /// move reads and writes that computer's chats when it ends, whichever
+    /// computer's chat is in front by then.
+    chat: Option<crate::computers::ChatRef>,
     run: Option<Task<()>>,
     progress: Option<MoveProgress>,
     /// Moving back rather than to the cloud.
@@ -84,13 +86,13 @@ impl ChatSurface {
     ) -> Vec<AnyElement> {
         self.read_chat_move(&chat.id, cx);
         let running = self.chat.session_handoff.run.is_some();
-        let current = self.chat.session_handoff.chat.as_deref() == Some(chat.id.as_str());
+        let current = self.chat.session_handoff.chat.as_ref() == Some(&self.chat_ref(&chat.id));
         if !(running && current)
-            && let Some(Some(entry)) = self.state.read(cx).chat_moves.get(&chat.id).cloned()
+            && let Some(Some(entry)) = self.source().read(cx).chat_moves.get(&chat.id).cloned()
         {
             return self.render_moved_rows(chat, &entry, theme, cx);
         }
-        let state = self.state.read(cx);
+        let state = self.source().read(cx);
         let connected = matches!(state.connection, ConnectionStatus::Ready);
         let busy = |chat_id: &str| {
             state.sessions.iter().any(|session| {
@@ -283,7 +285,7 @@ impl ChatSurface {
             return Ok(serde_json::json!({}));
         }
         let space = chat.space_id.as_ref().and_then(|id| {
-            self.state
+            self.source()
                 .read(cx)
                 .spaces
                 .iter()
@@ -291,7 +293,7 @@ impl ChatSurface {
                 .cloned()
         });
         let config = chat.config.clone();
-        let pickers = self.chat.composer.read(cx).pickers().clone();
+        let pickers = self.chat.composer().read(cx).pickers().clone();
         pickers.update(cx, |pickers, cx| {
             pickers.cloud_handoff_request(space.as_ref(), config.as_ref(), cx)
         })
@@ -334,10 +336,12 @@ impl ChatSurface {
             ],
             Moved::Away { name } => {
                 let workspace = entry.workspace_id.clone();
-                let error = (self.chat.session_handoff.chat.as_deref() == Some(chat.id.as_str()))
-                    .then(|| self.chat.session_handoff.error.clone())
-                    .flatten();
-                let connected = matches!(self.state.read(cx).connection, ConnectionStatus::Ready);
+                let error = (self.chat.session_handoff.chat.as_ref()
+                    == Some(&self.chat_ref(&chat.id)))
+                .then(|| self.chat.session_handoff.error.clone())
+                .flatten();
+                let connected =
+                    matches!(self.source().read(cx).connection, ConnectionStatus::Ready);
                 let running = self.chat.session_handoff.run.is_some();
                 let chat_id = chat.id.clone();
                 let moved_row = action_row(theme, "session-info-handoff-moved")
@@ -393,18 +397,28 @@ impl ChatSurface {
 
     /// Read once per chat where it moved, while it or its card shows.
     pub(super) fn read_chat_move(&mut self, chat_id: &str, cx: &mut Context<Self>) {
-        if self.state.read(cx).chat_moves.contains_key(chat_id) {
+        if self.source().read(cx).chat_moves.contains_key(chat_id) {
             return;
         }
         self.reread_chat_move(chat_id, cx);
     }
 
-    /// Read where `chat_id` moved, replacing what is shown once it answers.
+    /// Read where `chat_id` (on the computer in front) moved, replacing
+    /// what is shown once it answers.
     fn reread_chat_move(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+        let computer = self.computer_key();
+        self.reread_chat_move_on(&computer, chat_id, cx);
+    }
+
+    /// Read where `chat_id` on computer `computer` moved.
+    fn reread_chat_move_on(&mut self, computer: &str, chat_id: &str, cx: &mut Context<Self>) {
         if self.chat.session_handoff.read.is_some() {
             return;
         }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(source) = self.source_for(computer) else {
+            return;
+        };
+        let Some(engine) = source.read(cx).engine().cloned() else {
             return;
         };
         let chat_id = chat_id.to_owned();
@@ -415,7 +429,7 @@ impl ChatSurface {
                 .await;
             let _ = this.update(cx, |shell, cx| {
                 shell.chat.session_handoff.read = None;
-                shell.state.update(cx, |state, cx| {
+                source.update(cx, |state, cx| {
                     match result {
                         Ok(value) => {
                             let entry = serde_json::from_value::<Option<LocalMove>>(value)
@@ -441,7 +455,10 @@ impl ChatSurface {
     pub(super) fn read_chat_moves(&mut self, cx: &mut Context<Self>) {
         if self.chat.session_handoff.moves_loaded
             || self.chat.session_handoff.moves_read.is_some()
-            || !matches!(self.state.read(cx).connection, ConnectionStatus::Ready)
+            || !matches!(
+                self.local_state.read(cx).connection,
+                ConnectionStatus::Ready
+            )
         {
             return;
         }
@@ -462,7 +479,7 @@ impl ChatSurface {
                 };
                 let moves: std::collections::HashMap<String, LocalMove> =
                     serde_json::from_value(value).unwrap_or_default();
-                shell.state.update(cx, |state, cx| {
+                shell.local_state.update(cx, |state, cx| {
                     apply_chat_moves(state, moves);
                     cx.notify();
                 });
@@ -484,7 +501,7 @@ impl ChatSurface {
                 == Some(workspace);
         running
             || handoff.discarded.contains(workspace)
-            || self.state.read(cx).cloud_chat_shown_here(workspace)
+            || self.source().read(cx).cloud_chat_shown_here(workspace)
     }
 
     /// The seam above the composer while the chat in front moves, or after
@@ -496,9 +513,9 @@ impl ChatSurface {
         composer_width: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let selected = self.state.read(cx).selected_chat.clone()?;
+        let selected = self.front_chat_ref(cx)?;
         let handoff = &self.chat.session_handoff;
-        if handoff.chat.as_deref() != Some(selected.as_str()) {
+        if handoff.chat.as_ref() != Some(&selected) {
             return None;
         }
         let seam = seam(
@@ -567,12 +584,21 @@ impl ChatSurface {
     }
 
     /// Run the failed move of `chat` again, as a new move.
-    fn retry_handoff(&mut self, chat: &str, back: bool, cx: &mut Context<Self>) {
+    /// Retry the move of `chat`, from its own computer's chat in front.
+    fn retry_handoff(
+        &mut self,
+        chat: &crate::computers::ChatRef,
+        back: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if chat.computer != self.computer_key() {
+            return;
+        }
         self.chat.session_handoff.error = None;
         if back {
-            self.start_move_back(chat, cx);
+            self.start_move_back(&chat.chat, cx);
         } else {
-            self.start_move_to_cloud(chat, cx);
+            self.start_move_to_cloud(&chat.chat, cx);
         }
         cx.notify();
     }
@@ -581,7 +607,7 @@ impl ChatSurface {
         if self.chat.session_handoff.run.is_some() {
             return;
         }
-        let state = self.state.read(cx);
+        let state = self.source().read(cx);
         let Some(chat) = state.chats.iter().find(|chat| chat.id == chat_id).cloned() else {
             return;
         };
@@ -616,10 +642,10 @@ impl ChatSurface {
         if self.chat.session_handoff.run.is_some() {
             return;
         }
-        let Some(Some(entry)) = self.state.read(cx).chat_moves.get(chat_id).cloned() else {
+        let Some(Some(entry)) = self.source().read(cx).chat_moves.get(chat_id).cloned() else {
             return;
         };
-        let state = self.state.read(cx);
+        let state = self.source().read(cx);
         let Some(engine) = crate::computers::serving_engine(state, cx) else {
             return;
         };
@@ -657,8 +683,12 @@ impl ChatSurface {
         cx: &mut Context<Self>,
     ) {
         let chat_id = chat_id.to_owned();
+        let computer = self.computer_key();
         let handoff = &mut self.chat.session_handoff;
-        handoff.chat = Some(chat_id.clone());
+        handoff.chat = Some(crate::computers::ChatRef::new(
+            computer.clone(),
+            chat_id.clone(),
+        ));
         handoff.back = back;
         handoff.error = None;
         handoff.progress = Some(MoveProgress::at(MoveStage::Preparing));
@@ -696,7 +726,13 @@ impl ChatSurface {
                 // Where the chat is now, at once: the row it continues in
                 // replaces it in the same frame (no second row, no flash).
                 // Anything else is read again from the engine.
-                this.state.update(cx, |state, _| {
+                let Some(source) = this.source_for(&computer) else {
+                    this.chat.session_handoff.run = None;
+                    this.chat.session_handoff.progress = None;
+                    cx.notify();
+                    return;
+                };
+                source.update(cx, |state, _| {
                     let previous = state.chat_moved(&chat_id).cloned();
                     match done
                         .as_ref()
@@ -712,7 +748,7 @@ impl ChatSurface {
                 });
                 // The engine's record (account, times) replaces it.
                 this.chat.session_handoff.read = None;
-                this.reread_chat_move(&chat_id, cx);
+                this.reread_chat_move_on(&computer, &chat_id, cx);
                 let handoff = &mut this.chat.session_handoff;
                 handoff.run = None;
                 handoff.progress = None;
@@ -733,7 +769,19 @@ impl ChatSurface {
                                     let from = shell.moved_tab_key(&chat_id, cx);
                                     shell.replace_moved_tab(&from, tab);
                                 });
-                                this.show_front(front_conversation::Front::Chat(local), cx);
+                                // The chat that continues it is on the
+                                // computer the move started from.
+                                if this.computer_key() == computer {
+                                    this.show_front(front_conversation::Front::Chat(local), cx);
+                                } else {
+                                    let target = sidebar_model::ComputerRow {
+                                        computer: computer.clone(),
+                                        row: RowId::Chat(local),
+                                    };
+                                    this.defer_root(cx, move |shell, cx| {
+                                        shell.open_computer_chat(target, cx)
+                                    });
+                                }
                             }
                         } else if let Some(workspace) = done.workspace_id {
                             let (chat_id, tab) = (chat_id.clone(), RowId::cloud_key(&workspace));
@@ -766,7 +814,7 @@ impl ChatSurface {
     /// `moved` the chat after it moved to Cloud.
     pub(super) fn fixture_running_handoff(&mut self, variant: &str, cx: &mut Context<Self>) {
         let moved = variant == "moved";
-        let selected = self.state.update(cx, |state, cx| {
+        let selected = self.source().update(cx, |state, cx| {
             let chat = state.selected_chat.clone()?;
             let row = state.chats.iter().find(|row| row.id == chat)?.clone();
             for space in &mut state.spaces {
@@ -796,18 +844,20 @@ impl ChatSurface {
             cx.notify();
             Some(chat)
         });
+        let computer = self.computer_key();
         let handoff = &mut self.chat.session_handoff;
         handoff.fixture_cloud = true;
         match variant {
             "stopping" => {
-                handoff.chat = selected;
+                handoff.chat =
+                    selected.map(|chat| crate::computers::ChatRef::new(computer.clone(), chat));
                 handoff.progress = Some(MoveProgress::at(MoveStage::Preparing));
                 handoff.run = Some(Task::ready(()));
             }
             "cloud" => handoff.menu_open = true,
             "moved" => {
                 if let Some(chat) = selected {
-                    self.state.update(cx, |state, _| {
+                    self.source().update(cx, |state, _| {
                         state.chat_moves.insert(
                             chat,
                             Some(LocalMove {

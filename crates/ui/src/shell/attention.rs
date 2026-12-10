@@ -116,7 +116,7 @@ impl Shell {
                 workspace_id: workspace.to_owned(),
             });
         }
-        on.state.read(cx).attention_target(id)
+        on.source.read(cx).attention_target(id)
     }
 
     /// Apply a choice now and confirm it with the engine, conditional on the
@@ -138,7 +138,7 @@ impl Shell {
             self.show_notice(crate::toast::ToastKind::Error, reason, cx);
             return;
         }
-        let before = on.state.read(cx).attention_policy(&target).cloned();
+        let before = on.source.read(cx).attention_policy(&target).cloned();
         self.remember_sidebar_change(
             on,
             sidebar_undo::Change::Attention {
@@ -153,7 +153,7 @@ impl Shell {
             },
             cx,
         );
-        let change = on.state.update(cx, |state, cx| {
+        let change = on.source.update(cx, |state, cx| {
             let change = state.begin_attention_change(&target, policy);
             cx.notify();
             change
@@ -187,7 +187,7 @@ impl Shell {
             }
             _ => zuse_protocol::AttentionPolicy::Active { change_id: id },
         };
-        let change = on.state.update(cx, |state, cx| {
+        let change = on.source.update(cx, |state, cx| {
             let change = state.begin_attention_change(&target, policy);
             cx.notify();
             change
@@ -198,7 +198,7 @@ impl Shell {
     /// The runtime generation to tag a write with, or `None` (after telling
     /// the user) when this engine can't take attention writes right now.
     fn attention_writable(&mut self, on: &RowComputer, cx: &mut Context<Self>) -> Option<u64> {
-        let state = on.state.read(cx);
+        let state = on.source.read(cx);
         if state.engine().is_none() {
             self.show_notice(
                 crate::toast::ToastKind::Error,
@@ -235,13 +235,13 @@ impl Shell {
         generation: u64,
         cx: &mut Context<Self>,
     ) {
-        let Some(engine) = on.state.read(cx).engine().cloned() else {
+        let Some(engine) = on.source.read(cx).engine().cloned() else {
             return;
         };
         let id = change.policy.change_id().to_owned();
         let target = change.target.clone();
         let computer = on.key.clone();
-        let state = on.state.clone();
+        let state = on.source.client(cx);
         cx.spawn(async move |this, cx| {
             let call = Box::pin(engine.client().call(
                 methods::MUTATE,
@@ -287,11 +287,11 @@ impl Shell {
     ) {
         // A reply from a previous account/organization runtime never touches
         // the current one.
-        if on.state.read(cx).runtime_generation != generation {
+        if on.source.read(cx).runtime_generation != generation {
             return;
         }
         let (outcome, reply, error) = classify_reply(result);
-        on.state.update(cx, |state, cx| {
+        on.source.update(cx, |state, cx| {
             // Lost outcomes keep the optimistic row until a snapshot decides.
             state.resolve_attention_change(change_id, outcome == Outcome::Lost, reply);
             cx.notify();
@@ -326,7 +326,7 @@ impl Shell {
         section: &zuse_protocol::SidebarSection,
         cx: &App,
     ) -> bool {
-        let state = on.state.read(cx);
+        let state = on.source.read(cx);
         let now = Utc::now();
         let mut members = state
             .chats
@@ -364,7 +364,7 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let state = on.state.read(cx);
+        let state = on.source.read(cx);
         if !state.attention_supported() {
             return Vec::new();
         }
@@ -478,7 +478,7 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let state = on.state.read(cx);
+        let state = on.source.read(cx);
         let computer = on.key.clone();
         let now = Utc::now();
         let (label, target) = match self.chat(cx).front.cloud() {
@@ -570,7 +570,7 @@ impl Shell {
         let submit = cx.subscribe(&input, |this, _, _: &Submitted, cx| {
             this.submit_snooze_dialog(cx)
         });
-        let generation = on.state.read(cx).runtime_generation;
+        let generation = on.source.read(cx).runtime_generation;
         self.snooze_dialog = Some(SnoozeDialog {
             computer: on.key.clone(),
             generation,
@@ -596,7 +596,7 @@ impl Shell {
         let Some(dialog) = &mut self.snooze_dialog else {
             return;
         };
-        if dialog.generation != on.state.read(cx).runtime_generation {
+        if dialog.generation != on.source.read(cx).runtime_generation {
             self.snooze_dialog = None;
             cx.notify();
             return;
@@ -660,7 +660,7 @@ impl Shell {
     /// alert baselines already moved past anything that happened meanwhile.
     pub(super) fn schedule_attention_wake(&mut self, on: &RowComputer, cx: &mut Context<Self>) {
         let next = zuse_protocol::attention::next_deadline(
-            on.state.read(cx).attention_entries(),
+            on.source.read(cx).attention_entries(),
             Utc::now(),
         );
         if self
@@ -671,7 +671,7 @@ impl Shell {
         {
             return;
         }
-        let state = on.state.downgrade();
+        let state = on.source.client(cx).downgrade();
         let key = on.key.clone();
         self.rows_of(&on.key).attention_wake = next.map(|at| {
             // Clamped: a far deadline re-arms after the bounded wait (the
@@ -694,7 +694,7 @@ impl Shell {
 
     /// A scope switch voids the open custom-snooze dialog.
     pub(super) fn close_stale_snooze_dialog(&mut self, on: &RowComputer, cx: &mut Context<Self>) {
-        let generation = on.state.read(cx).runtime_generation;
+        let generation = on.source.read(cx).runtime_generation;
         if self
             .snooze_dialog
             .as_ref()

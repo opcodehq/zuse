@@ -65,7 +65,7 @@ impl Shell {
             if let Some(remote) = index.and_then(|index| self.computers.remote_mut(index)) {
                 remote.saved_routes = unresolved;
                 let as_of = self.computers.cached_as_of(&saved.snapshot);
-                let state = self.computers.remote()[index.unwrap()].state.clone();
+                let state = self.computers.remote()[index.unwrap()].client.clone();
                 // A computer holds no selection: its snapshot's `selected`
                 // (written by older builds) is not read back. The chat in
                 // front is the window's (`saved.front`), restored below.
@@ -107,7 +107,7 @@ impl Shell {
             return;
         }
         self.computers.saved.front = None;
-        let Some(state) = self.computers.state_of(key) else {
+        let Some(state) = self.computers.client_of(key) else {
             return;
         };
         if !state
@@ -155,7 +155,7 @@ impl Shell {
                     .computers
                     .iter()
                     .find(|computer| &computer.key == controller)
-                    .map(|computer| computer.state.read(cx))
+                    .map(|computer| computer.client.read(cx))
                 else {
                     return SavedRoute::Unusable;
                 };
@@ -282,12 +282,15 @@ impl Shell {
                         // states only mirror it, so their engines are not
                         // asked which account computers exist.
                         .filter(|source| {
-                            crate::computers::is_this_computer(source.state.entity_id(), cx)
+                            crate::computers::is_this_computer(
+                                source.data.client(cx).entity_id(),
+                                cx,
+                            )
                         })
                         .filter_map(|source| {
-                            let state = source.state.read(cx);
+                            let state = source.data.read(cx);
                             Some((
-                                source.state.clone(),
+                                source.data.client(cx),
                                 state.cloud_account.as_ref()?["user"]["id"]
                                     .as_str()?
                                     .to_owned(),
@@ -577,7 +580,7 @@ impl Shell {
             if workspace.removed {
                 continue;
             }
-            let state = workspace.state.clone();
+            let state = workspace.client.clone();
             let s = state.read(cx);
             if !matches!(s.connection, ConnectionStatus::Ready)
                 || s.computer_offline()

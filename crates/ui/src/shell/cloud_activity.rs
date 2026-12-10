@@ -57,7 +57,7 @@ impl ChatSurface {
             // Reports are kept by chat for the whole app, so a closed view
             // withdraws its report even after the account changed.
             let workspace = view.target.workspace.clone();
-            this.state.update(cx, |state, cx| {
+            this.local_state.update(cx, |state, cx| {
                 if state.report_cloud_chat_activity(&workspace, id.as_u64(), None, false, cx) {
                     cx.notify();
                 }
@@ -71,7 +71,7 @@ impl ChatSurface {
         if self.chat.cloud_activity.teardown.is_none() {
             self.chat.cloud_activity.teardown = Some(cx.on_release(|this, cx| {
                 let watches = std::mem::take(&mut this.chat.cloud_activity.watches);
-                this.state.update(cx, |state, cx| {
+                this.local_state.update(cx, |state, cx| {
                     let mut changed = false;
                     for (id, (workspace, _)) in watches {
                         changed |= state.report_cloud_chat_activity(
@@ -123,7 +123,7 @@ impl ChatSurface {
                 .front
                 .cloud()
                 .is_some_and(|front| front.entity_id() == id);
-        self.state.update(cx, |state, cx| {
+        self.local_state.update(cx, |state, cx| {
             if state.report_cloud_chat_activity(&workspace, id.as_u64(), Some(report), in_front, cx)
             {
                 cx.notify();
@@ -138,7 +138,7 @@ impl ChatSurface {
         cx: &mut Context<Self>,
     ) {
         let workspace = view.read(cx).target.workspace.clone();
-        self.state.update(cx, |state, cx| {
+        self.local_state.update(cx, |state, cx| {
             if state.mark_cloud_chat_seen(&workspace, cx) {
                 cx.notify();
             }
@@ -167,7 +167,7 @@ impl ChatSurface {
     }
 
     fn cloud_scope_matches(&self, target: &crate::state::CloudTarget, cx: &App) -> bool {
-        let state = self.state.read(cx);
+        let state = self.local_state.read(cx);
         state.cloud_user_id() == Some(target.subject.as_str())
             && state.cloud_organization_id() == target.organization.as_deref()
     }

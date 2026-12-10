@@ -220,7 +220,7 @@ impl Shell {
             .iter()
             .filter(|computer| !computer.removed)
             .map(|computer| {
-                let state = computer.state.read(cx);
+                let state = computer.client.read(cx);
                 let label = if computer.key == LOCAL {
                     "This computer".to_owned()
                 } else {
@@ -244,7 +244,7 @@ impl Shell {
         self.computers
             .iter()
             .find(|computer| computer.key == key)
-            .map(|computer| computer.state.clone())
+            .map(|computer| computer.client.clone())
     }
 
     /// The state a computer settings page reads, and the states its edits

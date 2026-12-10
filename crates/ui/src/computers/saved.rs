@@ -517,7 +517,7 @@ impl ComputerConnection {
     /// What the sidebar shows for this computer while it is offline.
     /// `front` is the window's chat in front.
     pub(crate) fn snapshot(&self, front: Option<&ChatRef>, cx: &App) -> Snapshot {
-        let state = self.state.read(cx);
+        let state = self.client.read(cx);
         Snapshot {
             device: state.local_device_id.clone(),
             spaces: state.spaces.clone(),
@@ -590,7 +590,7 @@ impl Computers {
                             self.remote
                                 .iter()
                                 .find(|other| {
-                                    other.state.read(cx).engine().is_some_and(|engine| {
+                                    other.client.read(cx).engine().is_some_and(|engine| {
                                         engine.same_connection(&target.controller)
                                     })
                                 })?

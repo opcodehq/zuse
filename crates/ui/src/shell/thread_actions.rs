@@ -26,13 +26,13 @@ impl Shell {
         let row_id = format!("chat-{id}");
         let cloud = RowId::parse(&id).is_cloud();
         let archive_allowed =
-            !cloud || (!archived && on.state.read(cx).cloud_organization_id().is_none());
+            !cloud || (!archived && on.source.read(cx).cloud_organization_id().is_none());
         let activity_target =
-            (self.sidebar_activity() && !archived && on.state.read(cx).attention_supported())
+            (self.sidebar_activity() && !archived && on.source.read(cx).attention_supported())
                 .then(|| self.attention_target_for_row(on, &id, cx))
                 .flatten();
         let quiet = activity_target.as_ref().is_some_and(|target| {
-            on.state
+            on.source
                 .read(cx)
                 .attention_policy(target)
                 .is_some_and(|policy| policy.quiet(Utc::now()))
@@ -222,7 +222,7 @@ impl Shell {
         let mut rows = Vec::with_capacity(actions.len() + 6);
         let id_for_attention = id.to_owned();
         let archive_available =
-            !RowId::parse(id).is_cloud() || on.state.read(cx).cloud_organization_id().is_none();
+            !RowId::parse(id).is_cloud() || on.source.read(cx).cloud_organization_id().is_none();
         for (action, label, glyph) in actions {
             if action == "archive" && !archive_available {
                 continue;
@@ -263,7 +263,7 @@ impl Shell {
                             }
                             "new-tab" => {
                                 let id = id.clone();
-                                if this.bind_computer(&on.key, cx) {
+                                if this.front_computer(&on.key, cx) {
                                     this.open_sidebar_thread_tab(id, cx);
                                 }
                             }
@@ -298,7 +298,7 @@ impl ChatSurface {
         if let Some(view) = self.chat.front.cloud() {
             return Some(RowId::cloud_key(&view.read(cx).target.workspace));
         }
-        self.state
+        self.source()
             .read(cx)
             .selected_chat_row()
             .map(|chat| chat.thread_id().to_owned())

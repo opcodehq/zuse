@@ -348,7 +348,7 @@ impl ChatSurface {
     /// The placeholder for the selected Zapper thread, when it has no
     /// conversation yet (queued, or delegated and still starting).
     pub(super) fn selected_thread_placeholder(&self, cx: &App) -> Option<ThreadPlaceholder> {
-        let state = self.state.read(cx);
+        let state = self.source().read(cx);
         let selected = state.selected_chat.as_deref()?;
         thread_placeholder(
             &state.zappers,
@@ -466,7 +466,7 @@ impl Shell {
     /// The state of the computer the Zapper pages and panel act on.
     pub(super) fn zapper_state(&self, _cx: &App) -> Entity<AppState> {
         self.computers
-            .state_of(&self.zapper_ui.computer)
+            .client_of(&self.zapper_ui.computer)
             .unwrap_or_else(|| self.state.clone())
     }
 
@@ -495,7 +495,7 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let state_entity = on.state.clone();
+        let state_entity = on.source.client(cx);
         let state = state_entity.read(cx);
         if !state
             .engine()
@@ -927,7 +927,7 @@ impl Shell {
         if let Some((computer, zapper_id, position)) = self.zapper_ui.menu.get().cloned() {
             let menu_zappers = self
                 .row_computer(&computer, cx)
-                .map(|on| on.state.read(cx).zappers.clone())
+                .map(|on| on.source.read(cx).zappers.clone())
                 .unwrap_or_default();
             match menu_zappers.iter().find(|z| z.id == zapper_id).cloned() {
                 Some(zapper) => {
@@ -3363,7 +3363,7 @@ impl Shell {
         chat_id: String,
         cx: &mut Context<Self>,
     ) {
-        if self.bind_computer(key, cx) {
+        if self.front_computer(key, cx) {
             self.open_chat(chat_id, cx);
         }
     }

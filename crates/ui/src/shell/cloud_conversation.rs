@@ -1980,11 +1980,11 @@ impl ChatSurface {
     /// them, so nothing moves when the conversation takes over.
     pub(super) fn render_cloud_launch_outlet(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::of(cx).clone();
-        let Some(prompt) = self.chat.composer.read(cx).cloud_launch_prompt() else {
+        let Some(prompt) = self.chat.composer().read(cx).cloud_launch_prompt() else {
             return div().into_any_element();
         };
         // A failed start says why on the status line; nothing spins here.
-        let working = self.chat.composer.read(cx).cloud_launch_working();
+        let working = self.chat.composer().read(cx).cloud_launch_working();
         let width = crate::settings::transcript_width(cx);
         // The first message sits where the transcript puts a new chat's
         // first message when its send anchors it (the top, the reply below),
@@ -2088,7 +2088,7 @@ impl ChatSurface {
         cx: &mut Context<Self>,
     ) {
         self.sync_cloud_tab_scope(cx);
-        let state = self.state.read(cx);
+        let state = self.local_state.read(cx);
         if state.cloud_user_id() != Some(target.subject.as_str())
             || state.cloud_organization_id() != target.organization.as_deref()
         {
@@ -2143,7 +2143,7 @@ impl ChatSurface {
             .or_else(|| launch["projectId"].as_str())
             .map(str::to_owned);
         if let Some(project) = project_id.and_then(|id| {
-            self.state
+            self.local_state
                 .read(cx)
                 .cloud_sidebar_projects(cx)
                 .into_iter()

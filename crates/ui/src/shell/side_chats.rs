@@ -27,9 +27,9 @@ impl ChatSurface {
             );
         }
         (
-            self.state.clone(),
-            self.chat.transcript.clone(),
-            self.chat.composer.clone(),
+            self.source().client(cx),
+            self.chat.transcript().clone(),
+            self.chat.composer().clone(),
         )
     }
 
@@ -65,7 +65,7 @@ impl ChatSurface {
             .values()
             .find(|side| side.transcript == *transcript)
             .map(|side| side.composer.clone())
-            .unwrap_or_else(|| self.chat.composer.clone());
+            .unwrap_or_else(|| self.chat.composer().clone());
         composer.update(cx, |composer, cx| composer.stage_context(context, cx));
     }
 
@@ -84,7 +84,7 @@ impl ChatSurface {
             .find(|side| side.transcript == *transcript)
         {
             Some(side) => side.composer.clone(),
-            None if *transcript == self.chat.transcript => self.chat.composer.clone(),
+            None if transcript == self.chat.transcript() => self.chat.composer().clone(),
             None => return false,
         };
         composer.update(cx, |composer, cx| composer.send_reply(text, cx))
@@ -110,7 +110,7 @@ impl ChatSurface {
     fn show_side_chat_error(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
         let message = message.into();
         self.chat
-            .composer
+            .composer()
             .update(cx, |composer, cx| composer.show_error(message, cx));
     }
 
@@ -130,8 +130,12 @@ impl ChatSurface {
         if self.chat.side_chat_creating {
             return;
         }
+        // The fork is made on the source chat's computer, named once here:
+        // the rest of the flow addresses it by key, whichever computer's chat
+        // is in front when the engine answers.
+        let computer = self.computer_key();
         let (engine, worktree, remote) = {
-            let state = self.state.read(cx);
+            let state = self.source().read(cx);
             let Some(engine) = state.engine().cloned() else {
                 return;
             };
@@ -187,16 +191,10 @@ impl ChatSurface {
                         }
                         Err(error) => {
                             let _ = this.update(cx, |this, cx| {
-                                if this.state.read(cx).workspace_content_revoked
-                                    || !this
-                                        .state
-                                        .read(cx)
-                                        .engine()
-                                        .is_some_and(|current| current.same_connection(&engine))
-                                {
+                                this.chat.side_chat_creating = false;
+                                if !this.serves(&computer, &engine, cx) {
                                     return;
                                 }
-                                this.chat.side_chat_creating = false;
                                 this.show_side_chat_error(
                                     format!("Couldn't create a worktree for the fork: {error}"),
                                     cx,
@@ -219,28 +217,29 @@ impl ChatSurface {
                 .call_as::<zuse_protocol::Chat>(methods::FORK_SIDE_CHAT, params)
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.state.read(cx).workspace_content_revoked
-                    || !this
-                        .state
-                        .read(cx)
-                        .engine()
-                        .is_some_and(|current| current.same_connection(&engine))
-                {
+                this.chat.side_chat_creating = false;
+                if !this.serves(&computer, &engine, cx) {
                     return;
                 }
-                this.chat.side_chat_creating = false;
+                let Some(source) = this.source_for(&computer) else {
+                    return;
+                };
                 match result {
                     // A host too old to place forks makes a side chat: show
                     // it where side chats open.
                     Ok(chat) if chat.parent_chat_id.is_some() => this.open_side_chat(chat, key, cx),
                     Ok(chat) => {
                         let id = chat.id.clone();
-                        this.state.update(cx, |state, _| {
+                        source.update(cx, |state, _| {
                             if !state.chats.iter().any(|row| row.id == id) {
                                 state.chats.push(chat);
                             }
                         });
-                        this.open_chat(id.clone(), cx);
+                        // Opened only while its computer is still in front;
+                        // otherwise it waits in the sidebar.
+                        if this.computer_key() == computer {
+                            this.open_chat(id.clone(), cx);
+                        }
                         if let Some((setup_action, setup_error)) = setup {
                             this.attach_worktree_setup(id, setup_action, setup_error, remote, cx);
                         }
@@ -254,6 +253,23 @@ impl ChatSurface {
         cx.notify();
     }
 
+    /// Whether computer `computer` is still listed here, still on `engine`,
+    /// and still allowed to show its content: a flow it started may finish.
+    pub(super) fn serves(
+        &self,
+        computer: &str,
+        engine: &crate::state::EngineHandle,
+        cx: &App,
+    ) -> bool {
+        self.source_for(computer).is_some_and(|source| {
+            let state = source.read(cx);
+            !state.workspace_content_revoked
+                && state
+                    .engine()
+                    .is_some_and(|current| current.same_connection(engine))
+        })
+    }
+
     /// A fresh, empty side chat under `parent_id` (the active chat when
     /// None), opened in the right pane ready for its first message. Nothing
     /// is written until that message: the first send mints it with the same
@@ -261,7 +277,7 @@ impl ChatSurface {
     /// hand-started side chats list together, and an abandoned one leaves
     /// no row behind.
     pub(super) fn create_child_chat(&mut self, parent_id: Option<String>, cx: &mut Context<Self>) {
-        let state = self.state.read(cx);
+        let state = self.source().read(cx);
         let parent = match parent_id {
             Some(id) => state.chats.iter().find(|c| c.id == id).cloned(),
             None => state.selected_chat_row().cloned(),
@@ -297,7 +313,7 @@ impl ChatSurface {
     ) -> bool {
         matches!(self.chrome.route, Route::Chat)
             && action.own_chat.is_some()
-            && self.state.read(cx).selected_chat.as_deref() == action.own_chat.as_deref()
+            && self.source().read(cx).selected_chat.as_deref() == action.own_chat.as_deref()
     }
 
     /// Open a new side chat tab off the selected chat and return its
@@ -317,7 +333,7 @@ impl ChatSurface {
     /// Open an existing side chat (a footer row) in the right pane.
     pub(super) fn open_child_chat_tab(&mut self, chat_id: &str, cx: &mut Context<Self>) {
         let Some(chat) = self
-            .state
+            .source()
             .read(cx)
             .chats
             .iter()
@@ -399,7 +415,7 @@ impl ChatSurface {
             return;
         }
         let chat_id = chat.id.clone();
-        let parent = self.state.clone();
+        let parent = self.source().client(cx);
         let state = cx.new(|cx| AppState::side_chat_state(&parent, chat, unsaved, cx));
         let transcript = cx.new(|cx| Transcript::new(state.clone(), cx));
         // Workspace file links open the editor and web links honor the

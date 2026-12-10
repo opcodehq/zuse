@@ -12,10 +12,13 @@
 
 use crate::shell::Shell;
 use crate::state::{AppState, ComputerRoutes, ConnectionStatus, EngineHandle};
-use gpui::{App, Context, Entity, Subscription, WeakEntity};
+use gpui::{App, AppContext as _, Context, Entity, Subscription, WeakEntity};
 
 pub(crate) mod run_on;
 pub(crate) mod saved;
+mod source;
+
+pub(crate) use source::{ChatSource, HeldEvent, RemoteComputerSource};
 
 /// This computer's key.
 pub(crate) const LOCAL: &str = "local";
@@ -139,11 +142,13 @@ impl Recipe {
     }
 }
 
-/// One computer: how it is reached and the state its engine keeps current.
+/// One computer: how it is reached and its engine client. This computer's
+/// client is the window's one state; another computer's is the engine client
+/// inside its [`RemoteComputerSource`].
 pub(crate) struct ComputerConnection {
     pub(crate) key: String,
     pub(crate) label: String,
-    pub(crate) state: Entity<AppState>,
+    pub(crate) client: Entity<AppState>,
     pub(crate) recipe: Recipe,
     /// Other keys it is known by: the keys of saved entries or connections
     /// that turned out to be this computer, and each route's own key. Chats
@@ -165,11 +170,11 @@ pub(crate) struct ComputerConnection {
 }
 
 impl ComputerConnection {
-    fn new(key: String, label: String, state: Entity<AppState>, recipe: Recipe) -> Self {
+    fn new(key: String, label: String, client: Entity<AppState>, recipe: Recipe) -> Self {
         Self {
             key,
             label,
-            state,
+            client,
             recipe,
             aliases: Vec::new(),
             saved_routes: Vec::new(),
@@ -199,7 +204,7 @@ impl ComputerConnection {
     /// The device id its engine reported. A restored snapshot's id is only a
     /// guess until the engine is attached or the connection is ready.
     pub(crate) fn verified_device<'a>(&self, cx: &'a App) -> Option<&'a str> {
-        verified_device(&self.state, cx)
+        verified_device(&self.client, cx)
     }
 
     /// Its verified device id, else its key.
@@ -212,12 +217,12 @@ impl ComputerConnection {
     }
 
     pub(crate) fn health(&self, cx: &App) -> Health {
-        Health::of(self.state.read(cx))
+        Health::of(self.client.read(cx))
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn freshness(&self, cx: &App) -> Freshness {
-        Freshness::of(self.state.read(cx))
+        Freshness::of(self.client.read(cx))
     }
 
     /// Known by this key: its own, an alias or a route's.
@@ -345,10 +350,13 @@ impl Freshness {
     }
 }
 
-/// Another computer: its connection and the data its engine keeps current.
+/// Another computer: its connection and its data source. Nothing else is
+/// kept per computer; in particular no window state.
 pub(crate) struct RemoteComputer {
     connection: ComputerConnection,
-    /// The window redraws (and notes its sessions' alerts) as its state changes.
+    source: Entity<RemoteComputerSource>,
+    /// The window redraws (and notes its sessions' alerts) as its source
+    /// changes.
     _observation: Subscription,
 }
 
@@ -357,15 +365,17 @@ impl RemoteComputer {
         key: String,
         label: String,
         recipe: Recipe,
-        state: Entity<AppState>,
+        client: Entity<AppState>,
         cx: &mut Context<Shell>,
     ) -> Self {
-        let observation = cx.observe(&state, {
+        let source = cx.new(|cx| RemoteComputerSource::new(key.clone(), client.clone(), cx));
+        let observation = cx.observe(&source, {
             let key = key.clone();
-            move |shell, state, cx| shell.on_computer_state_changed(&key, &state, cx)
+            move |shell, _, cx| shell.on_computer_state_changed(&key, cx)
         });
         Self {
-            connection: ComputerConnection::new(key, label, state, recipe),
+            connection: ComputerConnection::new(key, label, client, recipe),
+            source,
             _observation: observation,
         }
     }
@@ -384,12 +394,12 @@ impl std::ops::DerefMut for RemoteComputer {
     }
 }
 
-/// A computer's key, label and state, as listed across computers.
+/// A computer's key, label and data source, as listed across computers.
 #[derive(Clone)]
 pub(crate) struct ComputerSource {
     pub key: String,
     pub label: String,
-    pub state: Entity<AppState>,
+    pub data: ChatSource,
 }
 
 pub(crate) struct Computers {
@@ -444,13 +454,30 @@ impl Computers {
             .map(|index| self.remote[index].key.clone())
     }
 
-    /// The state of the computer known by `key` (an alias included).
-    pub(crate) fn state_of(&self, key: &str) -> Option<Entity<AppState>> {
+    /// The data source of the computer known by `key` (an alias included):
+    /// this computer's state, or another computer's source.
+    pub(crate) fn source_of(&self, key: &str) -> Option<ChatSource> {
         if key == LOCAL {
-            return Some(self.local.state.clone());
+            return Some(ChatSource::Local(self.local.client.clone()));
         }
         self.position(key)
-            .map(|index| self.remote[index].state.clone())
+            .map(|index| ChatSource::Remote(self.remote[index].source.clone()))
+    }
+
+    /// The source of the other computer known by `key` (an alias included).
+    pub(crate) fn remote_source(&self, key: &str) -> Option<Entity<RemoteComputerSource>> {
+        self.position(key)
+            .map(|index| self.remote[index].source.clone())
+    }
+
+    /// The engine client of the computer known by `key`, for work on the
+    /// computer itself (its settings, its connection).
+    pub(crate) fn client_of(&self, key: &str) -> Option<Entity<AppState>> {
+        if key == LOCAL {
+            return Some(self.local.client.clone());
+        }
+        self.position(key)
+            .map(|index| self.remote[index].client.clone())
     }
 
     /// The computer with this key or verified device id.
@@ -463,15 +490,19 @@ impl Computers {
         &self.local
     }
 
-    /// Each computer's key, label and state, this computer first.
+    /// Each computer's key, label and data source, this computer first.
     pub(crate) fn sources(&self) -> Vec<ComputerSource> {
-        self.iter()
-            .map(|computer| ComputerSource {
-                key: computer.key.clone(),
-                label: computer.label.clone(),
-                state: computer.state.clone(),
-            })
-            .collect()
+        std::iter::once(ComputerSource {
+            key: self.local.key.clone(),
+            label: self.local.label.clone(),
+            data: ChatSource::Local(self.local.client.clone()),
+        })
+        .chain(self.remote.iter().map(|remote| ComputerSource {
+            key: remote.key.clone(),
+            label: remote.label.clone(),
+            data: ChatSource::Remote(remote.source.clone()),
+        }))
+        .collect()
     }
 
     /// This computer's engine, whichever chat asks.
@@ -482,7 +513,7 @@ impl Computers {
     /// The engine of the computer with this key or verified device id. `None`
     /// when it has none right now; never another computer's engine instead.
     pub(crate) fn engine_for(&self, id: &str, cx: &App) -> Option<EngineHandle> {
-        self.get(id, cx)?.state.read(cx).engine().cloned()
+        self.get(id, cx)?.client.read(cx).engine().cloned()
     }
 
     /// Note each computer's health for [`ComputerConnection::often_offline`].
@@ -512,7 +543,7 @@ impl Computers {
     pub(crate) fn reconcile_identities(&mut self, cx: &App) -> bool {
         let mut seen: std::collections::HashMap<String, Option<usize>> =
             std::collections::HashMap::new();
-        if let Some(local) = self.local.state.read(cx).local_device_id.clone() {
+        if let Some(local) = self.local.client.read(cx).local_device_id.clone() {
             seen.insert(local, None);
         }
         // (dropped index, the earlier one it is the same computer as)
@@ -638,7 +669,7 @@ pub(crate) fn observe_this_computer_engine<T: 'static>(
 mod tests {
     use super::*;
     use crate::state::EngineBootConfig;
-    use gpui::{AppContext as _, TestAppContext};
+    use gpui::TestAppContext;
 
     struct Fixture {
         _dir: tempfile::TempDir,
@@ -730,12 +761,15 @@ mod tests {
                 assert_eq!(keys(&computers), [LOCAL, "server", "macbook"]);
                 let sources: Vec<_> = computers.sources().into_iter().map(|s| s.key).collect();
                 assert_eq!(sources, [LOCAL, "server", "macbook"]);
-                assert_eq!(computers.sources()[0].state, f.local);
+                assert_eq!(
+                    computers.sources()[0].data,
+                    ChatSource::Local(f.local.clone())
+                );
 
                 computers.retain(|remote| remote.key != "server");
                 assert_eq!(keys(&computers), [LOCAL, "macbook"]);
-                assert_eq!(computers.state_of(LOCAL), Some(f.local.clone()));
-                assert!(computers.state_of("server").is_none());
+                assert_eq!(computers.client_of(LOCAL), Some(f.local.clone()));
+                assert!(computers.source_of("server").is_none());
                 computers.retain(|_| false);
                 assert_eq!(keys(&computers), [LOCAL]);
             })
@@ -753,7 +787,7 @@ mod tests {
                     computers.add(remote(key, Recipe::Unsaved, &f.boot, cx));
                 }
                 let state =
-                    |index: usize, computers: &Computers| computers.remote()[index].state.clone();
+                    |index: usize, computers: &Computers| computers.remote()[index].client.clone();
                 verify(&state(0, &computers), "macbook", cx);
                 verify(&state(1, &computers), "macbook", cx);
                 // A restored snapshot's device id is not verified yet.
@@ -823,8 +857,8 @@ mod tests {
                     &f.boot,
                     cx,
                 );
-                verify(&first.state, "desk", cx);
-                verify(&second.state, "desk", cx);
+                verify(&first.client, "desk", cx);
+                verify(&second.client, "desk", cx);
                 computers.add(first);
                 computers.add(second);
                 assert!(computers.reconcile_identities(cx));
@@ -865,7 +899,7 @@ mod tests {
                 computers.saved.loaded = true;
                 for key in ["server", "macbook"] {
                     let remote = remote(key, recipe(), &f.boot, cx);
-                    remote.state.update(cx, |state, _| {
+                    remote.client.update(cx, |state, _| {
                         state.local_device_id = Some(key.into());
                     });
                     computers.add(remote);
@@ -892,7 +926,7 @@ mod tests {
                 assert_eq!(saved(&computers, cx), both);
 
                 // Losing the connection keeps the computer and what it showed.
-                computers.remote()[0].state.update(cx, |state, _| {
+                computers.remote()[0].client.update(cx, |state, _| {
                     state.connection = ConnectionStatus::Failed("offline".into());
                 });
                 assert_eq!(saved(&computers, cx), both);
@@ -937,7 +971,7 @@ mod tests {
                 for key in ["server", "asleep"] {
                     computers.add(remote(key, Recipe::Unsaved, &f.boot, cx));
                 }
-                let server_state = computers.remote()[0].state.clone();
+                let server_state = computers.remote()[0].client.clone();
                 server_state.update(cx, |state, _| state.set_test_engine(server.clone()));
                 verify(&server_state, "server-device", cx);
 
@@ -993,7 +1027,7 @@ mod tests {
             .update(cx, |_, _, cx| {
                 let mut computers = Computers::new(f.local.clone());
                 computers.add(remote("laptop", Recipe::Unsaved, &f.boot, cx));
-                let laptop = computers.remote()[0].state.clone();
+                let laptop = computers.remote()[0].client.clone();
                 for _ in 0..2 {
                     verify(&laptop, "laptop", cx);
                     computers.note_health(cx);
@@ -1028,7 +1062,7 @@ mod tests {
                 f.local
                     .update(cx, |state, _| state.set_test_engine(local.clone()));
                 let remote = remote("server", Recipe::Unsaved, &f.boot, cx);
-                let server_state = remote.state.clone();
+                let server_state = remote.client.clone();
                 server_state.update(cx, |state, _| state.set_test_engine(server.clone()));
                 computers.add(remote);
 
@@ -1092,10 +1126,10 @@ mod tests {
                 computers.saved.loaded = true;
                 for key in ["server", "macbook"] {
                     let remote = remote(key, recipe(), &f.boot, cx);
-                    verify(&remote.state, key, cx);
+                    verify(&remote.client, key, cx);
                     computers.add(remote);
                 }
-                computers.remote()[0].state.update(cx, |state, _| {
+                computers.remote()[0].client.update(cx, |state, _| {
                     state.connection = ConnectionStatus::Failed("offline".into());
                     state.cached_as_of = Some(dropped);
                 });

@@ -55,7 +55,7 @@ impl ChatSurface {
             .on_drop::<SidebarSessionDrag>(cx.listener(
                 move |this, payload: &SidebarSessionDrag, window, cx| {
                     let title = this
-                        .state
+                        .source()
                         .read(cx)
                         .chats
                         .iter()

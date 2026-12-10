@@ -508,7 +508,7 @@ impl Shell {
             .computer
             .as_deref()
             .and_then(|key| self.row_computer(key, cx))
-            .map_or_else(|| self.state.clone(), |on| on.state);
+            .map_or_else(|| self.state.clone(), |on| on.source.client(cx));
         let engine = crate::computers::serving_engine(state.read(cx), cx);
         let unavailable = tr(cx, msg::shell::slack_link_unavailable);
         let job = engine.map(|engine| {
@@ -670,7 +670,7 @@ impl Shell {
                 .as_open()
                 .and_then(|(computer, zapper_id, _)| {
                     self.row_computer(computer, cx)?
-                        .state
+                        .source
                         .read(cx)
                         .zappers
                         .iter()

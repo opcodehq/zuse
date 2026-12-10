@@ -306,7 +306,7 @@ impl ChatSurface {
         // Leaving the new-chat canvas notes it as it is, for New thread.
         self.track_current_cloud_canvas(cx);
         let same_thread = {
-            let state = self.state.read(cx);
+            let state = self.source().read(cx);
             let target = state.chats.iter().find(|chat| chat.id == chat_id);
             let selected = state.selected_chat_row();
             target
@@ -357,7 +357,7 @@ impl ChatSurface {
             match unsent {
                 Some(super::cloud_tabs::CanvasDestination::Cloud(row)) => {
                     let row = {
-                        let state = self.state.read(cx);
+                        let state = self.source().read(cx);
                         (!state.cloud_access().withholds_cloud())
                             .then(|| {
                                 state
@@ -377,7 +377,7 @@ impl ChatSurface {
                     }
                 }
                 Some(super::cloud_tabs::CanvasDestination::Local) => {
-                    let pickers = self.chat.composer.read(cx).pickers().clone();
+                    let pickers = self.chat.composer().read(cx).pickers().clone();
                     pickers.update(cx, |pickers, cx| pickers.leave_cloud_canvas(cx));
                     self.reset_new_session_canvas(None, cx);
                     return;
@@ -387,7 +387,7 @@ impl ChatSurface {
         }
         let remembered = self
             .chat
-            .composer
+            .composer()
             .read(cx)
             .pickers()
             .read(cx)
@@ -395,7 +395,7 @@ impl ChatSurface {
             .cloned();
         if project.is_none() {
             let cloud_only = {
-                let state = self.state.read(cx);
+                let state = self.source().read(cx);
                 // Only launch choices filter unavailable repositories. The
                 // sidebar retains all projects and their existing history.
                 let projects: Vec<_> = state
@@ -488,7 +488,7 @@ impl ChatSurface {
         }
         // Headed for a computer: a Cloud destination left on the canvas
         // (another project's repository) must not carry over.
-        let pickers = self.chat.composer.read(cx).pickers().clone();
+        let pickers = self.chat.composer().read(cx).pickers().clone();
         pickers.update(cx, |pickers, cx| pickers.leave_cloud_canvas(cx));
         self.reset_new_session_canvas(project, cx);
     }
@@ -503,8 +503,8 @@ impl ChatSurface {
         space: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let pickers = self.chat.composer.read(cx).pickers().clone();
-        let subscribed = self.state.read(cx).cloud_access().subscribed();
+        let pickers = self.chat.composer().read(cx).pickers().clone();
+        let subscribed = self.source().read(cx).cloud_access().subscribed();
         let choice = crate::cloud_destination::new_chat(
             cloud_project.as_ref(),
             space.as_deref(),
@@ -545,30 +545,29 @@ impl ChatSurface {
         let was_open = self.terminal_open(cx)
             || self
                 .chat
-                .terminal
-                .as_ref()
+                .terminal()
                 .is_some_and(|panel| panel.read(cx).is_open());
         if was_open {
             self.chat.terminal_tween = None;
-            if let Some(panel) = self.chat.terminal.clone() {
+            if let Some(panel) = self.chat.terminal().cloned() {
                 panel.update(cx, |panel, cx| panel.set_open(false, cx));
             }
         }
         let target = {
-            let state = self.state.read(cx);
+            let state = self.source().read(cx);
             project
                 .or_else(|| self.chrome.project_filter.clone())
                 .filter(|id| state.space_row(id).is_some())
         };
         let defaults = crate::settings::composer::ComposerDefaults::load(&self.data_dir);
         // The saved opt-out's device is one of this computer's devices.
-        let local = self.computer_key == crate::computers::LOCAL;
+        let local = self.chat.front.remote().is_none();
         // Leaving a chat puts the canvas's own target back; the filter
         // (an explicit standing choice) then applies on top of it.
-        let restores = self.state.read(cx).canvas_target.is_some();
+        let restores = self.source().read(cx).canvas_target.is_some();
         self.show_front(super::front_conversation::Front::Canvas, cx);
         self.focus_composer(cx);
-        self.state.update(cx, |s, cx| {
+        self.source().update(cx, |s, cx| {
             if target.is_some() {
                 s.select_space(target, cx);
             } else if !restores && defaults.no_project && local {
@@ -589,7 +588,7 @@ impl ChatSurface {
             });
         }
         self.chat.terminal_tween = None;
-        if let Some(panel) = self.chat.terminal.clone()
+        if let Some(panel) = self.chat.terminal().cloned()
             && panel.read(cx).is_open()
         {
             panel.update(cx, |panel, cx| panel.set_open(false, cx));
@@ -693,13 +692,27 @@ impl Shell {
 
 impl ChatSurface {
     /// The strip's `+`: a new conversation in the selected thread, sharing
-    /// its checkout, opened as the active tab.
+    /// its checkout, opened as the active tab. The thread's computer is
+    /// named once, by the `ChatRef` of the tab it was added from: the
+    /// conversation is created, reconciled and opened on that computer even
+    /// if another computer's chat comes in front meanwhile.
     pub(super) fn add_thread_conversation(&mut self, cx: &mut Context<Self>) {
         if self.chat.thread_conversation_creating {
             return;
         }
-        let state = self.state.read(cx);
-        let Some(selected) = state.selected_chat_row().filter(|chat| !chat.archived) else {
+        let Some(origin) = self.front_chat_ref(cx) else {
+            return;
+        };
+        let Some(source) = self.source_for(&origin.computer) else {
+            return;
+        };
+        let state = source.read(cx);
+        let Some(selected) = state
+            .chats
+            .iter()
+            .find(|chat| chat.id == origin.chat)
+            .filter(|chat| !chat.archived)
+        else {
             return;
         };
         let Some(engine) = state.engine().cloned() else {
@@ -707,7 +720,6 @@ impl ChatSurface {
         };
         let root = selected.thread_id().to_owned();
         let device = selected.device_id.clone();
-        let origin = selected.id.clone();
         let runtime_generation = state.runtime_generation;
         self.chat.thread_conversation_creating = true;
         cx.spawn(async move |this, cx| {
@@ -715,17 +727,21 @@ impl ChatSurface {
                 serde_json::json!({"chatId": uuid::Uuid::new_v4().to_string(), "threadId": root, "targetDeviceId": device})).await;
             let created = result.as_ref().ok().map(|chat| (chat.id.clone(), chat.device_id.clone()));
             let _ = this.update(cx, |this, cx| {
-                if this.state.read(cx).workspace_content_revoked || !this.state.read(cx).engine().is_some_and(|current|current.same_connection(&engine)){return;}
                 this.chat.thread_conversation_creating = false;
+                let Some(source) = this.source_for(&origin.computer) else { return; };
+                let state = source.read(cx);
+                if state.workspace_content_revoked || !state.engine().is_some_and(|current| current.same_connection(&engine)) { return; }
                 this.finish_thread_conversation(runtime_generation, &origin, result.map_err(|error| error.to_string()), cx);
                 cx.notify();
             });
             if let Some((id, device)) = created {
                 loop {
                     let pending = this.update(cx, |this, cx| {
-                        let state = this.state.read(cx);
-                        state.runtime_generation == runtime_generation
-                            && state.created_chat(&id).is_some()
+                        this.source_for(&origin.computer).is_some_and(|source| {
+                            let state = source.read(cx);
+                            state.runtime_generation == runtime_generation
+                                && state.created_chat(&id).is_some()
+                        })
                     }).unwrap_or(false);
                     if !pending { break; }
                     let result = engine.client().call_as::<serde_json::Value>(
@@ -736,7 +752,8 @@ impl ChatSurface {
                         && let Some(chat) = value.get("chat")
                         && let Ok(chat) = serde_json::from_value::<Option<zuse_protocol::Chat>>(chat.clone()) {
                         let _ = this.update(cx, |this, cx| {
-                            this.state.update(cx, |state, cx| {
+                            let Some(source) = this.source_for(&origin.computer) else { return; };
+                            source.update(cx, |state, cx| {
                                 if state.runtime_generation != runtime_generation { return; }
                                 if state.reconcile_pending_thread_conversation(&id, chat) {
                                     cx.notify();
@@ -751,23 +768,28 @@ impl ChatSurface {
         cx.notify();
     }
 
+    /// A conversation added to `origin`'s thread was created (or failed):
+    /// it joins `origin`'s computer's chats, and opens if `origin` is still
+    /// the chat in front.
     pub(super) fn finish_thread_conversation(
         &mut self,
         runtime_generation: u64,
-        origin: &str,
+        origin: &crate::computers::ChatRef,
         result: Result<zuse_protocol::Chat, String>,
         cx: &mut Context<Self>,
     ) {
-        if self.state.read(cx).runtime_generation != runtime_generation {
+        let Some(source) = self.source_for(&origin.computer) else {
+            return;
+        };
+        if source.read(cx).runtime_generation != runtime_generation {
             return;
         }
         let still_selected = matches!(self.chrome.route, Route::Chat)
-            && self.chat.front.cloud().is_none()
-            && self.state.read(cx).selected_chat.as_deref() == Some(origin);
+            && self.front_chat_ref(cx).as_ref() == Some(origin);
         match result {
             Ok(chat) => {
                 let id = chat.id.clone();
-                self.state.update(cx, |state, cx| {
+                source.update(cx, |state, cx| {
                     if !state.chats.iter().any(|row| row.id == id) {
                         state.note_created_chat(chat);
                         cx.notify();
@@ -779,7 +801,7 @@ impl ChatSurface {
             }
             Err(error) if still_selected => self
                 .chat
-                .composer
+                .composer()
                 .update(cx, |composer, cx| composer.show_error(error, cx)),
             Err(error) => crate::toast::error(cx, error),
         }
@@ -790,7 +812,7 @@ impl ChatSurface {
     /// by creation), with the tabs the user closed kept in settings.
     pub(super) fn thread_strip(&self, cx: &App) -> Option<super::conversation_strip::FrontStrip> {
         use super::conversation_strip::{FrontStrip, Owner, Strip};
-        let state = self.state.read(cx);
+        let state = self.source().read(cx);
         let selected = state.selected_chat_row()?;
         let root = selected.thread_id().to_owned();
         let mut rows: Vec<_> = state
@@ -824,7 +846,7 @@ impl ChatSurface {
     /// Where a thread's closed tabs are saved: its root chat on this shell's
     /// computer. Keys saved without a computer are this computer's.
     pub(super) fn thread_tabs_key(&self, root: &str) -> String {
-        crate::computers::ChatRef::new(self.computer_key.clone(), root).storage_key()
+        crate::computers::ChatRef::new(self.computer_key(), root).storage_key()
     }
 
     /// The tab leaves the thread's strip; the conversation stays in the
@@ -848,7 +870,7 @@ impl ChatSurface {
     /// and opened from the sidebar would vanish the moment `+` added a tab.
     fn keep_thread_tab_open(&mut self, chat_id: &str, cx: &mut Context<Self>) {
         let Some(root) = self
-            .state
+            .source()
             .read(cx)
             .chats
             .iter()
@@ -1021,7 +1043,7 @@ impl ChatSurface {
         open: &[String],
         cx: &App,
     ) -> Vec<super::conversation_strip::StripTab> {
-        let state = self.state.read(cx);
+        let state = self.source().read(cx);
         let now = Utc::now();
         open.iter()
             .filter_map(|id| state.chats.iter().find(|chat| chat.id == *id))
@@ -1048,7 +1070,7 @@ impl ChatSurface {
         tabs: &[super::conversation_strip::StripTab],
         cx: &App,
     ) -> bool {
-        let state = self.state.read(cx);
+        let state = self.source().read(cx);
         let empty_initial_conversation = state
             .selected_chat_row()
             .is_some_and(|selected| selected.last_message_at.is_none())
@@ -1536,10 +1558,10 @@ impl ChatSurface {
         hover: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(root) = self.state.read(cx).selected_chat.clone() else {
+        let Some(root) = self.source().read(cx).selected_chat.clone() else {
             return;
         };
-        self.state.update(cx, |state, cx| {
+        self.source().update(cx, |state, cx| {
             let Some(base) = state.chats.iter().find(|chat| chat.id == root).cloned() else {
                 return;
             };
@@ -1656,7 +1678,22 @@ impl Shell {
         })
     }
 
+    /// A new chat (New thread, ⌘N, `+`): it starts on this computer. Only
+    /// the composer's Run on picker, or a project only another computer
+    /// holds, starts one elsewhere (`open_new_session_on_front`).
     pub(super) fn open_new_session(&mut self, project: Option<String>, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| {
+            chat.show_local(cx);
+            chat.open_new_session(project, cx)
+        })
+    }
+
+    /// A new chat on the computer in front, once `front_computer` chose it.
+    pub(super) fn open_new_session_on_front(
+        &mut self,
+        project: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.with_chat(cx, |chat, cx| chat.open_new_session(project, cx))
     }
 
