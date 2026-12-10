@@ -43,6 +43,33 @@ pub fn prepared_source(directory: &Path, workspace: &str, incarnation: &str) -> 
     );
     Ok(journal.base_commit)
 }
+/// Whether this checkout already finished preparation for exactly this
+/// workspace, storage and plan. A restart of such a computer has nothing to
+/// prepare, so it must not ask GitHub again: a refused grant there used to
+/// fail the restart of a computer that was fine (2026-12-10).
+pub fn already_prepared(
+    directory: &Path,
+    checkout: &Path,
+    workspace: &str,
+    incarnation: &str,
+    plan: &CheckoutPlan,
+) -> bool {
+    let Ok(bytes) = std::fs::read(directory.join("rust-repository-ready.json")) else {
+        return false;
+    };
+    let Ok(journal) = serde_json::from_slice::<Journal>(&bytes) else {
+        return false;
+    };
+    let Ok(checkout) = std::fs::canonicalize(checkout) else {
+        return false;
+    };
+    journal.ready
+        && journal.version == 1
+        && journal.workspace == workspace
+        && journal.incarnation == incarnation
+        && journal.checkout == checkout.to_string_lossy()
+        && journal.plan == *plan
+}
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Journal {
@@ -404,6 +431,29 @@ mod tests {
         );
         assert!(checkout.join("untracked").exists());
         assert!(prepare(&data, &checkout, "different-workspace", "storage", &plan).is_err());
+    }
+    #[test]
+    fn a_prepared_checkout_is_recognized_only_for_its_own_plan() {
+        let (_root, checkout, data) = repository();
+        let _lock = crate::DataLock::acquire(&data, None).unwrap();
+        let plan = CheckoutPlan {
+            fetch_remote: false,
+            branch: "cloud/feature".into(),
+            base_ref: "main".into(),
+            cache_path: None,
+            source_commit: None,
+            repository_url: None,
+        };
+        assert!(!already_prepared(&data, &checkout, "workspace", "storage", &plan));
+        prepare(&data, &checkout, "workspace", "storage", &plan).unwrap();
+        assert!(already_prepared(&data, &checkout, "workspace", "storage", &plan));
+        assert!(!already_prepared(&data, &checkout, "other", "storage", &plan));
+        assert!(!already_prepared(&data, &checkout, "workspace", "other", &plan));
+        let other = CheckoutPlan {
+            branch: "cloud/other".into(),
+            ..plan.clone()
+        };
+        assert!(!already_prepared(&data, &checkout, "workspace", "storage", &other));
     }
     #[test]
     fn conflicting_branch_is_not_reset() {

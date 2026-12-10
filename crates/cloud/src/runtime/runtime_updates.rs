@@ -28,6 +28,9 @@ pub const IN_FLIGHT_DEADLINE_MS: i64 = 30 * 60_000;
 /// How often the worker applies `IN_FLIGHT_DEADLINE_MS`.
 pub const EXPIRY_SWEEP_MS: i64 = 5 * 60_000;
 pub const TIMED_OUT: &str = "runtime_update_timed_out";
+/// Status code when a newer runtime exists that the computer's base image
+/// cannot cold-launch: recreating onto the current base is the update.
+pub const REQUIRES_RECREATION: &str = "runtime_update_requires_recreation";
 
 /// Which channel this deployment follows and where artifacts are downloaded.
 #[derive(Clone)]
@@ -214,6 +217,36 @@ impl HarnessGate {
                 .collect(),
         )
     }
+    /// A newer release exists that this gate refuses. Swapping it in place
+    /// would break the next cold launch, so only a recreation onto a newer
+    /// base reaches it: the computer reports "needs recreation" instead of
+    /// staying silently pinned (2026-12-10, a 0.27.10 base never learned of
+    /// 0.27.19+).
+    pub(crate) fn blocks_newer(
+        &self,
+        pinned: Option<(&str, &Version, i64)>,
+        candidates: &[Release],
+    ) -> bool {
+        !matches!(self, Self::Any)
+            && registry::pick_target(
+                pinned,
+                candidates
+                    .iter()
+                    .filter(|r| !self.admits(&r.version))
+                    .cloned()
+                    .collect(),
+            )
+            .is_some()
+    }
+}
+
+/// What a computer can do about newer runtimes.
+struct Resolution {
+    /// The release to offer in place, if any.
+    target: Option<Target>,
+    /// A newer release exists that only a recreation onto a newer base can
+    /// deliver ([`HarnessGate::blocks_newer`]).
+    needs_recreation: bool,
 }
 
 impl RuntimeControl {
@@ -231,6 +264,19 @@ impl RuntimeControl {
         conn: &mut PgConnection,
         row: &Value,
     ) -> Result<Option<Target>, ApiError> {
+        Ok(self.runtime_resolution(conn, row).await?.target)
+    }
+
+    /// [`Self::runtime_target`] plus whether the base blocks a newer release.
+    async fn runtime_resolution(
+        &self,
+        conn: &mut PgConnection,
+        row: &Value,
+    ) -> Result<Resolution, ApiError> {
+        let none = |needs_recreation| Resolution {
+            target: None,
+            needs_recreation,
+        };
         let id = required(row, "workspace_id")?;
         let config = &row["request_config"];
         let base: Option<(String, Option<String>, Option<String>)> = match (
@@ -265,7 +311,7 @@ impl RuntimeControl {
             .map(|(_, arch, _)| arch.clone())
             .or_else(|| base.as_ref().map(|(arch, _, _)| arch.clone()))
         else {
-            return Ok(None);
+            return Ok(none(false));
         };
         // The base runtime's registry row, in any state: it is what a fresh
         // machine of this base boots, so it stays installable even retired.
@@ -293,7 +339,7 @@ impl RuntimeControl {
         .bind(self.runtime_releases.channel.states())
         .fetch_all(&mut *conn)
         .await?;
-        let candidates = rows
+        let candidates: Vec<Release> = rows
             .into_iter()
             .map(Release::from_row)
             .filter(|r| current.as_deref() != Some(r.sha256.as_str()))
@@ -305,8 +351,9 @@ impl RuntimeControl {
             (Some(sha), Some((version, at))) => Some((sha.as_str(), version, *at)),
             _ => None,
         };
+        let needs_recreation = gate.blocks_newer(pinned, &candidates);
         let Some(release) = gate.target(pinned, base_release, candidates) else {
-            return Ok(None);
+            return Ok(none(needs_recreation));
         };
         let failures: Option<(i32, Option<String>)> = sqlx::query_as("SELECT failures,error_code FROM zuse_rust_runtime_update_failures WHERE workspace_id=$1 AND sha256=$2")
             .bind(id)
@@ -314,11 +361,14 @@ impl RuntimeControl {
             .fetch_optional(&mut *conn)
             .await?;
         let (failures, error_code) = failures.unwrap_or((0, None));
-        Ok(Some(Target {
-            release,
-            failures,
-            error_code,
-        }))
+        Ok(Resolution {
+            target: Some(Target {
+                release,
+                failures,
+                error_code,
+            }),
+            needs_recreation,
+        })
     }
 
     /// `GET /v1/cloud/workspaces/{id}/runtime/update` for the computer's runtime.
@@ -336,7 +386,16 @@ impl RuntimeControl {
         if !runtime_capable(&row, wire::CAPABILITY) {
             return Ok(wire::UpdateOffer { directive: None });
         }
-        let target = match self.runtime_target(&mut tx, &row).await? {
+        let resolution = self.runtime_resolution(&mut tx, &row).await?;
+        if resolution.needs_recreation && resolution.target.is_none() {
+            // Polled at most every 10 minutes per running computer.
+            tracing::info!(
+                workspace = %id,
+                code = REQUIRES_RECREATION,
+                "Newer runtime needs a recreation onto a newer base"
+            );
+        }
+        let target = match resolution.target {
             Some(target) if !target.exhausted() => target,
             _ => return Ok(wire::UpdateOffer { directive: None }),
         };
@@ -632,7 +691,16 @@ impl RuntimeControl {
         let id = required(row, "workspace_id")?;
         let mut conn = self.pool.acquire().await?;
         let prior = offer(&mut conn, id, false).await?;
-        let Some(target) = self.runtime_target(&mut conn, row).await? else {
+        let resolution = self.runtime_resolution(&mut conn, row).await?;
+        let Some(target) = resolution.target else {
+            if resolution.needs_recreation {
+                // `Unavailable` is the app's "Update computer" (recreate).
+                return Ok(status(
+                    wire::UpdateState::Unavailable,
+                    None,
+                    Some(REQUIRES_RECREATION.into()),
+                ));
+            }
             return Ok(match prior {
                 Some(o)
                     if o.state == "committed"
@@ -800,5 +868,53 @@ mod tests {
         let base_version = v("0.26.0");
         let healed = Some((base.sha256.as_str(), &base_version, 10));
         assert_eq!(gate.target(healed, Some(base.clone()), vec![updated]), None);
+    }
+
+    /// REGRESSION GUARD (2026-12-10): a computer on a base shipping 0.27.10
+    /// without the compatibility field was never offered 0.27.19+ and gave
+    /// no sign of it. It must report that only a recreation updates it.
+    #[test]
+    fn a_strict_base_with_newer_releases_needs_recreation() {
+        let base = release('a', "0.27.10+g22b8b1dc0000", 10);
+        let gate = HarnessGate::of_base(Some(None), Some(&base));
+        let version = v("0.27.10");
+        let pinned = Some((base.sha256.as_str(), &version, 10));
+        let newer = vec![release('c', "0.28.0", 30)];
+        assert_eq!(gate.target(pinned, Some(base.clone()), newer.clone()), None);
+        assert!(gate.blocks_newer(pinned, &newer));
+        // A rebuild of its own version is still offered in place, and the
+        // newer version stays blocked behind it.
+        let rebuild = release('b', "0.27.10+g05af06ad7e0c", 20);
+        let both = vec![rebuild.clone(), newer[0].clone()];
+        assert_eq!(gate.target(pinned, Some(base.clone()), both.clone()), Some(rebuild));
+        assert!(gate.blocks_newer(pinned, &both));
+        // Nothing newer than what it runs: current, no recreation.
+        let older = vec![release('d', "0.27.8", 5)];
+        assert!(!gate.blocks_newer(pinned, &older));
+        assert!(!gate.blocks_newer(pinned, &[]));
+    }
+
+    #[test]
+    fn a_compatible_base_never_needs_recreation_for_a_runtime() {
+        let base = release('a', "0.27.10", 10);
+        let gate = HarnessGate::of_base(Some(Some("1")), Some(&base));
+        assert_eq!(gate, HarnessGate::Any);
+        let version = v("0.27.10");
+        let pinned = Some((base.sha256.as_str(), &version, 10));
+        let newer = vec![release('c', "0.28.0", 30)];
+        assert!(!gate.blocks_newer(pinned, &newer));
+        assert_eq!(gate.target(pinned, Some(base.clone()), newer.clone()), Some(newer[0].clone()));
+        // No managed base at all: also judged by nothing.
+        assert!(!HarnessGate::of_base(None, None).blocks_newer(None, &newer));
+    }
+
+    #[test]
+    fn a_base_whose_runtime_is_unregistered_needs_recreation_for_any_release() {
+        let gate = HarnessGate::of_base(Some(None), None);
+        assert_eq!(gate, HarnessGate::Unknown);
+        let newer = vec![release('c', "0.28.0", 30)];
+        assert_eq!(gate.target(None, None, newer.clone()), None);
+        assert!(gate.blocks_newer(None, &newer));
+        assert!(!gate.blocks_newer(None, &[]));
     }
 }
