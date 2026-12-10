@@ -37,12 +37,12 @@ impl ActivityEntry {
     /// Whether this entry is the open thread on its computer `on`.
     pub(super) fn selected(&self, shell: &Shell, on: &RowComputer, cx: &App) -> bool {
         match &self.source {
-            ActivitySource::Chat(_) => on
-                .state
-                .read(cx)
-                .selected_chat_row()
-                .is_some_and(|chat| self.id == *chat.thread_id()),
-            ActivitySource::Cloud(row) => on.is_local() && shell.cloud_row_selected(row, cx),
+            ActivitySource::Chat(_) => shell
+                .front_thread_on(on, cx)
+                .is_some_and(|thread| self.id == thread),
+            ActivitySource::Cloud(row) => {
+                on.is_local() && on.front && shell.cloud_row_selected(row, cx)
+            }
         }
     }
 }
@@ -468,11 +468,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let now = Utc::now();
-        let selected = on
-            .state
-            .read(cx)
-            .selected_chat_row()
-            .map(|chat| chat.thread_id().to_owned());
+        let selected = self.front_thread_on(on, cx);
         let jump_hints = self.jump_hints && !self.overlay_owns_keyboard(cx);
         let profile_key = self.active_sidebar_pin_profile_key(on, cx);
         let filter = self.settings.space_filter.clone();

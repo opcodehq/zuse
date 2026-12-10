@@ -446,7 +446,10 @@ impl Shell {
             self.cloud_row_target(row, cx)?;
         }
         let workspace = row.workspace.clone();
-        let selected = self.cloud_row_selected(row, cx);
+        // Cloud chats open on this computer's surface: while another
+        // computer's chat is in front, the cloud view left behind here is
+        // not what's showing.
+        let selected = self.own_rows().front && self.cloud_row_selected(row, cx);
         let title = transcript::single_line(&zuse_protocol::file_mentions::mention_display_text(
             row.title.as_deref().unwrap_or("New session"),
         ));

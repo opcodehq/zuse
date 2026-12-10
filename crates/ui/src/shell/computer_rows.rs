@@ -98,6 +98,19 @@ impl Shell {
         }
     }
 
+    /// The thread `on` shows, while its chat is the one in front. A computer
+    /// in the background still remembers its last chat, but its row stays
+    /// plain: only the chat in front reads as selected.
+    pub(super) fn front_thread_on(&self, on: &RowComputer, cx: &App) -> Option<String> {
+        if !on.front {
+            return None;
+        }
+        on.state
+            .read(cx)
+            .selected_chat_row()
+            .map(|chat| chat.thread_id().to_owned())
+    }
+
     /// Every computer listed in the sidebar, this computer first.
     pub(super) fn row_computers(&self) -> Vec<RowComputer> {
         self.computers

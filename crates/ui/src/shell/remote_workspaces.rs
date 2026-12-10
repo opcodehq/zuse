@@ -2714,6 +2714,57 @@ mod tests {
         });
     }
 
+    /// Only the chat in front is selected in the sidebar. Another computer
+    /// remembers the chat it last showed, but once this computer's chat is
+    /// in front that row stays plain, and the other way around.
+    #[gpui::test]
+    fn only_the_chat_in_front_is_selected_across_computers(cx: &mut TestAppContext) {
+        let (_dir, root, server, cx) = composer_menu_fixture(cx);
+        seed_server_chat(&server, cx);
+        let selected = |cx: &mut gpui::VisualTestContext| {
+            root.read_with(cx, |root, cx| {
+                root.row_computers()
+                    .iter()
+                    .filter_map(|on| Some((on.key.clone(), root.front_thread_on(on, cx)?)))
+                    .collect::<Vec<_>>()
+            })
+        };
+
+        root.update(cx, |root, cx| {
+            root.open_computer_chat(
+                ComputerRow {
+                    computer: "server".into(),
+                    row: RowId::Chat("server-chat".into()),
+                },
+                cx,
+            )
+        });
+        settings_redraw(cx);
+        assert_eq!(
+            selected(cx),
+            [("server".to_owned(), "server-chat".to_owned())]
+        );
+
+        root.update(cx, |root, cx| root.open_chat("local-chat".into(), cx));
+        settings_redraw(cx);
+        root.read_with(cx, |root, cx| {
+            assert_eq!(root.computers.focus(), None);
+            assert_eq!(
+                root.computers.remote()[1]
+                    .state
+                    .read(cx)
+                    .selected_chat
+                    .as_deref(),
+                Some("server-chat"),
+                "the server still remembers its chat"
+            );
+        });
+        assert_eq!(
+            selected(cx),
+            [(crate::computers::LOCAL.to_owned(), "local-chat".to_owned())]
+        );
+    }
+
     /// Row actions (open, rename, pin, archive) and a side panel on another
     /// computer's chat reach that computer's engine, never this computer's.
     #[gpui::test]
