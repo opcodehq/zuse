@@ -133,6 +133,11 @@ class CloudClient(
         val address =
             ticket.text("wsUrl") ?: throw ClientException("Missing cloud gateway address.")
         require(address.startsWith("wss://"))
+        // The ticket must point at this workspace's gateway on the API origin itself.
+        val gateway = address.replaceFirst("wss://", "https://").toHttpUrl()
+        val origin = baseUrl.toHttpUrl()
+        if (origin.isHttps && (!gateway.host.equals(origin.host, ignoreCase = true) || gateway.port != origin.port))
+            throw ClientException("Invalid cloud connection ticket.")
         val protocols =
             listOf(
                 ticket.text("protocol") ?: throw ClientException("Missing gateway protocol."),
