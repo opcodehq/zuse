@@ -68,6 +68,12 @@ sealed interface ZapperRoute {
     }
 }
 
+/**
+ * Whether Zapper pages here sit beside the Zapper's conversation (its panes, or the wide layout's
+ * overview inspector). Threads opened from them go on the Zapper's own stack, so Back returns to it.
+ */
+internal val LocalZapperBesideChat = staticCompositionLocalOf { false }
+
 /** A stack of Zapper pages over a root page, with the system back gesture popping it. */
 @Composable
 internal fun ZapperStack(

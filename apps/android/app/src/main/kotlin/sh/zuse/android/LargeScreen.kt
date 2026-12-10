@@ -516,7 +516,7 @@ internal fun ZapperOutlineThread(
     Row(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .clickable { if (worker.queued) overview() else store.openChat(worker.chatId, worker.objective) }
+            .clickable { if (worker.queued) overview() else store.openChat(worker.chatId, worker.objective, stack = true) }
             .padding(start = if (compact) 8.dp else 0.dp, end = 8.dp, top = if (compact) 4.dp else 8.dp, bottom = if (compact) 4.dp else 8.dp)
             .semantics(mergeDescendants = true) {
                 contentDescription =

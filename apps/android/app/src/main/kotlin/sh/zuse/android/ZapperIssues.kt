@@ -707,6 +707,7 @@ private fun IssueSubheader(title: String, count: Int, collapsed: Boolean? = null
 
 @Composable
 private fun LinkedThreads(store: ZapperStore, zapper: Zapper, issue: ZapperIssue) {
+    val beside = LocalZapperBesideChat.current
     var collapsed by rememberSaveable { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         IssueSubheader("Threads", issue.threads.size, collapsed) { collapsed = !collapsed }
@@ -716,7 +717,7 @@ private fun LinkedThreads(store: ZapperStore, zapper: Zapper, issue: ZapperIssue
                 val title = store.title(chat, worker?.objective ?: "Thread")
                 Row(
                     Modifier.fillMaxWidth()
-                        .clickable(enabled = worker?.queued != true) { store.openChat(chat, title) }
+                        .clickable(enabled = worker?.queued != true) { store.openChat(chat, title, stack = beside) }
                         .heightIn(min = 40.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),

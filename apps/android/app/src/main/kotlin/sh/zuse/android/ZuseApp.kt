@@ -868,6 +868,8 @@ private fun ConversationPane(
     LaunchedEffect(actions, session?.id) {
         if (actions && session != null) access = workspace.currentAccess(session)
     }
+    // A thread opened on its Zapper's stack goes back to the Zapper.
+    BackHandler(workspace.zappers.returnsTo != null) { workspace.zappers.back() }
     Column(Modifier.fillMaxHeight().widthIn(max = 760.dp).fillMaxWidth()) {
         PaneHeader(
             session?.title ?: "Zuse",
@@ -893,7 +895,10 @@ private fun ConversationPane(
                     }
                 } else null,
             leading = {
-                if (showBack)
+                val under = workspace.zappers.returnsTo
+                if (under != null)
+                    SmallIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back to ${under.title}", { workspace.zappers.back() })
+                else if (showBack)
                     SmallIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back to chats", onBack)
             },
             actions = {

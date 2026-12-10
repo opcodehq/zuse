@@ -182,7 +182,8 @@ private fun ZapperOverview(
         }
     }
     LaunchedEffect(zapper.id, zapper.revision, zapper.activityRevision, store.connected) { reload() }
-    val openChat: (String, String) -> Unit = { chat, fallback -> store.openChat(chat, fallback) }
+    val beside = LocalZapperBesideChat.current
+    val openChat: (String, String) -> Unit = { chat, fallback -> store.openChat(chat, fallback, stack = beside) }
     PullToRefreshBox(
         refreshing,
         {

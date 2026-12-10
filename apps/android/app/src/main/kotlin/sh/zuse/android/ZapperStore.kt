@@ -69,13 +69,32 @@ class ZapperStore(private val workspace: WorkspaceViewModel) {
     val connected: Boolean
         get() = workspace.connected && workspace.paneClient != null
 
+    /**
+     * What the follower is keyed on: the source, whether it is connected, and the connection itself
+     * by identity, so a replaced connection with the same source and state is followed again.
+     */
     private val connectionKey: Any
-        get() = listOf(workspace.source, workspace.connected, workspace.paneClient?.let(System::identityHashCode))
+        get() = Triple(workspace.source, workspace.connected, workspace.paneClient?.let(::ConnectionIdentity))
+
+    private class ConnectionIdentity(val client: RpcClient) {
+        override fun equals(other: Any?) = other is ConnectionIdentity && other.client === client
+
+        override fun hashCode() = System.identityHashCode(client)
+    }
 
     init {
         // Posted, so it starts once the workspace finished constructing.
         workspace.viewModelScope.launch(Dispatchers.Main) {
             snapshotFlow { connectionKey }.distinctUntilChanged().collectLatest { follow() }
+        }
+        // Choosing a chat some other way leaves the Zapper's stack.
+        workspace.viewModelScope.launch(Dispatchers.Main) {
+            snapshotFlow { workspace.pagerChat?.id }.collect { id ->
+                if (id != expected) {
+                    trail.clear()
+                    expected = null
+                }
+            }
         }
     }
 
@@ -116,14 +135,78 @@ class ZapperStore(private val workspace: WorkspaceViewModel) {
         )
     }
 
-    /** Opens a Zapper conversation as a chat, like any other. */
-    fun openChat(chat: String, fallbackTitle: String) {
-        workspace.openListedElsewhere(session(chat, fallbackTitle))
+    /**
+     * Opens a Zapper conversation. With [stack], a thread opens on its Zapper's own stack, above the
+     * coordinator (and the thread it was opened from), so Back returns to the Zapper. Without it, it
+     * opens like any other chat.
+     */
+    fun openChat(chat: String, fallbackTitle: String, stack: Boolean = false) {
+        val zapper = if (stack) owner(chat) else null
+        if (zapper == null) {
+            show(session(chat, fallbackTitle), emptyList())
+            return
+        }
+        val root = coordinator(zapper)
+        // The coordinator is the stack's root: going to it goes back rather than stacking a copy.
+        if (chat == zapper.coordinatorChatId) {
+            show(root, emptyList())
+            return
+        }
+        val current = workspace.pagerChat
+        var next =
+            when {
+                current == null || current.id == chat -> trail.toList().ifEmpty { listOf(root) }
+                current.id == zapper.coordinatorChatId -> listOf(current)
+                owner(current.id)?.id == zapper.id && trail.firstOrNull()?.id == zapper.coordinatorChatId -> trail + current
+                else -> listOf(root)
+            }
+        val already = next.indexOfFirst { it.id == chat }
+        if (already >= 0) next = next.take(already)
+        show(session(chat, fallbackTitle), next)
     }
 
     /** Opens a Zapper's coordinator conversation, titled with the Zapper's name. */
-    fun openConversation(zapper: Zapper) {
-        workspace.openListedElsewhere(session(zapper.coordinatorChatId, zapper.config.name).copy(title = zapper.config.name))
+    fun openConversation(zapper: Zapper) = show(coordinator(zapper), emptyList())
+
+    // Navigation
+
+    /**
+     * The Zapper conversations under the one on screen, oldest first: its coordinator, then any
+     * thread it was opened from. Choosing any other chat ends it.
+     */
+    private val trail = mutableStateListOf<Session>()
+
+    /** The chat this store just opened, so the selection it causes keeps the trail. */
+    private var expected: String? = null
+
+    /** Where Back goes inside a Zapper, when the chat on screen was opened on its stack. */
+    val returnsTo: Session?
+        get() = trail.lastOrNull()?.takeIf { workspace.pagerChat?.id == expected }
+
+    /** Goes back down the Zapper's stack. Returns false when there is nothing under this chat. */
+    fun back(): Boolean {
+        val previous = returnsTo ?: return false
+        show(previous, trail.dropLast(1))
+        return true
+    }
+
+    /** The Zapper a chat belongs to: its coordinator, a thread, or an earlier conversation. */
+    fun owner(chat: String): Zapper? =
+        zappers.firstOrNull { zapper ->
+            zapper.coordinatorChatId == chat ||
+                zapper.workers.any { it.chatId == chat } ||
+                chat in zapper.previousCoordinatorChats ||
+                chat in zapper.finishedThreads
+        }
+
+    private fun coordinator(zapper: Zapper): Session =
+        session(zapper.coordinatorChatId, zapper.config.name).copy(title = zapper.config.name)
+
+    private fun show(session: Session, under: List<Session>) {
+        trail.clear()
+        trail.addAll(under)
+        expected = session.id
+        workspace.openListedElsewhere(session)
     }
 
     // Connection
