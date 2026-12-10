@@ -2,6 +2,7 @@
 resolver = "2"
 exclude = ["vendor/zkit"]
 members = [
+    "crates/revyl",
     "crates/handoff",
     "crates/analytics",
     "crates/i18n",
@@ -67,6 +68,7 @@ publish = false
 zuse-analytics = { path = "crates/analytics" }
 zuse-i18n = { path = "crates/i18n" }
 zuse-simulator = { path = "crates/simulator" }
+zuse-revyl = { path = "crates/revyl" }
 zuse-automations = { path = "crates/automations" }
 zuse-usage = { path = "crates/usage" }
 zuse-cloud-projection = { path = "crates/cloud-projection" }

@@ -15,6 +15,7 @@ mod github_organizations;
 mod github_pull_request_links;
 mod handoffs;
 mod machine_setup;
+mod phones;
 mod preview_controls;
 mod provider_connections;
 mod publications;
@@ -666,6 +667,9 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             "/v1/cloud/workspaces/{id}/archive-status",
             get(archive_status),
         );
+    if state.store.phones.is_some() {
+        app = phones::routes(app);
+    }
     if state.store.provider_connections.is_some() {
         app = provider_connections::routes(app);
     }
@@ -4381,6 +4385,7 @@ mod http_compression_and_etag_tests {
             devices: None,
             plugins: None,
             provider_connections: None,
+            phones: None,
             images: None,
             github: None,
             github_joining: None,

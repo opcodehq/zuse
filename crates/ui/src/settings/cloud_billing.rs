@@ -7,6 +7,7 @@ use zuse_protocol::cloud_billing::{BillingSummary, BillingUsageItem, BillingUsag
 use zuse_rpc::methods;
 type Owner = (String, Option<String>);
 mod member_limits_ui;
+mod phones_ui;
 fn active_owner(state: &AppState) -> Option<Owner> {
     Some((
         state.cloud_user_id()?.to_owned(),
@@ -158,6 +159,13 @@ pub struct CloudBillingPage {
     workspace_name: Option<String>,
     members: Vec<(String, String)>,
     billing_restricted: bool,
+    /// Cloud phone settings; `None` until read, or when the service has none.
+    phones: Option<zuse_protocol::cloud_phones::PhoneSettings>,
+    phone_task: Option<Task<()>>,
+    phone_call: Option<phones_ui::PhoneCall>,
+    phone_error: Option<String>,
+    /// The Revyl API key being connected; cleared once connected.
+    phone_key: Entity<zuse_viewport::input::TextInput>,
 }
 impl EventEmitter<Navigate> for CloudBillingPage {}
 /// What one account feed frame asks the Cloud settings pages to do.
@@ -325,6 +333,16 @@ impl CloudBillingPage {
         let cap = cx.new(|cx| {
             zuse_viewport::input::TextInput::new("Monthly overage cap in dollars", window, cx)
         });
+        let phone_key =
+            cx.new(|cx| zuse_viewport::input::TextInput::password("Revyl API key", window, cx));
+        cx.observe(&phone_key, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(
+            &phone_key,
+            |this, _, _: &zuse_viewport::input::Submitted, cx| {
+                this.load_phones(phones_ui::PhoneCall::Connect, cx)
+            },
+        )
+        .detach();
         cx.observe(&state, |_: &mut Self, _, cx| cx.notify())
             .detach();
         // The browser's `zuse://github/confirm` link; the panel ignores any
@@ -386,6 +404,11 @@ impl CloudBillingPage {
             workspace_name: None,
             members: vec![],
             billing_restricted: false,
+            phones: None,
+            phone_task: None,
+            phone_call: None,
+            phone_error: None,
+            phone_key,
         }
     }
     /// Follows the account feed while this page exists. Hints carry only kinds
@@ -533,6 +556,7 @@ impl CloudBillingPage {
             self.load_subscriptions(cx);
             self.load_credits(false, cx);
             self.load_limits(None, cx);
+            self.load_phones(phones_ui::PhoneCall::Read, cx);
         }
         self.loaded = true;
         self.error = None;
@@ -988,6 +1012,12 @@ impl Render for CloudBillingPage {
                 input.update(cx, |i, cx| i.set_value(String::new(), cx));
             }
             self.cap.update(cx, |i, cx| i.set_value("".into(), cx));
+            self.phones = None;
+            self.phone_task = None;
+            self.phone_call = None;
+            self.phone_error = None;
+            self.phone_key
+                .update(cx, |i, cx| i.set_value(String::new(), cx));
         }
         if !self.loaded {
             self.load(false, cx);
@@ -1160,18 +1190,22 @@ impl Render for CloudBillingPage {
                 let machines = self.machines(cx);
                 view::compute(&data, &machines, cx, action)
             }
-            CloudView::Billing => view::billing(
-                &data,
-                view::Inputs {
-                    cap: self.cap.clone().into_any_element(),
-                    limits: (!data.personal)
-                        .then(|| self.limit_inputs.clone().map(|i| i.into_any_element())),
-                    viewport: window.viewport_size(),
-                },
-                &self.credit_focus,
-                cx,
-                action,
-            ),
+            CloudView::Billing => {
+                let phones = self.phones_card(&theme, cx);
+                view::billing(
+                    &data,
+                    view::Inputs {
+                        cap: self.cap.clone().into_any_element(),
+                        limits: (!data.personal)
+                            .then(|| self.limit_inputs.clone().map(|i| i.into_any_element())),
+                        viewport: window.viewport_size(),
+                    },
+                    &self.credit_focus,
+                    cx,
+                    action,
+                )
+                .when_some(phones, |content, card| content.child(card))
+            }
             _ => {
                 let access = self.state.read(cx).cloud_access();
                 let subscribed = access.settled().then(|| access.subscribed());

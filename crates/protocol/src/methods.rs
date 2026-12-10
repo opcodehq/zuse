@@ -457,6 +457,11 @@ pub const CLOUD_BILLING_ENTITLEMENTS: &str = "CloudBillingEntitlements";
 pub const CLOUD_BILLING_CHECKOUT: &str = "CloudBillingCheckout";
 pub const CLOUD_BILLING_PORTAL: &str = "CloudBillingPortal";
 pub const CLOUD_BILLING_CAP: &str = "CloudBillingSetCap";
+/// Cloud phones for the active workspace: settings, the admin switch and its own Revyl key.
+pub const CLOUD_PHONE_SETTINGS: &str = "CloudPhoneSettings";
+pub const CLOUD_PHONE_SETTINGS_UPDATE: &str = "CloudPhoneSettingsUpdate";
+pub const CLOUD_PHONE_KEY_CONNECT: &str = "CloudPhoneKeyConnect";
+pub const CLOUD_PHONE_KEY_DISCONNECT: &str = "CloudPhoneKeyDisconnect";
 /// Per-member monthly machine-minute limits of a workspace and this period's
 /// usage against them.
 pub const CLOUD_BILLING_MEMBER_LIMITS: &str = "CloudBillingMemberLimits";

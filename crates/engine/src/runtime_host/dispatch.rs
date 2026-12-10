@@ -176,6 +176,10 @@ fn unbound_control(method: &str) -> bool {
             | methods::CLOUD_BILLING_SUMMARY
             | methods::CLOUD_BILLING_USAGE
             | methods::CLOUD_BILLING_CAP
+            | methods::CLOUD_PHONE_SETTINGS
+            | methods::CLOUD_PHONE_SETTINGS_UPDATE
+            | methods::CLOUD_PHONE_KEY_CONNECT
+            | methods::CLOUD_PHONE_KEY_DISCONNECT
             | methods::CLOUD_BILLING_MEMBER_LIMITS
             | methods::CLOUD_BILLING_MEMBER_LIMITS_UPDATE
             | methods::CLOUD_PREPAID_BALANCE

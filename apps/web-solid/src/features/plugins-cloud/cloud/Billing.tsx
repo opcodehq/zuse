@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { openExternal, owner } from "../account";
 import { Icon } from "@/ui/Icon";
+import { Toggle } from "@/ui/primitives";
 import { Action, Badge, Group, Note, Row } from "../ui";
 import { DitherColumns, DitherMeter, DitherShare } from "./Dither";
 import { cents, CLOUD_MAX_OFFER, CLOUD_OFFER, CLOUD_TRIAL_OFFER, count, CREDIT_AMOUNTS, dollars, usd } from "./money";
@@ -24,9 +25,23 @@ import {
   usedFraction,
   type HoldAction,
 } from "./plans";
-import { checkout, cloud, clearBillingNotice, loadBilling, loadCredits, openBilling, saveCap, selectCredit, setCapInput } from "./state";
+import { phoneRateLine, phoneReason, phoneRunningLine } from "./phones";
+import {
+  checkout,
+  cloud,
+  clearBillingNotice,
+  connectPhoneKey,
+  disconnectPhoneKey,
+  loadBilling,
+  loadCredits,
+  openBilling,
+  saveCap,
+  selectCredit,
+  setCapInput,
+  setPhonesEnabled,
+} from "./state";
 import { byChat, byDay, bySize, type Bucket } from "./usage";
-import type { BillingSummary, BillingUsageItem, PlanOffer, PlanUsage } from "./types";
+import type { BillingSummary, BillingUsageItem, PhoneSettings, PlanOffer, PlanUsage } from "./types";
 
 const personal = () => !owner()?.organizationId;
 const catalog = () => cloud.billing.catalog ?? FALLBACK_CATALOG;
@@ -245,6 +260,7 @@ export function Usage() {
           )}
         </Show>
       </Show>
+      <Show when={cloud.phones.settings}>{(settings) => <Phones settings={settings()} />}</Show>
       <Credits />
       <Show when={cloud.billing.subscribed === true && personal()}>
         <Activity />
@@ -513,6 +529,82 @@ function RecentUsage() {
         </Show>
       </Show>
     </>
+  );
+}
+
+/** Hosted iOS and Android phones agents test apps on. Admins can turn them off or bill their own Revyl account. */
+function Phones(props: { settings: PhoneSettings }) {
+  const s = () => props.settings;
+  const busy = () => cloud.phones.busy;
+  const [apiKey, setApiKey] = createSignal("");
+  const connect = async () => {
+    if (await connectPhoneKey(apiKey())) setApiKey("");
+  };
+  return (
+    <Group
+      title="Cloud phones"
+      help="Each phone stops after 60 minutes. A few phones can run at once per workspace."
+      action={<Badge tone={!s().enabled ? "outline" : s().available ? "ok" : "warn"}>{!s().enabled ? "Off" : s().available ? "On" : "Unavailable"}</Badge>}
+    >
+      <Row
+        title="Agents can test your iOS and Android apps on hosted phones."
+        description={phoneRateLine(s())}
+        action={
+          <Show when={s().canManage}>
+            <Toggle checked={s().enabled} label="Allow cloud phones" disabled={!!busy()} onChange={(value) => void setPhonesEnabled(value)} />
+          </Show>
+        }
+      />
+      <Row
+        title={phoneRunningLine(s())}
+        description={
+          <Show when={!s().available}>
+            <span class="pc-phone-reason">{phoneReason(s().reason)}</span>
+          </Show>
+        }
+      />
+      <Show when={s().canManage}>
+        <Row
+          title="Use your own Revyl account"
+          description={s().ownKeyHint ? `Connected with key ${s().ownKeyHint}. Phones bill your Revyl account.` : "Phones bill your Revyl account instead of Zuse credit."}
+          action={
+            <Show
+              when={s().ownKeyHint || s().billing === "own-key"}
+              fallback={
+                <form
+                  class="pc-cap"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void connect();
+                  }}
+                >
+                  <span class="pc-cap-field pc-phone-key">
+                    <input
+                      type="password"
+                      autocomplete="off"
+                      spellcheck="false"
+                      placeholder="Revyl API key"
+                      aria-label="Revyl API key"
+                      value={apiKey()}
+                      disabled={!!busy()}
+                      onInput={(event) => setApiKey(event.currentTarget.value)}
+                    />
+                  </span>
+                  <Action type="submit" primary busy={busy() === "connect"} disabled={!!busy() || !apiKey().trim()}>
+                    Connect
+                  </Action>
+                </form>
+              }
+            >
+              <Action busy={busy() === "disconnect"} disabled={!!busy()} onClick={() => void disconnectPhoneKey()}>
+                Disconnect
+              </Action>
+            </Show>
+          }
+        />
+      </Show>
+      <Show when={cloud.phones.error}>{(error) => <Note error>{error()}</Note>}</Show>
+    </Group>
   );
 }
 

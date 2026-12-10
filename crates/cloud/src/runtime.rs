@@ -2012,6 +2012,30 @@ fn recreation_bootstrap_supported(row: &Value, receipt: &Receipt) -> bool {
 mod recreation_bootstrap_tests;
 
 impl RuntimeControl {
+    /// The account a cloud computer's phones bill to, after verifying its runtime
+    /// credential. A plain read: screenshots arrive several times a second.
+    pub(crate) async fn phone_owner(
+        &self,
+        workspace: &str,
+        credential: &str,
+        at: i64,
+    ) -> Result<String, ApiError> {
+        let row: Value = sqlx::query_scalar(
+            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
+        )
+        .bind(workspace)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| ApiError::unauthorized("workspace_runtime_rejected"))?;
+        mailbox::runtime_auth(&row, credential, at)?;
+        if row["desired_state"] != "ready" {
+            return Err(ApiError::unauthorized("workspace_runtime_fenced"));
+        }
+        row["account_id"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| ApiError::unavailable("cloud_workspace_record_invalid"))
+    }
     /// Derive the plugin tenant only after verifying enrollment and runtime fencing.
     pub(crate) async fn plugin_identity(
         &self,
