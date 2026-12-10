@@ -103,9 +103,9 @@ impl SidebarControls {
         });
         cx.notify();
     }
-    /// Full-width workspace switcher for the footer's bottom row, once signed in.
+    /// Compact workspace switcher for the footer's leading slot, once signed in.
     /// Plan actions that the account button used to run live in its menu.
-    pub fn workspace_switcher(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn workspace_switcher(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let card = self.workspace_switcher_card()?;
         if self.owner.is_none() || self.properties.account.is_none() {
             return None;

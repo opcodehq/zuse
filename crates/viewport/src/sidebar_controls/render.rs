@@ -41,8 +41,13 @@ impl Render for SidebarControls {
                     label.to_owned()
                 }
             });
-        // The host renders the switcher on its own row (see `workspace_switcher`).
-        let switcher_shown = signed_in && self.workspace.is_some();
+        // Signed in, the compact workspace switcher takes the account button's slot.
+        let switcher = if signed_in {
+            self.workspace_switcher(cx)
+        } else {
+            None
+        };
+        let switcher_shown = switcher.is_some();
         let account = footer_button("sidebar-account", label.clone())
             .debug_selector(|| "sidebar-account".into())
             .min_w_0()
@@ -161,6 +166,7 @@ impl Render for SidebarControls {
                     && !(signed_in && self.subscribed.is_none() && self.plan_error.is_none()),
                 |v| v.child(account),
             )
+            .when_some(switcher, |v, switcher| v.child(switcher))
             .child(div().flex_1())
             .child(usage)
             .child(
