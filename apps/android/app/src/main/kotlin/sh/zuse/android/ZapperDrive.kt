@@ -12,7 +12,20 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
@@ -115,15 +128,7 @@ internal fun ZapperDocumentScreen(
     }
     val base = latest
     if (editing && base != null && zapper != null)
-        ZapperAnswerSheet(
-            ZapperDrive.title(base.path),
-            "",
-            "Write the document in Markdown",
-            "Save",
-            initial = base.content,
-            monospace = true,
-            onDismiss = { editing = false },
-        ) { content ->
+        ZapperDocumentEditor(store, zapperID, base, onDismiss = { editing = false }) { content ->
             val saved = store.perform(ZapperAction.WriteFile(path, content, base.version), zapper, "Save")
             if (saved) load()
             saved
@@ -147,4 +152,81 @@ internal fun ZapperDocumentScreen(
         }
     }
     ZapperFailureAlert(store, zapperID, "Couldn’t save ${ZapperDrive.title(path)}")
+}
+
+/** Editing a document's Markdown over the whole window, with Cancel and Save in its header. */
+@Composable
+private fun ZapperDocumentEditor(
+    store: ZapperStore,
+    zapperID: String,
+    file: ZapperFile,
+    onDismiss: () -> Unit,
+    save: suspend (String) -> Boolean,
+) {
+    var text by remember(file.path, file.version) { mutableStateOf(file.content) }
+    var saving by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    Dialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onDismiss, enabled = !saving) { Text("Cancel") }
+                    Text(
+                        ZapperDrive.title(file.path),
+                        Modifier.weight(1f).semantics { heading() },
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    TextButton(
+                        onClick = {
+                            saving = true
+                            scope.launch {
+                                val saved =
+                                    try {
+                                        save(text)
+                                    } finally {
+                                        saving = false
+                                    }
+                                if (saved) onDismiss()
+                            }
+                        },
+                        enabled = !saving && text != file.content,
+                    ) {
+                        if (saving) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        else Text("Save", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                store.failure[zapperID]?.let { failure ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Outlined.WarningAmber, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
+                        Text(failure, fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+                BasicTextField(
+                    text,
+                    { text = it },
+                    Modifier.weight(1f)
+                        .fillMaxWidth()
+                        .focusRequester(focus)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .semantics { contentDescription = "Document text" },
+                    textStyle =
+                        TextStyle(fontFamily = FontFamily.Monospace, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                )
+            }
+        }
+    }
 }
