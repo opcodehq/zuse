@@ -528,10 +528,12 @@ impl EngineHandle {
         // Remote instead of racing it for the data dir.
         static BOOTSTRAP_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
         let _gate = BOOTSTRAP_GATE.lock().await;
+        let mut boot = zuse_engine::boot_timing::BootPhases::start("desktop embed");
 
         if let Some(handle) = Self::attach_to_daemon(config.ipc_port).await {
             return Ok(handle);
         }
+        boot.mark("probe");
 
         tracing::info!(data_dir = %config.data_dir.display(), "no daemon on port; embedding engine");
         let engine_config = EngineConfig {
@@ -568,6 +570,7 @@ impl EngineHandle {
             }
         };
 
+        boot.mark("instance_lock");
         let auth = Engine::build_auth(&engine_config).await;
         let workspace_scope = Engine::initial_workspace_scope(&auth);
         let initial_profile = Engine::resolve_profile(&engine_config, &auth, workspace_scope)?;
@@ -590,6 +593,7 @@ impl EngineHandle {
         });
         let client = memory_client(service.clone());
 
+        boot.mark("auth_profile");
         // Serve the same service on the IPC port so a terminal viewport can
         // attach to this window's engine with no setup. Deliberately the
         // *deferred* service, not the assembled one: a viewport that connects
@@ -702,6 +706,7 @@ impl EngineHandle {
             deferred_state: Some(state_rx.clone()),
             connection_revision: 0,
         };
+        boot.mark("ipc");
         // Local, development, and already-resolved synced profiles need no
         // authentication UI while assembling. Keep the viewport Connecting
         // until their stores and journals are actually open, and surface a
@@ -710,9 +715,12 @@ impl EngineHandle {
             handle.shutdown().await;
             return Err(anyhow::anyhow!(message));
         }
+        boot.mark("assembly");
         if profile_is_resolved {
             handle.engine_info = query_engine_info(handle.client()).await?;
         }
+        boot.mark("engine_info");
+        boot.finish();
         Ok(handle)
     }
 
@@ -4661,6 +4669,7 @@ impl AppState {
         if !started {
             return;
         }
+        let started_at = std::time::Instant::now();
         let boot = Tokio::spawn(cx, EngineHandle::bootstrap(config));
         cx.spawn(async move |cx| {
             let outcome = match boot.await {
@@ -4671,12 +4680,18 @@ impl AppState {
             // NB: at the pinned rev `Entity::update(&mut AsyncApp)` returns the
             // closure's value directly (no Result) — AsyncApp implements
             // AppContext like App does.
+            // The window waits on this computer's attach; other computers
+            // load in their own states and never hold it up.
+            let ms = started_at.elapsed().as_millis() as u64;
             state.update(cx, |s, cx| {
                 s.boot_attempt.in_flight = false;
                 match outcome {
-                    Ok(handle) => s.attach_engine(handle, cx),
+                    Ok(handle) => {
+                        tracing::info!(ms, remote, "engine attached");
+                        s.attach_engine(handle, cx)
+                    }
                     Err((message, unreachable)) => {
-                        tracing::error!(%message, "engine bootstrap failed");
+                        tracing::error!(%message, ms, remote, "engine bootstrap failed");
                         s.connection = ConnectionStatus::Failed(message);
                         s.boot_attempt.unreachable = unreachable && remote;
                         // Nothing will arrive for an open chat: show what is
