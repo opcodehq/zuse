@@ -168,15 +168,19 @@ fun ChatPaneHost(
     LaunchedEffect(chat.id, added, complete) { store.sync(chat.id, added, complete) }
     // A page opened or closed elsewhere comes into view.
     LaunchedEffect(chat.id, deck.focus, pages.size) {
+        // Pages are keyed, so an opened pane shifts the one in view on the next layout; wait for it.
+        androidx.compose.runtime.withFrameNanos {}
         val target = store.deck(chat.id).focusIndex
         if (pager.currentPage != target && !pager.isScrollInProgress) pager.animateScrollToPage(target)
     }
-    // A swipe that settles on another page brings it to the front.
+    // A swipe that settles on another page brings it to the front. Only a scroll that ends counts:
+    // opening a pane shifts the picker's index without one, and must keep the new pane in front.
     LaunchedEffect(chat.id, pager) {
-        snapshotFlow { pager.settledPage }
+        snapshotFlow { pager.isScrollInProgress }
             .distinctUntilChanged()
-            .collect { page ->
-                store.deck(chat.id).pageIds.getOrNull(page)?.let { store.focus(chat.id, it) }
+            .collect { scrolling ->
+                if (!scrolling)
+                    store.deck(chat.id).pageIds.getOrNull(pager.settledPage)?.let { store.focus(chat.id, it) }
             }
     }
     // The one live transcript and composer go to the session in front.
