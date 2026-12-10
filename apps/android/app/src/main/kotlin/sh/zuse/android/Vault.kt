@@ -64,7 +64,26 @@ class Vault(context: Context) {
         return cipher.doFinal(bytes.copyOfRange(12, bytes.size)).toString(Charsets.UTF_8)
     }
 
+    /** Every identity with a record, so account data can be told apart from a computer's. */
+    private var index: MutableSet<String>? = null
+
+    private fun indexUnsafe(): MutableSet<String> =
+        index
+            ?: (readUnsafe(INDEX)
+                    ?.let { runCatching { WireJson.decodeFromString<Set<String>>(it) }.getOrNull() }
+                    .orEmpty()
+                    .toMutableSet())
+                .also { index = it }
+
     private fun writeUnsafe(identity: String, value: String?) {
+        storeUnsafe(identity, value)
+        if (identity == INDEX) return
+        val known = indexUnsafe()
+        val changed = if (value == null) known.remove(identity) else known.add(identity)
+        if (changed) storeUnsafe(INDEX, WireJson.encodeToString(known.toSet()))
+    }
+
+    private fun storeUnsafe(identity: String, value: String?) {
         val file = file(identity)
         if (value == null) {
             file.delete()
@@ -92,13 +111,21 @@ class Vault(context: Context) {
 
     suspend fun write(identity: String, value: String?) = storage { writeUnsafe(identity, value) }
 
-    /** Removes every record except [keep], so nothing of a deleted account stays on the phone. */
-    suspend fun wipe(keep: Set<String>) = storage {
-        val kept = keep.map { file(it).baseFile.name }.toSet()
+    /**
+     * Removes the account's records, which [accountScoped] picks out, keeping everything of the
+     * computers paired directly. Records from before the index existed can't be named, so they go
+     * too unless [keep] names them.
+     */
+    suspend fun wipeAccount(accountScoped: (String) -> Boolean, keep: Set<String>) = storage {
+        val known = indexUnsafe()
+        known.filter(accountScoped).forEach { file(it).delete() }
+        known.removeAll(accountScoped)
+        val kept = (known + keep.filterNot(accountScoped) + INDEX).map { file(it).baseFile.name }.toSet()
         directory.listFiles()?.forEach { record ->
             // AtomicFile keeps its in-progress and backup copies beside the record.
             if (record.name.removeSuffix(".new").removeSuffix(".bak") !in kept) record.delete()
         }
+        storeUnsafe(INDEX, WireJson.encodeToString(known.toSet()))
     }
 
     private fun prepareIntentUnsafe(
@@ -183,5 +210,9 @@ class Vault(context: Context) {
 
     suspend fun saveHistory(identity: String, messages: List<Message>) = storage {
         writeUnsafe("history:$identity", WireJson.encodeToString(messages))
+    }
+
+    private companion object {
+        const val INDEX = "vault-index"
     }
 }

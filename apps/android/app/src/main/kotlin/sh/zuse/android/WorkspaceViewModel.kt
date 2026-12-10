@@ -443,6 +443,28 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     var deletingAccount by mutableStateOf(false)
         private set
 
+    /** The records that belong to the signed-in account, as iPhone erases them on signing out. */
+    private fun accountRecords(identity: String): (String) -> Boolean = { record ->
+        record.contains(identity) ||
+            record.startsWith("catalog:computer:") ||
+            record.startsWith("cloud-intent:") ||
+            record in setOf("account", "oauth", "cloud-chat-choices")
+    }
+
+    /**
+     * What a directly paired computer keeps, named for records saved before the vault kept an
+     * index: its pairing, lists, last chat, and the chats its connection knows.
+     */
+    private fun directRecords(): Set<String> =
+        PAIRING_RECORDS + "last-source" +
+            devices.flatMap { device ->
+                val place = "device:${device.id}"
+                val chats = connections[place]?.let { it.chats + it.archived + it.addedSessions }.orEmpty() +
+                    computerInboxes[place]?.let { it.chats + it.archived }.orEmpty()
+                listOf("catalog:$place", "last-session:$place") +
+                    chats.map { it.id }.distinct().flatMap { listOf("archive:$place|$it", "history:$place|$it") }
+            }
+
     var accountDeletionFailure by mutableStateOf<String?>(null)
         private set
 
@@ -470,8 +492,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 return@launch
             }
             try {
+                val scoped = accountRecords(account.identity)
+                val keep = directRecords()
                 clearAccount()
-                vault.wipe(PAIRING_RECORDS)
+                vault.wipeAccount(scoped, keep)
                 accountDeleted = true
             } catch (cancelled: CancellationException) {
                 throw cancelled
