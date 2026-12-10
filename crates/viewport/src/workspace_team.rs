@@ -45,13 +45,14 @@ pub struct TeamCard {
     workspaces: Vec<Value>,
     workspaces_loaded: bool,
     incoming: incoming::Invitations,
-    onboarding: Option<incoming::Onboarding>,
+    create_open: bool,
     data: Value,
     error: Option<String>,
     pending: Option<(u64, Kind)>,
     sequence: u64,
     email: Entity<TextInput>,
     name: Entity<TextInput>,
+    _name_submit: Subscription,
     confirmation: Option<(String, &'static str, Value)>,
     member_preview: Option<(String, Value)>,
     create_intent: Option<(String, String)>,
@@ -68,19 +69,21 @@ pub struct TeamCard {
 impl EventEmitter<Request> for TeamCard {}
 impl TeamCard {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (name, name_submit) = Self::name_input(window, cx);
         Self {
             automation: automation::Form::new(window, cx),
             owner: None,
             workspaces: vec![],
             workspaces_loaded: false,
             incoming: Default::default(),
-            onboarding: None,
+            create_open: false,
             data: Value::Null,
             error: None,
             pending: None,
             sequence: 0,
             email: cx.new(|cx| TextInput::new("Invite by email address", window, cx)),
-            name: cx.new(|cx| TextInput::new("New workspace name", window, cx)),
+            name,
+            _name_submit: name_submit,
             confirmation: None,
             member_preview: None,
             create_intent: None,
@@ -106,7 +109,7 @@ impl TeamCard {
         self.workspaces.clear();
         self.workspaces_loaded = false;
         self.incoming = Default::default();
-        self.onboarding = None;
+        self.create_open = false;
         self.data = Value::Null;
         self.pending = None;
         self.error = None;
@@ -440,7 +443,7 @@ impl TeamCard {
                 } else {
                     self.forget_invitation(&data["invitationId"]);
                 }
-                self.onboarding = None;
+                self.create_open = false;
                 let workspace = &data["workspace"];
                 if let Some(id) = workspace["id"].as_str() {
                     if !self.workspaces.iter().any(|row| row["id"] == id) {

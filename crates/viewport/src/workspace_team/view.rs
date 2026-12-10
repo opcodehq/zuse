@@ -210,6 +210,9 @@ impl TeamCard {
                     })
                 }),
         );
+        if state.create_open {
+            control = control.child(Self::create_dialog(view, cx));
+        }
         if open {
             control = control.child(
                 div().absolute().top_0().left_0().size_0().child(
@@ -224,6 +227,62 @@ impl TeamCard {
             );
         }
         control.into_any_element()
+    }
+
+    /// Name a new workspace without leaving the current page. Lives beside the
+    /// sidebar switcher, which is mounted whenever an account is signed in.
+    fn create_dialog(view: &Entity<Self>, cx: &App) -> AnyElement {
+        use crate::remote_access_style as r;
+        let state = view.read(cx);
+        let creating = matches!(state.pending, Some((_, Kind::Create)));
+        let escape = view.clone();
+        let cancel = view.clone();
+        let confirm = view.clone();
+        let body = r::dialog_body()
+            .child(
+                s::field()
+                    .border_color(s::card_border())
+                    .child(state.name.clone()),
+            )
+            .when_some(state.error.clone(), |body, error| {
+                body.child(
+                    div()
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .text_color(s::destructive_text())
+                        .child(error),
+                )
+            });
+        let footer = r::dialog_footer()
+            .child(
+                kit::quiet_button("workspace-create-cancel", "Cancel")
+                    .on_click(move |_, _, cx| cancel.update(cx, |view, cx| view.close_create(cx))),
+            )
+            .child(
+                kit::primary_button(
+                    "workspace-create-confirm",
+                    if creating { "Creating…" } else { "Create" },
+                    state.pending.is_none(),
+                )
+                .on_click(move |_, _, cx| confirm.update(cx, |view, cx| view.create_team(cx))),
+            );
+        r::Modal(
+            r::dialog_panel(
+                "workspace-create-dialog",
+                "Create workspace",
+                "Share projects, connections and billing with your team. You can invite people next.",
+            )
+            .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    escape.update(cx, |view, cx| view.close_create(cx));
+                    cx.stop_propagation();
+                }
+            })
+            .child(body)
+            .child(footer)
+            .into_any_element(),
+        )
+        .into_any_element()
     }
 
     fn switcher_menu(view: &Entity<Self>, account: AccountMenu, cx: &App) -> Stateful<Div> {
@@ -369,10 +428,7 @@ impl TeamCard {
                 menu.child(
                     kit::menu_item("workspace-menu-create", "plus", "Create workspace", false)
                         .on_click(move |_, _, cx| {
-                            create_entity.update(cx, |view, cx| {
-                                view.onboarding = Some(incoming::Onboarding::Choose);
-                                view.open_settings_request(cx);
-                            })
+                            create_entity.update(cx, |view, cx| view.open_create(cx))
                         }),
                 )
             })
@@ -845,14 +901,12 @@ impl TeamCard {
                 Some(trailing),
             ));
         }
-        card = card.child(s::row(self.workspaces.is_empty()).child(
-            kit::quiet_button("workspace-create-open", "Create workspace").on_click(cx.listener(
-                |view, _, _, cx| {
-                    view.onboarding = Some(incoming::Onboarding::Choose);
-                    cx.notify();
-                },
-            )),
-        ));
+        card = card.child(
+            s::row(self.workspaces.is_empty()).child(
+                kit::quiet_button("workspace-create-open", "Create workspace")
+                    .on_click(cx.listener(|view, _, _, cx| view.open_create(cx))),
+            ),
+        );
         let listing = matches!(self.pending, Some((_, Kind::List)));
         let refresh = kit::quiet_button(
             "workspace-team-refresh",
@@ -1004,7 +1058,7 @@ impl Render for TeamCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.reset_inputs {
             self.email = cx.new(|cx| TextInput::new("Email address", window, cx));
-            self.name = cx.new(|cx| TextInput::new("New workspace name", window, cx));
+            (self.name, self._name_submit) = Self::name_input(window, cx);
             self.rename = cx.new(|cx| TextInput::new("Workspace name", window, cx));
             self.automation = automation::Form::new(window, cx);
             self.reset_inputs = false;
@@ -1028,14 +1082,29 @@ impl Render for TeamCard {
         if let Some(error) = self.error.as_ref().or(self.incoming.error.as_ref()) {
             page = page.child(notice(error.clone()));
         }
-        if self.onboarding.is_some() || self.needs_team() {
-            let join_selected = self.onboarding == Some(incoming::Onboarding::Join);
+        if self.needs_team() {
+            let create = kit::primary_button(
+                "workspace-create-open",
+                "Create workspace",
+                self.pending.is_none(),
+            )
+            .on_click(cx.listener(|view, _, _, cx| view.open_create(cx)))
+            .into_any_element();
             return page
-                .child(self.onboarding_section(cx))
-                .when_some(
-                    self.pending_invitations(cx).filter(|_| !join_selected),
-                    |page, section| page.child(section),
-                )
+                .when_some(self.pending_invitations(cx), |page, section| {
+                    page.child(section)
+                })
+                .child(kit::section(
+                    "Workspace",
+                    "",
+                    None,
+                    kit::empty_state(
+                        "tool-agent",
+                        "No team workspaces yet",
+                        "Create one to share projects, connections and billing with your team.",
+                        Some(create),
+                    ),
+                ))
                 .into_any_element();
         }
         if let Some(invitations) = self.pending_invitations(cx) {
