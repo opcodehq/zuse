@@ -6408,6 +6408,10 @@ impl DocHost {
             SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
         );
         let state = match &result {
+            // Refused before anything reached the agent: the turn failed.
+            Err(EngineError::ExecutionRefused(why)) => Some(
+                crate::execution_progress::State::Failed(FailureClass::classify(why)),
+            ),
             // A failed execution may have crossed into the agent: never infer
             // that nothing happened.
             Err(error) => Some(crate::execution_progress::State::OutcomeUnknown(

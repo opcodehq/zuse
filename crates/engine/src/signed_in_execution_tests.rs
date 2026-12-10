@@ -121,10 +121,23 @@ async fn first_run(core: &EngineCore) -> Result<(), Option<String>> {
 }
 
 async fn send_first_message(data: &std::path::Path, user: &str) -> EngineCore {
+    send_first_message_observed(data, user, None).await
+}
+
+async fn send_first_message_observed(
+    data: &std::path::Path,
+    user: &str,
+    observer: Option<crate::execution_progress::Observer>,
+) -> EngineCore {
     let registry = HarnessRegistry::new();
     registry.register(Arc::new(AckHarness));
     let core = EngineCore::assemble(data, Arc::new(registry), HarnessId::Mock, None)
         .expect("engine core assembles");
+    if let Some(observer) = observer {
+        core.chat_runtime
+            .set_execution_observer(observer)
+            .expect("execution observer");
+    }
     // Signed in, as after upgrading: nobody has imported this computer's
     // agent logins yet.
     core.account.fixture_install(user);
@@ -178,8 +191,116 @@ async fn agent_logins_claimed_by_another_account_stay_refused() {
         .await
         .expect_err("another account's device logins must not run");
     assert!(
-        refusal.is_some_and(|reason| reason.contains("Import device credentials")),
+        refusal.is_some_and(|reason| reason.contains("belong to another Zuse account")),
         "refused for the login owner"
+    );
+    core.shutdown().await;
+}
+
+/// Save a login slot in `user`'s own store, as signing in to an agent for
+/// that account does.
+fn save_account_login(data: &std::path::Path, user: &str) {
+    let slots = crate::AgentAccountsConfig::for_user(data, user)
+        .data_dir
+        .join("agent-accounts")
+        .join("claude");
+    std::fs::create_dir_all(&slots).unwrap();
+    std::fs::write(slots.join("account-login.json"), "{}").unwrap();
+}
+
+/// An account that already saved its own logins runs with those: the
+/// unclaimed device logins are neither claimed nor in the way.
+#[tokio::test(flavor = "multi_thread")]
+async fn signed_in_account_with_its_own_logins_runs_with_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    save_account_login(&data, "alice");
+    let core = send_first_message(&data, "alice").await;
+    if let Err(refusal) = first_run(&core).await {
+        panic!("the send was refused although the account has logins: {refusal:?}");
+    }
+    assert!(
+        !data.join("legacy-agent-account-owner.json").exists(),
+        "the device logins stay unclaimed"
+    );
+    core.shutdown().await;
+}
+
+/// Device logins another account claimed are not this account's, but its own
+/// saved logins still run.
+#[tokio::test(flavor = "multi_thread")]
+async fn own_logins_run_when_device_logins_belong_to_another_account() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("legacy-agent-account-owner.json"), "\"bob\"").unwrap();
+    save_account_login(&data, "alice");
+    let core = send_first_message(&data, "alice").await;
+    if let Err(refusal) = first_run(&core).await {
+        panic!("the send was refused although the account has logins: {refusal:?}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(data.join("legacy-agent-account-owner.json")).unwrap(),
+        "\"bob\""
+    );
+    core.shutdown().await;
+}
+
+/// A refused turn must not leave the user's message unanswered: the
+/// transcript gets an error entry carrying the refusal, the session ends
+/// errored, and the turn reports as failed rather than outcome unknown.
+#[tokio::test(flavor = "multi_thread")]
+async fn refused_turn_shows_the_refusal_as_a_failed_turn() {
+    use crate::execution_progress::State;
+    use zuse_doc::MessagePart;
+    use zuse_protocol::SessionStatus;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("legacy-agent-account-owner.json"), "\"bob\"").unwrap();
+    let facts = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observer: crate::execution_progress::Observer = {
+        let facts = facts.clone();
+        Arc::new(move |fact| {
+            facts.lock().unwrap().push(fact.state);
+            Ok(())
+        })
+    };
+    let core = send_first_message_observed(&data, "alice", Some(observer)).await;
+    first_run(&core)
+        .await
+        .expect_err("another account's device logins must not run");
+
+    let entries = core
+        .doc_host
+        .open(CHAT)
+        .unwrap()
+        .doc()
+        .read_entries()
+        .unwrap();
+    let shown = entries.iter().any(|entry| {
+        entry.role == MessageRole::Assistant
+            && entry.parts.iter().any(|part| {
+                matches!(part, MessagePart::Error { message, .. }
+                    if message.contains("Sign in to this agent for your account in Settings > Accounts"))
+            })
+    });
+    assert!(shown, "the refusal is shown on the turn: {entries:?}");
+    assert_eq!(
+        core.sessions.session_status(CHAT).map(|s| s.status),
+        Some(SessionStatus::Errored)
+    );
+    let facts = facts.lock().unwrap().clone();
+    assert!(
+        facts.iter().any(|state| matches!(state, State::Failed(_))),
+        "the turn failed: {facts:?}"
+    );
+    assert!(
+        !facts
+            .iter()
+            .any(|state| matches!(state, State::OutcomeUnknown(_))),
+        "a refusal is never an unknown outcome: {facts:?}"
     );
     core.shutdown().await;
 }

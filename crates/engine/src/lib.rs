@@ -178,6 +178,10 @@ pub enum EngineError {
     Io(#[from] std::io::Error),
     #[error("{0}")]
     Other(String),
+    /// Execution admission refused a turn before anything reached the agent.
+    /// The turn is recorded as failed with this reason, never as unknown.
+    #[error("{0}")]
+    ExecutionRefused(String),
 }
 
 /// Epoch millis now — the doc/journal timestamp base.
@@ -643,12 +647,13 @@ impl EngineCore {
                     // This computer's agent logins that no account has claimed
                     // yet (every computer upgrading from a build before
                     // per-account logins) go to the signed-in account on its
-                    // first run, exactly as the explicit import would. Logins
-                    // another account already claimed stay refused.
-                    if read_owner().is_none() && let Err(error)=agent_accounts.adopt_legacy_accounts() {
+                    // first run, unless it already saved logins of its own:
+                    // its runs then use those. Logins another account claimed
+                    // are never used for this one.
+                    if read_owner().is_none() && !agent_accounts.account_has_own_logins() && let Err(error)=agent_accounts.adopt_legacy_accounts() {
                         tracing::warn!(%error, "device agent logins not claimed for this account");
                     }
-                    if read_owner().as_deref()!=Some(user.id.as_str()) { return Err(EngineError::Other("Import device credentials explicitly before running a legacy CLI while signed in. You can use Zuse's personal model connections without importing.".into())); }
+                    if read_owner().as_deref()!=Some(user.id.as_str()) && !agent_accounts.account_has_own_logins() { return Err(EngineError::Other("This computer's agent logins belong to another Zuse account. Sign in to this agent for your account in Settings > Accounts, or switch to the account that owns them.".into())); }
                 }
                 if let Some((_,profile_user))=workspace {
                     if user.id!=profile_user { return Err(EngineError::Other("The active account does not own this workspace profile.".into())); }
