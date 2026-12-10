@@ -39,18 +39,26 @@ const bootBrotliBytes = assets
   .filter((asset) => !asset.path.startsWith('fonts/languages/'))
   .reduce((sum, asset) => sum + asset.brotliBytes, 0);
 const totalGzipBytes = assets.reduce((sum, asset) => sum + asset.gzipBytes, 0);
-// Current main includes offline CJK fonts and localization. CI measured
-// 8,354,245 Brotli bytes for that complete build; retain a fixed regression
-// ceiling instead of the 5 MiB target measured before those assets existed.
-const budget = Number(process.env.ZUSE_WEB_MAX_BROTLI_BYTES ?? 9 * 1024 * 1024);
-if (!Number.isFinite(budget) || budget <= 0) throw new Error('Invalid ZUSE_WEB_MAX_BROTLI_BYTES');
+// What a first visit downloads (everything except the per-language fonts,
+// which load only when a CJK or Korean locale needs them). 0.28.0 measured
+// 5,269,743 Brotli bytes at boot.
+const budget = Number(process.env.ZUSE_WEB_MAX_BOOT_BROTLI_BYTES ?? 6 * 1024 * 1024);
+if (!Number.isFinite(budget) || budget <= 0) throw new Error('Invalid ZUSE_WEB_MAX_BOOT_BROTLI_BYTES');
+// Every asset including the lazy language fonts (~5.8 MB of CJK/Korean
+// fonts and fallbacks). 0.28.0 measured 11,051,761 Brotli bytes in total.
+const totalBudget = Number(process.env.ZUSE_WEB_MAX_BROTLI_BYTES ?? 12 * 1024 * 1024);
+if (!Number.isFinite(totalBudget) || totalBudget <= 0) throw new Error('Invalid ZUSE_WEB_MAX_BROTLI_BYTES');
 console.log(`Total transfer: boot ${bootBrotliBytes} brotli bytes, all ${totalBrotliBytes} brotli bytes`);
 fs.writeFileSync(path.join(directory,'network-budget.json'), JSON.stringify({
   version:1, assets, bootBrotliBytes, totalBrotliBytes, totalGzipBytes,
   // Transfer-only estimate; excludes latency, compilation and first paint.
   secondsAt400Kbps:bootBrotliBytes / 50000,
-  maxReleaseBrotliBytes:budget,
+  maxReleaseBootBrotliBytes:budget,
+  maxReleaseBrotliBytes:totalBudget,
 },null,2) + '\n');
-if (process.env.TRUNK_PROFILE === 'release' && totalBrotliBytes > budget) {
-  throw new Error(`Browser transfer budget exceeded: ${totalBrotliBytes} > ${budget} bytes. Inspect network-budget.json.`);
+if (process.env.TRUNK_PROFILE === 'release' && bootBrotliBytes > budget) {
+  throw new Error(`Browser boot transfer budget exceeded: ${bootBrotliBytes} > ${budget} bytes. Inspect network-budget.json.`);
+}
+if (process.env.TRUNK_PROFILE === 'release' && totalBrotliBytes > totalBudget) {
+  throw new Error(`Browser transfer budget exceeded: ${totalBrotliBytes} > ${totalBudget} bytes. Inspect network-budget.json.`);
 }

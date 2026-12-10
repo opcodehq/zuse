@@ -75,25 +75,28 @@ impl Shell {
         let focus = if open {
             self.voice_stage_focus.clone()
         } else {
-            self.composer.focus_handle(cx)
+            self.chat(cx).composer.focus_handle(cx)
         };
         if window.is_window_active() {
             window.focus(&focus, cx);
         }
     }
 
-    /// The live orb above the orchestrator chat's composer. Every other chat
-    /// keeps its plain composer; pressing the orb returns to the stage.
-    pub(super) fn render_voice_composer_orb(
-        &mut self,
-        composer_width: f32,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    /// Whether the live orb shows above the orchestrator chat's composer.
+    /// Every other chat keeps its plain composer.
+    pub(super) fn voice_composer_orb_shown(&self, cx: &App) -> bool {
         let voice = self.voice.read(cx);
-        let shown = matches!(self.route, Route::Chat)
+        matches!(self.route, Route::Chat)
             && voice.is_live()
             && voice.chat_id.is_some()
-            && voice.chat_id == self.state.read(cx).selected_chat;
+            && voice.chat_id == self.state.read(cx).selected_chat
+    }
+
+    /// Bring the composer orb up to this frame's call (see
+    /// `ChatSurface::render_voice_composer_orb`).
+    pub(super) fn sync_voice_composer_orb(&self, cx: &mut App) {
+        let shown = self.voice_composer_orb_shown(cx);
+        let voice = self.voice.read(cx);
         let (orb_state, microphone, speaker) = (
             voice.orb_state(),
             voice.microphone_level(),
@@ -106,9 +109,24 @@ impl Shell {
             orb.set_audio_levels(microphone, speaker, cx);
             orb.set_reduced_motion(reduced, cx);
         });
-        if !shown {
-            return None;
-        }
+    }
+
+    /// The orb the window hands its chat area while a call runs in it.
+    pub(super) fn voice_composer_orb_for_chat(&self, cx: &App) -> Option<Entity<crate::orb::Orb>> {
+        self.voice_composer_orb_shown(cx)
+            .then(|| self.voice_composer_orb.clone())
+    }
+}
+
+impl ChatSurface {
+    /// The live orb above the orchestrator chat's composer; pressing it
+    /// returns to the stage.
+    pub(super) fn render_voice_composer_orb(
+        &mut self,
+        composer_width: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let voice_orb = self.chrome.voice_orb.clone()?;
         let orb = div()
             .id("voice-composer-orb")
             .debug_selector(|| "voice-composer-orb".into())
@@ -122,7 +140,7 @@ impl Shell {
                 stage_tooltip("Open voice"),
             )
             .on_click(cx.listener(|this, _, _, cx| this.set_voice_stage_open(true, cx)))
-            .child(self.voice_composer_orb.clone());
+            .child(voice_orb);
         Some(
             motion::fade_in(
                 "voice-composer-orb-in",
@@ -138,7 +156,9 @@ impl Shell {
             .into_any_element(),
         )
     }
+}
 
+impl Shell {
     /// How far the stage has arrived: 0 hidden, 1 fully covering the page.
     pub(super) fn voice_stage_reveal(&self, cx: &App) -> f32 {
         let elapsed = self
@@ -217,7 +237,7 @@ impl Shell {
         let left = if matches!(self.route, Route::Settings(_)) {
             self.settings.sidebar_width
         } else {
-            self.sidebar_now()
+            self.sidebar_now(cx)
         };
         let width = (f32::from(viewport.width) - left).max(0.0);
         let ui_settings = settings::current(cx);

@@ -109,9 +109,10 @@ pub(super) struct RightPlusPrPicker {
     _subscription: Subscription,
 }
 
-impl Shell {
+impl ChatSurface {
     fn wait_for_panel_computer(&mut self, choice: PanelChoice, cx: &mut Context<Self>) -> bool {
         let Some(view) = self
+            .chat
             .front
             .cloud()
             .cloned()
@@ -120,11 +121,12 @@ impl Shell {
             return false;
         };
         if self
+            .chat
             .pending_panel_choice
             .as_ref()
             .is_some_and(|pending| pending.view == view)
         {
-            self.pending_panel_choice.as_mut().unwrap().choice = choice;
+            self.chat.pending_panel_choice.as_mut().unwrap().choice = choice;
             cx.notify();
             return true;
         }
@@ -138,13 +140,13 @@ impl Shell {
                 .timer(std::time::Duration::from_secs(180))
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if let Some(pending) = &mut this.pending_panel_choice {
+                if let Some(pending) = &mut this.chat.pending_panel_choice {
                     pending.expired = true;
                     cx.notify();
                 }
             });
         });
-        self.pending_panel_choice = Some(PendingPanelChoice {
+        self.chat.pending_panel_choice = Some(PendingPanelChoice {
             view,
             choice,
             expired: false,
@@ -162,18 +164,18 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(pending) = &self.pending_panel_choice else {
+        let Some(pending) = &self.chat.pending_panel_choice else {
             return;
         };
-        if self.front.cloud() != Some(&pending.view)
-            || !matches!(self.route, Route::Chat)
+        if self.chat.front.cloud() != Some(&pending.view)
+            || !matches!(self.chrome.route, Route::Chat)
             || !self.right_pane_open(cx)
         {
-            self.pending_panel_choice = None;
+            self.chat.pending_panel_choice = None;
             return;
         }
         if pending.view.read(cx).ready(cx) {
-            let choice = self.pending_panel_choice.take().unwrap().choice;
+            let choice = self.chat.pending_panel_choice.take().unwrap().choice;
             self.add_panel_choice(choice, window, cx);
         } else if let Some(error) = self
             .conversation_state(cx)
@@ -182,25 +184,28 @@ impl Shell {
             .failure
             .clone()
         {
-            self.pending_panel_choice = None;
+            self.chat.pending_panel_choice = None;
             crate::toast::error(cx, error);
         } else if pending.expired {
-            self.pending_panel_choice = None;
+            self.chat.pending_panel_choice = None;
             crate::toast::error(
                 cx,
                 "Couldn't reach the computer. Try opening the panel again.",
             );
         }
     }
+
     pub(super) fn panel_choices(&self, menu: bool, cx: &App) -> Vec<PanelChoice> {
         let key = self.panel_key(cx);
         let files_open = self
+            .chat
             .right_tabs
             .get(&key)
             .is_some_and(|tabs| tabs.contains(&RightSurface::Files));
         let pull_request = Some(
             !menu
                 && self
+                    .chat
                     .right_tabs
                     .get(&key)
                     .is_some_and(|tabs| tabs.contains(&RightSurface::PullRequestList)),
@@ -215,7 +220,7 @@ impl Shell {
             review_open && !menu,
             menu,
         );
-        if self.front.cloud().is_some() && settings::cloud_desktop_enabled(cx) {
+        if self.chat.front.cloud().is_some() && settings::cloud_desktop_enabled(cx) {
             choices.insert(1, PanelChoice::Desktop);
         }
         choices
@@ -223,7 +228,9 @@ impl Shell {
 
     fn panel_choice_shortcut(&self, choice: PanelChoice) -> Option<String> {
         (choice == PanelChoice::Terminal).then(|| {
-            crate::settings::badge_combo(self.settings.keymap.get(ShortcutId::ToggleTerminal))
+            crate::settings::badge_combo(
+                self.chrome.settings.keymap.get(ShortcutId::ToggleTerminal),
+            )
         })
     }
 
@@ -238,12 +245,12 @@ impl Shell {
         {
             return;
         }
-        self.pending_panel_choice = None;
+        self.chat.pending_panel_choice = None;
         match choice {
             PanelChoice::Files => self.add_files_surface(window, cx),
             PanelChoice::PullRequest => {
                 let key = self.panel_key(cx);
-                let tabs = self.right_tabs.entry(key).or_default();
+                let tabs = self.chat.right_tabs.entry(key).or_default();
                 if !tabs.contains(&RightSurface::PullRequestList) {
                     tabs.push(RightSurface::PullRequestList);
                 }
@@ -268,13 +275,14 @@ impl Shell {
                 let fade = format!("surface-card-{}", choice.id());
                 let shortcut = self.panel_choice_shortcut(choice);
                 let label = if self
+                    .chat
                     .pending_panel_choice
                     .as_ref()
                     .is_some_and(|pending| pending.choice == choice)
                 {
                     "Opening computer…"
                 } else {
-                    choice.label_for_conversation(self.front.cloud().is_some())
+                    choice.label_for_conversation(self.chat.front.cloud().is_some())
                 };
                 div()
                     .id(SharedString::from(fade.clone()))
@@ -342,7 +350,7 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        if self.right_plus_pr_picker.is_some() {
+        if self.chat.right_plus_pr_picker.is_some() {
             return self.render_right_plus_pr_picker(theme, cx);
         }
         let theme = theme.for_popup();
@@ -353,13 +361,14 @@ impl Shell {
                 let fade = format!("right-plus-{}", choice.id());
                 let shortcut = self.panel_choice_shortcut(choice);
                 let label = if self
+                    .chat
                     .pending_panel_choice
                     .as_ref()
                     .is_some_and(|pending| pending.choice == choice)
                 {
                     "Opening computer…"
                 } else {
-                    choice.label_for_conversation(self.front.cloud().is_some())
+                    choice.label_for_conversation(self.chat.front.cloud().is_some())
                 };
                 popover::menu_row(&theme, false, fade.clone())
                     .id(SharedString::from(format!("{fade}-row")))
@@ -416,12 +425,13 @@ impl Shell {
     }
 }
 
-impl Shell {
+impl ChatSurface {
     fn right_plus_pr_row(&self, cx: &App) -> String {
-        self.front
+        self.chat
+            .front
             .cloud()
             .map(|view| RowId::cloud_key(&view.read(cx).target.workspace))
-            .unwrap_or_else(|| self.active_chat.clone())
+            .unwrap_or_else(|| self.chat.active_chat.clone())
     }
 
     fn open_right_plus_pr_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -447,7 +457,7 @@ impl Shell {
             },
         );
         window.focus(&input.focus_handle(cx), cx);
-        self.right_plus_pr_picker = Some(RightPlusPrPicker {
+        self.chat.right_plus_pr_picker = Some(RightPlusPrPicker {
             input,
             _subscription: subscription,
         });
@@ -456,7 +466,13 @@ impl Shell {
 
     fn render_right_plus_pr_picker(&mut self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
         let theme = theme.for_popup();
-        let input = self.right_plus_pr_picker.as_ref().unwrap().input.clone();
+        let input = self
+            .chat
+            .right_plus_pr_picker
+            .as_ref()
+            .unwrap()
+            .input
+            .clone();
         let query = input.read(cx).text().trim().to_lowercase();
         let all = self.linked_pr_rows(&self.right_plus_pr_row(cx), cx);
         let empty = all.is_empty();
@@ -510,7 +526,7 @@ impl Shell {
                                     .text_color(theme.text_muted),
                             )
                             .on_click(cx.listener(|shell, _, _, cx| {
-                                shell.right_plus_pr_picker = None;
+                                shell.chat.right_plus_pr_picker = None;
                                 cx.notify();
                             })),
                     )
@@ -542,12 +558,14 @@ impl Shell {
                             crate::pull_request_detail::state_glyph(&pr.state, pr.draft, &theme);
                         let device = device.clone();
                         let selected = self
+                            .chat
                             .right_tabs
                             .get(&self.panel_key(cx))
                             .into_iter()
                             .flatten()
                             .any(|surface| match surface {
                                 RightSurface::PullRequest(id) => self
+                                    .chat
                                     .chat_pull_requests
                                     .get(id)
                                     .is_some_and(|tab| tab.url == pr.url),
@@ -582,5 +600,16 @@ impl Shell {
                             }))
                     })),
             )
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn finish_pending_panel_choice(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_chat(cx, |chat, cx| chat.finish_pending_panel_choice(window, cx))
     }
 }

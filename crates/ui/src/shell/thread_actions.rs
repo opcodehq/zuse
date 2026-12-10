@@ -15,6 +15,7 @@ const SIDEBAR_ACTIONS_MENU_OFFSET: f32 = 4.0;
 impl Shell {
     pub(super) fn render_sidebar_row_actions(
         &self,
+        on: &RowComputer,
         id: &str,
         archived: bool,
         menu_target: bool,
@@ -25,13 +26,13 @@ impl Shell {
         let row_id = format!("chat-{id}");
         let cloud = RowId::parse(&id).is_cloud();
         let archive_allowed =
-            !cloud || (!archived && self.state.read(cx).cloud_organization_id().is_none());
+            !cloud || (!archived && on.state.read(cx).cloud_organization_id().is_none());
         let activity_target =
-            (self.sidebar_activity() && !archived && self.state.read(cx).attention_supported())
-                .then(|| self.attention_target_for_row(&id, cx))
+            (self.sidebar_activity() && !archived && on.state.read(cx).attention_supported())
+                .then(|| self.attention_target_for_row(on, &id, cx))
                 .flatten();
         let quiet = activity_target.as_ref().is_some_and(|target| {
-            self.state
+            on.state
                 .read(cx)
                 .attention_policy(target)
                 .is_some_and(|policy| policy.quiet(Utc::now()))
@@ -56,6 +57,7 @@ impl Shell {
         };
         let archive_button = (activity_target.is_none() && archive_allowed).then(|| {
             let id = id.clone();
+            let computer = on.key.clone();
             action(
                 "archive",
                 if archived {
@@ -69,12 +71,16 @@ impl Shell {
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.chat_hover_resync = true;
-                this.set_chat_archived(id.clone(), !archived, cx);
+                let id = id.clone();
+                this.on_row_computer(&computer, cx, |this, on, cx| {
+                    this.set_chat_archived(on, id, !archived, cx)
+                });
             }))
         });
         let more_button = {
             let press_id = id.clone();
             let id = id.clone();
+            let computer = on.key.clone();
             let anchor = self.sidebar_more_anchor.clone();
             action("more", icons::MORE_HORIZONTAL, "More actions")
                 .relative()
@@ -105,20 +111,21 @@ impl Shell {
                         this.close_chat_menu(cx);
                         return;
                     }
-                    this.activate_sidebar_computer(cx);
                     let position = this.sidebar_actions_menu_position(event.position());
-                    this.chat_menu.open(ChatMenuState {
-                        chat_id: id.clone(),
-                        tab: None,
+                    this.open_row_menu(
+                        &computer,
+                        id.clone(),
                         position,
-                        page: ChatMenuPage::Root,
-                        sidebar_actions: true,
-                    });
-                    cx.notify();
+                        ChatMenuPage::Root,
+                        true,
+                        cx,
+                    );
                 }))
         };
         let attention_buttons = activity_target.map(|target| {
             let snooze_id = id.clone();
+            let snooze_computer = on.key.clone();
+            let attention_computer = on.key.clone();
             div()
                 .flex()
                 .gap(px(SIDEBAR_ROW_ACTION_GAP))
@@ -128,16 +135,15 @@ impl Shell {
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
                                 cx.stop_propagation();
-                                this.activate_sidebar_computer(cx);
                                 let position = this.sidebar_actions_menu_position(event.position());
-                                this.chat_menu.open(ChatMenuState {
-                                    chat_id: snooze_id.clone(),
-                                    tab: None,
+                                this.open_row_menu(
+                                    &snooze_computer,
+                                    snooze_id.clone(),
                                     position,
-                                    page: ChatMenuPage::Snooze,
-                                    sidebar_actions: true,
-                                });
-                                cx.notify();
+                                    ChatMenuPage::Snooze,
+                                    true,
+                                    cx,
+                                );
                             })),
                     )
                 })
@@ -154,15 +160,19 @@ impl Shell {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.change_attention(
-                            target.clone(),
-                            if quiet {
-                                zuse_protocol::AttentionRequest::Active
-                            } else {
-                                zuse_protocol::AttentionRequest::Settled
-                            },
-                            cx,
-                        );
+                        let target = target.clone();
+                        this.on_row_computer(&attention_computer, cx, |this, on, cx| {
+                            this.change_attention(
+                                on,
+                                target,
+                                if quiet {
+                                    zuse_protocol::AttentionRequest::Active
+                                } else {
+                                    zuse_protocol::AttentionRequest::Settled
+                                },
+                                cx,
+                            )
+                        });
                     })),
                 )
         });
@@ -195,11 +205,12 @@ impl Shell {
 
     pub(super) fn render_sidebar_thread_actions(
         &self,
+        on: &RowComputer,
         id: &str,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let pinned = self.active_sidebar_pins(cx).iter().any(|pin| pin == id);
+        let pinned = self.active_sidebar_pins(on, cx).iter().any(|pin| pin == id);
         let actions = [
             ("pin", if pinned { "Unpin" } else { "Pin" }, icons::PIN),
             ("share", "Share", icons::BROWSER_LINK),
@@ -211,7 +222,7 @@ impl Shell {
         let mut rows = Vec::with_capacity(actions.len() + 6);
         let id_for_attention = id.to_owned();
         let archive_available =
-            !RowId::parse(id).is_cloud() || self.state.read(cx).cloud_organization_id().is_none();
+            !RowId::parse(id).is_cloud() || on.state.read(cx).cloud_organization_id().is_none();
         for (action, label, glyph) in actions {
             if action == "archive" && !archive_available {
                 continue;
@@ -221,6 +232,7 @@ impl Shell {
                 rows.push(popover::menu_separator().into_any_element());
             }
             let id = id.to_owned();
+            let computer = on.key.clone();
             let key = SharedString::from(format!("chat-menu-{action}"));
             rows.push(
                 popover::menu_row(theme, false, key.clone())
@@ -241,20 +253,31 @@ impl Shell {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.close_chat_menu(cx);
+                        let Some(on) = &this.row_computer(&computer) else {
+                            return;
+                        };
                         match action {
-                            "pin" => this.set_chat_pinned(id.clone(), !pinned, cx),
-                            "share" => this.copy_zuse_conversation_link(&id, cx),
-                            "new-tab" => this.open_sidebar_thread_tab(id.clone(), cx),
+                            "pin" => this.set_chat_pinned(on, id.clone(), !pinned, cx),
+                            "share" => {
+                                this.copy_zuse_conversation_link(on, &id, cx);
+                            }
+                            "new-tab" => {
+                                let id = id.clone();
+                                this.focus_row_computer(on, cx);
+                                this.on_chat_surface(on, cx, move |surface, cx| {
+                                    surface.open_sidebar_thread_tab(id, cx)
+                                });
+                            }
                             "rename" => {
                                 if let Some(workspace) = RowId::parse(&id).workspace() {
                                     this.open_cloud_thread_rename(workspace, window, cx);
                                 } else {
-                                    this.open_rename_chat(id.clone(), cx);
+                                    this.open_rename_chat(on, id.clone(), cx);
                                 }
                             }
-                            "archive" => this.set_chat_archived(id.clone(), true, cx),
+                            "archive" => this.set_chat_archived(on, id.clone(), true, cx),
                             "delete" => {
-                                this.delete_confirm = Some(id.clone());
+                                this.delete_confirm = Some((on.key.clone(), id.clone()));
                                 cx.notify();
                             }
                             _ => unreachable!(),
@@ -264,14 +287,16 @@ impl Shell {
             );
             // Attention controls sit just above the destructive group.
             if action == "archive" || (action == "rename" && !archive_available) {
-                rows.extend(self.render_attention_menu_rows(&id_for_attention, theme, cx));
+                rows.extend(self.render_attention_menu_rows(on, &id_for_attention, theme, cx));
             }
         }
         rows
     }
+}
 
+impl ChatSurface {
     pub(super) fn current_sidebar_thread(&self, cx: &App) -> Option<String> {
-        if let Some(view) = self.front.cloud() {
+        if let Some(view) = self.chat.front.cloud() {
             return Some(RowId::cloud_key(&view.read(cx).target.workspace));
         }
         self.state
@@ -279,7 +304,9 @@ impl Shell {
             .selected_chat_row()
             .map(|chat| chat.thread_id().to_owned())
     }
+}
 
+impl Shell {
     fn select_sidebar_thread(&mut self, id: String, cx: &mut Context<Self>) {
         if let Some(workspace) = RowId::parse(&id).workspace() {
             // Preserve an already open conversation when returning to a tab.
@@ -575,7 +602,7 @@ impl Shell {
                     Ok(_) => {
                         shell.cloud_delete_commands.remove(&id);
                         shell.sidebar_thread_tabs.retain(|tab| tab != &id);
-                        if shell.delete_confirm.as_deref() == Some(id.as_str()) {
+                        if shell.delete_confirm.as_ref().map(|(_, chat)| chat) == Some(&id) {
                             shell.delete_confirm = None;
                         }
                         shell.state.update(cx, |state, cx| {
@@ -591,7 +618,7 @@ impl Shell {
                                 cx.notify();
                             }
                         });
-                        if shell.front.cloud().is_some_and(|view| {
+                        if shell.chat(cx).front.cloud().is_some_and(|view| {
                             let view = view.read(cx);
                             view.target.workspace == target.workspace
                                 && view.target.subject == target.subject
@@ -612,5 +639,12 @@ impl Shell {
         })
         .detach();
         cx.notify();
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn current_sidebar_thread(&self, cx: &App) -> Option<String> {
+        self.chat_surface.read(cx).current_sidebar_thread(cx)
     }
 }

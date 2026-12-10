@@ -1105,7 +1105,7 @@ impl Composer {
 
     /// "No connection" while offline; a quiet reconnecting row while only the
     /// selected target's delivery path is degraded (sends will queue).
-    fn connection_row(&self, cx: &App) -> Option<TrayPill> {
+    pub(super) fn connection_row(&self, cx: &App) -> Option<TrayPill> {
         use zuse_protocol::ConnectivityState as S;
         let state = self.state.read(cx);
         if state.connectivity.state == S::Offline {
@@ -1114,6 +1114,12 @@ impl Composer {
                     .glyph(icons::WIFI_OFF)
                     .subtitle("Cloud and remote computers reconnect when you're back online."),
             );
+        }
+        // A cloud chat says its computer can't be reached in its own strip
+        // above the composer, with Reconnect. A second offline row here
+        // would only repeat it.
+        if self.native_cloud_target().is_some() {
+            return None;
         }
         // A remote computer this workspace can't reach: its cached chats stay
         // readable, and Retry tries it once more. Nothing retries on its own.
@@ -3303,7 +3309,10 @@ impl Composer {
 
 /// The row under a message held for an offline computer.
 pub(crate) fn held_send_note(computer: &str) -> String {
-    format!("Sends when {computer} is back")
+    format!(
+        "Sends when {} is back",
+        crate::computers::run_on::mid_sentence(computer)
+    )
 }
 
 /// What an offline computer's tray row calls it: its own device name.
@@ -3319,6 +3328,22 @@ pub(crate) fn offline_computer_name(state: &crate::state::AppState) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A computer offline since launch never sent its device list: the tray
+    /// names it by its label, never as this computer.
+    #[test]
+    fn an_offline_computer_is_named_by_its_label() {
+        let mut state = crate::state::AppState::new();
+        state.local_device_id = Some("studio".into());
+        state.computer_label = Some("Studio".into());
+        assert_eq!(offline_computer_name(&state), "Studio");
+        assert_eq!(
+            held_send_note(&offline_computer_name(&state)),
+            "Sends when Studio is back"
+        );
+        state.computer_label = None;
+        assert_eq!(offline_computer_name(&state), "This computer");
+    }
 
     #[gpui::test]
     fn an_account_sign_in_never_resumes_a_chat_its_proxy_refused(cx: &mut gpui::TestAppContext) {

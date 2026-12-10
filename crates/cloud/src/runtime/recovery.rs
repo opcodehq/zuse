@@ -568,8 +568,11 @@ pub enum CaptureStatus {
     /// Not running and no result: not started yet, or ended without one.
     Idle,
 }
-/// Reads the helper's status directory `$1` as the guest task user.
-const CAPTURE_STATUS_SCRIPT: &str = r#"d="$1"; if [ -f "$d/uploaded" ]; then echo uploaded; elif [ -f "$d/failed" ]; then echo failed; elif [ -f "$d/pid" ] && read p <"$d/pid" && kill -0 "$p" 2>/dev/null; then echo running; else echo idle; fi"#;
+/// Reads the helper's status directory `$1` as the guest task user. A
+/// failure also prints the code the helper left in `failed` (older
+/// launchers always write `archive-upload-failed`), reduced to code
+/// characters so it is safe to log.
+const CAPTURE_STATUS_SCRIPT: &str = r#"d="$1"; if [ -f "$d/uploaded" ]; then echo uploaded; elif [ -f "$d/failed" ]; then printf 'failed '; head -c 96 "$d/failed" | head -n 1 | tr -cd 'a-z0-9_:-'; echo; elif [ -f "$d/pid" ] && read p <"$d/pid" && kill -0 "$p" 2>/dev/null; then echo running; else echo idle; fi"#;
 pub(super) fn capture_status_command(run_as: &str, status_root: &str, operation: &str) -> String {
     format!(
         "{run_as} sh -c {} sh {}",
@@ -579,17 +582,43 @@ pub(super) fn capture_status_command(run_as: &str, status_root: &str, operation:
 }
 pub(super) fn capture_status(
     result: &crate::providers::ExecResult,
+    machine: &str,
 ) -> Result<CaptureStatus, ProviderError> {
     if result.exit_code != 0 {
         return Err(ProviderError::Unavailable);
     }
-    match std::str::from_utf8(&result.stdout).map(str::trim) {
+    let output = std::str::from_utf8(&result.stdout).map(str::trim);
+    if let Some(code) = output.ok().and_then(capture_failure_code) {
+        tracing::warn!(machine, code, "Recovery capture helper reported a failure");
+        return Ok(CaptureStatus::Failed);
+    }
+    match output {
         Ok("running") => Ok(CaptureStatus::Running),
         Ok("uploaded") => Ok(CaptureStatus::Uploaded),
-        Ok("failed") => Ok(CaptureStatus::Failed),
         Ok("idle") => Ok(CaptureStatus::Idle),
         _ => Err(ProviderError::InvalidResponse),
     }
+}
+/// The helper's failure code from a `failed [code]` status line;
+/// `unrecorded` when the marker was empty.
+pub(super) fn capture_failure_code(status: &str) -> Option<&str> {
+    let rest = status.strip_prefix("failed")?;
+    if !rest.is_empty() && !rest.starts_with(' ') {
+        return None;
+    }
+    let code = rest.trim();
+    Some(
+        if !code.is_empty()
+            && code.len() <= 96
+            && code
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_:-".contains(&b))
+        {
+            code
+        } else {
+            "unrecorded"
+        },
+    )
 }
 /// Launches one capture attempt. A previous attempt's `failed` marker is
 /// cleared so the status read reflects this attempt only.
@@ -597,7 +626,8 @@ pub(super) fn capture_command(plan: &CapturePlan) -> (String, String) {
     let staged = format!("/tmp/zuse-recovery-{}", plan.operation_id);
     let directory = format!("/var/lib/zuse/recovery/{}", plan.operation_id);
     let command = format!(
-        "set -eu\nsudo -n install -d -o zuse -g zuse -m 700 {}\nsudo -n install -o zuse -g zuse -m 600 {} {}/config.json\nsudo -n rm -- {}\nsudo -n rm -f -- {}/failed\n{}sudo -n -u zuse /usr/local/lib/zuse/launch-rust-recovery {}",
+        // Each step names its own failure: the last stderr line is the logged reason.
+        "set -eu\nsudo -n install -d -o zuse -g zuse -m 700 {} || {{ echo recovery_status_directory_failed >&2; exit 1; }}\nsudo -n install -o zuse -g zuse -m 600 {} {}/config.json || {{ echo recovery_config_install_failed >&2; exit 1; }}\nsudo -n rm -- {} || {{ echo recovery_config_cleanup_failed >&2; exit 1; }}\nsudo -n rm -f -- {}/failed || {{ echo recovery_failed_marker_reset_failed >&2; exit 1; }}\n{}sudo -n -u zuse /usr/local/lib/zuse/launch-rust-recovery {}",
         quote(&directory),
         quote(&staged),
         quote(&directory),
@@ -645,10 +675,18 @@ print(p if alive and type(p) is int and p>1 else ("unknown" if alive else ""))' 
 fi
 "#;
 /// A log-safe reason for a failed capture launch: the last line the guest
-/// printed to stderr when it is a short code (the launcher and supervisor
-/// print codes only), else `unclassified`.
+/// printed to stderr when it is a short code (the launcher, supervisor and
+/// each capture step print codes only). Otherwise a coarse class of what
+/// printed it, so nothing guest-written beyond a code reaches the log:
+/// `sudo_refused`, `supervisor_client_traceback`, `launch_output_empty`,
+/// else `unclassified`.
 pub(super) fn capture_launch_reason(stderr: &[u8]) -> &str {
-    std::str::from_utf8(stderr)
+    let text = String::from_utf8_lossy(stderr);
+    let last = text.lines().rev().map(str::trim).find(|l| !l.is_empty());
+    let Some(last) = last else {
+        return "launch_output_empty";
+    };
+    let code = std::str::from_utf8(stderr)
         .ok()
         .and_then(|text| text.lines().rev().map(str::trim).find(|l| !l.is_empty()))
         .filter(|line| {
@@ -656,8 +694,17 @@ pub(super) fn capture_launch_reason(stderr: &[u8]) -> &str {
                 && line
                     .bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
-        })
-        .unwrap_or("unclassified")
+        });
+    if let Some(code) = code {
+        return code;
+    }
+    if last.starts_with("sudo:") {
+        "sudo_refused"
+    } else if text.contains("Traceback (most recent call last)") {
+        "supervisor_client_traceback"
+    } else {
+        "unclassified"
+    }
 }
 /// Run a capture launch command and log why it failed, if it did.
 pub(super) fn capture_launch_result(

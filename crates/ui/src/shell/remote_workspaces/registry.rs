@@ -78,6 +78,9 @@ impl Shell {
                     state.spaces = saved.snapshot.spaces;
                     state.chats = saved.snapshot.chats;
                     state.selected_chat = saved.snapshot.selected;
+                    if state.devices.is_empty() {
+                        state.devices = saved.snapshot.devices;
+                    }
                     if let Some(cached) = cached {
                         state.show_cached_transcript(cached.entries);
                     }
@@ -354,29 +357,36 @@ impl Shell {
         }
         true
     }
+}
 
+impl ChatSurface {
     pub(in crate::shell) fn unsent_input(&self, cx: &App) -> Option<(Entity<AppState>, String)> {
         let side_chats = self
+            .chat
             .side_chats
             .values()
             .map(|side| (side.state.clone(), side.composer.clone()));
         let cloud_chats = self
+            .chat
             .front
             .cloud()
             .into_iter()
-            .chain(self.cloud_tabs.conversations())
+            .chain(self.chat.cloud_tabs.conversations())
             .map(|view| (self.state.clone(), view.read(cx).composer.clone()));
-        std::iter::once((self.state.clone(), self.composer.clone()))
+        std::iter::once((self.state.clone(), self.chat.composer.clone()))
             .chain(side_chats)
             .chain(cloud_chats)
             .find_map(|(state, composer)| Some((state, composer.read(cx).unsent_input_key(cx)?)))
     }
+}
 
+impl Shell {
     pub(in crate::shell) fn unsent_work(&self, action: &str, cx: &App) -> Option<String> {
         if !self.all_file_edits_flushed(cx) {
             return Some(format!("Save files and clear the draft before {action}."));
         }
         let mut pull_requests = self
+            .chat(cx)
             .chat_pull_requests
             .values()
             .map(|tab| &tab.page)
@@ -389,7 +399,8 @@ impl Shell {
             );
         let open_form = [
             (
-                self.diffs
+                self.chat(cx)
+                    .diffs
                     .values()
                     .any(|diff| diff.read(cx).has_comment_draft(cx)),
                 "A diff comment",
@@ -570,5 +581,12 @@ impl Shell {
                 });
             }
         }));
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(in crate::shell) fn unsent_input(&self, cx: &App) -> Option<(Entity<AppState>, String)> {
+        self.chat_surface.read(cx).unsent_input(cx)
     }
 }

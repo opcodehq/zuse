@@ -20,6 +20,10 @@ mod history;
 mod load;
 pub(super) use load::{MachineLoad, machine_load};
 
+/// One attempt to attach a cloud computer's tools never outlives this: above
+/// the 120 s its connection waits for the computer to report ready, plus the
+/// identity check after it.
+const CONNECT_LIMIT: std::time::Duration = std::time::Duration::from_secs(150);
 /// First saved-history read after the live connection goes down.
 const LIVE_DOWN_FIRST_READ: std::time::Duration = std::time::Duration::from_secs(5);
 /// Longest wait between saved-history reads while the live connection is down.
@@ -1535,18 +1539,35 @@ impl CloudConversation {
                 .client()
                 .subscribe_scoped(methods::CLOUD_ENVIRONMENT, params)
                 .await;
-            let Ok(mut stream) = result else {
-                let _ = this.update(cx, |this, cx| {
-                    // Watched again after a backoff; shown only if it lasts.
-                    this.apply(
-                        availability::Event::EnvironmentUnavailable { interactive },
-                        cx,
-                    );
-                    cx.notify();
-                });
-                return;
+            let mut stream = match result {
+                Ok(stream) => stream,
+                Err(error) => {
+                    tracing::warn!(workspace = %target.workspace, %error, interactive,
+                    "Cloud computer connection status unavailable; retrying");
+                    let _ = this.update(cx, |this, cx| {
+                        // Watched again after a backoff; shown only if it lasts.
+                        this.apply(
+                            availability::Event::EnvironmentUnavailable { interactive },
+                            cx,
+                        );
+                        cx.notify();
+                    });
+                    return;
+                }
             };
+            // Each change of the connection's state is logged once, so a
+            // chat that never connects says what its connection is waiting on.
+            let mut last = None::<(String, String)>;
             while let Some(status) = stream.recv().await {
+                let seen = (
+                    status["state"].as_str().unwrap_or_default().to_owned(),
+                    status["message"].as_str().unwrap_or_default().to_owned(),
+                );
+                if last.as_ref() != Some(&seen) {
+                    tracing::info!(workspace = %target.workspace, state = %seen.0,
+                        message = %seen.1, interactive, "Cloud computer connection status");
+                    last = Some(seen);
+                }
                 let _ = this.update(cx, |this, cx| {
                     this.apply(
                         availability::Event::Environment {
@@ -1567,13 +1588,25 @@ impl CloudConversation {
         let mut boot = self.boot.clone();
         boot.target = Some(crate::state::RemoteTarget::Cloud(self.target.clone()));
         let session = self.target.initial_session.clone();
-        let connect = Tokio::spawn(cx, crate::state::EngineHandle::bootstrap(boot));
+        tracing::info!(workspace = %self.target.workspace, "Cloud computer tools connecting");
+        let started = std::time::Instant::now();
+        let connect = Tokio::spawn(cx, async move {
+            // Every step inside has its own wait, but an attempt that hangs
+            // must still end, or the chat follows saved history forever with
+            // nobody retrying.
+            tokio::time::timeout(CONNECT_LIMIT, crate::state::EngineHandle::bootstrap(boot))
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("Connecting to the computer timed out")))
+        });
         self.execution = Some(cx.spawn(async move |this, cx| {
             let result = connect.await;
             let _ = this.update(cx, |this, cx| {
                 this.execution = None;
                 let connected = match result {
                     Ok(Ok(handle)) => {
+                        tracing::info!(workspace = %this.target.workspace,
+                            ms = started.elapsed().as_millis() as u64,
+                            "Cloud computer tools connected");
                         if this.availability.owner() {
                             this.history
                                 .start_live(this.state.read(cx).transcript_revision);
@@ -1589,6 +1622,7 @@ impl CloudConversation {
                             _ => "connection task ended".into(),
                         };
                         tracing::warn!(workspace = %this.target.workspace, %error,
+                            ms = started.elapsed().as_millis() as u64,
                             "Cloud computer tools did not connect; retrying");
                         false
                     }
@@ -1939,18 +1973,18 @@ impl Render for CloudConversation {
     }
 }
 
-impl Shell {
+impl ChatSurface {
     /// A new cloud chat between Send and the conversation opening. It already
     /// reads as the conversation it becomes: the prompt is the first message,
     /// with the working line under it, laid out where the transcript puts
     /// them, so nothing moves when the conversation takes over.
     pub(super) fn render_cloud_launch_outlet(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::of(cx).clone();
-        let Some(prompt) = self.composer.read(cx).cloud_launch_prompt() else {
+        let Some(prompt) = self.chat.composer.read(cx).cloud_launch_prompt() else {
             return div().into_any_element();
         };
         // A failed start says why on the status line; nothing spins here.
-        let working = self.composer.read(cx).cloud_launch_working();
+        let working = self.chat.composer.read(cx).cloud_launch_working();
         let width = crate::settings::transcript_width(cx);
         // The first message sits where the transcript puts a new chat's
         // first message when its send anchors it (the top, the reply below),
@@ -2023,10 +2057,11 @@ impl Shell {
     ) {
         let workspace = view.read(cx).target.workspace.clone();
         let drafted = self
+            .chat
             .front
             .cloud()
             .into_iter()
-            .chain(self.cloud_tabs.conversations())
+            .chain(self.chat.cloud_tabs.conversations())
             .map(|tab| tab.read(cx))
             .find(|tab| {
                 tab.target.workspace == workspace
@@ -2062,7 +2097,7 @@ impl Shell {
         if !self.cloud_tab_navigation_ready(cx) {
             return;
         }
-        if let Some(front) = self.front.cloud().cloned()
+        if let Some(front) = self.chat.front.cloud().cloned()
             && front.read(cx).target.same_conversation(&target)
         {
             self.show_front(super::front_conversation::Front::Cloud(front), cx);
@@ -2070,9 +2105,10 @@ impl Shell {
             return;
         }
         // Chats left with a single tab are forgotten as this one opens.
-        self.cloud_tabs
+        self.chat
+            .cloud_tabs
             .forget_single_tab_chats(&target.workspace, cx);
-        if let Some(view) = self.cloud_tabs.retained(&target, cx) {
+        if let Some(view) = self.chat.cloud_tabs.retained(&target, cx) {
             self.select_cloud_view(view, cx);
             return;
         }
@@ -2089,6 +2125,7 @@ impl Shell {
         self.set_route(Route::Chat, cx);
         cx.notify();
     }
+
     /// A cloud conversation view for `target`, its row enriched with the
     /// repository's name from the account's project list.
     pub(super) fn new_cloud_conversation_view(
@@ -2129,6 +2166,21 @@ impl Shell {
         view.update(cx, |view, cx| view.set_link_handler(links, cx));
         self.track_cloud_conversation(&view, cx);
         view
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn open_cloud_conversation(
+        &mut self,
+        target: CloudTarget,
+        row: Value,
+        launch: Value,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_chat(cx, |chat, cx| {
+            chat.open_cloud_conversation(target, row, launch, cx)
+        })
     }
 }
 

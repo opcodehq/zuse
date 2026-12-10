@@ -153,48 +153,49 @@ impl Shell {
             && !self.pull_request_pane.tabs.is_empty()
     }
 
-    fn pull_request_pane_available(&self) -> f32 {
-        (self.viewport_width - self.sidebar_now()).max(0.0)
+    fn pull_request_pane_available(&self, cx: &App) -> f32 {
+        (self.viewport_width - self.sidebar_now(cx)).max(0.0)
     }
 
     /// Whether the pane can be resized by hand: not in takeover, and the
     /// window leaves room for the board beside it.
-    pub(super) fn pull_request_pane_resizable(&self) -> bool {
+    pub(super) fn pull_request_pane_resizable(&self, cx: &App) -> bool {
         !self.pull_request_pane.expanded
-            && self.pull_request_pane_available() - PULL_REQUEST_BOARD_MIN >= RIGHT_PANE_MIN
+            && self.pull_request_pane_available(cx) - PULL_REQUEST_BOARD_MIN >= RIGHT_PANE_MIN
     }
 
-    pub(super) fn pull_request_pane_target(&self) -> f32 {
+    pub(super) fn pull_request_pane_target(&self, cx: &App) -> f32 {
         if !self.pull_request_pane_open() {
             return 0.0;
         }
         pull_request_pane_width(
-            self.pull_request_pane_available(),
+            self.pull_request_pane_available(cx),
             self.settings.pull_request_pane_width,
             self.pull_request_pane.expanded,
         )
     }
 
-    pub(super) fn pull_request_pane_visible_width(&self) -> f32 {
+    pub(super) fn pull_request_pane_visible_width(&self, cx: &App) -> f32 {
         if !matches!(self.route, Route::PullRequests) {
             return 0.0;
         }
         let now = self.eval_tween(
             self.pull_request_pane.tween,
-            self.pull_request_pane_target(),
+            self.pull_request_pane_target(cx),
         ) + self.eval_resize_edge_bounce(
             self.pull_request_pane.edge_bounce,
-            self.pull_request_pane_open() && self.pull_request_pane_resizable(),
+            self.pull_request_pane_open() && self.pull_request_pane_resizable(cx),
         );
-        now.max(0.0).min(self.pull_request_pane_available())
+        now.max(0.0).min(self.pull_request_pane_available(cx))
     }
 
     /// Animate the pane to its current target from wherever it is now.
-    fn retarget_pull_request_pane(&mut self, from: f32) {
+    fn retarget_pull_request_pane(&mut self, from: f32, cx: &mut App) {
         self.pull_request_pane.edge_bounce = None;
         self.pull_request_pane.resize_edge = None;
-        self.finish_pane_resize(PaneResizeKind::PullRequests);
-        self.pull_request_pane.tween = Some(WidthTween::new(from, self.pull_request_pane_target()));
+        self.finish_pane_resize(PaneResizeKind::PullRequests, cx);
+        self.pull_request_pane.tween =
+            Some(WidthTween::new(from, self.pull_request_pane_target(cx)));
     }
 
     /// Show or hide the pane, keeping its tabs. A no-op when already there.
@@ -203,13 +204,13 @@ impl Shell {
         if self.pull_request_pane.open == open {
             return;
         }
-        let from = self.pull_request_pane_visible_width();
+        let from = self.pull_request_pane_visible_width(cx);
         self.pull_request_pane.open = open;
         if !open {
             // Reopening at full bleed with the board gone reads as broken.
             self.pull_request_pane.expanded = false;
         }
-        self.retarget_pull_request_pane(from);
+        self.retarget_pull_request_pane(from, cx);
         self.sync_pull_request_selection(cx);
         cx.notify();
     }
@@ -503,9 +504,9 @@ impl Shell {
         if !self.pull_request_pane_open() {
             return;
         }
-        let from = self.pull_request_pane_visible_width();
+        let from = self.pull_request_pane_visible_width(cx);
         self.pull_request_pane.expanded = !self.pull_request_pane.expanded;
-        self.retarget_pull_request_pane(from);
+        self.retarget_pull_request_pane(from, cx);
         cx.notify();
     }
 
@@ -546,7 +547,7 @@ impl Shell {
     ) {
         let viewport = f32::from(window.viewport_size().width);
         let width = viewport - f32::from(event.event.position.x);
-        let max = (self.pull_request_pane_available() - PULL_REQUEST_BOARD_MIN).max(0.0);
+        let max = (self.pull_request_pane_available(cx) - PULL_REQUEST_BOARD_MIN).max(0.0);
         if max < RIGHT_PANE_MIN {
             return;
         }
@@ -581,7 +582,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<gpui::Stateful<gpui::Div>> {
         (self.pull_request_pane_open()
-            && self.pull_request_pane_resizable()
+            && self.pull_request_pane_resizable(cx)
             && !self.tween_active(self.pull_request_pane.tween))
         .then(|| {
             self.resize_handle(
@@ -605,7 +606,7 @@ impl Shell {
         _window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let visible = self.pull_request_pane_visible_width();
+        let visible = self.pull_request_pane_visible_width(cx);
         if !self.tween_active(self.pull_request_pane.tween) {
             self.pull_request_pane.closing = None;
             if visible <= 0.0 {
@@ -613,7 +614,7 @@ impl Shell {
             }
         }
         let theme = Theme::of(cx).clone();
-        let target = self.pull_request_pane_target();
+        let target = self.pull_request_pane_target(cx);
         let content = match self
             .active_pull_request_page()
             .or_else(|| self.pull_request_pane.closing.clone())
@@ -901,11 +902,11 @@ impl Shell {
         const TOGGLE_SLOT: f32 = 28.0;
         let theme = Theme::of(cx).clone();
         let plus_inset = TITLEBAR_ACTION_SLOT_WIDTH * self.titlebar_plus_alpha(cx);
-        let sidebar_now = self.sidebar_now();
+        let sidebar_now = self.sidebar_now(cx);
         let right_pad = self.titlebar_right_pad(TITLEBAR_ACTION_EDGE_INSET);
         let open = self.pull_request_pane_open();
-        let pane_width = self.pull_request_pane_visible_width();
-        let covers_board = open && pane_width >= self.pull_request_pane_available() - 0.5;
+        let pane_width = self.pull_request_pane_visible_width(cx);
+        let covers_board = open && pane_width >= self.pull_request_pane_available(cx) - 0.5;
         // Covering the board, the tabs start at the pane's own gutter off the
         // sidebar seam, clear of the window-control cluster (the chat pane's
         // takeover inset).
@@ -926,7 +927,7 @@ impl Shell {
         };
         let has_tabs = !self.pull_request_pane.tabs.is_empty();
         let expanded = self.pull_request_pane.expanded;
-        let can_expand = expanded || self.pull_request_pane_resizable();
+        let can_expand = expanded || self.pull_request_pane_resizable(cx);
         let mut controls = div()
             .id("pull-request-titlebar-controls")
             .flex_none()

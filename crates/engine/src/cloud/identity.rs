@@ -152,6 +152,17 @@ pub struct Changes {
     workspace: watch::Receiver<AuthState>,
 }
 impl Changes {
+    /// Count what changed so far as seen: only a later change wakes
+    /// [`Self::changed`].
+    pub fn mark_seen(&mut self) {
+        if let Some(account) = &mut self.account {
+            account.borrow_and_update();
+        }
+        if let Some(scope) = &mut self.scope {
+            scope.borrow_and_update();
+        }
+        self.workspace.borrow_and_update();
+    }
     pub async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
         match (&mut self.account, &mut self.scope) {
             (Some(account), Some(scope)) => {

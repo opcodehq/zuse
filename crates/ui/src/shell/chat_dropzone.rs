@@ -22,7 +22,9 @@ impl Shell {
                 style.opacity(1.0)
             })
     }
+}
 
+impl ChatSurface {
     /// A conversation receives drops in its own composer, including side chats.
     pub(super) fn chat_dropzone(
         &self,

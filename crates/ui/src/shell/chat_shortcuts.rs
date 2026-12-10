@@ -111,7 +111,7 @@ impl Shell {
                         state.session_for(&chat_id),
                         Utc::now(),
                     );
-                    let stoppable = self.stoppable_background_tasks(tasks);
+                    let stoppable = self.stoppable_background_tasks(tasks, cx);
                     (Some(chat_id), stoppable)
                 }
                 _ => (None, Vec::new()),

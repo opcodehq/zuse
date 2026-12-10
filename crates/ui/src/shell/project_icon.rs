@@ -455,7 +455,7 @@ impl Shell {
         let fallback = self.project_icons.render_with_avatar_fallback(
             &self.state,
             space,
-            self.active_sidebar_pin_profile_key(cx),
+            self.active_sidebar_pin_profile_key(&self.own_rows(), cx),
             selected,
             avatar.is_none(),
             cx,

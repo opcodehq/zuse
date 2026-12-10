@@ -7705,7 +7705,7 @@ impl Composer {
             }
         });
         let current_key = state.read(cx).selected_chat.clone().unwrap_or_default();
-        let profile_scope = Self::state_profile_scope(state.read(cx));
+        let profile_scope = Self::state_profile_scope(state.read(cx)).unwrap_or_default();
         let mut composer = Self {
             profile_scope,
             profile_epoch: 0,
@@ -10072,31 +10072,33 @@ impl Composer {
         }
     }
 
-    fn state_profile_scope(state: &AppState) -> String {
+    /// The profile the composer's drafts belong to, or `None` while no engine
+    /// is attached. Connecting, reconnecting or replacing a connection to the
+    /// same profile is not a switch: drafts and sends in flight stay put.
+    fn state_profile_scope(state: &AppState) -> Option<String> {
         if state.workspace_content_revoked {
-            return format!(
+            return Some(format!(
                 "content-revoked:{:?}",
                 state.engine().and_then(|engine| engine.profile_id())
-            );
+            ));
         }
-        if let Some(profile) = state.engine().and_then(|engine| engine.profile_id()) {
-            return format!("profile:{profile}");
-        }
-        // Older local engines have no account profile. Separate connections while
-        // preserving historical offline/local operation.
-        format!(
-            "legacy:{:?}:{:?}:{}",
-            state.cloud_user_id(),
-            state.cloud_organization_id(),
-            state
-                .engine()
-                .map(|engine| engine.client() as *const _ as usize)
-                .unwrap_or(0)
-        )
+        let engine = state.engine()?;
+        Some(match engine.profile_id() {
+            Some(profile) => format!("profile:{profile}"),
+            // Older engines have no account profile. Their chats don't depend
+            // on the signed-in account, and cloud drafts already leave with
+            // the account they were written under (`drop_revoked_canvas_scope`).
+            None => "legacy".to_owned(),
+        })
     }
 
     fn switch_profile_scope(&mut self, scope: String, cx: &mut Context<Self>) {
         if self.profile_scope == scope {
+            return;
+        }
+        // The first profile adopts what was written before any engine attached.
+        if self.profile_scope.is_empty() {
+            self.profile_scope = scope;
             return;
         }
         self.close_list(true, cx);
@@ -10200,8 +10202,9 @@ impl Composer {
     }
 
     fn on_state_changed(&mut self, cx: &mut Context<Self>) {
-        let scope = Self::state_profile_scope(self.state.read(cx));
-        self.switch_profile_scope(scope, cx);
+        if let Some(scope) = Self::state_profile_scope(self.state.read(cx)) {
+            self.switch_profile_scope(scope, cx);
+        }
         self.drop_revoked_canvas_scope(cx);
         let notice = self.state.read(cx).configuration_notice();
         if notice != self.configuration_notice_seen {
@@ -10460,6 +10463,11 @@ impl Composer {
         if !back {
             return;
         }
+        // Back, but its chat's configuration is still being read again:
+        // keep holding until the message can go as written.
+        if self.pending_held_send(cx).is_some() && self.send_block(cx) == Some(None) {
+            return;
+        }
         let pending = self.pending_held_send(cx).is_some();
         self.held_send = None;
         if pending {
@@ -10478,14 +10486,17 @@ impl Composer {
                     && state.chat_host_supports(chat, capability)
             })
         };
+        // An offline computer's chat keeps its draft: nothing sends until the
+        // computer is back, even over a reconnecting engine. The message is
+        // held, and what it needs from the computer (the chat's confirmed
+        // access, its references support) is checked again when it goes.
+        let offline = state.computer_offline();
         Target::Engine {
             new: chat.is_none(),
             archived: state.selected_chat_row().is_some_and(|chat| chat.archived),
-            access_unconfirmed: self.permission_blocked(cx),
-            references: self.reference_delivery_supported(cx),
-            // An offline computer's chat keeps its draft: nothing sends
-            // until the computer is back, even over a reconnecting engine.
-            connected: engine.is_some() && !state.computer_offline(),
+            access_unconfirmed: !offline && self.permission_blocked(cx),
+            references: offline || self.reference_delivery_supported(cx),
+            connected: engine.is_some() && !offline,
             queues: queues(capabilities::MESSAGE_QUEUE_V1),
             queues_files: queues(capabilities::MESSAGE_QUEUE_ATTACHMENTS_V1),
         }
@@ -10554,7 +10565,12 @@ impl Composer {
         // A cloud task needs no configuration read from its (perhaps sleeping)
         // computer, but an access change still saving must land first, or the
         // message could carry the previous mode.
-        if state.configuration_blocked()
+        // An offline computer's chat holds the message instead: losing the
+        // connection drops the chat's confirmed configuration, and it is read
+        // again before the held message goes (see `release_held_send`).
+        let held_offline = state.computer_offline() && !self.native_cloud_task();
+        if !held_offline
+            && state.configuration_blocked()
             && (!self.native_cloud_task() || state.configuration_write_unsettled())
         {
             return Some(None);
@@ -15464,9 +15480,16 @@ mod tests {
             .find(|f| f.method.as_deref() == Some(methods::QUEUE_COMMAND))
             .unwrap();
         let request = &run.params["command"]["request"];
-        for field in ["harness", "model", "reasoning", "modelOptions"] {
+        for field in ["harness", "model", "reasoning"] {
             assert_eq!(request[field], create.params["config"][field], "{field}");
         }
+        // A chat config leaves out empty model options (#727); the run
+        // request always carries them, so absent means none.
+        let config_options = match &create.params["config"]["modelOptions"] {
+            serde_json::Value::Null => serde_json::json!({}),
+            options => options.clone(),
+        };
+        assert_eq!(request["modelOptions"], config_options, "modelOptions");
         assert_eq!(request["cwd"], "/tmp/main");
         assert_eq!(request["resume"], serde_json::Value::Null);
         assert!(!after.iter().any(|f| f.params["op"] == "createChat"));

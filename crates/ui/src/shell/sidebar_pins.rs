@@ -34,21 +34,31 @@ impl Shell {
         self.sidebar_pin_write_notice = None;
     }
 
-    fn pin_write_is_current(&self, pending: &PendingSidebarPins, cx: &App) -> bool {
-        self.active_sidebar_pin_profile_key(cx).as_ref() == Some(&pending.profile_key)
-            && self
+    fn pin_write_is_current(
+        &self,
+        on: &RowComputer,
+        pending: &PendingSidebarPins,
+        cx: &App,
+    ) -> bool {
+        self.active_sidebar_pin_profile_key(on, cx).as_ref() == Some(&pending.profile_key)
+            && on
                 .state
                 .read(cx)
                 .engine()
                 .is_some_and(|engine| engine.same_connection(&pending.engine))
     }
 
-    pub(super) fn optimistic_sidebar_pins(&self, cx: &App) -> Option<Vec<String>> {
+    pub(super) fn optimistic_sidebar_pins(
+        &self,
+        on: &RowComputer,
+        cx: &App,
+    ) -> Option<Vec<String>> {
         let pending = self
-            .sidebar_pin_write
+            .rows_ref(&on.key)?
+            .pin_write
             .as_ref()
-            .filter(|pending| !pending.unconfirmed && self.pin_write_is_current(pending, cx))?;
-        let mut pins = self
+            .filter(|pending| !pending.unconfirmed && self.pin_write_is_current(on, pending, cx))?;
+        let mut pins = on
             .state
             .read(cx)
             .sidebar_preferences
@@ -60,29 +70,30 @@ impl Shell {
         Some(pins)
     }
 
-    pub(super) fn discard_stale_sidebar_pin_writes(&mut self, cx: &App) {
+    pub(super) fn discard_stale_sidebar_pin_writes(&mut self, on: &RowComputer, cx: &App) {
         if self
-            .sidebar_pin_write
-            .as_ref()
-            .is_some_and(|pending| !self.pin_write_is_current(pending, cx))
+            .rows_ref(&on.key)
+            .and_then(|rows| rows.pin_write.as_ref())
+            .is_some_and(|pending| !self.pin_write_is_current(on, pending, cx))
         {
-            self.sidebar_pin_write = None;
+            self.rows_of(&on.key).pin_write = None;
         }
     }
 
     pub(super) fn queue_sidebar_pin_write(
         &mut self,
+        on: &RowComputer,
         profile_key: String,
         change: SidebarPinChange,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.discard_stale_sidebar_pin_writes(cx);
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        self.discard_stale_sidebar_pin_writes(on, cx);
+        let Some(engine) = on.state.read(cx).engine().cloned() else {
             self.set_pin_write_notice("Engine not connected. Sidebar was not changed.".into(), cx);
             cx.notify();
             return false;
         };
-        if let Some(pending) = &mut self.sidebar_pin_write {
+        if let Some(pending) = &mut self.rows_of(&on.key).pin_write {
             if pending.unconfirmed {
                 self.set_pin_write_notice(
                     "Waiting for the engine to confirm the previous sidebar change.".into(),
@@ -97,7 +108,7 @@ impl Shell {
         }
         self.sidebar_pin_write_generation += 1;
         let id = self.sidebar_pin_write_generation;
-        self.sidebar_pin_write = Some(PendingSidebarPins {
+        self.rows_of(&on.key).pin_write = Some(PendingSidebarPins {
             id,
             profile_key,
             engine: engine.clone(),
@@ -106,6 +117,7 @@ impl Shell {
         });
         // Detached from generic sidebar mutations: rename/archive must not
         // cancel a pin write, and rapid drops must reach the engine in order.
+        let computer = on.key.clone();
         cx.spawn(async move |this, cx| {
             let mut next = change;
             loop {
@@ -124,8 +136,12 @@ impl Shell {
                         futures::future::Either::Right((_, request)) => {
                             // The old request may still run. Do not send a later
                             // intent whose execution order is uncertain.
-                            this.update(cx, |shell, cx| shell.mark_pin_write_unconfirmed(id, cx))
-                                .ok();
+                            this.update(cx, |shell, cx| {
+                                shell.on_row_computer(&computer, cx, |shell, on, cx| {
+                                    shell.mark_pin_write_unconfirmed(on, id, cx)
+                                })
+                            })
+                            .ok();
                             // Keep observing the original request. No later user
                             // drop may overtake it until it resolves or disconnects.
                             request
@@ -136,7 +152,8 @@ impl Shell {
                     };
                 let queued = this
                     .update(cx, |shell, cx| {
-                        shell.finish_sidebar_pin_write(id, result, cx)
+                        let on = shell.row_computer(&computer)?;
+                        shell.finish_sidebar_pin_write(&on, id, result, cx)
                     })
                     .ok()
                     .flatten();
@@ -151,35 +168,38 @@ impl Shell {
 
     pub(super) fn finish_sidebar_pin_write(
         &mut self,
+        on: &RowComputer,
         id: u64,
         result: Result<SidebarPreferencesState, String>,
         cx: &mut Context<Self>,
     ) -> Option<SidebarPinChange> {
-        self.discard_stale_sidebar_pin_writes(cx);
+        self.discard_stale_sidebar_pin_writes(on, cx);
         if self
-            .sidebar_pin_write
-            .as_ref()
+            .rows_ref(&on.key)
+            .and_then(|rows| rows.pin_write.as_ref())
             .is_none_or(|pending| pending.id != id)
         {
             return None;
         }
         let imported_profile = if result.is_ok() {
-            self.sidebar_pin_write.as_ref().and_then(|pending| {
-                matches!(
-                    pending.queue.front(),
-                    Some(SidebarPinChange::Section {
-                        change: zuse_protocol::SidebarSectionChange::Import { .. }
-                    })
-                )
-                .then(|| pending.profile_key.clone())
-            })
+            self.rows_ref(&on.key)
+                .and_then(|rows| rows.pin_write.as_ref())
+                .and_then(|pending| {
+                    matches!(
+                        pending.queue.front(),
+                        Some(SidebarPinChange::Section {
+                            change: zuse_protocol::SidebarSectionChange::Import { .. }
+                        })
+                    )
+                    .then(|| pending.profile_key.clone())
+                })
         } else {
             None
         };
         match result {
             Ok(value) => {
                 self.clear_pin_write_notice();
-                self.state.update(cx, |state, cx| {
+                on.state.update(cx, |state, cx| {
                     if state.apply_sidebar_preferences(value) {
                         cx.notify();
                     }
@@ -197,30 +217,38 @@ impl Shell {
             self.settings.sidebar_sections_by_profile.remove(&profile);
             self.schedule_save(cx);
         }
-        let pending = self.sidebar_pin_write.as_mut().unwrap();
+        let rows = self.rows_of(&on.key);
+        let pending = rows.pin_write.as_mut()?;
         pending.queue.pop_front();
         let next = pending.queue.front().cloned();
         if next.is_none() {
             // Removing the overlay reveals the latest watch/ack, not a stale
             // pre-drag backup that could erase a concurrent remote update.
-            self.sidebar_pin_write = None;
+            rows.pin_write = None;
         }
         cx.notify();
         next
     }
 
-    pub(super) fn mark_pin_write_unconfirmed(&mut self, id: u64, cx: &mut Context<Self>) {
-        self.discard_stale_sidebar_pin_writes(cx);
-        if self
-            .sidebar_pin_write
-            .as_ref()
-            .is_some_and(|pending| pending.id == id)
+    pub(super) fn mark_pin_write_unconfirmed(
+        &mut self,
+        on: &RowComputer,
+        id: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.discard_stale_sidebar_pin_writes(on, cx);
+        if let Some(pending) = self
+            .rows_of(&on.key)
+            .pin_write
+            .as_mut()
+            .filter(|pending| pending.id == id)
         {
-            let pending = self.sidebar_pin_write.as_mut().unwrap();
             pending.queue.clear();
             pending.unconfirmed = true;
-            self.set_pin_write_notice("Couldn't confirm sidebar changes. Queued edits were cancelled; waiting for the engine before allowing more changes.".into(), cx);
-            cx.notify();
+        } else {
+            return;
         }
+        self.set_pin_write_notice("Couldn't confirm sidebar changes. Queued edits were cancelled; waiting for the engine before allowing more changes.".into(), cx);
+        cx.notify();
     }
 }
