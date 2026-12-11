@@ -1,0 +1,98 @@
+---
+import GlassArt from "@/components/site/GlassArt.astro";
+import Base from "@/layouts/Base.astro";
+import { PRICING_PLANS } from "@/lib/pricing";
+import { getSEO } from "@/lib/seo";
+import { TEAM_FEATURES, TEAM_SETUP_URL } from "@/lib/teams";
+
+const seo = getSEO({
+	title: "Coding agents for your whole team",
+	description: "Shared agent chats, shared setup, and one cloud bill. Bring your engineering team to Zuse with pooled machine minutes and no per-seat charge.",
+	path: "/teams",
+});
+const steps = [
+	{ title: "Bring a real task", body: "Pick a repository and a small change your team already needs to ship." },
+	{ title: "Set up the workspace", body: "Invite a teammate, connect your agents, and choose the shared tools and spending limits." },
+	{ title: "Make the first handoff", body: "Run a cloud task, review the changes together, and have your teammate continue the chat." },
+];
+---
+
+<Base seo={seo}>
+	<main>
+		<section class="relative">
+			<GlassArt class="inset-x-0 -top-16 h-[620px] max-md:opacity-60" />
+			<div class="container-page relative pt-16 pb-14 md:pt-24 md:pb-20">
+				<p class="font-mono text-xs uppercase tracking-widest text-accent-text">Zuse for teams</p>
+				<h1 class="mt-6 max-w-[17ch] text-5xl md:text-[72px]">Your team’s agents.<br />One place to work.</h1>
+				<p class="mt-6 max-w-[50ch] text-lg text-ink-2 md:text-xl">Share the conversation, the tools, and the cloud bill. Give your engineering team a workspace where anyone with access can pick up the next task.</p>
+				<div class="mt-8 flex flex-wrap items-center gap-4">
+					<a class="btn btn-primary" href={TEAM_SETUP_URL} target="_blank" rel="noopener noreferrer">Book a team setup call <span aria-hidden="true">↗</span></a>
+					<a class="btn btn-secondary" href="/teams/faq">Read the CTO FAQ <span aria-hidden="true">→</span></a>
+				</div>
+				<p class="mt-4 text-sm text-muted">15 minutes with the founder. Bring a repository and a teammate.</p>
+			</div>
+		</section>
+
+		<section class="container-page relative py-10 md:py-16" aria-labelledby="workflow-title">
+			<p class="font-mono text-xs uppercase tracking-widest text-accent-text">Built for the handoff</p>
+			<h2 id="workflow-title" class="mt-4 max-w-xl text-3xl md:text-5xl">The context stays with the work.</h2>
+			<p class="mt-5 max-w-2xl text-muted">When a task changes hands, the next person needs the conversation, the tools, and the changes. Keep them together in your team workspace.</p>
+			<ol class="tiles mt-8 md:grid-cols-3" aria-label="Team task workflow">
+				{["Start a cloud task", "Review the conversation and diff", "A teammate continues the chat"].map((label, i) => (
+					<li class="tile flex items-start gap-4 p-6">
+						<span class="font-mono text-sm text-accent-text">0{i + 1}</span>
+						<span class="text-sm leading-6 text-ink">{label}</span>
+					</li>
+				))}
+			</ol>
+			<div class="tiles mt-6 md:grid-cols-2">
+				{TEAM_FEATURES.map((feature) => (
+					<article class="tile p-7 md:p-9">
+						<p class="font-mono text-xs uppercase tracking-widest text-accent-text">{feature.label}</p>
+						<h3 class="mt-4 text-2xl md:text-3xl">{feature.title}</h3>
+						<p class="mt-4 max-w-md text-sm leading-7 text-muted">{feature.body}</p>
+					</article>
+				))}
+			</div>
+		</section>
+
+		<section class="container-page py-10 md:py-16" aria-labelledby="team-pricing">
+			<p class="font-mono text-xs uppercase tracking-widest text-accent-text">Pay for cloud computers</p>
+			<h2 id="team-pricing" class="mt-4 text-3xl md:text-5xl">One pool of minutes. No seat charge.</h2>
+			<p class="mt-5 max-w-2xl text-muted">Your workspace shares its compute allowance. Model usage stays on the agent accounts you connect, billed separately by those services.</p>
+			<div class="tiles mt-8 md:grid-cols-2">
+				{PRICING_PLANS.filter((plan) => !plan.download).map((plan) => (
+					<article class="tile p-7 md:p-9">
+						<h3 class="text-2xl">{plan.name}</h3>
+						<p class="mt-6 flex flex-wrap items-baseline gap-3"><span class="text-6xl font-medium tracking-tight text-ink">{plan.price}</span><span class="text-sm text-muted">/ month · USD</span></p>
+						<p class="mt-4 text-sm text-muted">{plan.summary}</p>
+						<ul class="my-7 space-y-3">
+							{plan.features.map((feature) => (
+								<li class="flex gap-3 text-sm leading-6"><span class="text-accent-text" aria-hidden="true">✓</span>{feature}</li>
+							))}
+						</ul>
+						<a href="/pricing" class="btn btn-secondary">Full plan details</a>
+					</article>
+				))}
+			</div>
+			<p class="mt-6 max-w-3xl text-sm leading-7 text-muted">More running computers use more minutes. The eligible $1 Cloud trial renews at $20/month after seven days. Need a larger allowance or invoicing? <a href={TEAM_SETUP_URL} class="text-ink underline underline-offset-4">Talk through your setup.</a></p>
+		</section>
+
+		<section id="setup" class="container-page py-10 md:py-16" aria-labelledby="setup-title">
+			<p class="font-mono text-xs uppercase tracking-widest text-accent-text">Your first team session</p>
+			<h2 id="setup-title" class="mt-4 text-3xl md:text-5xl">Leave with a task moving.</h2>
+			<ol class="mt-8">
+				{steps.map((step, i) => (
+					<li class="grid gap-3 border-b border-line py-6 sm:grid-cols-[3rem_1fr]">
+						<span class="font-mono text-sm text-accent-text">0{i + 1}</span>
+						<div><h3 class="text-xl">{step.title}</h3><p class="mt-2 max-w-xl text-sm leading-7 text-muted">{step.body}</p></div>
+					</li>
+				))}
+			</ol>
+			<div class="mt-10 flex flex-wrap items-center gap-5">
+				<a class="btn btn-primary" href={TEAM_SETUP_URL} target="_blank" rel="noopener noreferrer">Book a team setup call <span aria-hidden="true">↗</span></a>
+				<a href="/teams/faq" class="inline-flex min-h-11 items-center text-sm underline underline-offset-4">Questions about access, costs, or data?</a>
+			</div>
+		</section>
+	</main>
+</Base>

@@ -1,15 +1,15 @@
 import type { MetadataRoute } from "next";
 import changelogData from "@/content/changelog.json";
-import type { ChangeRelease } from "@/lib/changelog-arcade";
+import { type ChangeRelease } from "@/lib/changelog-arcade";
 import { CHECKED_ON } from "@/lib/cloud-agents";
 import { LEGAL_PAGES } from "@/lib/legal-pages";
+import { siteConfig } from "@/lib/seo";
+import { blog } from "@/lib/source";
 import {
 	languageAlternates,
 	localesFor,
 	localizedPath,
 } from "@/lib/localized-pages";
-import { siteConfig } from "@/lib/seo";
-import { blog } from "@/lib/source";
 
 export const dynamic = "force-static";
 
@@ -18,8 +18,7 @@ const url = (path: string) => new URL(path, siteConfig.url).toString();
 /** lastmod only when we have a real content date; never invent one. */
 function dated(path: string, lastModified: Date | string | null | undefined) {
 	const entry: MetadataRoute.Sitemap[number] = { url: url(path) };
-	if (lastModified != null && lastModified !== "")
-		entry.lastModified = new Date(lastModified);
+	if (lastModified != null && lastModified !== "") entry.lastModified = new Date(lastModified);
 	return entry;
 }
 
@@ -45,13 +44,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
 	const releases = changelogData as ChangeRelease[];
 	return [
 		...localized("/"),
-		...[
-			"/tools/dither",
-			"/demo/guided-review",
-			"/developers",
-			"/teams",
-			"/teams/faq",
-		].map((path) => ({
+		...["/tools/dither", "/demo/guided-review", "/developers"].map((path) => ({
 			url: url(path),
 		})),
 		dated("/changelog", releases[0]?.date),
