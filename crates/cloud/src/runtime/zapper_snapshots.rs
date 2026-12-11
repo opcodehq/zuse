@@ -103,7 +103,7 @@ impl RuntimeControl {
         access: &Access,
     ) -> Result<Vec<ZapperSnapshot>, ApiError> {
         let row: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 AND account_id=$2 AND state<>'deleted'",
+            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 AND account_id=$2 AND state NOT IN ('deleted','deleting')",
         )
         .bind(id)
         .bind(&access.owner_id)

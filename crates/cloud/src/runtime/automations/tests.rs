@@ -842,6 +842,35 @@ async fn computer_publishes_zapper_copies_that_people_read_while_it_sleeps() {
         (read[0].zapper.revision, read[0].files[0].content.as_str()),
         (4, "done")
     );
+    // Accepted large sets retain coordinator metadata while file previews
+    // stay within both sealed-row and client response limits.
+    let large: Vec<_> = (0..4)
+        .map(|n| {
+            let mut item = snapshot(zapper.clone(), "unused");
+            item.zapper.id = format!("large-{n}");
+            item.files = (0..40)
+                .map(|file| ZapperFile {
+                    path: format!("file-{file}.md"),
+                    version: 1,
+                    content: "x".repeat(zuse_protocol::zappers::SNAPSHOT_FILE_BYTES),
+                    deleted: false,
+                })
+                .collect();
+            item
+        })
+        .collect();
+    f.control
+        .runtime_publish_zappers("ws-bob", "fixture-credential", large, t + 2)
+        .await
+        .unwrap();
+    let bounded = f
+        .control
+        .workspace_zappers("ws-bob", &bob("user-bob"))
+        .await
+        .unwrap();
+    assert_eq!(bounded.len(), 4);
+    assert!(bounded.iter().map(|s| s.files.len()).sum::<usize>() < 160);
+    assert!(serde_json::to_vec(&bounded).unwrap().len() <= 6 * 1024 * 1024);
     f.control
         .runtime_publish_zappers("ws-bob", "fixture-credential", vec![], t + 2)
         .await
@@ -852,6 +881,16 @@ async fn computer_publishes_zapper_copies_that_people_read_while_it_sleeps() {
             .await
             .unwrap()
             .is_empty()
+    );
+    sqlx::query("UPDATE api_cloud_workspaces SET state='deleted' WHERE workspace_id='ws-bob'")
+        .execute(&f.control.pool)
+        .await
+        .unwrap();
+    assert!(
+        f.control
+            .workspace_zappers("ws-bob", &bob("user-bob"))
+            .await
+            .is_err()
     );
     f.close().await;
 }
@@ -1091,6 +1130,85 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
         call("release", write("c8", "a//b.md", "x", 0))
             .await
             .is_err()
+    );
+    // Folder actions compare the complete confirmed file snapshot.
+    call("release", write("snapshot-a1", "batch/a.md", "one", 0))
+        .await
+        .unwrap();
+    call("release", write("snapshot-a2", "batch/a.md", "two", 1))
+        .await
+        .unwrap();
+    let old = vec![zuse_protocol::zappers::ZapperFileVersion {
+        path: "batch/a.md".into(),
+        version: 1,
+    }];
+    assert!(
+        call(
+            "release",
+            Request::DeleteFolder {
+                command_id: "stale-delete".into(),
+                path: "batch".into(),
+                files: old.clone()
+            }
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        call(
+            "release",
+            Request::MoveFolder {
+                command_id: "stale-move".into(),
+                path: "batch".into(),
+                to: "renamed".into(),
+                files: old
+            }
+        )
+        .await
+        .is_err()
+    );
+    call(
+        "release",
+        Request::DeleteFolder {
+            command_id: "fresh-delete".into(),
+            path: "batch".into(),
+            files: vec![zuse_protocol::zappers::ZapperFileVersion {
+                path: "batch/a.md".into(),
+                version: 2,
+            }],
+        },
+    )
+    .await
+    .unwrap();
+    call("release", write("rules", "AGENTS.md", "rules", 0))
+        .await
+        .unwrap();
+    assert!(
+        call(
+            "release",
+            Request::DeleteFolder {
+                command_id: "reserved-delete".into(),
+                path: "AGENTS.md".into(),
+                files: vec![]
+            }
+        )
+        .await
+        .is_err()
+    );
+    call("release", write("snapshot-notes", "NOTES.md", "notes", 0))
+        .await
+        .unwrap();
+    call("release", write("snapshot-other", "extra.md", "extra", 0))
+        .await
+        .unwrap();
+    let snapshot = call("release", Request::Snapshot).await.unwrap();
+    assert_eq!(snapshot["otherFileCount"], 1);
+    assert!(
+        snapshot["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["path"] == "NOTES.md" && f["content"] == "notes" && f["version"] == 1)
     );
     // Object storage holds only sealed bytes.
     assert!(
