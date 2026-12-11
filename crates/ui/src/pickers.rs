@@ -2583,32 +2583,26 @@ impl Pickers {
             return rows.clone();
         }
         let rows = self.visible_model_rows(cx);
-        let rows = std::sync::Arc::new(
-            if self.cloud_models_active(cx) || self.is_settings_model() {
-                rows
-            } else if self.compact_model_picker(cx) {
-                // One copy of each model, on its provider's chosen way.
-                self.rows_on_current_ways(rows, cx)
-            } else {
-                let starred = rows
-                    .iter()
-                    .take_while(|row| self.defaults.is_favorite(row.harness, &row.model.id))
-                    .count();
-                let mut favorites =
-                    accounts::expand_rows(rows[..starred].to_vec(), &self.accounts.rows);
-                favorites.extend(accounts::expand_rows(
-                    rows[starred..].to_vec(),
-                    &self.accounts.rows,
-                ));
-                // An account's rail tab lists only that account's models.
-                if let (Some(scope), Some(account)) = (self.model_scope, &self.model_account) {
-                    favorites.retain(|row| {
-                        row.harness != scope || row.account_id.as_ref() == Some(account)
-                    });
-                }
+        let rows = std::sync::Arc::new(if self.is_settings_model() {
+            rows
+        } else if self.compact_model_picker(cx) {
+            // One copy of each model, on its provider's chosen way.
+            self.rows_on_current_ways(rows, cx)
+        } else {
+            let starred = rows
+                .iter()
+                .take_while(|row| self.defaults.is_favorite(row.harness, &row.model.id))
+                .count();
+            let accounts = self.picker_accounts(cx);
+            let mut favorites = accounts::expand_rows(rows[..starred].to_vec(), &accounts);
+            favorites.extend(accounts::expand_rows(rows[starred..].to_vec(), &accounts));
+            // An account's rail tab lists only that account's models.
+            if let (Some(scope), Some(account)) = (self.model_scope, &self.model_account) {
                 favorites
-            },
-        );
+                    .retain(|row| row.harness != scope || row.account_id.as_ref() == Some(account));
+            }
+            favorites
+        });
         *self.model_rows_cache.borrow_mut() = Some((key, rows.clone()));
         rows
     }
@@ -4946,7 +4940,8 @@ impl Pickers {
         let compact = self.model_rail == ModelRail::Harness;
         // Single-line rows drop the identity subline; the account's short
         // name tells two accounts' copies of a model apart.
-        let attribution = attribution.or_else(|| compact.then(|| self.account_tag(row)).flatten());
+        let attribution =
+            attribution.or_else(|| compact.then(|| self.account_tag(row, cx)).flatten());
         let mut el = div()
             .id(("model-row", ix))
             .min_h(px(32.0))

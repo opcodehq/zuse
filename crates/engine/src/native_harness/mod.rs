@@ -1,6 +1,7 @@
 //! Application session adapter for the owned Zuse kernel.
 mod events;
 mod host;
+mod image_snapshots;
 mod runtime;
 use crate::harness_models::{HarnessModel, HarnessModels};
 use async_trait::async_trait;

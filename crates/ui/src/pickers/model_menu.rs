@@ -647,10 +647,10 @@ impl Pickers {
         // says whose copy each row is. Provider groups name it in their heading.
         let account = (self.model_account.is_none()
             && self.defaults.is_favorite(row.harness, &row.model.id))
-        .then(|| self.account_tag(row))
+        .then(|| self.account_tag(row, cx))
         .flatten();
         let runs_on = if self.cloud_models_active(cx) {
-            self.cloud_model_runs_on(row.harness)
+            self.cloud_model_runs_on(row.harness, row.account_id.as_deref())
         } else {
             zuse_viewport::model_runs_on::harness(&String::from(row.harness), &row.model.id, None)
         };
@@ -1010,104 +1010,112 @@ impl Pickers {
         });
         let providers = self.rail_descriptors(cx);
         self.compact_motion.frame_height = MENU_HEIGHT.min(self.menu_geometry().height);
-        // A narrowed list always keeps its way back to every model.
+        // A narrowed list always keeps its way back to every model, and a
+        // provider with several accounts needs the rail to switch between them.
+        let several_ways = providers
+            .iter()
+            .any(|p| !self.ways(accounts::family(p.id), cx).is_empty());
         let maker_tabs =
             providers.iter().any(|p| p.id == HarnessId::Zuse) && self.zuse_makers(cx).len() > 1;
-        let rail = (providers.len() > 1 || maker_tabs || self.model_scope.is_some()).then(|| {
-            let mut rail = div()
-                .id("model-provider-rail")
-                .overflow_y_scroll()
-                .w(px(RAIL_WIDTH))
-                .flex_none()
-                // Full height beside the search and the list, on a faint
-                // wash of its own.
-                .p(px(6.))
-                .border_r_1()
-                .border_color(theme.border.opacity(0.5))
-                .bg(theme.muted_fill().opacity(0.2))
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(4.))
-                .child(self.rail_tab(
-                    "model-tab-all",
-                    "All models".into(),
-                    self.model_scope.is_none(),
-                    None,
-                    None,
-                    None,
-                    cx,
-                ));
-            // One tab per provider, and one per account where a provider
-            // has several (its saved accounts, CLIProxyAPI): the provider's
-            // mark with the account's initial on a colored badge.
-            let claude = providers.iter().any(|p| p.id == HarnessId::ClaudeCode);
-            for (index, p) in providers.iter().enumerate() {
-                // The Zuse agent is not a choice users make: its models are
-                // offered under their makers' marks.
-                if p.id == HarnessId::Zuse {
-                    for (n, maker) in self.zuse_makers(cx).into_iter().enumerate() {
-                        rail = rail.child(self.maker_tab(n, maker, &theme, cx));
+        let rail =
+            (providers.len() > 1 || self.model_scope.is_some() || several_ways || maker_tabs).then(
+                || {
+                    let mut rail = div()
+                        .id("model-provider-rail")
+                        .overflow_y_scroll()
+                        .w(px(RAIL_WIDTH))
+                        .flex_none()
+                        // Full height beside the search and the list, on a faint
+                        // wash of its own.
+                        .p(px(6.))
+                        .border_r_1()
+                        .border_color(theme.border.opacity(0.5))
+                        .bg(theme.muted_fill().opacity(0.2))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(self.rail_tab(
+                            "model-tab-all",
+                            "All models".into(),
+                            self.model_scope.is_none(),
+                            None,
+                            None,
+                            None,
+                            cx,
+                        ));
+                    // One tab per provider, and one per account where a provider
+                    // has several (its saved accounts, CLIProxyAPI): the provider's
+                    // mark with the account's initial on a colored badge.
+                    let claude = providers.iter().any(|p| p.id == HarnessId::ClaudeCode);
+                    for (index, p) in providers.iter().enumerate() {
+                        // The Zuse agent is not a choice users make: its models are
+                        // offered under their makers' marks.
+                        if p.id == HarnessId::Zuse {
+                            for (n, maker) in self.zuse_makers(cx).into_iter().enumerate() {
+                                rail = rail.child(self.maker_tab(n, maker, &theme, cx));
+                            }
+                            continue;
+                        }
+                        if p.id == HarnessId::ClaudeProxy && claude {
+                            continue;
+                        }
+                        let family = accounts::family(p.id);
+                        let name: SharedString = if family == p.id {
+                            p.name.clone().into()
+                        } else {
+                            "Claude Code".into()
+                        };
+                        let ways = self.ways(family, cx);
+                        if ways.is_empty() {
+                            let (path, tint) = picker_brand(p.id, theme.text_muted);
+                            rail = rail.child(self.rail_tab(
+                                ("harness-tab", index),
+                                name,
+                                self.model_scope == Some(family),
+                                Some(crate::icons::brand_icon(path, 16., tint).into_any_element()),
+                                Some(family),
+                                None,
+                                cx,
+                            ));
+                            continue;
+                        }
+                        let current = self.current_way(family, cx);
+                        let initials = way_initials(&ways);
+                        let mut tint_index = 0;
+                        for (n, (choice, initial)) in ways.into_iter().zip(initials).enumerate() {
+                            let proxy = choice.way == accounts::Way::Proxy;
+                            let (path, tint) = if proxy {
+                                picker_brand(HarnessId::ClaudeProxy, theme.text_muted)
+                            } else {
+                                picker_brand(family, theme.text_muted)
+                            };
+                            let color = if proxy {
+                                theme.text_muted
+                            } else {
+                                tint_index += 1;
+                                way_tint(tint_index - 1)
+                            };
+                            let mark = crate::icons::brand_icon(
+                                path,
+                                16.,
+                                if proxy { theme.text_muted } else { tint },
+                            );
+                            rail = rail.child(self.rail_tab(
+                                ("way-tab", index * 16 + n),
+                                format!("{name} · {}", choice.label).into(),
+                                self.model_scope == Some(family)
+                                    && current.as_ref() == Some(&choice.way),
+                                Some(way_mark(mark, initial, color, &theme)),
+                                Some(family),
+                                Some(choice.way),
+                                cx,
+                            ));
+                        }
                     }
-                    continue;
-                }
-                if p.id == HarnessId::ClaudeProxy && claude {
-                    continue;
-                }
-                let family = accounts::family(p.id);
-                let name: SharedString = if family == p.id {
-                    p.name.clone().into()
-                } else {
-                    "Claude Code".into()
-                };
-                let ways = self.ways(family, cx);
-                if ways.is_empty() {
-                    let (path, tint) = picker_brand(p.id, theme.text_muted);
-                    rail = rail.child(self.rail_tab(
-                        ("harness-tab", index),
-                        name,
-                        self.model_scope == Some(family),
-                        Some(crate::icons::brand_icon(path, 16., tint).into_any_element()),
-                        Some(family),
-                        None,
-                        cx,
-                    ));
-                    continue;
-                }
-                let current = self.current_way(family, cx);
-                let initials = way_initials(&ways);
-                let mut tint_index = 0;
-                for (n, (choice, initial)) in ways.into_iter().zip(initials).enumerate() {
-                    let proxy = choice.way == accounts::Way::Proxy;
-                    let (path, tint) = if proxy {
-                        picker_brand(HarnessId::ClaudeProxy, theme.text_muted)
-                    } else {
-                        picker_brand(family, theme.text_muted)
-                    };
-                    let color = if proxy {
-                        theme.text_muted
-                    } else {
-                        tint_index += 1;
-                        way_tint(tint_index - 1)
-                    };
-                    let mark = crate::icons::brand_icon(
-                        path,
-                        16.,
-                        if proxy { theme.text_muted } else { tint },
-                    );
-                    rail = rail.child(self.rail_tab(
-                        ("way-tab", index * 16 + n),
-                        format!("{name} · {}", choice.label).into(),
-                        self.model_scope == Some(family) && current.as_ref() == Some(&choice.way),
-                        Some(way_mark(mark, initial, color, &theme)),
-                        Some(family),
-                        Some(choice.way),
-                        cx,
-                    ));
-                }
-            }
-            rail
-        });
+                    rail
+                },
+            );
         let list = gpui::list(
             self.model_menu.list.clone(),
             cx.processor(move |this, index, _, cx| this.reference_item(&items[index], cx)),

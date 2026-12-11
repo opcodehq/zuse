@@ -31,7 +31,7 @@ const CHAT: &str = "chat-queue";
 struct HeldHarness {
     id: HarnessId,
     steering: SteeringMode,
-    finish: tokio::sync::broadcast::Sender<()>,
+    finish: tokio::sync::broadcast::Sender<DoneStatus>,
     prompts: Arc<Mutex<Vec<String>>>,
     requests: Mutex<Vec<RunRequest>>,
     mailbox_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
@@ -134,7 +134,7 @@ impl Harness for HeldHarness {
                     return None;
                 }
                 let (event, ended) = tokio::select! {
-                    _ = finish.recv() => (AgentEvent::Done { status: DoneStatus::Completed, result: None, error: None, session_id: Some("sess-queue".into()) }, true),
+                    status = finish.recv() => (AgentEvent::Done { status: status.unwrap_or(DoneStatus::Completed), result: None, error: None, session_id: Some("sess-queue".into()) }, true),
                     steer = steering.recv() => match steer {
                         Some(message) => {
                             prompts.lock().unwrap().push(message.prompt);
@@ -295,7 +295,7 @@ async fn queue_drains_immediately_when_the_agent_is_idle() {
     .await;
     wait_for(|| queue_texts(&core).is_empty(), "the queue to empty").await;
 
-    let _ = harness.finish.send(());
+    let _ = harness.finish.send(DoneStatus::Completed);
     core.shutdown().await;
 }
 
@@ -331,7 +331,7 @@ async fn queue_holds_during_a_turn_and_flushes_in_order_at_its_end() {
     assert!(!prompts.lock().unwrap().iter().any(|p| p == "second"));
 
     // Turn ends → the queue flushes, head first.
-    let _ = harness.finish.send(());
+    let _ = harness.finish.send(DoneStatus::Completed);
     wait_for(
         || prompts.lock().unwrap().iter().any(|p| p == "second"),
         "the queue to flush at turn end",
@@ -348,7 +348,7 @@ async fn queue_holds_during_a_turn_and_flushes_in_order_at_its_end() {
         "only the head goes: the next turn is now running"
     );
 
-    let _ = harness.finish.send(());
+    let _ = harness.finish.send(DoneStatus::Completed);
     wait_for(
         || prompts.lock().unwrap().iter().any(|p| p == "third"),
         "the rest of the queue to flush",
@@ -370,7 +370,74 @@ async fn queue_holds_during_a_turn_and_flushes_in_order_at_its_end() {
         "queued messages keep their order"
     );
 
-    let _ = harness.finish.send(());
+    let _ = harness.finish.send(DoneStatus::Completed);
+    core.shutdown().await;
+}
+
+/// Failed model turns are not successful queue boundaries. Keep every later
+/// message durable and visible until the user explicitly decides to continue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_turn_pauses_queue_until_an_explicit_send_then_preserves_order() {
+    let (core, harness, prompts) = setup(SteeringMode::TurnBoundary).await;
+    let handle = core.doc_host.open(CHAT).unwrap();
+    let mut pauses = handle.watch_queue_pause();
+    core.doc_host
+        .queue_message(CHAT, "opening", vec![])
+        .unwrap();
+    wait_for(|| prompts.lock().unwrap().len() == 1, "opening turn").await;
+    let second = core.doc_host.queue_message(CHAT, "second", vec![]).unwrap();
+    core.doc_host.queue_message(CHAT, "third", vec![]).unwrap();
+    // Discard notifications from setup; the failure itself must publish pause.
+    pauses.borrow_and_update();
+    harness.finish.send(DoneStatus::Errored).unwrap();
+    wait_for(|| handle.queue_paused(), "failed turn to pause the queue").await;
+    assert!(
+        pauses.has_changed().unwrap(),
+        "pause is published to watchers"
+    );
+    assert!(
+        handle.doc().queue_paused().unwrap(),
+        "pause is durable in the document"
+    );
+    assert_eq!(queue_texts(&core), vec!["second", "third"]);
+    assert_eq!(*prompts.lock().unwrap(), vec!["opening"]);
+    assert!(
+        !user_messages(&core)
+            .iter()
+            .any(|message| message == "second")
+    );
+
+    // Incidental wakeups must never release the failed turn's successors.
+    tokio::join!(
+        core.doc_host.drain_queue(&handle),
+        core.doc_host.drain_queue(&handle)
+    );
+    assert_eq!(queue_texts(&core), vec!["second", "third"]);
+    assert_eq!(*prompts.lock().unwrap(), vec!["opening"]);
+    assert_eq!(
+        core.sessions.session_status(CHAT).unwrap().status,
+        zuse_protocol::SessionStatus::Errored
+    );
+
+    // The explicit override must work while status still reads Errored.
+    assert!(core.doc_host.send_queued_now(CHAT, &second).await.unwrap());
+    wait_for(
+        || prompts.lock().unwrap().len() == 2,
+        "explicit recovery turn",
+    )
+    .await;
+    assert!(!handle.queue_paused());
+    assert!(!handle.doc().queue_paused().unwrap());
+    assert_eq!(queue_texts(&core), vec!["third"]);
+    assert_eq!(*prompts.lock().unwrap(), vec!["opening", "second"]);
+    harness.finish.send(DoneStatus::Completed).unwrap();
+    wait_for(
+        || prompts.lock().unwrap().len() == 3,
+        "FIFO delivery after recovery",
+    )
+    .await;
+    assert_eq!(*prompts.lock().unwrap(), vec!["opening", "second", "third"]);
+    harness.finish.send(DoneStatus::Completed).unwrap();
     core.shutdown().await;
 }
 
@@ -414,7 +481,7 @@ async fn saturated_steering_mailbox_waits_without_restarting_or_losing_messages(
     assert_eq!(*prompts.lock().unwrap(), expected);
     assert_eq!(user_messages(&core), expected);
     assert_eq!(harness.requests.lock().unwrap().len(), 1);
-    harness.finish.send(()).unwrap();
+    harness.finish.send(DoneStatus::Completed).unwrap();
     core.shutdown().await;
 }
 
@@ -468,7 +535,7 @@ async fn send_now_interrupts_the_running_turn() {
             .expect("second send now")
     );
 
-    let _ = harness.finish.send(());
+    let _ = harness.finish.send(DoneStatus::Completed);
     core.shutdown().await;
 }
 
@@ -499,7 +566,7 @@ async fn acknowledged_removal_cannot_materialize_after_turn_end() {
             .expect("host removal acknowledgement")
     );
 
-    let _ = harness.finish.send(());
+    let _ = harness.finish.send(DoneStatus::Completed);
     let handle = core.doc_host.open(CHAT).expect("open chat doc");
     core.doc_host.drain_queue(&handle).await;
 
@@ -552,7 +619,7 @@ async fn explicit_queue_delivery_is_rejected_off_host_without_taking_the_row() {
     assert!(remove_error.to_string().contains("does not host chat"));
     assert_eq!(queue_texts(&core), vec!["remote-only"]);
 
-    let _ = harness.finish.send(());
+    let _ = harness.finish.send(DoneStatus::Completed);
     core.shutdown().await;
 }
 
@@ -597,7 +664,7 @@ async fn concurrent_drains_release_one_message() {
         "the agent was handed exactly one prompt"
     );
 
-    let _ = harness.finish.send(());
+    let _ = harness.finish.send(DoneStatus::Completed);
     core.shutdown().await;
 }
 
@@ -631,7 +698,7 @@ async fn an_acquired_edit_blocks_turn_end_and_commit_sends_the_new_text() {
     else {
         panic!("edit must be acquired");
     };
-    let _ = harness.finish.send(());
+    let _ = harness.finish.send(DoneStatus::Completed);
     wait_for(
         || !core.chat_runtime.turn_in_flight(CHAT),
         "opening turn to end",
@@ -667,7 +734,7 @@ async fn an_acquired_edit_blocks_turn_end_and_commit_sends_the_new_text() {
     .await;
     assert!(!prompts.lock().unwrap().iter().any(|p| p == "old text"));
 
-    let _ = harness.finish.send(());
+    let _ = harness.finish.send(DoneStatus::Completed);
     core.shutdown().await;
 }
 
@@ -709,7 +776,7 @@ async fn concurrent_editors_get_exactly_one_lease() {
         1
     );
 
-    let _ = harness.finish.send(());
+    let _ = harness.finish.send(DoneStatus::Completed);
     core.shutdown().await;
 }
 
@@ -798,7 +865,7 @@ async fn composer_edit_commits_attachments_in_place_and_cancel_preserves_them() 
     };
     assert_eq!(attachments, paths);
     assert_eq!(queue_texts(&core), vec!["before", "revised", "after"]);
-    let _ = harness.finish.send(());
+    let _ = harness.finish.send(DoneStatus::Completed);
     core.shutdown().await;
 }
 
@@ -839,6 +906,6 @@ async fn a_send_during_a_mid_turn_steerable_turn_steers_it_immediately() {
     assert!(queue_texts(&core).is_empty());
     assert_eq!(user_messages(&core), vec!["opening", "steer me"]);
     assert_eq!(harness.requests.lock().unwrap().len(), 1);
-    let _ = harness.finish.send(());
+    let _ = harness.finish.send(DoneStatus::Completed);
     core.shutdown().await;
 }

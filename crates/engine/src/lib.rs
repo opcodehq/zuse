@@ -258,6 +258,8 @@ pub struct EngineCore {
     pub uploads: Uploads,
     visuals: visuals::Visuals,
     simulators: zuse_simulator::Simulators,
+    /// Set on cloud computers: phones use the runtime credential, never a sign-in.
+    runtime_phones: std::sync::atomic::AtomicBool,
     pub agent_accounts: AgentAccounts,
     pub harness_updates: harness_updates::HarnessUpdateCoordinator,
     pub device_id: String,
@@ -899,6 +901,7 @@ impl EngineCore {
             spaces_sync,
             uploads,
             visuals: visuals::Visuals::default(),
+            runtime_phones: std::sync::atomic::AtomicBool::new(false),
             simulators: zuse_simulator::Simulators::managed(
                 profile.store_root().join("simulator-tools"),
             ),
@@ -938,6 +941,10 @@ impl EngineCore {
 
     /// Attach the auth service (before building the RPC service / relays).
     pub fn set_auth(&self, auth: Auth) {
+        self.use_account_phones(
+            cloud::identity::CloudIdentity::workspace(auth.clone())
+                .with_account(Some(self.account.clone())),
+        );
         self.automations.set_cloud_identity(
             cloud::identity::CloudIdentity::workspace(auth.clone())
                 .with_account(Some(self.account.clone())),
@@ -2151,5 +2158,6 @@ fn replace_empty_device_id(temp_path: &Path, path: &Path) -> std::io::Result<()>
 }
 
 pub mod cloud;
+pub mod cloud_phones;
 pub mod cloud_ssh;
 pub mod computer_bridge;

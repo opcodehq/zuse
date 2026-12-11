@@ -2,7 +2,7 @@
 title: "Parallel agents, without collisions"
 description: "How to run several AI coding agents on one repository without collisions: a worktree per task, shared checkouts only for review, one integrator, and how Zuse sets this up for Claude Code, Codex and other agents."
 date: "2026-09-17"
-updated: "2026-12-10"
+updated: "2026-12-11"
 category: "Guide"
 related: ["run-multiple-claude-code-agents-in-parallel", "git-worktrees-for-every-chat", "clean-up-agent-worktrees"]
 timeToRead: "5 min read"
@@ -17,11 +17,13 @@ faq:
     a: "Only when the second agent reviews work that is already on disk. In Zuse, conversation tabs inside one chat share that chat's checkout, so open a second tab for a read-only review and start a separate chat for independent work."
   - q: "Do worktrees prevent merge conflicts between agents?"
     a: "No. They stop agents from overwriting each other while they work, not from making changes that conflict when merged. Assign one integrator, merge one branch at a time, and run the full checks after each merge."
+  - q: "How do I run Claude Code and Codex on the same repository at once in Zuse?"
+    a: "Start a chat for each task with Worktree selected on the composer's workspace chip, then pick Claude Code in one chat and Codex in the other from the model picker. Each runs from your own installed CLI and login, on its own checkout and branch."
   - q: "Which agents can run in parallel in Zuse?"
     a: "Any of its built-in providers, including Claude Code, Codex, Cursor, OpenCode and Grok, plus ACP agents such as Gemini CLI. Each runs from your own installed CLI and login, and different chats can use different agents on the same repository."
 ---
 
-**Short answer:** run each independent task in its own Git worktree, let agents share a checkout only for review, and make one person or chat responsible for integrating the results. [Zuse](/), an open-source desktop app for Claude Code, Codex and other coding agents, builds this in: every chat can get its own worktree and branch, tabs inside a chat share its checkout for review, and a setup action can prepare each new worktree. The rest of this guide is the workflow, whichever tool you use. For the problems that come with it (usage limits, ports, databases, `.env` files), see [how to run multiple Claude Code agents in parallel](/blog/run-multiple-claude-code-agents-in-parallel).
+**Short answer:** run each independent task in its own Git worktree, let agents share a checkout only for review, and make one person or chat responsible for integrating the results. [Zuse](/), an open-source desktop app for Claude Code, Codex and other coding agents, builds this in: every chat can get its own worktree and branch, tabs inside a chat share its checkout for review, and a setup action can prepare each new worktree. The rest of this guide is the workflow, whichever tool you use. For the problems that come with it (usage limits, ports, databases, `.env` files), see [how to run multiple Claude Code agents in parallel](/blog/run-multiple-claude-code-agents-in-parallel). If you only want the summary of how Zuse handles it, see [running coding agents in parallel](/product/parallel-agents).
 
 
 Two coding agents can work at the same time and still leave you with one tangled change. The useful unit of parallel work is not the number of chat windows. It is a task with a clear checkout, a clear owner, and a result you can review.
@@ -44,9 +46,11 @@ git status --short
 
 The paths and branch names should differ. A change in one chat should not appear in the other chat's Changes view. These small checks are cheaper than discovering shared edits after both agents finish.
 
+In Zuse this is the **Worktree** choice on the composer's workspace chip. Every chat you start with it gets its own checkout and branch, so a Claude Code chat and a Codex chat can work on the same repository at the same time. **Local** uses your main folder instead, so pick it only when one agent is working there.
+
 ## Shared tabs are useful for review
 
-Tabs inside one chat deliberately share files. That is useful when a second agent needs to inspect the implementation already on disk. It also means two tabs can edit the same file.
+Tabs inside one chat deliberately share files. That is useful when a second agent needs to inspect the implementation already on disk. It also means two tabs can edit the same file. In Zuse, the **+** beside the conversation tabs opens another conversation in the chat's checkout, with its own history and agent session.
 
 Ask the second agent to review without editing until the implementation is ready. Give it a concrete question: does the parser reject the invalid input without changing how valid input behaves? A review question produces more useful evidence than a broad request to make the code better.
 
@@ -54,7 +58,7 @@ Ask the second agent to review without editing until the implementation is ready
 
 Worktree isolation prevents accidental file sharing. It does not prove that two independently correct changes work together. Both tasks may alter a shared API, depend on incompatible assumptions, or introduce tests that conflict during integration.
 
-Keep one chat responsible for the combined result. Have each task report its changed files, checks run, and unresolved questions. Review the combined diff and run the checks that cross task boundaries before preparing a pull request.
+Keep one chat responsible for the combined result. Have each task report its changed files, checks run, and unresolved questions. Review the combined diff and run the checks that cross task boundaries before preparing a pull request. In Zuse, each chat's **Diff** shows only that chat's changes, so you can review every task on its own before you combine them.
 
 ## A prompt you can reuse
 
@@ -62,7 +66,7 @@ Keep one chat responsible for the combined result. Have each task report its cha
 
 The constraint is simple: independent tasks get independent checkouts; shared review gets a shared checkout with clear editing responsibility.
 
-## How Zuse sets this up
+## How to set this up in Zuse
 
 In Zuse, the boundaries above map to things you pick in the app ([parallel worktrees guide](https://docs.zuse.sh/how-to/local-parallel-worktrees)):
 

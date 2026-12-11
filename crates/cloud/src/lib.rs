@@ -43,6 +43,7 @@ pub mod certification;
 pub mod objects;
 pub mod transcript;
 
+pub mod phones;
 pub mod projects;
 pub mod provider_connections;
 
@@ -55,5 +56,3 @@ pub mod inference;
 pub mod hosted_browser;
 pub mod plugins;
 pub mod slack;
-
-pub mod publications;

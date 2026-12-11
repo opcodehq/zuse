@@ -37,6 +37,11 @@ pub struct PlanStep {
 }
 #[async_trait]
 pub trait NativeCallbacks: Send + Sync {
+    /// Return an immutable image snapshot explicitly attached to this conversation.
+    /// Implementations must never open an arbitrary model-supplied path here.
+    fn attached_image(&self, _path: &str) -> Option<Image> {
+        None
+    }
     fn approvals(&self) -> bool {
         false
     }
@@ -225,18 +230,29 @@ impl NativeTools {
         context: ToolContext,
         lease: Lease,
     ) -> Result<ToolOutput, Error> {
+        // Only read_image can use the host's exact attachment capability. Other
+        // file tools retain checkout containment, even for an attached path.
+        let attached_image = if name == "read_image" {
+            self.callbacks
+                .as_ref()
+                .and_then(|callbacks| callbacks.attached_image(text(&input, "path")))
+        } else {
+            None
+        };
         let path = if let Some(path) = input
             .get("path")
             .or_else(|| input.get("cwd"))
             .and_then(Value::as_str)
         {
             let path = path.to_owned();
-            Some(
+            Some(if attached_image.is_some() {
+                PathBuf::from(path)
+            } else {
                 self.filesystem(lease.clone(), context.cancel.clone(), move |files| {
                     files.resolve(&path)
                 })
-                .await?,
-            )
+                .await?
+            })
         } else {
             None
         };
@@ -406,6 +422,19 @@ impl NativeTools {
                 self.bounded(value, lease, context.cancel).await
             }
             "read_image" => {
+                if let Some(image) = attached_image {
+                    return Ok(ToolOutput::Content {
+                        r#type: "content".into(),
+                        value: vec![ImageContent {
+                            r#type: "file".into(),
+                            media_type: image.media_type,
+                            data: ImageData {
+                                r#type: "data".into(),
+                                data: image.data,
+                            },
+                        }],
+                    });
+                }
                 let path = path.unwrap();
                 self.filesystem(lease, context.cancel, move |files| {
                     let data = files.read(&path, false)?;

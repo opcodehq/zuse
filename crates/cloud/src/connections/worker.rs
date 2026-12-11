@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, BufReader},
     sync::mpsc,
 };
 
@@ -89,6 +89,33 @@ async fn next_code(
         None => std::future::pending().await,
     }
 }
+/// Writes to the driver's stdin with a plain blocking write, off the async
+/// threads. An async pipe write can stall for good: after a partial write the
+/// runtime waits for a writable edge, but Linux only wakes a pipe writer when
+/// the pipe had been full. A request carrying a stored credential (over 8 KB)
+/// hit that, and device sign-in never got its code.
+async fn write_to_driver(
+    file: std::fs::File,
+    bytes: Zeroizing<Vec<u8>>,
+) -> Result<std::fs::File, &'static str> {
+    tokio::task::spawn_blocking(move || {
+        use std::io::Write;
+        let mut file = file;
+        file.write_all(&bytes)?;
+        file.flush()?;
+        Ok::<_, std::io::Error>(file)
+    })
+    .await
+    .map_err(|_| "auth_driver_unavailable")?
+    .map_err(|_| "auth_driver_unavailable")
+}
+/// The driver failed before its request was written: no scratch folder, no
+/// process, or no stdin pipe. Nothing, the refresh token included, has left
+/// this process yet, so a refresh that fails this way is safe to try again.
+/// Every later failure (the write itself, the driver's reply, a timeout) may
+/// come after the driver read the request and handed the refresh token to the
+/// provider, and keeps its own code.
+pub const AUTH_DRIVER_NOT_STARTED: &str = "auth_driver_not_started";
 pub struct VerifiedConnection {
     pub credential: Zeroizing<String>,
     pub account_label: Option<String>,
@@ -290,7 +317,7 @@ impl AuthDriver for CommandDriver {
             Some(parent) => SignInScratch::create_in(parent),
             None => SignInScratch::create(),
         }
-        .map_err(|_| "auth_driver_unavailable")?;
+        .map_err(|_| AUTH_DRIVER_NOT_STARTED)?;
         let interactive = job.method == "google-sign-in" && !job.refresh;
         let mut command = tokio::process::Command::new("/usr/bin/python3");
         command
@@ -326,7 +353,7 @@ impl AuthDriver for CommandDriver {
             use std::os::unix::process::CommandExt;
             command.as_std_mut().process_group(0);
         }
-        let mut child = command.spawn().map_err(|_| "auth_tool_unavailable")?;
+        let mut child = command.spawn().map_err(|_| AUTH_DRIVER_NOT_STARTED)?;
         let mut group = ProcessGroup {
             id: child.id(),
             finished: false,
@@ -344,23 +371,19 @@ impl AuthDriver for CommandDriver {
         } else {
             json!({"agent":job.agent,"method":job.method,"secret":job.secret.as_str(),"timeoutSeconds":job.timeout_seconds})
         };
-        let input = Zeroizing::new(request.to_string() + "\n");
-        let mut stdin = child.stdin.take().ok_or("auth_driver_unavailable")?;
-        stdin
-            .write_all(input.as_bytes())
-            .await
-            .map_err(|_| "auth_driver_unavailable")?;
+        let input = Zeroizing::new((request.to_string() + "\n").into_bytes());
+        let stdin = child.stdin.take().ok_or(AUTH_DRIVER_NOT_STARTED)?;
+        let stdin =
+            std::fs::File::from(stdin.into_owned_fd().map_err(|_| AUTH_DRIVER_NOT_STARTED)?);
+        let stdin = tokio::time::timeout(
+            Duration::from_secs(job.timeout_seconds + 5),
+            write_to_driver(stdin, input),
+        )
+        .await
+        .map_err(|_| "auth_operation_timeout")??;
         // A Google sign-in keeps stdin open for the code the user pastes.
-        let mut stdin = if interactive {
-            stdin.flush().await.map_err(|_| "auth_driver_unavailable")?;
-            Some(stdin)
-        } else {
-            stdin
-                .shutdown()
-                .await
-                .map_err(|_| "auth_driver_unavailable")?;
-            None
-        };
+        // Everyone else closes it, so the driver sees the end of its input.
+        let mut stdin = interactive.then_some(stdin);
         let mut codes = if interactive { job.codes.take() } else { None };
         let stdout = child.stdout.take().ok_or("auth_driver_unavailable")?;
         let mut lines = BufReader::new(stdout.take(262144)).lines();
@@ -370,10 +393,9 @@ impl AuthDriver for CommandDriver {
                 let line = tokio::select! {
                     line = lines.next_line() => line.map_err(|_| "auth_driver_unavailable")?,
                     Some(code) = next_code(&mut codes) => {
-                        let writer = stdin.as_mut().ok_or("auth_driver_unavailable")?;
-                        let message = Zeroizing::new(json!({"event":"authorization-code","code":code.as_str()}).to_string() + "\n");
-                        writer.write_all(message.as_bytes()).await.map_err(|_| "auth_driver_unavailable")?;
-                        writer.flush().await.map_err(|_| "auth_driver_unavailable")?;
+                        let writer = stdin.take().ok_or("auth_driver_unavailable")?;
+                        let message = Zeroizing::new((json!({"event":"authorization-code","code":code.as_str()}).to_string() + "\n").into_bytes());
+                        stdin = Some(write_to_driver(writer, message).await?);
                         continue;
                     }
                 };
@@ -729,3 +751,36 @@ mod reauth_tests;
 #[cfg(test)]
 #[path = "worker_google_tests.rs"]
 mod google_tests;
+
+#[cfg(test)]
+mod driver_input_tests {
+    use super::*;
+
+    /// A request far larger than a pipe's buffer reaches a driver that starts
+    /// reading late, in full, and closing the input ends it.
+    #[tokio::test]
+    async fn a_request_larger_than_the_pipe_reaches_a_slow_driver_in_full() {
+        let mut child = tokio::process::Command::new("/usr/bin/python3")
+            .args([
+                "-c",
+                "import sys,time; time.sleep(0.3); print(len(sys.stdin.buffer.read()))",
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let stdin = std::fs::File::from(child.stdin.take().unwrap().into_owned_fd().unwrap());
+        let request = Zeroizing::new(vec![b'x'; 300_000]);
+        let stdin = tokio::time::timeout(Duration::from_secs(10), write_to_driver(stdin, request))
+            .await
+            .expect("the write finishes")
+            .unwrap();
+        drop(stdin);
+        let output = tokio::time::timeout(Duration::from_secs(10), child.wait_with_output())
+            .await
+            .expect("the driver sees the end of its input")
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "300000");
+    }
+}

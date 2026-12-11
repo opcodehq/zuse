@@ -27,7 +27,7 @@ use std::{
 };
 use tokio::sync::{Semaphore, mpsc};
 use zeroize::Zeroizing;
-pub const MIGRATION: &str = include_str!("../../migrations/0087_managed_inference.sql");
+pub const MIGRATION: &str = include_str!("../../migrations/0089_managed_inference.sql");
 pub const BODY_LIMIT: usize = 2 * 1024 * 1024;
 
 struct AdmittedRequest {
