@@ -19,12 +19,32 @@
 
 ### Fixed
 
+- Phones connect to your computer again over Wi-Fi and Tailscale. Since team workspaces, the computer refused every request and attachment from the iPhone and Android apps. Existing app versions work once the computer is updated.
 - Desktop: the agent-updates card draws above the conversation again instead of underneath it, so chat bubbles, dividers and the scroll rail no longer show through it and it no longer looks faded.
 - Desktop: Claude `MultiEdit` and `NotebookEdit` calls show as edits of their file, with a diff for MultiEdit, instead of a generic tool row.
 - Desktop: clicking a subagent in a cloud chat (its spawn chip or the composer's background-work tray) opens its conversation in the right pane again, read from the cloud computer.
 - Devin chats no longer show a stray "Waiting for 1 subagent" from the lead's own usage updates, and sidekick chips settle before the turn ends.
 - A steered Devin turn no longer leaves the running command's chip stuck before the steer.
 - Devin retries reopening a conversation another process still holds for about five seconds before starting a fresh session; if it stays locked, the new session starts without the earlier context.
+
+## 0.28.0-preview.4 - 2026-12-11
+
+### Added
+
+- Bring in your chats from Pi, alongside the other agents' history.
+
+### Changed
+
+- Zuse opens straight away. Agent version checks run after the window is up instead of before it.
+- Cloud computers stay awake while the agent has background work running, such as subagents or long commands, even when no turn is active.
+- Local agents use this computer's own logins again, whichever Zuse account or workspace you're signed into. There are no ownership checks or Import button, and logins saved per account are carried over. If you connected ChatGPT or SuperGrok for the built-in agent on a preview build, reconnect it once.
+- The settings computer picker sits in the page title row.
+- The chat top bar no longer shows the Earlier chats clock or the computer name.
+
+### Fixed
+
+- Providers shows signed-in agents as signed in.
+- Cloud computers on older runtimes update in place instead of staying pinned, and a stuck repair no longer blocks Restart.
 
 ## 0.28.0-preview.3 - 2026-12-10
 

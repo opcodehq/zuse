@@ -167,6 +167,7 @@ impl NativeRuntimeHost {
         runtime: EngineRuntime,
         scope: fn(&Auth) -> WorkspaceScope,
     ) -> anyhow::Result<Arc<Self>> {
+        let mut boot = crate::boot_timing::BootPhases::start("runtime host");
         let key = runtime
             .core
             .desktop_import_profile
@@ -188,6 +189,7 @@ impl NativeRuntimeHost {
                 });
         account.join_runtime_host();
         let profile = Self::serve_profile(runtime).await?;
+        boot.mark("serve_profile");
         let host = Arc::new(Self {
             config,
             auth,
@@ -211,7 +213,10 @@ impl NativeRuntimeHost {
         host.reconcile_actor()
             .await
             .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        boot.mark("reconcile_actor");
         host.install_profile_services(&key).await;
+        boot.mark("profile_services");
+        boot.finish();
         let weak = Arc::downgrade(&host);
         let mut changes = host.account.watch();
         tokio::spawn(async move {
@@ -304,24 +309,18 @@ impl NativeRuntimeHost {
                 .relay_access
                 .control()
                 .set_services(public.clone(), gateway);
-            runtime
-                .core
-                .managed_host
-                .control()
-                .restore_listener(&runtime.core.browser_access.control(), public.clone())
-                .await;
-            runtime
-                .core
-                .direct_access
-                .control()
-                .restore_on_startup(public.clone())
-                .await;
-            runtime
-                .core
-                .relay_access
-                .control()
-                .restore_on_startup(public)
-                .await;
+            // Saved network listeners come back in the background: restoring
+            // them runs Tailscale commands and binds ports, and the window
+            // waits on this host. Each owner refuses to start once closed.
+            let managed = runtime.core.managed_host.control();
+            let browser = runtime.core.browser_access.control();
+            let direct = runtime.core.direct_access.control();
+            let relay = runtime.core.relay_access.control();
+            tokio::spawn(async move {
+                managed.restore_listener(&browser, public.clone()).await;
+                direct.restore_on_startup(public.clone()).await;
+                relay.restore_on_startup(public).await;
+            });
             let weak = weak.clone();
             *runtime
                 .core
@@ -419,6 +418,9 @@ impl NativeRuntimeHost {
                 "Workspace changed. Reopen this workspace before continuing.".into(),
             ));
         }
+        if params["personal"] == true {
+            return self.select_personal().await;
+        }
         let organization = params["orgId"]
             .as_str()
             .or_else(|| params["organizationId"].as_str())
@@ -466,6 +468,63 @@ impl NativeRuntimeHost {
             binding: uuid::Uuid::new_v4().to_string(),
         };
         let reply = serde_json::json!({"ok":true,"restartRequired":false,"profileChanged":true,"orgId":organization,"profileId":profile_id(&foreground.key),"profileBinding":foreground.binding});
+        drop(foreground);
+        self.remember_binding().await;
+        RpcReply::value(&reply)
+    }
+    /// Leave the selected workspace for the signed-in person's Personal space:
+    /// the profile this build opens with no workspace selected. The caller
+    /// holds the selection lock.
+    async fn select_personal(&self) -> Result<RpcReply, RpcError> {
+        let user = self
+            .account
+            .status()
+            .user
+            .map(|user| user.id)
+            .ok_or_else(|| RpcError::Failed("Sign in to continue.".into()))?;
+        // Personal is whatever this build boots into without a workspace
+        // selected: the development profile on dev builds, else the local one.
+        let profile =
+            Engine::resolve_unselected_profile(&self.config, &self.auth, (self.scope)(&self.auth))
+                .map_err(|e| RpcError::Failed(format!("Could not open Personal: {e}")))?
+                .map(Ok)
+                .unwrap_or_else(|| EngineProfile::local(&self.config.data_dir))
+                .map_err(|e| RpcError::Failed(format!("Could not open Personal: {e}")))?;
+        let key = profile.store_root().to_string_lossy().into_owned();
+        self.discard_revoked_graph(&key).await;
+        if !self.profiles.lock().await.contains_key(&key) {
+            let runtime = Engine::assemble_runtime_shared(
+                &self.config,
+                self.auth.clone(),
+                profile,
+                self.lock.clone(),
+            )
+            .await
+            .map_err(|e| RpcError::Failed(format!("Could not open Personal: {e}")))?;
+            let profile = Self::serve_profile(runtime)
+                .await
+                .map_err(|e| RpcError::Failed(format!("Could not serve Personal: {e}")))?;
+            self.profiles.lock().await.insert(key.clone(), profile);
+            self.install_profile_services(&key).await;
+        }
+        // Clear the saved selection only once Personal is ready, so a failed
+        // switch leaves the current workspace selected and usable.
+        self.account
+            .clear_workspace_selection(&user)
+            .map_err(|e| RpcError::Failed(e.to_string()))?;
+        let mut foreground = self.foreground.lock().await;
+        if let Some(grant) = self.bindings.lock().await.get_mut(&foreground.binding) {
+            grant.created = std::time::Instant::now();
+        }
+        foreground.generation.cancel();
+        *foreground = Foreground {
+            key,
+            generation: CancellationToken::new(),
+            actor: Some(user),
+            selection: None,
+            binding: uuid::Uuid::new_v4().to_string(),
+        };
+        let reply = serde_json::json!({"ok":true,"restartRequired":false,"profileChanged":true,"orgId":null,"profileId":profile_id(&foreground.key),"profileBinding":foreground.binding});
         drop(foreground);
         self.remember_binding().await;
         RpcReply::value(&reply)
@@ -674,7 +733,10 @@ mod tests {
             core,
             host_relay: std::sync::Mutex::new(None),
         };
-        let host = NativeRuntimeHost::new(config, auth, runtime).await.unwrap();
+        let host =
+            NativeRuntimeHost::new_with_scope(config, auth, runtime, |_| WorkspaceScope::Local)
+                .await
+                .unwrap();
         let old_key = host.foreground.lock().await.key.clone();
         let actor_lifetime = account.session_cancellation();
         account
@@ -722,6 +784,24 @@ mod tests {
         assert_eq!(ownership.creator_membership_id, "membership-native-default");
         assert!(host.profiles.lock().await.contains_key(&old_key));
         assert!(!actor_lifetime.is_cancelled());
+
+        // Use Personal returns to the local profile and forgets the selection.
+        let reply = match host
+            .select(serde_json::json!({"personal":true}), None)
+            .await
+            .unwrap()
+        {
+            RpcReply::Value(value) => value,
+            _ => panic!("value"),
+        };
+        assert_eq!(reply["profileChanged"], true);
+        assert!(reply["orgId"].is_null());
+        let foreground = host.foreground.lock().await;
+        assert_eq!(foreground.key, old_key);
+        assert!(foreground.selection.is_none());
+        assert_eq!(foreground.actor.as_deref(), Some("alice"));
+        drop(foreground);
+        assert_eq!(account.selected_workspace(), None);
         host.shutdown().await;
     }
     struct Feed {
@@ -903,8 +983,16 @@ mod tests {
         assert!(
             host.handle(methods::WATCH_CHATS, serde_json::json!({}))
                 .await
-                .is_err()
+                .is_ok(),
+            "a client that predates bindings reaches the open workspace"
         );
+        let upload = serde_json::json!({"uploadId":"legacy-upload","seq":0,"data":"aGk="});
+        host.handle(methods::UPLOAD_CHUNK, upload.clone())
+            .await
+            .expect("a client that predates bindings can attach files");
+        let mut unknown = upload;
+        unknown["_zuseProfile"] = "unknown-workspace".into();
+        assert!(host.handle(methods::UPLOAD_CHUNK, unknown).await.is_err());
         assert!(
             host.handle(
                 methods::SELECT_ORG,

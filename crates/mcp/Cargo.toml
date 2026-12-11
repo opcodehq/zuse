@@ -26,5 +26,6 @@ zuse-ui-block.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+tokio-tungstenite.workspace = true
 zuse-visual.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

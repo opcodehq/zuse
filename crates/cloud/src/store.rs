@@ -634,10 +634,23 @@ impl Workspace {
         ] {
             out[to] = row[from].clone();
         }
+        // Why it slept, when the app explains it: a member's monthly limit,
+        // or background work that stopped showing progress or ran past its
+        // maximum (it no longer kept the computer awake).
         if matches!(row["state"].as_str(), Some("pausing" | "paused"))
-            && config["rustLifecycleOperation"]["reason"] == "member-limit"
+            && let Some(reason) =
+                config["rustLifecycleOperation"]["reason"]
+                    .as_str()
+                    .filter(|reason| {
+                        matches!(
+                            *reason,
+                            "member-limit"
+                                | crate::runtime::background_work::STALLED_REASON
+                                | crate::runtime::background_work::LIMIT_REASON
+                        )
+                    })
         {
-            out["pauseReason"] = json!("member-limit");
+            out["pauseReason"] = json!(reason);
         }
         // How the computer last woke: from memory, or restarted from disk.
         let wake = &config["rustLastWake"];

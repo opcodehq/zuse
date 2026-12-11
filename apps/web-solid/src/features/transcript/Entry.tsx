@@ -154,7 +154,7 @@ function ItemView(props: { item: Item; entry: SessionMessageEntry; ctx: EntryCon
           {(it) => <UiBlockNotice part={it().part} />}
         </Match>
         <Match when={props.item.kind === "input" && props.item}>
-          {(it) => <InputChip part={it().part} />}
+          {(it) => <InputChip part={it().part} answerTool={it().answerTool} />}
         </Match>
         <Match when={props.item.kind === "error" && props.item}>
           {(it) => <ErrorChip part={it().part} />}

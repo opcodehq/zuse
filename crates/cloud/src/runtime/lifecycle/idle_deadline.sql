@@ -4,7 +4,15 @@
 -- have no deadline; finishing one records activity, which moves its deadline
 -- at least a full idle timeout into the future. outcome-unknown is terminal
 -- and counts like any finished command: its last write starts the window.
-SELECT min(GREATEST(w.next_action_at, w.last_activity_at+$2, COALESCE(e.updated_at,0)+$2))::bigint
+-- Live background work holds the computer until its progress goes stale
+-- ($4 stall bound) or its stretch reaches the maximum ($5); each report
+-- moves that instant (background_work.rs). With the hold off ($4=0) the
+-- term is 0.
+SELECT min(GREATEST(w.next_action_at, w.last_activity_at+$2, COALESCE(e.updated_at,0)+$2,
+  CASE WHEN $4::bigint>0 AND COALESCE((w.request_config#>>'{rustBackgroundWork,tasks}')::bigint,0)>0
+    THEN LEAST(COALESCE((w.request_config#>>'{rustBackgroundWork,progressAt}')::bigint,0)+$4,
+               COALESCE((w.request_config#>>'{rustBackgroundWork,since}')::bigint,0)+$5)
+    ELSE 0 END))::bigint
 FROM api_cloud_workspaces w
 JOIN zuse_rust_control_owners o
   ON o.resource_kind='workspace' AND o.resource_id=w.workspace_id

@@ -114,6 +114,9 @@ pub struct TurnControl {
     /// OS pid of the runtime's agent process (0 until spawned), so the host
     /// can account its memory and stop it under memory pressure.
     agent_pid: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    /// Epoch ms the runtime last showed progress: an agent event the host
+    /// read, or a change in its background work. 0 before any.
+    activity_at: std::sync::Arc<std::sync::atomic::AtomicI64>,
 }
 /// One background task as a driver reports it; the host stamps its times.
 #[derive(Clone, Debug, PartialEq)]
@@ -274,8 +277,42 @@ impl TurnControl {
 
     /// Driver: how many background tasks the runtime currently holds.
     pub fn set_background(&self, tasks: usize) {
+        let before = self
+            .background
+            .swap(tasks, std::sync::atomic::Ordering::AcqRel);
+        if before != tasks {
+            self.note_activity();
+        }
+    }
+
+    /// Host and driver: the runtime just showed progress (an agent event, a
+    /// change in its background work).
+    pub fn note_activity(&self) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        self.activity_at
+            .fetch_max(now, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    /// Host: epoch ms of the last [`Self::note_activity`]; 0 before any.
+    pub fn activity_at(&self) -> i64 {
+        self.activity_at.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Host: how many pieces of background work the runtime holds now (the
+    /// larger of the driver's count and its live task list). 0 when none.
+    pub fn background_count(&self) -> usize {
+        let listed = self
+            .background_tasks
+            .records
+            .borrow()
+            .iter()
+            .filter(|record| record.ended.is_none())
+            .count();
         self.background
-            .store(tasks, std::sync::atomic::Ordering::Release);
+            .load(std::sync::atomic::Ordering::Acquire)
+            .max(listed)
     }
 
     /// Host: the runtime reports live background work, so retiring it now
@@ -300,7 +337,7 @@ impl TurnControl {
             .outcomes
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        self.background_tasks.records.send_if_modified(|records| {
+        let changed = self.background_tasks.records.send_if_modified(|records| {
             let before = records.clone();
             for record in records.iter_mut().filter(|r| r.ended.is_none()) {
                 if !live.iter().any(|task| task.id == record.task.id) {
@@ -338,6 +375,9 @@ impl TurnControl {
             });
             *records != before
         });
+        if changed {
+            self.note_activity();
+        }
     }
 
     /// Driver: how a task ended, as the runtime announced it. Applies when

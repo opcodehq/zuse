@@ -842,11 +842,30 @@ async fn run() -> Result<()> {
         }
     }
     let repository = async {
+    // A restart (Restart, a retained wake) of a computer whose checkout
+    // already finished has nothing to prepare: re-verifying GitHub there
+    // only lets a refused grant fail a healthy computer.
+    let mut already_prepared = false;
     if let Some(plan) = bootstrap.extra.get("rustRepositoryCheckout") {
         ensure!(
             repository_import_allowed || directory.join("rust-repository-ready.json").is_file(),
             "runtime_repository_import_required"
         );
+        let plan: zuse_cloud_runtime::repository::CheckoutPlan =
+            serde_json::from_value(plan.clone())?;
+        already_prepared = zuse_cloud_runtime::repository::already_prepared(
+            &directory, &checkout, &binding.workspace, &binding.incarnation, &plan,
+        );
+        if already_prepared {
+            // Idempotent; a no-op without an initial task (retained starts).
+            let source = zuse_cloud_runtime::repository::prepared_source(
+                &directory, &binding.workspace, &binding.incarnation,
+            )?;
+            report_preparation(&authority, &updates, &cancel, &directory,
+                PreparationStage::Repository, PreparationStepState::Completed, Some(source)).await?;
+        }
+    }
+    if let Some(plan) = bootstrap.extra.get("rustRepositoryCheckout").filter(|_| !already_prepared) {
         let plan: zuse_cloud_runtime::repository::CheckoutPlan =
             serde_json::from_value(plan.clone())?;
         let repository_progress = report_preparation(
@@ -918,7 +937,17 @@ async fn run() -> Result<()> {
         }
     }
     if let Some(auth) = &git_auth {
-        auth.configure_checkout(&checkout).await?;
+        match auth.configure_checkout(&checkout).await {
+            Ok(()) => {}
+            // Configured on its first start; git asks the helper for a fresh
+            // grant on use, so a refused grant now must not stop the computer.
+            // Only a fixed code: grant errors may carry URLs or bodies.
+            Err(_) if already_prepared => tracing::warn!(
+                code = "github_checkout_configure_deferred",
+                "Could not refresh the prepared checkout's Git sign-in; keeping the existing one"
+            ),
+            Err(error) => return Err(error),
+        }
     }
         Ok(())
     };

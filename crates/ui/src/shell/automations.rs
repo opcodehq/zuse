@@ -2077,6 +2077,31 @@ impl Shell {
             "editor" => {
                 self.open_automation_editor(triage.config.clone(), Some(triage.clone()), cx)
             }
+            "editor-cloud" | "editor-cloud-picker" => {
+                self.state.update(cx, |state, cx| {
+                    state.apply_cloud_account(serde_json::json!({"user":{"id":"automation-fixture"},"orgId":null}));
+                    state.apply_cloud_sidebar_catalog(
+                        &serde_json::json!({"accountId":"automation-fixture","organizationId":null,"ownerId":"automation-fixture","projects":[
+                            {"projectId":"fixture-zuse","displayName":"Zuse","repositoryIdentity":"github.com/opcodehq/zuse","defaultBranch":"main","canCreate":true},
+                            {"projectId":"fixture-docs","displayName":"Documentation","repositoryIdentity":"github.com/opcodehq/docs","defaultBranch":"main","canCreate":true}
+                        ]}),
+                        &serde_json::json!({"accountId":"automation-fixture","organizationId":null,"workspaces":[]}),
+                        cx,
+                    );
+                });
+                let mut config = self.default_automation_config(project_id.clone(), cx);
+                config.name = "Daily website review".into();
+                config.prompt = "Review the website and documentation. Report the top 5–10 improvements ranked by expected impact, with the page, concrete fix, and effort. Keep it short and skip anything already fine. Do not commit, push, merge, or deploy.".into();
+                self.open_automation_editor(config, None, cx);
+                self.set_automation_cloud(cx);
+                if variant == "editor-cloud-picker" {
+                    self.automations
+                        .selects
+                        .entry("automation-select-cloud-project".into())
+                        .or_default()
+                        .open(0);
+                }
+            }
             "editor-new" => {
                 let config = self.default_automation_config(project_id.clone(), cx);
                 self.open_automation_editor(config, None, cx);

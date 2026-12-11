@@ -2746,6 +2746,9 @@ pub struct Shell {
     /// connection and data. The UI (the chat in front, tabs, panels) is this
     /// shell's and its chat area's alone.
     computers: crate::computers::Computers,
+    /// A team workspace is in front on this computer. Paired computers belong
+    /// to Personal, so the sidebar lists only this computer's workspace rows.
+    team_workspace_foreground: bool,
     local_computer_collapsed: bool,
     update_restart: Option<update_restart::RestartPlan>,
     update_restart_task: Option<Task<()>>,
@@ -3815,6 +3818,7 @@ impl Shell {
             row_computer_names: Default::default(),
             sidebar_undoing: false,
             computers: crate::computers::Computers::new(state.clone()),
+            team_workspace_foreground: false,
             local_computer_collapsed: false,
             boot,
             data_dir,
@@ -4103,7 +4107,11 @@ impl Shell {
         }
         let next_sync_flow = {
             let state = state.read(cx);
-            sync_flow_after_auth(self.sync_flow, state.workspace_scope, state.auth.as_ref())
+            sync_flow_after_auth(
+                self.sync_flow,
+                state.account_workspace_scope(),
+                state.auth.as_ref(),
+            )
         };
         if next_sync_flow != self.sync_flow {
             self.sync_flow = next_sync_flow;
@@ -7440,7 +7448,12 @@ impl Shell {
         // Plugins or Remote access in a local-only build; the Cloud computer
         // group without a subscription) lands on Billing or General instead
         // of an unreachable tab.
-        let section = section.reopenable(self.state.read(cx).cloud_access());
+        let access = self.state.read(cx).cloud_access();
+        let section = if self.workspace_setup_reachable(section, access) {
+            section
+        } else {
+            section.reopenable(access)
+        };
         self.command_palette = None;
         if section == SettingsSection::Devices {
             if let Some(page) = &self.devices_page {
@@ -8932,7 +8945,7 @@ impl ChatSurface {
 impl Shell {
     fn request_sign_out(&mut self, cx: &mut Context<Self>) {
         self.close_user_menu(cx);
-        if self.state.read(cx).workspace_scope != Some(WorkspaceScope::Synced) {
+        if self.state.read(cx).account_workspace_scope() != Some(WorkspaceScope::Synced) {
             return;
         }
         self.sync_flow = SyncFlow::SignOutConfirm;
@@ -8958,6 +8971,9 @@ impl Shell {
         let ipc_port = self.boot.ipc_port;
         let data_dir = self.data_dir.clone();
         let shutdown_dir = data_dir.clone();
+        // The workspace runtime host keeps serving every profile; the next
+        // bootstrap attaches to whichever profile the new identity selects.
+        let host = self.state.read(cx).has_workspace_runtime_host();
         let transition = Tokio::spawn(cx, async move {
             if sign_out {
                 engine
@@ -8965,6 +8981,9 @@ impl Shell {
                     .call(methods::SIGN_OUT, serde_json::json!({}))
                     .await
                     .map_err(|error| format!("Sign out failed: {error}"))?;
+            }
+            if host {
+                return Ok(());
             }
             stop_synced_runtime(engine, ipc_port, &shutdown_dir).await
         });
@@ -13481,7 +13500,10 @@ impl Shell {
     ) -> AnyElement {
         let theme = &theme.for_popup();
         let open = self.user_menu.is_open();
-        let action = account_menu_action(self.state.read(cx).workspace_scope, self.sync_flow);
+        let action = account_menu_action(
+            self.state.read(cx).account_workspace_scope(),
+            self.sync_flow,
+        );
         // The profile pill hugs avatar + name (shrinking so long names fade
         // out); the gap between it and the settings button is not interactive.
         let initial: SharedString = user_line
@@ -14856,6 +14878,9 @@ impl Shell {
 
     /// The window's own page in the main column: everything but a chat.
     fn render_route_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(gate) = self.render_workspace_setup_gate(cx) {
+            return gate;
+        }
         if matches!(self.route, Route::Zapper) {
             return self.render_zapper_page(window, cx);
         }
@@ -17881,7 +17906,7 @@ impl Render for Shell {
         let (frost, text, font) = (theme.glass(), theme.text, theme.font_sans.clone());
         let (workspace_scope, auth) = {
             let state = self.state.read(cx);
-            (state.workspace_scope, state.auth.clone())
+            (state.account_workspace_scope(), state.auth.clone())
         };
         self.sync_flow = sync_flow_after_auth(self.sync_flow, workspace_scope, auth.as_ref());
         let restart_required = self.sync_flow == SyncFlow::SignedOutRestartRequired;
@@ -18565,7 +18590,19 @@ impl Render for Shell {
                 // pane; the window's own pages sit in the same card. No inset
                 // cards (user request): the conversation column sits flush
                 // and unbordered, the transcript directly on the frost glass.
-                let content: AnyElement = if on_chat {
+                let gate = if on_chat {
+                    self.render_workspace_setup_gate(cx)
+                } else {
+                    None
+                };
+                let content: AnyElement = if let Some(gate) = gate {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(gate)
+                        .into_any_element()
+                } else if on_chat {
                     div()
                         .flex_1()
                         .min_w_0()
@@ -19318,7 +19355,7 @@ impl Shell {
     ) {
         self.shortcuts_panel_open = false;
         self.chat(cx)
-            .transcript
+            .transcript()
             .clone()
             .update(cx, |t, cx| t.close_find(cx));
         match kind {
@@ -19338,7 +19375,7 @@ impl Shell {
             "shortcuts" => self.shortcuts_panel_open = true,
             _ => self
                 .chat(cx)
-                .composer
+                .composer()
                 .clone()
                 .update(cx, |c, cx| c.fixture_editing_visual(kind, window, cx)),
         }
@@ -19478,6 +19515,10 @@ impl ChatSurface {
 
 #[cfg(feature = "browser-fixture")]
 impl Shell {
+    pub fn fixture_open_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.fixture_open_model_picker(window, cx));
+    }
+
     /// Opens a composer menu (review routes `<page>/access-menu`,
     /// `<page>/device-menu`, `<page>/project-menu`) or Cmd+K
     /// (`<page>/palette-menu`); `new/…` starts on the new-chat canvas.
@@ -19553,7 +19594,7 @@ impl Shell {
             self.set_surfaces_open(false, cx);
             self.fixture_seed_transcript(true, cx);
             self.chat(cx)
-                .transcript
+                .transcript()
                 .clone()
                 .update(cx, |transcript, cx| transcript.fixture_open_outline(cx));
         }
@@ -19851,13 +19892,13 @@ impl Shell {
                 self.fixture_seed_transcript(false, cx);
             }
             self.chat(cx)
-                .composer
+                .composer()
                 .clone()
                 .update(cx, |composer, cx| composer.fixture_seed_trays(kind, cx));
             // `tray-queue` also shows the jump-to-latest pill above the tray.
             if kind == "queue" {
                 self.chat(cx)
-                    .transcript
+                    .transcript()
                     .clone()
                     .update(cx, |transcript, cx| transcript.fixture_show_jump_button(cx));
             }
@@ -19884,7 +19925,7 @@ impl Shell {
             self.fixture_reset_panels(cx);
             self.set_surfaces_open(false, cx);
             self.chat(cx)
-                .transcript
+                .transcript()
                 .clone()
                 .update(cx, |transcript, cx| {
                     transcript.fixture_image_generation(status, cx)
@@ -20034,7 +20075,7 @@ impl Shell {
             // `:transcript-fork` opens the Fork menu on the hovered reply.
             if variant == "transcript-fork" {
                 self.chat(cx)
-                    .transcript
+                    .transcript()
                     .clone()
                     .update(cx, |transcript, cx| transcript.fixture_fork_menu("a1", cx));
             }

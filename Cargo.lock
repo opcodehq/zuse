@@ -15020,6 +15020,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unicode-segmentation",
+ "url",
  "uuid",
  "windows-sys 0.61.2",
  "zeroize",
@@ -15149,6 +15150,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tokio-tungstenite 0.24.0",
  "tracing",
  "uuid",
  "zuse-doc",
@@ -15349,7 +15351,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-revyl"
-version = "0.27.19"
+version = "0.28.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -15403,6 +15405,7 @@ dependencies = [
  "tokio-util",
  "tower",
  "tower-http",
+ "url",
  "uuid",
  "zuse-protocol",
  "zuse-remote",

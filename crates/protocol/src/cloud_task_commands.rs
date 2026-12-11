@@ -17,6 +17,23 @@ pub const MODE: &str = "server-admitted-v2";
 /// [`FailureClass`]: crate::failure_class::FailureClass
 pub const LIVENESS_CAPABILITY: &str = "rust-turn-liveness-v1";
 pub const TURN_HEARTBEAT_MS: i64 = 60_000;
+/// While its agent holds live background work (background subagents and
+/// tasks, background shells the agent tracks) and no turn runs, the computer
+/// reports a [`BackgroundWork`] about every [`TURN_HEARTBEAT_MS`], and once
+/// more with `tasks: 0` when that work ends. The server keeps the computer
+/// awake while the work is live and shows progress, within a bound (see the
+/// server's `background_work` module).
+pub const BACKGROUND_WORK_PATH: [&str; 2] = ["runtime", "background-work"];
+/// One background work report. `quiet_ms` is how long ago the agent last
+/// showed progress (any agent event or a change in its background tasks),
+/// measured on the computer, so the server never compares two clocks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BackgroundWork {
+    pub storage_incarnation_id: String,
+    pub tasks: u32,
+    pub quiet_ms: i64,
+}
 /// Why a conversation's queued messages wait (its `queueError`): Stop paused
 /// the queue (Resume sends them), an earlier message's outcome is unknown
 /// (Retry or Discard it), or the computer is asleep (they send on its wake).

@@ -601,13 +601,16 @@ impl HarnessUpdateCoordinator {
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
+        // No installed probes here: this runs while the engine assembles and
+        // the window waits on it. Resolving agent CLIs waits on the login
+        // shell and runs `--version` on every duplicate install, which took
+        // seconds on a Mac (2026-12-10). Every monitored row starts Checking;
+        // the worker's first pass settles missing or disabled agents Dormant.
         let order: Vec<_> = registry
-            .descriptors()
+            .registered()
             .into_iter()
-            .filter(|descriptor| descriptor.id != HarnessId::Mock)
-            .map(|descriptor| descriptor.id)
+            .filter(|id| *id != HarnessId::Mock)
             .collect();
-        let enabled = registry.enabled_set();
         let statuses: HashMap<_, _> = order
             .iter()
             .copied()
@@ -617,7 +620,7 @@ impl HarnessUpdateCoordinator {
                     .get(&harness)
                     .copied()
                     .unwrap_or_else(|| default_update_policy(harness));
-                let phase = if enabled.contains(&harness) && policy != HarnessUpdatePolicy::Off {
+                let phase = if policy != HarnessUpdatePolicy::Off {
                     HarnessUpdatePhase::Checking
                 } else {
                     HarnessUpdatePhase::Dormant
@@ -722,7 +725,12 @@ impl HarnessUpdateCoordinator {
     }
 
     pub async fn check_all(&self) -> Vec<HarnessUpdateStatus> {
-        let enabled = self.inner.registry.enabled_set();
+        // Installed probes block (login shell, `--version` runs): keep them
+        // off the async workers.
+        let registry = self.inner.registry.clone();
+        let enabled = tokio::task::spawn_blocking(move || registry.enabled_set())
+            .await
+            .unwrap_or_default();
         // Disabled rows remain visible in Settings but never spawn a probe.
         for id in &self.inner.order {
             let policy = self.policy(*id);
@@ -2932,6 +2940,39 @@ mod tests {
         let release = write_codex_release(&root, "2.0.0", "fixture-target");
         assert!(validate_codex_package(&release, "2.0.1", "fixture-target").is_err());
         assert!(validate_codex_package(&release, "2.0.0", "other-target").is_err());
+    }
+
+    /// The coordinator is built while the engine assembles and the window
+    /// waits. It must not resolve agent CLIs (login shell, `--version` runs).
+    #[test]
+    fn construction_never_probes_installed_agents() {
+        let temp = tempfile::tempdir().unwrap();
+        let registry = Arc::new(HarnessRegistry::new());
+        let probes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = probes.clone();
+        registry.register_lazy(
+            crate::registry::HarnessDescriptor {
+                id: HarnessId::Codex,
+                name: "Codex".into(),
+                supports_steering: true,
+                steering_mode: SteeringMode::StepBoundary,
+                reasoning_levels: vec![],
+                installed: true,
+                can_install: false,
+                enabled: None,
+                signed_in: None,
+                claude_default: false,
+            },
+            Box::new(move || {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                true
+            }),
+            Box::new(|| Err(HarnessError::NotInstalled("test".into()))),
+        );
+        let coordinator = super::HarnessUpdateCoordinator::new(temp.path(), registry);
+        assert_eq!(probes.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let row = coordinator.status(HarnessId::Codex);
+        assert_eq!(row.phase, HarnessUpdatePhase::Checking);
     }
 
     #[tokio::test]
