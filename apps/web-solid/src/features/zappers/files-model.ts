@@ -90,7 +90,7 @@ export function visibleRows(nodes: readonly TreeNode[], expanded: ReadonlySet<st
 export function filesUnder(files: readonly ZapperFile[], folder: string): ZapperFileVersion[] {
   return latestFiles(files)
     .filter((file) => file.path.startsWith(folder + "/"))
-    .map((file) => ({ path: file.path, version: file.version }))
+    .map((file) => ({ path: file.path, version: file.version, ...(file.itemId ? { itemId: file.itemId } : {}) }))
     .sort((a, b) => a.path.localeCompare(b.path));
 }
 

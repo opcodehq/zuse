@@ -307,6 +307,8 @@ mod tests {
             "zapper_folders",
             "zapper_file_deletions",
             "zapper_remote_threads",
+            "zapper_remote_reports",
+            "zapper_rpc_repairs",
         ];
         assert_eq!(
             tables

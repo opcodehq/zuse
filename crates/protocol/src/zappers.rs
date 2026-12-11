@@ -270,6 +270,10 @@ pub struct Zapper {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ZapperFile {
+    /// Stable Drive identity. Local files omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub item_id: Option<String>,
     pub path: String,
     pub version: u32,
     pub content: String,
@@ -296,6 +300,10 @@ pub const RESERVED_FILES: [&str; 5] = [
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ZapperFileVersion {
+    /// Stable Drive identity. Local files omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub item_id: Option<String>,
     pub path: String,
     pub version: u32,
 }

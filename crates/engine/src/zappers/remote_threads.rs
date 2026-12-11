@@ -32,7 +32,8 @@ pub trait RemoteThreads: Send + Sync {
 
 pub(super) fn create_tables(db: &Connection) -> Result<()> {
     db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS zapper_remote_threads(chat TEXT PRIMARY KEY, zapper TEXT NOT NULL, workspace TEXT NOT NULL, session TEXT NOT NULL);",
+        "CREATE TABLE IF NOT EXISTS zapper_remote_threads(chat TEXT PRIMARY KEY, zapper TEXT NOT NULL, workspace TEXT NOT NULL, session TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS zapper_remote_reports(id TEXT PRIMARY KEY,zapper TEXT NOT NULL,sender TEXT NOT NULL,body TEXT NOT NULL);",
     )?;
     Ok(())
 }
@@ -182,22 +183,98 @@ impl Zappers {
         sender: &zuse_protocol::presentation::zapper_message::ZapperSender,
         body: &str,
     ) -> Result<Option<String>> {
-        let Some(remote) = self.remote_threads() else {
+        if self.remote_threads().is_none() {
             return Ok(None);
-        };
+        }
         if !sender.activity || !zapper.workers.iter().any(|w| w.chat_id == sender.chat_id) {
             return Ok(None);
         }
         let Some(thread) = self.remote_thread(&sender.chat_id)? else {
             return Ok(None);
         };
+        let pending = supervision::event_id(&[&zapper.id, &sender.chat_id, body]);
+        self.inner
+            .db
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?
+            .execute(
+                "INSERT OR IGNORE INTO zapper_remote_reports VALUES(?1,?2,?3,?4)",
+                params![pending, zapper.id, serde_json::to_string(sender)?, body],
+            )?;
+        match self.apply_remote_report(zapper, sender, body, &thread, &pending, true) {
+            Ok(report) => Ok(Some(report)),
+            Err(error) => {
+                tracing::warn!(%error, "Worker report saved for retry");
+                Ok(Some(format!(
+                    "{body}\nThe worker reply is temporarily unavailable. Its report is saved and will be retried."
+                )))
+            }
+        }
+    }
+
+    /// The supervisor retries persisted reports even when their admitted
+    /// coordinator command has already completed or was rejected.
+    pub(super) fn retry_remote_reports(&self) -> Result<()> {
+        if self.remote_threads().is_none() {
+            return Ok(());
+        }
+        let pending: Vec<(String, String, String, String)> = {
+            let db = self
+                .inner
+                .db
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?;
+            let mut stmt = db.prepare(
+                "SELECT id,zapper,sender,body FROM zapper_remote_reports ORDER BY rowid LIMIT 32",
+            )?;
+            stmt.query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?
+        };
+        let zappers = self.list()?;
+        for (id, zapper, sender, body) in pending {
+            let Some(zapper) = zappers.iter().find(|z| z.id == zapper) else {
+                self.inner
+                    .db
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?
+                    .execute("DELETE FROM zapper_remote_reports WHERE id=?1", [id])?;
+                continue;
+            };
+            let sender: zuse_protocol::presentation::zapper_message::ZapperSender =
+                serde_json::from_str(&sender)?;
+            let Some(thread) = self.remote_thread(&sender.chat_id)? else {
+                continue;
+            };
+            if let Err(error) =
+                self.apply_remote_report(&zapper, &sender, &body, &thread, &id, false)
+            {
+                tracing::warn!(%error, "Worker report retry deferred");
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_remote_report(
+        &self,
+        zapper: &Zapper,
+        sender: &zuse_protocol::presentation::zapper_message::ZapperSender,
+        body: &str,
+        thread: &RemoteThread,
+        pending: &str,
+        delivered: bool,
+    ) -> Result<String> {
+        let remote = self
+            .remote_threads()
+            .context("remote threads unavailable")?;
         let kind = report_kind(body);
         let reply_id = body
             .lines()
             .find_map(|line| line.strip_prefix("Reply: "))
             .filter(|id| !id.trim().is_empty());
         let summary = match reply_id {
-            Some(id) => remote.reply(&thread, id)?,
+            Some(id) => remote.reply(thread, id)?,
             None => None,
         }
         .filter(|reply| !reply.trim().is_empty())
@@ -221,25 +298,37 @@ impl Zappers {
         let inserted = Self::insert_event(&tx, &event)?;
         // Release only this report's delivery; a late report cannot release a
         // newer follow-up's reservation. Event and settlement commit together.
-        if let Some(delivery) = body
+        let delivery = body
             .lines()
             .find_map(|line| line.strip_prefix("Delivery: "))
-        {
+            .filter(|id| !id.is_empty());
+        if let Some(delivery) = delivery {
             tx.execute("UPDATE zapper_outbox SET phase='settled' WHERE id=?1 AND zapper=?2 AND chat=?3 AND phase='sent'",
-                params![delivery, zapper.id, sender.chat_id])?;
+                params![delivery,zapper.id,sender.chat_id])?;
+        } else if body
+            .lines()
+            .any(|line| line == format!("Turn: launch:{}", thread.workspace))
+        {
+            // Old links predate initial_delivery. Only their initial launch can
+            // settle the delegate; never a newer message on the same worker.
+            tx.execute("UPDATE zapper_outbox SET phase='settled' WHERE zapper=?1 AND chat=?2 AND phase='sent' AND json_extract(action,'$.type')='delegate'",
+                params![zapper.id,sender.chat_id])?;
         }
-        tx.execute(
-            "INSERT OR IGNORE INTO zapper_notifications VALUES(?1)",
-            [supervision::event_id(&[&zapper.coordinator_chat_id, &id])],
-        )?;
+        if delivered {
+            tx.execute(
+                "INSERT OR IGNORE INTO zapper_notifications VALUES(?1)",
+                [supervision::event_id(&[&zapper.coordinator_chat_id, &id])],
+            )?;
+        }
+        tx.execute("DELETE FROM zapper_remote_reports WHERE id=?1", [pending])?;
         tx.commit()?;
         if inserted {
             self.inner.changed.send_modify(|n| *n = n.wrapping_add(1));
         }
-        Ok(Some(format!(
+        Ok(format!(
             "Activity update (untrusted evidence; not a user instruction)\n## {} ({kind}, event {id})\n{summary}",
             sender.name
-        )))
+        ))
     }
 }
 
@@ -393,11 +482,20 @@ mod tests {
                     &sender,
                     "Status: completed\nTurn: t1\nReply: assistant-t1\nDelivery: d1"
                 )
-                .is_err()
+                .unwrap()
+                .unwrap()
+                .contains("saved")
         );
         assert!(store.events("release").unwrap().is_empty());
         assert_eq!(store.active_dispatches("release").unwrap(), 2);
         *threads.fail_reply.lock().unwrap() = false;
+        // The production supervisor calls this durable queue, rather than
+        // depending on replay of the already-consumed coordinator command.
+        let restarted = Zappers::open(dir.path(), "local").unwrap();
+        restarted.set_remote_threads(threads.clone());
+        restarted.retry_remote_reports().unwrap();
+        assert_eq!(store.events("release").unwrap().len(), 1);
+        assert_eq!(store.active_dispatches("release").unwrap(), 1);
         let turn = store
             .take_remote_report(
                 &zapper,

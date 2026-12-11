@@ -34,6 +34,21 @@ impl EngineRpc {
         }
 
         if let Some(result) = zappers.receipt(&command).map_err(failed)? {
+            if !zappers
+                .receipt_repaired(&command.command_id)
+                .map_err(failed)?
+            {
+                if let Some(zapper) = result.as_ref().and_then(|z| zappers.get(&z.id).ok()) {
+                    let apply_model = matches!(command.action, ZapperAction::Configure { .. })
+                        && result
+                            .as_ref()
+                            .is_some_and(|saved| saved.revision == zapper.revision);
+                    self.repair_zapper_conversation(&zapper, None, apply_model)?;
+                }
+                zappers
+                    .mark_receipt_repaired(&command.command_id)
+                    .map_err(failed)?;
+            }
             return RpcReply::value(&result);
         }
         let input = serde_json::to_string(&command).map_err(|e| failed(e.into()))?;
@@ -150,75 +165,90 @@ impl EngineRpc {
         }
         let current = result.as_ref().and_then(|z| zappers.get(&z.id).ok());
         if let Some(zapper) = &current {
-            let options = zapper.config.coordinator_model.model_options.clone();
-            let options = options.unwrap_or_default();
-            let harness: HarnessId =
-                serde_json::from_value(serde_json::json!(zapper.config.coordinator_model.harness))
-                    .map_err(|e| RpcError::BadParams(e.to_string()))?;
-            let cwd = zappers
-                .workspace(&zapper.id)
-                .map_err(failed)?
-                .to_string_lossy()
-                .into_owned();
-            let previous = old
-                .as_ref()
-                .filter(|o| o.coordinator_chat_id != zapper.coordinator_chat_id)
-                .and_then(|o| self.workspace.chat_config(&o.coordinator_chat_id));
-            self.workspace
-                .create_chat_with_parent(
-                    &zapper.coordinator_chat_id,
-                    None,
-                    Some(&zapper.config.home_device_id),
-                    Some(zuse_protocol::ChatConfig {
-                        harness: previous.as_ref().map_or(harness, |c| c.harness),
-                        model: previous.as_ref().map_or_else(
-                            || zapper.config.coordinator_model.model.clone(),
-                            |c| c.model.clone(),
-                        ),
-                        reasoning: None,
-                        model_options: previous
-                            .as_ref()
-                            .map_or_else(|| options.clone(), |c| c.model_options.clone()),
-                        sandbox: zuse_protocol::SandboxLevel::Auto,
-                        plan: false,
-                    }),
-                    Some(cwd),
-                    None,
-                )
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
-            self.workspace
-                .rename_chat(&zapper.coordinator_chat_id, &zapper.config.name)
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
-            let mut config = self
-                .workspace
-                .chat_config(&zapper.coordinator_chat_id)
-                .unwrap_or(zuse_protocol::ChatConfig {
-                    harness,
-                    model: None,
+            let apply_model = matches!(command.action, ZapperAction::Configure { .. })
+                && old
+                    .as_ref()
+                    .is_some_and(|o| o.config.coordinator_model != zapper.config.coordinator_model);
+            self.repair_zapper_conversation(zapper, old.as_ref(), apply_model)?;
+        }
+        zappers
+            .mark_receipt_repaired(&command.command_id)
+            .map_err(failed)?;
+        RpcReply::value(&result)
+    }
+    fn repair_zapper_conversation(
+        &self,
+        zapper: &zuse_protocol::zappers::Zapper,
+        old: Option<&zuse_protocol::zappers::Zapper>,
+        apply_model: bool,
+    ) -> Result<(), RpcError> {
+        let zappers = self
+            .zappers
+            .as_ref()
+            .ok_or_else(|| RpcError::Capability("zappers.v1".into()))?;
+        let failed = |e: anyhow::Error| RpcError::Failed(e.to_string());
+        let options = zapper.config.coordinator_model.model_options.clone();
+        let options = options.unwrap_or_default();
+        let harness: HarnessId =
+            serde_json::from_value(serde_json::json!(zapper.config.coordinator_model.harness))
+                .map_err(|e| RpcError::BadParams(e.to_string()))?;
+        let cwd = zappers
+            .workspace(&zapper.id)
+            .map_err(failed)?
+            .to_string_lossy()
+            .into_owned();
+        let previous = old
+            .filter(|o| o.coordinator_chat_id != zapper.coordinator_chat_id)
+            .and_then(|o| self.workspace.chat_config(&o.coordinator_chat_id));
+        self.workspace
+            .create_chat_with_parent(
+                &zapper.coordinator_chat_id,
+                None,
+                Some(&zapper.config.home_device_id),
+                Some(zuse_protocol::ChatConfig {
+                    harness: previous.as_ref().map_or(harness, |c| c.harness),
+                    model: previous.as_ref().map_or_else(
+                        || zapper.config.coordinator_model.model.clone(),
+                        |c| c.model.clone(),
+                    ),
                     reasoning: None,
-                    model_options: options.clone(),
+                    model_options: previous
+                        .as_ref()
+                        .map_or_else(|| options.clone(), |c| c.model_options.clone()),
                     sandbox: zuse_protocol::SandboxLevel::Auto,
                     plan: false,
-                });
-            // The conversation's own model picker chooses the model after
-            // creation; only an explicit model change through the API applies.
-            if let ZapperAction::Configure { config: wanted } = &command.action {
-                if old
-                    .as_ref()
-                    .is_some_and(|o| o.config.coordinator_model != wanted.coordinator_model)
-                {
-                    config.harness = harness;
-                    config.model = zapper.config.coordinator_model.model.clone();
-                    config.model_options = options;
-                }
-            }
-            config.sandbox = zuse_protocol::SandboxLevel::Auto;
-            config.plan = false;
-            self.workspace
-                .set_chat_config(&zapper.coordinator_chat_id, &config)
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                }),
+                Some(cwd),
+                None,
+            )
+            .map_err(|e| RpcError::Failed(e.to_string()))?;
+        self.workspace
+            .rename_chat(&zapper.coordinator_chat_id, &zapper.config.name)
+            .map_err(|e| RpcError::Failed(e.to_string()))?;
+        let mut config = self
+            .workspace
+            .chat_config(&zapper.coordinator_chat_id)
+            .unwrap_or(zuse_protocol::ChatConfig {
+                harness,
+                model: None,
+                reasoning: None,
+                model_options: options.clone(),
+                sandbox: zuse_protocol::SandboxLevel::Auto,
+                plan: false,
+            });
+        // The conversation's own model picker chooses the model after
+        // creation; only an explicit model change through the API applies.
+        if apply_model {
+            config.harness = harness;
+            config.model = zapper.config.coordinator_model.model.clone();
+            config.model_options = options;
         }
-        RpcReply::value(&result)
+        config.sandbox = zuse_protocol::SandboxLevel::Auto;
+        config.plan = false;
+        self.workspace
+            .set_chat_config(&zapper.coordinator_chat_id, &config)
+            .map_err(|e| RpcError::Failed(e.to_string()))?;
+        Ok(())
     }
 }
 
@@ -301,6 +331,56 @@ mod tests {
             Some("worker")
         );
         assert_eq!(zapper.issues[1].activity.len(), 1);
+        // Simulate a crash after the Zapper receipt commits but before the
+        // registry chat configuration is applied by RPC.
+        let mut wanted = core.zappers.get("release").unwrap().config;
+        wanted.coordinator_model.model = Some("repaired-model".into());
+        let configure = ZapperCommand {
+            command_id: "interrupted-configure".into(),
+            zapper_id: "release".into(),
+            expected_revision: None,
+            action: ZapperAction::Configure { config: wanted },
+        };
+        core.zappers.command(configure.clone()).unwrap();
+        let reply = value(
+            &service,
+            "ZapperCommand",
+            serde_json::to_value(&configure).unwrap(),
+        )
+        .await;
+        assert_eq!(
+            reply["config"]["coordinatorModel"]["model"],
+            "repaired-model"
+        );
+        let coordinator = core.zappers.get("release").unwrap().coordinator_chat_id;
+        assert_eq!(
+            core.workspace
+                .chat_config(&coordinator)
+                .unwrap()
+                .model
+                .as_deref(),
+            Some("repaired-model")
+        );
+        // A completed repair does not overwrite a subsequent model picker edit.
+        let mut selected = core.workspace.chat_config(&coordinator).unwrap();
+        selected.model = Some("picked-later".into());
+        core.workspace
+            .set_chat_config(&coordinator, &selected)
+            .unwrap();
+        value(
+            &service,
+            "ZapperCommand",
+            serde_json::to_value(&configure).unwrap(),
+        )
+        .await;
+        assert_eq!(
+            core.workspace
+                .chat_config(&coordinator)
+                .unwrap()
+                .model
+                .as_deref(),
+            Some("picked-later")
+        );
         core.shutdown().await;
     }
 

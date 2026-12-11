@@ -1,0 +1,855 @@
+use super::*;
+use crate::zappers::tests::{command, create};
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+/// The Drive, in memory: path → versions, plus applied change ids.
+#[derive(Default)]
+pub(crate) struct MemoryDrive {
+    files: Mutex<BTreeMap<(String, String), Vec<String>>>,
+    folders: Mutex<Vec<(String, String)>>,
+    changes: Mutex<Vec<String>>,
+    fail_zapper: Mutex<Option<String>>,
+    identities: Mutex<BTreeMap<(String, String), String>>,
+    migration_results: Mutex<BTreeMap<String, RemoteFile>>,
+    migration_deleted: Mutex<std::collections::HashSet<String>>,
+    drop_migration_reply: Mutex<bool>,
+}
+impl MemoryDrive {
+    fn check_folder(&self, zapper: &str, path: &str, seen: &[ZapperFileVersion]) -> Result<()> {
+        let listing = self.list(zapper)?;
+        ensure!(listing.folders.iter().any(|f| f == path), "not a folder");
+        let current: BTreeMap<_, _> = listing
+            .files
+            .into_iter()
+            .filter(|f| f.path.starts_with(&format!("{path}/")))
+            .map(|f| (f.path, (f.version, f.item_id)))
+            .collect();
+        let seen: BTreeMap<_, _> = seen
+            .iter()
+            .map(|f| (f.path.clone(), (f.version, f.item_id.clone())))
+            .collect();
+        ensure!(current == seen, "folder changed");
+        Ok(())
+    }
+    fn once(&self, change: &str) -> bool {
+        let mut changes = self.changes.lock().unwrap();
+        if changes.iter().any(|c| c == change) {
+            return false;
+        }
+        changes.push(change.into());
+        true
+    }
+}
+impl RemoteFiles for MemoryDrive {
+    fn migration_write(
+        &self,
+        zapper: &str,
+        change: &str,
+        path: &str,
+        content: &str,
+        expected: Option<&RemoteFile>,
+    ) -> Result<RemoteFile> {
+        if let Some(result) = self.migration_results.lock().unwrap().get(change) {
+            return Ok(result.clone());
+        }
+        let listing = self.list(zapper)?;
+        let current = listing.files.iter().find(|f| f.path == path);
+        ensure!(current == expected, "migration item changed");
+        let version = self.write(
+            zapper,
+            change,
+            path,
+            content,
+            expected.map_or(0, |f| f.version),
+        )?;
+        let item = self.read(zapper, path, Some(version))?;
+        let result = RemoteFile {
+            item_id: item.item_id,
+            path: path.into(),
+            version,
+        };
+        self.migration_results
+            .lock()
+            .unwrap()
+            .insert(change.into(), result.clone());
+        if std::mem::take(&mut *self.drop_migration_reply.lock().unwrap()) {
+            bail!("lost migration response");
+        }
+        Ok(result)
+    }
+    fn migration_create_folder(&self, zapper: &str, change: &str, path: &str) -> Result<String> {
+        if let Some(result) = self.migration_results.lock().unwrap().get(change) {
+            return result.item_id.clone().context("missing folder identity");
+        }
+        let listing = self.list(zapper)?;
+        ensure!(
+            !listing.folders.iter().any(|p| p == path)
+                && !listing.files.iter().any(|f| f.path == path),
+            "migration folder conflict"
+        );
+        self.create_folder(zapper, change, path)?;
+        let id = self
+            .identities
+            .lock()
+            .unwrap()
+            .get(&(zapper.into(), path.into()))
+            .cloned()
+            .unwrap();
+        self.migration_results.lock().unwrap().insert(
+            change.into(),
+            RemoteFile {
+                item_id: Some(id.clone()),
+                path: path.into(),
+                version: 0,
+            },
+        );
+        Ok(id)
+    }
+    fn migration_delete(
+        &self,
+        zapper: &str,
+        change: &str,
+        item: &RemoteFile,
+        folder: bool,
+        files: &[ZapperFileVersion],
+    ) -> Result<()> {
+        if self.migration_deleted.lock().unwrap().contains(change) {
+            return Ok(());
+        }
+        let listing = self.list(zapper)?;
+        if folder {
+            ensure!(
+                listing.folder_ids.get(&item.path) == item.item_id.as_ref(),
+                "migration folder changed"
+            );
+            self.delete_folder(zapper, change, &item.path, files)?;
+        } else {
+            ensure!(
+                listing.files.iter().find(|f| f.path == item.path) == Some(item),
+                "migration file changed"
+            );
+            self.delete(zapper, change, &item.path, Some(item.version))?;
+        }
+        self.migration_deleted.lock().unwrap().insert(change.into());
+        Ok(())
+    }
+    fn snapshot(&self, zapper: &str) -> Result<(Vec<ZapperFile>, usize)> {
+        let listing = self.list(zapper)?;
+        let others = listing.files.iter().filter(|f| !reserved(&f.path)).count();
+        let own = listing
+            .files
+            .into_iter()
+            .filter(|f| reserved(&f.path))
+            .map(|f| self.read(zapper, &f.path, Some(f.version)))
+            .collect::<Result<_>>()?;
+        Ok((own, others))
+    }
+    fn delete_folder(
+        &self,
+        zapper: &str,
+        change: &str,
+        path: &str,
+        seen: &[ZapperFileVersion],
+    ) -> Result<()> {
+        self.check_folder(zapper, path, seen)?;
+        self.delete(zapper, change, path, None)
+    }
+    fn move_folder(
+        &self,
+        zapper: &str,
+        change: &str,
+        path: &str,
+        to: &str,
+        seen: &[ZapperFileVersion],
+    ) -> Result<()> {
+        self.check_folder(zapper, path, seen)?;
+        self.rename(zapper, change, path, to, None)
+    }
+    fn list(&self, zapper: &str) -> Result<RemoteListing> {
+        let files = self.files.lock().unwrap();
+        let mut folders: Vec<String> = self
+            .folders
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(z, _)| z == zapper)
+            .map(|(_, f)| f.clone())
+            .collect();
+        folders.sort();
+        Ok(RemoteListing {
+            files: files
+                .iter()
+                .filter(|((z, _), _)| z == zapper)
+                .map(|((_, path), versions)| RemoteFile {
+                    item_id: self
+                        .identities
+                        .lock()
+                        .unwrap()
+                        .get(&(zapper.into(), path.clone()))
+                        .cloned(),
+                    path: path.clone(),
+                    version: versions.len() as u32,
+                })
+                .collect(),
+            folder_ids: folders
+                .iter()
+                .filter_map(|folder| {
+                    self.identities
+                        .lock()
+                        .unwrap()
+                        .get(&(zapper.into(), folder.clone()))
+                        .cloned()
+                        .map(|id| (folder.clone(), id))
+                })
+                .collect(),
+            folders,
+        })
+    }
+    fn read(&self, zapper: &str, path: &str, version: Option<u32>) -> Result<ZapperFile> {
+        let files = self.files.lock().unwrap();
+        let versions = files
+            .get(&(zapper.into(), path.into()))
+            .context("no such file")?;
+        let version = version.unwrap_or(versions.len() as u32);
+        Ok(ZapperFile {
+            item_id: self
+                .identities
+                .lock()
+                .unwrap()
+                .get(&(zapper.into(), path.into()))
+                .cloned(),
+            path: path.into(),
+            version,
+            content: versions
+                .get(version as usize - 1)
+                .context("no such version")?
+                .clone(),
+            deleted: false,
+        })
+    }
+    fn history(&self, zapper: &str, path: &str) -> Result<Vec<u32>> {
+        let len = self.files.lock().unwrap()[&(zapper.into(), path.into())].len() as u32;
+        Ok((1..=len).rev().collect())
+    }
+    fn write(
+        &self,
+        zapper: &str,
+        change: &str,
+        path: &str,
+        content: &str,
+        expected: u32,
+    ) -> Result<u32> {
+        ensure!(
+            self.fail_zapper.lock().unwrap().as_deref() != Some(zapper),
+            "injected upload failure"
+        );
+        let mut files = self.files.lock().unwrap();
+        let versions = files.entry((zapper.into(), path.into())).or_default();
+        if !self.once(change) {
+            return Ok(versions.len() as u32);
+        }
+        ensure!(versions.len() as u32 == expected, "version conflict");
+        self.identities
+            .lock()
+            .unwrap()
+            .entry((zapper.into(), path.into()))
+            .or_insert_with(|| uuid::Uuid::new_v4().to_string());
+        versions.push(content.into());
+        Ok(versions.len() as u32)
+    }
+    fn delete(&self, zapper: &str, change: &str, path: &str, _expected: Option<u32>) -> Result<()> {
+        if self.once(change) {
+            self.identities.lock().unwrap().retain(|(z, p), _| {
+                !(z == zapper && (p == path || p.starts_with(&format!("{path}/"))))
+            });
+            self.files.lock().unwrap().retain(|(z, p), _| {
+                !(z == zapper && (p == path || p.starts_with(&format!("{path}/"))))
+            });
+            self.folders.lock().unwrap().retain(|(z, f)| {
+                !(z == zapper && (f == path || f.starts_with(&format!("{path}/"))))
+            });
+        }
+        Ok(())
+    }
+    fn rename(
+        &self,
+        zapper: &str,
+        change: &str,
+        path: &str,
+        to: &str,
+        _expected: Option<u32>,
+    ) -> Result<()> {
+        if self.once(change) {
+            let remap = |p: &str| {
+                if p == path {
+                    Some(to.to_owned())
+                } else {
+                    p.strip_prefix(&format!("{path}/"))
+                        .map(|tail| format!("{to}/{tail}"))
+                }
+            };
+            let mut files = self.files.lock().unwrap();
+            let moved: Vec<_> = files
+                .iter()
+                .filter_map(|((z, p), v)| {
+                    (z == zapper)
+                        .then(|| remap(p).map(|to| ((z.clone(), p.clone()), to, v.clone())))
+                        .flatten()
+                })
+                .collect();
+            for ((z, p), to, versions) in moved {
+                files.remove(&(z.clone(), p));
+                files.insert((z, to), versions);
+            }
+            for (z, p) in self.folders.lock().unwrap().iter_mut() {
+                if z == zapper
+                    && let Some(to) = remap(p)
+                {
+                    *p = to;
+                }
+            }
+            let mut ids = self.identities.lock().unwrap();
+            let moved: Vec<_> = ids
+                .iter()
+                .filter_map(|((z, p), id)| {
+                    (z == zapper)
+                        .then(|| remap(p).map(|to| ((z.clone(), p.clone()), to, id.clone())))
+                        .flatten()
+                })
+                .collect();
+            for ((z, p), to, id) in moved {
+                ids.remove(&(z.clone(), p));
+                ids.insert((z, to), id);
+            }
+        }
+        Ok(())
+    }
+    fn create_folder(&self, zapper: &str, change: &str, path: &str) -> Result<()> {
+        if self.once(change) {
+            self.identities
+                .lock()
+                .unwrap()
+                .entry((zapper.into(), path.into()))
+                .or_insert_with(|| uuid::Uuid::new_v4().to_string());
+            self.folders
+                .lock()
+                .unwrap()
+                .push((zapper.into(), path.into()));
+        }
+        Ok(())
+    }
+}
+
+fn local_rows(store: &Zappers) -> i64 {
+    store
+        .inner
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM zapper_files", [], |r| r.get(0))
+        .unwrap()
+}
+
+#[test]
+fn cloud_zapper_files_live_on_the_drive_and_none_on_this_computer() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Zappers::open(dir.path(), "local").unwrap();
+    let drive = Arc::new(MemoryDrive::default());
+    store.use_remote_files(drive.clone()).unwrap();
+    create(&store, "release");
+    assert_eq!(local_rows(&store), 0);
+    let notes = store.file("release", files::NOTES_FILE).unwrap();
+    assert_eq!((notes.version, notes.content.as_str()), (1, ""));
+    let write = command(
+        "release",
+        "notes",
+        ZapperAction::WriteFile {
+            path: files::NOTES_FILE.into(),
+            content: "ship friday".into(),
+            expected_version: 1,
+        },
+    );
+    store.command(write.clone()).unwrap();
+    // A retried command doesn't write a third version.
+    store.command(write).unwrap();
+    assert_eq!(store.file("release", files::NOTES_FILE).unwrap().version, 2);
+    store
+        .command(command(
+            "release",
+            "report",
+            ZapperAction::WriteFile {
+                path: "reports/day-1.md".into(),
+                content: "green".into(),
+                expected_version: 0,
+            },
+        ))
+        .unwrap();
+    let (own, others) = store.turn_files("release").unwrap();
+    assert_eq!(own.len(), 5);
+    assert_eq!(others, 1);
+    assert!(own.iter().any(|f| f.content == "ship friday"));
+    // The Zapper's own files can't be deleted; history opens old versions.
+    assert!(
+        store
+            .command(command(
+                "release",
+                "drop-notes",
+                ZapperAction::DeleteFile {
+                    path: files::NOTES_FILE.into(),
+                    expected_version: 2,
+                },
+            ))
+            .is_err()
+    );
+    let history = store.files("release", true).unwrap();
+    assert!(
+        history
+            .iter()
+            .any(|f| f.path == files::NOTES_FILE && f.version == 1)
+    );
+    assert_eq!(
+        store.get("release").unwrap().folders,
+        ["handoffs", "reports"]
+    );
+    assert_eq!(local_rows(&store), 0);
+}
+
+#[test]
+fn failed_migration_preserves_all_local_files_and_reconciles_retry_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Zappers::open(dir.path(), "local").unwrap();
+    create(&store, "first");
+    create(&store, "second");
+    let ids: Vec<_> = store.list().unwrap().into_iter().map(|z| z.id).collect();
+    let first = &ids[0];
+    let second = &ids[1];
+    store
+        .command(command(
+            first,
+            "implicit-parents",
+            ZapperAction::WriteFile {
+                path: "custom/nested/keep.md".into(),
+                content: "keep through retry".into(),
+                expected_version: 0,
+            },
+        ))
+        .unwrap();
+    store
+        .command(command(
+            first,
+            "nested-empty-folder",
+            ZapperAction::CreateFolder {
+                path: "implicit-parent/empty".into(),
+            },
+        ))
+        .unwrap();
+    store
+        .command(command(
+            first,
+            "draft",
+            ZapperAction::WriteFile {
+                path: "reports/draft.md".into(),
+                content: "draft".into(),
+                expected_version: 0,
+            },
+        ))
+        .unwrap();
+    let before = local_rows(&store);
+    let drive = Arc::new(MemoryDrive::default());
+    *drive.fail_zapper.lock().unwrap() = Some(second.clone());
+    assert!(store.use_remote_files(drive.clone()).is_err());
+    assert_eq!(local_rows(&store), before);
+    assert!(!store.files_are_remote());
+    assert_eq!(
+        store.file(first, "reports/draft.md").unwrap().content,
+        "draft"
+    );
+    store
+        .command(command(
+            first,
+            "update",
+            ZapperAction::WriteFile {
+                path: files::NOTES_FILE.into(),
+                content: "new notes".into(),
+                expected_version: 1,
+            },
+        ))
+        .unwrap();
+    store
+        .command(command(
+            first,
+            "remove",
+            ZapperAction::DeleteFile {
+                path: "reports/draft.md".into(),
+                expected_version: 1,
+            },
+        ))
+        .unwrap();
+    *drive.fail_zapper.lock().unwrap() = None;
+    let changes = store.watch();
+    store.use_remote_files(drive.clone()).unwrap();
+    assert!(changes.has_changed().unwrap());
+    assert_eq!(local_rows(&store), 0);
+    assert_eq!(
+        store.file(first, files::NOTES_FILE).unwrap().content,
+        "new notes"
+    );
+    assert!(store.file(first, "reports/draft.md").is_err());
+    assert_eq!(
+        store.file(first, "custom/nested/keep.md").unwrap().content,
+        "keep through retry"
+    );
+    let listing = drive.list(first).unwrap();
+    for folder in [
+        "custom",
+        "custom/nested",
+        "implicit-parent",
+        "implicit-parent/empty",
+    ] {
+        assert!(listing.folders.iter().any(|path| path == folder));
+    }
+    assert!(
+        drive
+            .changes
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|id| id.len() <= 256)
+    );
+}
+
+#[test]
+fn folder_mutations_reject_reserved_files_and_stale_snapshots() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Zappers::open(dir.path(), "local").unwrap();
+    store
+        .use_remote_files(Arc::new(MemoryDrive::default()))
+        .unwrap();
+    create(&store, "release");
+    for action in [
+        ZapperAction::DeleteFolder {
+            path: files::RULES_FILE.into(),
+            files: vec![],
+        },
+        ZapperAction::MoveFolder {
+            path: files::RULES_FILE.into(),
+            to: "moved".into(),
+            files: vec![],
+        },
+    ] {
+        assert!(
+            store
+                .command(command("release", "reserved-folder", action))
+                .is_err()
+        );
+    }
+    store
+        .command(command(
+            "release",
+            "report",
+            ZapperAction::WriteFile {
+                path: "reports/a.md".into(),
+                content: "new".into(),
+                expected_version: 0,
+            },
+        ))
+        .unwrap();
+    assert!(
+        store
+            .command(command(
+                "release",
+                "stale",
+                ZapperAction::DeleteFolder {
+                    path: "reports".into(),
+                    files: vec![]
+                }
+            ))
+            .is_err()
+    );
+    assert!(store.file("release", "reports/a.md").is_ok());
+}
+
+#[test]
+fn files_kept_on_this_computer_move_to_the_drive_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Zappers::open(dir.path(), "local").unwrap();
+    create(&store, "release");
+    store
+        .command(command(
+            "release",
+            "notes",
+            ZapperAction::WriteFile {
+                path: files::NOTES_FILE.into(),
+                content: "plan".into(),
+                expected_version: 1,
+            },
+        ))
+        .unwrap();
+    assert!(local_rows(&store) > 0);
+    let drive = Arc::new(MemoryDrive::default());
+    assert_eq!(store.use_remote_files(drive.clone()).unwrap(), 5);
+    assert_eq!(local_rows(&store), 0);
+    assert_eq!(
+        store.file("release", files::NOTES_FILE).unwrap().content,
+        "plan"
+    );
+    assert_eq!(
+        drive.list("release").unwrap().folders,
+        ["handoffs", "reports"]
+    );
+    // Moving again finds nothing left on this computer.
+    assert_eq!(store.move_files_to(drive.as_ref()).unwrap(), 0);
+}
+
+#[test]
+fn migration_preserves_foreign_items_and_new_file_lifetimes() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Zappers::open(dir.path(), "local").unwrap();
+    create(&store, "first");
+    create(&store, "second");
+    store
+        .command(command(
+            "first",
+            "write-x",
+            ZapperAction::WriteFile {
+                path: "x.md".into(),
+                content: "same text".into(),
+                expected_version: 0,
+            },
+        ))
+        .unwrap();
+    let drive = Arc::new(MemoryDrive::default());
+    *drive.fail_zapper.lock().unwrap() = Some("second".into());
+    assert!(store.use_remote_files(drive.clone()).is_err());
+    let old_id = drive.read("first", "x.md", None).unwrap().item_id;
+    drive
+        .write("first", "foreign-file", "foreign.md", "keep", 0)
+        .unwrap();
+    drive
+        .create_folder("first", "foreign-folder", "foreign-folder")
+        .unwrap();
+    store
+        .command(command(
+            "first",
+            "delete-x",
+            ZapperAction::DeleteFile {
+                path: "x.md".into(),
+                expected_version: 1,
+            },
+        ))
+        .unwrap();
+    assert!(store.use_remote_files(drive.clone()).is_err());
+    assert!(drive.read("first", "x.md", None).is_err());
+    store
+        .command(command(
+            "first",
+            "recreate-x",
+            ZapperAction::WriteFile {
+                path: "x.md".into(),
+                content: "same text".into(),
+                expected_version: 1,
+            },
+        ))
+        .unwrap();
+    *drive.fail_zapper.lock().unwrap() = None;
+    store.use_remote_files(drive.clone()).unwrap();
+    let file = drive.read("first", "x.md", None).unwrap();
+    assert_eq!(file.content, "same text");
+    assert_ne!(file.item_id, old_id);
+    assert_eq!(
+        drive.read("first", "foreign.md", None).unwrap().content,
+        "keep"
+    );
+    assert!(
+        drive
+            .list("first")
+            .unwrap()
+            .folders
+            .contains(&"foreign-folder".into())
+    );
+}
+
+#[test]
+fn migration_resolves_owned_file_and_folder_type_conflicts() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Zappers::open(dir.path(), "local").unwrap();
+    create(&store, "first");
+    create(&store, "second");
+    store
+        .command(command(
+            "first",
+            "x",
+            ZapperAction::WriteFile {
+                path: "x".into(),
+                content: "file".into(),
+                expected_version: 0,
+            },
+        ))
+        .unwrap();
+    let drive = Arc::new(MemoryDrive::default());
+    *drive.fail_zapper.lock().unwrap() = Some("second".into());
+    assert!(store.use_remote_files(drive.clone()).is_err());
+    store
+        .command(command(
+            "first",
+            "drop-x",
+            ZapperAction::DeleteFile {
+                path: "x".into(),
+                expected_version: 1,
+            },
+        ))
+        .unwrap();
+    store
+        .command(command(
+            "first",
+            "nested",
+            ZapperAction::WriteFile {
+                path: "x/a.md".into(),
+                content: "child".into(),
+                expected_version: 0,
+            },
+        ))
+        .unwrap();
+    assert!(store.use_remote_files(drive.clone()).is_err());
+    assert_eq!(
+        drive.read("first", "x/a.md", None).unwrap().content,
+        "child"
+    );
+    let seen = vec![ZapperFileVersion {
+        item_id: None,
+        path: "x/a.md".into(),
+        version: 1,
+    }];
+    store
+        .command(command(
+            "first",
+            "drop-folder",
+            ZapperAction::DeleteFolder {
+                path: "x".into(),
+                files: seen,
+            },
+        ))
+        .unwrap();
+    store
+        .command(command(
+            "first",
+            "file-again",
+            ZapperAction::WriteFile {
+                path: "x".into(),
+                content: "again".into(),
+                expected_version: 1,
+            },
+        ))
+        .unwrap();
+    *drive.fail_zapper.lock().unwrap() = None;
+    store.use_remote_files(drive.clone()).unwrap();
+    assert_eq!(drive.read("first", "x", None).unwrap().content, "again");
+    assert!(!drive.list("first").unwrap().folders.contains(&"x".into()));
+}
+
+#[test]
+fn confirmed_folder_move_preserves_nested_file_identity() {
+    let drive = MemoryDrive::default();
+    drive.create_folder("z", "folder", "reports").unwrap();
+    drive
+        .create_folder("z", "nested-folder", "reports/nested")
+        .unwrap();
+    drive
+        .write("z", "file", "reports/nested/a.md", "text", 0)
+        .unwrap();
+    let before = drive.read("z", "reports/nested/a.md", None).unwrap();
+    let seen = vec![ZapperFileVersion {
+        item_id: before.item_id.clone(),
+        path: before.path.clone(),
+        version: before.version,
+    }];
+    drive
+        .move_folder("z", "move", "reports", "handoffs", &seen)
+        .unwrap();
+    let after = drive.read("z", "handoffs/nested/a.md", None).unwrap();
+    assert_eq!(after.item_id, before.item_id);
+    assert_eq!(after.content, "text");
+    assert!(
+        drive
+            .list("z")
+            .unwrap()
+            .folders
+            .contains(&"handoffs/nested".into())
+    );
+}
+
+#[test]
+fn migration_recovers_a_committed_operation_after_its_reply_is_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Zappers::open(dir.path(), "local").unwrap();
+    create(&store, "release");
+    let drive = Arc::new(MemoryDrive::default());
+    *drive.drop_migration_reply.lock().unwrap() = true;
+    assert!(store.use_remote_files(drive.clone()).is_err());
+    assert!(local_rows(&store) > 0);
+    let before = drive.list("release").unwrap();
+    store.use_remote_files(drive.clone()).unwrap();
+    let after = drive.list("release").unwrap();
+    for file in before.files {
+        assert!(after.files.contains(&file));
+    }
+    assert_eq!(local_rows(&store), 0);
+}
+
+#[test]
+fn migration_fails_closed_on_foreign_type_conflicts() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Zappers::open(dir.path(), "local").unwrap();
+    create(&store, "release");
+    store
+        .command(command(
+            "release",
+            "child",
+            ZapperAction::WriteFile {
+                path: "x/a.md".into(),
+                content: "local".into(),
+                expected_version: 0,
+            },
+        ))
+        .unwrap();
+    let drive = Arc::new(MemoryDrive::default());
+    drive
+        .write("release", "foreign", "x", "foreign", 0)
+        .unwrap();
+    assert!(store.use_remote_files(drive.clone()).is_err());
+    assert_eq!(drive.read("release", "x", None).unwrap().content, "foreign");
+    assert_eq!(store.file("release", "x/a.md").unwrap().content, "local");
+    assert!(!store.files_are_remote());
+}
+
+#[test]
+fn folder_confirmation_rejects_a_recreated_file_with_the_same_version() {
+    let drive = MemoryDrive::default();
+    drive.create_folder("z", "f", "reports").unwrap();
+    drive.write("z", "a", "reports/a.md", "old", 0).unwrap();
+    let old = drive.read("z", "reports/a.md", None).unwrap();
+    let seen = vec![ZapperFileVersion {
+        item_id: old.item_id,
+        path: old.path,
+        version: old.version,
+    }];
+    drive.delete("z", "d", "reports/a.md", Some(1)).unwrap();
+    drive
+        .write("z", "b", "reports/a.md", "replacement", 0)
+        .unwrap();
+    assert!(
+        drive
+            .delete_folder("z", "delete", "reports", &seen)
+            .is_err()
+    );
+    assert!(
+        drive
+            .move_folder("z", "move", "reports", "handoffs", &seen)
+            .is_err()
+    );
+    assert_eq!(
+        drive.read("z", "reports/a.md", None).unwrap().content,
+        "replacement"
+    );
+}

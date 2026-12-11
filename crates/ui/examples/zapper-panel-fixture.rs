@@ -386,6 +386,7 @@ fn sample_zapper(device: &str) -> Zapper {
 
 fn files() -> Vec<ZapperFile> {
     let file = |path: &str, version, content: &str| ZapperFile {
+        item_id: None,
         path: path.into(),
         version,
         content: content.into(),

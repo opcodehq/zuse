@@ -135,6 +135,7 @@ impl Zappers {
         for row in rows {
             match row? {
                 (path, version, Some(content)) => reserved.push(ZapperFile {
+                    item_id: None,
                     path,
                     version,
                     content,
@@ -447,6 +448,7 @@ mod tests {
             .into_iter()
             .filter(|f| f.path.starts_with(&format!("{folder}/")))
             .map(|f| ZapperFileVersion {
+                item_id: None,
                 path: f.path,
                 version: f.version,
             })
@@ -659,6 +661,7 @@ mod tests {
         let before = live_paths(&store);
 
         let partial = vec![ZapperFileVersion {
+            item_id: None,
             path: "handoffs/a.md".into(),
             version: 1,
         }];

@@ -1406,6 +1406,7 @@ impl Shell {
                     let new_file =
                         move |this: &mut Shell, zapper: &Zapper, cx: &mut Context<Shell>| {
                             let file = ZapperFile {
+                                item_id: None,
                                 path: this.zapper_tree_prefix(),
                                 ..Default::default()
                             };
@@ -2923,6 +2924,7 @@ impl Shell {
                     theme,
                     move |this, _, _, cx| {
                         let file = ZapperFile {
+                            item_id: None,
                             path: path.clone(),
                             ..Default::default()
                         };
@@ -3252,6 +3254,7 @@ impl Shell {
                 if step == "drive-conflict" {
                     // What an older engine leaves: a file over a folder.
                     self.zapper_ui.files.push(ZapperFile {
+                        item_id: None,
                         path: "handoffs".into(),
                         version: 1,
                         content: "Written by an older engine".into(),

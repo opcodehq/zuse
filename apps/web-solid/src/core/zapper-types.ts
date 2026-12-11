@@ -114,6 +114,7 @@ export interface Zapper {
   folders?: string[];
 }
 export interface ZapperFile {
+  itemId?: string;
   path: string;
   version: number;
   content: string;
@@ -121,6 +122,7 @@ export interface ZapperFile {
   deleted?: boolean;
 }
 export interface ZapperFileVersion {
+  itemId?: string;
   path: string;
   version: number;
 }

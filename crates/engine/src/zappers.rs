@@ -310,6 +310,7 @@ impl Zappers {
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
             CREATE TABLE IF NOT EXISTS zappers(id TEXT PRIMARY KEY, state TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS zapper_receipts(id TEXT PRIMARY KEY, input TEXT NOT NULL, result TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS zapper_rpc_repairs(id TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS zapper_workers(chat TEXT NOT NULL, device TEXT NOT NULL, zapper TEXT NOT NULL,
                 PRIMARY KEY(device,chat));
             CREATE TABLE IF NOT EXISTS zapper_files(zapper TEXT NOT NULL, path TEXT NOT NULL, version INTEGER NOT NULL,
@@ -670,6 +671,27 @@ impl Zappers {
     }
 
     /// A retry returns its original result, even if later commands changed the Zapper.
+    pub(crate) fn receipt_repaired(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .inner
+            .db
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM zapper_rpc_repairs WHERE id=?1)",
+                [id],
+                |row| row.get(0),
+            )?)
+    }
+    pub(crate) fn mark_receipt_repaired(&self, id: &str) -> Result<()> {
+        self.inner
+            .db
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?
+            .execute("INSERT OR IGNORE INTO zapper_rpc_repairs VALUES(?1)", [id])?;
+        Ok(())
+    }
+
     pub fn receipt(&self, command: &ZapperCommand) -> Result<Option<Option<Zapper>>> {
         let db = self
             .inner
@@ -1273,6 +1295,7 @@ impl Zappers {
         Ok(stmt
             .query_map([id], |r| {
                 Ok(ZapperFile {
+                    item_id: None,
                     path: r.get(0)?,
                     version: r.get(1)?,
                     content: r.get(2)?,
@@ -2371,6 +2394,7 @@ mod purpose_tests {
         // A purpose stored only in config, with an empty doc, still reaches the prompt.
         let zapper = store.get("release").unwrap();
         let empty = ZapperFile {
+            item_id: None,
             path: PURPOSE_FILE.into(),
             version: 1,
             content: String::new(),

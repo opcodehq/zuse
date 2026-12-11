@@ -4,7 +4,7 @@
 //! like any other conversation here, and publish a read-only copy of every
 //! Zapper after each change, so people can read it while the computer sleeps.
 use crate::authority::Authority;
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use serde_json::json;
 use std::{collections::HashSet, sync::Arc, time::Duration};
 use tokio::sync::watch;
@@ -230,9 +230,82 @@ fn version(value: &serde_json::Value) -> Result<u32> {
 }
 
 impl RemoteFiles for DriveFiles {
+    fn migration_write(
+        &self,
+        zapper: &str,
+        change: &str,
+        path: &str,
+        content: &str,
+        expected: Option<&RemoteFile>,
+    ) -> Result<RemoteFile> {
+        let reply = self.call(zapper,json!({"op":"write","commandId":change,"path":path,"content":content,
+            "expectedVersion":expected.map_or(0,|f|f.version),"expectedItemId":expected.and_then(|f|f.item_id.as_deref())}))?;
+        Ok(RemoteFile {
+            item_id: Some(
+                reply["itemId"]
+                    .as_str()
+                    .context("zapper_file_response_invalid")?
+                    .into(),
+            ),
+            path: path.into(),
+            version: version(&reply["version"])?,
+        })
+    }
+    fn migration_create_folder(&self, zapper: &str, change: &str, path: &str) -> Result<String> {
+        let reply = self.call(
+            zapper,
+            json!({"op":"createFolder","commandId":change,"path":path,"mustBeNew":true}),
+        )?;
+        Ok(reply["itemId"]
+            .as_str()
+            .context("zapper_file_response_invalid")?
+            .into())
+    }
+    fn migration_delete(
+        &self,
+        zapper: &str,
+        change: &str,
+        item: &RemoteFile,
+        folder: bool,
+        files: &[zuse_protocol::zappers::ZapperFileVersion],
+    ) -> Result<()> {
+        self.call(zapper,if folder {
+            json!({"op":"deleteFolder","commandId":change,"path":item.path,"files":files,"expectedItemId":item.item_id})
+        } else {
+            json!({"op":"delete","commandId":change,"path":item.path,"expectedVersion":item.version,"expectedItemId":item.item_id})
+        })?;
+        Ok(())
+    }
     fn snapshot(&self, zapper: &str) -> Result<(Vec<zuse_protocol::zappers::ZapperFile>, usize)> {
         let snapshot = self.call(zapper, json!({"op": "snapshot"}))?;
-        let files = serde_json::from_value(snapshot["files"].clone())?;
+        let files = snapshot["files"]
+            .as_array()
+            .context("zapper_file_response_invalid")?
+            .iter()
+            .map(|file| {
+                let item = file["itemId"]
+                    .as_str()
+                    .context("zapper_file_response_invalid")?;
+                let version = version(&file["version"])?;
+                let reply = self.call(
+                    zapper,
+                    json!({"op":"readItem","itemId":item,"version":version}),
+                )?;
+                Ok(zuse_protocol::zappers::ZapperFile {
+                    item_id: Some(item.into()),
+                    path: file["path"]
+                        .as_str()
+                        .context("zapper_file_response_invalid")?
+                        .into(),
+                    version,
+                    content: reply["content"]
+                        .as_str()
+                        .context("zapper_file_response_invalid")?
+                        .into(),
+                    deleted: false,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
         let others = snapshot["otherFileCount"]
             .as_u64()
             .and_then(|v| usize::try_from(v).ok())
@@ -274,13 +347,19 @@ impl RemoteFiles for DriveFiles {
             .flatten()
             .map(|f| {
                 Ok(RemoteFile {
+                    item_id: f["itemId"].as_str().map(str::to_owned),
                     path: f["path"].as_str().unwrap_or_default().into(),
                     version: version(&f["version"])?,
                 })
             })
             .collect::<Result<_>>()?;
         let folders = serde_json::from_value(listing["folders"].clone())?;
-        Ok(RemoteListing { files, folders })
+        let folder_ids = serde_json::from_value(listing["folderIds"].clone()).unwrap_or_default();
+        Ok(RemoteListing {
+            files,
+            folders,
+            folder_ids,
+        })
     }
     fn read(
         &self,
@@ -290,6 +369,7 @@ impl RemoteFiles for DriveFiles {
     ) -> Result<zuse_protocol::zappers::ZapperFile> {
         let file = self.call(zapper, json!({"op": "read", "path": path, "version": at}))?;
         Ok(zuse_protocol::zappers::ZapperFile {
+            item_id: file["itemId"].as_str().map(str::to_owned),
             path: path.into(),
             version: version(&file["version"])?,
             content: file["content"].as_str().unwrap_or_default().into(),
@@ -401,6 +481,7 @@ mod tests {
         assert_eq!(
             listing.files,
             [RemoteFile {
+                item_id: None,
                 path: "NOTES.md".into(),
                 version: 2
             }]

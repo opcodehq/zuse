@@ -233,6 +233,7 @@ pub fn files_under(files: &[ZapperFile], folder: &str) -> Vec<ZapperFileVersion>
         .into_iter()
         .filter(|f| f.path.starts_with(&inside))
         .map(|f| ZapperFileVersion {
+            item_id: f.item_id.clone(),
             path: f.path.clone(),
             version: f.version,
         })
