@@ -2,12 +2,12 @@
 // Every item has an exact height from the model, so nothing is measured.
 import { CloudActivityRow } from "./CloudActivityRow";
 import { state } from "@/core/store";
-import { view } from "@/core/view";
+import { sidebarVisible, view } from "@/core/view";
 import { Icon } from "@/ui/Icon";
 import { createVirtualizer, defaultRangeExtractor } from "@/ui/virtualizer";
 import { ContextMenu } from "@kobalte/core/context-menu";
 import { type JSX } from "@solidjs/web";
-import { createEffect, createMemo, For, Match, onCleanup, Show, Switch, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, onSettled, Show, Switch, untrack } from "solid-js";
 import { newChat } from "./actions";
 import { dropHandlers } from "./drag";
 import { EntriesMenu, MenuEntries, projectEntries, sectionEntries } from "./menus";
@@ -302,16 +302,40 @@ export function List(props: { scroller: () => HTMLElement | undefined; margin: n
   });
   const visibleKeys = createMemo(() => [...placement().keys()], { equals: (a, b) => a.length === b.length && a.every((k, i) => k === b[i]) });
 
-  // Keep the open chat in view when something other than a click selects it.
+  // Wait until the sidebar is visible before restoring the selected chat.
+  // Content above the list can change while the sidebar is hidden.
+  const [mounted, setMounted] = createSignal(false);
+  onSettled(() => { setMounted(true); });
+  let firstSelection = true;
+  let lastSelection: string | null | undefined;
+  let selectionFrame: number | undefined;
   createEffect(() => {
     const id = view.selectedChatId;
     const open = id ? state.chats[id] : undefined;
-    return open?.threadId ?? id;
-  }, (id) => {
-    if (!id) return;
-    const index = items().findIndex((item) => (item.kind === "row" && item.chatId === id) || (item.kind === "cloud" && item.entry.id === id));
-    if (index >= 0) virtualizer.scrollToIndex(index, { align: "auto" });
+    const selected = open?.threadId ?? id;
+    return {
+      id: selected,
+      index: selected ? items().findIndex((item) => (item.kind === "row" && item.chatId === selected) || (item.kind === "cloud" && item.entry.id === selected)) : -1,
+      ready: mounted() && props.height > 0 && sidebarVisible(),
+      margin: props.margin,
+    };
+  }, ({ id, index, ready }) => {
+    cancelAnimationFrame(selectionFrame ?? 0);
+    if (!ready || id === lastSelection) return;
+    if (!id) {
+      firstSelection = false;
+      lastSelection = null;
+      return;
+    }
+    if (index < 0) return;
+    // Center the restored chat once. Later selections only need to be visible.
+    selectionFrame = requestAnimationFrame(() => {
+      virtualizer.scrollToIndex(index, { align: firstSelection ? "center" : "auto" });
+      firstSelection = false;
+      lastSelection = id;
+    });
   });
+  onCleanup(() => cancelAnimationFrame(selectionFrame ?? 0));
   // A new query shows the first result. When the content above the list is taller than the slab, scroll to the search box instead of the very top, so it stays in view.
   createEffect(query, () => {
     const slab = props.scroller();
