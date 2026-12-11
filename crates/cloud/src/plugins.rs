@@ -383,6 +383,22 @@ struct Admitted {
 fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
+/// The connection half of [`PluginControl::move_tenant`]. It needs no key:
+/// a connection's sealed sign-in names `credential_tenant`, which is pinned
+/// to the tenant that signed in before the row moves.
+pub(crate) async fn move_tenant_connections(
+    tx: &mut sqlx::PgConnection,
+    from: &str,
+    to: &str,
+) -> Result<u64, ApiError> {
+    let moved = sqlx::query("UPDATE zuse_plugin_connections SET tenant_id=$2,credential_tenant=COALESCE(credential_tenant,$1),updated_at=$3 WHERE tenant_id=$1")
+        .bind(from)
+        .bind(to)
+        .bind(now())
+        .execute(&mut *tx)
+        .await?;
+    Ok(moved.rows_affected())
+}
 fn digest(value: &str) -> String {
     let hash = Sha256::digest(value.as_bytes());
     hash.iter().map(|b| format!("{b:02x}")).collect()
@@ -1048,6 +1064,60 @@ impl PluginControl {
             .execute(&mut *tx)
             .await?;
         Ok(())
+    }
+
+    /// Moves every plugin of tenant `from` into tenant `to` inside the
+    /// caller's transaction, for the one-time personal workspace migration
+    /// (`crate::personal_migration`) and its reverse. As when a plugin is
+    /// shared, each sign-in stays sealed under the tenant that made it
+    /// (`credential_tenant`); custom server definitions are resealed. Rows
+    /// stay their member's own. Returns (servers, connections) moved; call
+    /// [`Self::forget_tenants`] once the transaction commits.
+    pub(crate) async fn move_tenant(
+        &self,
+        tx: &mut sqlx::PgConnection,
+        from: &str,
+        to: &str,
+    ) -> Result<(u64, u64), ApiError> {
+        // Workspace-then-personal, the order `fence` callers take them in.
+        let mut tenants = [from, to];
+        tenants.sort_by_key(|tenant| !tenant.starts_with("organization:"));
+        for tenant in tenants {
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+                .bind(format!("plugin-operation:{tenant}"))
+                .execute(&mut *tx)
+                .await?;
+        }
+        let servers: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT server_id,sealed,created_at FROM zuse_plugin_servers WHERE tenant_id=$1 ORDER BY server_id FOR UPDATE",
+        )
+        .bind(from)
+        .fetch_all(&mut *tx)
+        .await?;
+        for (id, sealed, created) in &servers {
+            let server: CustomServer = self.open("server", from, id, sealed)?;
+            sqlx::query("INSERT INTO zuse_plugin_servers(tenant_id,server_id,sealed,created_at) VALUES($1,$2,$3,$4)")
+                .bind(to)
+                .bind(id)
+                .bind(self.seal("server", to, id, &server)?)
+                .bind(created)
+                .execute(&mut *tx)
+                .await?;
+        }
+        sqlx::query("DELETE FROM zuse_plugin_servers WHERE tenant_id=$1")
+            .bind(from)
+            .execute(&mut *tx)
+            .await?;
+        let connections = move_tenant_connections(tx, from, to).await?;
+        Ok((servers.len() as u64, connections))
+    }
+
+    /// Drops cached views of `tenants` after their rows changed outside an
+    /// admitted operation.
+    pub(crate) fn forget_tenants(&self, tenants: &[&str]) {
+        for tenant in tenants {
+            self.views.invalidate(tenant);
+        }
     }
 
     /// Moves the caller's connected personal plugin into the workspace with

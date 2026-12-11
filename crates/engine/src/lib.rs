@@ -97,6 +97,7 @@ pub mod model_connections;
 mod native_harness;
 mod native_recovery;
 pub mod permission_rules;
+mod personal_migration;
 mod plugin_callback;
 pub mod plugins;
 pub mod pr_watch;

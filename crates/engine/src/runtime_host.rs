@@ -227,6 +227,10 @@ impl NativeRuntimeHost {
                 }
             }
         });
+        // Background, once per account; the foreground follows its selection.
+        if !cfg!(test) {
+            crate::personal_migration::spawn(host.account.clone(), &host.config.data_dir);
+        }
         Ok(host)
     }
     async fn remember_binding(&self) {
