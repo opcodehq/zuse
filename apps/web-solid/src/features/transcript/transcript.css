@@ -120,6 +120,11 @@
   border-radius: 10px; border: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
   background: color-mix(in srgb, var(--text) 4.5%, transparent); font-size: var(--text-sm);
 }
+.t-notice-box { margin: 4px 0; }
+.t-notice-box > .t-notice { margin: 0; }
+.t-qa { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; padding: 8px 10px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--text) 8%, transparent); font-size: var(--text-sm); line-height: 18px; }
+.t-qa-question { color: var(--text-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.t-qa-answer { color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
 .t-notice-tile { flex: none; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 6px; background: var(--t-ink-3); color: var(--text-muted); }
 .t-notice-label { flex: none; font-weight: 500; color: var(--text-muted); }
 .t-notice-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
