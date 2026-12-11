@@ -18,9 +18,16 @@ export function undoSidebarAction() {
 }
 export function rememberSidebarUndo(message: string, run: () => void, valid: () => boolean) {
   clearSidebarUndo();
-  slot.remember(Date.now(), () => { if (valid()) run(); });
+  const action = () => { if (valid()) run(); };
   setUndoExpires(Date.now() + 5000);
-  if (!(typeof window !== "undefined" && window.parent !== window && new URL(location.href).searchParams.has("computer-frame"))) toastId = toast(message, "default", { label: "Undo", run: undoSidebarAction }, 5000);
+  if (!(typeof window !== "undefined" && window.parent !== window && new URL(location.href).searchParams.has("computer-frame"))) {
+    // The toast owns the window: its countdown pauses on hover, and closing it ends the Undo.
+    slot.remember(Date.now(), action, Infinity);
+    const id = toast(message, "default", { label: "Undo", run: undoSidebarAction }, 5000, () => { if (toastId === id) { slot.clear(); setUndoExpires(0); toastId = undefined; } });
+    toastId = id;
+    return;
+  }
+  slot.remember(Date.now(), action);
   setTimeout(() => { if (!slot.available(Date.now())) clearSidebarUndo(); }, 5000);
 }
 registerShortcut({ keys: "mod+z", label: "Undo sidebar action", inInputs: true, when: () => slot.available(Date.now()), run: undoSidebarAction });

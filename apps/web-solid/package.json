@@ -14,6 +14,7 @@
     "lint": "eslint src",
     "test": "bun test src",
     "e2e:sidebar-region": "node e2e/sidebar-region.mjs",
+    "e2e:undo-toast": "node e2e/undo-toast.mjs",
     "gen:methods": "python3 scripts/gen-methods.py",
     "e2e": "node e2e/smoke.mjs",
     "e2e:sidebar-section-move": "node e2e/sidebar-section-move.mjs",
