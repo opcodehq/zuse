@@ -758,6 +758,7 @@ async fn computer_publishes_zapper_copies_that_people_read_while_it_sleeps() {
     let snapshot = |zapper: Zapper, notes: &str| ZapperSnapshot {
         zapper,
         files: vec![ZapperFile {
+            item_id: None,
             path: "NOTES.md".into(),
             version: 2,
             content: notes.into(),
@@ -850,6 +851,7 @@ async fn computer_publishes_zapper_copies_that_people_read_while_it_sleeps() {
             item.zapper.id = format!("large-{n}");
             item.files = (0..40)
                 .map(|file| ZapperFile {
+                    item_id: None,
                     path: format!("file-{file}.md"),
                     version: 1,
                     content: "x".repeat(zuse_protocol::zappers::SNAPSHOT_FILE_BYTES),
@@ -870,6 +872,36 @@ async fn computer_publishes_zapper_copies_that_people_read_while_it_sleeps() {
         .unwrap();
     assert_eq!(bounded.len(), 4);
     assert!(bounded.iter().map(|s| s.files.len()).sum::<usize>() < 160);
+    assert!(serde_json::to_vec(&bounded).unwrap().len() <= 6 * 1024 * 1024);
+    // Empty previews still consume metadata bytes. Trimming a collection
+    // must not repeatedly serialize it or get stuck on an exhausted row.
+    let empty_files: Vec<_> = (0..5)
+        .map(|n| {
+            let mut item = snapshot(zapper.clone(), "unused");
+            item.zapper.id = format!("empty-{n}");
+            item.files = (0..5000)
+                .map(|file| ZapperFile {
+                    item_id: None,
+                    path: format!("{}-{file}.md", "f".repeat(230)),
+                    version: 1,
+                    content: String::new(),
+                    deleted: false,
+                })
+                .collect();
+            item
+        })
+        .collect();
+    f.control
+        .runtime_publish_zappers("ws-bob", "fixture-credential", empty_files, t + 3)
+        .await
+        .unwrap();
+    let bounded = f
+        .control
+        .workspace_zappers("ws-bob", &bob("user-bob"))
+        .await
+        .unwrap();
+    assert_eq!(bounded.len(), 5);
+    assert!(bounded.iter().map(|s| s.files.len()).sum::<usize>() < 25_000);
     assert!(serde_json::to_vec(&bounded).unwrap().len() <= 6 * 1024 * 1024);
     f.control
         .runtime_publish_zappers("ws-bob", "fixture-credential", vec![], t + 2)
@@ -927,6 +959,7 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
         include_str!("../../../migrations/0091_drive.sql"),
         include_str!("../../../migrations/0093_zapper_drive.sql"),
         include_str!("../../../migrations/0095_drive_cleanup_and_thread_delivery.sql"),
+        include_str!("../../../migrations/0096_personal_drive_deletion_fence.sql"),
     ] {
         sqlx::raw_sql(migration)
             .execute(&f.control.pool)
@@ -943,6 +976,7 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
         }
     };
     let write = |command: &str, path: &str, content: &str, expected: u64| Request::Write {
+        expected_item_id: None,
         command_id: command.into(),
         path: path.into(),
         content: content.into(),
@@ -964,12 +998,14 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
         let request = || match op {
             "write" => write("atomic-write", "atomic.md", "original", 0),
             "move" => Request::Move {
+                expected_item_id: None,
                 command_id: "atomic-move".into(),
                 path: "atomic.md".into(),
                 to: "moved.md".into(),
                 expected_version: Some(1),
             },
             _ => Request::Delete {
+                expected_item_id: None,
                 command_id: "atomic-delete".into(),
                 path: "moved.md".into(),
                 expected_version: Some(1),
@@ -1054,6 +1090,7 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
     call(
         "release",
         Request::Move {
+            expected_item_id: None,
             command_id: "c5".into(),
             path: "reports/day-1.md".into(),
             to: "handoffs/day-1.md".into(),
@@ -1065,6 +1102,7 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
     call(
         "release",
         Request::Delete {
+            expected_item_id: None,
             command_id: "c6".into(),
             path: "NOTES.md".into(),
             expected_version: Some(2),
@@ -1096,6 +1134,7 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
         call(
             "release",
             Request::Delete {
+                expected_item_id: None,
                 command_id: "c10".into(),
                 path: "handoffs/day-2.md".into(),
                 expected_version: Some(5)
@@ -1107,6 +1146,7 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
     call(
         "release",
         Request::Delete {
+            expected_item_id: None,
             command_id: "c11".into(),
             path: "handoffs".into(),
             expected_version: None,
@@ -1133,13 +1173,15 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
             .is_err()
     );
     // Folder actions compare the complete confirmed file snapshot.
-    call("release", write("snapshot-a1", "batch/a.md", "one", 0))
+    let first_file = call("release", write("snapshot-a1", "batch/a.md", "one", 0))
         .await
         .unwrap();
+    let first_id = first_file["itemId"].as_str().unwrap().to_owned();
     call("release", write("snapshot-a2", "batch/a.md", "two", 1))
         .await
         .unwrap();
     let old = vec![zuse_protocol::zappers::ZapperFileVersion {
+        item_id: Some(first_id.clone()),
         path: "batch/a.md".into(),
         version: 1,
     }];
@@ -1147,6 +1189,7 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
         call(
             "release",
             Request::DeleteFolder {
+                expected_item_id: None,
                 command_id: "stale-delete".into(),
                 path: "batch".into(),
                 files: old.clone()
@@ -1171,9 +1214,11 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
     call(
         "release",
         Request::DeleteFolder {
+            expected_item_id: None,
             command_id: "fresh-delete".into(),
             path: "batch".into(),
             files: vec![zuse_protocol::zappers::ZapperFileVersion {
+                item_id: Some(first_id.clone()),
                 path: "batch/a.md".into(),
                 version: 2,
             }],
@@ -1188,6 +1233,7 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
         call(
             "release",
             Request::DeleteFolder {
+                expected_item_id: None,
                 command_id: "reserved-delete".into(),
                 path: "AGENTS.md".into(),
                 files: vec![]
@@ -1204,12 +1250,67 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
         .unwrap();
     let snapshot = call("release", Request::Snapshot).await.unwrap();
     assert_eq!(snapshot["otherFileCount"], 1);
+    let notes = snapshot["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["path"] == "NOTES.md")
+        .unwrap();
+    assert_eq!(notes["version"], 1);
+    assert!(notes["content"].is_null());
+    let body = call(
+        "release",
+        Request::ReadItem {
+            item_id: notes["itemId"].as_str().unwrap().into(),
+            version: 1,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(body["content"], "notes");
+    // Replacing an item can reset its Drive version to 1; the stable identity
+    // must still invalidate a previously confirmed folder snapshot.
+    let prior = call(
+        "release",
+        write("replace-first", "replace/a.md", "first", 0),
+    )
+    .await
+    .unwrap();
+    let prior_id = prior["itemId"].as_str().unwrap().to_owned();
+    call(
+        "release",
+        Request::Delete {
+            command_id: "replace-delete".into(),
+            path: "replace/a.md".into(),
+            expected_version: Some(1),
+            expected_item_id: Some(prior_id.clone()),
+        },
+    )
+    .await
+    .unwrap();
+    let replacement = call(
+        "release",
+        write("replace-second", "replace/a.md", "second", 0),
+    )
+    .await
+    .unwrap();
+    assert_ne!(prior["itemId"], replacement["itemId"]);
     assert!(
-        snapshot["files"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|f| f["path"] == "NOTES.md" && f["content"] == "notes" && f["version"] == 1)
+        call(
+            "release",
+            Request::DeleteFolder {
+                command_id: "stale-replacement-folder".into(),
+                path: "replace".into(),
+                expected_item_id: None,
+                files: vec![zuse_protocol::zappers::ZapperFileVersion {
+                    path: "replace/a.md".into(),
+                    version: 1,
+                    item_id: Some(prior_id)
+                }]
+            }
+        )
+        .await
+        .is_err()
     );
     // Object storage holds only sealed bytes.
     assert!(
@@ -1355,6 +1456,7 @@ async fn zapper_drive_containers_are_member_private_and_removed_members_lose_run
         include_str!("../../../migrations/0091_drive.sql"),
         include_str!("../../../migrations/0093_zapper_drive.sql"),
         include_str!("../../../migrations/0095_drive_cleanup_and_thread_delivery.sql"),
+        include_str!("../../../migrations/0096_personal_drive_deletion_fence.sql"),
     ] {
         sqlx::raw_sql(migration)
             .execute(&f.control.pool)
@@ -1376,6 +1478,7 @@ async fn zapper_drive_containers_are_member_private_and_removed_members_lose_run
                 "fixture-credential",
                 actor,
                 Request::Write {
+                    expected_item_id: None,
                     command_id: format!("write-{actor}"),
                     path: "NOTES.md".into(),
                     content: actor.into(),
@@ -1389,6 +1492,12 @@ async fn zapper_drive_containers_are_member_private_and_removed_members_lose_run
     // Both members initialize independently without sharing their private roots.
     let roots: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM zuse_drive_items WHERE owner_id='organization:team' AND parent_id IS NULL").fetch_one(&f.control.pool).await.unwrap();
     assert_eq!(roots, 2);
+    // Old organization rows identify their creator through the sharing policy.
+    sqlx::query("UPDATE api_cloud_workspaces SET request_config=request_config-'rustActorId' WHERE workspace_id='ws-bob'").execute(&f.control.pool).await.unwrap();
+    f.control
+        .runtime_zapper_files("ws-bob", "fixture-credential", "bob", Request::List, t)
+        .await
+        .unwrap();
     members.0.store(true, Ordering::SeqCst);
     f.control
         .invalidate_organization_access("team", "bob")
@@ -1406,5 +1515,74 @@ async fn zapper_drive_containers_are_member_private_and_removed_members_lose_run
                 .is_err()
         );
     }
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn zapper_snapshot_reuses_the_three_available_connections_and_returns_version_refs() {
+    use crate::runtime::zapper_files::Request;
+    let f = Fixture::build(Some(Arc::new(MemoryObjects::default()))).await;
+    for migration in [
+        include_str!("../../../migrations/0091_drive.sql"),
+        include_str!("../../../migrations/0093_zapper_drive.sql"),
+        include_str!("../../../migrations/0095_drive_cleanup_and_thread_delivery.sql"),
+        include_str!("../../../migrations/0096_personal_drive_deletion_fence.sql"),
+    ] {
+        sqlx::raw_sql(migration)
+            .execute(&f.control.pool)
+            .await
+            .unwrap();
+    }
+    let text = "\u{1}".repeat(768 * 1024);
+    for (command, path) in [("notes", "NOTES.md"), ("rules", "AGENTS.md")] {
+        f.control
+            .runtime_zapper_files(
+                "ws-bob",
+                "fixture-credential",
+                "release",
+                Request::Write {
+                    command_id: command.into(),
+                    path: path.into(),
+                    content: text.clone(),
+                    expected_version: 0,
+                    expected_item_id: None,
+                },
+                now(),
+            )
+            .await
+            .unwrap();
+    }
+    // Fixture capacity is eight; reserve five to match Serve's three-connection pool.
+    let mut held = Vec::new();
+    for _ in 0..5 {
+        held.push(f.control.pool.acquire().await.unwrap());
+    }
+    let read = || {
+        f.control.runtime_zapper_files(
+            "ws-bob",
+            "fixture-credential",
+            "release",
+            Request::Snapshot,
+            now(),
+        )
+    };
+    let (a, b, c) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(read(), read(), read())
+    })
+    .await
+    .expect(
+        "snapshot must not acquire a second connection while its transaction owns the tree lock",
+    );
+    for result in [a, b, c] {
+        let response = result.unwrap();
+        assert!(serde_json::to_vec(&response).unwrap().len() < 4096);
+        let files = response["files"].as_array().unwrap();
+        assert_eq!(files.len(), 2);
+        assert!(files.iter().all(|file| file["itemId"].is_string()
+            && file["version"] == 1
+            && file.get("content").is_none()));
+    }
+    drop(held);
     f.close().await;
 }
