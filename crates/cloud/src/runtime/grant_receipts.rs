@@ -144,6 +144,17 @@ impl RuntimeControl {
         }
         Ok(())
     }
+    /// Close a receipt whose grant failed before it was sealed. `uncertain`
+    /// is terminal: the same request is refused rather than retried (a fresh
+    /// request id starts over), so a failed refresh is never dispatched twice
+    /// for one request. Best effort: if this write fails, the lease still
+    /// expires and `begin_grant_receipt` fences the receipt the same way.
+    pub(super) async fn fail_grant_receipt(&self, receipt: &GrantReceipt) {
+        let now = chrono::Utc::now().timestamp_millis();
+        if let Err(error) = sqlx::query("UPDATE zuse_rust_provider_grant_receipts SET phase='uncertain',grant_ciphertext=NULL,updated_at=$6 WHERE workspace_id=$1 AND runtime_generation=$2 AND recipient_thumbprint=$3 AND request_id=$4 AND lease_id=$5 AND phase='processing'").bind(&receipt.workspace).bind(receipt.generation).bind(&receipt.thumb).bind(&receipt.request).bind(&receipt.lease).bind(now).execute(&self.pool).await {
+            tracing::warn!(code = %ApiError::from(error).code, "provider grant receipt close failed");
+        }
+    }
     /// Whether a full batch was cleaned (more may remain).
     pub async fn cleanup_grant_receipts(&self, now: i64) -> Result<bool, ApiError> {
         cleanup_grant_receipts_on(&self.pool, now).await

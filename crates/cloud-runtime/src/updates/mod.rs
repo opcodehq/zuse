@@ -365,5 +365,28 @@ pub fn failed_start() -> Option<PathBuf> {
     swap::rollback_probation(&config).ok().flatten()
 }
 
+/// The watched runtime credential once it is usable. On wake the watch still
+/// holds the credential from before the sleep until renewal publishes the next
+/// one; a poll sent with it is refused (`credential_expired`) and only adds a
+/// warning on the server. Background pollers wait here instead, as
+/// `Pinned::current` skips expired credentials for calls. `None` when
+/// cancelled or when the watch closed.
+pub(crate) async fn usable_credential(
+    boot: &tokio::sync::watch::Receiver<zuse_protocol::cloud::CloudRuntimeBootstrap>,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Option<zuse_protocol::cloud::CloudRuntimeBootstrap> {
+    let mut boot = boot.clone();
+    loop {
+        let current = boot.borrow_and_update().clone();
+        if current.runtime_credential_expires_at > crate::now_ms() {
+            return Some(current);
+        }
+        tokio::select! {
+            _ = cancel.cancelled() => return None,
+            changed = boot.changed() => changed.ok()?,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;
