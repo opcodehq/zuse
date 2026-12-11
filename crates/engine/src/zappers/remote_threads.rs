@@ -488,6 +488,18 @@ mod tests {
         for delivery in ["d1", "newer"] {
             store.inner.db.lock().unwrap().execute("INSERT INTO zapper_outbox(id,zapper,chat,action,phase) VALUES(?1,'release',?2,'{}','sent')", params![delivery, thread.chat_id]).unwrap();
         }
+        store.outbox_phase("d1", "sending", None).unwrap();
+        let early = store
+            .take_remote_report(
+                &zapper,
+                &sender,
+                "Status: completed\nTurn: t1\nReply: assistant-t1\nDelivery: d1",
+            )
+            .unwrap()
+            .unwrap();
+        assert!(early.contains("saved"));
+        assert!(store.events("release").unwrap().is_empty());
+        store.outbox_phase("d1", "sent", None).unwrap();
         *threads.fail_reply.lock().unwrap() = true;
         assert!(
             store
