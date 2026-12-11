@@ -91,7 +91,10 @@ async fn serve() -> (Simulators, Arc<Cloud>) {
     let base = format!("http://{}/v1/cloud/phones", listener.local_addr().unwrap());
     let app = Router::new().fallback(handle).with_state(cloud.clone());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let simulators = Simulators::new(Arc::new(SystemRunner), Toolchain::default());
+    let simulators = Simulators::new(
+        Arc::new(super::revyl_tests::NoLocalTools),
+        Toolchain::default(),
+    );
     simulators.set_cloud_phones(Some(Arc::new(
         phones::CloudPhones::new(Arc::new(Fixed(base.parse().unwrap())))
             .polling(Duration::from_millis(5)),
