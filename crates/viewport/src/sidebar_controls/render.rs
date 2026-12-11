@@ -17,7 +17,6 @@ impl Render for SidebarControls {
             || signing_in
             || !self.properties.available
             || self.pending("signin")
-            || self.pending("checkout")
             || (signed_in && self.subscribed.is_none() && self.plan_error.is_none());
         let label = if loading {
             tr(cx, msg::native::loading_account)

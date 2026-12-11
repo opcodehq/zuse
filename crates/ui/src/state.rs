@@ -851,6 +851,19 @@ impl EngineHandle {
     pub(crate) fn account_sign_in_params(&self) -> serde_json::Value {
         serde_json::json!({ "browser": self.inner.signs_in_on_this_machine() })
     }
+    /// Starts the account's browser sign-in and returns the secure link to
+    /// open, if the engine gave one.
+    pub(crate) async fn start_account_sign_in(&self) -> Result<Option<String>, String> {
+        let value = self
+            .client()
+            .call_scoped(
+                zuse_rpc::methods::CLOUD_ACCOUNT_SIGN_IN,
+                self.account_sign_in_params(),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(zuse_viewport::onboarding::sign_in_url(&value).map(str::to_owned))
+    }
     pub fn mode(&self) -> EngineMode {
         self.inner.mode()
     }

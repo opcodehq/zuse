@@ -10,6 +10,7 @@ mod defaults;
 mod incoming;
 mod style;
 mod view;
+pub use incoming::Invitation;
 /// Monogram avatar shared with the chat Share popover.
 pub(crate) use style::avatar;
 pub use view::AccountMenu;
@@ -23,8 +24,9 @@ pub const OPEN_SETTINGS: &str = "ui.workspace.settings";
 /// Local host navigation to where model connections are added (Cloud → Agents).
 /// `params.scope` is `"personal"` or `"workspace"`; never forwarded.
 pub const OPEN_CONNECTIONS: &str = "ui.workspace.connections";
-/// Local host navigation to the new workspace's setup (Cloud overview), shown
-/// right after creating it. Never forwarded.
+/// Local host navigation to the new workspace's setup (onboarding from
+/// Connect GitHub), shown right after creating one from the switcher. Never
+/// forwarded.
 pub const OPEN_SETUP: &str = "ui.workspace.setup";
 pub struct Request {
     pub id: u64,
@@ -61,6 +63,9 @@ pub struct TeamCard {
     confirmation: Option<(String, &'static str, Value)>,
     member_preview: Option<(String, Value)>,
     create_intent: Option<(String, String)>,
+    /// The workspace being created comes from onboarding, which continues
+    /// on its own instead of asking the host to open setup.
+    create_quietly: bool,
     reset_inputs: bool,
     switcher_open: bool,
     menu: Option<String>,
@@ -93,6 +98,7 @@ impl TeamCard {
             confirmation: None,
             member_preview: None,
             create_intent: None,
+            create_quietly: false,
             reset_inputs: false,
             switcher_open: false,
             menu: None,
@@ -357,6 +363,9 @@ impl TeamCard {
                 return;
             }
             Err(error) => {
+                if kind == Kind::Create {
+                    self.create_quietly = false;
+                }
                 if kind == Kind::Preview {
                     self.member_preview = None;
                     self.confirmation = None;
@@ -501,8 +510,8 @@ impl TeamCard {
                         self.workspaces.push(workspace.clone());
                     }
                     self.select_workspace(id.to_owned(), cx);
-                    if kind == Kind::Create {
-                        // A new workspace starts in its setup: GitHub, then a plan.
+                    if kind == Kind::Create && !std::mem::take(&mut self.create_quietly) {
+                        // A new workspace starts in its setup, from Connect GitHub.
                         cx.emit(Request {
                             id: 0,
                             method: OPEN_SETUP,

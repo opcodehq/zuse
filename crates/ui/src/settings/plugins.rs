@@ -511,10 +511,7 @@ impl PluginsCard {
                         }
                     }
                     Ok(value) if method == methods::CLOUD_ACCOUNT_SIGN_IN => {
-                        if let Some(url) = value["url"]
-                            .as_str()
-                            .filter(|url| url.starts_with("https://"))
-                        {
+                        if let Some(url) = zuse_viewport::onboarding::sign_in_url(&value) {
                             cx.open_url(url);
                         }
                     }

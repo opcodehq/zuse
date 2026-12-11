@@ -80,6 +80,7 @@ mod command_palette;
 mod computer_rows;
 mod file_mutations;
 mod files_panel;
+mod first_run;
 mod harness_updates;
 mod keyboard_commands;
 mod main_tabs;
@@ -2755,7 +2756,7 @@ pub struct Shell {
     zapper_ui: zappers::ZapperUi,
     state: Entity<AppState>,
     desktop_import: Entity<crate::desktop_import::Onboarding>,
-    onboarding: Entity<crate::onboarding::Wizard>,
+    onboarding: Entity<crate::onboarding::FirstRun>,
     /// A chat onboarding asked to open before its row synced in.
     pending_open_chat: Option<String>,
     sidebar_pane: Entity<SidebarPane>,
@@ -3458,24 +3459,12 @@ impl Shell {
         )
         .detach();
 
-        let onboarding =
-            cx.new(|cx| crate::onboarding::Wizard::new(state.clone(), desktop_import.clone(), cx));
+        let onboarding = cx
+            .new(|cx| crate::onboarding::FirstRun::new(state.clone(), desktop_import.clone(), cx));
         cx.subscribe(
             &onboarding,
-            |this: &mut Self, _, event: &crate::onboarding::Finished, cx| {
-                if let Some(id) = &event.open_chat {
-                    this.pending_open_chat = Some(id.clone());
-                    this.open_pending_chat(cx);
-                } else if event.add_project {
-                    this.open_add_space(cx);
-                }
-                this.pull_settings(cx);
-                let pickers = this.chat(cx).composer().read(cx).pickers().clone();
-                pickers.update(cx, |pickers, cx| {
-                    pickers.reload_defaults();
-                    cx.notify();
-                });
-                cx.notify();
+            |this: &mut Self, _, request: &crate::onboarding::Request, cx| {
+                this.on_onboarding_request(request, cx)
             },
         )
         .detach();
@@ -18793,6 +18782,7 @@ impl Render for Shell {
         // Onboarding fills the window below the caption controls and drag strip.
         let onboarding = self.onboarding.read(cx).visible();
         let root = if onboarding {
+            self.attach_onboarding(window, cx);
             root.child(self.onboarding.clone())
         } else {
             root
