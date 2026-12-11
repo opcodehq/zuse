@@ -4,7 +4,11 @@ CREATE OR REPLACE FUNCTION zuse_personal_drive_write_active() RETURNS trigger
 LANGUAGE plpgsql AS $function$
 BEGIN
  IF NEW.owner_id LIKE 'organization:%' THEN RETURN NEW; END IF;
- PERFORM pg_advisory_xact_lock_shared(hashtextextended(NEW.owner_id,65001));
+ -- Old writers can reach this trigger while already holding an upload row.
+ -- Do not wait behind deletion's exclusive fence while deletion drains it.
+ IF NOT pg_try_advisory_xact_lock_shared(hashtextextended(NEW.owner_id,65001)) THEN
+  RAISE EXCEPTION 'drive_account_fence_busy' USING ERRCODE='55P03';
+ END IF;
  IF to_regclass('zuse_rust_account_deletions') IS NOT NULL THEN
   IF EXISTS(SELECT 1 FROM zuse_rust_account_deletions WHERE account_id=NEW.owner_id) THEN
    RAISE EXCEPTION 'account_deleted' USING ERRCODE='23514';
