@@ -429,6 +429,45 @@ fn retain_lease(transient: bool, confirmed_until: Instant, now: Instant) -> bool
 mod capacity_tests {
     use super::*;
 
+    /// Every frame must decode on its own. A poorly compressible frame (a
+    /// chat with images) used to leave its tail for the next frame, and the
+    /// desktop dropped the channel on it.
+    #[test]
+    fn each_gateway_frame_is_complete_even_for_large_image_like_payloads() {
+        let mut enc = DeflateStreamEncoder::new();
+        let mut dec = DeflateStreamDecoder::new(zuse_protocol::cloud_gateway::MAX_FRAME + 1);
+        let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut seed = 7u64;
+        for size in [559usize, 283, 150_678, 722, 400_000, 1895, 90_000] {
+            let mut text = String::new();
+            while text.len() < size / 2 {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                text.push_str(&format!(
+                    r#"{{"id":"msg_{seed:x}","text":"step {} of the plan","ts":{}}},"#,
+                    seed % 97,
+                    seed % 100_000
+                ));
+            }
+            while text.len() < size {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                text.push(alphabet[(seed % 64) as usize] as char);
+            }
+            let Message::Binary(frame) =
+                encode_compressed_ws_message(&mut enc, Message::Text(text.clone().into())).unwrap()
+            else {
+                panic!("a large frame is compressed");
+            };
+            assert!(
+                matches!(decode_compressed_ws_bytes(&mut dec, &frame).unwrap(), Some(Payload::Text(t)) if t == text),
+                "frame of {size} bytes"
+            );
+        }
+    }
+
     #[test]
     fn transient_failure_cannot_extend_ownership_or_mask_fencing() {
         let now = Instant::now();
@@ -1090,26 +1129,42 @@ const KIND_TEXT: u8 = 0;
 const KIND_BINARY: u8 = 1;
 
 struct DeflateStreamEncoder {
-    stream: flate2::write::ZlibEncoder<Vec<u8>>,
+    compress: flate2::Compress,
 }
 
 impl DeflateStreamEncoder {
     fn new() -> Self {
         Self {
-            stream: flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(3)),
+            compress: flate2::Compress::new(flate2::Compression::new(3), true),
         }
     }
 
+    /// One frame: `ZD`, the uncompressed length, then everything the
+    /// compressor emits up to a completed sync flush. zlib finishes a sync
+    /// flush only when a call takes all input and leaves output space unused.
+    /// The streaming writer stopped earlier on poorly compressible frames
+    /// (images), so a frame's tail arrived in the next frame and the
+    /// receiver rejected it.
     fn encode(&mut self, data: &[u8]) -> Result<Vec<u8>, ()> {
-        use std::io::Write;
         let length = u32::try_from(data.len()).map_err(|_| ())?;
-        self.stream.write_all(data).map_err(|_| ())?;
-        self.stream.flush().map_err(|_| ())?;
-        let mut bytes = Vec::with_capacity(6 + self.stream.get_ref().len());
+        let mut bytes = Vec::with_capacity(6 + data.len() / 2 + 1024);
         bytes.extend_from_slice(b"ZD");
         bytes.extend_from_slice(&length.to_le_bytes());
-        bytes.append(self.stream.get_mut());
-        Ok(bytes)
+        let mut input = data;
+        loop {
+            if bytes.capacity() - bytes.len() < 1024 {
+                bytes.reserve(bytes.len().max(64 * 1024));
+            }
+            let before = self.compress.total_in();
+            self.compress
+                .compress_vec(input, &mut bytes, flate2::FlushCompress::Sync)
+                .map_err(|_| ())?;
+            let taken = usize::try_from(self.compress.total_in() - before).map_err(|_| ())?;
+            input = input.get(taken..).ok_or(())?;
+            if input.is_empty() && bytes.len() < bytes.capacity() {
+                return Ok(bytes);
+            }
+        }
     }
 }
 
