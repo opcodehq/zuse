@@ -13,7 +13,7 @@ import { dropHandlers } from "./drag";
 import { EntriesMenu, MenuEntries, projectEntries, sectionEntries } from "./menus";
 import { type Item, layout, setSettledLimit, projectRemotes, representative, shelfLabel, spaceName } from "./model";
 import { nextActivityWake } from "./activity";
-import { dragging, query } from "./overlay";
+import { dragging, query, renaming } from "./overlay";
 import { changeSection } from "./pins";
 import { option, setOption, toggleCollapsed, toggleShelf } from "./prefs";
 import { CloudRow, ProjectAvatar, Row } from "./Row";
@@ -274,13 +274,14 @@ export function List(props: { scroller: () => HTMLElement | undefined; margin: n
       return (index: number) => staticList[index]?.key ?? index;
     },
     overscan: 12,
-    // The dragged row stays mounted: removing a drag source cancels the browser's drag.
-    rangeExtractor: (range) => {
-      const indexes = defaultRangeExtractor(range);
-      const id = dragging();
-      if (!id) return indexes;
-      const at = items().findIndex((item) => (item.kind === "row" && item.chatId === id) || (item.kind === "cloud" && item.entry.id === id));
-      return at < 0 || indexes.includes(at) ? indexes : [...indexes, at].sort((a, b) => a - b);
+    // Keep drag sources and the rename field mounted when they scroll out of view.
+    get rangeExtractor() {
+      const dragId = dragging();
+      const renameId = renaming();
+      const keep = items().flatMap((item, index) =>
+        (item.kind === "row" && (item.chatId === dragId || item.chatId === renameId)) ||
+        (item.kind === "cloud" && item.entry.id === dragId) ? [index] : []);
+      return (range: Parameters<typeof defaultRangeExtractor>[0]) => [...new Set([...defaultRangeExtractor(range), ...keep])].sort((a, b) => a - b);
     },
     // Vertical padding lives here, not in CSS, so scrolled-to rows land exactly; the scroll
     // padding keeps them clear of the edge fades. The top matches desktop's SIDEBAR_LIST_PAD_TOP.
