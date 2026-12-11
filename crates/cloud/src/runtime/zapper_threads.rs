@@ -130,6 +130,9 @@ impl RuntimeControl {
     /// Post one due report into its coordinator chat. Returns whether one was
     /// handled, so a sweep can run until none is due.
     pub async fn deliver_zapper_reports_once(&self, now: i64) -> Result<bool, ApiError> {
+        if !crate::db::schema::present_in(&mut *self.pool.acquire().await?, THREADS_SCHEMA).await? {
+            return Ok(false);
+        }
         let due: Option<(String, String, String, Option<String>, i32)> = sqlx::query_as("SELECT child_workspace,command_id,state,error_code,attempts FROM zuse_rust_zapper_thread_reports WHERE due_at<=$1 ORDER BY due_at LIMIT 1")
             .bind(now)
             .fetch_optional(&self.pool)
