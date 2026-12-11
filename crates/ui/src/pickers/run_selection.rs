@@ -206,7 +206,11 @@ impl<'a> Catalog<'a> {
 /// What the picker offers from `list`: runnable agents, narrowed to
 /// title-capable ones for thread naming.
 pub(super) fn offered(list: &[HarnessDescriptor], titles: bool) -> Vec<HarnessDescriptor> {
-    let mut offered = offered_harnesses(list);
+    let mut offered = if titles {
+        super::runnable_harnesses_impl(list, super::mock_harness_enabled(), false)
+    } else {
+        offered_harnesses(list)
+    };
     if titles {
         offered.retain(|d| zuse_providers::supports_titles(d.id) && d.id != HarnessId::Mock);
     }
@@ -488,7 +492,7 @@ impl<'a> Selection<'a> {
         let Some(model) = self.model else {
             return Vec::new();
         };
-        if !model.reasoning_levels.is_empty() {
+        if model.id.starts_with("managed/") || !model.reasoning_levels.is_empty() {
             return model.reasoning_levels.clone();
         }
         self.descriptor()
@@ -752,6 +756,34 @@ mod tests {
     use crate::pickers::tests::{bare_model, descriptor};
     use serde_json::json;
     use zuse_protocol::{ModelOption, ModelOptionChoice};
+
+    #[test]
+    fn managed_models_without_reasoning_do_not_inherit_the_harness_ladder() {
+        let mut world = World::local(&[HarnessId::Zuse]).models(
+            HarnessId::Zuse,
+            vec![bare_model("managed/fixture", "Fixture")],
+        );
+        if let Loadable::Ready(ref mut descriptors) = world.harnesses {
+            descriptors[0].reasoning_levels = vec![ReasoningLevel::High];
+        }
+        world.draft.harness = Some(HarnessId::Zuse);
+        world.draft.model = Some("managed/fixture".into());
+        world.draft.reasoning = Some(ReasoningLevel::High);
+        assert!(world.new_chat().ladder().is_empty());
+        assert_eq!(world.new_chat().reasoning(), None);
+    }
+    #[test]
+    fn title_choices_keep_the_title_capable_agent_with_a_native_replacement() {
+        let list = vec![
+            descriptor(HarnessId::Codex, "Codex"),
+            descriptor(HarnessId::Zuse, "Zuse"),
+        ];
+        assert!(
+            offered(&list, true)
+                .iter()
+                .any(|d| d.id == HarnessId::Codex)
+        );
+    }
 
     const CONNECTION: &str = zuse_providers::claude::CONNECTION_OPTION;
 

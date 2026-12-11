@@ -18,7 +18,13 @@ use futures::StreamExt;
 use ledger::{Admission, Ledger, VerifiedUsage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 use tokio::sync::{Semaphore, mpsc};
 use zeroize::Zeroizing;
 pub const MIGRATION: &str = include_str!("../../migrations/0087_managed_inference.sql");
@@ -124,29 +130,60 @@ impl Inference {
         let request = AdmittedRequest { owner, id, model };
         // Own dispatch after durable admission even if the caller disconnects. A bounded
         // deadline completes accounting without depending on the response consumer.
+        let forwarding_failed = Arc::new(AtomicBool::new(false));
+        let failed = forwarding_failed.clone();
         tokio::spawn(async move {
-            let _permit = permit;
             let result = tokio::time::timeout(
                 lifecycle::STREAM_DEADLINE,
-                self.run(ledger.clone(), &request, bytes, &sender),
+                self.run(ledger.clone(), &request, bytes, &sender, &failed),
             )
             .await
             .unwrap_or_else(|_| Err(ApiError::unavailable("inference_stream_deadline")));
-            if let Err(error) = result {
+            if let Err(error) = &result {
                 tracing::warn!(
                     code = error.code,
                     "Managed inference requires reconciliation"
                 );
-                let _ = ledger.reconcile(&request.owner, &request.id).await;
                 let event = format!(
                     "event: error\ndata: {{\"type\":\"error\",\"error\":{{\"code\":\"{}\"}}}}\n\n",
                     error.code
                 );
-                let _ = sender.try_send(Ok(event.into()));
+                if sender.try_send(Ok(event.into())).is_err() && !sender.is_closed() {
+                    failed.store(true, Ordering::Release);
+                }
             }
+            // A terminal event closes the client stream before any billing wait.
+            drop(sender);
+            drop(permit);
+            let cleanup = async {
+                match result {
+                    Ok(Some(usage)) => {
+                        if ledger
+                            .complete(&request.owner, &request.id, usage)
+                            .await
+                            .is_ok()
+                        {
+                            return;
+                        }
+                    }
+                    _ => {}
+                }
+                let _ = ledger.reconcile(&request.owner, &request.id).await;
+            };
+            let _ = tokio::time::timeout(Duration::from_secs(10), cleanup).await;
         });
-        let stream = futures::stream::unfold(receiver, |mut receiver| async {
-            receiver.recv().await.map(|value| (value, receiver))
+        let stream = futures::stream::unfold((receiver, false), move |(mut receiver, reported)| {
+            let failed = forwarding_failed.clone();
+            async move {
+                match receiver.recv().await {
+                    Some(value) => Some((value, (receiver, reported))),
+                    None if !reported && failed.load(Ordering::Acquire) => Some((
+                        Err(std::io::Error::other("inference_forwarding_interrupted")),
+                        (receiver, true),
+                    )),
+                    None => None,
+                }
+            }
         });
         Ok((
             [
@@ -165,7 +202,8 @@ impl Inference {
         request: &AdmittedRequest,
         body: Vec<u8>,
         sender: &mpsc::Sender<Result<axum::body::Bytes, std::io::Error>>,
-    ) -> Result<(), ApiError> {
+        forwarding_failed: &AtomicBool,
+    ) -> Result<Option<VerifiedUsage>, ApiError> {
         let AdmittedRequest { owner, id, model } = request;
         let response = self
             .http
@@ -194,7 +232,7 @@ impl Inference {
             ) {
                 ledger.release(owner, id).await?;
                 let _ = sender.try_send(Ok("event: error\ndata: {\"type\":\"error\",\"error\":{\"code\":\"inference_upstream_rejected\"}}\n\n".into()));
-                return Ok(());
+                return Ok(None);
             }
             return Err(ApiError::unavailable("inference_upstream_failed"));
         }
@@ -212,14 +250,19 @@ impl Inference {
         let mut forwarding = true;
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|_| ApiError::unavailable("inference_stream_interrupted"))?;
-            accounting.push(&chunk)?;
+            let end = accounting.push(&chunk)?;
+            let chunk = chunk.slice(..end);
             // Continue reading usage after disconnect or backpressure. Never leave the
             // upstream stream waiting on an absent UI consumer.
             if forwarding {
-                forwarding = matches!(
-                    tokio::time::timeout(Duration::from_secs(1), sender.send(Ok(chunk))).await,
-                    Ok(Ok(()))
-                );
+                match tokio::time::timeout(Duration::from_secs(1), sender.send(Ok(chunk))).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) => forwarding = false,
+                    Err(_) => {
+                        forwarding = false;
+                        forwarding_failed.store(true, Ordering::Release);
+                    }
+                }
             }
             if accounting.terminal {
                 break;
@@ -228,30 +271,17 @@ impl Inference {
         if !accounting.terminal {
             return Err(ApiError::unavailable("inference_stream_interrupted"));
         }
-        // The client already holds a finished response. Billing problems from here
-        // on belong to reconciliation and must not reach it as a failed turn.
-        let settled = match accounting.usage {
-            Some((input, output)) => match model.cost(input, output) {
-                Ok(charge_micros) => {
-                    let usage = VerifiedUsage {
-                        input_tokens: input,
-                        output_tokens: output,
-                        charge_micros,
-                    };
-                    ledger.complete(owner, id, usage).await
-                }
-                Err(error) => Err(error),
-            },
-            None => Err(ApiError::unavailable("inference_usage_missing")),
-        };
-        if let Err(error) = settled {
-            tracing::warn!(
-                code = error.code,
-                "Managed inference billing needs reconciliation"
-            );
-            let _ = ledger.reconcile(owner, id).await;
-        }
-        Ok(())
+        // Return verified usage to settlement after the client stream closes.
+        Ok(accounting.usage.and_then(|(input_tokens, output_tokens)| {
+            model
+                .cost(input_tokens, output_tokens)
+                .ok()
+                .map(|charge_micros| VerifiedUsage {
+                    input_tokens,
+                    output_tokens,
+                    charge_micros,
+                })
+        }))
     }
 }
 

@@ -345,16 +345,17 @@ impl HarnessModels {
             lock(&self.transport.caches).clear();
         }
         let collect = async {
-            let mut local = match self.transport.local.get() {
+            let local = match self.transport.local.get() {
                 Some(local) => local.models(force).await,
                 None => vec![],
             };
+            let personal = local.clone();
             let mut local = local;
             if let Some(workspace) = self.transport.workspace.get() {
                 local.extend(workspace.models().await.unwrap_or_default());
             }
             if let Some(managed) = self.transport.managed.get() {
-                let managed = prefer_sign_ins(managed.models(force).await, &local);
+                let managed = prefer_sign_ins(managed.models(force).await, &personal);
                 local.extend(managed);
             }
             let rows = self.transport.sync().await?;

@@ -422,3 +422,20 @@ fn subscription_oauth_requires_its_exact_protocol_and_preserves_attribution_with
     Arc::make_mut(&mut request.messages).push(Message::text(Role::User, "next turn"));
     assert_eq!(request::fingerprint(&request, &credential), fingerprint);
 }
+
+#[test]
+fn sse_line_endings_are_independent_of_chunk_boundaries() {
+    for ending in ["\n\n", "\r\n\r\n", "\r\r", "\n\r\n", "\r\n\n"] {
+        let wire = format!("data: {{\"type\":\"response.completed\"}}{ending}");
+        for size in 1..=wire.len() {
+            let mut decoder = stream::Sse::default();
+            let frames: Vec<_> = wire
+                .as_bytes()
+                .chunks(size)
+                .flat_map(|c| decoder.push(c).unwrap())
+                .collect();
+            assert_eq!(frames, vec![b"{\"type\":\"response.completed\"}".to_vec()]);
+            assert!(decoder.complete());
+        }
+    }
+}

@@ -212,6 +212,7 @@ the managed model. Compare terminal token usage, the Zuse ledger and upstream
 records at `https://platform.experientiallabs.ai/observability/requests`.
 A mock pass does not establish upstream compatibility or production readiness.
 
-Disable new managed traffic by removing the deployment key and restarting the
-service, or removing account enrollment. Keep the service running long enough
-for admitted work to drain and reconcile billing before shutting it down.
+Disable new managed traffic by removing account enrollment first. Retain the
+deployment key and keep the service running while admitted work drains and
+pending inference records reconcile. Remove the key and stop the service only
+after reconciliation has finished.

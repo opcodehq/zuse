@@ -1011,7 +1011,9 @@ impl Pickers {
         let providers = self.rail_descriptors(cx);
         self.compact_motion.frame_height = MENU_HEIGHT.min(self.menu_geometry().height);
         // A narrowed list always keeps its way back to every model.
-        let rail = (providers.len() > 1 || self.model_scope.is_some()).then(|| {
+        let maker_tabs =
+            providers.iter().any(|p| p.id == HarnessId::Zuse) && self.zuse_makers(cx).len() > 1;
+        let rail = (providers.len() > 1 || maker_tabs || self.model_scope.is_some()).then(|| {
             let mut rail = div()
                 .id("model-provider-rail")
                 .overflow_y_scroll()

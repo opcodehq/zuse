@@ -11,6 +11,7 @@ pub(super) struct Sse {
     line: Vec<u8>,
     event: Vec<u8>,
     total: usize,
+    skip_lf: bool,
 }
 impl Sse {
     pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<Vec<u8>>, Error> {
@@ -23,10 +24,12 @@ impl Sse {
         }
         let mut result = Vec::new();
         for &byte in bytes {
-            if byte == b'\n' {
-                if self.line.last() == Some(&b'\r') {
-                    self.line.pop();
-                }
+            if self.skip_lf && byte == b'\n' {
+                self.skip_lf = false;
+                continue;
+            }
+            self.skip_lf = byte == b'\r';
+            if byte == b'\n' || byte == b'\r' {
                 if self.line.is_empty() {
                     if !self.event.is_empty() {
                         if self.event.last() == Some(&b'\n') {

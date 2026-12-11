@@ -10656,8 +10656,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         // The Zuse agent's chats wear their model's maker.
-        let model = self
-            .state
+        let model = on
+            .source
             .read(cx)
             .chats
             .iter()

@@ -23,6 +23,8 @@ struct FakeLedger {
     outcomes: Mutex<Vec<Option<i64>>>,
     states: Mutex<Vec<String>>,
     refuse: bool,
+    complete_delay: Duration,
+    reconcile_delay: Duration,
 }
 #[async_trait::async_trait]
 impl Ledger for FakeLedger {
@@ -42,10 +44,16 @@ impl Ledger for FakeLedger {
         Ok(())
     }
     async fn reconcile(&self, _: &str, _: &str) -> Result<(), ApiError> {
+        if !self.reconcile_delay.is_zero() {
+            tokio::time::sleep(self.reconcile_delay).await;
+        }
         self.states.lock().unwrap().push("reconciliation".into());
         Ok(())
     }
     async fn complete(&self, _: &str, id: &str, usage: VerifiedUsage) -> Result<(), ApiError> {
+        if !self.complete_delay.is_zero() {
+            tokio::time::sleep(self.complete_delay).await;
+        }
         if usage.charge_micros > self.ids.lock().unwrap()[id] {
             return Err(ApiError::unavailable("inference_usage_exceeds_reservation"));
         }
@@ -312,7 +320,7 @@ fn fragmented_sse_and_crlf_preserve_usage() {
     assert!(
         accounting
             .push(b"data: {\"type\":\"response.completed\"}\n\n")
-            .is_err()
+            .is_ok()
     );
 }
 #[test]
@@ -597,6 +605,61 @@ async fn postgres_execution_fence_limits_and_unadmitted_recovery() {
             .status,
         StatusCode::TOO_MANY_REQUESTS
     );
+    assert_eq!(
+        ledger
+            .admit(Admission {
+                owner: "busy",
+                id: "active-0",
+                chat: "chat",
+                model: &model(),
+                estimate: 100
+            })
+            .await
+            .unwrap_err()
+            .status,
+        StatusCode::CONFLICT
+    );
+    // Expiry must be checked after a blocking row lock, not before it.
+    sqlx::query("INSERT INTO zuse_inference_requests(account_id,request_id,chat_id,model,price_version,state,created_at,estimate_micros) VALUES('account','expiry-lock','chat','fixture','v1','reserving',$1,100)").bind(chrono::Utc::now().timestamp_millis() - lifecycle::HOLD_MS + 100).execute(&pool).await.unwrap();
+    let mut hold = pool.begin().await.unwrap();
+    sqlx::query(
+        "SELECT request_id FROM zuse_inference_requests WHERE request_id='expiry-lock' FOR UPDATE",
+    )
+    .fetch_one(&mut *hold)
+    .await
+    .unwrap();
+    let waiting = ledger.clone();
+    let dispatch = tokio::spawn(async move { waiting.dispatch("account", "expiry-lock").await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    hold.commit().await.unwrap();
+    assert_eq!(
+        dispatch.await.unwrap().unwrap_err().code,
+        "inference_admission_retired"
+    );
+    // A second replica cannot reclaim a row while its advisory claim is held.
+    sqlx::query("INSERT INTO zuse_inference_requests(account_id,request_id,chat_id,model,price_version,state,created_at,estimate_micros) VALUES('account','claim-lock','chat','fixture','v1','reconciliation',$1,100)").bind(chrono::Utc::now().timestamp_millis()-lifecycle::RECOVERY_GRACE_MS-1000).execute(&pool).await.unwrap();
+    let mut claim = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('account/claim-lock',87))")
+        .execute(&mut *claim)
+        .await
+        .unwrap();
+    store.reconcile_inference().await.unwrap();
+    let attempt: i64 = sqlx::query_scalar(
+        "SELECT next_attempt_at FROM zuse_inference_requests WHERE request_id='claim-lock'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(attempt, 0);
+    claim.commit().await.unwrap();
+    store.reconcile_inference().await.unwrap();
+    let attempt: i64 = sqlx::query_scalar(
+        "SELECT next_attempt_at FROM zuse_inference_requests WHERE request_id='claim-lock'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(attempt > 0);
     // Stalled accounting does not hold the account's request slots.
     sqlx::query(
         "UPDATE zuse_inference_requests SET state='reconciliation' WHERE account_id='busy'",
@@ -675,4 +738,111 @@ fn managed_workspace_allowlist_is_exact_and_empty_is_unrestricted() {
     let allowed = vec!["fixture/model".into()];
     assert!(managed_model_allowed(&allowed, "fixture/model"));
     assert!(!managed_model_allowed(&allowed, "other/model"));
+}
+
+#[test]
+fn terminal_accounting_stops_at_the_same_frame_for_every_chunk_layout() {
+    for ending in ["\n\n", "\r\n\r\n", "\n\r\n", "\r\r", "\r\n\n"] {
+        let first = format!(
+            "data: {{\"type\":\"response.completed\",\"response\":{{\"usage\":{{\"input_tokens\":10,\"output_tokens\":5}}}}}}{ending}"
+        );
+        let wire = format!("{first}data: invalid trailing frame\n\n");
+        for size in 1..=wire.len() {
+            let mut accounting = stream::Accounting::default();
+            for chunk in wire.as_bytes().chunks(size) {
+                accounting.push(chunk).unwrap();
+            }
+            assert!(accounting.terminal);
+            assert_eq!(accounting.usage, Some((10, 5)));
+        }
+    }
+}
+
+#[tokio::test]
+async fn client_streams_close_before_slow_settlement_or_reconciliation() {
+    for (wire, delay_billing) in [(SUCCESS, true), ("data: invalid\n\n", false)] {
+        let (inference, _, server) = fixture(StatusCode::OK, wire).await;
+        let ledger = Arc::new(FakeLedger {
+            complete_delay: if delay_billing {
+                Duration::from_secs(2)
+            } else {
+                Duration::ZERO
+            },
+            reconcile_delay: Duration::from_secs(2),
+            ..Default::default()
+        });
+        let response = inference
+            .clone()
+            .execute(
+                ledger,
+                "account".into(),
+                "slow".into(),
+                "chat".into(),
+                body(),
+            )
+            .await
+            .unwrap();
+        let bytes = tokio::time::timeout(
+            Duration::from_secs(1),
+            axum::body::to_bytes(response.into_body(), usize::MAX),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let text = String::from_utf8(bytes.to_vec()).unwrap();
+        if delay_billing {
+            assert!(text.contains("response.completed"));
+            assert!(!text.contains("event: error"));
+        } else {
+            assert!(text.contains("event: error"));
+        }
+        assert_eq!(inference.slots.available_permits(), 32);
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn forwarding_backpressure_fails_the_body_but_preserves_verified_billing() {
+    let router = Router::new().route("/responses", post(|| async {
+        let stream = futures::stream::unfold(0, |n| async move {
+            if n > 32 { return None; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let event = if n == 32 {
+                "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}\n\n"
+            } else { "data: {\"type\":\"response.output_text.delta\",\"delta\":\"x\"}\n\n" };
+            Some((Ok::<_,std::io::Error>(axum::body::Bytes::from_static(event.as_bytes())), n+1))
+        });
+        ([("content-type", "text/event-stream")], Body::from_stream(stream))
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let mut inference = Inference::new(
+        "fixture-key".into(),
+        vec![model()],
+        ["account".into()].into(),
+    )
+    .unwrap();
+    inference.endpoint = format!("http://{address}/responses");
+    let ledger = Arc::new(FakeLedger::default());
+    let response = Arc::new(inference)
+        .execute(
+            ledger.clone(),
+            "account".into(),
+            "backpressure".into(),
+            "chat".into(),
+            body(),
+        )
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .is_err()
+    );
+    assert_eq!(*ledger.outcomes.lock().unwrap(), vec![Some(20)]);
+    server.abort();
 }

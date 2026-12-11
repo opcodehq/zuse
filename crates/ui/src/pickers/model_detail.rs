@@ -285,14 +285,9 @@ impl Pickers {
         if self.row_is_selected(&row, cx) {
             return true;
         }
-        if self.selection(cx).harness != Some(harness) {
-            if self.harness_locked(cx) {
-                return false;
-            }
-            self.pick_harness(harness, cx);
+        if !self.pick_model_row(&row, cx) {
+            return false;
         }
-        self.pick_row_account(&row, cx);
-        self.pick_model(model.to_owned(), cx);
         self.follow_row(harness, model, row.account_id.as_deref(), cx);
         self.row_is_selected(&row, cx)
     }

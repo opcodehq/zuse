@@ -2723,6 +2723,24 @@ impl Pickers {
     /// Pick the visible row at `ix` — a foreign-harness row (favorites /
     /// search) switches the harness first, exactly like clicking its rail
     /// icon and then the model.
+    /// All row and detail controls select through the same billing transition.
+    fn pick_model_row(&mut self, row: &ModelRowData, cx: &mut Context<Self>) -> bool {
+        let starts_billing = is_billed_by_zuse(&row.model.id)
+            && !self.selection(cx).model_id.is_some_and(is_billed_by_zuse);
+        if self.selection(cx).harness != Some(row.harness) {
+            if self.harness_locked(cx) {
+                return false;
+            }
+            self.pick_harness(row.harness, cx);
+        }
+        self.pick_row_account(row, cx);
+        self.pick_model(row.model.id.clone(), cx);
+        if starts_billing {
+            crate::toast::info(cx, BILLED_BY_ZUSE_NOTICE);
+        }
+        true
+    }
+
     fn activate_model_index(&mut self, ix: usize, cx: &mut Context<Self>) {
         if self.is_settings_model() && (!self.is_open() || self.settings_model.pending.is_some()) {
             return;
@@ -2733,18 +2751,8 @@ impl Pickers {
         if row.selected_only {
             return;
         }
-        let starts_billing = is_billed_by_zuse(&row.model.id)
-            && !self.selection(cx).model_id.is_some_and(is_billed_by_zuse);
-        if self.selection(cx).harness != Some(row.harness) {
-            if self.harness_locked(cx) {
-                return;
-            }
-            self.pick_harness(row.harness, cx);
-        }
-        self.pick_row_account(&row, cx);
-        self.pick_model(row.model.id, cx);
-        if starts_billing {
-            crate::toast::info(cx, BILLED_BY_ZUSE_NOTICE);
+        if !self.pick_model_row(&row, cx) {
+            return;
         }
         if self.compact_model_picker(cx) {
             self.compact_model_list = true;
@@ -6615,13 +6623,20 @@ pub fn offered_harnesses(list: &[HarnessDescriptor]) -> Vec<HarnessDescriptor> {
 pub(crate) const RUN_THROUGH_ZUSE: [HarnessId; 2] = [HarnessId::Codex, HarnessId::Grok];
 
 fn offered_harnesses_impl(list: &[HarnessDescriptor], allow_mock: bool) -> Vec<HarnessDescriptor> {
+    runnable_harnesses_impl(list, allow_mock, true)
+}
+fn runnable_harnesses_impl(
+    list: &[HarnessDescriptor],
+    allow_mock: bool,
+    migrate: bool,
+) -> Vec<HarnessDescriptor> {
     let replacement = list.iter().any(|d| {
         d.id == HarnessId::Zuse && d.installed && zuse_engine::registry::descriptor_enabled(d)
     });
     visible_harnesses_impl(list, allow_mock)
         .into_iter()
         .filter(|d| {
-            (!replacement || !RUN_THROUGH_ZUSE.contains(&d.id))
+            (!migrate || !replacement || !RUN_THROUGH_ZUSE.contains(&d.id))
                 && d.installed
                 // An agent that only runs signed in, without a login (or a
                 // key standing in for one), would only fail at send.

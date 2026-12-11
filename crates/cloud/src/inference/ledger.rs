@@ -54,6 +54,11 @@ impl Ledger for Database {
             .bind(owner)
             .execute(&mut *tx)
             .await?;
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_inference_requests WHERE account_id=$1 AND request_id=$2)")
+            .bind(owner).bind(id).fetch_one(&mut *tx).await?;
+        if exists {
+            return Err(ApiError::conflict("inference_request_already_exists"));
+        }
         let (active, recent): (i64, i64) = sqlx::query_as(&format!("SELECT (SELECT count(*) FROM zuse_inference_requests WHERE account_id=$1 AND state IN {}), (SELECT count(*) FROM zuse_inference_requests WHERE account_id=$1 AND created_at>$2)", lifecycle::ACTIVE_SQL))
             .bind(owner).bind(now() - 60_000).fetch_one(&mut *tx).await?;
         if active >= lifecycle::ACTIVE_LIMIT || recent >= lifecycle::ADMISSIONS_PER_MINUTE {
@@ -181,8 +186,13 @@ impl Database {
     /// Maintenance may retire an abandoned admission while billing is still
     /// returning. Only the winner of this transition may dispatch upstream.
     pub(super) async fn dispatch(&self, owner: &str, id: &str) -> Result<(), ApiError> {
-        let updated = sqlx::query("UPDATE zuse_inference_requests SET state=$3 WHERE account_id=$1 AND request_id=$2 AND state=ANY($4) AND created_at>$5")
-            .bind(owner).bind(id).bind(State::Dispatching.as_str()).bind(State::Dispatching.predecessor_names()).bind(now() - lifecycle::HOLD_MS).execute(self.0.inference_pool()).await?;
+        let mut tx = self.0.inference_pool().begin().await?;
+        // Acquire the row before sampling wall-clock expiry, including lock waits.
+        sqlx::query("SELECT request_id FROM zuse_inference_requests WHERE account_id=$1 AND request_id=$2 FOR UPDATE")
+            .bind(owner).bind(id).fetch_optional(&mut *tx).await?;
+        let updated = sqlx::query("UPDATE zuse_inference_requests SET state=$3 WHERE account_id=$1 AND request_id=$2 AND state=ANY($4) AND created_at>(extract(epoch FROM clock_timestamp())*1000)::bigint-$5")
+            .bind(owner).bind(id).bind(State::Dispatching.as_str()).bind(State::Dispatching.predecessor_names()).bind(lifecycle::HOLD_MS).execute(&mut *tx).await?;
+        tx.commit().await?;
         if updated.rows_affected() != 1 {
             return Err(ApiError::conflict("inference_admission_retired"));
         }
@@ -194,10 +204,27 @@ impl Store {
     /// Retry durable billing outcomes without ever dispatching another generation.
     /// Each replica claims distinct rows, so recovery never runs twice at once.
     pub async fn reconcile_inference(&self) -> Result<(), ApiError> {
-        let rows: Vec<(String, String, String, Option<i64>, i64, i64)> = sqlx::query_as("UPDATE zuse_inference_requests r SET next_attempt_at=$3 FROM (SELECT account_id,request_id FROM zuse_inference_requests WHERE state NOT IN ('settled','released') AND created_at<$1 AND next_attempt_at<=$2 ORDER BY next_attempt_at,created_at LIMIT 100 FOR UPDATE SKIP LOCKED) due WHERE r.account_id=due.account_id AND r.request_id=due.request_id RETURNING r.account_id,r.request_id,r.state,r.actual_micros,r.estimate_micros,r.created_at")
-            .bind(now() - lifecycle::RECOVERY_GRACE_MS).bind(now()).bind(now() + 60_000).fetch_all(self.inference_pool()).await?;
+        let candidates: Vec<(String, String)> = sqlx::query_as("SELECT account_id,request_id FROM zuse_inference_requests WHERE state NOT IN ('settled','released') AND created_at<$1 AND next_attempt_at<=$2 ORDER BY next_attempt_at,created_at LIMIT 100")
+            .bind(now() - lifecycle::RECOVERY_GRACE_MS).bind(now()).fetch_all(self.inference_pool()).await?;
         let ledger = Database(self.clone());
-        for (owner, id, state, actual, estimate, created) in rows {
+        for (owner, id) in candidates {
+            // A transaction-scoped advisory lock owns this one row until its work
+            // finishes, including slow billing calls. Cancellation rolls it back.
+            // Do not hold a row lock: ledger operations use their own transactions.
+            let mut claim = self.inference_pool().begin().await?;
+            let locked: bool =
+                sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 87))")
+                    .bind(format!("{owner}/{id}"))
+                    .fetch_one(&mut *claim)
+                    .await?;
+            if !locked {
+                continue;
+            }
+            let row: Option<(String, Option<i64>, i64, i64)> = sqlx::query_as("UPDATE zuse_inference_requests SET next_attempt_at=$3 WHERE account_id=$1 AND request_id=$2 AND state NOT IN ('settled','released') AND next_attempt_at<=$4 RETURNING state,actual_micros,estimate_micros,created_at")
+                .bind(&owner).bind(&id).bind(now()+60_000).bind(now()).fetch_optional(self.inference_pool()).await?;
+            let Some((state, actual, estimate, created)) = row else {
+                continue;
+            };
             let Some(state) = State::parse(&state).filter(|s| !s.is_final()) else {
                 continue;
             };
@@ -244,6 +271,7 @@ impl Store {
             if let Err(error) = result {
                 tracing::warn!(code = error.code, "Inference billing recovery deferred");
             }
+            claim.commit().await?;
         }
         Ok(())
     }
