@@ -9,8 +9,76 @@ pub(super) struct Invitations {
     pub(super) error: Option<String>,
 }
 
+/// A pending invitation into someone else's workspace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Invitation {
+    pub id: String,
+    pub workspace: String,
+    pub inviter: String,
+}
+
+/// What onboarding's workspace step reads and does through the card.
 impl TeamCard {
-    pub(super) fn needs_team(&self) -> bool {
+    /// Invitations waiting for this account, oldest first.
+    pub fn invitations(&self) -> Vec<Invitation> {
+        self.incoming
+            .rows
+            .iter()
+            .filter_map(|row| {
+                Some(Invitation {
+                    id: row["id"].as_str()?.to_owned(),
+                    workspace: row["workspaceName"]
+                        .as_str()
+                        .unwrap_or("Workspace")
+                        .to_owned(),
+                    inviter: row["inviterName"]
+                        .as_str()
+                        .unwrap_or("a workspace admin")
+                        .to_owned(),
+                })
+            })
+            .collect()
+    }
+    /// The invitation and workspace lists have both answered.
+    pub fn workspace_choices_loaded(&self) -> bool {
+        (self.incoming.loaded || self.incoming.error.is_some()) && self.workspaces_loaded
+    }
+    /// A workspace is selected for this account.
+    pub fn has_workspace(&self) -> bool {
+        self.selected_id().is_some()
+    }
+    /// False once the server reports workspaces are turned off.
+    pub fn workspaces_available(&self) -> bool {
+        self.available
+    }
+    /// A workspace request is in flight.
+    pub fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+    pub fn accept_invitation(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.respond_to_invitation(id, true, cx);
+    }
+    /// Creates and selects a workspace named `name`, without opening setup.
+    pub fn create_workspace(&mut self, name: &str, cx: &mut Context<Self>) {
+        if self.pending.is_some() || name.trim().is_empty() {
+            return;
+        }
+        let name = name.trim().to_owned();
+        self.name.update(cx, |input, cx| input.set_value(name, cx));
+        self.create_quietly = true;
+        self.create_team(cx);
+        if self.pending.is_none() {
+            self.create_quietly = false;
+        }
+    }
+}
+
+impl TeamCard {
+    /// Signed in, with no workspace to work in yet.
+    pub fn needs_team(&self) -> bool {
         self.selected_id().is_none() && self.workspaces_loaded && self.workspaces.is_empty()
     }
 

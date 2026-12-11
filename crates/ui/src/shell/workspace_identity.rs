@@ -20,7 +20,10 @@ impl Shell {
                         return;
                     }
                     if request.method == zuse_viewport::workspace_team::OPEN_SETUP {
-                        this.open_settings(SettingsSection::Cloud, cx);
+                        // A new workspace continues in onboarding, at its repositories.
+                        this.onboarding.update(cx, |onboarding, cx| {
+                            onboarding.open_at(Some("repositories"), cx)
+                        });
                         return;
                     }
                     let Some(engine) = crate::computers::local_engine(cx) else {

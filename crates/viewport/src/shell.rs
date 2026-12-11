@@ -1336,6 +1336,9 @@ impl Render for WorkspaceView {
                 .child(self.transcript(cx))
                 .into_any_element();
         }
+        if let Some(onboarding) = self.render_onboarding(cx) {
+            return onboarding;
+        }
         let sharing = self.chat_sharing_subject(cx);
         self.chat_sharing
             .update(cx, |card, cx| card.set_subject(sharing, cx));
