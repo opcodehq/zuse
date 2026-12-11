@@ -326,7 +326,7 @@ function SubagentHeader(props: { part: ToolPart; harness: string | undefined }) 
 function DetailBody(props: { detail: Detail; text: () => string; live: boolean }) {
   return (
     <Switch>
-      <Match when={props.detail.kind === "output" && props.detail}>{(d) => <OutputLines detail={d().detail} />}</Match>
+      <Match when={props.detail.kind === "output" && props.detail}>{(d) => <OutputLines detail={d().detail} toggle />}</Match>
       <Match when={props.detail.kind === "diff" && props.detail}>{(d) => <DiffView file={d().file} />}</Match>
       <Match when={props.detail.kind === "stats" && props.detail}>
         {(d) => (
@@ -368,10 +368,25 @@ function DetailBody(props: { detail: Detail; text: () => string; live: boolean }
   );
 }
 
-function OutputLines(props: { detail: OutputDetail; wrap?: boolean }) {
+/** `wrap` fixes the wrapping (the invocation); `toggle` lets the reader switch it, since output can hold aligned columns. */
+function OutputLines(props: { detail: OutputDetail; wrap?: boolean; toggle?: boolean }) {
+  const [wrapped, setWrapped] = createSignal(false);
+  const wrap = () => props.wrap || wrapped();
   return (
     <div class="chip-output">
-      <pre tabindex={0} data-wrap={props.wrap ? "true" : undefined}>{props.detail.lines.join("\n")}</pre>
+      <Show when={props.toggle}>
+        <button
+          type="button"
+          class="chip-wrap-toggle"
+          aria-pressed={wrapped() ? "true" : "false"}
+          aria-label={wrapped() ? "Use horizontal scrolling" : "Fit content"}
+          title={wrapped() ? "Use horizontal scrolling" : "Fit content"}
+          onClick={() => setWrapped(!wrapped())}
+        >
+          <Icon name="wrap-text" size={13} />
+        </button>
+      </Show>
+      <pre tabindex={0} data-wrap={wrap() ? "true" : undefined}>{props.detail.lines.join("\n")}</pre>
       <Show when={props.detail.truncatedBy > 0}>
         <div class="chip-more-lines">… {props.detail.truncatedBy} more lines</div>
       </Show>
