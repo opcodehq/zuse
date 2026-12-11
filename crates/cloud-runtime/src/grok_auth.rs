@@ -195,12 +195,22 @@ impl CredentialResolver for GrokAuth {
         self.source
             .resume()
             .await
-            .map_err(|_| HarnessError::Protocol("grok-auth-reconnecting".into()))?;
+            .map_err(crate::grants::reconnecting(
+                zuse_protocol::cloud_auth::CloudAuthProvider::Grok,
+                "before_turn",
+            ))?;
         self.environment().await
     }
     async fn environment(&self) -> std::result::Result<ChildEnvironment, HarnessError> {
         let failure = || HarnessError::Protocol("grok-auth-reconnecting".into());
-        let credential = self.source.cached().await.map_err(|_| failure())?;
+        let credential = self
+            .source
+            .cached()
+            .await
+            .map_err(crate::grants::reconnecting(
+                zuse_protocol::cloud_auth::CloudAuthProvider::Grok,
+                "environment",
+            ))?;
         let environment = match (credential.method.as_str(), credential.kind.as_str()) {
             ("api-key", "api-key") => Ok(ChildEnvironment::new("XAI_API_KEY", credential.secret)),
             ("proxy", "api-key") => Ok(ChildEnvironment::new("XAI_API_KEY", credential.secret)

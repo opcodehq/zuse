@@ -63,7 +63,7 @@ async fn reauthentication_preserves_selected_identity_rejects_account_swap_and_a
     .await
     .unwrap();
     sqlx::raw_sql(include_str!(
-        "../../migrations/0087_member_agent_connections.sql"
+        "../../migrations/0088_member_agent_connections.sql"
     ))
     .execute(&pool)
     .await

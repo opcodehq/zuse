@@ -268,7 +268,7 @@ async fn google_sign_in_takes_one_pasted_code_from_its_own_person_and_stores_the
         include_str!("../../migrations/0024_credential_delivery_journal.sql"),
         include_str!("../../migrations/0036_harness_bundles.sql"),
         include_str!("../../migrations/0086_antigravity_connections.sql"),
-        include_str!("../../migrations/0087_member_agent_connections.sql"),
+        include_str!("../../migrations/0088_member_agent_connections.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pool).await.unwrap();
     }

@@ -224,7 +224,31 @@ impl ConnectionControl {
                 record = self.credential_record(owner, id, agent).await?;
                 self.execution_credential(owner, id, agent, record)
             }
-            Err(_) => {
+            // The driver never started, so the refresh token never left this
+            // process: release the rotation and let a later delivery retry.
+            Err(code)
+                if code == super::worker::AUTH_DRIVER_NOT_STARTED
+                    && self.abandon_rotation(&rotation).await? =>
+            {
+                tracing::warn!(
+                    agent,
+                    connection = id,
+                    code,
+                    "Agent credential refresh did not start; will retry"
+                );
+                Err(ApiError::unavailable(
+                    "agent_connection_refresh_unavailable",
+                ))
+            }
+            // Anything else may have reached the provider with the refresh
+            // token, so it is never replayed: the user signs in again.
+            Err(code) => {
+                tracing::warn!(
+                    agent,
+                    connection = id,
+                    code,
+                    "Agent credential refresh failed; reconnect required"
+                );
                 self.uncertain_rotation(&rotation, now).await?;
                 Err(reconnect())
             }

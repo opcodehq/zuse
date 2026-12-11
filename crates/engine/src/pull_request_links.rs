@@ -385,7 +385,22 @@ impl PullRequestLinks {
         // The feed is what tells us to read; it reconnects by itself.
         let mut feed: Option<crate::cloud::AccountFeed> = None;
         let mut next: Option<tokio::time::Instant> = Some(tokio::time::Instant::now());
+        let mut changes = auth.watch_state();
         loop {
+            // A workspace switched away from keeps no feed and reads nothing
+            // until it is selected again; held feedback waits on the server.
+            if !auth.in_foreground() {
+                feed = None;
+                changes.mark_seen();
+                if !auth.in_foreground() {
+                    tokio::select! {
+                        changed = changes.changed() => if changed.is_err() { break },
+                        _ = wake.notified() => {},
+                    }
+                    continue;
+                }
+                next = Some(tokio::time::Instant::now());
+            }
             if feed.is_none() {
                 feed = crate::cloud::account_feed(&auth).ok();
             }
@@ -401,6 +416,8 @@ impl PullRequestLinks {
                 Some(crate::cloud::AccountFeed { frames, live, .. }) => tokio::select! {
                     _ = tokio::time::sleep_until(deadline) => Woke::Read,
                     _ = wake.notified() => Woke::Read,
+                    // Re-check the foreground (switching workspace) at the loop top.
+                    _ = changes.changed() => Woke::Idle,
                     frame = frames.recv() => match frame {
                         Ok(frame) if refresh_hint(&frame) => Woke::Read,
                         Ok(_) => Woke::Idle,

@@ -440,6 +440,9 @@ async fn run() -> Result<()> {
     // resolver before any of them, then keep it repaired.
     tokio::task::spawn_blocking(zuse_cloud_runtime::cloud_dns::ensure).await?;
     tokio::spawn(zuse_cloud_runtime::cloud_dns::maintain());
+    // A build that runs the computer out of memory must not take the runtime
+    // (and the turn) down with it.
+    tokio::spawn(zuse_cloud_runtime::out_of_memory::maintain());
     let authority = Authority::new(
         &args
             .api_url
