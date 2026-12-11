@@ -101,6 +101,8 @@ pub enum Navigate {
     /// "Configure with an agent": a setup chat on this repository whose
     /// agent configures the account's machine image.
     StartSetupChat(zuse_viewport::cloud_repositories::StartSetupChat),
+    /// "Use Personal instead" from an unpaid workspace's setup.
+    UsePersonal,
 }
 /// The most usage pages fetched for one period (100 entries each).
 const USAGE_PAGES: usize = 10;
@@ -262,6 +264,13 @@ impl CloudBillingPage {
             &repository_panel,
             |_, _, event: &zuse_viewport::cloud_repositories::OpenPage, cx| {
                 cx.emit(Navigate::Cloud(CloudView::from_page(event.0)));
+            },
+        )
+        .detach();
+        cx.subscribe(
+            &repository_panel,
+            |_, _, _: &zuse_viewport::cloud_repositories::UsePersonal, cx| {
+                cx.emit(Navigate::UsePersonal);
             },
         )
         .detach();
