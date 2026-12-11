@@ -603,7 +603,10 @@ mod tests {
         let other = manager.get(api.clone(), team.clone()).unwrap();
         assert!(!Arc::ptr_eq(&first, &other));
         assert!(!first.cancel.is_cancelled());
-        assert!(Arc::ptr_eq(&manager.get(api.clone(), personal).unwrap(), &first));
+        assert!(Arc::ptr_eq(
+            &manager.get(api.clone(), personal).unwrap(),
+            &first
+        ));
         assert!(Arc::ptr_eq(&manager.get(api, team).unwrap(), &other));
         assert!(!other.cancel.is_cancelled());
     }

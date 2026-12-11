@@ -268,7 +268,9 @@ impl Account {
     /// The workspace this handle is pinned to, for a profile opened for one
     /// team workspace. `None` follows whatever workspace is selected.
     pub(crate) fn pinned_workspace(&self) -> Option<&str> {
-        self.1.as_ref().map(|(organization, _, _)| organization.as_str())
+        self.1
+            .as_ref()
+            .map(|(organization, _, _)| organization.as_str())
     }
     pub(crate) fn unbound(&self) -> Self {
         Self(self.0.clone(), None)
