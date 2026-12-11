@@ -16,6 +16,7 @@ const ZAPPERS_FOLDER: &str = "zappers";
 pub enum Request {
     /// Every live file (path, version, size) and folder.
     List,
+    Snapshot,
     Read {
         path: String,
         #[serde(default)]
@@ -44,6 +45,17 @@ pub enum Request {
         #[serde(default)]
         expected_version: Option<u64>,
     },
+    DeleteFolder {
+        command_id: String,
+        path: String,
+        files: Vec<zuse_protocol::zappers::ZapperFileVersion>,
+    },
+    MoveFolder {
+        command_id: String,
+        path: String,
+        to: String,
+        files: Vec<zuse_protocol::zappers::ZapperFileVersion>,
+    },
     /// A file's versions, newest first.
     History {
         path: String,
@@ -52,16 +64,6 @@ pub enum Request {
         command_id: String,
         path: String,
     },
-}
-
-/// A change to a file names the version it changes; a folder has none.
-fn check_version(item: &wire::Item, expected: Option<u64>) -> Result<(), ApiError> {
-    match expected {
-        Some(expected) if item.version != Some(expected) => {
-            Err(ApiError::conflict("zapper_file_version_conflict"))
-        }
-        _ => Ok(()),
-    }
 }
 
 fn invalid() -> ApiError {
@@ -141,7 +143,17 @@ impl RuntimeControl {
             return Ok(root);
         }
         let drive = self.drive()?;
-        let top = match drive.child(access, None, ZAPPERS_FOLDER).await? {
+        let container = if access.scope.organization_id().is_some() {
+            format!(
+                "{ZAPPERS_FOLDER}-{}",
+                &self
+                    .master
+                    .digest_api("zapper-container", &access.actor.account_id)[..24]
+            )
+        } else {
+            ZAPPERS_FOLDER.into()
+        };
+        let top = match drive.child(access, None, &container).await? {
             Some(top) => top.id,
             None => {
                 drive
@@ -149,7 +161,7 @@ impl RuntimeControl {
                         access,
                         wire::NewFolder {
                             parent_id: None,
-                            name: ZAPPERS_FOLDER.into(),
+                            name: container,
                         },
                         now,
                     )
@@ -270,6 +282,33 @@ impl RuntimeControl {
         Ok(())
     }
 
+    async fn check_folder_snapshot(
+        drive: &crate::drive::Drive<'_>,
+        tx: &mut Transaction<'_, Postgres>,
+        access: &Access,
+        item: &str,
+        path: &str,
+        expected: Vec<zuse_protocol::zappers::ZapperFileVersion>,
+    ) -> Result<(), ApiError> {
+        if zuse_protocol::zappers::RESERVED_FILES.contains(&path) {
+            return Err(invalid());
+        }
+        let actual = drive.folder_snapshot_tx(tx, access, item).await?;
+        let actual: std::collections::BTreeMap<_, _> = actual
+            .into_iter()
+            .map(|file| (format!("{path}/{}", file.path), file.version))
+            .collect();
+        let count = expected.len();
+        let expected: std::collections::BTreeMap<_, _> = expected
+            .into_iter()
+            .map(|file| (file.path, file.version))
+            .collect();
+        if expected.len() != count || actual != expected {
+            return Err(ApiError::conflict("zapper_folder_version_conflict"));
+        }
+        Ok(())
+    }
+
     pub async fn runtime_zapper_files(
         &self,
         id: &str,
@@ -293,13 +332,28 @@ impl RuntimeControl {
             tx.commit().await?;
             row
         };
-        let access = Self::computer_access(&row)?;
+        let access = match self
+            .scope_chat_access(id, None, crate::access::ChatOperation::Write)
+            .await?
+        {
+            Some((access, revision)) => {
+                if !revision.matches(&row) {
+                    return Err(ApiError::conflict("workspace_sharing_changed"));
+                }
+                access
+            }
+            None => Self::computer_access(&row)?,
+        };
         let command = match &request {
             Request::Write { command_id, .. }
             | Request::Delete { command_id, .. }
             | Request::Move { command_id, .. }
-            | Request::CreateFolder { command_id, .. } => Some(command_id.clone()),
-            Request::List | Request::Read { .. } | Request::History { .. } => None,
+            | Request::CreateFolder { command_id, .. }
+            | Request::DeleteFolder { command_id, .. }
+            | Request::MoveFolder { command_id, .. } => Some(command_id.clone()),
+            Request::List | Request::Snapshot | Request::Read { .. } | Request::History { .. } => {
+                None
+            }
         };
         let mut tx = self.pool.begin().await?;
         // Serialize this computer's file commands, including concurrent retries,
@@ -333,6 +387,30 @@ impl RuntimeControl {
                 self.walk(&access, &root, "", &mut files, &mut folders)
                     .await?;
                 json!({"files": files, "folders": folders})
+            }
+            Request::Snapshot => {
+                drive.lock_tree_tx(&mut tx, &access).await?;
+                let (mut listing, mut folders) = (vec![], vec![]);
+                self.walk(&access, &root, "", &mut listing, &mut folders)
+                    .await?;
+                let mut files = vec![];
+                let mut other = 0;
+                for entry in listing {
+                    let path = entry["path"].as_str().ok_or_else(invalid)?;
+                    if !zuse_protocol::zappers::RESERVED_FILES.contains(&path) {
+                        other += 1;
+                        continue;
+                    }
+                    let (_, item) = self
+                        .find(&access, &root, path, now)
+                        .await?
+                        .ok_or_else(invalid)?;
+                    let (bytes, version) = drive
+                        .get_bytes(&access, &item.id, entry["version"].as_u64())
+                        .await?;
+                    files.push(json!({"path":path,"version":version,"content":String::from_utf8(bytes).map_err(|_|invalid())?,"deleted":false}));
+                }
+                json!({"files":files,"otherFileCount":other})
             }
             Request::Read { path, version } => {
                 let (_, item) = self
@@ -388,11 +466,14 @@ impl RuntimeControl {
                 expected_version,
                 ..
             } => {
+                drive.lock_tree_tx(&mut tx, &access).await?;
                 let (_, item) = self
                     .find(&access, &root, &path, now)
                     .await?
                     .ok_or_else(|| ApiError::not_found("zapper_file_not_found"))?;
-                check_version(&item, expected_version)?;
+                drive
+                    .check_version_tx(&mut tx, &access, &item.id, expected_version)
+                    .await?;
                 drive.delete_tx(&mut tx, &access, &item.id, now).await?;
                 json!({"path": path, "deleted": true})
             }
@@ -402,16 +483,23 @@ impl RuntimeControl {
                 expected_version,
                 ..
             } => {
-                let (_, item) = self
+                let (_, _item) = self
                     .find(&access, &root, &path, now)
                     .await?
                     .ok_or_else(|| ApiError::not_found("zapper_file_not_found"))?;
-                check_version(&item, expected_version)?;
                 let parts = segments(&to)?;
                 let folder = self
                     .folder_of(&access, &root, &parts, true, now)
                     .await?
                     .ok_or_else(invalid)?;
+                drive.lock_tree_tx(&mut tx, &access).await?;
+                let (_, item) = self
+                    .find(&access, &root, &path, now)
+                    .await?
+                    .ok_or_else(|| ApiError::not_found("zapper_file_not_found"))?;
+                drive
+                    .check_version_tx(&mut tx, &access, &item.id, expected_version)
+                    .await?;
                 drive
                     .change_tx(
                         &mut tx,
@@ -426,6 +514,51 @@ impl RuntimeControl {
                     )
                     .await?;
                 json!({"path": to})
+            }
+            Request::DeleteFolder { path, files, .. } => {
+                drive.lock_tree_tx(&mut tx, &access).await?;
+                let (_, item) = self
+                    .find(&access, &root, &path, now)
+                    .await?
+                    .ok_or_else(|| ApiError::not_found("zapper_file_not_found"))?;
+                Self::check_folder_snapshot(&drive, &mut tx, &access, &item.id, &path, files)
+                    .await?;
+                drive.delete_tx(&mut tx, &access, &item.id, now).await?;
+                json!({"path":path,"deleted":true})
+            }
+            Request::MoveFolder {
+                path, to, files, ..
+            } => {
+                let (_, _item) = self
+                    .find(&access, &root, &path, now)
+                    .await?
+                    .ok_or_else(|| ApiError::not_found("zapper_file_not_found"))?;
+                let parts = segments(&to)?;
+                let folder = self
+                    .folder_of(&access, &root, &parts, true, now)
+                    .await?
+                    .ok_or_else(invalid)?;
+                drive.lock_tree_tx(&mut tx, &access).await?;
+                let (_, item) = self
+                    .find(&access, &root, &path, now)
+                    .await?
+                    .ok_or_else(|| ApiError::not_found("zapper_file_not_found"))?;
+                Self::check_folder_snapshot(&drive, &mut tx, &access, &item.id, &path, files)
+                    .await?;
+                drive
+                    .change_tx(
+                        &mut tx,
+                        &access,
+                        &item.id,
+                        wire::Change {
+                            name: Some(parts[parts.len() - 1].into()),
+                            parent_id: Some(folder),
+                            move_to_top: false,
+                        },
+                        now,
+                    )
+                    .await?;
+                json!({"path":to})
             }
             Request::History { path } => {
                 let (_, item) = self
