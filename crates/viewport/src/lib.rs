@@ -534,10 +534,9 @@ impl WorkspaceView {
             &repository_panel,
             |this, _, _: &cloud_repositories::UsePersonal, cx| {
                 // Stay on setup if the switch could not start yet.
-                if this
-                    .team_card
-                    .update(cx, |card, cx| card.select_personal(cx))
-                {
+                if this.team_card.update(cx, |card, cx| {
+                    card.select_workspace(workspace_team::LEGACY_PERSONAL.to_owned(), cx)
+                }) {
                     this.settings = false;
                 }
                 cx.notify();
@@ -1797,8 +1796,14 @@ impl WorkspaceView {
                             })
                         })
                         .flatten();
-                    self.team_card
-                        .update(cx, |card, cx| card.set_owner(owner, cx));
+                    let name = value["user"]["name"]
+                        .as_str()
+                        .or(value["user"]["email"].as_str())
+                        .map(str::to_owned);
+                    self.team_card.update(cx, |card, cx| {
+                        card.set_account_name(name, cx);
+                        card.set_owner(owner, cx)
+                    });
                     self.update_cloud_account_catalog(changed, cx);
                     self.update_sidebar_controls(cx);
                     if changed || value["login"].is_object() {

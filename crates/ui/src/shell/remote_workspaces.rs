@@ -340,7 +340,7 @@ impl Shell {
     /// so while a team workspace is in front only this computer is listed.
     pub(super) fn listed_sources(&self) -> Vec<ComputerSource> {
         let mut sources = self.computers.sources();
-        if self.team_workspace_foreground {
+        if self.foreground_organization.is_some() {
             sources.retain(|source| source.key == crate::computers::LOCAL);
         }
         sources

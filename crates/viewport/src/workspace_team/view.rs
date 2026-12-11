@@ -12,10 +12,12 @@ use crate::shell::{FAINT, MUTED, TEXT};
 
 const ROLES: [&str; 5] = ["member", "developer", "admin", "billing", "owner"];
 
+/// Every workspace reads the same; only its size and the person's role differ.
 fn workspace_kind(row: &Value) -> &'static str {
     match row["memberCount"].as_u64() {
         Some(count) if count > 1 => "Team",
-        Some(_) => "Personal",
+        Some(_) => "Just you",
+        None if is_legacy_personal(row) => "Just you",
         None => "",
     }
 }
@@ -111,7 +113,15 @@ fn notice(text: impl Into<SharedString>) -> Div {
 }
 
 impl TeamCard {
-    pub(super) fn selected_id(&self) -> Option<&str> {
+    /// The selected workspace's list id while signed in: an organization id,
+    /// or `personal` for the account's legacy personal workspace.
+    pub(crate) fn selected_id(&self) -> Option<&str> {
+        let (_, org) = self.owner.as_ref()?;
+        Some(org.as_deref().unwrap_or(LEGACY_PERSONAL))
+    }
+
+    /// The selected organization; `None` in the legacy personal workspace.
+    pub(crate) fn selected_org(&self) -> Option<&str> {
         self.owner.as_ref().and_then(|(_, org)| org.as_deref())
     }
 
@@ -334,60 +344,20 @@ impl TeamCard {
                 .child(kit::menu_separator());
         }
         menu = menu.child(menu_caption("Workspaces"));
-        if state.owner.is_some() {
-            let personal_entity = view.clone();
-            let active = selected.is_none();
-            menu = menu.child(
-                div()
-                    .id("workspace-menu-personal")
-                    .role(Role::MenuItemRadio)
-                    .aria_label("Personal")
-                    .aria_selected(active)
-                    .tab_index(0)
-                    .h(px(40.))
-                    .px(px(6.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .when(state.switcher_index == 0, |row| row.bg(s::frame_bg()))
-                    .hover(|row| row.bg(s::frame_bg()))
-                    .child(avatar("personal", "Personal", 24.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(s::title_text("Personal").truncate())
-                            .child(s::description_text("Just you · on this computer").truncate()),
-                    )
-                    .child(div().size(px(16.)).flex_none().when(active, |slot| {
-                        slot.child(
-                            crate::assets::icon("check")
-                                .size(px(13.))
-                                .text_color(kit::accent()),
-                        )
-                    }))
-                    .on_click(move |_, _, cx| {
-                        personal_entity.update(cx, |view, cx| {
-                            view.select_personal(cx);
-                        });
-                    }),
-            );
-        }
         for (index, row) in state.workspaces.iter().enumerate() {
             let Some(id) = row["id"].as_str().map(str::to_owned) else {
                 continue;
             };
             let active = selected == Some(id.as_str());
-            let name = row["name"].as_str().unwrap_or("Workspace").to_owned();
+            let name = match (is_legacy_personal(row), account.identity.as_ref()) {
+                (true, Some(identity)) if state.account_name.is_none() => identity.to_string(),
+                _ => state.workspace_name(row),
+            };
             let subtitle = workspace_subtitle(row);
             let entity = view.clone();
             let key_entity = view.clone();
             let key_id = id.clone();
-            let highlighted = state.switcher_index == index + state.personal_offset();
+            let highlighted = state.switcher_index == index;
             menu = menu.child(
                 div()
                     .id(("workspace-menu-choice", index))
@@ -426,7 +396,7 @@ impl TeamCard {
                             if matches!(event.keystroke.key.as_str(), "enter" | "space")
                                 && !event.is_held
                             {
-                                view.select_workspace(key_id.clone(), cx);
+                                let _ = view.select_workspace(key_id.clone(), cx);
                                 cx.stop_propagation();
                             } else {
                                 view.switcher_key(event, cx);
@@ -434,7 +404,9 @@ impl TeamCard {
                         })
                     })
                     .on_click(move |_, _, cx| {
-                        entity.update(cx, |view, cx| view.select_workspace(id.clone(), cx))
+                        entity.update(cx, |view, cx| {
+                            view.select_workspace(id.clone(), cx);
+                        })
                     }),
             );
         }
@@ -944,7 +916,7 @@ impl TeamCard {
             let Some(id) = workspace["id"].as_str().map(str::to_owned) else {
                 continue;
             };
-            let name = workspace["name"].as_str().unwrap_or("Workspace").to_owned();
+            let name = self.workspace_name(&workspace);
             let active = selected.as_deref() == Some(id.as_str());
             let trailing = if active {
                 kit::pill("Current", Tone::Ready).into_any_element()
@@ -1193,7 +1165,7 @@ impl Render for TeamCard {
         let role = self.data["role"]
             .as_str()
             .or_else(|| {
-                let selected = self.selected_id()?;
+                let selected = self.selected_org()?;
                 self.workspaces.iter().find(|row| row["id"] == selected)?["role"].as_str()
             })
             .unwrap_or("")

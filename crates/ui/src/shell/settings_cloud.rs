@@ -15,29 +15,31 @@ impl Shell {
         }
         let state = self.state.clone();
         let page = cx.new(|cx| CloudBillingPage::new(state, window, cx));
-        self.cloud_page_sub =
-            Some(
-                cx.subscribe(&page, |this, _, event: &Navigate, cx| match event {
-                    Navigate::Cloud(view) => {
-                        if *view == CloudView::Compute {
-                            this.usage_settings_tokens = false;
-                        }
-                        this.open_settings(SettingsSection::from_cloud_view(*view), cx)
+        self.cloud_page_sub = Some(cx.subscribe(
+            &page,
+            |this, _, event: &Navigate, cx| match event {
+                Navigate::Cloud(view) => {
+                    if *view == CloudView::Compute {
+                        this.usage_settings_tokens = false;
                     }
-                    Navigate::StartCloudChat(start) => this.start_first_cloud_chat(start, cx),
-                    Navigate::StartSetupChat(start) => this.start_machine_setup_chat(start, cx),
-                    Navigate::UsePersonal => {
-                        // Stay on setup if the switch could not start yet (another
-                        // workspace request is still in flight).
-                        let accepted = this.workspace_card.clone().is_none_or(|card| {
-                            card.update(cx, |card, cx| card.select_personal(cx))
-                        });
-                        if accepted {
-                            this.set_route(Route::Chat, cx);
-                        }
+                    this.open_settings(SettingsSection::from_cloud_view(*view), cx)
+                }
+                Navigate::StartCloudChat(start) => this.start_first_cloud_chat(start, cx),
+                Navigate::StartSetupChat(start) => this.start_machine_setup_chat(start, cx),
+                Navigate::UsePersonal => {
+                    // Stay on setup if the switch could not start yet (another
+                    // workspace request is still in flight).
+                    let accepted = this.workspace_card.clone().is_none_or(|card| {
+                        card.update(cx, |card, cx| {
+                            card.select_workspace("personal".to_owned(), cx)
+                        })
+                    });
+                    if accepted {
+                        this.set_route(Route::Chat, cx);
                     }
-                }),
-            );
+                }
+            },
+        ));
         self.cloud_billing_page = Some(page.clone());
         self.sync_cloud_page_identity(&page, cx);
         page

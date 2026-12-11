@@ -11,7 +11,9 @@ pub(super) struct Invitations {
 
 impl TeamCard {
     pub(super) fn needs_team(&self) -> bool {
-        self.selected_id().is_none() && self.workspaces_loaded && self.workspaces.is_empty()
+        self.selected_org().is_none()
+            && self.workspaces_loaded
+            && self.workspaces.iter().all(is_legacy_personal)
     }
 
     pub(super) fn refresh_invitations(&mut self, cx: &mut Context<Self>) {

@@ -1855,6 +1855,9 @@ impl CloudApi {
                     }
                     zuse_protocol::methods::CLOUD_WORKSPACE_LIST => {
                         path[1] = "workspaces".into();
+                        if params["includePersonal"] == true {
+                            query.push(("includePersonal".to_owned(), "true".to_owned()));
+                        }
                     }
                     zuse_protocol::methods::CLOUD_WORKSPACE_INVITATIONS_RECEIVED
                     | zuse_protocol::methods::CLOUD_WORKSPACE_INVITATION_ACCEPT
