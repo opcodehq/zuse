@@ -2,7 +2,7 @@
 use super::*;
 use crate::access::Scope;
 use crate::github::native::organizations::{Directory, WorkosDirectory};
-use zuse_protocol::workspace_account::WorkspaceRole;
+use zuse_protocol::workspace_account::{WorkspaceId, WorkspaceRole};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -24,7 +24,7 @@ struct Invite {
 struct InvitationAction {
     invitation_id: String,
 }
-fn directory(state: &AppState) -> Result<&WorkosDirectory, ApiError> {
+pub(crate) fn directory(state: &AppState) -> Result<&WorkosDirectory, ApiError> {
     state
         .store
         .workspace_directory
@@ -43,6 +43,7 @@ pub(super) fn routes() -> Router<AppState> {
             "/v1/workspaces",
             get(list_workspaces).post(create_workspace),
         )
+        .route("/v1/workspaces/migrate-personal", post(migrate_personal))
         .merge(incoming::routes())
         .route("/v1/workspace/team", get(team))
         .route("/v1/workspace/agreement", get(agreement))
@@ -350,17 +351,46 @@ struct Create {
     name: Option<String>,
     idempotency_key: String,
 }
-async fn personal_actor(state: &AppState, headers: &HeaderMap) -> Result<Access, ApiError> {
+pub(crate) async fn personal_actor(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<Access, ApiError> {
     let mut headers = headers.clone();
     headers.remove("x-zuse-workspace");
     state.setup_access(&headers, AccessKind::Content).await
 }
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ListQuery {
+    /// Clients that treat every space as a workspace (docs/adr/0001) ask for
+    /// the caller's legacy personal space to be listed with the others.
+    #[serde(default)]
+    include_personal: bool,
+}
+/// The caller's legacy personal space as a workspace-list row. It has no
+/// organization or membership yet; clients label it with the account's name.
+fn legacy_personal_row() -> Value {
+    json!({
+        "id": WorkspaceId::LEGACY_PERSONAL,
+        "name": null,
+        "role": "owner",
+        "membershipId": null,
+        "legacy": true,
+    })
+}
 async fn list_workspaces(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(query): Query<ListQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let access = personal_actor(&state, &headers).await?;
     let mut workspaces = vec![];
+    if query.include_personal
+        && crate::personal_migration::has_legacy_data(&state.store.pool, &access.actor.account_id)
+            .await?
+    {
+        workspaces.push(legacy_personal_row());
+    }
     if state.organizations_enabled {
         for workspace in user_workspaces(directory(&state)?, &access.actor.account_id).await? {
             let id = workspace["id"].as_str().unwrap_or("");
@@ -405,7 +435,6 @@ async fn create_workspace(
     headers: HeaderMap,
     Json(body): Json<Create>,
 ) -> Result<Json<Value>, ApiError> {
-    use sha2::{Digest, Sha256};
     if !state.organizations_enabled {
         return Err(ApiError::forbidden("organization_workspaces_disabled"));
     }
@@ -421,7 +450,7 @@ async fn create_workspace(
         || name.chars().count() > 64
         || body.idempotency_key.is_empty()
         || body.idempotency_key.len() > 128
-        || body.idempotency_key.starts_with("accepted-invitation:")
+        || reserved_request_key(&body.idempotency_key)
     {
         return Err(ApiError::bad_request("invalid_workspace_request"));
     }
@@ -436,19 +465,54 @@ async fn create_workspace(
         .bind(actor)
         .execute(&mut *tx)
         .await?;
-    let external = format!(
-        "zuse-{:x}",
-        Sha256::digest(format!("{actor}:{key}").as_bytes())
-    );
+    let external = organization_external_id(actor, key);
     let saved:Option<(String,Option<String>)>=sqlx::query_as("SELECT name,organization_id FROM zuse_workspace_provisioning WHERE actor_id=$1 AND request_key=$2").bind(actor).bind(key).fetch_optional(&mut *tx).await?;
     if saved.as_ref().is_some_and(|(prior, _)| prior != &name) {
         return Err(ApiError::conflict("workspace_idempotency_conflict"));
     }
-    // External ID recovers an acknowledged or unacknowledged create without another org.
+    let owned = owned_organization(api, actor, &external, &name).await?;
+    if owned.name != name {
+        return Err(ApiError::conflict("workspace_idempotency_conflict"));
+    }
+    register_organization(&mut tx, actor, key, &name, &owned.id).await?;
+    tx.commit().await?;
+    Ok(Json(
+        json!({"workspace":{"id":owned.id,"name":owned.name,"role":"owner","membershipId":owned.membership_id}}),
+    ))
+}
+/// Idempotency keys that [`create_workspace`] refuses because another flow
+/// derives its organization from them.
+fn reserved_request_key(key: &str) -> bool {
+    key.starts_with("accepted-invitation:")
+        || key.starts_with(crate::personal_migration::REQUEST_KEY)
+}
+/// The deterministic WorkOS external id of `actor`'s organization for `key`.
+pub(crate) fn organization_external_id(actor: &str, key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!(
+        "zuse-{:x}",
+        Sha256::digest(format!("{actor}:{key}").as_bytes())
+    )
+}
+/// An organization `actor` owns, found by its external id or created.
+pub(crate) struct OwnedOrganization {
+    pub id: String,
+    pub name: String,
+    pub membership_id: String,
+}
+/// Find the organization with `external` id (or create it named `name`) and
+/// make sure `actor` is its active owner. The external id recovers an
+/// acknowledged or unacknowledged create without another organization.
+pub(crate) async fn owned_organization(
+    api: &WorkosDirectory,
+    actor: &str,
+    external: &str,
+    name: &str,
+) -> Result<OwnedOrganization, ApiError> {
     let org = match api
         .request(
             reqwest::Method::GET,
-            api.endpoint(&["organizations", "external_id", &external]),
+            api.endpoint(&["organizations", "external_id", external]),
             None,
         )
         .await
@@ -464,34 +528,84 @@ async fn create_workspace(
         }
         Err(e) => return Err(e),
     };
-    if org["name"] != name {
-        return Err(ApiError::conflict("workspace_idempotency_conflict"));
-    }
     let id = org["id"]
         .as_str()
         .ok_or_else(|| ApiError::unavailable("organizations_invalid_response"))?;
     let members = api.members(id).await?;
-    let member = if let Some(member) = members
+    let membership_id = if let Some(member) = members
         .iter()
-        .find(|m| m.user_id == *actor && m.status == "active")
+        .find(|m| m.user_id == actor && m.status == "active")
     {
         if member.role.slug != "owner" {
             return Err(ApiError::conflict("workspace_owner_bootstrap_required"));
         }
-        json!({"id":member.id})
+        member.id.clone()
     } else {
-        api.request(
-            reqwest::Method::POST,
-            api.endpoint(&["user_management", "organization_memberships"]),
-            Some(json!({"organization_id":id,"user_id":actor,"role_slug":"owner"})),
-        )
-        .await?
+        let created = api
+            .request(
+                reqwest::Method::POST,
+                api.endpoint(&["user_management", "organization_memberships"]),
+                Some(json!({"organization_id":id,"user_id":actor,"role_slug":"owner"})),
+            )
+            .await?;
+        created["id"]
+            .as_str()
+            .ok_or_else(|| ApiError::unavailable("organizations_invalid_response"))?
+            .to_owned()
     };
-    sqlx::query("INSERT INTO zuse_workspace_provisioning(actor_id,request_key,name,organization_id,created_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT(actor_id,request_key) DO UPDATE SET organization_id=EXCLUDED.organization_id").bind(actor).bind(key).bind(name).bind(id).bind(chrono::Utc::now().timestamp_millis()).execute(&mut *tx).await?;
-    tx.commit().await?;
-    Ok(Json(
-        json!({"workspace":{"id":id,"name":org["name"],"role":"owner","membershipId":member["id"]}}),
-    ))
+    Ok(OwnedOrganization {
+        id: id.to_owned(),
+        name: org["name"].as_str().unwrap_or_default().to_owned(),
+        membership_id,
+    })
+}
+/// Record `organization` as provisioned by Zuse, so it is listed and addressable.
+pub(crate) async fn register_organization(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    actor: &str,
+    key: &str,
+    name: &str,
+    organization: &str,
+) -> Result<(), ApiError> {
+    sqlx::query("INSERT INTO zuse_workspace_provisioning(actor_id,request_key,name,organization_id,created_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT(actor_id,request_key) DO UPDATE SET organization_id=EXCLUDED.organization_id").bind(actor).bind(key).bind(name).bind(organization).bind(chrono::Utc::now().timestamp_millis()).execute(&mut **tx).await?;
+    Ok(())
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MigratePersonal {
+    name: String,
+    idempotency_key: String,
+}
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct MigrateQuery {
+    #[serde(default)]
+    dry_run: bool,
+}
+/// Move the caller's legacy personal space into its own organization
+/// workspace, once (see [`crate::personal_migration`]). Off unless
+/// [`crate::personal_migration::FLAG`] is set.
+async fn migrate_personal(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<MigrateQuery>,
+    Json(body): Json<MigratePersonal>,
+) -> Result<Json<Value>, ApiError> {
+    if !crate::personal_migration::enabled() {
+        return Err(ApiError::forbidden("personal_workspace_migration_disabled"));
+    }
+    let access = personal_actor(&state, &headers).await?;
+    crate::personal_migration::migrate(
+        &state,
+        &access,
+        crate::personal_migration::Request {
+            name: &body.name,
+            idempotency_key: &body.idempotency_key,
+            dry_run: query.dry_run,
+        },
+    )
+    .await
+    .map(Json)
 }
 async fn team(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     let access = state.access(&headers, AccessKind::Membership).await?;

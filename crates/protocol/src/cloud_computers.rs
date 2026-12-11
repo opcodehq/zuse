@@ -61,14 +61,15 @@ impl AgentId {
             Self::Antigravity => "antigravity",
         }
     }
-    /// A login only its own person may use: never owned by an organization,
-    /// never shared with another member. Google's Antigravity terms require
-    /// one user's sign-in to stay that user's.
-    pub fn personal_only(self) -> bool {
+    /// A login only the member who connected it may use: always that
+    /// member's own connection in the workspace, never shared with the
+    /// workspace or another member. Google's Antigravity terms require one
+    /// user's sign-in to stay that user's.
+    pub fn member_only(self) -> bool {
         self == Self::Antigravity
     }
-    /// True for an agent id whose sign-in is [`Self::personal_only`].
-    pub fn personal_only_id(agent: &str) -> bool {
+    /// True for an agent id whose sign-in is [`Self::member_only`].
+    pub fn member_only_id(agent: &str) -> bool {
         agent == Self::Antigravity.as_str()
     }
 }

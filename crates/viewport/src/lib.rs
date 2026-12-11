@@ -59,6 +59,8 @@ pub mod model_picker_style;
 pub mod model_runs_on;
 mod navigation;
 mod notifications;
+pub mod onboarding;
+mod onboarding_host;
 mod pairing;
 pub mod palette;
 pub mod plugin_catalog;
@@ -428,6 +430,8 @@ pub struct WorkspaceView {
     account_card: Entity<account_settings::AccountCard>,
     team_card: Entity<workspace_team::TeamCard>,
     _team_events: Subscription,
+    onboarding: Entity<onboarding::Onboarding>,
+    onboarding_route: onboarding_host::OnboardingRoute,
     team_requests: std::collections::HashMap<u64, u64>,
     chat_sharing: Entity<chat_sharing::ChatSharing>,
     _chat_sharing_events: Subscription,
@@ -527,14 +531,6 @@ impl WorkspaceView {
             &repository_panel,
             |this, _, event: &cloud_repositories::OpenPage, cx| {
                 this.select_settings_section(settings_view::Section::from_cloud_page(event.0), cx);
-            },
-        )
-        .detach();
-        cx.subscribe(
-            &repository_panel,
-            |this, _, _: &cloud_repositories::StartChat, cx| {
-                this.settings = false;
-                cx.notify();
             },
         )
         .detach();
@@ -795,11 +791,18 @@ impl WorkspaceView {
                     this.select_settings_section(settings_view::Section::CloudAgents, cx);
                     return;
                 }
+                if request.method == workspace_team::OPEN_SETUP {
+                    // A new workspace continues in onboarding, from Connect GitHub.
+                    this.open_onboarding_at("repositories", cx);
+                    return;
+                }
                 let remote = this.call(request.method, request.params.clone());
                 this.team_requests.insert(remote, request.id);
                 cx.notify();
             },
         );
+        let onboarding =
+            Self::new_onboarding(&team_card, &repository_panel, &slack_panel, window, cx);
         let chat_sharing = cx.new(|cx| chat_sharing::ChatSharing::new(window, cx));
         let chat_sharing_events = cx.subscribe(
             &chat_sharing,
@@ -1095,6 +1098,8 @@ impl WorkspaceView {
             account_card,
             team_card,
             _team_events: team_events,
+            onboarding,
+            onboarding_route: Default::default(),
             team_requests: Default::default(),
             chat_sharing,
             _chat_sharing_events: chat_sharing_events,
@@ -1729,10 +1734,7 @@ impl WorkspaceView {
 
                 methods::CLOUD_ACCOUNT_SIGN_IN => {
                     self.account_action_error = None;
-                    if let Some(url) = value["url"]
-                        .as_str()
-                        .filter(|url| url.starts_with("https://"))
-                    {
+                    if let Some(url) = crate::onboarding::sign_in_url(&value) {
                         cx.open_url(url);
                     }
                 }
@@ -1778,8 +1780,14 @@ impl WorkspaceView {
                             })
                         })
                         .flatten();
-                    self.team_card
-                        .update(cx, |card, cx| card.set_owner(owner, cx));
+                    let name = value["user"]["name"]
+                        .as_str()
+                        .or(value["user"]["email"].as_str())
+                        .map(str::to_owned);
+                    self.team_card.update(cx, |card, cx| {
+                        card.set_account_name(name, cx);
+                        card.set_owner(owner, cx)
+                    });
                     self.update_cloud_account_catalog(changed, cx);
                     self.update_sidebar_controls(cx);
                     if changed || value["login"].is_object() {

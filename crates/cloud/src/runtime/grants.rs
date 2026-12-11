@@ -338,112 +338,149 @@ impl RuntimeControl {
                     .checked_provider_grant(id, credential, provider, &request, before, cached)
                     .await;
             }
-            let account = account.as_str();
-            let connection = connection.as_str();
-            let authority = self
-                .authority
-                .as_ref()
-                .ok_or_else(|| ApiError::unavailable(provider.reconnecting()))?;
-            let (proxy_secret, proxy_url, proxy_epoch) = if proxy {
-                let (_, epoch) = authority
-                    .delivery_binding(&credential_owner, connection, provider.id())
-                    .await?;
-                let (secret, url) = self
-                    .issue_model_proxy(
-                        id,
-                        credential,
-                        provider.id(),
-                        &credential_owner,
-                        connection,
-                        epoch,
-                        now,
-                    )
-                    .await?;
-                (Some(secret), Some(url), Some(epoch))
-            } else {
-                (None, None, None)
-            };
-            let access = if let Some(secret) = proxy_secret {
-                crate::connections::credentials::ExecutionCredential {
-                    secret: zeroize::Zeroizing::new(secret),
-                    method: "proxy".into(),
-                    kind: "api-key".into(),
-                    account_id: None,
-                    expires_at: Some(now + 900_000),
-                    authority_epoch: proxy_epoch.unwrap(),
-                }
-            } else {
-                let script = std::env::var_os("ZUSE_CLOUD_AUTH_DRIVER")
-                    .map(std::path::PathBuf::from)
-                    .unwrap_or_else(|| {
-                        std::path::PathBuf::from("/usr/local/lib/zuse/auth-driver.py")
-                    });
-                let command_driver;
-                let driver = if let Some(driver) = driver_override {
-                    driver
+            // Everything from here to a sealed grant fails into one place that
+            // closes the receipt.
+            let issued: Result<(SealedProviderGrant, i64), ApiError> = async {
+                let account = account.as_str();
+                let connection = connection.as_str();
+                let authority = self
+                    .authority
+                    .as_ref()
+                    .ok_or_else(|| ApiError::unavailable(provider.reconnecting()))?;
+                let (proxy_secret, proxy_url, proxy_epoch) = if proxy {
+                    let (_, epoch) = authority
+                        .delivery_binding(&credential_owner, connection, provider.id())
+                        .await?;
+                    let (secret, url) = self
+                        .issue_model_proxy(
+                            id,
+                            credential,
+                            provider.id(),
+                            &credential_owner,
+                            connection,
+                            epoch,
+                            now,
+                        )
+                        .await?;
+                    (Some(secret), Some(url), Some(epoch))
                 } else {
-                    command_driver = crate::connections::worker::CommandDriver::new(&script)
-                        .map_err(|_| ApiError::unavailable(provider.reconnecting()))?;
-                    &command_driver
+                    (None, None, None)
                 };
-                authority
-                    .credential(
-                        &credential_owner,
-                        connection,
-                        provider.id(),
-                        matches!(
-                            request.reason,
-                            zuse_protocol::cloud_auth::GrantReason::Unauthorized
-                        ),
-                        driver,
-                    )
-                    .await
-                    .map_err(|error| {
-                        ApiError::unavailable(if error.code == "agent_connection_refresh_pending" {
-                            provider.reconnecting()
-                        } else {
-                            provider.reconnect_required()
-                        })
-                    })?
-            };
-            let now = chrono::Utc::now().timestamp_millis();
-            let expiry = access
-                .expires_at
-                .unwrap_or(now + 15 * 60_000)
-                .min(now + 15 * 60_000);
-            if expiry <= now + 60_000 {
-                return Err(ApiError::unavailable(provider.reconnect_required()));
+                let access = if let Some(secret) = proxy_secret {
+                    crate::connections::credentials::ExecutionCredential {
+                        secret: zeroize::Zeroizing::new(secret),
+                        method: "proxy".into(),
+                        kind: "api-key".into(),
+                        account_id: None,
+                        expires_at: Some(now + 900_000),
+                        authority_epoch: proxy_epoch.unwrap(),
+                    }
+                } else {
+                    let script = std::env::var_os("ZUSE_CLOUD_AUTH_DRIVER")
+                        .map(std::path::PathBuf::from)
+                        .unwrap_or_else(|| {
+                            std::path::PathBuf::from("/usr/local/lib/zuse/auth-driver.py")
+                        });
+                    let command_driver;
+                    let driver = if let Some(driver) = driver_override {
+                        driver
+                    } else {
+                        command_driver = crate::connections::worker::CommandDriver::new(&script)
+                            .map_err(|_| ApiError::unavailable(provider.reconnecting()))?;
+                        &command_driver
+                    };
+                    authority
+                        .credential(
+                            &credential_owner,
+                            connection,
+                            provider.id(),
+                            matches!(
+                                request.reason,
+                                zuse_protocol::cloud_auth::GrantReason::Unauthorized
+                            ),
+                            driver,
+                        )
+                        .await
+                        .map_err(|error| {
+                            // Retryable outcomes stay "reconnecting"; the runtime
+                            // tries again. The code is logged below.
+                            let retry = matches!(
+                                error.code,
+                                "agent_connection_refresh_pending"
+                                    | "agent_connection_refresh_unavailable"
+                            );
+                            tracing::warn!(
+                                workspace = id,
+                                provider = provider.id(),
+                                code = error.code,
+                                "Agent credential unavailable for provider grant"
+                            );
+                            ApiError::unavailable(if retry {
+                                provider.reconnecting()
+                            } else {
+                                provider.reconnect_required()
+                            })
+                        })?
+                };
+                let now = chrono::Utc::now().timestamp_millis();
+                let expiry = access
+                    .expires_at
+                    .unwrap_or(now + 15 * 60_000)
+                    .min(now + 15 * 60_000);
+                if expiry <= now + 60_000 {
+                    return Err(ApiError::unavailable(provider.reconnect_required()));
+                }
+                if request
+                    .previous_provider_account_id
+                    .as_deref()
+                    .or(request.previous_chatgpt_account_id.as_deref())
+                    .is_some_and(|previous| Some(previous) != access.account_id.as_deref())
+                {
+                    return Err(ApiError::conflict("provider_grant_account_changed"));
+                }
+                let mut grant = SealedProviderGrant {
+                    protocol_version: 1,
+                    provider_id: Some(provider),
+                    request_id: request.request_id.clone(),
+                    key_thumbprint: before.0.clone(),
+                    authority_incarnation_id: connection.into(),
+                    authority_epoch: access.authority_epoch,
+                    wrapped_key: String::new(),
+                    iv: String::new(),
+                    ciphertext: String::new(),
+                    tag: String::new(),
+                };
+                let payload=zeroize::Zeroizing::new(json!({"zuseAccountId":account,"workspaceId":id,"runtimeGeneration":request.runtime_generation,"keyThumbprint":grant.key_thumbprint,"authorityIncarnationId":connection,"authorityEpoch":access.authority_epoch,"providerId":provider,"method":access.method,"credentialKind":access.kind,"secret":access.secret.as_str(),"proxyBaseUrl":proxy_url,"providerAccountId":access.account_id,"chatgptAccountId":if provider == CloudAuthProvider::Codex {access.account_id.as_deref()} else {None},"issuedAt":now,"expiresAt":expiry}).to_string());
+                crate::crypto::seal_provider_grant(
+                    &request.credential_public_jwk,
+                    &mut grant,
+                    &payload,
+                )
+                .map_err(|_| ApiError::unavailable("provider_grant_encryption_failed"))?;
+                Ok((grant, expiry))
             }
-            if request
-                .previous_provider_account_id
-                .as_deref()
-                .or(request.previous_chatgpt_account_id.as_deref())
-                .is_some_and(|previous| Some(previous) != access.account_id.as_deref())
-            {
-                return Err(ApiError::conflict("provider_grant_account_changed"));
+            .await;
+            match issued {
+                Ok((grant, expiry)) => {
+                    receipt.expires_at = expiry;
+                    pending_receipt = Some(receipt);
+                    grant
+                }
+                Err(error) => {
+                    // No grant left this request. Close the receipt as
+                    // uncertain so a retry of the same request is refused
+                    // at once instead of waiting out a stuck `processing`
+                    // lease, and record why (code only, never the secret).
+                    tracing::warn!(
+                        workspace = id,
+                        provider = provider.id(),
+                        code = error.code,
+                        "Runtime provider grant failed before its receipt"
+                    );
+                    self.fail_grant_receipt(&receipt).await;
+                    return Err(error);
+                }
             }
-            receipt.expires_at = expiry;
-            pending_receipt = Some(receipt);
-            let mut grant = SealedProviderGrant {
-                protocol_version: 1,
-                provider_id: Some(provider),
-                request_id: request.request_id.clone(),
-                key_thumbprint: before.0.clone(),
-                authority_incarnation_id: connection.into(),
-                authority_epoch: access.authority_epoch,
-                wrapped_key: String::new(),
-                iv: String::new(),
-                ciphertext: String::new(),
-                tag: String::new(),
-            };
-            let payload=zeroize::Zeroizing::new(json!({"zuseAccountId":account,"workspaceId":id,"runtimeGeneration":request.runtime_generation,"keyThumbprint":grant.key_thumbprint,"authorityIncarnationId":connection,"authorityEpoch":access.authority_epoch,"providerId":provider,"method":access.method,"credentialKind":access.kind,"secret":access.secret.as_str(),"proxyBaseUrl":proxy_url,"providerAccountId":access.account_id,"chatgptAccountId":if provider == CloudAuthProvider::Codex {access.account_id.as_deref()} else {None},"issuedAt":now,"expiresAt":expiry}).to_string());
-            crate::crypto::seal_provider_grant(
-                &request.credential_public_jwk,
-                &mut grant,
-                &payload,
-            )
-            .map_err(|_| ApiError::unavailable("provider_grant_encryption_failed"))?;
-            grant
         } else {
             if scope.is_some() {
                 return Err(ApiError::forbidden(
@@ -666,7 +703,7 @@ mod organization_binding_tests {
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::raw_sql("CREATE TABLE api_cloud_workspaces(workspace_id text PRIMARY KEY,account_id text,provider_sandbox_id text,runtime_credential_hash text,state text,desired_state text,request_config jsonb);CREATE TABLE cloud_agent_connections(connection_id text PRIMARY KEY,owner_id text,agent text,method text,state text,credential_ciphertext text,version bigint,authority_epoch bigint,expires_at bigint);").execute(&pool).await.unwrap();
+        sqlx::raw_sql("CREATE TABLE api_cloud_workspaces(workspace_id text PRIMARY KEY,account_id text,provider_sandbox_id text,runtime_credential_hash text,state text,desired_state text,request_config jsonb);CREATE TABLE cloud_agent_connections(connection_id text PRIMARY KEY,owner_id text,agent text,method text,state text,credential_ciphertext text,version bigint,authority_epoch bigint,expires_at bigint,member_id text);").execute(&pool).await.unwrap();
         let signing = ed25519_dalek::SigningKey::from_bytes(&[93; 32]);
         let jwk = json!({"kty":"OKP","crv":"Ed25519","d":URL_SAFE_NO_PAD.encode([93;32]),"x":URL_SAFE_NO_PAD.encode(signing.verifying_key().as_bytes())});
         let master = URL_SAFE_NO_PAD.encode([94; 32]);

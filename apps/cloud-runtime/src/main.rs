@@ -440,6 +440,9 @@ async fn run() -> Result<()> {
     // resolver before any of them, then keep it repaired.
     tokio::task::spawn_blocking(zuse_cloud_runtime::cloud_dns::ensure).await?;
     tokio::spawn(zuse_cloud_runtime::cloud_dns::maintain());
+    // A build that runs the computer out of memory must not take the runtime
+    // (and the turn) down with it.
+    tokio::spawn(zuse_cloud_runtime::out_of_memory::maintain());
     let authority = Authority::new(
         &args
             .api_url
@@ -518,7 +521,7 @@ async fn run() -> Result<()> {
             .ok_or_else(|| anyhow::anyhow!("workspace_root_required"))?,
     )?;
     ensure!(checkout.is_dir(), "workspace_checkout_missing");
-    let profile = EngineProfile::synced(
+    let profile = EngineProfile::hosted(
         &directory,
         &bootstrap.workspace_id,
         &bootstrap.zuse_account_id,
@@ -668,6 +671,10 @@ async fn run() -> Result<()> {
     core.plugins.set_runtime(Arc::new(
         zuse_cloud_runtime::plugins::RuntimePluginClient::new(authority.clone(), updates.clone()),
     ));
+    // Cloud phones bill the computer's owner through the same runtime credential.
+    core.use_runtime_phones(Arc::new(
+        zuse_cloud_runtime::phones::RuntimePhoneGrants::new(authority.clone(), updates.clone()),
+    ));
     core.sessions.set_cloud_computers();
     if bootstrap
         .extra
@@ -720,7 +727,7 @@ async fn run() -> Result<()> {
         } else {
             core.rpc_service()
         };
-        let rpc = zuse_cloud_runtime::engine::CanonicalTaskRpc::with_publications(rpc, zuse_cloud_runtime::publications::RuntimePublisher::new(authority.clone(), updates.clone(), checkout.clone()));
+        let rpc = zuse_cloud_runtime::publications::PublicationRpc::new(rpc, authority.clone(), updates.clone(), checkout.clone());
         let rpc = zuse_cloud_runtime::engine::PreparationRpc::new(rpc, core.chat_runtime.clone(), directory.clone());
         // Moving a chat to a device: export only, through signed links.
         // A chat moving in waits for the project's checkout: the
@@ -1514,6 +1521,50 @@ async fn run() -> Result<()> {
             } else {
                 None
             };
+        // Zapper files live on the scope Drive when the server offers it;
+        // files from before move there once.
+        if updates.borrow().extra.get("zapperFilesOnDrive") == Some(&serde_json::json!(true)) {
+            let drive: Arc<dyn zuse_engine::zappers::RemoteFiles> = Arc::new(
+                zuse_cloud_runtime::zappers::DriveFiles::new(authority.clone(), updates.clone()),
+            );
+            let core = core.clone();
+            tokio::task::spawn_blocking(move || {
+                let mut retry = std::time::Duration::from_secs(1);
+                loop {
+                    match core.zappers.use_remote_files(drive.clone()) {
+                        Ok(moved) => {
+                            if moved > 0 {
+                                tracing::info!(moved, "Zapper files moved to Drive");
+                            }
+                            return;
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "Zapper file move to Drive deferred");
+                            std::thread::sleep(retry);
+                            retry = (retry * 2).min(std::time::Duration::from_secs(60));
+                        }
+                    }
+                }
+            });
+        }
+        if updates.borrow().extra.get("zapperThreads") == Some(&serde_json::json!(true)) {
+            core.zappers
+                .set_remote_threads(Arc::new(zuse_cloud_runtime::zappers::OrchestrationThreads::new(
+                    authority.clone(),
+                    updates.clone(),
+                )));
+        } else {
+            core.zappers.keep_threads_here();
+        }
+        let _thread_sessions = {
+            let core = core.clone();
+            let authority = authority.clone();
+            let updates = updates.clone();
+            let cancel = cancel.clone();
+            tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
+                zuse_cloud_runtime::zappers::run(core, authority, updates, cancel).await
+            }))
+        };
         // Enrolled, storage committed, engine adopted: an updated runtime in
         // probation is now healthy and keeps the new binary.
         #[cfg(unix)]
@@ -1538,8 +1589,9 @@ async fn run() -> Result<()> {
             &cancel,
         )
         .await;
+        let previews = bootstrap.extra.get("cloudPreviewsEnabled") == Some(&serde_json::Value::Bool(true));
         let preview_stop = cancel.child_token();
-        let preview_task = if bootstrap.extra.get("cloudPreviewsEnabled") == Some(&serde_json::Value::Bool(true)) {
+        let preview_task = if previews {
             let roots = vec![checkout.clone()];
             core.previews.start(Arc::new(move || roots.clone()), None).await;
             Some(tokio::spawn(zuse_cloud_runtime::previews::run(
@@ -1563,7 +1615,7 @@ async fn run() -> Result<()> {
             resume_brokers.as_ref(),
             task_progress.as_ref(),
             runtime_updates.as_ref(),
-            bootstrap.extra.get("cloudPreviewsEnabled") == Some(&serde_json::Value::Bool(true)),
+            previews,
         )
         .await;
         preview_stop.cancel();

@@ -7,6 +7,7 @@ use zuse_protocol::cloud_billing::{BillingSummary, BillingUsageItem, BillingUsag
 use zuse_rpc::methods;
 type Owner = (String, Option<String>);
 mod member_limits_ui;
+mod phones_ui;
 fn active_owner(state: &AppState) -> Option<Owner> {
     Some((
         state.cloud_user_id()?.to_owned(),
@@ -95,9 +96,6 @@ impl CloudView {
 #[derive(Clone, Debug)]
 pub enum Navigate {
     Cloud(CloudView),
-    /// The last onboarding step: leave Settings for a new cloud chat on the
-    /// chosen repository.
-    StartCloudChat(zuse_viewport::cloud_repositories::StartChat),
     /// "Configure with an agent": a setup chat on this repository whose
     /// agent configures the account's machine image.
     StartSetupChat(zuse_viewport::cloud_repositories::StartSetupChat),
@@ -158,6 +156,13 @@ pub struct CloudBillingPage {
     workspace_name: Option<String>,
     members: Vec<(String, String)>,
     billing_restricted: bool,
+    /// Cloud phone settings; `None` until read, or when the service has none.
+    phones: Option<zuse_protocol::cloud_phones::PhoneSettings>,
+    phone_task: Option<Task<()>>,
+    phone_call: Option<phones_ui::PhoneCall>,
+    phone_error: Option<String>,
+    /// The Revyl API key being connected; cleared once connected.
+    phone_key: Entity<zuse_viewport::input::TextInput>,
 }
 impl EventEmitter<Navigate> for CloudBillingPage {}
 /// What one account feed frame asks the Cloud settings pages to do.
@@ -267,13 +272,6 @@ impl CloudBillingPage {
         .detach();
         cx.subscribe(
             &repository_panel,
-            |_, _, event: &zuse_viewport::cloud_repositories::StartChat, cx| {
-                cx.emit(Navigate::StartCloudChat(event.clone()));
-            },
-        )
-        .detach();
-        cx.subscribe(
-            &repository_panel,
             |_, _, event: &zuse_viewport::cloud_repositories::StartSetupChat, cx| {
                 cx.emit(Navigate::StartSetupChat(event.clone()));
             },
@@ -325,6 +323,16 @@ impl CloudBillingPage {
         let cap = cx.new(|cx| {
             zuse_viewport::input::TextInput::new("Monthly overage cap in dollars", window, cx)
         });
+        let phone_key =
+            cx.new(|cx| zuse_viewport::input::TextInput::password("Revyl API key", window, cx));
+        cx.observe(&phone_key, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(
+            &phone_key,
+            |this, _, _: &zuse_viewport::input::Submitted, cx| {
+                this.load_phones(phones_ui::PhoneCall::Connect, cx)
+            },
+        )
+        .detach();
         cx.observe(&state, |_: &mut Self, _, cx| cx.notify())
             .detach();
         // The browser's `zuse://github/confirm` link; the panel ignores any
@@ -386,6 +394,11 @@ impl CloudBillingPage {
             workspace_name: None,
             members: vec![],
             billing_restricted: false,
+            phones: None,
+            phone_task: None,
+            phone_call: None,
+            phone_error: None,
+            phone_key,
         }
     }
     /// Follows the account feed while this page exists. Hints carry only kinds
@@ -494,24 +507,14 @@ impl CloudBillingPage {
             return;
         };
         self.account_error = None;
-        let params = engine.account_sign_in_params();
         self.account_task = Some(cx.spawn(async move |this, cx| {
-            let result = engine
-                .client()
-                .call_scoped(methods::CLOUD_ACCOUNT_SIGN_IN, params)
-                .await;
+            let result = engine.start_account_sign_in().await;
             let _ = this.update(cx, |this, cx| {
                 this.account_task = None;
                 match result {
-                    Ok(value) => {
-                        if let Some(url) = value["url"]
-                            .as_str()
-                            .filter(|url| url.starts_with("https://"))
-                        {
-                            cx.open_url(url);
-                        }
-                    }
-                    Err(error) => this.account_error = Some(error.to_string()),
+                    Ok(Some(url)) => cx.open_url(&url),
+                    Ok(None) => {}
+                    Err(error) => this.account_error = Some(error),
                 }
                 cx.notify();
             });
@@ -533,6 +536,7 @@ impl CloudBillingPage {
             self.load_subscriptions(cx);
             self.load_credits(false, cx);
             self.load_limits(None, cx);
+            self.load_phones(phones_ui::PhoneCall::Read, cx);
         }
         self.loaded = true;
         self.error = None;
@@ -988,6 +992,12 @@ impl Render for CloudBillingPage {
                 input.update(cx, |i, cx| i.set_value(String::new(), cx));
             }
             self.cap.update(cx, |i, cx| i.set_value("".into(), cx));
+            self.phones = None;
+            self.phone_task = None;
+            self.phone_call = None;
+            self.phone_error = None;
+            self.phone_key
+                .update(cx, |i, cx| i.set_value(String::new(), cx));
         }
         if !self.loaded {
             self.load(false, cx);
@@ -1160,18 +1170,22 @@ impl Render for CloudBillingPage {
                 let machines = self.machines(cx);
                 view::compute(&data, &machines, cx, action)
             }
-            CloudView::Billing => view::billing(
-                &data,
-                view::Inputs {
-                    cap: self.cap.clone().into_any_element(),
-                    limits: (!data.personal)
-                        .then(|| self.limit_inputs.clone().map(|i| i.into_any_element())),
-                    viewport: window.viewport_size(),
-                },
-                &self.credit_focus,
-                cx,
-                action,
-            ),
+            CloudView::Billing => {
+                let phones = self.phones_card(&theme, cx);
+                view::billing(
+                    &data,
+                    view::Inputs {
+                        cap: self.cap.clone().into_any_element(),
+                        limits: (!data.personal)
+                            .then(|| self.limit_inputs.clone().map(|i| i.into_any_element())),
+                        viewport: window.viewport_size(),
+                    },
+                    &self.credit_focus,
+                    cx,
+                    action,
+                )
+                .when_some(phones, |content, card| content.child(card))
+            }
             _ => {
                 let access = self.state.read(cx).cloud_access();
                 let subscribed = access.settled().then(|| access.subscribed());
@@ -1179,10 +1193,9 @@ impl Render for CloudBillingPage {
                     panel.set_usage(false, None, cx);
                     panel.set_cloud_subscribed(subscribed, cx);
                 });
-                let onboarding = self.repository_panel.read(cx).onboarding_active();
                 div()
                     .child(self.repository_panel.clone())
-                    .when(self.view == CloudView::Overview && !onboarding, |d| {
+                    .when(self.view == CloudView::Overview, |d| {
                         d.child(
                             div()
                                 .mt(px(zuse_viewport::cloud_settings::kit::SECTION_GAP))
@@ -1193,8 +1206,7 @@ impl Render for CloudBillingPage {
                     // computer overview, once first-run setup is out of the way.
                     .when(
                         zuse_viewport::slack_settings::SHOW_SLACK_SETTINGS
-                            && self.view == CloudView::Overview
-                            && !onboarding,
+                            && self.view == CloudView::Overview,
                         |d| d.child(div().mt(px(24.)).child(self.slack_panel.clone())),
                     )
             }
@@ -1213,10 +1225,25 @@ impl Render for CloudBillingPage {
     }
 }
 impl CloudBillingPage {
-    /// Opens first-run onboarding on Overview, optionally at a step.
-    pub fn open_onboarding(&mut self, step: Option<&str>, cx: &mut Context<Self>) {
-        self.repository_panel
-            .update(cx, |panel, cx| panel.open_onboarding(step, cx));
+    /// Lends the shared panels to the unified onboarding, bound to the
+    /// account and workspace in the foreground.
+    pub fn onboarding_panels(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> (
+        Entity<zuse_viewport::cloud_repositories::RepositoryPanel>,
+        Entity<zuse_viewport::slack_settings::SlackPanel>,
+    ) {
+        let owner = active_owner(self.state.read(cx));
+        let access = self.state.read(cx).cloud_access();
+        let subscribed = access.settled().then(|| access.subscribed());
+        self.repository_panel.update(cx, |panel, cx| {
+            panel.bind_owner(owner.clone(), cx);
+            panel.set_cloud_subscribed(subscribed, cx);
+        });
+        self.slack_panel
+            .update(cx, |panel, cx| panel.bind_owner(owner, cx));
+        (self.repository_panel.clone(), self.slack_panel.clone())
     }
     /// Names each cloud computer by the chat it ran, for the usage map.
     fn machines(

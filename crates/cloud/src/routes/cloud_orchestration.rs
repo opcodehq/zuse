@@ -33,6 +33,7 @@ pub(super) async fn handle(
             request_id,
             prompt,
             branch,
+            zapper,
         } => {
             if target != source["workspace_id"].as_str().unwrap_or_default() {
                 return Err(ApiError::bad_request(
@@ -52,6 +53,13 @@ pub(super) async fn handle(
                     now,
                 )
                 .await?;
+            // A Zapper's worker reports each finished turn to its coordinator.
+            if let Some(link) = &zapper {
+                let child = value["workspace"]["workspaceId"]
+                    .as_str()
+                    .ok_or_else(|| ApiError::unavailable("cloud_workspace_response_invalid"))?;
+                control.link_zapper_thread(&id, child, link, now).await?;
+            }
             let mut response = Json(value.clone()).into_response();
             if created {
                 let workspace = value["workspace"]["workspaceId"]

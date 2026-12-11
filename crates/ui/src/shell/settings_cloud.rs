@@ -24,7 +24,6 @@ impl Shell {
                     }
                     this.open_settings(SettingsSection::from_cloud_view(*view), cx)
                 }
-                Navigate::StartCloudChat(start) => this.start_first_cloud_chat(start, cx),
                 Navigate::StartSetupChat(start) => this.start_machine_setup_chat(start, cx),
             },
         ));
@@ -342,6 +341,7 @@ impl Shell {
         }
         if let Route::Settings(section) = self.route
             && !section.reachable(access)
+            && !self.workspace_setup_reachable(section, access)
         {
             self.open_settings(section, cx);
         }
@@ -467,17 +467,19 @@ pub(crate) fn first_chat_project(
 
 /// The window's calls into its chat area (see `Shell::with_chat`).
 impl Shell {
-    /// Opens first-run Cloud onboarding on Cloud computer → Overview,
-    /// optionally at a step (`welcome`, `repositories`, `setup`, `agents`,
-    /// `start`). The "Set up Cloud" button and review fixtures use it.
+    /// Opens onboarding at its cloud steps, optionally at one of them
+    /// (`repositories`, `agents`, `first-task`; the earlier `setup` and
+    /// `start` still work). The "Set up Cloud" button and review fixtures
+    /// use it.
     pub fn open_cloud_onboarding(
         &mut self,
         step: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let page = self.ensure_cloud_page(window, cx);
-        page.update(cx, |page, cx| page.open_onboarding(step, cx));
-        self.open_settings(SettingsSection::Cloud, cx);
+        self.onboarding
+            .update(cx, |onboarding, cx| onboarding.open_at(step, cx));
+        self.attach_onboarding(window, cx);
+        cx.notify();
     }
 }

@@ -20,6 +20,7 @@ pub mod cloud_connections;
 pub mod cloud_gateway;
 pub mod cloud_handoff;
 pub mod cloud_orchestration;
+pub mod cloud_phones;
 pub mod cloud_previews;
 pub mod cloud_task_commands;
 pub mod code_review;
@@ -115,6 +116,7 @@ pub mod cloud_runtime_updates;
 pub mod cloud_projects;
 
 pub mod cloud_assets;
+pub mod drive;
 
 pub mod usage;
 

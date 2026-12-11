@@ -344,7 +344,7 @@ async fn resource(pool: &sqlx::PgPool, machine: &str) -> Result<Option<Value>, A
         .bind(o["resourceId"].as_str()).bind(o["resourceKind"].as_str()).fetch_optional(pool).await?;
     Ok(result.filter(|r| r["accountId"] == o["accountId"]))
 }
-fn deltas(
+pub(super) fn deltas(
     p: &Value,
     before: i64,
     charged: i64,
@@ -577,21 +577,7 @@ pub(super) async fn settle_segment(
         sqlx::query("INSERT INTO api_cloud_billing_ledger(entry_id,period_id,account_id,kind,amount_micros,source_id,metadata,occurred_at,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
             .bind(ledger).bind(period).bind(owner).bind(k).bind(amount).bind(&entry).bind(metadata).bind(end).bind(now).execute(&mut **tx).await?;
     }
-    let charged:i64=sqlx::query_scalar("SELECT COALESCE(SUM(amount_micros),0)::bigint FROM api_cloud_billing_ledger WHERE period_id=$1 AND kind='overage-charge'").bind(period).fetch_one(&mut **tx).await?;
-    let (exported,count):(i64,i64)=sqlx::query_as("SELECT COALESCE(SUM(amount_cents),0)::bigint,COUNT(*) FROM api_cloud_billing_outbox WHERE period_id=$1").bind(period).fetch_one(&mut **tx).await?;
-    let delta = (charged.max(0) + 5000) / 10000 - exported;
-    if delta != 0 {
-        let key = format!("{period}:{}", count + 1);
-        let period_start = number(p, "period_start")?;
-        let occurred = (if provider == "stripe" {
-            (period_start + 59999) / 60000 * 60000
-        } else {
-            period_start
-        })
-        .max(end.min(number(p, "period_end")? - 1000));
-        sqlx::query("INSERT INTO api_cloud_billing_outbox(outbox_id,period_id,account_id,provider,amount_cents,idempotency_key,attempt_count,next_attempt_at,created_at,occurred_at) VALUES($1,$2,$3,$4,$5,$6,0,$7,$7,$8)")
-            .bind(format!("outbox:{key}")).bind(period).bind(owner).bind(provider).bind(delta).bind(key).bind(now).bind(occurred).execute(&mut **tx).await?;
-    }
+    export_overage(tx, p, owner, provider, end, now).await?;
     let iso = |ms| {
         chrono::DateTime::from_timestamp_millis(ms)
             .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
@@ -614,6 +600,33 @@ pub(super) async fn settle_segment(
             super::member_limits::record(tx, period, owner, &member, micros, now).await?;
         }
         super::plans::refresh_hold(tx, period).await?;
+    }
+    Ok(())
+}
+/// Queue the period's pay-as-you-go charge not yet sent to the payment provider.
+pub(super) async fn export_overage(
+    tx: &mut Transaction<'_, Postgres>,
+    p: &Value,
+    owner: &str,
+    provider: &str,
+    end: i64,
+    now: i64,
+) -> Result<(), ApiError> {
+    let period = p["period_id"].as_str().ok_or_else(invalid)?;
+    let charged:i64=sqlx::query_scalar("SELECT COALESCE(SUM(amount_micros),0)::bigint FROM api_cloud_billing_ledger WHERE period_id=$1 AND kind='overage-charge'").bind(period).fetch_one(&mut **tx).await?;
+    let (exported,count):(i64,i64)=sqlx::query_as("SELECT COALESCE(SUM(amount_cents),0)::bigint,COUNT(*) FROM api_cloud_billing_outbox WHERE period_id=$1").bind(period).fetch_one(&mut **tx).await?;
+    let delta = (charged.max(0) + 5000) / 10000 - exported;
+    if delta != 0 {
+        let key = format!("{period}:{}", count + 1);
+        let period_start = number(p, "period_start")?;
+        let occurred = (if provider == "stripe" {
+            (period_start + 59999) / 60000 * 60000
+        } else {
+            period_start
+        })
+        .max(end.min(number(p, "period_end")? - 1000));
+        sqlx::query("INSERT INTO api_cloud_billing_outbox(outbox_id,period_id,account_id,provider,amount_cents,idempotency_key,attempt_count,next_attempt_at,created_at,occurred_at) VALUES($1,$2,$3,$4,$5,$6,0,$7,$7,$8)")
+            .bind(format!("outbox:{key}")).bind(period).bind(owner).bind(provider).bind(delta).bind(key).bind(now).bind(occurred).execute(&mut **tx).await?;
     }
     Ok(())
 }

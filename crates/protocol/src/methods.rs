@@ -77,6 +77,10 @@ pub const RELAY_COMMAND: &str = "RelayCommand";
 pub const RETRY_DELIVERY: &str = "RetryDelivery";
 pub const CREATE_THREAD_SESSION: &str = "CreateThreadSession";
 pub const FORK_SIDE_CHAT: &str = "ForkSideChat";
+/// An external MCP connection's call for one of this account's other
+/// computers. `{ targetDeviceId, grant, method, params }`; the destination
+/// derives a local grant from `grant` and runs `method` under it.
+pub const DELEGATED_MCP_REQUEST: &str = "DelegatedMcpRequest";
 pub const WATCH_DOC_MESSAGES: &str = "WatchDocMessages";
 /// Explicit user navigation, `{chatId}`. Prioritizes this device's sync
 /// connection; automatic subscriptions and retries must not call it.
@@ -364,6 +368,9 @@ pub const CLOUD_COMPUTER_RECREATION: &str = "CloudComputerRecreation";
 pub const CLOUD_RUNTIME_UPDATE_STATUS: &str = "CloudRuntimeUpdateStatus";
 pub const CLOUD_WORKSPACE: &str = "CloudWorkspace";
 pub const CLOUD_WORKSPACE_RENAME: &str = "CloudWorkspaceRename";
+/// Read-only copies of the Zappers living on one cloud computer, readable
+/// while it sleeps (`{workspaceId}` → `[ZapperSnapshot]`).
+pub const CLOUD_ZAPPERS: &str = "CloudZappers";
 /// The account's cloud computers: list, pending and finished tasks.
 pub const CLOUD_COMPUTER_CONTROL: &str = "CloudComputerControl";
 pub const CLOUD_ACCOUNT_STATUS: &str = "CloudAccountStatus";
@@ -457,6 +464,11 @@ pub const CLOUD_BILLING_ENTITLEMENTS: &str = "CloudBillingEntitlements";
 pub const CLOUD_BILLING_CHECKOUT: &str = "CloudBillingCheckout";
 pub const CLOUD_BILLING_PORTAL: &str = "CloudBillingPortal";
 pub const CLOUD_BILLING_CAP: &str = "CloudBillingSetCap";
+/// Cloud phones for the active workspace: settings, the admin switch and its own Revyl key.
+pub const CLOUD_PHONE_SETTINGS: &str = "CloudPhoneSettings";
+pub const CLOUD_PHONE_SETTINGS_UPDATE: &str = "CloudPhoneSettingsUpdate";
+pub const CLOUD_PHONE_KEY_CONNECT: &str = "CloudPhoneKeyConnect";
+pub const CLOUD_PHONE_KEY_DISCONNECT: &str = "CloudPhoneKeyDisconnect";
 /// Per-member monthly machine-minute limits of a workspace and this period's
 /// usage against them.
 pub const CLOUD_BILLING_MEMBER_LIMITS: &str = "CloudBillingMemberLimits";

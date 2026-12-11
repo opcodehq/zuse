@@ -55,22 +55,29 @@ impl RpcService for NativeRuntimeHost {
             .and_then(|object| object.remove("_zuseProfile"))
             .and_then(|value| value.as_str().map(str::to_owned));
         if matches!(method, methods::UPLOAD_CHUNK | methods::UPLOAD_COMMIT) {
+            // Clients that predate bindings upload into the open workspace.
+            let binding = match supplied {
+                Some(binding) => binding,
+                None => self.foreground.lock().await.binding.clone(),
+            };
             let service = self
-                .capture_operation(supplied.clone())
+                .capture_operation(Some(binding))
                 .await?
                 .ok_or(RpcError::Closed)?;
             return service.handle(method, params).await;
         }
-        let control = unbound_control(method);
         let foreground = self.foreground.lock().await;
         if foreground.actor != self.account.status().user.map(|user| user.id) {
             return Err(RpcError::Closed);
         }
         let actor_epoch = self.account.session_cancellation();
+        // A stale binding is refused so a viewer can't act in a workspace it
+        // didn't open. A request with no binding at all comes from a client
+        // that predates bindings (iPhone and Android builds before team
+        // workspaces); it means "the open workspace", as it always did.
         if supplied
             .as_ref()
             .is_some_and(|binding| binding != &foreground.binding)
-            || (!control && supplied.is_none())
         {
             return Err(RpcError::Failed(
                 "Workspace changed. Reopen this workspace before continuing.".into(),
@@ -92,8 +99,8 @@ impl RpcService for NativeRuntimeHost {
             return self.select(params, supplied).await;
         }
         if matches!(method, methods::ENGINE_INFO | methods::LOCAL_DEVICE) {
-            let mut info = Engine::engine_info(&self.config, runtime.workspace_scope())
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
+            let mut info =
+                Engine::engine_info(&self.config).map_err(|e| RpcError::Failed(e.to_string()))?;
             info.capabilities.push(CAPABILITY.into());
             info.capabilities
                 .push(format!("workspace-runtime-binding:{binding}"));
@@ -126,80 +133,4 @@ impl RpcService for NativeRuntimeHost {
             value => value,
         })
     }
-}
-
-// Account and billing recovery remain available without an opened profile.
-// Hosted runtime gateways, uploads and task content are deliberately excluded.
-fn unbound_control(method: &str) -> bool {
-    matches!(
-        method,
-        // Authorized by the control token of the open workspace's Zapper
-        // store: a token from another workspace is refused there.
-        zuse_protocol::control::CALL
-            | methods::WATCH_WORKSPACE_CONTENT_ACCESS
-            | methods::ENGINE_INFO
-            | methods::LOCAL_DEVICE
-            | methods::ENGINE_READY
-            | methods::AUTH_STATUS
-            | methods::SIGN_IN
-            | methods::SIGN_IN_HEADLESS
-            | methods::COMPLETE_SIGN_IN
-            | methods::SIGN_OUT
-            | methods::LIST_ORGS
-            | methods::CREATE_ORG
-            | methods::SELECT_ORG
-            | methods::CLOUD_ACCOUNT_STATUS
-            | methods::CLOUD_ACCOUNT_SIGN_IN
-            | methods::CLOUD_ACCOUNT_SIGN_OUT
-            | methods::CLOUD_WORKSPACE_LIST
-            | methods::CLOUD_WORKSPACE_CREATE
-            | methods::CLOUD_WORKSPACE_DEFAULT
-            | methods::CLOUD_WORKSPACE_TEAM
-            | methods::CLOUD_WORKSPACE_INVITATIONS_RECEIVED
-            | methods::CLOUD_WORKSPACE_INVITATION_ACCEPT
-            | methods::CLOUD_WORKSPACE_INVITATION_DECLINE
-            | methods::CLOUD_MODEL_POLICY
-            | methods::CLOUD_MODEL_POLICY_UPDATE
-            | methods::CLOUD_MODEL_PREFERENCES
-            | methods::CLOUD_MODEL_PREFERENCES_UPDATE
-            | methods::CLOUD_WORKSPACE_NAME_UPDATE
-            | methods::CLOUD_WORKSPACE_DEFAULTS_UPDATE
-            | methods::CLOUD_WORKSPACE_DELETION
-            | methods::CLOUD_WORKSPACE_DELETION_REQUEST
-            | methods::CLOUD_WORKSPACE_AUTOMATIONS
-            | methods::CLOUD_WORKSPACE_AUTOMATION_SAVE
-            | methods::CLOUD_WORKSPACE_AUTOMATION_TRIGGER
-            | methods::CLOUD_WORKSPACE_AUTOMATION_RUNS
-            | methods::CLOUD_WORKSPACE_AGREEMENT
-            | methods::CLOUD_WORKSPACE_MEMBER_UPDATE
-            | methods::CLOUD_WORKSPACE_INVITE
-            | methods::CLOUD_WORKSPACE_INVITE_RESEND
-            | methods::CLOUD_WORKSPACE_INVITE_REVOKE
-            | methods::CLOUD_WORKSPACE_CLEANUP
-            | methods::CLOUD_BILLING_SUMMARY
-            | methods::CLOUD_BILLING_USAGE
-            | methods::CLOUD_BILLING_CAP
-            | methods::CLOUD_BILLING_MEMBER_LIMITS
-            | methods::CLOUD_BILLING_MEMBER_LIMITS_UPDATE
-            | methods::CLOUD_PREPAID_BALANCE
-            | methods::CLOUD_PREPAID_CHECKOUT
-            | methods::CLOUD_BILLING_ENTITLEMENTS
-            | methods::CLOUD_BILLING_CHECKOUT
-            | methods::CLOUD_BILLING_PORTAL
-            | methods::LIST_AGENT_ACCOUNTS
-            | methods::ACTIVATE_AGENT_ACCOUNT
-            | methods::FORGET_AGENT_ACCOUNT
-            | methods::START_AGENT_LOGIN
-            | methods::COMPLETE_AGENT_LOGIN
-            | methods::POLL_AGENT_LOGIN
-            | methods::CANCEL_AGENT_LOGIN
-            | methods::MODEL_CONNECTIONS
-            | methods::MODEL_CONNECT
-            | methods::MODEL_RENAME
-            | methods::MODEL_PREFERRED
-            | methods::MODEL_DISCONNECT
-            | methods::MODEL_ACKNOWLEDGE_PLAN
-            | methods::MODEL_CANCEL_LOGIN
-            | methods::MODEL_COMPLETE_LOGIN
-    )
 }

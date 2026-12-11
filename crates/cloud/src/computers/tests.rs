@@ -118,6 +118,7 @@ async fn entitled_policy_gates_machine_image_builds_on_entitlement_and_capacity(
         include_str!("../../tests/fixtures/legacy-catalog.sql"),
         include_str!("../../tests/fixtures/projects.sql"),
         include_str!("../../migrations/0009_computers.sql"),
+        include_str!("../../migrations/0089_member_agent_connections.sql"),
         include_str!("../../migrations/0031_machine_images.sql"),
         include_str!("../../migrations/0037_user_images.sql"),
         BILLING,
@@ -268,6 +269,7 @@ async fn environments_are_scoped_revisioned_and_available_without_compute_entitl
         include_str!("../../tests/fixtures/legacy-catalog.sql"),
         include_str!("../../tests/fixtures/projects.sql"),
         include_str!("../../migrations/0009_computers.sql"),
+        include_str!("../../migrations/0089_member_agent_connections.sql"),
         // Connection refresh journals its rotations.
         include_str!("../../migrations/0024_credential_delivery_journal.sql"),
     ] {

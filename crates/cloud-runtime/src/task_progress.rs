@@ -176,8 +176,15 @@ impl Publisher {
         } else {
             tx.query_row("SELECT command_id FROM zuse_task_execution_progress WHERE workspace_id=?1 AND session_id=?2 AND message_id=?3 AND generation=?4 AND disk=?5",params![self.workspace,fact.chat_id,fact.message_id,self.generation,self.disk],|r|r.get(0)).optional()?
         };
-        let command =
-            command.ok_or_else(|| anyhow::anyhow!("task_progress_unregistered_execution"))?;
+        let Some(command) = command else {
+            // A turn this computer started itself (a Zapper, an automation)
+            // was never admitted by the server, so it has nothing to report.
+            // A server command seen under another generation or disk is a
+            // fence violation, not an internal turn.
+            let known: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM zuse_task_execution_progress WHERE workspace_id=?1 AND session_id=?2 AND (command_id=?3 OR message_id=?4))",params![self.workspace,fact.chat_id,fact.command_id,fact.message_id],|r|r.get(0))?;
+            ensure!(!known, "task_progress_unregistered_execution");
+            return Ok(());
+        };
         let (state, code) = execution_report(fact);
         self.append_tx(
             &tx,
@@ -290,6 +297,12 @@ impl Publisher {
         }
         Ok(sent)
     }
+    fn any_live_run(&self, now: i64) -> bool {
+        self.core
+            .upgrade()
+            .and_then(|core| core.chat_runtime.latest_run_alive_at())
+            .is_some_and(|at| now.saturating_sub(at) <= HEARTBEAT_FRESH_MS)
+    }
     fn next(&self) -> Result<Option<Progress>> {
         let db = self.connect()?;
         let raw:Option<String>=db.query_row("SELECT o.body FROM zuse_task_execution_outbox o JOIN zuse_task_execution_progress p USING(command_id) WHERE p.workspace_id=?1 AND p.generation=?2 AND p.disk=?3 ORDER BY o.ordinal LIMIT 1",params![self.workspace,self.generation,self.disk],|r|r.get(0)).optional()?;
@@ -352,11 +365,23 @@ impl Publisher {
                     _=cancel.cancelled()=>return Ok(()),
                     _=changed=>{}
                     _=beat.tick()=>{
-                        if let Err(error) = self.heartbeat(crate::now_ms()) {
+                        let now = crate::now_ms();
+                        if let Err(error) = self.heartbeat(now) {
                             tracing::warn!(error = %error, "Turn heartbeat skipped");
                         }
                         let boot = updates.borrow().clone();
                         self.report_background_work(&authority, &boot).await;
+                        // Turns this computer started itself (Zappers,
+                        // automations) have no server command to beat; keep
+                        // the computer awake while any turn is live.
+                        if self.any_live_run(now) {
+                            if let Err(error) = authority
+                                .post(&self.workspace, &["runtime", "activity"], &boot.runtime_credential, &json!({}))
+                                .await
+                            {
+                                tracing::warn!(error = %error, "Runtime activity beat skipped");
+                            }
+                        }
                     }
                 };
                 continue;
@@ -549,7 +574,7 @@ mod tests {
         }));
         let core = Arc::new(
             EngineCore::assemble_with_profile(
-                EngineProfile::synced(root, "task", "owner")
+                EngineProfile::legacy_personal(root, "owner")
                     .with_durable_command_commits()
                     .with_managed_recovery()
                     .with_preparation_pending(),
@@ -561,6 +586,43 @@ mod tests {
         );
         core.rpc_service().handle(methods::MUTATE,json!({"op":"createChat","chatId":"session","deviceId":core.device_id,"cwd":root,"config":{"harness":"mock","model":"fixture","sandbox":"workspace-write"}})).await.unwrap();
         core
+    }
+    #[tokio::test]
+    async fn turns_the_server_never_admitted_report_nothing_but_stale_generations_fail() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = setup(dir.path()).await;
+        let database = EngineProfile::legacy_personal(dir.path(), "owner")
+            .store_root()
+            .join("docs.sqlite3");
+        let progress = Publisher::open(&database, &boot(), &core).unwrap();
+        let internal = zuse_engine::execution_progress::Fact {
+            chat_id: "session".into(),
+            message_id: "zapper-delivery".into(),
+            command_id: Some("zapper-delivery".into()),
+            assistant_message_id: None,
+            state: zuse_engine::execution_progress::State::Running,
+            at: 1,
+        };
+        progress.record(&internal).unwrap();
+        assert!(progress.next().unwrap().is_none());
+        progress
+            .register(&payload(dir.path()), "hmac-sha256:fixture")
+            .unwrap();
+        // The registered command now belongs to an older generation.
+        rusqlite::Connection::open(&database)
+            .unwrap()
+            .execute(
+                "UPDATE zuse_task_execution_progress SET generation=generation-1 WHERE command_id='command'",
+                [],
+            )
+            .unwrap();
+        let registered = zuse_engine::execution_progress::Fact {
+            command_id: Some("command".into()),
+            message_id: "message".into(),
+            ..internal
+        };
+        assert!(progress.record(&registered).is_err());
+        core.shutdown().await;
     }
     #[tokio::test]
     async fn lost_authority_response_retries_only_the_same_progress_receipt() {
@@ -586,7 +648,7 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let core = setup(dir.path()).await;
-        let database = EngineProfile::synced(dir.path(), "task", "owner")
+        let database = EngineProfile::legacy_personal(dir.path(), "owner")
             .store_root()
             .join("docs.sqlite3");
         let progress = Publisher::open(&database, &boot(), &core).unwrap();
@@ -625,7 +687,7 @@ mod tests {
     async fn cold_admission_is_quarantined_before_preparation_gate_can_open() {
         let dir = tempfile::tempdir().unwrap();
         let core = setup(dir.path()).await;
-        let database = EngineProfile::synced(dir.path(), "task", "owner")
+        let database = EngineProfile::legacy_personal(dir.path(), "owner")
             .store_root()
             .join("docs.sqlite3");
         let progress = Publisher::open(&database, &boot(), &core).unwrap();
@@ -688,7 +750,7 @@ mod tests {
     async fn expired_and_superseded_commands_have_factual_terminal_reports_without_model_calls() {
         let dir = tempfile::tempdir().unwrap();
         let core = setup(dir.path()).await;
-        let database = EngineProfile::synced(dir.path(), "task", "owner")
+        let database = EngineProfile::legacy_personal(dir.path(), "owner")
             .store_root()
             .join("docs.sqlite3");
         let progress = Publisher::open(&database, &boot(), &core).unwrap();
@@ -748,7 +810,7 @@ mod tests {
         drop(original);
         let core = setup(dir.path()).await;
         core.chat_runtime.require_canonical_commands();
-        let database = EngineProfile::synced(dir.path(), "task", "owner")
+        let database = EngineProfile::legacy_personal(dir.path(), "owner")
             .store_root()
             .join("docs.sqlite3");
         let progress = Publisher::open(&database, &boot(), &core).unwrap();

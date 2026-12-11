@@ -4,6 +4,7 @@ mod agreements;
 mod closing;
 mod commerce;
 mod cutover;
+pub(crate) use cutover::CUTOVER_ACCOUNT_TABLES;
 mod cutover_resources;
 mod financial_identity;
 mod follow_up;

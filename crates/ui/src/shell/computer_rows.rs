@@ -109,8 +109,7 @@ impl Shell {
 
     /// Every computer listed in the sidebar, this computer first.
     pub(super) fn row_computers(&self, cx: &App) -> Vec<RowComputer> {
-        self.computers
-            .sources()
+        self.listed_sources()
             .into_iter()
             .filter(|source| {
                 self.computers

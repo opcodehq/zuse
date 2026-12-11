@@ -11,11 +11,13 @@ mod bridge_tasks;
 mod bridge_tests;
 pub(crate) mod chat_sharing;
 mod cloud_orchestration;
+mod drive;
 mod github_organizations;
 mod github_pull_request_links;
 mod handoffs;
 mod machine_setup;
-mod preview_controls;
+mod phones;
+mod previews;
 mod provider_connections;
 mod publications;
 mod recreations;
@@ -27,6 +29,7 @@ mod workspace_defaults;
 pub(crate) mod workspace_members;
 pub(crate) mod workspace_model_controls;
 mod workspace_models;
+mod zappers;
 use crate::{
     access::{self, Access, AccessKind},
     archive,
@@ -286,6 +289,8 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             }),
         )
         .merge(automations::routes())
+        .merge(drive::routes())
+        .merge(zappers::routes())
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
         .route(
@@ -396,10 +401,6 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
         .route(
             "/v1/cloud/workspaces/{id}/runtime/workload-secrets/grant",
             post(workload_secret_grant),
-        )
-        .route(
-            "/v1/cloud/workspaces/{id}/runtime/previews",
-            post(runtime_previews).layer(DefaultBodyLimit::max(8192)),
         )
         .route("/v1/cloud/agents", get(agent_connections))
         .route(
@@ -670,6 +671,10 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             "/v1/cloud/workspaces/{id}/archive-status",
             get(archive_status),
         );
+    app = publications::routes(previews::routes(app));
+    if state.store.phones.is_some() {
+        app = phones::routes(app);
+    }
     if state.store.provider_connections.is_some() {
         app = provider_connections::routes(app);
     }
@@ -906,8 +911,6 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
         )
         .layer(middleware::map_response(private_response))
         .layer(cors)
-        .merge(publications::register(Router::new()))
-        .merge(preview_controls::register(Router::new()))
         .with_state(state)
 }
 
@@ -1325,21 +1328,6 @@ async fn runtime_ack(
         .await?;
     Ok(Json(json!({"acknowledged":true})))
 }
-async fn runtime_previews(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    body: Result<Json<zuse_protocol::cloud_previews::ProvisionRequest>, JsonRejection>,
-) -> Result<Json<zuse_protocol::cloud_previews::ProvisionResponse>, ApiError> {
-    let token = runtime_bearer(&headers)?;
-    let Json(request) = body.map_err(|_| ApiError::bad_request("invalid_cloud_previews"))?;
-    let runtime = state
-        .runtime
-        .as_ref()
-        .ok_or_else(|| ApiError::unavailable("cloud_runtime_disabled"))?;
-    Ok(Json(runtime.provision_previews(&id, token, request).await?))
-}
-
 pub(crate) fn runtime_bearer(headers: &HeaderMap) -> Result<&str, ApiError> {
     headers
         .get("authorization")
@@ -1368,8 +1356,10 @@ async fn context(State(state): State<AppState>, headers: HeaderMap) -> Result<Re
         for connection in &connections {
             let mut value = serde_json::to_value(connection)
                 .map_err(|_| ApiError::unavailable("agent_connection_metadata_invalid"))?;
-            value["connectionScope"] = json!(if connection.owner_scope
-                == Some(zuse_protocol::cloud_connections::ConnectionScope::Workspace)
+            // Older apps rank `personal` (the member's own) before
+            // `organization` (shared with the workspace).
+            value["connectionScope"] = json!(if connection.owner
+                == Some(zuse_protocol::cloud_connections::ConnectionOwner::Shared)
             {
                 "organization"
             } else {
@@ -1443,33 +1433,13 @@ async fn available_agent_connections(
     state: &AppState,
     access: &Access,
 ) -> Result<Vec<zuse_protocol::cloud_connections::AgentConnection>, ApiError> {
-    // Personal subscriptions and keys are the default; workspace fallback only
-    // exposes API keys. Existing explicitly pinned legacy connections remain valid.
-    let mut connections = state
+    // The member's own connections in this workspace and the ones shared
+    // with every member. Another member's connection is never listed, and a
+    // member's connections in other workspaces stay there.
+    state
         .store
-        .agent_connections(&access.actor.account_id)
-        .await?;
-    for connection in &mut connections {
-        connection.owner_scope = Some(zuse_protocol::cloud_connections::ConnectionScope::Personal);
-    }
-    if access.owner_id != access.actor.account_id {
-        connections.extend(
-            state
-                .store
-                .agent_connections(&access.owner_id)
-                .await?
-                .into_iter()
-                .filter(|connection| {
-                    connection.method == zuse_protocol::cloud_connections::ConnectionMethod::ApiKey
-                })
-                .map(|mut connection| {
-                    connection.owner_scope =
-                        Some(zuse_protocol::cloud_connections::ConnectionScope::Workspace);
-                    connection
-                }),
-        );
-    }
-    Ok(connections)
+        .agent_connections(&access.owner_id, &access.actor.account_id)
+        .await
 }
 
 async fn agent_connections(
@@ -1481,37 +1451,96 @@ async fn agent_connections(
     let payload = json!({"connections":connections,"supportsDeviceReconnect":true,"supportsCredentialReconfiguration":true});
     conditional_json_response(&headers, &payload)
 }
+
+/// Who may manage a connection row: its member manages their own, the
+/// workspace's admins manage shared ones, and nobody manages another
+/// member's.
+#[derive(Debug, PartialEq, Eq)]
+enum ConnectionManager {
+    Member,
+    Administrator,
+}
+fn connection_manager(
+    owner: &str,
+    member: Option<&str>,
+    access: &Access,
+) -> Result<ConnectionManager, ApiError> {
+    match crate::connections::holding(owner, member, &access.owner_id, &access.actor.account_id) {
+        crate::connections::Holding::Own => Ok(ConnectionManager::Member),
+        crate::connections::Holding::Shared => Ok(ConnectionManager::Administrator),
+        crate::connections::Holding::Other => {
+            Err(ApiError::forbidden("agent_connection_not_owned"))
+        }
+    }
+}
+
 // IDs are globally unique; caller-supplied scope never selects an owner.
+// Returns the row's workspace owner and its member (`None` when shared).
+async fn agent_connection_holder(
+    state: &AppState,
+    headers: &HeaderMap,
+    id: &str,
+    operation: bool,
+) -> Result<(String, Option<String>), ApiError> {
+    let access = state.access(headers, AccessKind::Content).await?;
+    let sql = if operation {
+        "SELECT o.owner_id,c.member_id FROM cloud_auth_operations o JOIN cloud_agent_connections c ON c.connection_id=o.connection_id AND c.owner_id=o.owner_id WHERE o.operation_id=$1 AND o.owner_id IN($2,$3)"
+    } else {
+        "SELECT owner_id,member_id FROM cloud_agent_connections WHERE connection_id=$1 AND owner_id IN($2,$3)"
+    };
+    let row: Option<(String, Option<String>)> = sqlx::query_as(sql)
+        .bind(id)
+        .bind(&access.actor.account_id)
+        .bind(&access.owner_id)
+        .fetch_optional(&state.store.pool)
+        .await?;
+    let missing = || {
+        // An unknown or foreign sign-in operation is indistinguishable from a missing one.
+        if operation {
+            ApiError::not_found("agent_login_not_found")
+        } else {
+            ApiError::forbidden("agent_connection_not_owned")
+        }
+    };
+    let (owner, member) = row.ok_or_else(missing)?;
+    match connection_manager(&owner, member.as_deref(), &access) {
+        Ok(ConnectionManager::Member) => {}
+        Ok(ConnectionManager::Administrator) => {
+            state.access(headers, AccessKind::Administration).await?;
+        }
+        Err(_) => return Err(missing()),
+    }
+    Ok((owner, member))
+}
 async fn agent_connection_owner(
     state: &AppState,
     headers: &HeaderMap,
     id: &str,
     operation: bool,
 ) -> Result<String, ApiError> {
-    let access = state.access(headers, AccessKind::Content).await?;
-    let sql = if operation {
-        "SELECT owner_id FROM cloud_auth_operations WHERE operation_id=$1 AND owner_id IN($2,$3)"
-    } else {
-        "SELECT owner_id FROM cloud_agent_connections WHERE connection_id=$1 AND owner_id IN($2,$3)"
-    };
-    let owner: Option<String> = sqlx::query_scalar(sql)
-        .bind(id)
-        .bind(&access.actor.account_id)
-        .bind(&access.owner_id)
-        .fetch_optional(&state.store.pool)
-        .await?;
-    // An unknown or foreign sign-in operation is indistinguishable from a missing one.
-    let owner = owner.ok_or_else(|| {
-        if operation {
-            ApiError::not_found("agent_login_not_found")
-        } else {
-            ApiError::forbidden("agent_connection_not_owned")
-        }
-    })?;
-    if owner != access.actor.account_id {
-        state.access(headers, AccessKind::Administration).await?;
+    Ok(agent_connection_holder(state, headers, id, operation)
+        .await?
+        .0)
+}
+
+/// Where a new connection goes: the member's own row in this workspace, or
+/// (API keys only, for admins) a row shared with every member. A legacy
+/// personal space is always the account's own.
+fn new_connection_owner(
+    requested: Option<zuse_protocol::cloud_connections::ConnectionOwner>,
+    method: zuse_protocol::cloud_connections::ConnectionMethod,
+    organization: bool,
+) -> Result<zuse_protocol::cloud_connections::ConnectionOwner, ApiError> {
+    use zuse_protocol::cloud_connections::ConnectionOwner;
+    let owner = requested.unwrap_or(ConnectionOwner::default_for(method));
+    if !owner.allows(method) {
+        return Err(ApiError::bad_request("shared_connections_must_be_api_keys"));
     }
-    Ok(owner)
+    Ok(if organization {
+        owner
+    } else {
+        ConnectionOwner::Member
+    })
 }
 
 async fn configure_agent_connection(
@@ -1519,49 +1548,45 @@ async fn configure_agent_connection(
     headers: HeaderMap,
     body: Result<Json<zuse_protocol::cloud_connections::ConfigureConnection>, JsonRejection>,
 ) -> Result<Json<zuse_protocol::cloud_connections::AgentConnection>, ApiError> {
-    let Json(request) = body.map_err(|_| ApiError::bad_request("invalid_agent_connection"))?;
-    use zuse_protocol::cloud_connections::{ConnectionMethod, ConnectionScope};
-    let scope = request
-        .connection_scope
-        .unwrap_or(if request.method == ConnectionMethod::ApiKey {
-            ConnectionScope::Workspace
-        } else {
-            ConnectionScope::Personal
-        });
-    if scope == ConnectionScope::Workspace && request.method != ConnectionMethod::ApiKey {
-        return Err(ApiError::bad_request(
-            "workspace_subscriptions_must_be_personal",
-        ));
-    }
-    let access = state
-        .access(
-            &headers,
-            if scope == ConnectionScope::Personal {
-                AccessKind::Content
-            } else {
-                AccessKind::Administration
-            },
-        )
-        .await?;
-    let owner = if scope == ConnectionScope::Personal {
-        &access.actor.account_id
-    } else {
-        &access.owner_id
-    };
+    let Json(mut request) = body.map_err(|_| ApiError::bad_request("invalid_agent_connection"))?;
+    use zuse_protocol::cloud_connections::ConnectionOwner;
     let control = state
         .store
         .connections
         .as_ref()
         .ok_or_else(|| ApiError::unavailable("cloud_agent_connection_writes_disabled"))?;
+    let access = state.access(&headers, AccessKind::Content).await?;
+    // Replacing a credential keeps the row where it is; only the people who
+    // may manage that row can replace it.
+    let (owner, ownership) = if let Some(id) = request.connection_id.clone() {
+        let (owner, member) = agent_connection_holder(&state, &headers, &id, false).await?;
+        let ownership = if member.is_some() {
+            ConnectionOwner::Member
+        } else {
+            ConnectionOwner::Shared
+        };
+        (owner, ownership)
+    } else {
+        let ownership = new_connection_owner(
+            request.owner,
+            request.method,
+            access.scope.organization_id().is_some(),
+        )?;
+        if ownership == ConnectionOwner::Shared {
+            state.access(&headers, AccessKind::Administration).await?;
+        }
+        (access.owner_id.clone(), ownership)
+    };
+    request.owner = Some(ownership);
     let mut connection = control
         .configure(
-            owner,
+            &owner,
             &access.actor.account_id,
             request,
             chrono::Utc::now().timestamp_millis(),
         )
         .await?;
-    connection.owner_scope = Some(scope);
+    connection.owner = Some(ownership);
     Ok(Json(connection))
 }
 async fn start_agent_login(
@@ -1570,14 +1595,21 @@ async fn start_agent_login(
     body: Result<Json<zuse_protocol::cloud_connections::StartConnectionLogin>, JsonRejection>,
 ) -> Result<Json<zuse_protocol::cloud_connections::LoginOperation>, ApiError> {
     let Json(request) = body.map_err(|_| ApiError::bad_request("invalid_device_login"))?;
-    if request.connection_scope
-        == Some(zuse_protocol::cloud_connections::ConnectionScope::Workspace)
-    {
-        return Err(ApiError::bad_request(
-            "workspace_subscriptions_must_be_personal",
-        ));
+    // An interactive sign-in is always the member's own connection in this
+    // workspace, keyed by (workspace, member).
+    if request.owner == Some(zuse_protocol::cloud_connections::ConnectionOwner::Shared) {
+        return Err(ApiError::bad_request("shared_connections_must_be_api_keys"));
     }
     let access = state.access(&headers, AccessKind::Content).await?;
+    let owner = match &request.connection_id {
+        // Signing an existing row in again keeps it where it is, and only
+        // its own member may.
+        Some(id) => match agent_connection_holder(&state, &headers, id, false).await? {
+            (owner, Some(member)) if member == access.actor.account_id => owner,
+            _ => return Err(ApiError::forbidden("agent_connection_not_owned")),
+        },
+        None => access.owner_id.clone(),
+    };
     let control = state
         .store
         .connections
@@ -1586,7 +1618,7 @@ async fn start_agent_login(
     Ok(Json(
         control
             .start_login(
-                &access.actor.account_id,
+                &owner,
                 &access.actor.account_id,
                 request,
                 chrono::Utc::now().timestamp_millis(),
@@ -1617,10 +1649,11 @@ async fn submit_agent_login_code(
     Path(id): Path<String>,
     body: Result<Json<zuse_protocol::cloud_connections::SubmitLoginCode>, JsonRejection>,
 ) -> Result<Json<zuse_protocol::cloud_connections::LoginOperation>, ApiError> {
-    // Interactive sign-ins are personal: only the person who started one
-    // may finish it, whatever workspace they are in.
+    // Interactive sign-ins are the member's own: only the person who started
+    // one may finish it, in the workspace they started it in.
     let access = state.access(&headers, AccessKind::Content).await?;
     let Json(request) = body.map_err(|_| ApiError::bad_request("invalid_login_code"))?;
+    let owner = agent_connection_owner(&state, &headers, &id, true).await?;
     let control = state
         .store
         .connections
@@ -1629,7 +1662,7 @@ async fn submit_agent_login_code(
     Ok(Json(
         control
             .submit_code(
-                &access.actor.account_id,
+                &owner,
                 &access.actor.account_id,
                 &id,
                 request,
@@ -1670,6 +1703,96 @@ async fn disconnect_agent(
         .disconnect(&owner, &id, chrono::Utc::now().timestamp_millis())
         .await?;
     Ok(Json(json!({"ok":true})))
+}
+
+#[cfg(test)]
+mod agent_connection_owner_tests {
+    use super::*;
+    use crate::auth::{Membership, MembershipRole, Principal};
+    use zuse_protocol::cloud_connections::{ConnectionMethod, ConnectionOwner};
+
+    fn member(actor: &str) -> Access {
+        Access {
+            actor: Principal {
+                account_id: actor.into(),
+            },
+            scope: crate::access::Scope::Organization {
+                organization_id: "team".into(),
+            },
+            owner_id: "organization:team".into(),
+            membership: Some(Membership {
+                id: format!("membership-{actor}"),
+                user_id: actor.into(),
+                organization_id: "team".into(),
+                status: "active".into(),
+                role: MembershipRole {
+                    slug: "member".into(),
+                },
+            }),
+        }
+    }
+
+    #[test]
+    fn members_manage_their_own_rows_and_admins_the_shared_ones() {
+        let a = member("user-a");
+        assert_eq!(
+            connection_manager("organization:team", Some("user-a"), &a).unwrap(),
+            ConnectionManager::Member
+        );
+        assert_eq!(
+            connection_manager("organization:team", None, &a).unwrap(),
+            ConnectionManager::Administrator
+        );
+        // Another member's row: not listed, not usable, not removable.
+        assert_eq!(
+            connection_manager("organization:team", Some("user-b"), &a)
+                .unwrap_err()
+                .code,
+            "agent_connection_not_owned"
+        );
+        // Their own row from before member connections stays theirs.
+        assert_eq!(
+            connection_manager("user-a", Some("user-a"), &a).unwrap(),
+            ConnectionManager::Member
+        );
+    }
+
+    #[test]
+    fn subscriptions_connect_inside_an_organization_as_the_members_own() {
+        assert_eq!(
+            new_connection_owner(None, ConnectionMethod::SetupToken, true).unwrap(),
+            ConnectionOwner::Member
+        );
+        assert_eq!(
+            new_connection_owner(None, ConnectionMethod::ApiKey, true).unwrap(),
+            ConnectionOwner::Shared
+        );
+        assert_eq!(
+            new_connection_owner(
+                Some(ConnectionOwner::Member),
+                ConnectionMethod::ApiKey,
+                true
+            )
+            .unwrap(),
+            ConnectionOwner::Member
+        );
+        assert_eq!(
+            new_connection_owner(
+                Some(ConnectionOwner::Shared),
+                ConnectionMethod::SetupToken,
+                true
+            )
+            .unwrap_err()
+            .code,
+            "shared_connections_must_be_api_keys"
+        );
+        // A legacy personal space (older apps send no workspace) keeps every
+        // row as the account's own.
+        assert_eq!(
+            new_connection_owner(None, ConnectionMethod::ApiKey, false).unwrap(),
+            ConnectionOwner::Member
+        );
+    }
 }
 
 async fn computer_capabilities(
@@ -4479,6 +4602,7 @@ mod http_compression_and_etag_tests {
             devices: None,
             plugins: None,
             provider_connections: None,
+            phones: None,
             images: None,
             github: None,
             github_joining: None,

@@ -13,6 +13,7 @@ pub use storage::{SnapshotSettlementConfig, SnapshotSettlementReport};
 pub(crate) mod member_limits;
 pub mod native;
 mod payments;
+pub(crate) mod phones;
 pub(crate) mod plans;
 pub(crate) mod turn_attribution;
 use crate::error::ApiError;

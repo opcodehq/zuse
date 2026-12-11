@@ -131,7 +131,9 @@
   color: var(--text-muted); transition: background-color 150ms, color 150ms;
 }
 .sb-row[data-two-line="true"] { gap: 10px; }
-.sb-row:hover { background: var(--sb-hover); color: var(--text-strong); }
+@media (hover: hover) and (pointer: fine) {
+  .sb-row:hover { background: var(--sb-hover); color: var(--text-strong); }
+}
 .sb-row[data-selected="true"] { background: var(--sb-selected); color: var(--text-strong); }
 .sb-row[data-unread="true"] { color: var(--text-strong); }
 .sb-row[data-archived="true"]:not(:hover):not([data-selected="true"]) .sb-avatar, .sb-row[data-archived="true"]:not(:hover):not([data-selected="true"]) .sb-branch { opacity: 0.4; }
@@ -187,7 +189,9 @@
 .sb-diff > .add { color: var(--success); }
 .sb-diff > .del { color: var(--danger); }
 .sb-status { width: 13px; height: 13px; flex: none; display: inline-flex; align-items: center; justify-content: center; }
+.sb-rename-form { display: flex; flex: 1; min-width: 0; margin: 0; }
 .sb-rename {
+  user-select: text; -webkit-touch-callout: default;
   flex: 1; min-width: 0; height: 21px; margin: -2px 0; padding: 0 4px; border-radius: 4px; border: 1px solid var(--accent);
   background: var(--input); color: var(--text); font-size: var(--text-sm); outline: none; position: relative; z-index: 2;
 }

@@ -1,14 +1,12 @@
 //! One device listener with independently retained workspace execution graphs.
-use crate::{
-    Engine, EngineConfig, EngineProfile, EngineRuntime, InstanceLock, account::Account, auth::Auth,
-};
+use crate::{Engine, EngineConfig, EngineRuntime, InstanceLock, account::Account, auth::Auth};
 use async_trait::async_trait;
 use futures::StreamExt;
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
-use zuse_protocol::WorkspaceScope;
 use zuse_protocol::methods;
+use zuse_protocol::workspace_account::WorkspaceId;
 use zuse_rpc::{RpcError, RpcReply, RpcService};
 pub const CAPABILITY: &str = "workspace-runtime-host-v1";
 struct Profile {
@@ -149,23 +147,29 @@ pub struct NativeRuntimeHost {
     foreground: Mutex<Foreground>,
     selection: Mutex<()>,
     weak: std::sync::OnceLock<std::sync::Weak<NativeRuntimeHost>>,
-    scope: fn(&Auth) -> WorkspaceScope,
+}
+/// The (workspace, membership) `account` has selected, as
+/// [`crate::EngineProfile::selection`] names folders; `None` when signed out.
+fn account_selection(account: &Account) -> Option<(String, String)> {
+    let user = account.status().user?;
+    Some(match account.selected_workspace_id()? {
+        WorkspaceId::LegacyPersonal => (WorkspaceId::LEGACY_PERSONAL.to_owned(), user.id),
+        WorkspaceId::Organization(org) => (
+            org,
+            account
+                .selected_membership()
+                .unwrap_or_else(|| "unverified-selection".into()),
+        ),
+    })
 }
 impl NativeRuntimeHost {
+    /// Host `runtime` and every workspace the account selects later.
+    /// Selecting a workspace opens its folder beside the others; the engine
+    /// never restarts.
     pub async fn new(
         config: EngineConfig,
         auth: Auth,
         runtime: EngineRuntime,
-    ) -> anyhow::Result<Arc<Self>> {
-        Self::new_with_scope(config, auth, runtime, Engine::initial_workspace_scope).await
-    }
-    /// `scope` must agree with the scope that chose `runtime`'s profile,
-    /// because a later sign-out resolves the profile again.
-    pub async fn new_with_scope(
-        config: EngineConfig,
-        auth: Auth,
-        runtime: EngineRuntime,
-        scope: fn(&Auth) -> WorkspaceScope,
     ) -> anyhow::Result<Arc<Self>> {
         let mut boot = crate::boot_timing::BootPhases::start("runtime host");
         let key = runtime
@@ -175,18 +179,7 @@ impl NativeRuntimeHost {
             .into_owned();
         let lock = runtime.core._instance_lock.clone();
         let account = runtime.core.account.unbound();
-        let graph_selection =
-            runtime
-                .core
-                .workspace_account_profile
-                .as_ref()
-                .and_then(|(_, org)| {
-                    runtime
-                        .core
-                        .account
-                        .selected_membership()
-                        .map(|membership| (org.clone(), membership))
-                });
+        let graph_selection = runtime.core.profile_selection.clone();
         account.join_runtime_host();
         let profile = Self::serve_profile(runtime).await?;
         boot.mark("serve_profile");
@@ -206,7 +199,6 @@ impl NativeRuntimeHost {
             }),
             selection: Mutex::new(()),
             weak: std::sync::OnceLock::new(),
-            scope,
         });
         let _ = host.weak.set(Arc::downgrade(&host));
         host.remember_binding().await;
@@ -227,6 +219,10 @@ impl NativeRuntimeHost {
                 }
             }
         });
+        // Background, once per account; the foreground follows its selection.
+        if !cfg!(test) {
+            crate::personal_migration::spawn(host.account.clone(), &host.config.data_dir);
+        }
         Ok(host)
     }
     async fn remember_binding(&self) {
@@ -391,11 +387,7 @@ impl NativeRuntimeHost {
     async fn actor_current(&self, actor: &Option<String>) -> bool {
         let foreground = self.foreground.lock().await;
         foreground.actor == *actor
-            && foreground.selection
-                == self
-                    .account
-                    .selected_workspace()
-                    .zip(self.account.selected_membership())
+            && foreground.selection == account_selection(&self.account)
             && self
                 .profiles
                 .lock()
@@ -418,18 +410,24 @@ impl NativeRuntimeHost {
                 "Workspace changed. Reopen this workspace before continuing.".into(),
             ));
         }
-        let organization = params["orgId"]
+        let requested = params["orgId"]
             .as_str()
             .or_else(|| params["organizationId"].as_str())
             .filter(|s| !s.is_empty())
             .ok_or_else(|| RpcError::BadParams("Choose a workspace.".into()))?;
+        // `personal` is the account's legacy personal workspace, selected
+        // like any other (docs/adr/0001).
+        let workspace = WorkspaceId::parse(requested)
+            .ok_or_else(|| RpcError::BadParams("Choose a workspace.".into()))?;
         let (user, membership) = self
             .account
-            .prepare_workspace_selection(organization)
+            .prepare_workspace_selection(&workspace)
             .await
             .map_err(|e| RpcError::Failed(e.to_string()))?;
-        let profile = EngineProfile::account_workspace(&self.config.data_dir, organization, &user)
-            .with_membership_storage(&membership);
+        let profile =
+            Engine::workspace_profile(&self.config, &workspace, &user, membership.clone())
+                .map_err(|e| RpcError::Failed(format!("Could not open workspace: {e}")))?;
+        let selection = profile.selection();
         let key = profile.store_root().to_string_lossy().into_owned();
         self.discard_revoked_graph(&key).await;
         if !self.profiles.lock().await.contains_key(&key) {
@@ -449,7 +447,7 @@ impl NativeRuntimeHost {
         }
         let mut foreground = self.foreground.lock().await;
         self.account
-            .publish_workspace_membership(&user, organization, &membership)
+            .publish_workspace_selection(&user, &workspace, membership.as_deref())
             .map_err(|e| RpcError::Failed(e.to_string()))?;
         // The grace period starts when a foreground binding retires, rather
         // than when its workspace was originally opened.
@@ -461,10 +459,10 @@ impl NativeRuntimeHost {
             key,
             generation: CancellationToken::new(),
             actor: Some(user),
-            selection: Some((organization.to_owned(), membership.clone())),
+            selection,
             binding: uuid::Uuid::new_v4().to_string(),
         };
-        let reply = serde_json::json!({"ok":true,"restartRequired":false,"profileChanged":true,"orgId":organization,"profileId":profile_id(&foreground.key),"profileBinding":foreground.binding});
+        let reply = serde_json::json!({"ok":true,"restartRequired":false,"profileChanged":true,"orgId":workspace.organization_id(),"workspaceId":workspace.header_value(),"profileId":profile_id(&foreground.key),"profileBinding":foreground.binding});
         drop(foreground);
         self.remember_binding().await;
         RpcReply::value(&reply)
@@ -476,16 +474,12 @@ impl NativeRuntimeHost {
         }
         let _selection = self.selection.lock().await;
         let actor = self.account.status().user.map(|user| user.id);
-        let selection = self
-            .account
-            .selected_workspace()
-            .zip(self.account.selected_membership());
+        let selection = account_selection(&self.account);
         if self.actor_current(&actor).await {
             return Ok(());
         }
-        let profile = Engine::resolve_profile(&self.config, &self.auth, (self.scope)(&self.auth))
-            .map_err(|e| RpcError::Failed(e.to_string()))?
-            .ok_or_else(|| RpcError::Failed("Select a workspace to continue.".into()))?;
+        let profile = Engine::selected_profile(&self.config, &self.account)
+            .map_err(|e| RpcError::Failed(e.to_string()))?;
         let key = profile.store_root().to_string_lossy().into_owned();
         self.discard_revoked_graph(&key).await;
         if !self.profiles.lock().await.contains_key(&key) {
@@ -505,11 +499,7 @@ impl NativeRuntimeHost {
         }
         let mut foreground = self.foreground.lock().await;
         if self.account.status().user.map(|user| user.id) != actor
-            || self
-                .account
-                .selected_workspace()
-                .zip(self.account.selected_membership())
-                != selection
+            || account_selection(&self.account) != selection
         {
             return Err(RpcError::Closed);
         }
@@ -648,7 +638,7 @@ mod tests {
         assert!(stream.next().await.is_none());
     }
     #[tokio::test]
-    async fn background_default_selection_opens_owned_foreground_without_stopping_local_profile() {
+    async fn switching_between_personal_and_an_organization_never_restarts_the_engine() {
         let root = tempfile::tempdir().unwrap();
         let account = Account::shared(root.path()).unwrap();
         account.fixture_install("alice");
@@ -663,7 +653,7 @@ mod tests {
         };
         let auth = Engine::build_auth(&config).await;
         let core = EngineCore::assemble_with_profile(
-            EngineProfile::local(root.path()).unwrap(),
+            crate::EngineProfile::local(root.path()).unwrap(),
             Arc::new(HarnessRegistry::new()),
             HarnessId::Mock,
             None,
@@ -674,7 +664,38 @@ mod tests {
             host_relay: std::sync::Mutex::new(None),
         };
         let host = NativeRuntimeHost::new(config, auth, runtime).await.unwrap();
-        let old_key = host.foreground.lock().await.key.clone();
+        let local_key = root
+            .path()
+            .join("workspaces/local/local")
+            .to_string_lossy()
+            .into_owned();
+        // A signed-in account with nothing selected works in its legacy
+        // personal workspace, opened beside the local one.
+        let personal_key = host.foreground.lock().await.key.clone();
+        assert_eq!(
+            personal_key,
+            root.path()
+                .join("workspaces/personal/alice")
+                .to_string_lossy()
+        );
+        assert_eq!(
+            host.foreground.lock().await.selection,
+            Some(("personal".into(), "alice".into()))
+        );
+        assert!(host.profiles.lock().await.contains_key(&local_key));
+        let (personal, _) = host.current().await.unwrap();
+        personal
+            .core
+            .workspace
+            .create_chat(
+                "personal-chat",
+                None,
+                Some(&personal.core.device_id),
+                None,
+                None,
+            )
+            .unwrap();
+
         let actor_lifetime = account.session_cancellation();
         account
             .publish_workspace_membership(
@@ -699,6 +720,13 @@ mod tests {
         .await
         .unwrap();
         let (current, _) = host.current().await.unwrap();
+        assert!(
+            current
+                .core
+                .account
+                .selected_workspace()
+                .is_some_and(|org| org == "org-native-default")
+        );
         current
             .core
             .workspace
@@ -719,8 +747,51 @@ mod tests {
         assert_eq!(ownership.workspace_id, "org-native-default");
         assert_eq!(ownership.creator_user_id, "alice");
         assert_eq!(ownership.creator_membership_id, "membership-native-default");
-        assert!(host.profiles.lock().await.contains_key(&old_key));
+        assert!(host.profiles.lock().await.contains_key(&personal_key));
         assert!(!actor_lifetime.is_cancelled());
+
+        // Personal is selected like any workspace, by id, and reopens the
+        // retained graph rather than a new engine.
+        let reply = match host
+            .select(serde_json::json!({"orgId":"personal"}), None)
+            .await
+            .unwrap()
+        {
+            RpcReply::Value(value) => value,
+            _ => panic!("value"),
+        };
+        assert_eq!(reply["profileChanged"], true);
+        assert_eq!(reply["restartRequired"], false);
+        assert!(reply["orgId"].is_null());
+        assert_eq!(reply["workspaceId"], "personal");
+        let foreground = host.foreground.lock().await;
+        assert_eq!(foreground.key, personal_key);
+        assert_eq!(
+            foreground.selection,
+            Some(("personal".into(), "alice".into()))
+        );
+        assert_eq!(foreground.actor.as_deref(), Some("alice"));
+        drop(foreground);
+        let (back, _) = host.current().await.unwrap();
+        assert!(Arc::ptr_eq(&back, &personal));
+        assert!(back.core.workspace.chat("personal-chat").unwrap().is_some());
+        assert_eq!(
+            account.selected_workspace_id(),
+            Some(zuse_protocol::workspace_account::WorkspaceId::LegacyPersonal)
+        );
+        assert_eq!(host.profiles.lock().await.len(), 3);
+        assert!(
+            host.select(serde_json::json!({"personal":true}), None)
+                .await
+                .is_err(),
+            "there is no separate Personal request"
+        );
+
+        // Signing out returns to the local workspace.
+        account.sign_out().unwrap();
+        host.reconcile_actor().await.unwrap();
+        assert_eq!(host.foreground.lock().await.key, local_key);
+        assert_eq!(host.foreground.lock().await.selection, None);
         host.shutdown().await;
     }
     struct Feed {
@@ -784,7 +855,7 @@ mod tests {
             interrupt: interrupt.clone(),
         }));
         let core = EngineCore::assemble_with_profile(
-            EngineProfile::development(root.path(), "org-a", "alice"),
+            crate::EngineProfile::local(root.path()).unwrap(),
             registry,
             HarnessId::Mock,
             None,
@@ -851,7 +922,7 @@ mod tests {
         }
         let run_lifetime = interrupt.lock().unwrap().clone().expect("harness started");
         let core_b = EngineCore::assemble_with_profile_shared(
-            EngineProfile::development(root.path(), "org-b", "alice"),
+            crate::EngineProfile::legacy_personal(root.path(), "alice"),
             Arc::new(HarnessRegistry::new()),
             HarnessId::Mock,
             None,
@@ -902,8 +973,16 @@ mod tests {
         assert!(
             host.handle(methods::WATCH_CHATS, serde_json::json!({}))
                 .await
-                .is_err()
+                .is_ok(),
+            "a client that predates bindings reaches the open workspace"
         );
+        let upload = serde_json::json!({"uploadId":"legacy-upload","seq":0,"data":"aGk="});
+        host.handle(methods::UPLOAD_CHUNK, upload.clone())
+            .await
+            .expect("a client that predates bindings can attach files");
+        let mut unknown = upload;
+        unknown["_zuseProfile"] = "unknown-workspace".into();
+        assert!(host.handle(methods::UPLOAD_CHUNK, unknown).await.is_err());
         assert!(
             host.handle(
                 methods::SELECT_ORG,

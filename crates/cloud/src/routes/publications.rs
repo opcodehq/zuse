@@ -1,21 +1,27 @@
 use super::*;
+use crate::runtime::publications::Change;
 use zuse_protocol::publications::*;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct Filter {
+struct Filter {
     workspace_id: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct Resolve {
+struct Resolve {
     hostname: String,
     path: String,
     #[serde(default)]
     spa: bool,
 }
-pub(super) fn register(router: Router<AppState>) -> Router<AppState> {
-    router
-        .route("/v1/cloud/publications", get(list))
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Authorize {
+    publication_id: String,
+    actor_id: String,
+}
+pub(super) fn routes(app: Router<AppState>) -> Router<AppState> {
+    app.route("/v1/cloud/publications", get(list))
         .route("/v1/cloud/publications/resolve", post(resolve))
         .route("/v1/cloud/publications/authorize", post(authorize))
         .route("/v1/cloud/publications/{id}/activate", post(activate))
@@ -70,27 +76,44 @@ async fn versions(
         runtime(&state)?.publication_versions(&access, &id).await?,
     ))
 }
+async fn change(
+    state: &AppState,
+    headers: &HeaderMap,
+    kind: AccessKind,
+    id: &str,
+    r: MutationRequest,
+    change: Change,
+) -> Result<Json<Publication>, ApiError> {
+    let access = state.access(headers, kind).await?;
+    Ok(Json(
+        runtime(state)?
+            .publication_change(&access, id, r, change)
+            .await?,
+    ))
+}
 async fn visibility(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
     Json(r): Json<VisibilityRequest>,
 ) -> Result<Json<Publication>, ApiError> {
-    let access = state.access(&headers, AccessKind::Administration).await?;
-    Ok(Json(
-        runtime(&state)?
-            .publication_mutate(
-                &access,
-                &id,
-                MutationRequest {
-                    request_id: r.request_id,
-                    expected_revision: r.expected_revision,
-                },
-                Some(r.visibility),
-                r.recipients,
-            )
-            .await?,
-    ))
+    let request = MutationRequest {
+        request_id: r.request_id,
+        expected_revision: r.expected_revision,
+    };
+    let visibility = Change::Visibility {
+        visibility: r.visibility,
+        recipients: r.recipients,
+    };
+    change(
+        &state,
+        &headers,
+        AccessKind::Administration,
+        &id,
+        request,
+        visibility,
+    )
+    .await
 }
 async fn unpublish(
     State(state): State<AppState>,
@@ -98,12 +121,30 @@ async fn unpublish(
     Path(id): Path<String>,
     Json(r): Json<MutationRequest>,
 ) -> Result<Json<Publication>, ApiError> {
-    let access = state.access(&headers, AccessKind::Content).await?;
-    Ok(Json(
-        runtime(&state)?
-            .publication_mutate(&access, &id, r, None, None)
-            .await?,
-    ))
+    change(
+        &state,
+        &headers,
+        AccessKind::Content,
+        &id,
+        r,
+        Change::Unpublish,
+    )
+    .await
+}
+async fn activate(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(r): Json<ActivateRequest>,
+) -> Result<Json<Publication>, ApiError> {
+    let request = MutationRequest {
+        request_id: r.request_id,
+        expected_revision: r.expected_revision,
+    };
+    let version = Change::Activate {
+        version_id: r.version_id,
+    };
+    change(&state, &headers, AccessKind::Content, &id, request, version).await
 }
 async fn runtime_list(
     State(state): State<AppState>,
@@ -157,99 +198,24 @@ async fn resolve(
     headers: HeaderMap,
     Json(r): Json<Resolve>,
 ) -> Result<Json<Value>, ApiError> {
-    use subtle::ConstantTimeEq;
     let control = runtime(&state)?;
-    let c = control.publication_config()?;
-    let token = runtime_bearer(&headers)?;
-    if token.len() > 256 || !bool::from(token.as_bytes().ct_eq(c.edge_token.as_bytes())) {
-        return Err(ApiError::unauthorized(
-            "invalid_publication_service_credential",
-        ));
-    }
+    control.publication_edge(runtime_bearer(&headers)?)?;
     Ok(Json(
         control
-            .publication_resolve_spa(&r.hostname, &r.path, r.spa)
+            .publication_resolve(&r.hostname, &r.path, r.spa)
             .await?,
     ))
-}
-
-async fn activate(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-    Json(r): Json<ActivateRequest>,
-) -> Result<Json<Publication>, ApiError> {
-    let access = state.access(&headers, AccessKind::Content).await?;
-    Ok(Json(
-        runtime(&state)?
-            .publication_activate(&access, &id, r)
-            .await?,
-    ))
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Authorize {
-    publication_id: String,
-    actor_id: String,
 }
 async fn authorize(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(r): Json<Authorize>,
 ) -> Result<Json<Value>, ApiError> {
-    use subtle::ConstantTimeEq;
     let control = runtime(&state)?;
-    let c = control.publication_config()?;
-    let token = runtime_bearer(&headers)?;
-    if token.len() > 256 || !bool::from(token.as_bytes().ct_eq(c.edge_token.as_bytes())) {
-        return Err(ApiError::unauthorized(
-            "invalid_publication_service_credential",
-        ));
-    }
-    if r.actor_id.is_empty()
-        || r.actor_id.len() > 128
-        || !r
-            .actor_id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    {
-        return Err(ApiError::bad_request("invalid_publication_actor"));
-    }
-    crate::publications::owner_active(&control.pool, &r.actor_id).await?;
-    let row = control
-        .publication_authorization_row(&r.publication_id)
-        .await?;
-    let owner = row["owner_id"]
-        .as_str()
-        .ok_or_else(|| ApiError::forbidden("publication_access_denied"))?;
-    if row["visibility"] == "public"
-        || owner == r.actor_id
-        || row["recipients"]
-            .as_array()
-            .is_some_and(|v| v.iter().any(|v| v.as_str() == Some(&r.actor_id)))
-    {
-        return Ok(Json(json!({"authorized":true,"revision":row["revision"]})));
-    }
-    if let Some(org) = owner.strip_prefix("organization:") {
-        if !state.organizations_enabled || !state.organization_ids.iter().any(|id| id == org) {
-            return Err(ApiError::forbidden("publication_access_denied"));
-        }
-        let membership = state.identity.membership(&r.actor_id, org).await?;
-        if membership.status != "active" {
-            return Err(ApiError::forbidden("publication_access_denied"));
-        }
-        let access = Access {
-            actor: crate::auth::Principal {
-                account_id: r.actor_id,
-            },
-            scope: crate::access::Scope::Organization {
-                organization_id: org.into(),
-            },
-            owner_id: owner.into(),
-            membership: Some(membership),
-        };
-        access.workspace_permission(owner, &row["source_policy"])?;
-        return Ok(Json(json!({"authorized":true,"revision":row["revision"]})));
-    }
-    Err(ApiError::forbidden("publication_access_denied"))
+    control.publication_edge(runtime_bearer(&headers)?)?;
+    Ok(Json(
+        control
+            .publication_authorize(&r.publication_id, &r.actor_id)
+            .await?,
+    ))
 }

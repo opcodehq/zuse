@@ -279,6 +279,21 @@ fn passive_attachment(spec: Method, params: &Value) -> Method {
         spec
     }
 }
+/// A delegated call is served like the call it carries, on its target.
+fn delegated(spec: Method, params: &Value) -> Method {
+    let inner = request(params["method"].as_str().unwrap_or(""), &params["params"]);
+    Method {
+        reply: if inner.reply.is_stream() {
+            Reply::Stream
+        } else {
+            Reply::Unary
+        },
+        admission: inner.admission,
+        deadline: inner.deadline,
+        activity: inner.activity,
+        ..spec
+    }
+}
 fn mutation(spec: Method, params: &Value) -> Method {
     match params["op"].as_str() {
         // Archiving waits for the host's checkpoint and checkout cleanup.
@@ -467,6 +482,10 @@ pub const METHODS: &[Method] = &[
     m(WATCH_SESSIONS).stream().read(),
     m(WATCH_SPACES).stream().read(),
     m(MUTATE).guest_blocked().by_params(mutation),
+    m(DELEGATED_MCP_REQUEST)
+        .device()
+        .guest_blocked()
+        .by_params(delegated),
     m(LOCAL_DEVICE).read(),
     m(ENGINE_INFO),
     m(ENGINE_READY),
@@ -826,6 +845,7 @@ pub const METHODS: &[Method] = &[
         .beta(),
     m(CLOUD_WORKSPACE).route(Cloud).read().hosted().beta(),
     m(CLOUD_WORKSPACE_RENAME).route(Cloud).beta(),
+    m(CLOUD_ZAPPERS).route(Cloud).read().hosted().beta(),
     m(CLOUD_COMPUTER_CONTROL).route(Cloud).beta(),
     m(CLOUD_ACCOUNT_STATUS).route(Account).stream().read(),
     m(CLOUD_ACCOUNT_SIGN_IN)
@@ -898,6 +918,16 @@ pub const METHODS: &[Method] = &[
         .hosted()
         .feature("billing portal opened"),
     m(CLOUD_BILLING_CAP).route(Cloud).hosted(),
+    m(CLOUD_PHONE_SETTINGS).route(Cloud).read().hosted(),
+    m(CLOUD_PHONE_SETTINGS_UPDATE)
+        .route(Cloud)
+        .hosted()
+        .feature("cloud phones toggled"),
+    m(CLOUD_PHONE_KEY_CONNECT)
+        .route(Cloud)
+        .hosted()
+        .feature("cloud phones revyl key connected"),
+    m(CLOUD_PHONE_KEY_DISCONNECT).route(Cloud).hosted(),
     // Cloud projects, agents and machines.
     m(CLOUD_PROJECTS).route(Cloud).read().hosted().beta(),
     m(CLOUD_PROJECT_CONNECT)

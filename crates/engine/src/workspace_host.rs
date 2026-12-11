@@ -1470,6 +1470,19 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.upsert_chat(chat))?)
     }
 
+    /// Put a chat in a hosted computer's thread, so the computer archives,
+    /// reopens and publishes it with the rest of the thread.
+    pub fn join_thread(&self, chat_id: &str, thread: &str) -> Result<(), EngineError> {
+        if let Some(mut chat) = self.chat(chat_id)?
+            && chat.id != thread
+            && chat.thread_id.as_deref() != Some(thread)
+        {
+            chat.thread_id = Some(thread.into());
+            self.import_chat_row(&chat)?;
+        }
+        Ok(())
+    }
+
     /// Upsert a space row copied verbatim from another profile (local→synced
     /// import).
     pub fn import_space_row(&self, space: &Space) -> Result<(), EngineError> {

@@ -31,6 +31,9 @@ pub mod capabilities {
     pub const CHAT_COMMANDS_V1: &str = "chat-commands-v1";
     /// The host can receive a cloud chat (`handoff::MOVE_CLOUD_CHAT`).
     pub const CLOUD_HANDOFF_DESTINATION_V1: &str = "cloud-handoff-destination-v1";
+    /// The host enforces an external MCP connection's projects for calls
+    /// another computer of the account delegates to it.
+    pub const MCP_DELEGATION_V1: &str = "mcp-delegation-v1";
 
     pub const CURRENT: &[&str] = &[
         crate::zappers::CAPABILITY,
@@ -50,6 +53,7 @@ pub mod capabilities {
         PROJECTLESS_SCRATCH_V1,
         CHAT_COMMANDS_V1,
         CLOUD_HANDOFF_DESTINATION_V1,
+        MCP_DELEGATION_V1,
         crate::voice::remote::CAPABILITY,
         crate::visual_session::CAPABILITY,
     ];

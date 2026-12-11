@@ -13,7 +13,7 @@ pub mod launch;
 pub mod local_terminal;
 #[cfg(unix)]
 pub mod mirror;
-pub mod publications;
+mod publications;
 mod recreation;
 mod repair;
 mod runtime_update;
@@ -610,11 +610,9 @@ impl CloudApi {
             request
         };
         let request = request.query(query);
-        let request = if let Some(org) = organization {
-            request.header("x-zuse-workspace", format!("organization:{org}"))
-        } else {
-            request
-        };
+        // Every request names its workspace (docs/adr/0001); no organization
+        // means the account's legacy personal space.
+        let request = request.header("x-zuse-workspace", workspace_header(organization));
         let request = if let Some(etag) = if_none_match {
             request.header(reqwest::header::IF_NONE_MATCH, etag)
         } else {
@@ -792,6 +790,23 @@ impl CloudApi {
                     .filter(|code| code.starts_with("chat_sharing_"))
                 {
                     return Err(zuse_rpc::RpcError::Capability(code.to_owned()).into());
+                }
+            }
+            // Cloud phone settings name their outcome (key rejected, plan
+            // required) so the settings card can say what to do next.
+            if path.starts_with(&["v1", "cloud", "phones"]) {
+                let error: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                if let Some(code) = error["error"]
+                    .as_str()
+                    .filter(|code| code.starts_with("cloud_phone"))
+                {
+                    return Err(zuse_rpc::RpcError::Capability(code.to_owned()).into());
+                }
+                // No phone routes at all: this cloud service doesn't offer them.
+                if status.as_u16() == 404 {
+                    return Err(
+                        zuse_rpc::RpcError::Capability("cloud_phones_missing".into()).into(),
+                    );
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]
@@ -1298,22 +1313,12 @@ impl CloudApi {
             self.syncs.hydrate(self, auth, &account)?;
         }
         let mut result = match method {
-            zuse_protocol::methods::CLOUD_LIST_PUBLICATIONS
-            | zuse_protocol::methods::CLOUD_SET_PUBLICATION_VISIBILITY
-            | zuse_protocol::methods::CLOUD_UNPUBLISH_OUTPUT
-            | zuse_protocol::methods::CLOUD_LIST_PUBLICATION_VERSIONS
-            | zuse_protocol::methods::CLOUD_ACTIVATE_PUBLICATION_VERSION
-            | zuse_protocol::methods::CLOUD_LIST_PREVIEWS
-            | zuse_protocol::methods::CLOUD_STOP_PREVIEW
-            | zuse_protocol::methods::CLOUD_WAKE_PREVIEW
-            | zuse_protocol::methods::CLOUD_CONFIGURE_PREVIEW
-            | zuse_protocol::methods::CLOUD_SET_PREVIEW_ACCESS => {
+            _ if publications::route(method).is_some() => {
                 let data =
                     publications::request(self, &token, organization.as_deref(), method, &params)
                         .await?;
                 json!({"accountId":account,"data":data})
             }
-
             zuse_protocol::methods::CLOUD_COMPUTER_CONTROL => {
                 // Computers are the signed-in person's in every scope; a
                 // workspace's chats are reached with its scope.
@@ -1857,6 +1862,9 @@ impl CloudApi {
                     }
                     zuse_protocol::methods::CLOUD_WORKSPACE_LIST => {
                         path[1] = "workspaces".into();
+                        if params["includePersonal"] == true {
+                            query.push(("includePersonal".to_owned(), "true".to_owned()));
+                        }
                     }
                     zuse_protocol::methods::CLOUD_WORKSPACE_INVITATIONS_RECEIVED
                     | zuse_protocol::methods::CLOUD_WORKSPACE_INVITATION_ACCEPT
@@ -1952,6 +1960,41 @@ impl CloudApi {
                         org.as_deref(),
                         &query,
                     )
+                    .await?;
+                json!({"accountId":account,"organizationId":org,"data":value})
+            }
+            zuse_protocol::methods::CLOUD_PHONE_SETTINGS
+            | zuse_protocol::methods::CLOUD_PHONE_SETTINGS_UPDATE
+            | zuse_protocol::methods::CLOUD_PHONE_KEY_CONNECT
+            | zuse_protocol::methods::CLOUD_PHONE_KEY_DISCONNECT => {
+                use zuse_protocol::cloud_phones::{ConnectRevylKey, UpdatePhoneSettings};
+                let settings = ["v1", "cloud", "phones", "settings"];
+                let key = ["v1", "cloud", "phones", "settings", "revyl-key"];
+                let (path, body, verb): (&[&str], _, _) = match method {
+                    zuse_protocol::methods::CLOUD_PHONE_SETTINGS => {
+                        (&settings, None, reqwest::Method::GET)
+                    }
+                    zuse_protocol::methods::CLOUD_PHONE_SETTINGS_UPDATE => {
+                        let request: UpdatePhoneSettings = serde_json::from_value(params)?;
+                        (
+                            &settings,
+                            Some(serde_json::to_value(request)?),
+                            reqwest::Method::POST,
+                        )
+                    }
+                    zuse_protocol::methods::CLOUD_PHONE_KEY_CONNECT => {
+                        let request: ConnectRevylKey = serde_json::from_value(params)?;
+                        (
+                            &key,
+                            Some(serde_json::to_value(request)?),
+                            reqwest::Method::POST,
+                        )
+                    }
+                    _ => (&key, None, reqwest::Method::DELETE),
+                };
+                let org = organization.clone();
+                let value = self
+                    .request_scoped_verb(&token, path, body, org.as_deref(), &[], verb)
                     .await?;
                 json!({"accountId":account,"organizationId":org,"data":value})
             }
@@ -3079,6 +3122,22 @@ impl CloudApi {
                 value["localMirrorCleanup"] = serde_json::to_value(row.local_mirror_cleanup)?;
                 json!({"accountId": account, "workspace": value})
             }
+            zuse_protocol::methods::CLOUD_ZAPPERS => {
+                let id = params["workspaceId"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("Select a workspace."))?;
+                let zappers = self
+                    .request_scoped(
+                        &token,
+                        &["v1", "cloud", "workspaces", id, "zappers"],
+                        None,
+                        organization.as_deref(),
+                        &[],
+                    )
+                    .await?;
+                json!({"accountId":account,"zappers":zappers})
+            }
             zuse_protocol::methods::CLOUD_WORKSPACE_RENAME => {
                 let id = params["workspaceId"]
                     .as_str()
@@ -3358,9 +3417,27 @@ pub async fn handle(auth: &Auth, method: &str, params: Value) -> Result<Value> {
     api.handle(auth, method, params).await
 }
 
+/// The `x-zuse-workspace` value for a request in `organization`, or in the
+/// account's legacy personal space when there is none.
+pub(crate) fn workspace_header(organization: Option<&str>) -> String {
+    organization
+        .map(|org| zuse_protocol::workspace_account::WorkspaceId::Organization(org.to_owned()))
+        .unwrap_or(zuse_protocol::workspace_account::WorkspaceId::LegacyPersonal)
+        .header_value()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_request_names_its_workspace() {
+        assert_eq!(workspace_header(None), "personal");
+        assert_eq!(
+            workspace_header(Some("org_01ABC")),
+            "organization:org_01ABC"
+        );
+    }
 
     #[test]
     fn credentials_require_a_valid_secure_cloud_origin() {
@@ -3545,7 +3622,8 @@ pub fn start_mirror_reconciliation(auth: Auth) -> MirrorReconciler {
         use futures::StreamExt;
         let mut changes = auth.watch_state();
         loop {
-            if !auth.state().is_signed_in() {
+            // A workspace switched away from reads nothing until it is back.
+            if !auth.state().is_signed_in() || !auth.in_foreground() {
                 if changes.changed().await.is_err() {
                     break;
                 }
@@ -3573,7 +3651,13 @@ pub fn start_mirror_reconciliation(auth: Auth) -> MirrorReconciler {
             recovery.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 let refresh = tokio::select! {
-                    result=changes.changed()=>{if result.is_err(){return;}break;},
+                    // A token refresh also reports a change; only a different
+                    // account, workspace or foreground restarts the read.
+                    result=changes.changed()=>{
+                        if result.is_err(){return;}
+                        if auth.user_id()==account && auth.state().org_id()==organization.as_deref() && auth.in_foreground(){continue;}
+                        break;
+                    },
                     _=recovery.tick(),if legacy=>true,
                     value=stream.next()=>{
                         let Some(value)=value else{break};

@@ -195,6 +195,7 @@ async fn admission_case_with(
         include_str!("../../migrations/0008_delete.sql"),
         include_str!("../../migrations/0008_launch_assets.sql"),
         include_str!("../../migrations/0009_computers.sql"),
+        include_str!("../../migrations/0089_member_agent_connections.sql"),
         include_str!("../../migrations/0010_managed_bases.sql"),
         include_str!("../../migrations/0011_transcript_heads.sql"),
         include_str!("../../migrations/0012_provider_receipts.sql"),
@@ -361,7 +362,10 @@ async fn admission_case_with(
             .providers
             .is_empty()
     );
-    let connections = store.agent_connections("user-test").await.unwrap();
+    let connections = store
+        .agent_connections("user-test", "user-test")
+        .await
+        .unwrap();
     let catalog = store.managed_launch_catalog(&connections).await.unwrap();
     assert_eq!(catalog.providers.len(), 1);
     assert_eq!(catalog.providers[0].id, zuse_protocol::HarnessId::Codex);
@@ -1197,7 +1201,10 @@ async fn admission_case_with(
         .execute(&pool)
         .await
         .unwrap();
-    let connections = store.agent_connections("user-test").await.unwrap();
+    let connections = store
+        .agent_connections("user-test", "user-test")
+        .await
+        .unwrap();
     assert!(
         store
             .managed_launch_catalog(&connections)

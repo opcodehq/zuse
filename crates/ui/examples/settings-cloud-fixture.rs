@@ -5,8 +5,8 @@
 //! trial-hold, none) and `FIXTURE_THEME=light` the light theme.
 //! `FIXTURE_FRESH=1` answers
 //! as a just-subscribed account: no GitHub, repositories or agent accounts,
-//! and the standard machine. `FIXTURE_ONBOARDING=<step>` opens first-run
-//! onboarding at `welcome`, `repositories`, `setup`, `agents` or `start`.
+//! and the standard machine. `FIXTURE_ONBOARDING=<step>` opens onboarding
+//! at `repositories`, `agents`, `anywhere` or `first-task`.
 //! `FIXTURE_NO_REPOS=1` keeps GitHub connected but adds no repositories.
 //! `FIXTURE_IMAGE` sets the account image (`queued`, `building`, `ready`,
 //! `failed`, or `none` for no machine version yet; default `ready`).

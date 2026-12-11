@@ -19,6 +19,13 @@ impl Shell {
                         this.open_settings(SettingsSection::CloudAgents, cx);
                         return;
                     }
+                    if request.method == zuse_viewport::workspace_team::OPEN_SETUP {
+                        // A new workspace continues in onboarding, at its repositories.
+                        this.onboarding.update(cx, |onboarding, cx| {
+                            onboarding.open_at(Some("repositories"), cx)
+                        });
+                        return;
+                    }
                     let Some(engine) = crate::computers::local_engine(cx) else {
                         emitting_card.update(cx, |card, cx| {
                             card.receive(request.id, Err("Workspace is reconnecting.".into()), cx)
@@ -68,6 +75,13 @@ impl Shell {
                 })
         };
         let viewer = owner.as_ref().map(|(user, _)| user.clone());
+        if home == self.state {
+            let organization = owner.as_ref().and_then(|(_, org)| org.clone());
+            if organization != self.foreground_organization {
+                self.foreground_organization = organization;
+                self.clear_sidebar_resorts();
+            }
+        }
         if home == self.state
             && cx
                 .try_global::<zuse_viewport::zapper_issues::ViewerAccount>()
@@ -75,8 +89,20 @@ impl Shell {
         {
             cx.set_global(zuse_viewport::zapper_issues::ViewerAccount(viewer));
         }
+        let account_name = {
+            let state = home.read(cx);
+            state.cloud_account.as_ref().and_then(|account| {
+                account["user"]["name"]
+                    .as_str()
+                    .or(account["user"]["email"].as_str())
+                    .map(str::to_owned)
+            })
+        };
         if let Some(card) = &self.workspace_card {
-            card.update(cx, |card, cx| card.set_owner(owner, cx));
+            card.update(cx, |card, cx| {
+                card.set_account_name(account_name, cx);
+                card.set_owner(owner, cx)
+            });
         }
         self.ensure_chat_sharing(window, cx);
     }
@@ -180,5 +206,19 @@ impl Shell {
         }
         emitting_card.update(cx, |card, cx| card.receive(id, result, cx));
         cx.notify();
+    }
+
+    /// The setup page (Cloud overview: connect GitHub, then choose a plan)
+    /// stays open for a team workspace that has no plan yet, even though
+    /// the Cloud computer pages are otherwise for subscribers only.
+    pub(super) fn workspace_setup_reachable(
+        &self,
+        section: SettingsSection,
+        access: CloudAccess,
+    ) -> bool {
+        section == SettingsSection::Cloud
+            && self.foreground_organization.is_some()
+            && access.signed_in()
+            && section.offered_by_build()
     }
 }

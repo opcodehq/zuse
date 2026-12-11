@@ -147,7 +147,7 @@ async fn world(session_in_record: &str) -> World {
         .collect();
     let origin = storage(parts).await;
 
-    let profile = EngineProfile::synced(&root.join("data"), "task", "owner");
+    let profile = EngineProfile::legacy_personal(&root.join("data"), "owner");
     let core = Arc::new(
         EngineCore::assemble_with_profile(
             profile,

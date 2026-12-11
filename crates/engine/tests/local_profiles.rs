@@ -3,9 +3,8 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use tokio::io::AsyncWriteExt;
 use zuse_engine::{
-    Engine, EngineConfig, EngineCore, EngineProfile, HarnessId, WorkspaceScope, default_registry,
+    Engine, EngineConfig, EngineCore, EngineProfile, HarnessId, ProfileWorkspace, default_registry,
 };
 
 fn config(
@@ -36,7 +35,7 @@ async fn shutdown(core: EngineCore) {
 }
 
 #[tokio::test]
-async fn local_and_synced_profiles_remain_isolated_across_restarts() {
+async fn local_and_organization_workspaces_remain_isolated_across_restarts() {
     let dir = tempfile::tempdir().expect("tempdir");
     let local_profile = EngineProfile::local(dir.path()).expect("local profile");
     let local_user_id = local_profile.user_id().to_string();
@@ -78,7 +77,12 @@ async fn local_and_synced_profiles_remain_isolated_across_restarts() {
         (device_id, upload)
     };
 
-    let synced_profile = EngineProfile::synced(dir.path(), "cloud-org", "cloud-user");
+    let synced_profile = EngineProfile::new(
+        dir.path(),
+        ProfileWorkspace::Organization("cloud-org".into()),
+        "cloud-membership",
+        "cloud-user",
+    );
     {
         let core = assemble(synced_profile.clone());
         assert_eq!(core.device_id, local_upload.0, "device identity is global");
@@ -159,14 +163,14 @@ async fn local_and_synced_profiles_remain_isolated_across_restarts() {
 }
 
 #[tokio::test]
-async fn synced_accounts_isolate_uploads_and_assign_the_legacy_cache_once() {
+async fn personal_workspaces_isolate_uploads_and_assign_the_legacy_cache_once() {
     let dir = tempfile::tempdir().expect("tempdir");
     let legacy_root = dir.path().join("uploads");
     std::fs::create_dir(&legacy_root).expect("legacy uploads root");
     let legacy_upload = legacy_root.join("legacy.png");
     std::fs::write(&legacy_upload, b"legacy").expect("legacy attachment");
 
-    let first_profile = EngineProfile::synced(dir.path(), "org-a", "user-a");
+    let first_profile = EngineProfile::legacy_personal(dir.path(), "user-a");
     let first_upload = {
         let core = assemble(first_profile.clone());
         assert_eq!(core.uploads.dir(), first_profile.uploads_root());
@@ -189,7 +193,7 @@ async fn synced_accounts_isolate_uploads_and_assign_the_legacy_cache_once() {
         upload
     };
 
-    let second_profile = EngineProfile::synced(dir.path(), "org-b", "user-b");
+    let second_profile = EngineProfile::legacy_personal(dir.path(), "user-b");
     let second_upload = {
         let core = assemble(second_profile.clone());
         assert_eq!(core.uploads.dir(), second_profile.uploads_root());
@@ -237,61 +241,162 @@ async fn synced_accounts_isolate_uploads_and_assign_the_legacy_cache_once() {
     shutdown(core).await;
 }
 
-#[tokio::test]
-async fn existing_session_opens_the_historical_cloud_layout_in_place() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let historical = EngineProfile::synced(dir.path(), "legacy-org", "legacy-user");
-    {
-        let core = assemble(historical.clone());
-        core.workspace
-            .create_space(
-                "legacy-space",
-                &core.device_id,
-                "/shared/legacy-project",
-                None,
-                false,
-            )
-            .expect("create historical space");
-        core.workspace
-            .create_chat("legacy-chat", Some("legacy-space"), None, None, None)
-            .expect("create historical chat");
-        shutdown(core).await;
-    }
+const OWNER: &str = "user_01OWNER";
+const ORG: &str = "org_01M9GMYCKWQNVATTFP77NH14GJ";
+const MEMBERSHIP: &str = "om_01MEMBER";
+
+/// Write a chat with one transcript entry into a workspace folder, then move
+/// the folder to `old`, where an older build kept it.
+async fn seed_old_folder(old: &Path, chat: &str, text: &str) {
+    seed_old_folder_in(old, None, chat, text).await
+}
+
+/// Like [`seed_old_folder`], for an organization membership's folder, whose
+/// chats carry their creator's membership.
+async fn seed_old_folder_in(old: &Path, org: Option<&str>, chat: &str, text: &str) {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let profile = match org {
+        Some(org) => EngineProfile::new(
+            scratch.path(),
+            ProfileWorkspace::Organization(org.into()),
+            MEMBERSHIP,
+            OWNER,
+        ),
+        None => EngineProfile::local(scratch.path()).expect("scratch profile"),
+    };
+    let core = assemble(profile.clone());
+    core.workspace
+        .create_chat(chat, None, Some(&core.device_id), None, None)
+        .expect("create chat");
+    core.doc_host
+        .open(chat)
+        .expect("open chat doc")
+        .write_user_message(&format!("{chat}-message"), text, 1)
+        .expect("write transcript");
+    shutdown(core).await;
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    std::fs::rename(profile.store_root(), old).expect("place old folder");
+}
+
+fn transcript(core: &EngineCore, chat: &str) -> Option<String> {
+    core.workspace.chat(chat).expect("read chats")?;
+    let entries = core
+        .doc_host
+        .open(chat)
+        .expect("open chat doc")
+        .doc()
+        .read_entries()
+        .expect("read transcript");
+    Some(entries.first()?.id.clone())
+}
+
+fn sign_in_owner(root: &Path) {
+    let account = root.join("account");
+    std::fs::create_dir_all(&account).unwrap();
     std::fs::write(
-        dir.path().join("session.json"),
-        r#"{"refreshToken":"refresh-1","user":{"id":"legacy-user","email":"legacy@example.com"},"orgId":"legacy-org"}"#,
+        account.join("session.json"),
+        format!(r#"{{"refreshToken":"refresh-owner","user":{{"id":"{OWNER}","email":"owner@example.test","name":null}}}}"#),
     )
-    .expect("seed existing session");
+    .unwrap();
+    std::fs::write(
+        account.join("workspaces.json"),
+        format!(r#"{{"{OWNER}":"{ORG}"}}"#),
+    )
+    .unwrap();
+    std::fs::write(
+        account.join("workspace-memberships.json"),
+        format!(r#"{{"{OWNER}":{{"{ORG}":"{MEMBERSHIP}"}}}}"#),
+    )
+    .unwrap();
+}
 
-    let config = config(
-        dir.path(),
-        "http://127.0.0.1:1".into(),
-        Some("client_test"),
-        None,
-    );
-    let auth = Engine::build_auth(&config).await;
-    let scope = Engine::initial_workspace_scope(&auth);
-    let resolved = Engine::resolve_profile(&config, &auth, scope)
-        .expect("resolve existing session")
-        .expect("existing org is ready");
+#[tokio::test]
+async fn the_owners_layout_moves_into_workspace_folders_and_every_chat_stays_reachable() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let old_desktop = root.join("orgs/dev-org/dev-user");
+    let old_team = root.join(format!("orgs/{ORG}/{OWNER}/memberships/{MEMBERSHIP}"));
+    seed_old_folder(&old_desktop, "desktop-chat", "From the desktop").await;
+    seed_old_folder_in(&old_team, Some(ORG), "team-chat", "From the team").await;
+    sign_in_owner(root);
 
-    assert_eq!(scope, WorkspaceScope::Synced);
-    assert_eq!(resolved, historical);
-    assert_eq!(
-        resolved.store_root(),
-        dir.path().join("orgs/legacy-org/legacy-user")
-    );
-    assert!(!dir.path().join("profiles/synced").exists());
+    let config = config(root, "http://127.0.0.1:1".into(), None, None);
+    let selected = Engine::resolve_profile(&config).expect("resolve selection");
+    let team = root.join(format!("workspaces/org_{ORG}/{MEMBERSHIP}"));
+    assert_eq!(selected.store_root(), team);
+    assert_eq!(selected.org_id(), ORG);
     {
-        let core = assemble(resolved);
-        assert!(
-            core.workspace
-                .chat("legacy-chat")
-                .expect("read historical layout")
-                .is_some(),
-            "the existing cloud store must open without migration"
+        let core = assemble(selected.clone());
+        assert_eq!(
+            transcript(&core, "team-chat").as_deref(),
+            Some("team-chat-message")
         );
+        assert!(transcript(&core, "desktop-chat").is_none());
         shutdown(core).await;
     }
-    assert!(!dir.path().join("profiles/synced").exists());
+    let personal = EngineProfile::legacy_personal(root, OWNER);
+    assert_eq!(
+        personal.store_root(),
+        root.join(format!("workspaces/personal/{OWNER}"))
+    );
+    {
+        let core = assemble(personal.clone());
+        assert_eq!(
+            transcript(&core, "desktop-chat").as_deref(),
+            Some("desktop-chat-message")
+        );
+        assert!(transcript(&core, "team-chat").is_none());
+        shutdown(core).await;
+    }
+    // Pointers at the old paths name the new folders.
+    assert_eq!(
+        zuse_engine::workspace_folders::pointer_target(&old_desktop),
+        Some(personal.store_root().to_path_buf())
+    );
+    assert_eq!(
+        zuse_engine::workspace_folders::pointer_target(&old_team),
+        Some(team.clone())
+    );
+    // A second boot changes nothing.
+    assert_eq!(
+        Engine::resolve_profile(&config).expect("second boot"),
+        selected
+    );
+    assert!(
+        zuse_engine::workspace_folders::move_legacy_folders(root, Some(OWNER))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn signed_out_boot_keeps_the_serve_profile_and_the_desktop_folder() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let old_desktop = root.join("orgs/dev-org/dev-user");
+    seed_old_folder(&old_desktop, "desktop-chat", "From the desktop").await;
+    seed_old_folder(&root.join("profiles/local"), "serve-chat", "From serve").await;
+
+    let config = config(root, "http://127.0.0.1:1".into(), None, None);
+    let local = Engine::resolve_profile(&config).expect("resolve signed out");
+    assert_eq!(local.store_root(), root.join("workspaces/local/local"));
+    {
+        let core = assemble(local);
+        assert_eq!(
+            transcript(&core, "serve-chat").as_deref(),
+            Some("serve-chat-message")
+        );
+        assert!(transcript(&core, "desktop-chat").is_none());
+        shutdown(core).await;
+    }
+    assert!(std::fs::symlink_metadata(&old_desktop).unwrap().is_dir());
+
+    // The first account to open its personal workspace adopts the desktop folder.
+    zuse_engine::workspace_folders::move_legacy_folders(root, Some(OWNER)).unwrap();
+    let core = assemble(EngineProfile::legacy_personal(root, OWNER));
+    assert_eq!(
+        transcript(&core, "desktop-chat").as_deref(),
+        Some("desktop-chat-message")
+    );
+    shutdown(core).await;
 }

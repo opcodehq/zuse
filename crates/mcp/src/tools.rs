@@ -24,6 +24,24 @@ use crate::zuse::{HarnessInfo, TurnOutcome, Zuse, session_for, short};
 
 /// Default and ceiling for the blocking waits.
 const MAX_BATCH: usize = 32;
+pub const EXTERNAL_READ_TOOLS: &[&str] = &[
+    "whoami",
+    "list_devices",
+    "list_projects",
+    "list_harnesses",
+    "list_models",
+    "list_chats",
+    "get_chat",
+    "read_chat",
+    "wait_for_turn",
+];
+pub const EXTERNAL_WRITE_TOOLS: &[&str] = &[
+    "create_chat",
+    "create_chats",
+    "send_message",
+    "send_messages",
+    "interrupt_chat",
+];
 const DEFAULT_WAIT: Duration = Duration::from_secs(600);
 const MAX_WAIT: Duration = Duration::from_secs(3600);
 /// A session row older than this is not trusted to still be working
@@ -1302,6 +1320,12 @@ impl Tools {
         let machine_setup = in_chat && self.machine_setup;
         all.into_iter()
             .filter(|tool| {
+                if self.zuse.is_external()
+                    && !EXTERNAL_READ_TOOLS.contains(&tool.name)
+                    && !EXTERNAL_WRITE_TOOLS.contains(&tool.name)
+                {
+                    return false;
+                }
                 if crate::machine_setup::NAMES.contains(&tool.name) {
                     return machine_setup && !self.zuse.is_coordinator();
                 }
@@ -1339,6 +1363,9 @@ impl Tools {
     /// `Ok` is the tool's structured result; `Err` is a message the model
     /// should read (surfaced as `isError`, never as a protocol error).
     pub async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
+        if self.zuse.is_external() && !self.has(name) {
+            return Err("Tool is unavailable to this external connection".into());
+        }
         if self.zuse.is_coordinator() && !coordinator_tool(name) {
             return Err("a Zapper delegates repository work to threads; use zapper_command".into());
         }
@@ -1351,46 +1378,15 @@ impl Tools {
                 .map_err(|e| format!("{e:#}"));
         }
         let result = match name {
-            "list_previews" => {
+            crate::publications::LIST_PREVIEWS
+            | crate::publications::CONFIGURE_PREVIEW
+            | crate::publications::PUBLISH
+            | crate::publications::LIST
+            | crate::publications::UNPUBLISH => {
                 if !self.has(name) {
-                    return Err("Preview tools require a cloud chat".into());
+                    return Err("Preview and publishing tools require a cloud chat".into());
                 }
-                let settings = self
-                    .zuse
-                    .call_once(zuse_rpc::methods::LIST_PREVIEWS, json!({}))
-                    .await;
-                match settings {
-                    Ok(mut settings) => {
-                        let live = self
-                            .zuse
-                            .snapshot(
-                                zuse_rpc::methods::WATCH_PREVIEWS,
-                                json!({"chatId":self.zuse.origin().chat_id}),
-                            )
-                            .await;
-                        match live {
-                            Ok(live) => {
-                                settings["discovered"] = live["services"].clone();
-                                Ok(settings)
-                            }
-                            Err(error) => Err(error),
-                        }
-                    }
-                    Err(error) => Err(error),
-                }
-            }
-
-            "configure_preview" | "publish_output" | "list_publications" | "unpublish_output" => {
-                if !self.has(name) {
-                    return Err("Publishing requires a cloud chat".into());
-                }
-                let method = match name {
-                    "configure_preview" => zuse_rpc::methods::CONFIGURE_PREVIEW,
-                    "publish_output" => zuse_rpc::methods::PUBLISH_OUTPUT,
-                    "list_publications" => zuse_rpc::methods::LIST_PUBLICATIONS,
-                    _ => zuse_rpc::methods::UNPUBLISH_OUTPUT,
-                };
-                self.zuse.call_once(method, args).await
+                crate::publications::call(&self.zuse, name, args).await
             }
             "request_secret" => {
                 let chat = self
@@ -1455,7 +1451,7 @@ impl Tools {
                 self.plugin_tool(name, args).await
             }
             "device_list" | "device_open" | "device_close" | "device_screenshot"
-            | "device_input" => self.device_tool(name, args).await,
+            | "device_input" | "device_install" => self.device_tool(name, args).await,
             "automation_catalog" | "automation_save" | "automation_run" | "automation_runs"
             | "automation_cancel" | "automation_delete" => self.automation_tool(name, args).await,
             "whoami" => self.whoami().await,
