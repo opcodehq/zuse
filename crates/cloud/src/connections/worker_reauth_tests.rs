@@ -62,6 +62,12 @@ async fn reauthentication_preserves_selected_identity_rejects_account_swap_and_a
     .execute(&pool)
     .await
     .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../../migrations/0089_member_agent_connections.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
     let now = chrono::Utc::now().timestamp_millis();
     let canonical=json!({"formatVersion":1,"agent":"codex","method":"device-code","accessToken":"fixture-original-access","refreshToken":"fixture-original-refresh","providerAccountId":"original-account","nativeAuth":{}}).to_string();
     let old = key()
@@ -74,7 +80,7 @@ async fn reauthentication_preserves_selected_identity_rejects_account_swap_and_a
             "owner",
             "owner",
             StartConnectionLogin {
-                connection_scope: None,
+                owner: None,
                 agent: AgentId::Codex,
                 connection_id: Some("task-pinned-connection".into()),
                 idempotency_key: "wrong-account".into(),
@@ -114,7 +120,7 @@ async fn reauthentication_preserves_selected_identity_rejects_account_swap_and_a
             "owner",
             "owner",
             StartConnectionLogin {
-                connection_scope: None,
+                owner: None,
                 agent: AgentId::Codex,
                 connection_id: Some("task-pinned-connection".into()),
                 idempotency_key: "same-account".into(),
@@ -159,7 +165,7 @@ async fn reauthentication_preserves_selected_identity_rejects_account_swap_and_a
             "owner",
             "owner",
             StartConnectionLogin {
-                connection_scope: None,
+                owner: None,
                 agent: AgentId::Codex,
                 connection_id: None,
                 idempotency_key: "explicit-add".into(),
@@ -191,7 +197,7 @@ async fn reauthentication_preserves_selected_identity_rejects_account_swap_and_a
                 "another-owner",
                 "another-owner",
                 StartConnectionLogin {
-                    connection_scope: None,
+                    owner: None,
                     agent: AgentId::Codex,
                     connection_id: Some("task-pinned-connection".into()),
                     idempotency_key: "cross-owner".into()
@@ -210,7 +216,7 @@ async fn reauthentication_preserves_selected_identity_rejects_account_swap_and_a
                 "owner",
                 "owner",
                 StartConnectionLogin {
-                    connection_scope: None,
+                    owner: None,
                     agent: AgentId::Grok,
                     connection_id: Some("task-pinned-connection".into()),
                     idempotency_key: "cross-agent".into()
@@ -229,7 +235,7 @@ async fn reauthentication_preserves_selected_identity_rejects_account_swap_and_a
             "owner",
             "owner",
             StartConnectionLogin {
-                connection_scope: None,
+                owner: None,
                 agent: AgentId::Codex,
                 connection_id: Some("task-pinned-connection".into()),
                 idempotency_key: "unknown-legacy-identity".into(),
@@ -267,7 +273,7 @@ async fn reauthentication_preserves_selected_identity_rejects_account_swap_and_a
             "owner",
             "owner",
             StartConnectionLogin {
-                connection_scope: None,
+                owner: None,
                 agent: AgentId::Codex,
                 connection_id: Some("unknown-import".into()),
                 idempotency_key: "unknown-default-version".into(),

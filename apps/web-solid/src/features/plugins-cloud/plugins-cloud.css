@@ -304,6 +304,8 @@
 }
 .pc-cap-field:focus-within { border-color: color-mix(in srgb, var(--accent) 60%, var(--border-strong)); }
 .pc-cap-field input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--text); font-size: var(--text-sm); }
+.pc-phone-key { width: 180px; }
+.pc-phone-reason { color: var(--pc-warn); }
 /* Dithered meters and columns (cloud/Dither.tsx): 2px cells painted on a canvas sized to the box. */
 .pc-dither { position: relative; width: 100%; flex: none; }
 .pc-dither > canvas { position: absolute; inset: 0; display: block; image-rendering: pixelated; }

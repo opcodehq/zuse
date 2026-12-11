@@ -10,7 +10,7 @@ use crate::cloud_settings::kit::{self, Tone};
 use std::collections::VecDeque;
 use std::rc::Rc;
 use zuse_protocol::cloud_computers::AgentId;
-use zuse_protocol::cloud_connections::ConnectionScope;
+use zuse_protocol::cloud_connections::ConnectionOwner;
 
 pub(super) struct ConnectionsView {
     /// `CLOUD_MODEL_PREFERENCES`: every key connection with its scope,
@@ -493,15 +493,25 @@ impl RepositoryPanel {
     }
 
     /// Opens the connection form for a new connection of `agent`.
-    fn add_connection(&mut self, agent: AgentId, scope: ConnectionScope, cx: &mut Context<Self>) {
+    fn add_connection(
+        &mut self,
+        agent: AgentId,
+        ownership: ConnectionOwner,
+        cx: &mut Context<Self>,
+    ) {
         let owner = self.owner.clone();
         self.select_agent_target(agent, None, owner, cx);
-        self.agents.set_form_scope(scope);
+        self.agents.set_form_owner(ownership);
         cx.notify();
     }
 
-    fn add_menu(&self, scope: ConnectionScope, busy: bool, cx: &mut Context<Self>) -> AnyElement {
-        let workspace = scope == ConnectionScope::Workspace;
+    fn add_menu(
+        &self,
+        ownership: ConnectionOwner,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let workspace = ownership == ConnectionOwner::Shared;
         let id: SharedString = if workspace {
             "cloud-connections-add-workspace".into()
         } else {
@@ -532,7 +542,7 @@ impl RepositoryPanel {
                     glyph,
                     label,
                     false,
-                    move |this, _, cx| this.add_connection(agent, scope, cx),
+                    move |this, _, cx| this.add_connection(agent, ownership, cx),
                 )
             })
             .collect();
@@ -604,10 +614,10 @@ impl RepositoryPanel {
                     move |this, _, cx| {
                         let owner = this.owner.clone();
                         this.select_agent_target(agent, Some(replace.clone()), owner, cx);
-                        this.agents.set_form_scope(if workspace {
-                            ConnectionScope::Workspace
+                        this.agents.set_form_owner(if workspace {
+                            ConnectionOwner::Shared
                         } else {
-                            ConnectionScope::Personal
+                            ConnectionOwner::Member
                         });
                     },
                 ));
@@ -670,22 +680,22 @@ impl RepositoryPanel {
         }
         body = body.child(Self::zuse_credits_row(keys.is_empty()));
         kit::section(
-            "Workspace connections",
+            ConnectionOwner::Shared.label(),
             if admin {
                 "Every member's chats use these after their own, top to bottom. Keys stay on the server."
             } else {
                 "Every member's chats use these after their own. Owners and admins manage them."
             },
             Some(if admin {
-                self.add_menu(ConnectionScope::Workspace, busy, cx)
+                self.add_menu(ConnectionOwner::Shared, busy, cx)
             } else {
                 row()
                     .items_center()
                     .gap(px(2.))
                     .child(kit::pill("View only", Tone::Neutral))
                     .child(kit::info_tip(
-                        "Workspace connections are view only",
-                        "Owners and admins add, order and remove workspace connections.",
+                        "Shared connections are view only",
+                        "Owners and admins add, order and remove shared connections.",
                     ))
                     .into_any_element()
             }),

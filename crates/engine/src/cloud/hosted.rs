@@ -190,6 +190,7 @@ impl Controller {
     async fn select_organization(&self, params: &Value) -> Result<RpcReply, RpcError> {
         let organization = match params.get("organizationId") {
             None | Some(Value::Null) => None,
+            Some(Value::String(id)) if id == "personal" => None,
             Some(Value::String(id))
                 if !id.is_empty()
                     && id.len() <= 128

@@ -15,8 +15,9 @@
 //!   dir; access tokens are cached with dual-clock expiry (monotonic AND wall, whichever
 //!   aged more — see [`AccessEntry`]) and refreshed on demand plus by a background loop,
 //!   so the device-room relay and room clients always dial with a live `?token=`, even
-//!   on the first redial after a laptop wakes from sleep. Org onboarding: an org-less session is `NeedsOrganization`; `SelectOrg`
-//!   runs an org-scoped refresh and the state follows the returned token's `org_id`.
+//!   on the first redial after a laptop wakes from sleep. Workspaces are
+//!   chosen through [`crate::account`], the one sign-in; this session only
+//!   supplies development and test bearers.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -78,14 +79,6 @@ pub struct AuthUser {
     pub email: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OrgMembership {
-    pub id: String,
-    pub organization_id: String,
-    pub name: String,
 }
 
 /// AuthStatus stream payload (`SignedOut | NeedsOrganization{user} |
@@ -604,63 +597,6 @@ impl Auth {
             .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
     }
 
-    // -- organizations ------------------------------------------------------
-
-    pub async fn list_orgs(&self) -> Result<Vec<OrgMembership>, EngineError> {
-        if self.inner.workos.is_none() {
-            return Ok(Vec::new());
-        }
-        #[derive(Deserialize)]
-        struct Orgs {
-            #[serde(default)]
-            orgs: Vec<OrgMembership>,
-        }
-        let body: Orgs = self
-            .authed_json(reqwest::Method::GET, "/auth/orgs", None)
-            .await?;
-        Ok(body.orgs)
-    }
-
-    /// Create an org (the edge makes us its first admin member) and scope to it.
-    pub async fn create_org(&self, name: &str) -> Result<(), EngineError> {
-        if self.inner.workos.is_none() {
-            return Ok(());
-        }
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Created {
-            organization_id: String,
-        }
-        let created: Created = self
-            .authed_json(
-                reqwest::Method::POST,
-                "/auth/orgs",
-                Some(serde_json::json!({ "name": name })),
-            )
-            .await?;
-        self.select_org(&created.organization_id).await
-    }
-
-    /// Scope the session to an org: one refresh with `organizationId`; the state follows
-    /// the returned token's `org_id` claim.
-    pub async fn select_org(&self, organization_id: &str) -> Result<(), EngineError> {
-        if self.inner.workos.is_none() {
-            return Ok(());
-        }
-        let token = self.refresh(Some(organization_id)).await?;
-        let scoped = token
-            .as_deref()
-            .and_then(jwt_claims)
-            .and_then(|c| c.org_id)
-            .is_some_and(|org| org == organization_id);
-        if !scoped {
-            return Err(EngineError::Other(
-                "could not switch to that workspace — you may no longer be a member".into(),
-            ));
-        }
-        Ok(())
-    }
-
     // -- internals ----------------------------------------------------------
 
     fn begin_sign_in(&self, redirect_uri: &str) -> String {
@@ -1021,39 +957,6 @@ impl Auth {
         }
     }
 
-    async fn authed_json<T: serde::de::DeserializeOwned>(
-        &self,
-        method: reqwest::Method,
-        path: &str,
-        body: Option<serde_json::Value>,
-    ) -> Result<T, EngineError> {
-        let token = self.access_token().await?;
-        let url = format!(
-            "{}{}",
-            self.inner.config.edge_url.trim_end_matches('/'),
-            path
-        );
-        let mut req = self.inner.http.request(method, &url).bearer_auth(token);
-        if let Some(body) = body {
-            req = req.json(&body);
-        }
-        let res = req.send().await.map_err(|e| {
-            EngineError::Other(format!(
-                "the edge is unreachable: {}",
-                describe_http_error(e)
-            ))
-        })?;
-        if !res.status().is_success() {
-            return Err(EngineError::Other(format!(
-                "workspace request failed ({})",
-                res.status().as_u16()
-            )));
-        }
-        res.json::<T>().await.map_err(|e| {
-            EngineError::Other(format!("malformed response: {}", describe_http_error(e)))
-        })
-    }
-
     // -- loopback callback server ------------------------------------------
 
     /// Bind the loopback callback listener (idempotent); returns its port.
@@ -1075,40 +978,6 @@ impl Auth {
         tokio::spawn(loopback_loop(listener, weak));
         tracing::info!(port, "auth: sign-in callback listening");
         Ok(port)
-    }
-}
-
-/// How an interactive terminal sign-in reaches WorkOS.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TerminalSignIn {
-    /// Open this machine's browser; AuthKit redirects back to the loopback callback.
-    Browser,
-    /// Print the URL; the edge's hosted page shows a code to paste back here.
-    PasteCode,
-}
-
-impl TerminalSignIn {
-    /// The route for this process: paste-code when asked (`--no-browser` or
-    /// `ZUSE_NO_BROWSER`), over SSH, or without a graphical session.
-    pub fn detect(no_browser: bool) -> Self {
-        Self::for_environment(no_browser, std::env::consts::OS, |name| {
-            std::env::var_os(name).is_some_and(|value| !value.is_empty())
-        })
-    }
-
-    /// [`Self::detect`] over an explicit OS name and environment lookup.
-    pub fn for_environment(no_browser: bool, os: &str, set: impl Fn(&str) -> bool) -> Self {
-        let remote = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
-            .into_iter()
-            .any(&set);
-        // macOS and Windows always have a desktop session for a local user;
-        // elsewhere a browser needs an X11 or Wayland display.
-        let display = matches!(os, "macos" | "windows") || set("DISPLAY") || set("WAYLAND_DISPLAY");
-        if no_browser || set("ZUSE_NO_BROWSER") || remote || !display {
-            Self::PasteCode
-        } else {
-            Self::Browser
-        }
     }
 }
 

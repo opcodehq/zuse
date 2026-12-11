@@ -172,6 +172,25 @@ impl ConnectionControl {
         tx.commit().await?;
         Ok(())
     }
+    /// Undo a rotation whose refresh never left this process (the driver
+    /// could not start, see `AUTH_DRIVER_NOT_STARTED`). The refresh token was
+    /// never sent, so this is not an uncertain vendor call: the journal row is
+    /// removed and the connection lease released, and the next delivery starts
+    /// a fresh rotation. Only a row still `dispatching` under this lease is
+    /// removed; if recovery already fenced it, uncertainty wins. Returns
+    /// whether the rotation was abandoned.
+    pub(super) async fn abandon_rotation(&self, rotation: &Rotation) -> Result<bool, ApiError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT connection_id FROM cloud_agent_connections WHERE owner_id=$1 AND connection_id=$2 FOR UPDATE").bind(&rotation.owner).bind(&rotation.connection).execute(&mut *tx).await?;
+        let removed = sqlx::query("DELETE FROM zuse_rust_credential_rotations WHERE rotation_id=$1 AND lease_id=$2 AND phase='dispatching'").bind(&rotation.id).bind(&rotation.lease).execute(&mut *tx).await?.rows_affected();
+        if removed != 1 {
+            tx.commit().await?;
+            return Ok(false);
+        }
+        sqlx::query("UPDATE cloud_agent_connections SET refresh_lease_id=NULL,refresh_lease_expires_at=NULL WHERE owner_id=$1 AND connection_id=$2 AND refresh_lease_id=$3").bind(&rotation.owner).bind(&rotation.connection).bind(&rotation.lease).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(true)
+    }
     pub(super) async fn expire_rotation_dispatches(&self, now: i64) -> Result<(), ApiError> {
         let owners = self.accounts.filter();
         let rows:Vec<(String,String,String,String,i64,i64)>=sqlx::query_as("SELECT rotation_id,lease_id,owner_id,connection_id,source_version,authority_epoch FROM zuse_rust_credential_rotations WHERE phase='dispatching' AND lease_expires_at<=$1 AND ($2::text[] IS NULL OR owner_id=ANY($2)) ORDER BY lease_expires_at LIMIT 16").bind(now).bind(&owners).fetch_all(&self.pool).await?;

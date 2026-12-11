@@ -347,7 +347,10 @@ async fn run_organization_fixture(candidate_mode: bool) {
             .iter()
             .any(|provider| provider.can_create())
     );
-    let connected = store.agent_connections("user-member").await.unwrap();
+    let connected = store
+        .agent_connections("user-member", "user-member")
+        .await
+        .unwrap();
     let catalog = store
         .provider_launch_catalogs_for(OWNER, &connected)
         .await

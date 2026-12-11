@@ -56,7 +56,7 @@ pub fn attach_project(
     bootstrap: &CloudRuntimeBootstrap,
     checkout: &Path,
 ) -> Result<()> {
-    core.automations.set_hosted(&bootstrap.chat_id);
+    core.set_hosted_thread(&bootstrap.chat_id);
     let id = format!("cloud-project:{}", bootstrap.workspace_id);
     core.workspace.create_space(
         &id,

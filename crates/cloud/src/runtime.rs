@@ -68,6 +68,9 @@ pub mod transcript;
 pub(crate) mod user_image_sources;
 mod worker_scope;
 pub mod workload_secrets;
+pub mod zapper_files;
+pub mod zapper_snapshots;
+pub mod zapper_threads;
 
 pub struct RuntimeConfig {
     staging_candidate: Option<Arc<crate::managed_bases::candidate::StagingBasePin>>,
@@ -220,6 +223,15 @@ struct Receipt {
 }
 
 impl RuntimeControl {
+    /// The scope Drive, on the same object storage as transcripts.
+    pub fn drive(&self) -> Result<crate::drive::Drive<'_>, ApiError> {
+        let objects = self
+            .transcript_objects
+            .as_deref()
+            .ok_or_else(|| ApiError::unavailable("drive_storage_unconfigured"))?;
+        Ok(crate::drive::Drive::new(&self.pool, &self.master, objects))
+    }
+
     pub fn staging_base_pin(&self) -> Option<Arc<crate::managed_bases::candidate::StagingBasePin>> {
         self.staging_candidate.clone()
     }
@@ -941,6 +953,8 @@ impl RuntimeControl {
                 response["agent"] = agent.clone();
             }
             response["automationsEnabled"] = json!(self.automations.is_some());
+            // A Zapper on this computer keeps its files on the scope Drive.
+            response["zapperFilesOnDrive"] = json!(self.transcript_objects.is_some());
             response["commandMailboxEnabled"] = json!(config["rustCommandMailboxEnabled"] == true);
             if config["commandDeliveryMode"] == zuse_protocol::cloud_task_commands::MODE
                 && config["rustCommandAdmissionVersion"]
@@ -951,6 +965,8 @@ impl RuntimeControl {
                 response["commandAdmissionVersion"] =
                     json!(zuse_protocol::cloud_task_commands::VERSION);
                 response["commandPolicyRevision"] = json!(1);
+                // A Zapper here starts each worker thread on its own computer.
+                response["zapperThreads"] = json!(true);
             }
             response["nativeTranscriptProjectionEnabled"] = json!(
                 self.transcript_objects.is_some() && config["rustNativeTranscriptEnabled"] == true
@@ -1539,7 +1555,7 @@ impl RuntimeControl {
         // rows serialize renewal with fence changes (which update those rows and
         // delete the lease) exactly like the former exclusive transaction, while
         // concurrent renewals no longer exclude each other.
-        let (valid, leased): (bool, bool) = sqlx::query_as(GATEWAY_LEASE_SQL)
+        let (valid, leased, paused): (bool, bool, bool) = sqlx::query_as(GATEWAY_LEASE_SQL)
             .bind(id)
             .bind(token)
             .bind(GATEWAY_LEASE_MS)
@@ -1547,6 +1563,10 @@ impl RuntimeControl {
             .bind(fence.1)
             .fetch_one(&self.pool)
             .await?;
+        if !valid && paused {
+            // The computer paused or went to sleep; nothing about it changed.
+            return Err(ApiError::unauthorized(GATEWAY_PAUSED));
+        }
         if !valid {
             return Err(ApiError::unauthorized("workspace_runtime_fenced"));
         }
@@ -1707,6 +1727,12 @@ enum WorkspaceLock {
 /// Gateway lease renewal: the fence and state checks of `locked_workspace` and
 /// `blocked`, then the lease upsert, in one statement. A JSON generation or
 /// epoch that is not an integer reads as absent, as `Value::as_i64` does.
+/// The third column tells a pause or sleep (same generation, desired state
+/// `paused`) apart from a real fence change, only so the gateway can say so.
+/// Lease refusal for a paused computer. Only the gateway's renewal loop sees
+/// it (to close sockets as paused); a new upgrade still gets
+/// `workspace_runtime_fenced`, so runtimes and clients behave as before.
+pub(crate) const GATEWAY_PAUSED: &str = "workspace_runtime_paused";
 const GATEWAY_LEASE_SQL: &str = "WITH owner AS MATERIALIZED (SELECT generation FROM zuse_rust_control_owners WHERE resource_kind='workspace' AND resource_id=$1 AND backend='rust' FOR SHARE), \
 workspace AS MATERIALIZED (SELECT w.state, w.desired_state, w.request_config, \
   CASE WHEN jsonb_typeof(w.request_config->'runtimeGeneration')='number' AND (w.request_config->>'runtimeGeneration') ~ '^-?[0-9]{1,18}$' THEN (w.request_config->>'runtimeGeneration')::bigint ELSE 1 END AS generation \
@@ -1719,7 +1745,8 @@ valid AS MATERIALIZED (SELECT 1 FROM owner o, fenced w WHERE o.generation=w.gene
 lease AS (INSERT INTO zuse_rust_gateway_leases (workspace_id,owner_token,expires_at) SELECT $1,$2,(extract(epoch from clock_timestamp())*1000)::bigint+$3 FROM valid \
   ON CONFLICT (workspace_id) DO UPDATE SET owner_token=EXCLUDED.owner_token,expires_at=EXCLUDED.expires_at \
   WHERE zuse_rust_gateway_leases.expires_at<=(extract(epoch from clock_timestamp())*1000)::bigint OR zuse_rust_gateway_leases.owner_token=$2 RETURNING 1) \
-SELECT EXISTS(SELECT 1 FROM valid), EXISTS(SELECT 1 FROM lease)";
+SELECT EXISTS(SELECT 1 FROM valid), EXISTS(SELECT 1 FROM lease), \
+  EXISTS(SELECT 1 FROM owner o, fenced w WHERE o.generation=w.generation AND w.generation=$4 AND w.epoch=$5 AND w.desired_state='paused')";
 
 async fn locked_workspace(
     tx: &mut Transaction<'_, Postgres>,
@@ -2055,6 +2082,30 @@ fn recreation_bootstrap_supported(row: &Value, receipt: &Receipt) -> bool {
 mod recreation_bootstrap_tests;
 
 impl RuntimeControl {
+    /// The account a cloud computer's phones bill to, after verifying its runtime
+    /// credential. A plain read: screenshots arrive several times a second.
+    pub(crate) async fn phone_owner(
+        &self,
+        workspace: &str,
+        credential: &str,
+        at: i64,
+    ) -> Result<String, ApiError> {
+        let row: Value = sqlx::query_scalar(
+            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
+        )
+        .bind(workspace)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| ApiError::unauthorized("workspace_runtime_rejected"))?;
+        mailbox::runtime_auth(&row, credential, at)?;
+        if row["desired_state"] != "ready" {
+            return Err(ApiError::unauthorized("workspace_runtime_fenced"));
+        }
+        row["account_id"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| ApiError::unavailable("cloud_workspace_record_invalid"))
+    }
     /// Derive the plugin tenant only after verifying enrollment and runtime fencing.
     pub(crate) async fn plugin_identity(
         &self,
@@ -2073,16 +2124,18 @@ impl RuntimeControl {
         } else {
             format!("personal:{owner}")
         };
-        // A workspace chat also uses its creator's personal plugins.
-        let personal = chat
+        // A workspace chat signs in to "each member" plugins as its creator.
+        // It uses the workspace's plugins only: its creator's personal
+        // plugins stay in their personal space.
+        let creator = chat
             .revision()
             .ok()
             .flatten()
             .map(|policy| policy.creator_subject().to_owned());
         tx.commit().await?;
-        // Personal plugins follow a current member only: a creator who left
-        // (or whose membership changed) contributes none.
-        let personal = match personal {
+        // Only a current member signs in: a creator who left (or whose
+        // membership changed) contributes no sign-ins.
+        let creator = match creator {
             Some(creator) => self
                 .scope_access(workspace, Some(&creator), false)
                 .await
@@ -2100,12 +2153,12 @@ impl RuntimeControl {
         Ok(crate::plugins::PluginIdentity {
             tenant,
             member: if organization {
-                personal.clone()
+                creator
             } else {
                 Some(owner.clone())
             },
             subject: owner,
-            personal,
+            personal: None,
         })
     }
 }

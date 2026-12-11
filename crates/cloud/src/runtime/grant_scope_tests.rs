@@ -46,9 +46,18 @@ impl AuthDriver for RefreshGate {
         Ok(VerifiedConnection { credential: Zeroizing::new(json!({"formatVersion":1,"agent":"codex","method":"device-code","accessToken":"fixture-rotated-access","refreshToken":"fixture-rotated-refresh","providerAccountId":"same-vendor-account","nativeAuth":{}}).to_string()), account_label: None, account_id: Some("same-vendor-account".into()), expires_at: Some(chrono::Utc::now().timestamp_millis()+3_600_000) })
     }
 }
-#[tokio::test]
-#[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn organization_departure_during_refresh_commits_rotation_but_denies_grant() {
+/// An isolated schema with one organization workspace whose Codex
+/// connection needs a refresh before its next grant.
+struct GrantFixture {
+    admin: PgPool,
+    pool: PgPool,
+    schema: String,
+    control: Arc<RuntimeControl>,
+    identity: Arc<MembershipGate>,
+    public: String,
+    now: i64,
+}
+async fn grant_fixture() -> GrantFixture {
     let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").expect("isolated PostgreSQL required");
     assert!(matches!(
         reqwest::Url::parse(&url).unwrap().host_str(),
@@ -123,6 +132,49 @@ async fn organization_departure_during_refresh_commits_rotation_but_denies_grant
         .unwrap();
     sqlx::query("INSERT INTO api_cloud_workspaces VALUES('task','organization:team','sandbox',$1,'ready','ready',$2)").bind(hash("runtime")).bind(config).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO cloud_agent_connections(connection_id,owner_id,agent,method,state,credential_ciphertext,version,authority_epoch,expires_at,provider_account_id,updated_at) VALUES('connection','member','codex','device-code','connected',$1,1,3,$2,'same-vendor-account',$3)").bind(ciphertext).bind(now+30_000).bind(now).execute(&pool).await.unwrap();
+    GrantFixture {
+        admin,
+        pool,
+        schema,
+        control,
+        identity,
+        public,
+        now,
+    }
+}
+impl GrantFixture {
+    async fn close(self) {
+        self.pool.close().await;
+        sqlx::query(&format!("DROP SCHEMA {} CASCADE", self.schema))
+            .execute(&self.admin)
+            .await
+            .unwrap();
+        self.admin.close().await;
+    }
+}
+fn grant_request(public: &str) -> ProviderGrantRequest {
+    ProviderGrantRequest {
+        protocol_version: 1,
+        request_id: uuid::Uuid::new_v4().to_string(),
+        runtime_generation: 1,
+        credential_public_jwk: public.to_owned(),
+        reason: zuse_protocol::cloud_auth::GrantReason::Initial,
+        previous_provider_account_id: None,
+        previous_chatgpt_account_id: None,
+    }
+}
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn organization_departure_during_refresh_commits_rotation_but_denies_grant() {
+    let GrantFixture {
+        admin,
+        pool,
+        schema,
+        control,
+        identity,
+        public,
+        now,
+    } = grant_fixture().await;
     let driver = Arc::new(RefreshGate {
         entered: Notify::new(),
         release: Notify::new(),
@@ -189,4 +241,43 @@ async fn organization_departure_during_refresh_commits_rotation_but_denies_grant
         .await
         .unwrap();
     admin.close().await;
+}
+
+struct RefreshFails;
+#[async_trait]
+impl AuthDriver for RefreshFails {
+    async fn execute(
+        &self,
+        _: AuthJob,
+        _: mpsc::Sender<DeviceChallenge>,
+    ) -> Result<VerifiedConnection, &'static str> {
+        Err("auth_refresh_failed")
+    }
+}
+/// A grant whose credential delivery failed leaves no receipt `processing`:
+/// it is closed as `uncertain`, so the same request is refused at once.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_failed_credential_closes_the_grant_receipt_as_uncertain() {
+    let fixture = grant_fixture().await;
+    let error = fixture
+        .control
+        .provider_grant_with_driver(
+            "task",
+            "runtime",
+            CloudAuthProvider::Codex,
+            grant_request(&fixture.public),
+            fixture.now,
+            Some(&RefreshFails),
+        )
+        .await
+        .err()
+        .expect("refresh failed");
+    assert_eq!(error.code, "codex-auth-reconnect-required");
+    let phase: String = sqlx::query_scalar("SELECT phase FROM zuse_rust_provider_grant_receipts")
+        .fetch_one(&fixture.pool)
+        .await
+        .unwrap();
+    assert_eq!(phase, "uncertain");
+    fixture.close().await;
 }

@@ -65,7 +65,7 @@ async fn seed(pool: &PgPool, id: &str, agent: AgentId, method: ConnectionMethod)
 }
 fn request(id: &str, agent: AgentId, method: ConnectionMethod, key: &str) -> ConfigureConnection {
     ConfigureConnection {
-        connection_scope: None,
+        owner: None,
         connection_id: Some(id.into()),
         agent,
         method,
@@ -119,6 +119,12 @@ async fn existing_non_device_credentials_verify_before_promotion_and_fence_refre
     .execute(&pool)
     .await
     .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../../migrations/0089_member_agent_connections.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
     let authority = Arc::new(control(pool.clone()));
     for (id, agent, method) in [
         (
@@ -140,7 +146,7 @@ async fn existing_non_device_credentials_verify_before_promotion_and_fence_refre
         assert_eq!(admitted.credential_update_key.as_deref(), Some(id));
         let listed = Store::from_pool(pool.clone())
             .with_shared_connections(authority.clone())
-            .agent_connections("owner")
+            .agent_connections("owner", "owner")
             .await
             .unwrap();
         let exact = listed.iter().find(|row| row.connection_id == id).unwrap();

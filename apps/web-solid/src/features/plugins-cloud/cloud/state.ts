@@ -6,6 +6,7 @@ import { onConnected, rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { bound, boundReply, errorText, newId, openExternal, owner, ownerKey, type Owner } from "../account";
 import { capDollars, capMicros, cloudSubscribed } from "./money";
+import { phoneErrorText, phonesMissing, readPhoneSettings } from "./phones";
 import { cloudErrorText, defaultProvider, readCatalog } from "./plans";
 import type {
   AccountImage,
@@ -18,6 +19,7 @@ import type {
   GithubCatalog,
   GithubRepository,
   Head,
+  PhoneSettings,
   PlanCatalog,
   PrepaidBalance,
   Workspace,
@@ -45,6 +47,15 @@ interface Billing {
   capInput: string;
   capBusy: boolean;
 }
+/** Hosted phones for agents. The card stays hidden until settings load, and for good when the service has none. */
+interface Phones {
+  loading: boolean;
+  settings: PhoneSettings | null;
+  missing: boolean;
+  busy: PhoneAction | null;
+  error: string | null;
+}
+export type PhoneAction = "enabled" | "connect" | "disconnect";
 interface Repositories {
   loaded: boolean;
   projects: CloudProject[];
@@ -134,6 +145,7 @@ const initial = () => ({
     capInput: "",
     capBusy: false,
   } as Billing,
+  phones: { loading: false, settings: null, missing: false, busy: null, error: null } as Phones,
   repos: { loaded: false, projects: [], github: null, listing: false, githubLoading: false, connecting: [], removing: null, error: null, notice: null } as Repositories,
   image: { value: null, loading: false, building: false, deleting: false, error: null } as Image,
   githubConnect: { operation: null, busy: null, error: null } as GithubConnect,
@@ -178,6 +190,7 @@ onConnected(() => {
   generation++;
   setCloud(draft => {
     (() => { Object.assign(draft["billing"], { loading: false, subscriptionLoading: false, checkoutBusy: null, portalBusy: false, creditsBusy: false, capBusy: false }); })();
+    (() => { Object.assign(draft["phones"], { loading: false, busy: null }); })();
     (() => { Object.assign(draft["repos"], { listing: false, githubLoading: false, connecting: [], removing: null }); })();
     (() => { Object.assign(draft["image"], { loading: false, building: false, deleting: false }); })();
     (() => { Object.assign(draft["workspaces"], { loading: false, pending: {} }); })();
@@ -211,6 +224,7 @@ export async function loadBilling(more = false) {
   if (!more) {
     void loadSubscription();
     void loadCredits(false);
+    void loadPhones();
     if (!who.organizationId) void loadWorkspaces();
   }
   setCloud(draft => { Object.assign(draft["billing"], { loaded: true, loading: true, error: null }); });
@@ -341,6 +355,60 @@ export async function saveCap() {
   capRequest = null;
   capEdited = false;
   setCloud(draft => { Object.assign(draft["billing"], { summary, capInput: capDollars(summary.overageCapMicros), notice: "Monthly overage cap saved." }); });
+}
+
+// Cloud phones -----------------------------------------------------------------------------------
+
+function receivePhones(value: unknown) {
+  const settings = readPhoneSettings(data(value));
+  if (!settings) return false;
+  setCloud(draft => { (() => { if (draft["phones"]["settings"] == null) draft["phones"]["settings"] = settings; else reconcile(settings)(draft["phones"]["settings"]); })(); });
+  return true;
+}
+
+export async function loadPhones() {
+  const who = owner();
+  if (!who || cloud.phones.loading || cloud.phones.missing) return;
+  setCloud(draft => { draft["phones"]["loading"] = true; });
+  const result = await call<unknown>(M.CLOUD_PHONE_SETTINGS, {}, who);
+  if (!result) return;
+  setCloud(draft => { draft["phones"]["loading"] = false; });
+  if ("error" in result) {
+    if (phonesMissing(result.error)) setCloud(draft => { Object.assign(draft["phones"], { missing: true, settings: null, error: null }); });
+    // Without loaded settings the card stays hidden; with them, the failure shows under the last known state.
+    else if (cloud.phones.settings) setCloud(draft => { draft["phones"]["error"] = phoneErrorText(result.error); });
+    return;
+  }
+  if (!receivePhones(result.value)) setCloud(draft => { draft["phones"]["error"] = "Could not read cloud phone settings. Refresh to retry."; });
+  else setCloud(draft => { draft["phones"]["error"] = null; });
+}
+
+/** Admin changes. Each reply carries the updated settings; resolves true when the change was applied. */
+async function changePhones(action: PhoneAction, method: string, params: Record<string, unknown>) {
+  const who = owner();
+  if (!who || cloud.phones.busy || !cloud.phones.settings?.canManage) return false;
+  setCloud(draft => { Object.assign(draft["phones"], { busy: action, error: null }); });
+  const result = await call<unknown>(method, params, who);
+  if (!result) return false;
+  setCloud(draft => { draft["phones"]["busy"] = null; });
+  if ("error" in result) {
+    setCloud(draft => { draft["phones"]["error"] = phoneErrorText(result.error); });
+    return false;
+  }
+  if (!receivePhones(result.value)) void loadPhones();
+  return true;
+}
+
+export const setPhonesEnabled = (enabled: boolean) => changePhones("enabled", M.CLOUD_PHONE_SETTINGS_UPDATE, { enabled });
+export const disconnectPhoneKey = () => changePhones("disconnect", M.CLOUD_PHONE_KEY_DISCONNECT, {});
+/** The key goes straight to the server, which checks it with Revyl; it is never stored or logged here. */
+export function connectPhoneKey(apiKey: string) {
+  const key = apiKey.trim();
+  if (!key) {
+    setCloud(draft => { draft["phones"]["error"] = phoneErrorText("cloud_phones_key_invalid"); });
+    return Promise.resolve(false);
+  }
+  return changePhones("connect", M.CLOUD_PHONE_KEY_CONNECT, { apiKey: key });
 }
 
 // Workspaces -------------------------------------------------------------------------------------
@@ -616,7 +684,7 @@ export interface LaunchDraft {
   runtimeMode: "approval-required" | "auto" | "full-access";
   text: string;
   /** A setup chat configures the account's machine image (crates/protocol machine_setup.rs PURPOSE). */
-  purpose?: "machine-setup";
+  purpose?: "machine-setup" | "zapper";
 }
 const drafts = new Map<string, Record<string, unknown>>();
 

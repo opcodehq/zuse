@@ -4,6 +4,7 @@ import type { WebsiteLocale } from "@/i18n/registry";
 import Base from "@/layouts/Base.astro";
 import { localizedPage, localizedStory, marketingCopy } from "@/lib/copy/marketing-copy";
 import { localizedHref, localizedPath } from "@/lib/localized-pages";
+import { PAGE_GUIDES } from "@/lib/page-guides";
 import { type Page, pagePath, type Section } from "@/lib/pages";
 import { getSEO } from "@/lib/seo";
 import { DOCS_START_URL, PRICING_PATH } from "@/lib/site";
@@ -35,6 +36,7 @@ const seo = getSEO({
 });
 const story = localizedStory(section, page.slug, locale);
 const href = (to: string) => localizedHref(to, locale);
+const guides = locale === "en" ? (PAGE_GUIDES[`${section}/${page.slug}`] ?? []) : [];
 const related = page.related.flatMap((ref) => {
 	const [s, slug] = ref.split("/") as [Section, string];
 	const p = localizedPage(s, slug, locale);
@@ -112,6 +114,24 @@ const related = page.related.flatMap((ref) => {
 								</details>
 							))}
 						</div>
+					</div>
+				</section>
+			)
+		}
+
+		{
+			guides.length > 0 && (
+				<section class="container-page pt-28 md:pt-36" aria-labelledby="guides">
+					<h2 id="guides" class="text-4xl md:text-[48px]">Go deeper</h2>
+					<div class="tiles fp-related mt-10">
+						{guides.map((guide) => (
+							<a class="tile" href={guide.href}>
+								<Icon name="book" size={32} class="fp-related-icon" />
+								<span class="fp-related-kind">{guide.kind}</span>
+								<h3>{guide.title}</h3>
+								<p>{guide.blurb}</p>
+							</a>
+						))}
 					</div>
 				</section>
 			)

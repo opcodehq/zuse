@@ -159,6 +159,10 @@ impl Updater {
             if cancel.is_cancelled() {
                 return;
             }
+            // Never poll with the credential a sleep left expired.
+            if super::usable_credential(&boot, &cancel).await.is_none() {
+                return;
+            }
             self.attest_pending(&authority, &boot).await;
             let current = boot.borrow().clone();
             match authority.runtime_update(&current).await {

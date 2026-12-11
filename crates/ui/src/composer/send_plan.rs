@@ -127,7 +127,7 @@ impl Refusal {
             Self::CloudQueueDropsChoice => format!("This server cannot save the selected agent with queued messages yet. {PRESERVED} Wait for this turn to finish, then Send."),
             Self::CloudChoiceLoading => format!("This task's saved agent settings are not available yet. {PRESERVED}"),
             Self::CloudChoiceIncomplete => format!("Choose an available agent and model for this task. {PRESERVED}"),
-            Self::NoAgents => "No coding agent is available. Install or enable one in Settings → Coding agents.".into(),
+            Self::NoAgents => "No coding agent is available. Install or enable one in Settings → This computer → Local agents.".into(),
             Self::LaunchStarting => format!("This tab is still starting a cloud thread. Check or retry that request before sending another. {PRESERVED}"),
             Self::LaunchInOtherProject => format!("A previous cloud request belongs to another project. Check that computer or retry from its original project before starting different work. {PRESERVED}"),
             Self::CloudModelsUnavailable(Some(notice)) => notice.clone(),
@@ -137,7 +137,7 @@ impl Refusal {
             Self::AccountChanged => "The account or organization changed. Select the cloud destination again.".into(),
             Self::AgentOrModelMissing => format!("Choose a coding agent and model before starting. {PRESERVED}"),
             Self::PlanUnavailable => return tr(cx, msg::native::composer_cloud_plan_unavailable).into(),
-            Self::ConnectionMissing => format!("This agent needs one usable connection. Check its connection in Settings → Coding agents. {PRESERVED}"),
+            Self::ConnectionMissing => format!("This agent needs one usable connection. Check its connection in Settings → This computer → Local agents. {PRESERVED}"),
             Self::LaunchBlocked(reason) => format!("Draft saved · not queued. {reason}"),
         };
         text.into()

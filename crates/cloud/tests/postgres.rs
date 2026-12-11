@@ -1750,13 +1750,11 @@ mod runtime_engine {
     fn engine(path: &std::path::Path, provider: Arc<Provider>) -> EngineCore {
         let registry = Arc::new(HarnessRegistry::new());
         registry.register(provider);
-        EngineCore::assemble_with_identity(
-            path,
+        EngineCore::assemble_with_profile(
+            zuse_engine::EngineProfile::legacy_personal(path, "user-bob"),
             registry,
             HarnessId::Mock,
             None,
-            "workspace-ws-bob",
-            "user-bob",
         )
         .unwrap()
     }
@@ -2098,7 +2096,7 @@ mod runtime_engine {
     ) -> EngineCore {
         let registry = Arc::new(HarnessRegistry::new());
         registry.register(provider);
-        let profile = zuse_engine::EngineProfile::synced(path, "ws-queue", "user-bob");
+        let profile = zuse_engine::EngineProfile::legacy_personal(path, "user-bob");
         let profile = if durable {
             profile.with_durable_command_commits()
         } else {
@@ -3593,7 +3591,7 @@ for line in sys.stdin:
             .enroll(&mut identity, &binding, Some("packaged-guest-boot"))
             .await
             .unwrap();
-        let profile = zuse_engine::EngineProfile::synced(&data, "ws-bob", "user-bob")
+        let profile = zuse_engine::EngineProfile::legacy_personal(&data, "user-bob")
             .with_durable_command_commits();
         let enrollment = authority.prepare_storage(&boot).await.unwrap();
         let mut storage = Storage::prepare(

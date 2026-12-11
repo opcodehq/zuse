@@ -1,8 +1,7 @@
 # Zuse marketing site
 
-The new zuse.sh, built with [Astro](https://astro.build) and deployed to
-Cloudflare Workers with `@astrojs/cloudflare`. It replaces `apps/website`
-page by page; until it does, `apps/website` keeps serving production.
+The zuse.sh marketing site, built with [Astro](https://astro.build) and deployed to
+Cloudflare Workers with `@astrojs/cloudflare`.
 
 Pages are static by default. Routes that need the request, such as
 `/download` (which picks the installer for the visitor's OS and CPU), opt out

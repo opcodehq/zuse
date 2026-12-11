@@ -52,12 +52,22 @@ impl Updater {
             if cancel.is_cancelled() {
                 return;
             }
+            // Never poll with the credential a sleep left expired.
+            if crate::updates::usable_credential(&boot, &cancel)
+                .await
+                .is_none()
+            {
+                return;
+            }
             self.cycle(&authority, &boot, activity.as_ref(), &cancel)
                 .await;
             // Adopt staged bundles at the first boundary before the next poll.
             let deadline = Instant::now() + POLL_INTERVAL;
             while Instant::now() < deadline {
-                if self.harnesses.has_staged() && activity.quiescent() {
+                if self.harnesses.has_staged()
+                    && activity.quiescent()
+                    && boot.borrow().runtime_credential_expires_at > crate::now_ms()
+                {
                     self.adopt(&authority, &boot).await;
                 }
                 tokio::select! {

@@ -587,13 +587,10 @@ impl EngineHandle {
 
         boot.mark("instance_lock");
         let auth = Engine::build_auth(&engine_config).await;
-        let workspace_scope = Engine::initial_workspace_scope(&auth);
-        let initial_profile = Engine::resolve_profile(&engine_config, &auth, workspace_scope)?;
-        let workspace_scope = initial_profile
-            .as_ref()
-            .map_or(workspace_scope, |profile| profile.scope());
-        let profile_is_resolved = initial_profile.is_some();
-        let mut engine_info = Engine::engine_info(&engine_config, workspace_scope)?;
+        // The account's selected workspace (the local one when signed out);
+        // older profile folders move into workspace folders first, once.
+        let profile = Engine::resolve_profile(&engine_config)?;
+        let mut engine_info = Engine::engine_info(&engine_config)?;
         engine_info
             .capabilities
             .push(zuse_engine::runtime_host::CAPABILITY.into());
@@ -640,34 +637,6 @@ impl EngineHandle {
         // owns the data dir from the moment it decided to embed.
         let owned_ipc_port = engine_config.ipc_port;
         let boot_task = tokio::spawn(async move {
-            let profile = match initial_profile {
-                Some(profile) => profile,
-                None => {
-                    let mut auth_state = auth.watch_state();
-                    while !auth_state.borrow().is_signed_in() {
-                        if auth_state.changed().await.is_err() {
-                            state_tx.send_replace(DeferredEngineState::Failed(
-                                "authentication state closed before workspace onboarding".into(),
-                            ));
-                            return;
-                        }
-                    }
-                    match Engine::resolve_profile(&engine_config, &auth, workspace_scope) {
-                        Ok(Some(profile)) => profile,
-                        Ok(None) => {
-                            state_tx.send_replace(DeferredEngineState::Failed(
-                                "workspace onboarding completed without an organization".into(),
-                            ));
-                            return;
-                        }
-                        Err(err) => {
-                            state_tx.send_replace(DeferredEngineState::Failed(err.to_string()));
-                            return;
-                        }
-                    }
-                }
-            };
-
             match Engine::assemble_runtime_with_lock(&engine_config, auth.clone(), profile, lock)
                 .await
             {
@@ -722,18 +691,15 @@ impl EngineHandle {
             connection_revision: 0,
         };
         boot.mark("ipc");
-        // Local, development, and already-resolved synced profiles need no
-        // authentication UI while assembling. Keep the viewport Connecting
-        // until their stores and journals are actually open, and surface a
-        // boot failure through the existing bootstrap error path.
-        if profile_is_resolved && let Err(message) = wait_for_deferred_engine(&mut state_rx).await {
+        // Keep the viewport Connecting until the workspace's stores and
+        // journals are actually open, and surface a boot failure through the
+        // existing bootstrap error path.
+        if let Err(message) = wait_for_deferred_engine(&mut state_rx).await {
             handle.shutdown().await;
             return Err(anyhow::anyhow!(message));
         }
         boot.mark("assembly");
-        if profile_is_resolved {
-            handle.engine_info = query_engine_info(handle.client()).await?;
-        }
+        handle.engine_info = query_engine_info(handle.client()).await?;
         boot.mark("engine_info");
         boot.finish();
         Ok(handle)
@@ -863,6 +829,19 @@ impl EngineHandle {
     pub(crate) fn account_sign_in_params(&self) -> serde_json::Value {
         serde_json::json!({ "browser": self.inner.signs_in_on_this_machine() })
     }
+    /// Starts the account's browser sign-in and returns the secure link to
+    /// open, if the engine gave one.
+    pub(crate) async fn start_account_sign_in(&self) -> Result<Option<String>, String> {
+        let value = self
+            .client()
+            .call_scoped(
+                zuse_rpc::methods::CLOUD_ACCOUNT_SIGN_IN,
+                self.account_sign_in_params(),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(zuse_viewport::onboarding::sign_in_url(&value).map(str::to_owned))
+    }
     pub fn mode(&self) -> EngineMode {
         self.inner.mode()
     }
@@ -970,43 +949,6 @@ fn session_presence(session: &Session, now: DateTime<Utc>) -> (Indicator, u32, u
         running_subagents(Some(session), now),
         zuse_protocol::view::background_work(Some(session), now),
     )
-}
-
-// ---------------------------------------------------------------------------
-// Org gate (pure)
-// ---------------------------------------------------------------------------
-
-/// One org membership row (tolerant local mirror of the engine's ListOrgs
-/// reply — `{orgs: [{id, organizationId, name}]}`).
-#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OrgRow {
-    pub organization_id: String,
-    pub name: String,
-}
-
-/// Parse a ListOrgs reply tolerantly (accepts a bare array too).
-pub fn parse_orgs(value: &serde_json::Value) -> Vec<OrgRow> {
-    let list = value.get("orgs").unwrap_or(value);
-    serde_json::from_value(list.clone()).unwrap_or_default()
-}
-
-/// Workspace names must be non-empty (trimmed) and reasonably short.
-pub fn org_name_valid(name: &str) -> bool {
-    let trimmed = name.trim();
-    !trimmed.is_empty() && trimmed.chars().count() <= 64
-}
-
-/// Memberships sorted by name (case-insensitive), deduped by organization id.
-pub fn sort_memberships(mut orgs: Vec<OrgRow>) -> Vec<OrgRow> {
-    orgs.sort_by(|a, b| {
-        a.name
-            .to_lowercase()
-            .cmp(&b.name.to_lowercase())
-            .then_with(|| a.name.cmp(&b.name))
-    });
-    orgs.dedup_by(|a, b| a.organization_id == b.organization_id);
-    orgs
 }
 
 // ---------------------------------------------------------------------------
@@ -4382,23 +4324,6 @@ impl AppState {
         self.record_desktop_events(events, cx);
     }
 
-    /// The scope the account and sync UI act on. Under the workspace runtime
-    /// host, signing in already moves the foreground to the account's own
-    /// profile (team workspaces store chats on this device, so they report
-    /// `Local`). Treat that as synced so the legacy local-to-synced switch,
-    /// which restarts the daemon, is never offered.
-    pub fn account_workspace_scope(&self) -> Option<WorkspaceScope> {
-        match self.workspace_scope {
-            Some(WorkspaceScope::Local)
-                if self.has_workspace_runtime_host()
-                    && matches!(self.auth, Some(AuthState::SignedIn { .. })) =>
-            {
-                Some(WorkspaceScope::Synced)
-            }
-            scope => scope,
-        }
-    }
-
     pub fn has_workspace_runtime_host(&self) -> bool {
         self.engine().is_some_and(|engine| {
             engine
@@ -6834,7 +6759,7 @@ mod tests {
             !dir.path().join("orgs/dev-org/dev-user").exists(),
             "production boot must not create dev-user data"
         );
-        assert!(dir.path().join("profiles/local").is_dir());
+        assert!(dir.path().join("workspaces/local/local").is_dir());
         handle.shutdown().await;
     }
 

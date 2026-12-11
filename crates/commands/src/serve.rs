@@ -3,7 +3,7 @@ use crate::{cli::ServeArgs, remote};
 use anyhow::Context;
 use serde_json::json;
 use std::path::PathBuf;
-use zuse_engine::{Engine, EngineConfig, EngineProfile, InstanceLock};
+use zuse_engine::{Engine, EngineConfig, InstanceLock};
 use zuse_i18n::{Localizer, messages::cli as m};
 use zuse_protocol::HarnessId;
 use zuse_serve::{BrowserServer, TlsConfig};
@@ -86,16 +86,10 @@ async fn serve(
         workos_client_id: None,
     };
     let auth = Engine::build_auth(&config).await;
-    let profile = Engine::resolve_profile(&config, &auth, Engine::serve_workspace_scope(&auth))?
-        .unwrap_or(EngineProfile::local(&data_dir)?);
+    let profile = Engine::resolve_profile(&config)?;
     let runtime = Engine::assemble_runtime_with_lock(&config, auth.clone(), profile, lock).await?;
-    let host = zuse_engine::runtime_host::NativeRuntimeHost::new_with_scope(
-        config.clone(),
-        auth,
-        runtime,
-        Engine::serve_workspace_scope,
-    )
-    .await?;
+    let host =
+        zuse_engine::runtime_host::NativeRuntimeHost::new(config.clone(), auth, runtime).await?;
     let runtime = host.foreground_runtime().await?;
     let gateway = host.listener_service().await?;
     let _port_record = match IpcPortRecord::publish(&data_dir, ipc_port) {

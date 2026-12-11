@@ -690,18 +690,10 @@ impl Automations {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone()
             {
-                if let Some(mut chat) = self
-                    .inner
+                self.inner
                     .workspace
-                    .chat(&r.view.chat_id)
-                    .map_err(|e| e.to_string())?
-                {
-                    chat.thread_id = Some(thread);
-                    self.inner
-                        .workspace
-                        .import_chat_row(&chat)
-                        .map_err(|e| e.to_string())?;
-                }
+                    .join_thread(&r.view.chat_id, &thread)
+                    .map_err(|e| e.to_string())?;
             }
             self.inner
                 .workspace

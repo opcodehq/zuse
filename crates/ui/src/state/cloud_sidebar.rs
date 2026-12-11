@@ -1113,8 +1113,8 @@ pub(super) fn spawn(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<()
                                         continue;
                                     }
                                     let data = &value["data"];
-                                    let authority_denied = data["code"] == "cloud_event_access_denied"
-                                        || (data["cacheRevoked"] == true && data["type"] != "reset");
+                                    // A closed feed keeps the saved list while it reconnects.
+                                    let authority_denied = data["code"] == "cloud_event_access_denied";
                                     let disconnected = matches!(data["type"].as_str(), Some("error" | "closed"));
                                     if this.update(cx, |state, cx| {
                                         if !scope.matches(state) {
@@ -1345,10 +1345,16 @@ mod tests {
         assert!(rpc.requests().is_empty());
         rpc.reply(ServerFrame {
             id: events,
-            done: true,
+            item: Some(json!({
+                "accountId":"owner",
+                "data":{"type":"closed","cacheRevoked":true}
+            })),
             ..Default::default()
         });
         pump(&runtime, cx);
+        state.read_with(cx, |state, cx| {
+            assert_eq!(state.cloud_sidebar_workspaces(cx).len(), 1);
+        });
         cx.background_executor.advance_clock(Duration::from_secs(2));
         pump(&runtime, cx);
         sidebar_request(&rpc.requests(), methods::CLOUD_PROJECTS, false);

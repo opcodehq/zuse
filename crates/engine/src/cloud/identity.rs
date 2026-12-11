@@ -48,6 +48,17 @@ impl CloudIdentity {
             None => Ok(false),
         }
     }
+    /// False for a profile pinned to a team workspace the person has switched
+    /// away from. Such a profile stays loaded for its running work, but its
+    /// background cloud reads wait until it is selected again.
+    pub fn in_foreground(&self) -> bool {
+        match &self.account {
+            Some(account) => account.pinned_workspace().is_none_or(|pinned| {
+                account.unbound().selected_workspace().as_deref() == Some(pinned)
+            }),
+            None => true,
+        }
+    }
     pub fn workos_enabled(&self) -> bool {
         self.account.is_some()
     }
@@ -194,5 +205,40 @@ mod tests {
         assert_eq!(organization(&state, "member").as_deref(), Some("team"));
         assert_eq!(organization(&state, "other"), None);
         assert_eq!(organization(&AuthState::SignedOut, "member"), None);
+    }
+    #[test]
+    fn a_pinned_workspace_is_background_once_another_is_selected() {
+        let root = tempfile::tempdir().unwrap();
+        let account = crate::account::Account::fixture_signed_in(
+            root.path(),
+            "http://127.0.0.1:1".into(),
+            "alice",
+        );
+        let identity = |account| {
+            CloudIdentity::workspace(Auth::new(crate::auth::AuthConfig::new(
+                "http://127.0.0.1:1",
+                root.path().to_path_buf(),
+            )))
+            .with_account(Some(account))
+        };
+        account
+            .publish_workspace_membership("alice", "org-a", "member-a")
+            .unwrap();
+        let team = identity(account.for_workspace("org-a".into(), "member-a".into()));
+        let personal = identity(account.clone());
+        assert!(team.in_foreground() && personal.in_foreground());
+        account
+            .publish_workspace_membership("alice", "org-b", "member-b")
+            .unwrap();
+        assert!(!team.in_foreground());
+        assert!(personal.in_foreground());
+        account
+            .publish_workspace_selection(
+                "alice",
+                &zuse_protocol::workspace_account::WorkspaceId::LegacyPersonal,
+                None,
+            )
+            .unwrap();
+        assert!(!team.in_foreground());
     }
 }

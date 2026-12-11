@@ -40,6 +40,7 @@ fn same_choice(a: &ChatConfig, b: &ChatConfig) -> bool {
         && a.model_options == b.model_options
         && a.sandbox == b.sandbox
 }
+use connections::ConnectionChoice;
 use connections::ConnectionChoices;
 
 #[derive(Default)]
@@ -790,14 +791,58 @@ impl Pickers {
             agent,
         )
     }
+    /// The connections a new cloud draft for `harness` can run on. Empty
+    /// for an existing cloud chat: the server keeps its bound connection.
+    pub(super) fn cloud_connection_choices(&self, harness: HarnessId) -> Vec<ConnectionChoice> {
+        if self.cloud.task_binding.is_some() {
+            return vec![];
+        }
+        let Some(owner) = self.cloud.owner.as_deref() else {
+            return vec![];
+        };
+        ConnectionChoices::choices(
+            &self.cloud.context,
+            owner,
+            self.cloud.organization.as_deref(),
+            harness,
+        )
+    }
+    /// Run new cloud drafts for `harness` on connection `id`.
+    pub(super) fn choose_cloud_connection(&self, harness: HarnessId, id: &str) -> bool {
+        if self.cloud.task_binding.is_some() {
+            return false;
+        }
+        let Some(owner) = self.cloud.owner.as_deref() else {
+            return false;
+        };
+        self.cloud.connection_choices.borrow_mut().choose(
+            &self.cloud.context,
+            owner,
+            self.cloud.organization.as_deref(),
+            harness,
+            id,
+        )
+    }
+    /// The connection a cloud row runs on: the existing chat's bound one,
+    /// else the row's own (`connection`) or the draft's choice for `harness`.
+    pub(super) fn cloud_connection_in_use(
+        &self,
+        harness: HarnessId,
+        connection: Option<&str>,
+    ) -> Option<String> {
+        match self.cloud.task_binding.as_ref() {
+            Some(binding) => binding.connection_id.clone(),
+            None => connection
+                .map(str::to_owned)
+                .or_else(|| self.cloud_connection_for(harness)),
+        }
+    }
     pub(super) fn cloud_model_runs_on(
         &self,
         harness: HarnessId,
+        connection: Option<&str>,
     ) -> Option<zuse_viewport::model_runs_on::RunsOn> {
-        let connection_id = match self.cloud.task_binding.as_ref() {
-            Some(binding) => binding.connection_id.clone()?,
-            None => self.cloud_connection_for(harness)?,
-        };
+        let connection_id = self.cloud_connection_in_use(harness, connection)?;
         let agent = if harness == HarnessId::ClaudeCode {
             "claude".to_owned()
         } else {

@@ -1451,7 +1451,7 @@ impl Tools {
                 self.plugin_tool(name, args).await
             }
             "device_list" | "device_open" | "device_close" | "device_screenshot"
-            | "device_input" => self.device_tool(name, args).await,
+            | "device_input" | "device_install" => self.device_tool(name, args).await,
             "automation_catalog" | "automation_save" | "automation_run" | "automation_runs"
             | "automation_cancel" | "automation_delete" => self.automation_tool(name, args).await,
             "whoami" => self.whoami().await,

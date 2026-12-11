@@ -26,6 +26,9 @@ pub struct Device {
     pub runtime: String,
     pub booted: bool,
     pub serial: Option<String>,
+    /// A hosted phone (Revyl) rather than a simulator or emulator on the execution host.
+    #[serde(default)]
+    pub cloud: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
