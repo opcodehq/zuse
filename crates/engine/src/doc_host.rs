@@ -639,8 +639,8 @@ pub struct ChatDocHandle {
     /// only executes now (a loaded host, a slow agent) was cancelled by it:
     /// running it would start the stopped work again in a fresh runtime.
     stopped_by: Mutex<Option<String>>,
-    /// An explicit user interrupt freezes automatic queue delivery. The next
-    /// explicit prompt or queue send resumes it; incidental doc/status changes
+    /// An explicit user interrupt or failed turn freezes automatic queue delivery.
+    /// The next explicit prompt or queue send resumes it; incidental doc/status changes
     /// must not turn Cancel into "send the next row".
     queue_paused: AtomicBool,
     queue_changes: watch::Sender<u64>,
@@ -4351,6 +4351,7 @@ impl DocHost {
     ///
     /// - Idle: send the head as the next turn (and loop — the agent is free).
     /// - Turn in flight: hold. The turn-end watcher comes back for it.
+    /// - Failed turn: persist a pause; only an explicit prompt or queue send resumes it.
     ///
     /// One at a time by design: each send changes the status this reads.
     pub async fn drain_queue(&self, handle: &Arc<ChatDocHandle>) {
@@ -4384,6 +4385,23 @@ impl DocHost {
         }
         loop {
             if sessions.execution_admission().is_closed() {
+                return;
+            }
+            // Failure is not a successful turn boundary. Do not let the next
+            // row silently overtake a prompt that never received an answer.
+            // Check under the take lock on EVERY drain (not just the status
+            // watcher), including the next iteration after a fast failed run.
+            // Explicit send-now/steer and fresh prompt paths bypass this drain
+            // and start a new turn before thawing the queue, so Errored does
+            // not permanently prevent deliberate recovery.
+            if sessions
+                .session_status(&handle.chat_id)
+                .is_some_and(|session| session.status == zuse_protocol::SessionStatus::Errored)
+                && handle.doc.read_queue().is_ok_and(|rows| !rows.is_empty())
+            {
+                handle.set_queue_paused(true);
+                handle.publish_queue();
+                self.save_snapshot(handle);
                 return;
             }
             let head = chat_queue::ready(chat_queue::head(&mut DocQueue::new(handle), now_ms()));

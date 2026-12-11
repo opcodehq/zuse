@@ -132,6 +132,11 @@ pub struct ZapperModel {
     pub model_options: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
+/// Threads a new Zapper may run at once: the most the engine allows, so the
+/// limit never decides for it. How many it starts is the Zapper's judgement
+/// (see the guides); a user can still set a lower limit.
+pub const DEFAULT_MAX_CONCURRENT_WORKERS: u32 = 32;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ZapperConfig {

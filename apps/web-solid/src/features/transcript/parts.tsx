@@ -8,7 +8,7 @@ import { Dialog } from "@/ui/primitives";
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { copyText } from "./clipboard";
 import { agentBrand, agentLabel, fileBadgeName, fileIcon, formatElapsed, harnessIcon, harnessName, isImagePath, type AgentIdentity, type MessageAttachment } from "./model";
-import { imageState, loadImage } from "./resources";
+import { blobState, fetchBlob, imageState, loadImage } from "./resources";
 
 type Part<K extends MessagePart["kind"]> = Extract<MessagePart, { kind: K }>;
 
@@ -37,14 +37,51 @@ export function ErrorChip(props: { part: Part<"error"> }) {
   );
 }
 
-/** A passive marker for a question the agent asked; the controls live in the docked panel. */
-export function InputChip(props: { part: Part<"input"> }) {
-  const header = () => (props.part.questions as { header?: string }[])[0]?.header ?? "";
+/** A marker for a question the agent asked; the controls live in the docked panel. Once answered, it opens to the question and the answer. */
+export function InputChip(props: { part: Part<"input">; answerTool?: Part<"tool"> }) {
+  const [open, setOpen] = createSignal(false);
+  const questions = () => props.part.questions as { header?: string; question?: string; options?: string[] }[];
+  const header = () => questions()[0]?.header ?? "";
+  const ref = () => props.answerTool?.outputRef;
+  // The fold keeps only a summary inline; the full answer sits in a blob fetched on first open.
+  const answer = () => {
+    const key = ref();
+    const blob = key ? blobState(key) : undefined;
+    return blob?.status === "ready" ? blob.text.trim() : props.answerTool?.output?.trim();
+  };
+  const toggle = () => {
+    const next = !open();
+    setOpen(next);
+    const key = ref();
+    if (next && key) void fetchBlob(key);
+  };
+  const expandable = () => !!props.part.resolved && (!!props.answerTool || questions().some((q) => q.question));
   return (
-    <div class="t-notice">
-      <span class="t-notice-tile"><Icon name="chat-round-line" size={12} /></span>
-      <span class="t-notice-label">Question</span>
-      <span class="t-notice-value">{props.part.resolved ? header() : "Awaiting your answer…"}</span>
+    <div class="t-notice-box">
+      <div class="t-notice">
+        <span class="t-notice-tile"><Icon name="chat-round-line" size={12} /></span>
+        <span class="t-notice-label">Question</span>
+        <span class="t-notice-value">{props.part.resolved ? header() : "Awaiting your answer…"}</span>
+        <Show when={expandable()}>
+          <button type="button" class="t-notice-action" aria-expanded={open() ? "true" : "false"} onClick={toggle}>
+            {open() ? "Hide" : "Show answer"}
+          </button>
+        </Show>
+      </div>
+      <Show when={open()}>
+        <div class="t-qa">
+          <For each={questions()}>
+            {(q) => (
+              <Show when={q.question}>
+                <div class="t-qa-question">{q.header ? <strong>{q.header}: </strong> : null}{q.question}</div>
+              </Show>
+            )}
+          </For>
+          <Show when={answer()} fallback={<Show when={ref() && blobState(ref()!)?.status === "loading"}><div class="t-qa-question">Loading answer…</div></Show>}>
+            <div class="t-qa-answer">{answer()}</div>
+          </Show>
+        </div>
+      </Show>
     </div>
   );
 }

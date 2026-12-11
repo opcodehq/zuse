@@ -11,11 +11,10 @@ use std::{
 use tokio_util::sync::CancellationToken;
 use zeroize::{Zeroize, Zeroizing};
 use zuse_serve::managed::{Authority, Authorization};
-mod connector;
-pub use connector::start_connector;
 mod install;
 mod orphans;
 mod runtime;
+pub use runtime::start_connector;
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

@@ -231,7 +231,32 @@ async fn capture_frame(
     name: &str,
     cx: &mut gpui::AsyncApp,
 ) -> anyhow::Result<()> {
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        gpui::AnyWindowHandle::from(window).update(cx, |_, w, cx| {
+            w.refresh();
+            let arena = w.draw(cx);
+            w.present_if_needed();
+            arena.clear();
+        })?;
+        pause(cx, 200).await;
+        return cx.update(|_| {
+            let app = objc2_app_kit::NSApplication::sharedApplication(
+                objc2::MainThreadMarker::new().unwrap(),
+            );
+            let window = app
+                .mainWindow()
+                .or_else(|| app.keyWindow())
+                .ok_or_else(|| anyhow::anyhow!("fixture window is not available"))?;
+            let status = std::process::Command::new("/usr/sbin/screencapture")
+                .args(["-x", "-o", "-l", &window.windowNumber().to_string()])
+                .arg(directory.join(format!("{name}.png")))
+                .status()?;
+            anyhow::ensure!(status.success(), "native screenshot capture failed");
+            Ok(())
+        });
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         return gpui::AnyWindowHandle::from(window).update(cx, |_, window, cx| {
             window.draw(cx).clear();

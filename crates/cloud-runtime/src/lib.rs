@@ -3,6 +3,7 @@ pub mod authority;
 pub mod capabilities;
 pub mod cloud_dns;
 pub mod identity;
+pub mod out_of_memory;
 pub mod storage;
 pub use authority::Authority;
 pub use identity::{Identity, IdentityBinding};
@@ -76,10 +77,9 @@ pub mod automations;
 pub mod plugins;
 pub mod project_cache;
 
-#[cfg(feature = "engine")]
-pub mod previews;
-
-pub mod publications;
-
 #[cfg(all(target_os = "linux", feature = "engine"))]
 pub mod preview_startup;
+#[cfg(feature = "engine")]
+pub mod previews;
+#[cfg(feature = "engine")]
+pub mod publications;

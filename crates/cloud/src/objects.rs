@@ -543,7 +543,7 @@ impl Objects for R2 {
                 .all(|segment| !segment.is_empty() && !matches!(*segment, "." | ".."));
         let publication = dirs.len() == 2
             && dirs[0] == "publications"
-            && uuid::Uuid::parse_str(dirs[1]).is_ok_and(|id| id.to_string() == dirs[1]);
+            && crate::runtime::publications::canonical_id(dirs[1]);
         if !(workspace || publication) || !last.is_empty() {
             return Err(ApiError::unavailable("cloud_object_purge_scope_invalid"));
         }
@@ -641,8 +641,8 @@ impl Objects for R2 {
                 && parts[0] == "publications"
                 && parts[2] == "versions"
                 && [parts[1], parts[3]]
-                    .iter()
-                    .all(|part| uuid::Uuid::parse_str(part).is_ok_and(|id| id.to_string() == *part))
+                    .into_iter()
+                    .all(crate::runtime::publications::canonical_id)
                 && parts[4]
                     .parse::<usize>()
                     .is_ok_and(|index| index < 128 && index.to_string() == parts[4])

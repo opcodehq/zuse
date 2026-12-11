@@ -2,8 +2,9 @@
 //! of guides, purpose) reaches a coordinator conversation once: as the
 //! harness's system prompt where the harness takes one, otherwise as the
 //! conversation's first turn. No turn carries the full state: the first one
-//! summarizes the board in a few lines, later ones carry the message plus
-//! what changed since the previous turn, and the coordinator reads more with
+//! summarizes the board in a few lines, later ones carry the message, what
+//! changed since the previous turn, open work and open owner requests, so
+//! compaction can't lose them. The coordinator reads more with
 //! zapper_issue. The brief rides again only when it changes, and a fresh
 //! conversation (a new coordinator chat) starts over. What was sent is kept
 //! per coordinator chat, so a restart never loses it.
@@ -76,6 +77,18 @@ struct IssueLine {
     title: String,
     status: String,
     owner: String,
+}
+
+/// A bounded structured-state preview; full fields remain in zapper_issue.
+fn board_excerpt(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}… [full details: zapper_issue]", &text[..end])
 }
 
 impl IssueLine {
@@ -204,7 +217,7 @@ fn list(lines: Vec<String>) -> String {
     let mut out: String = lines
         .into_iter()
         .take(MAX_LINES)
-        .map(|l| format!("- {l}\n"))
+        .map(|l| format!("- {}\n", board_excerpt(&l, 640)))
         .collect();
     if more > 0 {
         out.push_str(&format!("- {more} more: zapper_issue {{zapperId}}\n"));
@@ -215,20 +228,27 @@ fn list(lines: Vec<String>) -> String {
 /// The first turn's few lines about the board: open issues and decisions,
 /// counts and file versions. The rest is a zapper_issue read away.
 fn summary(zapper: &Zapper, board: &Board, others: usize) -> String {
-    let open: Vec<_> = zapper
+    let mut open: Vec<_> = zapper
         .issues
         .iter()
         .filter(|i| !i.details.status.terminal())
         .collect();
-    let mut lines: Vec<String> = open
+    open.sort_by_key(|issue| match issue.details.status {
+        ZapperIssueStatus::NeedsYou => 0,
+        ZapperIssueStatus::Blocked => 1,
+        ZapperIssueStatus::InProgress => 2,
+        ZapperIssueStatus::InReview => 3,
+        ZapperIssueStatus::Todo => 4,
+        _ => 5,
+    });
+    let mut lines: Vec<String> = board
+        .decisions
         .iter()
-        .filter_map(|i| board.issues.get(&i.id).map(|l| l.render(&i.id, None)))
+        .map(|(id, q)| format!("Decision {id} open: {}", board_excerpt(q, 320)))
         .collect();
     lines.extend(
-        board
-            .decisions
-            .iter()
-            .map(|(id, q)| format!("Decision {id} open: {q}")),
+        open.iter()
+            .filter_map(|i| board.issues.get(&i.id).map(|l| l.render(&i.id, None))),
     );
     let stopped = board.workers.values().filter(|h| h.is_some()).count();
     let files = board
@@ -316,6 +336,7 @@ fn brief(zapper: &Zapper, files: &[ZapperFile]) -> String {
 }
 
 /// Builds the turn for `message`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn compose(
     zapper: &Zapper,
     harness: HarnessId,
@@ -323,6 +344,7 @@ pub(super) fn compose(
     holds: &BTreeMap<String, String>,
     files: &[ZapperFile],
     others: usize,
+    open_requests: &str,
     message: &str,
 ) -> Turn {
     let brief = brief(zapper, files);
@@ -375,9 +397,18 @@ pub(super) fn compose(
             }
         }
     }
+    if previous.is_some() {
+        // Compaction can drop earlier turns, so later turns restate open work.
+        prompt.push_str("\n\n## Current work\n");
+        prompt.push_str(&summary(zapper, &board, others));
+        if !hook {
+            prompt.push_str("\nYour brief, AGENTS.md and purpose came in your first turn; if they are no longer in your context, read them with zapper_files.");
+        }
+    }
     if let Some(notes) = notes.filter(|_| notes_changed) {
         prompt.push_str(&notes_section(notes));
     }
+    prompt.push_str(open_requests);
     prompt.push_str("\n\n## User message\n");
     prompt.push_str(message);
     Turn {
@@ -401,6 +432,21 @@ impl Zappers {
         harness: HarnessId,
         request: &mut zuse_protocol::RunRequest,
     ) -> Result<()> {
+        let _admission = self
+            .inner
+            .admission
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Zapper admission unavailable"))?;
+        // The caller may have loaded the Zapper before a concurrent command.
+        let zapper = self.get(&zapper.id)?;
+        ensure!(
+            zapper.status == ZapperStatus::Active,
+            "resume the Zapper before sending work"
+        );
+        ensure!(
+            zapper.coordinator_chat_id == chat,
+            "coordinator conversation changed; open the current conversation"
+        );
         let (files, others) = self.turn_files(&zapper.id)?;
         let (holds, previous) = {
             let db = self
@@ -423,12 +469,13 @@ impl Zappers {
             (holds, previous.and_then(|l| serde_json::from_str(&l).ok()))
         };
         let turn = compose(
-            zapper,
+            &zapper,
             harness,
             previous.as_ref(),
             &holds,
             &files,
             others,
+            &self.open_requests(&zapper.id)?,
             &request.prompt,
         );
         if turn.system_prompt.is_some() {
@@ -540,5 +587,91 @@ mod tests {
         assert_eq!(first.prompt.matches("<notes>").count(), 1);
         assert_eq!(first.prompt.matches("</notes>").count(), 1);
         assert!(after.starts_with("\n\n## User message"), "{after}");
+    }
+    #[test]
+    fn later_turns_restate_current_work_and_open_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Zappers::open(dir.path(), "local").unwrap();
+        create(&store, "release");
+        let chat = store.get("release").unwrap().coordinator_chat_id;
+        store
+            .capture_request(&chat, "m1", "Keep the public API stable")
+            .unwrap();
+        let first = turn(&store, HarnessId::Codex, "Keep the public API stable");
+        assert!(!first.prompt.contains("## Current work"));
+        assert!(first.prompt.contains("## Open requests\n1 owner request"));
+        let later = turn(&store, HarnessId::Codex, "Anything new?");
+        let (before, message) = later.prompt.rsplit_once("## User message\n").unwrap();
+        assert_eq!(message, "Anything new?");
+        assert!(before.contains("## Current work"));
+        assert!(before.contains("Keep the public API stable"));
+        assert!(before.contains("read them with zapper_files"));
+        let id = store.events("release").unwrap()[0].id.clone();
+        store.acknowledge("release", &[id]).unwrap();
+        assert!(
+            !turn(&store, HarnessId::Codex, "And now?")
+                .prompt
+                .contains("## Open requests")
+        );
+    }
+    #[test]
+    fn a_stale_turn_cannot_start_after_pause_or_fresh_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Zappers::open(dir.path(), "local").unwrap();
+        create(&store, "release");
+        let stale = store.get("release").unwrap();
+        store
+            .command(command(
+                "release",
+                "pause",
+                ZapperAction::SetStatus {
+                    status: ZapperStatus::Paused,
+                },
+            ))
+            .unwrap();
+        let mut input = request("Continue");
+        assert!(
+            store
+                .prepare_coordinator_turn(
+                    &stale,
+                    &stale.coordinator_chat_id,
+                    HarnessId::Codex,
+                    &mut input
+                )
+                .is_err()
+        );
+        store
+            .command(command(
+                "release",
+                "resume",
+                ZapperAction::SetStatus {
+                    status: ZapperStatus::Active,
+                },
+            ))
+            .unwrap();
+        store
+            .command(command("release", "fresh", ZapperAction::FreshConversation))
+            .unwrap();
+        assert!(
+            store
+                .prepare_coordinator_turn(
+                    &stale,
+                    &stale.coordinator_chat_id,
+                    HarnessId::Codex,
+                    &mut input
+                )
+                .is_err()
+        );
+        assert!(
+            store
+                .prepare_request(&stale.coordinator_chat_id, HarnessId::Codex, &mut input)
+                .is_err()
+        );
+        let current = turn(&store, HarnessId::Codex, "Continue current work");
+        assert!(
+            current
+                .prompt
+                .ends_with("## User message\nContinue current work")
+        );
     }
 }

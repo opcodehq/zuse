@@ -121,6 +121,113 @@ async fn authentication_failure_requires_reauthorization_instead_of_account_fall
     ));
     assert_eq!(*host.calls.lock().unwrap(), vec!["a"]);
 }
+struct TransientFailure {
+    calls: AtomicUsize,
+    code: &'static str,
+    status: Option<u16>,
+    emit: bool,
+    recover: bool,
+    cancel: bool,
+}
+#[async_trait]
+impl BrokerHost for TransientFailure {
+    async fn connections(&self, _: &ModelInput) -> Result<Vec<Connection>, Error> {
+        Ok(vec![Connection {
+            id: "a".into(),
+            authorized: true,
+            preferred: true,
+        }])
+    }
+    async fn request(&self, _: &str, input: ModelInput) -> Result<ModelOutput, Error> {
+        let call = self.calls.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(input.retry_index, call as u32);
+        if self.recover && call > 0 {
+            return Ok(ModelOutput {
+                messages: vec![],
+                calls: vec![],
+                text: "recovered".into(),
+                usage: Usage::default(),
+            });
+        }
+        if self.emit {
+            (input.text)("partial".into());
+        }
+        if self.cancel {
+            input.cancel.cancel();
+        }
+        Err(Error::Model {
+            code: self.code.into(),
+            status: self.status,
+        })
+    }
+    fn switched(&self, _: &str, _: Option<&str>, _: &str) {}
+}
+fn failing_host(code: &'static str, status: Option<u16>) -> TransientFailure {
+    TransientFailure {
+        calls: AtomicUsize::new(0),
+        code,
+        status,
+        emit: false,
+        recover: false,
+        cancel: false,
+    }
+}
+#[tokio::test]
+async fn transient_errors_have_bounded_budgeted_retries() {
+    for (code, status, expected) in [
+        ("http_500", Some(500), 3),
+        ("http_502", Some(502), 3),
+        ("http_503", Some(503), 3),
+        ("http_504", Some(504), 3),
+        ("server_error", Some(503), 3),
+        ("model_connection_failed", None, 3),
+        ("model_headers_timeout", None, 3),
+        ("model_stream_timeout", None, 3),
+        ("stream_interrupted", None, 3),
+        ("provider_stream_error", None, 1),
+        ("http_429", Some(429), 1),
+        ("http_400", Some(400), 1),
+    ] {
+        let host = Arc::new(failing_host(code, status));
+        let budget = Arc::new(Budget(AtomicUsize::new(0)));
+        let result = AccountBroker::new(host.clone())
+            .request(input(budget.clone()))
+            .await;
+        assert!(
+            matches!(result, Err(Error::Model {code: ref actual, status: actual_status}) if actual == code && actual_status == status)
+        );
+        assert_eq!(host.calls.load(Ordering::Relaxed), expected, "{code}");
+        assert_eq!(budget.0.load(Ordering::Relaxed), expected - 1);
+    }
+}
+#[tokio::test]
+async fn retry_recovers_but_never_replays_partial_output_or_cancellation() {
+    let mut recovering = failing_host("http_504", Some(504));
+    recovering.recover = true;
+    let host = Arc::new(recovering);
+    assert_eq!(
+        AccountBroker::new(host.clone())
+            .request(input(Arc::new(Budget(AtomicUsize::new(0)))))
+            .await
+            .unwrap()
+            .text,
+        "recovered"
+    );
+    assert_eq!(host.calls.load(Ordering::Relaxed), 2);
+    for cancel in [false, true] {
+        let mut failure = failing_host("http_504", Some(504));
+        failure.emit = !cancel;
+        failure.cancel = cancel;
+        let host = Arc::new(failure);
+        assert!(
+            AccountBroker::new(host.clone())
+                .request(input(Arc::new(Budget(AtomicUsize::new(0)))))
+                .await
+                .is_err()
+        );
+        assert_eq!(host.calls.load(Ordering::Relaxed), 1);
+    }
+}
 #[test]
 fn portable_history_removes_account_bound_metadata_and_preserves_tool_outcomes() {
     let message:Message=serde_json::from_value(json!({"role":"assistant","providerOptions":{"openai":{"id":"private-a"}},"content":[{"type":"reasoning","text":"private"},{"type":"text","text":"answer","providerOptions":{"openai":{"id":"private-b"}}}]})).unwrap();
