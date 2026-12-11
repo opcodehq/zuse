@@ -533,9 +533,13 @@ impl WorkspaceView {
         cx.subscribe(
             &repository_panel,
             |this, _, _: &cloud_repositories::UsePersonal, cx| {
-                this.settings = false;
-                this.team_card
-                    .update(cx, |card, cx| card.select_personal(cx));
+                // Stay on setup if the switch could not start yet.
+                if this
+                    .team_card
+                    .update(cx, |card, cx| card.select_personal(cx))
+                {
+                    this.settings = false;
+                }
                 cx.notify();
             },
         )

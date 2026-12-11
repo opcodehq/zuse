@@ -241,7 +241,10 @@ impl Onboarding {
                 .filter(|s| !self.skipped.contains(s))
                 .unwrap_or(Step::Start)
         });
-        if !progress.subscribed && step > Step::Plan {
+        // GitHub comes before the plan, and the plan before the rest.
+        if !progress.subscribed && step >= Step::Plan && !progress.github {
+            Step::Repositories
+        } else if !progress.subscribed && step > Step::Plan {
             Step::Plan
         } else {
             step
@@ -559,6 +562,16 @@ impl RepositoryPanel {
         cx.notify();
     }
 
+    /// Leaves an abandoned checkout: stops watching for the plan so another
+    /// one can be chosen. A payment finished later still arrives with the
+    /// next entitlement read.
+    pub(super) fn cancel_plan_checkout(&mut self, cx: &mut Context<Self>) {
+        self.plan_checkout_open = false;
+        self.plan_checkout_url = None;
+        self.plan_poll = None;
+        cx.notify();
+    }
+
     pub(super) fn receive_plan_checkout(
         &mut self,
         result: Result<Value, String>,
@@ -575,6 +588,7 @@ impl RepositoryPanel {
             (_, Some(url)) => {
                 cx.open_url(&url);
                 self.plan_checkout_open = true;
+                self.plan_checkout_url = Some(url);
                 self.schedule_plan_poll(cx);
             }
             (Ok(value), None) if value["data"]["trialConverted"] == true => {
@@ -602,6 +616,7 @@ impl RepositoryPanel {
                 this.plan_poll = None;
                 if this.cloud_subscribed() {
                     this.plan_checkout_open = false;
+                    this.plan_checkout_url = None;
                     this.onboarding_update(cx, |o, p| o.advance(p));
                     return;
                 }
@@ -775,14 +790,8 @@ impl RepositoryPanel {
             Step::Start => ("Finish setup", true),
             Step::Setup if unsaved => ("Save and continue", true),
             Step::Repositories if !progress.subscribed => ("Continue", progress.github),
-            Step::Plan if !done => (
-                if self.plan_checkout_open {
-                    "Waiting for payment…"
-                } else {
-                    "Continue to checkout"
-                },
-                !self.plan_checkout_open,
-            ),
+            Step::Plan if !done && self.plan_checkout_open => ("Reopen checkout", true),
+            Step::Plan if !done => ("Continue to checkout", true),
             _ => ("Continue", done || current.optional()),
         };
         let mut actions = row().gap(px(4.)).items_center();
@@ -790,6 +799,12 @@ impl RepositoryPanel {
             actions = actions.child(kit::quiet_button("onboarding-back", "Back").on_click(
                 cx.listener(|this, _, _, cx| this.onboarding_update(cx, |o, p| o.back(p))),
             ));
+        }
+        if current == Step::Plan && !done && self.plan_checkout_open {
+            actions = actions.child(
+                kit::quiet_button("onboarding-cancel-checkout", "Choose another plan")
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel_plan_checkout(cx))),
+            );
         }
         if current.skippable() && !done && progress.subscribed {
             actions = actions.child(
@@ -824,7 +839,10 @@ impl RepositoryPanel {
                             this.onboarding_update(cx, |o, p| o.advance(p));
                         }
                         Step::Plan if !this.onboarding_progress().done(Step::Plan) => {
-                            this.start_plan_checkout(cx);
+                            match this.plan_checkout_url.clone() {
+                                Some(url) if this.plan_checkout_open => cx.open_url(&url),
+                                _ => this.start_plan_checkout(cx),
+                            }
                         }
                         Step::Repositories => {
                             // The image starts building now, in the background.
@@ -1068,6 +1086,23 @@ mod tests {
 
         progress.subscribed = true;
         assert_eq!(jumped.current(&progress), Step::Agents);
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_plan_waits_for_github_even_when_picked_from_the_checklist() {
+        let mut progress = Progress {
+            github: false,
+            ..Progress::default()
+        };
+        let mut flow = Onboarding::default();
+        flow.go(Step::Plan);
+        assert_eq!(flow.current(&progress), Step::Repositories);
+        flow.go(Step::Agents);
+        assert_eq!(flow.current(&progress), Step::Repositories);
+
+        progress.github = true;
+        flow.go(Step::Plan);
+        assert_eq!(flow.current(&progress), Step::Plan);
     }
 
     #[::core::prelude::v1::test]

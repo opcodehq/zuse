@@ -193,6 +193,20 @@ impl Shell {
         cx.notify();
     }
 
+    /// The setup page (Cloud overview: connect GitHub, then choose a plan)
+    /// stays open for a team workspace that has no plan yet, even though
+    /// the Cloud computer pages are otherwise for subscribers only.
+    pub(super) fn workspace_setup_reachable(
+        &self,
+        section: SettingsSection,
+        access: CloudAccess,
+    ) -> bool {
+        section == SettingsSection::Cloud
+            && self.team_workspace_foreground
+            && access.signed_in()
+            && section.offered_by_build()
+    }
+
     /// A team workspace without a plan is not usable yet: every page but
     /// Settings waits behind its setup (connect GitHub, then pay), or the
     /// person goes back to Personal.
@@ -200,12 +214,16 @@ impl Shell {
         &mut self,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let access = self.state.read(cx).cloud_access();
+        // Until the plan is known the team stays gated: a failed first read
+        // must not expose its chats while it retries.
         if !self.team_workspace_foreground
             || matches!(self.route, Route::Settings(_))
-            || self.state.read(cx).cloud_access() != CloudAccess::SignedIn
+            || !matches!(access, CloudAccess::SignedIn | CloudAccess::Checking)
         {
             return None;
         }
+        let checking = access == CloudAccess::Checking;
         let card = self.workspace_card.clone()?;
         let (name, can_set_up) = {
             let card = card.read(cx);
@@ -216,7 +234,10 @@ impl Shell {
             )
         };
         let theme = Theme::of(cx).clone();
-        let detail = if can_set_up {
+        let can_set_up = can_set_up && !checking;
+        let detail = if checking {
+            "Checking this workspace's plan…"
+        } else if can_set_up {
             "Connect GitHub and choose a plan, then your team can start. Members are free."
         } else {
             "An owner or admin needs to choose a plan before anyone can work here."
@@ -239,7 +260,11 @@ impl Shell {
                                 .text_size(crate::typography::text_lg())
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(theme.text_strong)
-                                .child(SharedString::from(format!("Finish setting up {name}"))),
+                                .child(SharedString::from(if checking {
+                                    name.to_string()
+                                } else {
+                                    format!("Finish setting up {name}")
+                                })),
                         )
                         .child(
                             div()
@@ -274,7 +299,8 @@ impl Shell {
                                     .id("workspace-setup-personal")
                                     .on_click(
                                         move |_, _, cx| {
-                                            personal.update(cx, |card, cx| card.select_personal(cx))
+                                            personal
+                                                .update(cx, |card, cx| card.select_personal(cx));
                                         },
                                     ),
                                 ),

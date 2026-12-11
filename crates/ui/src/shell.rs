@@ -7448,7 +7448,12 @@ impl Shell {
         // Plugins or Remote access in a local-only build; the Cloud computer
         // group without a subscription) lands on Billing or General instead
         // of an unreachable tab.
-        let section = section.reopenable(self.state.read(cx).cloud_access());
+        let access = self.state.read(cx).cloud_access();
+        let section = if self.workspace_setup_reachable(section, access) {
+            section
+        } else {
+            section.reopenable(access)
+        };
         self.command_palette = None;
         if section == SettingsSection::Devices {
             if let Some(page) = &self.devices_page {

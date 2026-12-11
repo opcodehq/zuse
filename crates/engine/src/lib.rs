@@ -1361,6 +1361,16 @@ impl Engine {
                 ));
             }
         }
+        Self::resolve_unselected_profile(config, auth, scope)
+    }
+
+    /// The profile for `scope` when no team workspace is selected: what the
+    /// app opens as Personal.
+    pub fn resolve_unselected_profile(
+        config: &EngineConfig,
+        auth: &Auth,
+        scope: WorkspaceScope,
+    ) -> Result<Option<EngineProfile>, EngineError> {
         match scope {
             WorkspaceScope::Local => EngineProfile::local(&config.data_dir).map(Some),
             WorkspaceScope::Development => {

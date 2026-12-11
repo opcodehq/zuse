@@ -482,16 +482,14 @@ impl NativeRuntimeHost {
             .user
             .map(|user| user.id)
             .ok_or_else(|| RpcError::Failed("Sign in to continue.".into()))?;
-        self.account
-            .clear_workspace_selection(&user)
-            .map_err(|e| RpcError::Failed(e.to_string()))?;
         // Personal is whatever this build boots into without a workspace
         // selected: the development profile on dev builds, else the local one.
-        let profile = Engine::resolve_profile(&self.config, &self.auth, (self.scope)(&self.auth))
-            .map_err(|e| RpcError::Failed(format!("Could not open Personal: {e}")))?
-            .map(Ok)
-            .unwrap_or_else(|| EngineProfile::local(&self.config.data_dir))
-            .map_err(|e| RpcError::Failed(format!("Could not open Personal: {e}")))?;
+        let profile =
+            Engine::resolve_unselected_profile(&self.config, &self.auth, (self.scope)(&self.auth))
+                .map_err(|e| RpcError::Failed(format!("Could not open Personal: {e}")))?
+                .map(Ok)
+                .unwrap_or_else(|| EngineProfile::local(&self.config.data_dir))
+                .map_err(|e| RpcError::Failed(format!("Could not open Personal: {e}")))?;
         let key = profile.store_root().to_string_lossy().into_owned();
         self.discard_revoked_graph(&key).await;
         if !self.profiles.lock().await.contains_key(&key) {
@@ -509,6 +507,11 @@ impl NativeRuntimeHost {
             self.profiles.lock().await.insert(key.clone(), profile);
             self.install_profile_services(&key).await;
         }
+        // Clear the saved selection only once Personal is ready, so a failed
+        // switch leaves the current workspace selected and usable.
+        self.account
+            .clear_workspace_selection(&user)
+            .map_err(|e| RpcError::Failed(e.to_string()))?;
         let mut foreground = self.foreground.lock().await;
         if let Some(grant) = self.bindings.lock().await.get_mut(&foreground.binding) {
             grant.created = std::time::Instant::now();

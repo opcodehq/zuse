@@ -159,6 +159,8 @@ pub struct RepositoryPanel {
     plan_offer: &'static str,
     /// Checkout is open in the browser; the plan is being watched for.
     plan_checkout_open: bool,
+    /// The open checkout's link, so an abandoned tab can be reopened.
+    plan_checkout_url: Option<String>,
     plan_poll: Option<Task<()>>,
     page: CloudPage,
 }
@@ -238,6 +240,7 @@ impl RepositoryPanel {
             plan_summary: None,
             plan_offer: zuse_protocol::cloud_billing::plans::CLOUD_OFFER,
             plan_checkout_open: false,
+            plan_checkout_url: None,
             plan_poll: None,
             page: CloudPage::All,
         }
@@ -290,6 +293,7 @@ impl RepositoryPanel {
         self.plan_read = false;
         self.plan_summary = None;
         self.plan_checkout_open = false;
+        self.plan_checkout_url = None;
         self.plan_poll = None;
         self.owner = owner;
         self.loaded = false;

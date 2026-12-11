@@ -351,6 +351,7 @@ impl TeamCard {
                     .gap(px(8.))
                     .rounded(px(6.))
                     .cursor_pointer()
+                    .when(state.switcher_index == 0, |row| row.bg(s::frame_bg()))
                     .hover(|row| row.bg(s::frame_bg()))
                     .child(avatar("personal", "Personal", 24.))
                     .child(
@@ -370,7 +371,9 @@ impl TeamCard {
                         )
                     }))
                     .on_click(move |_, _, cx| {
-                        personal_entity.update(cx, |view, cx| view.select_personal(cx))
+                        personal_entity.update(cx, |view, cx| {
+                            view.select_personal(cx);
+                        });
                     }),
             );
         }
@@ -384,7 +387,7 @@ impl TeamCard {
             let entity = view.clone();
             let key_entity = view.clone();
             let key_id = id.clone();
-            let highlighted = state.switcher_index == index;
+            let highlighted = state.switcher_index == index + state.personal_offset();
             menu = menu.child(
                 div()
                     .id(("workspace-menu-choice", index))
