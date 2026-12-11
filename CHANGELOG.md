@@ -19,6 +19,7 @@
 
 ### Fixed
 
+- Phones connect to your computer again over Wi-Fi and Tailscale. Since team workspaces, the computer refused every request and attachment from the iPhone and Android apps. Existing app versions work once the computer is updated.
 - Desktop: the agent-updates card draws above the conversation again instead of underneath it, so chat bubbles, dividers and the scroll rail no longer show through it and it no longer looks faded.
 - Desktop: Claude `MultiEdit` and `NotebookEdit` calls show as edits of their file, with a diff for MultiEdit, instead of a generic tool row.
 - Desktop: clicking a subagent in a cloud chat (its spawn chip or the composer's background-work tray) opens its conversation in the right pane again, read from the cloud computer.

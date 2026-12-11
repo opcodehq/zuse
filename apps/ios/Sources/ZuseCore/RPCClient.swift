@@ -35,6 +35,9 @@ public actor RPCClient {
   private var readinessTimer: Task<Void, Never>?
   /// How the computer described itself when this connection opened.
   public private(set) var engineInfo: JSONValue = .null
+  /// The workspace this connection acts in, when the computer names one. Computers from before
+  /// team workspaces name none, and requests then go out exactly as they always did.
+  private var profileBinding: String?
   /// The computer's chats, projects and running work, each kept current while connected.
   public private(set) lazy var chats = LiveList("WatchChats", key: "id", rpc: self)
   public private(set) lazy var spaces = LiveList("WatchSpaces", key: "id", rpc: self)
@@ -204,6 +207,7 @@ public actor RPCClient {
       if canonical {
         let info = try await call("EngineInfo")
         engineInfo = info
+        profileBinding = Self.profileBinding(in: info)
         if let accountIdentity, info["deviceId"].string != accountIdentity {
           throw ClientError("Computer identity changed.")
         }
@@ -220,6 +224,13 @@ public actor RPCClient {
       close(error: error)
       throw error
     }
+  }
+
+  private static func profileBinding(in info: JSONValue) -> String? {
+    let prefix = "workspace-runtime-binding:"
+    return info["capabilities"].array.compactMap(\.string)
+      .first { $0.hasPrefix(prefix) }
+      .map { String($0.dropFirst(prefix.count)) }
   }
 
   public func call(_ method: String, _ payload: [String: JSONValue] = [:]) async throws -> JSONValue
@@ -296,10 +307,12 @@ public actor RPCClient {
         await self?.expire(id)
       }
     }
+    var params = payload
+    if let profileBinding { params["_zuseProfile"] = .string(profileBinding) }
     let frame: JSONValue =
       canonical
       ? .object([
-        "id": .number(Double(id) ?? 0), "method": .string(method), "params": .object(payload),
+        "id": .number(Double(id) ?? 0), "method": .string(method), "params": .object(params),
       ])
       : .object([
         "_tag": .string("Request"), "id": .string(id), "tag": .string(method),
@@ -350,6 +363,13 @@ public actor RPCClient {
       let id = String(number)
       guard let continuation = pending[id] else { return }
       if let error = fields["err"] {
+        // The computer opened another workspace. Nothing is sent again there: the owner
+        // reconnects, which reads the new workspace's lists and binding.
+        if profileBinding != nil,
+          error.string == "Workspace changed. Reopen this workspace before continuing."
+        {
+          throw ClientError("The computer switched workspaces. Reconnecting.")
+        }
         fail(id, error: ClientError(error.string ?? "Request failed"))
       } else if let value = fields["ok"] {
         pending.removeValue(forKey: id)
