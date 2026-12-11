@@ -29,9 +29,13 @@ struct Callbacks {
     allow: AtomicBool,
     approvals: AtomicUsize,
     plans: Mutex<Vec<Vec<PlanStep>>>,
+    images: Mutex<std::collections::BTreeMap<String, Image>>,
 }
 #[async_trait]
 impl NativeCallbacks for Callbacks {
+    fn attached_image(&self, path: &str) -> Option<Image> {
+        self.images.lock().unwrap().get(path).cloned()
+    }
     fn approvals(&self) -> bool {
         true
     }
@@ -136,6 +140,91 @@ impl Fixture {
         value(self.call("read_file", json!({"path":path})).await.unwrap())
     }
 }
+#[tokio::test]
+async fn image_attachments_use_exact_immutable_capabilities_without_widening_file_access() {
+    let callbacks = Arc::new(Callbacks::default());
+    let fixture = Fixture::new(Some(callbacks.clone())).await;
+    let uploaded = fixture.root.path().join("uploaded.png");
+    let private = fixture.root.path().join("private.png");
+    std::fs::write(&uploaded, b"original attachment").unwrap();
+    std::fs::write(&private, b"private replacement").unwrap();
+    let path = uploaded.to_string_lossy().into_owned();
+    assert!(
+        fixture
+            .call("read_image", json!({"path":path}))
+            .await
+            .is_err()
+    );
+    callbacks.images.lock().unwrap().insert(
+        path.clone(),
+        Image {
+            media_type: "image/png".into(),
+            data: "aW1tdXRhYmxlIHNuYXBzaG90".into(),
+        },
+    );
+    // Replacing the registered path with a symlink must not read its target.
+    std::fs::remove_file(&uploaded).unwrap();
+    symlink(&private, &uploaded).unwrap();
+    let mut read_only = context("root");
+    read_only.read_only = true;
+    read_only.permission_mode = PermissionMode::Plan;
+    let output = fixture
+        .tools
+        .execute("read_image", json!({"path":path}), read_only)
+        .await
+        .unwrap();
+    let ToolOutput::Content { value, .. } = output else {
+        panic!("Expected image");
+    };
+    assert_eq!(value[0].media_type, "image/png");
+    assert_eq!(value[0].data.data, "aW1tdXRhYmxlIHNuYXBzaG90");
+    assert_eq!(callbacks.approvals.load(Ordering::SeqCst), 0);
+    assert!(
+        fixture
+            .call("read_file", json!({"path":path}))
+            .await
+            .is_err()
+    );
+    assert!(
+        fixture
+            .call("read_image", json!({"path":private}))
+            .await
+            .is_err()
+    );
+    // Neither a checkout symlink nor another outside alias inherits authority.
+    symlink(&private, fixture.checkout.join("escape.png")).unwrap();
+    assert!(
+        fixture
+            .call("read_image", json!({"path":"escape.png"}))
+            .await
+            .is_err()
+    );
+    let alias = fixture.root.path().join("alias.png");
+    symlink(&uploaded, &alias).unwrap();
+    assert!(
+        fixture
+            .call("read_image", json!({"path":alias}))
+            .await
+            .is_err()
+    );
+    // Sensitive-path approval is still enforced before returning a capability.
+    let sensitive = fixture.root.path().join("credentials.png");
+    callbacks.images.lock().unwrap().insert(
+        sensitive.to_string_lossy().into_owned(),
+        Image {
+            media_type: "image/png".into(),
+            data: "c2Vuc2l0aXZl".into(),
+        },
+    );
+    assert!(
+        fixture
+            .call("read_image", json!({"path":sensitive}))
+            .await
+            .is_err()
+    );
+    assert_eq!(callbacks.approvals.load(Ordering::SeqCst), 1);
+}
+
 #[tokio::test]
 async fn file_edits_require_fresh_hashes_and_commit_all_replacements_together() {
     let fixture = Fixture::new(None).await;

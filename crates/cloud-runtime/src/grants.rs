@@ -250,6 +250,44 @@ fn token_file_secrets(credential: &Credential) -> Vec<Zeroizing<String>> {
     .map(|s| Zeroizing::new(s.to_owned()))
     .collect()
 }
+/// Pause before the single grant retry: long enough for a refresh another
+/// request holds to finish its first step, short enough to stay inside a turn.
+const GRANT_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
+/// A short, loggable code for a grant failure. Grant errors are fixed codes;
+/// anything else is logged generically so no payload text can reach a log.
+fn failure_code(error: &anyhow::Error) -> String {
+    if let Some(failure) = error.downcast_ref::<crate::authority::Failure>() {
+        return failure.code.to_owned();
+    }
+    let text = error.to_string();
+    if !text.is_empty()
+        && text.len() <= 64
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+    {
+        text
+    } else {
+        "provider_grant_failed".into()
+    }
+}
+/// Record why a grant failed, then hand back the provider's generic
+/// "reconnecting" error the harness shows. Code only, never the payload.
+#[cfg(feature = "engine")]
+pub(crate) fn reconnecting(
+    provider: CloudAuthProvider,
+    step: &'static str,
+) -> impl FnOnce(anyhow::Error) -> zuse_providers::HarnessError {
+    move |error| {
+        tracing::warn!(
+            provider = provider.id(),
+            step,
+            code = failure_code(&error),
+            "Provider credential unavailable"
+        );
+        zuse_providers::HarnessError::Protocol(provider.reconnecting().into())
+    }
+}
 struct State {
     cached: Option<Credential>,
     connection: Option<(String, i64)>,
@@ -341,11 +379,37 @@ impl ProviderBroker {
     pub async fn credential(&self) -> Result<Credential> {
         self.resolve_credential(false, None).await
     }
+    /// One grant, retried once after a transient failure (the API was
+    /// unreachable, answered 5xx or 429). A refresh the server could not start
+    /// answers "reconnecting" and succeeds a moment later; without the retry
+    /// the whole turn failed. A server that answered has finished that request
+    /// (its receipt is closed), so the retry uses a new request id; after an
+    /// unreachable API it keeps the id, which the server dedupes.
     pub(crate) async fn resolve_credential(
         &self,
         unauthorized: bool,
         previous: Option<&str>,
     ) -> Result<Credential> {
+        let error = match self.resolve_once(unauthorized, previous).await {
+            Ok(credential) => return Ok(credential),
+            Err(error) => error,
+        };
+        let failure = error.downcast_ref::<crate::authority::Failure>();
+        if !failure.is_some_and(|f| f.retryable) {
+            return Err(error);
+        }
+        tracing::warn!(
+            provider = self.provider.id(),
+            code = failure_code(&error),
+            "Provider grant failed; retrying once"
+        );
+        if failure.is_some_and(|f| f.code != "runtime_authority_unreachable") {
+            self.state.lock().await.request = None;
+        }
+        tokio::time::sleep(GRANT_RETRY_DELAY).await;
+        self.resolve_once(unauthorized, previous).await
+    }
+    async fn resolve_once(&self, unauthorized: bool, previous: Option<&str>) -> Result<Credential> {
         let observed = self.revision.load(Ordering::Acquire);
         let mut state = self.state.lock().await;
         let boot = self.bootstrap.borrow().clone();
@@ -479,9 +543,9 @@ impl zuse_providers::credentials::CredentialResolver for ProviderBroker {
         zuse_providers::credentials::ChildEnvironment,
         zuse_providers::HarnessError,
     > {
-        self.resume_credential().await.map_err(|_| {
-            zuse_providers::HarnessError::Protocol(self.provider.reconnecting().into())
-        })?;
+        self.resume_credential()
+            .await
+            .map_err(reconnecting(self.provider, "before_turn"))?;
         zuse_providers::credentials::CredentialResolver::environment(self).await
     }
     async fn environment(
@@ -490,9 +554,10 @@ impl zuse_providers::credentials::CredentialResolver for ProviderBroker {
         zuse_providers::credentials::ChildEnvironment,
         zuse_providers::HarnessError,
     > {
-        let credential = self.child_credential(false, None).await.map_err(|_| {
-            zuse_providers::HarnessError::Protocol(self.provider.reconnecting().into())
-        })?;
+        let credential = self
+            .child_credential(false, None)
+            .await
+            .map_err(reconnecting(self.provider, "environment"))?;
         if self.provider != CloudAuthProvider::Claude || credential.method == "custom" {
             return Err(zuse_providers::HarnessError::Protocol(
                 "provider_grant_adapter_required".into(),
@@ -524,9 +589,10 @@ impl zuse_providers::codex::auth::CredentialResolver for ProviderBroker {
         zuse_providers::credentials::ChildEnvironment,
         zuse_providers::HarnessError,
     > {
-        let credential = self.child_credential(false, None).await.map_err(|_| {
-            zuse_providers::HarnessError::Protocol("codex-auth-reconnecting".into())
-        })?;
+        let credential = self
+            .child_credential(false, None)
+            .await
+            .map_err(reconnecting(CloudAuthProvider::Codex, "environment"))?;
         Ok(match credential.proxy_base_url {
             Some(base) => zuse_providers::credentials::ChildEnvironment::empty()
                 .and("OPENAI_BASE_URL", Zeroizing::new(base)),
@@ -537,9 +603,9 @@ impl zuse_providers::codex::auth::CredentialResolver for ProviderBroker {
         &self,
     ) -> std::result::Result<zuse_providers::codex::auth::Credential, zuse_providers::HarnessError>
     {
-        self.resume_credential().await.map_err(|_| {
-            zuse_providers::HarnessError::Protocol("codex-auth-reconnecting".into())
-        })?;
+        self.resume_credential()
+            .await
+            .map_err(reconnecting(CloudAuthProvider::Codex, "before_turn"))?;
         zuse_providers::codex::auth::CredentialResolver::resolve(self, false, None).await
     }
     async fn resolve(
@@ -556,7 +622,7 @@ impl zuse_providers::codex::auth::CredentialResolver for ProviderBroker {
         let credential = self
             .child_credential(unauthorized, previous_account)
             .await
-            .map_err(|_| error())?;
+            .map_err(reconnecting(CloudAuthProvider::Codex, "resolve"))?;
         match (credential.method.as_str(), credential.kind.as_str()) {
             ("api-key" | "proxy", "api-key") => Ok(Codex::ApiKey(credential.secret)),
             ("subscription", "oauth-token") => Ok(Codex::ChatGpt {
@@ -659,6 +725,71 @@ mod tests {
                 .open(CloudAuthProvider::Codex, "request", &sealed, 3_550_000)
                 .is_err()
         );
+    }
+    /// A grant that fails once with a 503 (the server could not start the
+    /// refresh) is retried once with a new request id; the turn starts.
+    #[tokio::test]
+    async fn a_transient_grant_failure_is_retried_once_before_the_turn_fails() {
+        use axum::{Json, Router, http::StatusCode, response::IntoResponse, routing::post};
+        use serde_json::json;
+        let requests = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = requests.clone();
+        let app = Router::new().route(
+            "/v1/cloud/workspaces/workspace-original/runtime/providers/codex/grant",
+            post(move |Json(body): Json<serde_json::Value>| {
+                let seen = seen.clone();
+                async move {
+                    let id = body["requestId"].as_str().unwrap().to_owned();
+                    let mut seen = seen.lock().await;
+                    seen.push(id.clone());
+                    if seen.len() == 1 {
+                        return (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            Json(json!({"error":"codex-auth-reconnecting"})),
+                        )
+                            .into_response();
+                    }
+                    let sealed = seal(&recipient(), &id, now_ms(), "account-a");
+                    Json(serde_json::to_value(sealed).unwrap()).into_response()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let boot: CloudRuntimeBootstrap = serde_json::from_value(json!({"workspaceId":"workspace-original","zuseAccountId":"user-original","chatId":"chat","initialSessionId":"session","runtimeCredential":"synthetic-runtime","runtimeGeneration":2,"gatewayEpoch":1,"runtimeCredentialExpiresAt":9999999999999i64,"gatewayUrl":"wss://test.invalid","gatewayProtocol":"test","sealedTranscriptKey":"synthetic"})).unwrap();
+        let (_updates, receiver) = watch::channel(boot);
+        let broker = ProviderBroker::new(
+            recipient(),
+            CloudAuthProvider::Codex,
+            Authority::new(&origin).unwrap(),
+            receiver,
+        );
+        #[cfg(feature = "engine")]
+        {
+            let credential =
+                zuse_providers::codex::auth::CredentialResolver::before_turn(broker.as_ref())
+                    .await
+                    .unwrap();
+            assert!(matches!(
+                credential,
+                zuse_providers::codex::auth::Credential::ChatGpt { .. }
+            ));
+        }
+        #[cfg(not(feature = "engine"))]
+        {
+            broker.resume_credential().await.unwrap();
+            broker.credential().await.unwrap();
+        }
+        let requests = requests.lock().await;
+        assert_eq!(requests.len(), 2, "one failure, one retry, then the cache");
+        assert_ne!(
+            requests[0], requests[1],
+            "the server answered, so the retry is a new request"
+        );
+        server.abort();
     }
     #[tokio::test]
     async fn stable_guest_proxy_rotates_upstream_credentials_and_fences_revocation() {

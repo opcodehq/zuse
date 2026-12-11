@@ -16,8 +16,16 @@ use hyper_util::rt::TokioIo;
 use std::{convert::Infallible, sync::Arc};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
+use zuse_protocol::PreviewService;
 
 type Body = UnsyncBoxBody<Bytes, hyper::Error>;
+/// Apps a cloud preview may expose: never privileged ports, Zuse's own
+/// listeners or this process.
+pub fn cloud_eligible(service: &PreviewService) -> bool {
+    service.port >= 1024
+        && !matches!(service.port, 7331 | 27665 | 27666 | 27667)
+        && service.pid != std::process::id()
+}
 fn tunnel_slot() -> anyhow::Result<tokio::sync::SemaphorePermit<'static>> {
     static TUNNELS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(128);
     Ok(TUNNELS.try_acquire()?)
@@ -75,6 +83,33 @@ impl Router {
                 .boxed_unsync(),
         ))
     }
+    /// The one app this cloud ingress serves, while its link and the caller's
+    /// Access session last.
+    fn cloud_target(
+        &self,
+        id: &str,
+        authority: &hyper::http::uri::Authority,
+        headers: &HeaderMap,
+    ) -> anyhow::Result<(PreviewService, tokio::time::Instant)> {
+        let service = self
+            .catalog
+            .local_route(id)
+            .ok_or_else(|| anyhow::anyhow!("Cloud preview is not running"))?
+            .service;
+        anyhow::ensure!(cloud_eligible(&service), "cloud preview target is reserved");
+        let (url, access) = self
+            .catalog
+            .cloud_link(id)
+            .ok_or_else(|| anyhow::anyhow!("Cloud preview authorization expired"))?;
+        anyhow::ensure!(
+            reqwest::Url::parse(&url)?.host_str() == Some(authority.host())
+                && authority.port_u16().unwrap_or(443) == 443,
+            "incorrect cloud preview hostname"
+        );
+        let expires = cloud_authorization(headers, &access)?;
+        self.catalog.record_cloud_activity(id);
+        Ok((service, expires))
+    }
     async fn request(
         &self,
         mut request: Request<Incoming>,
@@ -94,52 +129,25 @@ impl Router {
             .and_then(|h| h.to_str().ok())
             .ok_or_else(|| anyhow::anyhow!("missing preview hostname"))?
             .to_ascii_lowercase();
-        let authority: hyper::http::uri::Authority = host.parse()?;
         anyhow::ensure!(!host.contains('@'), "invalid preview hostname");
-        let (service, scheme) =
-            if let Some(id) = cloud_service {
-                let service = self
-                    .catalog
-                    .local_route(id)
-                    .ok_or_else(|| anyhow::anyhow!("Cloud preview is not running"))?
-                    .service;
-                anyhow::ensure!(
-                    service.port >= 1024
-                        && !matches!(service.port, 7331 | 27665 | 27666 | 27667)
-                        && service.pid != std::process::id(),
-                    "cloud preview target is reserved"
-                );
-                let url = service
-                    .url
-                    .as_deref()
-                    .ok_or_else(|| anyhow::anyhow!("Cloud preview authorization expired"))?;
-                let origin = reqwest::Url::parse(url)?;
-                anyhow::ensure!(
-                    origin.scheme() == "https"
-                        && origin.host_str() == Some(authority.host())
-                        && authority.port_u16().unwrap_or(443) == 443,
-                    "incorrect cloud preview hostname"
-                );
-                (service, "https")
-            } else {
+        let authority: hyper::http::uri::Authority = host.parse()?;
+        let (service, scheme, expires) = match cloud_service {
+            Some(id) => {
+                let (service, expires) = self.cloud_target(id, &authority, request.headers())?;
+                (service, "https", Some(expires))
+            }
+            None => {
                 anyhow::ensure!(
                     authority.port_u16().unwrap_or(80) == self.catalog.snapshot().proxy_port,
                     "incorrect preview proxy port"
                 );
-                (self.catalog.by_hostname(authority.host()).ok_or_else(|| anyhow::anyhow!(
-                "This preview is not running. Start the project's dev server and try again."
-            ))?, "http")
-            };
-        let expires = if let Some(id) = cloud_service {
-            let access = self
-                .catalog
-                .cloud_access(id)
-                .ok_or_else(|| anyhow::anyhow!("Cloud preview access is not ready"))?;
-            let deadline = cloud_authorization(request.headers(), &access)?;
-            self.catalog.record_cloud_activity(id);
-            Some(deadline)
-        } else {
-            None
+                let service = self.catalog.by_hostname(authority.host()).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "This preview is not running. Start the project's dev server and try again."
+                    )
+                })?;
+                (service, "http", None)
+            }
         };
         let upgrade = request
             .headers()
@@ -150,10 +158,16 @@ impl Router {
         let browser_upgrade = upgrade.then(|| hyper::upgrade::on(&mut request));
         let upstream_host = format!("localhost:{}", service.port);
         let preview_origin = format!("{scheme}://{host}");
-        // Keep Origin and X-Forwarded-Host together for app CSRF checks.
-        // Cloud apps receive a loopback Host so dev-server host allowlists work.
+        // Preserve the browser's origin and authority together. In particular,
+        // Next.js Server Actions compare Origin with X-Forwarded-Host; rewriting
+        // only Origin to the ephemeral backend would reject valid submissions.
+        // Cloud apps receive a loopback Host so dev-server allowlists accept it.
         strip_hop_headers(request.headers_mut(), upgrade);
-        request.headers_mut().insert(
+        if cloud_service.is_some() {
+            strip_access_headers(request.headers_mut());
+        }
+        let headers = request.headers_mut();
+        headers.insert(
             header::HOST,
             HeaderValue::from_str(if cloud_service.is_some() {
                 &upstream_host
@@ -161,17 +175,10 @@ impl Router {
                 &host
             })?,
         );
-        request
-            .headers_mut()
-            .insert("x-forwarded-host", HeaderValue::from_str(&host)?);
-        request
-            .headers_mut()
-            .insert("x-forwarded-proto", HeaderValue::from_static(scheme));
-        if cloud_service.is_some() {
-            strip_access_headers(request.headers_mut());
-        }
+        headers.insert("x-forwarded-host", HeaderValue::from_str(&host)?);
+        headers.insert("x-forwarded-proto", HeaderValue::from_static(scheme));
         // Never pass client-supplied proxy credentials to a project server.
-        request.headers_mut().remove(header::PROXY_AUTHORIZATION);
+        headers.remove(header::PROXY_AUTHORIZATION);
         let stream = self.open(&service.device_id, &service.id, upgrade).await?;
         let (mut sender, connection) =
             hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
@@ -399,9 +406,7 @@ fn strip_access_headers(headers: &mut HeaderMap) {
         .cloned()
         .collect();
     for name in names {
-        if name.as_str() != "x-forwarded-host" && name.as_str() != "x-forwarded-proto" {
-            headers.remove(name);
-        }
+        headers.remove(name);
     }
     let cookies: Vec<_> = headers
         .get_all(header::COOKIE)

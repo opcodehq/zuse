@@ -47,13 +47,11 @@ pub mod mailbox;
 mod object_writes;
 mod orchestration_creation;
 pub mod preparation;
-pub mod preview_controls;
 pub mod previews;
 mod project_preparation;
 pub mod provider;
 pub mod provider_reconciliation;
-mod publication_routes;
-mod publications;
+pub mod publications;
 pub mod recovery;
 pub mod recreation;
 pub mod repair;
@@ -149,7 +147,7 @@ pub struct RuntimeControl {
     preview_cache: std::sync::Mutex<std::collections::HashMap<String, previews::Cached>>,
     pub(crate) staging_candidate: Option<Arc<crate::managed_bases::candidate::StagingBasePin>>,
     scope_authority: std::sync::OnceLock<Arc<scope::ScopeAuthority>>,
-    pub(crate) pool: PgPool,
+    pool: PgPool,
     admission_batch_schema: tokio::sync::OnceCell<bool>,
     /// Set once the attachment release schema is seen; never cached as absent.
     asset_release_schema: std::sync::atomic::AtomicBool,
@@ -169,8 +167,8 @@ pub struct RuntimeControl {
     grant_issuer: Option<Arc<dyn grants::GrantIssuer>>,
     authority: Option<Arc<crate::connections::ConnectionControl>>,
     transcript_objects: Option<Arc<dyn crate::objects::Objects>>,
-    pub(crate) publications: Option<crate::publications::Config>,
-    pub(crate) publication_verifications: tokio::sync::Semaphore,
+    pub(crate) publications: Option<publications::Config>,
+    publication_verifications: tokio::sync::Semaphore,
     recovery_enabled: bool,
     recovery_workspaces: Vec<String>,
     object_writes: Arc<tokio::sync::Semaphore>,
@@ -275,7 +273,7 @@ impl RuntimeControl {
         let mut control = Self::from_pool(pool, config.master, config.signer);
         control.preview_provider = crate::tunnels::previews::PreviewProvider::from_env()?;
         control.transcript_objects = crate::objects::R2::from_env()?;
-        control.publications = crate::publications::Config::from_env()?;
+        control.publications = publications::Config::from_env()?;
         control.runtime_releases = runtime_updates::RuntimeReleaseConfig::from_env()?;
         control.harness_bundles = harness_updates::HarnessBundleConfig::from_env()?;
         control.idle_ms = config.idle_ms;
@@ -1541,7 +1539,7 @@ impl RuntimeControl {
         // rows serialize renewal with fence changes (which update those rows and
         // delete the lease) exactly like the former exclusive transaction, while
         // concurrent renewals no longer exclude each other.
-        let (valid, leased): (bool, bool) = sqlx::query_as(GATEWAY_LEASE_SQL)
+        let (valid, leased, paused): (bool, bool, bool) = sqlx::query_as(GATEWAY_LEASE_SQL)
             .bind(id)
             .bind(token)
             .bind(GATEWAY_LEASE_MS)
@@ -1549,6 +1547,10 @@ impl RuntimeControl {
             .bind(fence.1)
             .fetch_one(&self.pool)
             .await?;
+        if !valid && paused {
+            // The computer paused or went to sleep; nothing about it changed.
+            return Err(ApiError::unauthorized(GATEWAY_PAUSED));
+        }
         if !valid {
             return Err(ApiError::unauthorized("workspace_runtime_fenced"));
         }
@@ -1709,6 +1711,12 @@ enum WorkspaceLock {
 /// Gateway lease renewal: the fence and state checks of `locked_workspace` and
 /// `blocked`, then the lease upsert, in one statement. A JSON generation or
 /// epoch that is not an integer reads as absent, as `Value::as_i64` does.
+/// The third column tells a pause or sleep (same generation, desired state
+/// `paused`) apart from a real fence change, only so the gateway can say so.
+/// Lease refusal for a paused computer. Only the gateway's renewal loop sees
+/// it (to close sockets as paused); a new upgrade still gets
+/// `workspace_runtime_fenced`, so runtimes and clients behave as before.
+pub(crate) const GATEWAY_PAUSED: &str = "workspace_runtime_paused";
 const GATEWAY_LEASE_SQL: &str = "WITH owner AS MATERIALIZED (SELECT generation FROM zuse_rust_control_owners WHERE resource_kind='workspace' AND resource_id=$1 AND backend='rust' FOR SHARE), \
 workspace AS MATERIALIZED (SELECT w.state, w.desired_state, w.request_config, \
   CASE WHEN jsonb_typeof(w.request_config->'runtimeGeneration')='number' AND (w.request_config->>'runtimeGeneration') ~ '^-?[0-9]{1,18}$' THEN (w.request_config->>'runtimeGeneration')::bigint ELSE 1 END AS generation \
@@ -1721,7 +1729,8 @@ valid AS MATERIALIZED (SELECT 1 FROM owner o, fenced w WHERE o.generation=w.gene
 lease AS (INSERT INTO zuse_rust_gateway_leases (workspace_id,owner_token,expires_at) SELECT $1,$2,(extract(epoch from clock_timestamp())*1000)::bigint+$3 FROM valid \
   ON CONFLICT (workspace_id) DO UPDATE SET owner_token=EXCLUDED.owner_token,expires_at=EXCLUDED.expires_at \
   WHERE zuse_rust_gateway_leases.expires_at<=(extract(epoch from clock_timestamp())*1000)::bigint OR zuse_rust_gateway_leases.owner_token=$2 RETURNING 1) \
-SELECT EXISTS(SELECT 1 FROM valid), EXISTS(SELECT 1 FROM lease)";
+SELECT EXISTS(SELECT 1 FROM valid), EXISTS(SELECT 1 FROM lease), \
+  EXISTS(SELECT 1 FROM owner o, fenced w WHERE o.generation=w.generation AND w.generation=$4 AND w.epoch=$5 AND w.desired_state='paused')";
 
 async fn locked_workspace(
     tx: &mut Transaction<'_, Postgres>,
@@ -1829,6 +1838,50 @@ pub(super) fn log_fence(site: &'static str, id: &str, row: &Value, credential: &
     } else {
         tracing::warn!(workspace = %id, site, reason, generation, state, runtime_state, "Cloud runtime fenced");
     }
+}
+impl RuntimeControl {
+    fn preview_provider(&self) -> Result<&crate::tunnels::previews::PreviewProvider, ApiError> {
+        self.preview_provider
+            .as_ref()
+            .ok_or_else(|| ApiError::unavailable("cloud_previews_disabled"))
+    }
+    /// A ready runtime's own workspace row, locked, for previews and publishing.
+    async fn runtime_workspace(
+        &self,
+        id: &str,
+        credential: &str,
+        activity: bool,
+    ) -> Result<(Transaction<'static, Postgres>, Value), ApiError> {
+        let now = chrono::Utc::now().timestamp_millis();
+        self.runtime_scope_access(id, credential, now).await?;
+        let mut tx = self.pool.begin().await?;
+        let (row, _, _) = locked_workspace(&mut tx, id).await?;
+        authenticate(&row, credential, now)?;
+        if activity {
+            self.record_activity_tx(&mut tx, &row, now, false).await?;
+        }
+        Ok((tx, row))
+    }
+}
+/// Also fences a runtime whose generation, gateway epoch or storage is unknown.
+fn authenticate(row: &Value, credential: &str, now: i64) -> Result<(), ApiError> {
+    mailbox::runtime_auth(row, credential, now)?;
+    let config = &row["request_config"];
+    if blocked(row)
+        || row["desired_state"] != "ready"
+        || config["runtimeGeneration"]
+            .as_i64()
+            .is_none_or(|value| value <= 0)
+        || config["gatewayEpoch"]
+            .as_i64()
+            .is_none_or(|value| value <= 0)
+        || config["rustRuntimeStorage"]["storageIncarnationId"]
+            .as_str()
+            .is_none_or(|value| value.is_empty() || value.len() > 128)
+    {
+        return Err(ApiError::unauthorized("workspace_runtime_fenced"));
+    }
+    Ok(())
 }
 fn required<'a>(row: &'a Value, key: &str) -> Result<&'a str, ApiError> {
     row[key].as_str().ok_or_else(rejected)
