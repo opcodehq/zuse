@@ -1,8 +1,12 @@
-//! The conversation in front of the chat area: a local chat, a cloud
-//! conversation, the new-chat canvas, or a new cloud chat still being
-//! created. Every navigation goes through [`Shell::show_front`], the one
-//! writer of the local selection, the cloud view and what the shell listens
-//! to on it, the active chat and its panel key, and the history entry.
+//! The conversation in front of the chat area: a chat on this computer, a
+//! chat on another computer (a remote conversation, see
+//! `remote_conversation`), a cloud conversation, the new-chat canvas, or a
+//! new cloud chat still being created. Every navigation goes through
+//! [`Shell::show_front`], the one writer of the selection, the cloud view and
+//! what the shell listens to on it, the active chat and its panel key, and
+//! the history entry. Another computer's conversation is put in front first
+//! with [`ChatSurface::show_remote`]; `Chat` and `Canvas` then act on the
+//! computer in front, and only that computer streams a chat.
 use super::cloud_conversation::{CloudConversation, CloudConversationEvent};
 use super::*;
 use crate::state::CloudTarget;
@@ -14,23 +18,40 @@ pub(super) enum Front {
     /// The canvas of a new cloud chat still being created. The caller puts
     /// back its project, device and space.
     Launch,
-    /// A local chat, recorded in history.
-    Local(String),
+    /// A chat on the computer in front, recorded in history.
+    Chat(String),
     /// A cloud conversation.
     Cloud(Entity<CloudConversation>),
 }
 
-/// The cloud conversation in front, with the shell's subscriptions to it.
+/// The conversation hosted elsewhere that is in front: a cloud
+/// conversation (with the shell's subscriptions to it) or another
+/// computer's remote conversation (by its computer's key). Neither: this
+/// computer's own chat or canvas.
 #[derive(Default)]
 pub(super) struct FrontConversation {
     cloud: Option<Entity<CloudConversation>>,
     events: Option<Subscription>,
     transcript: Option<Subscription>,
+    remote: Option<String>,
 }
 
 impl FrontConversation {
+    pub(super) fn remote_conversation(key: String) -> Self {
+        Self {
+            remote: Some(key),
+            ..Self::default()
+        }
+    }
     pub(super) fn cloud(&self) -> Option<&Entity<CloudConversation>> {
         self.cloud.as_ref()
+    }
+    /// The key of the computer whose remote conversation is in front.
+    pub(super) fn remote(&self) -> Option<&str> {
+        self.remote.as_deref()
+    }
+    pub(super) fn set_remote(&mut self, key: String) {
+        self.remote = Some(key);
     }
     /// Whether the shell listens to the cloud view in front.
     #[cfg(test)]
@@ -54,33 +75,40 @@ impl ChatSurface {
     ///
     /// | to | cloud view | local selection | active chat | history |
     /// |---|---|---|---|---|
-    /// | `Local(id)` | none | `id` | follows the selection | `id` |
+    /// | `Chat(id)` | none | `id` | follows the selection | `id` |
     /// | `Canvas` | none | none | follows the selection | canvas |
     /// | `Launch` | none | none | cleared | unchanged |
     /// | `Cloud(view)` | `view`, listened to | none | its session, panels restored | unchanged |
+    ///
+    /// A cloud conversation runs through this computer, so it brings this
+    /// computer's conversation back in front first. `Chat` and `Canvas` act
+    /// on the computer in front: a remote conversation stays in front.
     pub(super) fn show_front(&mut self, front: Front, cx: &mut Context<Self>) {
-        // This computer's own chat, canvas or cloud chat takes the main pane
-        // from another computer's.
+        if matches!(front, Front::Cloud(_) | Front::Launch) {
+            self.show_local(cx);
+        }
+        let remote = self.chat.front.remote.clone();
         let history = match &front {
-            Front::Local(id) => Some(NavEntry::Chat(id.clone())),
+            Front::Chat(id) => Some(self.nav_entry(id)),
             Front::Canvas => Some(NavEntry::Chat(String::new())),
             Front::Launch | Front::Cloud(_) => None,
         };
-        self.defer_root(cx, move |shell, _| {
-            if shell.sidebar_owner.is_none() && shell.computers.focus().is_some() {
-                shell.computers.set_focus(None);
-            }
-            if let Some(entry) = history {
-                shell.nav.push(entry);
-            }
-        });
+        if let Some(entry) = history {
+            self.defer_root(cx, move |shell, _| shell.nav.push(entry));
+        }
         let selection = match front {
-            Front::Local(id) => {
-                self.chat.front = FrontConversation::default();
+            Front::Chat(id) => {
+                self.chat.front = FrontConversation {
+                    remote,
+                    ..FrontConversation::default()
+                };
                 Some(id)
             }
             Front::Canvas => {
-                self.chat.front = FrontConversation::default();
+                self.chat.front = FrontConversation {
+                    remote,
+                    ..FrontConversation::default()
+                };
                 None
             }
             Front::Launch => {
@@ -106,10 +134,18 @@ impl ChatSurface {
         };
         // Notified even when the selection stays (a cloud conversation
         // leaving for the canvas), so the active chat follows it.
-        self.state.update(cx, |state, cx| {
-            state.select_chat(selection, cx);
-            cx.notify();
-        });
+        self.source().select_chat(selection, cx);
+    }
+
+    /// The history entry for chat `id` on the computer in front (the canvas
+    /// for an empty id).
+    pub(super) fn nav_entry(&self, id: &str) -> NavEntry {
+        match self.chat.front.remote() {
+            Some(computer) if !id.is_empty() => {
+                NavEntry::ComputerChat(crate::computers::ChatRef::new(computer, id))
+            }
+            _ => NavEntry::Chat(id.to_owned()),
+        }
     }
 
     /// The account changed under the cloud conversation in front: it goes
@@ -117,38 +153,41 @@ impl ChatSurface {
     pub(super) fn drop_cloud_front(&mut self) {
         if self.chat.front.cloud.is_some() {
             self.chat.active_chat.clear();
+            self.chat.front = FrontConversation::default();
         }
-        self.chat.front = FrontConversation::default();
     }
 
     /// Whether the new-chat canvas is in front (no chat is).
     pub(super) fn canvas_in_front(&self, cx: &App) -> bool {
-        self.chat.front.cloud().is_none() && self.state.read(cx).selected_chat.is_none()
+        self.chat.front.cloud().is_none() && self.source().read(cx).selected_chat.is_none()
     }
 
     /// Cloud conversations keep their selected session in task state, not the
     /// navigation controller. Both kinds need the same chat chrome.
     pub(super) fn has_conversation(&self, cx: &App) -> bool {
-        self.chat.front.cloud().is_some() || self.state.read(cx).selected_chat_row().is_some()
+        self.chat.front.cloud().is_some() || self.source().read(cx).selected_chat_row().is_some()
     }
 
-    /// Focus and commands follow the displayed conversation, while navigation
-    /// keeps its original controller composer and drafts.
+    /// Focus and commands follow the displayed conversation: a cloud
+    /// conversation's composer, another computer's remote conversation's,
+    /// or this computer's.
     pub(super) fn conversation_composer(&self, cx: &App) -> Entity<Composer> {
         self.chat
             .front
             .cloud()
             .map(|view| view.read(cx).composer.clone())
-            .unwrap_or_else(|| self.chat.composer.clone())
+            .unwrap_or_else(|| self.chat.composer().clone())
     }
 
-    /// Task tools never inherit the local controller's execution target.
+    /// Task tools never inherit the local controller's execution target: a
+    /// cloud conversation's state, another computer's data source, or this
+    /// computer's state.
     pub(super) fn conversation_state(&self, cx: &App) -> Entity<AppState> {
         self.chat
             .front
             .cloud()
             .map(|view| view.read(cx).state.clone())
-            .unwrap_or_else(|| self.state.clone())
+            .unwrap_or_else(|| self.source().client(cx))
     }
 
     /// Conversation tabs share their thread's panels and surface tabs: a
@@ -156,11 +195,11 @@ impl ChatSurface {
     /// new-chat canvas keeps its own per-space layout.
     pub(super) fn panel_key(&self, cx: &App) -> String {
         let raw = if self.chat.active_chat.is_empty() {
-            crate::state::canvas_panel_key(self.state.read(cx).selected_space.as_deref())
+            crate::state::canvas_panel_key(self.source().read(cx).selected_space.as_deref())
         } else if let Some(view) = self.chat.front.cloud() {
             cloud_panel_key(&view.read(cx).target)
         } else {
-            self.state
+            self.source()
                 .read(cx)
                 .chats
                 .iter()
@@ -187,7 +226,7 @@ impl ChatSurface {
             return;
         }
         let first = {
-            let state = self.state.read(cx);
+            let state = self.source().read(cx);
             if !state.chats_synced || state.selected_chat.is_some() || state.auto_selected {
                 return;
             }
@@ -198,8 +237,7 @@ impl ChatSurface {
         };
         if let Some(first) = first {
             self.focus_composer(cx);
-            self.state
-                .update(cx, |s, cx| s.select_chat(Some(first), cx));
+            self.source().select_chat(Some(first), cx);
         }
     }
 
@@ -227,7 +265,7 @@ impl ChatSurface {
         // zuse's `/` route redirected into the last-used chat, leaving no
         // dead Back target. Walking history lands here too, but the
         // destination already equals `current()`, so the push dedups.
-        let entry = NavEntry::Chat(self.chat.active_chat.clone());
+        let entry = self.nav_entry(&self.chat.active_chat);
         self.defer_root(cx, move |shell, _| {
             if matches!(shell.route, Route::Chat) {
                 if shell.nav.len() == 1 && *shell.nav.current() == NavEntry::Chat(String::new()) {
@@ -255,7 +293,7 @@ impl ChatSurface {
         let panels = self.chat.panels.get(&key);
         self.chat.right_pane_expanded =
             !self.chat.active_chat.is_empty() && panels.changes_open && panels.right_expanded;
-        if let Some(panel) = self.chat.terminal.clone() {
+        if let Some(panel) = self.chat.terminal().cloned() {
             panel.update(cx, |panel, cx| panel.set_open(panels.terminal_open, cx));
         }
         if panels.changes_open
@@ -334,7 +372,7 @@ impl ChatSurface {
                 }
                 CloudConversationEvent::RefreshOpenTargets => this.refresh_open_targets(cx),
                 CloudConversationEvent::OpenLocalChat(chat_id) => {
-                    this.show_front(Front::Local(chat_id.clone()), cx)
+                    this.show_front(Front::Chat(chat_id.clone()), cx)
                 }
                 CloudConversationEvent::OpenSubagent {
                     chat_id,

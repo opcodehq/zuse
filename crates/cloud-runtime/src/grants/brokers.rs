@@ -10,6 +10,7 @@ fn provider(harness: HarnessId) -> Option<CloudAuthProvider> {
         HarnessId::ClaudeCode => Some(CloudAuthProvider::Claude),
         HarnessId::Codex => Some(CloudAuthProvider::Codex),
         HarnessId::Grok => Some(CloudAuthProvider::Grok),
+        HarnessId::Antigravity => Some(CloudAuthProvider::Antigravity),
         _ => None,
     }
 }

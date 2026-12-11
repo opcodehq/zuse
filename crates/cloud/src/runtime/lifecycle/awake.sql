@@ -5,7 +5,9 @@
 -- one still sees it. $1 account filter, $3 now, $4 optional workspace.
 --
 -- quiet_since: the latest user activity, command write, lifecycle admission or
--- launch request. hold:
+-- launch request, or the last progress of live background work, capped at
+-- the end of its maximum stretch (background_work.rs; /*BG_MAX*/ is that
+-- maximum). hold:
 --   NULL                  the backstop may sleep it once quiet long enough
 --   live-turn             a turn is running (an early launch turn may run
 --                         during setup) and its runtime renewed its
@@ -24,7 +26,8 @@
 -- nothing else; it sleeps shortly after its last activity rather than a full
 -- quiet bound later. NULL otherwise.
 SELECT w.workspace_id,
-  GREATEST(w.last_activity_at, COALESCE(e.updated_at,0), COALESCE(l.created_at,0), COALESCE(i.created_at,0))::bigint AS quiet_since,
+  GREATEST(w.last_activity_at, COALESCE(e.updated_at,0), COALESCE(l.created_at,0), COALESCE(i.created_at,0),
+    COALESCE(CASE WHEN COALESCE((w.request_config#>>'{rustBackgroundWork,tasks}')::bigint,0)>0 THEN LEAST(COALESCE((w.request_config#>>'{rustBackgroundWork,progressAt}')::bigint,0),COALESCE((w.request_config#>>'{rustBackgroundWork,since}')::bigint,0)+/*BG_MAX*/) END,0))::bigint AS quiet_since,
   CASE
     WHEN w.state IN ('ready','setup') AND w.runtime_state<>'offline'
      AND COALESCE((w.request_config->>'runtimeCredentialExpiresAtMs')::bigint,0)>$3

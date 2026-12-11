@@ -40,7 +40,7 @@ impl ChatSurface {
         if !enabled && !self.chat.desktop_panel.enabled {
             return;
         }
-        let state = self.state.read(cx);
+        let state = self.local_state.read(cx);
         let scope = state.cloud_user_id().map(|user| {
             (
                 user.to_owned(),
@@ -98,9 +98,9 @@ impl ChatSurface {
                     .w_full()
                     .max_w(px(320.));
                 let mut count = 0;
-                for row in self.state.read(cx).cloud_sidebar_workspaces(cx) {
+                for row in self.local_state.read(cx).cloud_sidebar_workspaces(cx) {
                     let Some(target) = sidebar_model::CloudRow::parse(&row).and_then(|typed| {
-                        cloud_sidebar::cloud_row_target(self.state.read(cx), &typed, cx)
+                        cloud_sidebar::cloud_row_target(self.local_state.read(cx), &typed, cx)
                     }) else {
                         continue;
                     };

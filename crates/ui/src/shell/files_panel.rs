@@ -245,7 +245,7 @@ impl ChatSurface {
     }
 
     pub(super) fn prune_file_explorers(&mut self, cx: &mut Context<Self>) {
-        let state = self.state.read(cx);
+        let state = self.source().read(cx);
         if !state.chats_synced {
             return;
         }
@@ -368,7 +368,7 @@ impl ChatSurface {
                                     crate::files::WorkspacePathSource::Tree,
                                     None,
                                 );
-                            let composer = this.chat.composer.clone();
+                            let composer = this.chat.composer().clone();
                             this.attach_workspace_drag(&payload, &composer, window, cx);
                         }
                         FilesEvent::Mutate(intent)
@@ -429,7 +429,7 @@ impl ChatSurface {
             files.focus_explorer(window, cx);
         });
         self.chat
-            .composer
+            .composer()
             .update(cx, |composer, _| composer.focus_pending = false);
         cx.notify();
     }
@@ -452,7 +452,7 @@ impl ChatSurface {
     pub(super) fn toggle_files_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.files_tab_shown(cx) && self.horizontal_fit().right {
             self.set_surfaces_open(false, cx);
-            window.focus(&self.chat.composer.focus_handle(cx), cx);
+            window.focus(&self.chat.composer().focus_handle(cx), cx);
             cx.notify();
             return;
         }

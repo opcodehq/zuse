@@ -14,13 +14,15 @@ android {
             setOf("META-INF/versions/9/OSGI-INF/MANIFEST.MF", "META-INF/versions/*/OSGI-INF/**")
     }
     namespace = "sh.zuse.android"
-    compileSdk = 35
+    compileSdk = 36
     defaultConfig {
-        applicationId = "sh.zuse.android"
+        // Same listing as the iPhone app on Google Play.
+        applicationId = "com.zuse.sh"
         minSdk = 28
-        targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        targetSdk = 36
+        // Each Play upload needs a higher versionCode: pass -PversionCode=N.
+        versionCode = providers.gradleProperty("versionCode").orElse("6").get().toInt()
+        versionName = providers.gradleProperty("versionName").orElse("2.1.0").get()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     defaultConfig {
@@ -45,8 +47,21 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    // Play upload key: read from ~/.gradle/gradle.properties (ZUSE_UPLOAD_*), never committed.
+    val uploadStore = providers.gradleProperty("ZUSE_UPLOAD_STORE_FILE").orNull
+    signingConfigs {
+        if (uploadStore != null) {
+            create("upload") {
+                storeFile = file(uploadStore)
+                storePassword = providers.gradleProperty("ZUSE_UPLOAD_STORE_PASSWORD").get()
+                keyAlias = providers.gradleProperty("ZUSE_UPLOAD_KEY_ALIAS").get()
+                keyPassword = providers.gradleProperty("ZUSE_UPLOAD_KEY_PASSWORD").get()
+            }
+        }
+    }
     buildTypes {
         release {
+            if (uploadStore != null) signingConfig = signingConfigs.getByName("upload")
             isMinifyEnabled = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

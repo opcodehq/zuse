@@ -66,17 +66,11 @@ impl Shell {
         let undo = Undo {
             source: cx.entity().downgrade(),
             computer: on.key.clone(),
-            generation: on.state.read(cx).runtime_generation,
+            generation: on.source.read(cx).runtime_generation,
             expires: Instant::now() + WINDOW,
             change,
         };
-        if let Some(owner) = self.sidebar_owner.clone() {
-            cx.defer(move |cx| {
-                let _ = owner.update(cx, |owner, cx| owner.show_sidebar_undo(undo, message, cx));
-            });
-        } else {
-            self.show_sidebar_undo(undo, message, cx);
-        }
+        self.show_sidebar_undo(undo, message, cx);
     }
 
     fn show_sidebar_undo(&mut self, undo: Undo, message: &'static str, cx: &mut Context<Self>) {
@@ -106,21 +100,6 @@ impl Shell {
     }
 
     pub(super) fn undo_sidebar_change(&mut self, cx: &mut Context<Self>) -> bool {
-        if let Some(owner) = self.sidebar_owner.clone() {
-            let available = owner.upgrade().is_some_and(|owner| {
-                owner
-                    .read(cx)
-                    .sidebar_undo
-                    .as_ref()
-                    .is_some_and(|undo| Instant::now() < undo.expires)
-            });
-            if available {
-                cx.defer(move |cx| {
-                    let _ = owner.update(cx, |owner, cx| owner.undo_sidebar_change(cx));
-                });
-            }
-            return available;
-        }
         let Some(undo) = self.sidebar_undo.take() else {
             return false;
         };
@@ -130,11 +109,11 @@ impl Shell {
         }
         cx.defer(move |cx| {
             let _ = undo.source.update(cx, |source, cx| {
-                let Some(on) = source.row_computer(&undo.computer) else {
+                let Some(on) = source.row_computer(&undo.computer, cx) else {
                     return;
                 };
                 let on = &on;
-                if on.state.read(cx).runtime_generation != undo.generation {
+                if on.source.read(cx).runtime_generation != undo.generation {
                     return;
                 }
                 source.sidebar_undoing = true;
@@ -166,10 +145,10 @@ impl Shell {
                             };
                             let valid = this
                                 .update(cx, |_, cx| {
-                                    on.state.read(cx).runtime_generation == undo.generation
-                                        && on.state.read(cx).cloud_user_id()
+                                    on.source.read(cx).runtime_generation == undo.generation
+                                        && on.source.read(cx).cloud_user_id()
                                             == Some(target.subject.as_str())
-                                        && on.state.read(cx).cloud_organization_id()
+                                        && on.source.read(cx).cloud_organization_id()
                                             == target.organization.as_deref()
                                 })
                                 .unwrap_or(false);
@@ -181,12 +160,12 @@ impl Shell {
                                 cx.update(|cx| archive.take_back(cx));
                             }
                             let _ = this.update(cx, |source, cx| {
-                                if on.state.read(cx).runtime_generation != undo.generation {
+                                if on.source.read(cx).runtime_generation != undo.generation {
                                     return;
                                 }
                                 match result {
                                     Ok(_) => on
-                                        .state
+                                        .source
                                         .update(cx, |state, cx| state.retry_cloud_sidebar(cx)),
                                     Err(error) => source.show_notice(
                                         crate::toast::ToastKind::Error,
@@ -204,7 +183,7 @@ impl Shell {
                         before,
                         after,
                     } => {
-                        if on.state.read(cx).chat_is_archived(&chat) == after {
+                        if on.source.read(cx).chat_is_archived(&chat) == after {
                             source.set_chat_archived(on, chat, before, cx);
                         }
                     }
@@ -244,7 +223,7 @@ impl Shell {
                             for _ in 0..400 {
                                 let done = this
                                     .update(cx, |source, cx| {
-                                        let state = on.state.read(cx);
+                                        let state = on.source.read(cx);
                                         if state.runtime_generation != undo.generation
                                             || state
                                                 .attention_policy(&target)

@@ -170,13 +170,10 @@ impl Shell {
     }
 
     /// Cloud chats are this computer's: they list once, from this computer's
-    /// shell, never again under each connected desktop. Another computer's
-    /// shell lists none. Shells that read one catalog otherwise (a cloud
-    /// window beside the main one) leave it to one of them.
+    /// shell, never again under each connected desktop. Shells that read one
+    /// catalog otherwise (a cloud window beside the main one) leave it to one
+    /// of them.
     pub(super) fn lists_cloud_catalog(&self, cx: &App) -> bool {
-        if self.sidebar_owner.is_some() {
-            return false;
-        }
         self.state
             .read(cx)
             .cloud_catalog_lister(cx)
@@ -208,7 +205,7 @@ impl Shell {
         // does, until the account's list has them (in whichever shell lists
         // the catalog).
         let now = Utc::now().timestamp_millis();
-        for launch in self.chat(cx).composer.read(cx).cloud_launch_summaries() {
+        for launch in self.chat(cx).composer().read(cx).cloud_launch_summaries() {
             if launch_takes_a_row(&launch, &listed, quiet) {
                 workspaces.extend(CloudRow::parse(&pending_launch_row(&launch, now)));
             }
@@ -270,7 +267,7 @@ impl Shell {
             .filter(|row| !self.cloud_row_moving_in(&row.workspace, cx))
             .collect();
         let now = Utc::now().timestamp_millis();
-        for launch in self.chat(cx).composer.read(cx).cloud_launch_summaries() {
+        for launch in self.chat(cx).composer().read(cx).cloud_launch_summaries() {
             if launch_takes_a_row(&launch, &rows, |_| false) {
                 rows.extend(CloudRow::parse(&pending_launch_row(&launch, now)));
             }
@@ -413,9 +410,11 @@ impl ChatSurface {
     /// or for a chat still being created, the composer tab creating it.
     /// Rendering and paging share this so a selected row is never paged away.
     pub(super) fn cloud_row_selected(&self, row: &CloudRow, cx: &App) -> bool {
-        let state = self.state.read(cx);
+        let state = self.local_state.read(cx);
         match row.launch() {
-            Some(key) => self.canvas_in_front(cx) && self.chat.composer.read(cx).current_key == key,
+            Some(key) => {
+                self.canvas_in_front(cx) && self.chat.composer().read(cx).current_key == key
+            }
             None => {
                 let workspace = row.workspace.as_str();
                 self.chat

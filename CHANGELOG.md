@@ -8,7 +8,6 @@
 - Link a chat or a Zapper to a Slack channel from its right-click menu. Finished replies post into a Slack thread, your replies in that thread come back to the chat, and Zappers post under their own name and avatar. Their worker threads get their own threads in the same channel. Requires the new Slack migration and re-authorizing the Slack app for its added scopes.
 - Devin Fusion's sidekick shows up as a subagent: each handoff gets a Sidekick chip you can open to watch its commands and edits, instead of its work mixing into the lead's.
 - Settings → General → Composer: turn off the runner game that plays above the composer while an agent works.
-- Settings → Bedtime: lock the desktop app every night at a chosen time. A full-window lock screen covers Zuse until it opens again on its own in the morning, including after a restart. A passcode someone else sets is needed to unlock early (15 minutes, an hour or the rest of the night) and to change or turn off the schedule; repeated wrong guesses pause unlocking. A heads-up toast appears ten minutes before bedtime, and running agents keep working while locked. The lock screen keeps to the moon, the time and when Zuse opens, with the night's progress, any agents still working and the passcode unlock kept small at the bottom.
 
 ### Changed
 
@@ -26,6 +25,41 @@
 - Devin chats no longer show a stray "Waiting for 1 subagent" from the lead's own usage updates, and sidekick chips settle before the turn ends.
 - A steered Devin turn no longer leaves the running command's chip stuck before the steer.
 - Devin retries reopening a conversation another process still holds for about five seconds before starting a fresh session; if it stays locked, the new session starts without the earlier context.
+
+## 0.28.0-preview.3 - 2026-12-10
+
+### Changed
+
+- Your other computers' chats open in this window the way cloud chats do. This computer's state always stays in charge, and sends, terminals and files go to the computer the chat runs on. New chats start on this computer unless Run on picks another one.
+- Messages written while a computer is offline go out when it comes back, even after you leave the chat.
+- Thread tabs, forks and handoffs finish on the computer they started from.
+
+### Fixed
+
+- A rejected message always shows its reason.
+
+## 0.28.0-preview.2 - 2026-12-10
+
+### Added
+
+- Settings → Bedtime: lock the desktop app every night at a chosen time. A full-window lock screen covers Zuse until it opens again on its own in the morning, including after a restart. A passcode someone else sets is needed to unlock early (15 minutes, an hour or the rest of the night) and to change or turn off the schedule; repeated wrong guesses pause unlocking. A heads-up toast appears ten minutes before bedtime, and running agents keep working while locked. The lock screen keeps to the moon, the time and when Zuse opens, with the night's progress, any agents still working and the passcode unlock kept small at the bottom.
+- Create a workspace from a small name dialog in the workspace switcher or settings, instead of a separate page. When team workspaces are turned off, Create workspace is hidden.
+
+### Changed
+
+- This window is the one place you control everything from. Your other computers show up in the sidebar as relayed sources, the way cloud chats do, and clicking one of their chats opens it here without switching your main computer.
+- Agent logins already on this computer are picked up automatically when you sign in, so there's no Import button anymore.
+- The workspace switcher folds into the sidebar footer as a small avatar. Its menu starts with who you're signed in as, keeps Create workspace with the workspace list, and puts settings and plan underneath. Without a team, the workspace is called Personal.
+- On the Free plan, the sidebar shows a quiet Free badge instead of a green Upgrade button that looked like an app update. Clicking it still opens the upgrade flow.
+
+### Fixed
+
+- Selecting a chat no longer highlights two rows at once, and new chats start again.
+- The providers page refreshes right after you sign in to an agent.
+- A refused run shows as a failed turn with the reason.
+- When storage drops a connection partway through an archived chat's backup, the upload now retries that chunk instead of starting over from the beginning.
+- The workspace switcher fits in the sidebar footer again instead of getting cut off.
+- Zappers, the SDK and `zuse-control` work again: since team workspaces the engine refused their calls with "Workspace changed".
 
 ## 0.28.0-preview.1 - 2026-12-10
 

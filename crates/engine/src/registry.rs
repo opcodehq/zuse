@@ -114,6 +114,26 @@ pub use zuse_protocol::TitleSettings;
 
 type Factory = Box<dyn Fn() -> Result<Arc<dyn Harness>, HarnessError> + Send + Sync>;
 type InstalledProbe = Box<dyn Fn() -> bool + Send + Sync>;
+type SharedProbe = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// A slot copied out of the registry lock, so probes run without holding it.
+enum SlotView {
+    Ready(Arc<dyn Harness>),
+    Lazy(HarnessDescriptor, SharedProbe),
+}
+
+impl SlotView {
+    fn of(slot: &Slot) -> Self {
+        match slot {
+            Slot::Ready(harness) => Self::Ready(harness.clone()),
+            Slot::Lazy {
+                descriptor,
+                installed,
+                ..
+            } => Self::Lazy(descriptor.clone(), installed.clone()),
+        }
+    }
+}
 
 enum Slot {
     Ready(Arc<dyn Harness>),
@@ -121,7 +141,9 @@ enum Slot {
         descriptor: HarnessDescriptor,
         /// Re-run on every `descriptors()` call — a CLI installed mid-session
         /// shows up on the next settings/picker open, no restart needed.
-        installed: InstalledProbe,
+        /// Shared so it runs outside the slots lock: resolving a CLI can wait
+        /// on the login shell for seconds, and `register`/`resolve` must not.
+        installed: SharedProbe,
         factory: Factory,
     },
 }
@@ -352,6 +374,19 @@ impl HarnessRegistry {
         self.order.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Registered harnesses in catalog order, without probing whether their
+    /// CLIs are installed. Installed probes resolve executables (waiting on
+    /// the login-shell PATH snapshot and running `--version` on duplicate
+    /// installs), so startup code must use this instead of [`Self::descriptors`].
+    pub fn registered(&self) -> Vec<HarnessId> {
+        let slots = self.slots();
+        self.order()
+            .iter()
+            .copied()
+            .filter(|id| slots.contains_key(id))
+            .collect()
+    }
+
     fn prefs(&self) -> MutexGuard<'_, HarnessPrefsFile> {
         self.prefs.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -406,11 +441,13 @@ impl HarnessRegistry {
             .collect()
     }
 
-    /// Whether this device's CLI probe passes for `id` (no spawn, no resolve).
+    /// Whether this device's CLI probe passes for `id` (no resolve). The probe
+    /// runs after the slots lock is released.
     fn installed_for(&self, id: HarnessId) -> bool {
-        match self.slots().get(&id) {
-            Some(Slot::Ready(harness)) => harness.installed(),
-            Some(Slot::Lazy { installed, .. }) => installed(),
+        let view = self.slots().get(&id).map(SlotView::of);
+        match view {
+            Some(SlotView::Ready(harness)) => harness.installed(),
+            Some(SlotView::Lazy(_, installed)) => installed(),
             None => false,
         }
     }
@@ -589,7 +626,7 @@ impl HarnessRegistry {
                 id,
                 Slot::Lazy {
                     descriptor,
-                    installed,
+                    installed: Arc::from(installed),
                     factory,
                 },
             )
@@ -620,25 +657,26 @@ impl HarnessRegistry {
     /// Catalog for `ListHarnesses` — never forces a lazy resolve.
     pub fn descriptors(&self) -> Vec<HarnessDescriptor> {
         let enabled = self.enabled_set();
-        let slots = self.slots();
-        self.order()
-            .iter()
-            .filter_map(|id| {
-                let mut descriptor = match slots.get(id) {
-                    Some(Slot::Ready(harness)) => describe(harness.as_ref()),
-                    Some(Slot::Lazy {
-                        descriptor,
-                        installed,
-                        ..
-                    }) => HarnessDescriptor {
+        let views: Vec<_> = {
+            let slots = self.slots();
+            self.order()
+                .iter()
+                .filter_map(|id| slots.get(id).map(|slot| (*id, SlotView::of(slot))))
+                .collect()
+        };
+        views
+            .into_iter()
+            .map(|(id, view)| {
+                let mut descriptor = match view {
+                    SlotView::Ready(harness) => describe(harness.as_ref()),
+                    SlotView::Lazy(descriptor, installed) => HarnessDescriptor {
                         installed: installed(),
-                        ..descriptor.clone()
+                        ..descriptor
                     },
-                    None => return None,
                 };
-                descriptor.enabled = Some(enabled.contains(id));
-                descriptor.can_install = zuse_providers::install::can_install(*id);
-                Some(descriptor)
+                descriptor.enabled = Some(enabled.contains(&id));
+                descriptor.can_install = zuse_providers::install::can_install(id);
+                descriptor
             })
             .collect()
     }
@@ -1056,5 +1094,56 @@ mod tests {
             registry.enabled_set(),
             vec![HarnessId::ClaudeCode, HarnessId::Cursor]
         );
+    }
+
+    /// Resolving an agent CLI can wait seconds on the login shell. A probe in
+    /// flight must not hold the slots lock: engine startup registers harnesses
+    /// meanwhile, and the window waits on that startup.
+    #[test]
+    fn a_slow_installed_probe_does_not_block_registration() {
+        let registry = Arc::new(HarnessRegistry::new());
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = Mutex::new(release_rx);
+        registry.register_lazy(
+            HarnessDescriptor {
+                id: HarnessId::Codex,
+                name: "Codex".into(),
+                supports_steering: true,
+                steering_mode: SteeringMode::StepBoundary,
+                reasoning_levels: vec![],
+                installed: true,
+                can_install: false,
+                enabled: None,
+                signed_in: None,
+                claude_default: false,
+            },
+            Box::new(move || {
+                let _ = entered_tx.send(());
+                let _ = release_rx.lock().unwrap().recv();
+                true
+            }),
+            Box::new(|| Err(HarnessError::NotInstalled("test slot".into()))),
+        );
+        let probing = {
+            let registry = registry.clone();
+            std::thread::spawn(move || registry.enabled_set())
+        };
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("probe started");
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        {
+            let registry = registry.clone();
+            std::thread::spawn(move || {
+                registry.register(Arc::new(MockHarness { script: vec![] }));
+                assert_eq!(registry.registered().len(), 2);
+                let _ = done_tx.send(());
+            });
+        }
+        let registered = done_rx.recv_timeout(std::time::Duration::from_secs(5));
+        release_tx.send(()).unwrap();
+        assert!(probing.join().unwrap().contains(&HarnessId::Codex));
+        registered.expect("registration waited on an installed probe");
     }
 }

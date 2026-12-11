@@ -237,18 +237,6 @@ impl AgentAccountsConfig {
         }
     }
 
-    /// Signed-in accounts never inherit another user's device CLI credentials.
-    /// The same user's personal connections remain available across workspaces.
-    pub fn for_user(data_dir: &Path, user_id: &str) -> Self {
-        let digest = format!("{:x}", Sha256::digest(user_id.as_bytes()));
-        Self::isolated(
-            &data_dir
-                .join("users")
-                .join(digest)
-                .join("provider-credentials"),
-        )
-    }
-
     /// Every provider pointed into `root` — never a real login or the
     /// Keychain. For tests.
     #[doc(hidden)]
@@ -775,6 +763,10 @@ struct Inner {
     logins: Mutex<login_status::LoginCache>,
 }
 
+/// Written once account-scoped logins were copied into the device store
+/// (see [`AgentAccounts::import_account_scoped_logins`]).
+const ACCOUNT_SCOPED_IMPORT_MARKER: &str = "account-scoped-logins-imported";
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -800,132 +792,82 @@ impl Drop for InflightGuard<'_> {
 #[derive(Clone)]
 pub struct AgentAccounts {
     inner: Arc<Inner>,
-    personal: Option<Arc<PersonalAccounts>>,
-    bound_owner: Option<(crate::account::Account, String)>,
-}
-struct PersonalAccounts {
-    account: crate::account::Account,
-    root: PathBuf,
-    accounts: Mutex<HashMap<String, AgentAccounts>>,
 }
 
 impl AgentAccounts {
-    /// Resolve personal logins using General account identity at every operation.
-    pub fn with_personal_accounts(
-        mut self,
-        account: crate::account::Account,
-        root: PathBuf,
-    ) -> Self {
-        self.personal = Some(Arc::new(PersonalAccounts {
-            account,
-            root,
-            accounts: Mutex::new(HashMap::new()),
-        }));
-        self
-    }
-    fn check_personal_owner(&self) -> Result<(), EngineError> {
-        if self
-            .personal
-            .as_ref()
-            .is_some_and(|personal| !personal.account.actor_binding_current())
-        {
-            return Err(EngineError::Other(
-                "Your execution account changed. Reconnect from the original account.".into(),
-            ));
-        }
-        if let Some((account, owner)) = &self.bound_owner {
-            if account.status().user.as_ref().map(|u| u.id.as_str()) != Some(owner.as_str()) {
-                return Err(EngineError::Other(
-                    "Your account changed. Retry this operation.".into(),
-                ));
-            }
-        }
-        Ok(())
-    }
-    fn personal_accounts(&self) -> Result<Option<Self>, EngineError> {
-        self.check_personal_owner()?;
-        let Some(personal) = &self.personal else {
-            return Ok(None);
+    /// The 0.28.0 preview builds kept a separate login store per
+    /// signed-in Zuse account (`users/<hash>/provider-credentials`). Agent
+    /// logins on this computer are the computer's own again, so copy every
+    /// login saved there into the device store, once. A device slot that
+    /// already exists is kept, and the old stores stay on disk untouched.
+    pub fn import_account_scoped_logins(&self) {
+        let Ok(root) = self.inner.config.private_root() else {
+            return;
         };
-        let Some(user) = personal.account.status().user else {
-            return Ok(None);
-        };
-        let mut accounts = lock(&personal.accounts);
-        let entry = accounts.entry(user.id.clone()).or_insert_with(|| {
-            let adopted =
-                std::fs::read_to_string(personal.root.join("legacy-agent-account-owner.json"))
-                    .ok()
-                    .and_then(|s| serde_json::from_str::<String>(&s).ok())
-                    .as_deref()
-                    == Some(user.id.as_str());
-            let config = if adopted {
-                AgentAccountsConfig::detect(&personal.root)
-            } else {
-                AgentAccountsConfig::for_user(&personal.root, &user.id)
-            };
-            let mut resolved =
-                Self::with_callback_routes(config, self.inner.callback_routes.clone());
-            resolved.bound_owner = Some((personal.account.clone(), user.id.clone()));
-            resolved
-        });
-        Ok(Some(entry.clone()))
-    }
-    /// Explicitly associate historical device logins with one General account.
-    /// A second account cannot claim or silently inherit them.
-    pub fn adopt_legacy_accounts(&self) -> Result<(), EngineError> {
-        let personal = self
-            .personal
-            .as_ref()
-            .ok_or_else(|| EngineError::Other("Personal account service is unavailable.".into()))?;
-        let user =
-            personal.account.status().user.ok_or_else(|| {
-                EngineError::Other("Sign in before importing device logins.".into())
-            })?;
-        let path = personal.root.join("legacy-agent-account-owner.json");
-        let value =
-            serde_json::to_string(&user.id).map_err(|e| EngineError::Other(e.to_string()))?;
-        if std::fs::read_to_string(&path).ok().as_deref() == Some(value.as_str()) {
-            return Ok(());
+        let marker = root.join(ACCOUNT_SCOPED_IMPORT_MARKER);
+        if marker.exists() {
+            return;
         }
-        // Import must not hide or overwrite personal logins already created in
-        // the isolated store. A later merge workflow can reconcile both sets.
-        let isolated = AgentAccountsConfig::for_user(&personal.root, &user.id).root_dir();
-        if std::fs::read_dir(&isolated)
-            .ok()
-            .into_iter()
-            .flatten()
-            .filter_map(Result::ok)
-            .filter(|entry| entry.path().is_dir())
-            .any(|entry| {
-                std::fs::read_dir(entry.path())
-                    .ok()
+        let users = self.inner.config.data_dir.join("users");
+        let mut complete = true;
+        for user in std::fs::read_dir(&users).into_iter().flatten().flatten() {
+            let store =
+                AgentAccountsConfig::isolated(&user.path().join("provider-credentials")).root_dir();
+            for dir in std::fs::read_dir(&store).into_iter().flatten().flatten() {
+                for file in std::fs::read_dir(dir.path())
                     .into_iter()
                     .flatten()
-                    .filter_map(Result::ok)
-                    .any(|file| {
-                        file.path()
-                            .extension()
-                            .is_some_and(|extension| extension == "json")
-                    })
-            })
-        {
-            return Err(EngineError::Other("Personal logins already exist. Importing device logins requires an explicit merge; your existing logins were left unchanged.".into()));
-        }
-        let staged = stage_file_atomic(&path, value.as_bytes(), true)?;
-        match staged.persist_noclobber(&path) {
-            Ok(_) => {}
-            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
-                if std::fs::read_to_string(&path)? != value {
-                    return Err(EngineError::Other(
-                        "Device logins already belong to another account.".into(),
-                    ));
+                    .flatten()
+                {
+                    let path = file.path();
+                    if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                        continue;
+                    }
+                    let Some(slot) = std::fs::read_to_string(&path)
+                        .ok()
+                        .and_then(|raw| serde_json::from_str::<Slot>(&raw).ok().map(|s| (s, raw)))
+                    else {
+                        continue;
+                    };
+                    if let Err(error) = self.import_slot(&slot.0, &slot.1) {
+                        complete = false;
+                        tracing::warn!(%error, "an account-scoped agent login was not copied");
+                    }
                 }
             }
-            Err(error) => return Err(error.error.into()),
         }
-        lock(&personal.accounts).remove(&user.id);
-        Ok(())
+        if complete
+            && let Err(error) = stage_file_atomic(&marker, b"{}", true)
+                .and_then(|staged| staged.persist(&marker).map_err(|e| e.error.into()))
+        {
+            tracing::warn!(%error, "account-scoped login import not recorded");
+        }
     }
+
+    /// Copy one saved slot into the device store unless that account is
+    /// already saved there.
+    fn import_slot(&self, slot: &Slot, raw: &str) -> Result<(), EngineError> {
+        if slot.id.len() != 16
+            || !slot
+                .id
+                .bytes()
+                .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return Ok(());
+        }
+        let file = self
+            .slots_dir(slot.harness)?
+            .join(format!("{}.json", slot.id));
+        if file.exists() {
+            return Ok(());
+        }
+        match stage_file_atomic(&file, raw.as_bytes(), true)?.persist_noclobber(&file) {
+            Ok(_) => Ok(()),
+            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            Err(error) => Err(error.error.into()),
+        }
+    }
+
     pub(crate) fn codex_models_cache_path(&self) -> PathBuf {
         self.inner.config.codex_home.join("models_cache.json")
     }
@@ -980,8 +922,6 @@ impl AgentAccounts {
             .map(|file| file.entries)
             .unwrap_or_default();
         Self {
-            personal: None,
-            bound_owner: None,
             inner: Arc::new(Inner {
                 config,
                 http,
@@ -1034,12 +974,6 @@ impl AgentAccounts {
     /// accounts concurrently — skipping any still inside a Retry-After /
     /// backoff window or probed in the last [`FORCED_MIN_INTERVAL`].
     pub async fn list(&self, force_usage: bool) -> Result<AgentAccountsSnapshot, EngineError> {
-        if let Some(accounts) = self.personal_accounts()? {
-            let result = Box::pin(accounts.list(force_usage)).await;
-            accounts.check_personal_owner()?;
-            return result;
-        }
-
         let _ops = self.inner.ops.lock().await;
         self.list_locked(force_usage).await
     }
@@ -1252,12 +1186,6 @@ impl AgentAccounts {
         harness: HarnessId,
         account_id: &str,
     ) -> Result<AgentAccountsSnapshot, EngineError> {
-        if let Some(accounts) = self.personal_accounts()? {
-            let result = Box::pin(accounts.activate(harness, account_id)).await;
-            accounts.check_personal_owner()?;
-            return result;
-        }
-
         if harness == HarnessId::Hermes {
             return Err(EngineError::Other(
                 "Hermes picks from its own credential pool — zuse doesn't reorder it. Use \
@@ -1544,12 +1472,6 @@ impl AgentAccounts {
         harness: HarnessId,
         account_id: &str,
     ) -> Result<AgentAccountsSnapshot, EngineError> {
-        if let Some(accounts) = self.personal_accounts()? {
-            let result = Box::pin(accounts.forget(harness, account_id)).await;
-            accounts.check_personal_owner()?;
-            return result;
-        }
-
         // Reject anything that isn't a slot id (16 lowercase hex) BEFORE touching
         // the filesystem: `account_id` is a raw RPC string that becomes a path,
         // so a crafted id (`../../…`) must never reach `remove_file`.
@@ -1662,14 +1584,6 @@ impl AgentAccounts {
         requester: Option<&str>,
         paste_code: bool,
     ) -> Result<AgentLoginStart, EngineError> {
-        if let Some(accounts) = self.personal_accounts()? {
-            let result =
-                Box::pin(accounts.start_login_with_mode(harness, provider, requester, paste_code))
-                    .await;
-            accounts.check_personal_owner()?;
-            return result;
-        }
-
         self.sweep_flows();
         let provider = provider.filter(|p| !p.is_empty());
         let mut start = match harness {
@@ -2129,12 +2043,6 @@ impl AgentAccounts {
         login_id: &str,
         code: &str,
     ) -> Result<AgentAccountsSnapshot, EngineError> {
-        if let Some(accounts) = self.personal_accounts()? {
-            let result = Box::pin(accounts.complete_login(login_id, code)).await;
-            accounts.check_personal_owner()?;
-            return result;
-        }
-
         let (verifier, expected_state) = match lock(&self.inner.flows).get(login_id) {
             Some(LoginFlow::Claude {
                 verifier, state, ..
@@ -2324,12 +2232,6 @@ impl AgentAccounts {
     }
 
     pub async fn poll_login(&self, login_id: &str) -> Result<AgentLoginPoll, EngineError> {
-        if let Some(accounts) = self.personal_accounts()? {
-            let result = Box::pin(accounts.poll_login(login_id)).await;
-            accounts.check_personal_owner()?;
-            return result;
-        }
-
         self.sweep_flows();
         if let Some(poll) = self.poll_task_login(login_id) {
             return Ok(poll);
@@ -2516,11 +2418,6 @@ impl AgentAccounts {
     /// loopback OAuth port; the cursor shim polls Cursor's backend) and
     /// reclaim its throwaway home dir. Idempotent.
     pub fn cancel_login(&self, login_id: &str) {
-        if let Ok(Some(accounts)) = self.personal_accounts() {
-            accounts.cancel_login(login_id);
-            return;
-        }
-
         let flow = self.remove_flow(login_id);
         match flow {
             Some(LoginFlow::Spawned { child, home, .. }) => {
@@ -2542,12 +2439,6 @@ impl AgentAccounts {
     /// Engine shutdown: kill any in-flight login child so an orphan `codex login`
     /// can't survive the restart and brick the next attempt.
     pub fn shutdown(&self) {
-        if let Some(personal) = &self.personal {
-            for accounts in lock(&personal.accounts).values() {
-                accounts.shutdown();
-            }
-        }
-
         let ids: Vec<String> = lock(&self.inner.flows).keys().cloned().collect();
         for id in ids {
             self.cancel_login(&id);
@@ -3104,12 +2995,6 @@ impl AgentAccounts {
     /// Read the active local login without copying it into Zuse's account vault.
     /// CLI-owned refresh tokens remain owned by the CLI.
     pub(crate) async fn harness_token(&self, harness: HarnessId) -> Option<String> {
-        if let Some(accounts) = self.personal_accounts().ok()? {
-            let result = Box::pin(accounts.harness_token(harness)).await;
-            accounts.check_personal_owner().ok()?;
-            return result;
-        }
-
         let _ops = self.inner.ops.lock().await;
         match harness {
             HarnessId::Codex => {
@@ -3153,12 +3038,6 @@ impl AgentAccounts {
         &self,
         rejected: Option<&str>,
     ) -> Result<dictation::DictationAuth, EngineError> {
-        if let Some(accounts) = self.personal_accounts()? {
-            let result = Box::pin(accounts.dictation_auth(rejected)).await;
-            accounts.check_personal_owner()?;
-            return result;
-        }
-
         self.inner
             .dictation
             .get(rejected, || self.refresh_dictation_auth())
@@ -4908,96 +4787,130 @@ mod login_tests {
 }
 
 #[cfg(test)]
-mod workspace_credential_tests {
+mod device_login_tests {
     use super::*;
-    #[test]
-    fn personal_credentials_are_user_scoped_and_do_not_traverse() {
-        let root = Path::new("/tmp/workspace-credential-contract");
-        let alice = AgentAccountsConfig::for_user(root, "alice");
-        let again = AgentAccountsConfig::for_user(root, "alice");
-        let bob = AgentAccountsConfig::for_user(root, "../../alice");
-        assert_eq!(alice.codex_home, again.codex_home);
-        assert_ne!(alice.root_dir(), bob.root_dir());
-        assert_ne!(alice.claude_config_dir, bob.claude_config_dir);
-        assert!(bob.codex_home.starts_with(root.join("users")));
-        assert!(alice.claude_keychain_service.is_none());
-    }
-}
 
-#[cfg(test)]
-mod personal_account_ownership_tests {
-    use super::*;
-    #[test]
-    fn active_general_account_selects_credentials_and_fences_old_handles() {
+    fn write(path: &Path, contents: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, contents).unwrap();
+    }
+
+    fn saved_claude(account_key: &str, email: &str, token: &str) -> Slot {
+        Slot {
+            id: slot_id_for(HarnessId::ClaudeCode, account_key),
+            harness: HarnessId::ClaudeCode,
+            account_key: account_key.into(),
+            profile: SlotProfile {
+                email: email.into(),
+                display_name: None,
+                organization: None,
+                plan: None,
+                auth_kind: AgentAuthKind::Oauth,
+            },
+            credentials: serde_json::json!({
+                "claudeAiOauth": { "accessToken": token, "refreshToken": "rt", "expiresAt": 1 },
+            }),
+            claude_config: None,
+            saved_at: 1,
+            created_at: Some(1),
+            store_key: None,
+        }
+    }
+
+    /// Where a 0.28.0 preview build saved `user`'s logins.
+    fn account_scoped_slot(root: &Path, user: &str, slot: &Slot) -> PathBuf {
+        let digest = format!("{:x}", Sha256::digest(user.as_bytes()));
+        let file = AgentAccountsConfig::isolated(
+            &root
+                .join("data")
+                .join("users")
+                .join(digest)
+                .join("provider-credentials"),
+        )
+        .root_dir()
+        .join(harness_slug(slot.harness))
+        .join(format!("{}.json", slot.id));
+        write(&file, &serde_json::to_string(slot).unwrap());
+        file
+    }
+
+    /// A live CLI login on this computer reads as signed in, so Providers
+    /// and the composer offer the agent.
+    #[tokio::test]
+    async fn live_login_on_this_computer_reads_as_signed_in() {
         let root = tempfile::tempdir().unwrap();
-        let account = crate::account::Account::fixture_signed_in(
-            root.path(),
-            "http://127.0.0.1:1".into(),
-            "alice",
+        let config = AgentAccountsConfig::isolated(root.path());
+        write(
+            &config.claude_config_file,
+            &serde_json::json!({
+                "oauthAccount": { "accountUuid": "acct-live", "emailAddress": "live@example.com" },
+            })
+            .to_string(),
         );
-        let accounts = AgentAccounts::new(AgentAccountsConfig::isolated(root.path()))
-            .with_personal_accounts(account.clone(), root.path().to_path_buf());
-        let alice = accounts.personal_accounts().unwrap().unwrap();
-        let alice_path = alice.inner.config.codex_home.clone();
-        account.fixture_install("bob");
-        let bob = accounts.personal_accounts().unwrap().unwrap();
-        assert_ne!(alice_path, bob.inner.config.codex_home);
-        assert!(alice.check_personal_owner().is_err());
-        assert!(bob.check_personal_owner().is_ok());
-        account.fixture_install("alice");
+        write(
+            &config.claude_creds_file(),
+            &serde_json::json!({
+                "claudeAiOauth": { "accessToken": "live-token", "refreshToken": "rt", "expiresAt": 1 },
+            })
+            .to_string(),
+        );
+        let accounts = AgentAccounts::new(config);
+        let snapshot = accounts.list(false).await.unwrap();
+        assert!(
+            snapshot
+                .accounts
+                .iter()
+                .any(|a| a.harness == HarnessId::ClaudeCode && a.active),
+            "{:?}",
+            snapshot.accounts
+        );
         assert_eq!(
-            accounts
-                .personal_accounts()
-                .unwrap()
-                .unwrap()
-                .inner
-                .config
-                .codex_home,
-            alice_path
+            accounts.login_status().await.get(&HarnessId::ClaudeCode),
+            Some(&true)
         );
     }
-    #[test]
-    fn legacy_device_import_is_explicit_and_single_owner() {
+
+    /// Logins a preview build saved for one Zuse account become this
+    /// computer's logins: copied once, never overwriting a device slot, and
+    /// the old store left in place.
+    #[tokio::test]
+    async fn account_scoped_logins_are_copied_into_the_device_store_once() {
         let root = tempfile::tempdir().unwrap();
-        let account = crate::account::Account::fixture_signed_in(
-            root.path(),
-            "http://127.0.0.1:1".into(),
-            "alice",
-        );
-        let accounts = AgentAccounts::new(AgentAccountsConfig::isolated(root.path()))
-            .with_personal_accounts(account.clone(), root.path().to_path_buf());
-        assert_ne!(
-            accounts
-                .personal_accounts()
-                .unwrap()
-                .unwrap()
-                .inner
-                .config
-                .codex_home,
-            AgentAccountsConfig::detect(root.path()).codex_home
-        );
-        accounts.adopt_legacy_accounts().unwrap();
-        assert_eq!(
-            accounts
-                .personal_accounts()
-                .unwrap()
-                .unwrap()
-                .inner
-                .config
-                .codex_home,
-            AgentAccountsConfig::detect(root.path()).codex_home
-        );
-        account.fixture_install("bob");
-        assert!(accounts.adopt_legacy_accounts().is_err());
-        assert_ne!(
-            accounts
-                .personal_accounts()
-                .unwrap()
-                .unwrap()
-                .inner
-                .config
-                .codex_home,
-            AgentAccountsConfig::detect(root.path()).codex_home
+        let accounts = AgentAccounts::new(AgentAccountsConfig::isolated(root.path()));
+        let preview = saved_claude("acct-preview", "preview@example.com", "preview-token");
+        let preview_file = account_scoped_slot(root.path(), "alice", &preview);
+        // The same account saved on the device already: the device copy wins.
+        let device = saved_claude("acct-both", "device@example.com", "device-token");
+        accounts.write_slot(&device).unwrap();
+        let mut stale = device.clone();
+        stale.credentials = serde_json::json!({"claudeAiOauth":{"accessToken":"stale"}});
+        account_scoped_slot(root.path(), "alice", &stale);
+
+        accounts.import_account_scoped_logins();
+
+        let snapshot = accounts.list(false).await.unwrap();
+        let listed = |id: &str| snapshot.accounts.iter().any(|a| a.id == id && a.switchable);
+        assert!(listed(&preview.id), "{:?}", snapshot.accounts);
+        assert!(listed(&device.id), "{:?}", snapshot.accounts);
+        let kept = accounts
+            .read_slots(HarnessId::ClaudeCode)
+            .into_iter()
+            .find(|s| s.id == device.id)
+            .unwrap();
+        assert_eq!(kept.credentials, device.credentials);
+        assert!(preview_file.exists(), "the old store is left in place");
+
+        // Removing the copied login on this computer sticks.
+        accounts
+            .forget(HarnessId::ClaudeCode, &preview.id)
+            .await
+            .unwrap();
+        accounts.import_account_scoped_logins();
+        assert!(
+            !accounts
+                .read_slots(HarnessId::ClaudeCode)
+                .iter()
+                .any(|s| s.id == preview.id)
         );
     }
 }

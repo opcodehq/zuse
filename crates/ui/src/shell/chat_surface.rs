@@ -381,7 +381,7 @@ impl ChatSurface {
     /// in the window's Zapper panel instead of the surface host.
     pub(super) fn zapper_hosts_surfaces(&self, cx: &App) -> bool {
         matches!(self.chrome.route, Route::Chat)
-            && zappers::selected_zapper(self.state.read(cx)).is_some()
+            && zappers::selected_zapper(self.source().read(cx)).is_some()
     }
 
     pub(super) fn zapper_page_for(
@@ -417,7 +417,7 @@ impl ChatSurface {
         event: zuse_analytics::desktop::Event,
         cx: &mut Context<Self>,
     ) {
-        self.state
+        self.source()
             .update(cx, |state, cx| state.record_desktop_events(vec![event], cx));
     }
 }
@@ -522,7 +522,7 @@ impl ChatSurface {
             .right_override
             .unwrap_or_else(|| self.right_visible_width(cx));
         let main_target_width = self.main_target_width(right_target_width, cx);
-        let has_selection = self.state.read(cx).selected_chat.is_some();
+        let has_selection = self.source().read(cx).selected_chat.is_some();
         // Navigation can change either edge: Files and responsive sidebar
         // fitting matter just as much as the right surface.
         let panel_key = self.panel_key(cx);
@@ -555,14 +555,14 @@ impl ChatSurface {
         let term_h = self.chat.terminal_geometry.get().height;
         let stack_h = (self.chat.bottom_stack.get() - term_h).max(0.0);
         let expected_has_composer = {
-            let state = self.state.read(cx);
+            let state = self.source().read(cx);
             (!state.spaces.is_empty() || state.no_project) && state.selected_chat.is_some()
         };
         let bottom_stack_ready = bottom_stack_measurement_matches(
             self.chat.bottom_stack_has_composer.get(),
             expected_has_composer,
         );
-        self.chat.transcript.clone().update(cx, |t, cx| {
+        self.chat.transcript().clone().update(cx, |t, cx| {
             t.set_rail_enabled(rail::rail_visible(main_width), cx);
             if bottom_stack_ready && expected_has_composer {
                 t.set_bottom_clearance(stack_h, cx);

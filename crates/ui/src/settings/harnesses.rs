@@ -257,6 +257,9 @@ pub struct HarnessesPage {
     logins: accounts_panel::AccountsState,
     /// Usage was re-probed once since the page opened.
     usage_probed: bool,
+    /// Re-reads the harness list and sign-in statuses whenever an agent
+    /// account changes anywhere in the app.
+    _accounts_changed: gpui::Subscription,
     /// Settings set to "All computers": the other connected computers each
     /// switch and update policy also goes to. Offline ones keep their values.
     also: Vec<Entity<AppState>>,
@@ -296,6 +299,9 @@ impl HarnessesPage {
             pending_select: None,
             logins: accounts_panel::AccountsState::new(cx),
             usage_probed: false,
+            _accounts_changed: cx.observe_global::<crate::pickers::AgentAccountsChanged>(
+                |page: &mut Self, cx| page.load(cx),
+            ),
         };
         page.load(cx);
         page
@@ -1164,7 +1170,7 @@ impl Render for HarnessesPage {
                         .child(
                             widgets::settings_page_column(window)
                                 .max_w(px(1040. + 2. * widgets::page_padding(window)))
-                                .child(widgets::section_title_with_action(&theme, &tr(cx, msg::settings::settings_page_providers), None, if self.also.is_empty() { "The coding agents on this computer, the accounts they sign in with, and the models they offer." } else { "The coding agents on all connected computers, the accounts they sign in with, and the models they offer." }, Some(div().flex().items_center().gap(px(6.)).child(check).into_any_element())))
+                                .child(widgets::section_title_full(&theme, &tr(cx, msg::settings::settings_page_providers), None, if self.also.is_empty() { "The coding agents on this computer, the accounts they sign in with, and the models they offer." } else { "The coding agents on all connected computers, the accounts they sign in with, and the models they offer." }, Some(div().flex().items_center().gap(px(6.)).child(check).into_any_element()), widgets::title_trailing(cx)))
                                 .child(div().mt(px(20.)).flex().flex_col().gap(px(16.))
                                     .children(update_error)
                                     .child(body)
@@ -1245,5 +1251,60 @@ mod tests {
                 .any(|frame| frame["method"] == methods::SET_HARNESS_ENABLED),
             "{sent:?}"
         );
+    }
+    /// A sign-in, switch, removal or import anywhere in the app makes the
+    /// Providers page re-read the harness list and sign-in statuses, and
+    /// tells every composer picker to do the same, so "Not signed in" never
+    /// outlives the sign-in that fixed it.
+    #[gpui::test]
+    fn an_account_change_refetches_harness_statuses(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_tokio::init(cx);
+            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
+            gpui_base::init(cx);
+            cx.set_global(crate::theme::Theme::default());
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let (send, mut requests) = tokio::sync::mpsc::channel(64);
+        let (_reply, receive) = tokio::sync::mpsc::channel(64);
+        let engine =
+            crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, receive));
+        let state = cx.new(|_| {
+            let mut state = AppState::new();
+            state.set_test_engine(engine);
+            state
+        });
+        let page = cx.new(|cx| HarnessesPage::new(state, cx));
+        let catalog_bumps = std::rc::Rc::new(std::cell::Cell::new(0));
+        let _catalog = cx.update(|cx| {
+            let bumps = catalog_bumps.clone();
+            cx.observe_global::<crate::pickers::HarnessCatalogChanged>(move |_| {
+                bumps.set(bumps.get() + 1)
+            })
+        });
+        cx.run_until_parked();
+        let lists = |requests: &mut tokio::sync::mpsc::Receiver<String>| {
+            std::iter::from_fn(|| requests.try_recv().ok())
+                .filter_map(|frame| serde_json::from_str::<serde_json::Value>(&frame).ok())
+                .filter(|frame| frame["method"] == methods::LIST_HARNESSES)
+                .count()
+        };
+        assert_eq!(lists(&mut requests), 1, "the first visit reads the list");
+        page.update(cx, |page, _| {
+            page.harnesses = Loadable::Ready(Vec::new());
+        });
+
+        cx.update(crate::pickers::agent_accounts_changed);
+        cx.run_until_parked();
+        assert_eq!(lists(&mut requests), 1, "the sign-in re-reads the list");
+        page.read_with(cx, |page, _| {
+            assert!(matches!(page.harnesses, Loadable::Loading));
+        });
+        assert!(catalog_bumps.get() >= 1, "composer pickers re-read too");
     }
 }

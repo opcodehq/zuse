@@ -15,9 +15,6 @@ enum SavedRoute {
 
 impl Shell {
     pub(in crate::shell) fn restore_computers(&mut self, cx: &mut Context<Self>) {
-        if self.sidebar_owner.is_some() {
-            return;
-        }
         if self.computers.load(&self.boot.data_dir).is_err() {
             crate::toast::error(cx, "Saved computer connections could not be read.");
         }
@@ -57,7 +54,6 @@ impl Shell {
                 self.computers.saved.pending.push(saved);
                 continue;
             }
-            let active = self.computers.focus();
             let saved_offline = saved.snapshot.seen_at.is_some();
             let index = self.open_remote_computer(
                 saved.key.clone(),
@@ -68,21 +64,18 @@ impl Shell {
             );
             if let Some(remote) = index.and_then(|index| self.computers.remote_mut(index)) {
                 remote.saved_routes = unresolved;
-                let cached = saved::read_transcript(&self.boot.data_dir, &saved.key)
-                    .filter(|cached| saved.snapshot.selected.as_ref() == Some(&cached.chat));
                 let as_of = self.computers.cached_as_of(&saved.snapshot);
-                let state = self.computers.remote()[index.unwrap()].state.clone();
+                let state = self.computers.remote()[index.unwrap()].client.clone();
+                // A computer holds no selection: its snapshot's `selected`
+                // (written by older builds) is not read back. The chat in
+                // front is the window's (`saved.front`), restored below.
                 state.update(cx, |state, cx| {
                     state.cached_as_of = as_of;
                     state.local_device_id = saved.snapshot.device;
                     state.spaces = saved.snapshot.spaces;
                     state.chats = saved.snapshot.chats;
-                    state.selected_chat = saved.snapshot.selected;
                     if state.devices.is_empty() {
                         state.devices = saved.snapshot.devices;
-                    }
-                    if let Some(cached) = cached {
-                        state.show_cached_transcript(cached.entries);
                     }
                     cx.notify();
                 });
@@ -95,9 +88,53 @@ impl Shell {
             {
                 remote.offline_drops = remote.offline_drops.max(1);
             }
-            if self.computers.saved.active.as_deref() != Some(saved.key.as_str()) {
-                self.computers.set_focus(active);
-            }
+            self.restore_front_chat(&saved.key, cx);
+        }
+    }
+
+    /// The chat saved in front was on computer `key`, which just came back:
+    /// open it in the window's one chat area, with its cached transcript
+    /// while that computer has not answered yet. Only once, and only while
+    /// nothing else was opened meanwhile.
+    fn restore_front_chat(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(front) = self.computers.saved.front.clone() else {
+            return;
+        };
+        if self.computers.canonical_key(&front.computer).as_deref() != Some(key)
+            || self.front_chat(cx).is_some()
+            || self.chat(cx).front.cloud().is_some()
+        {
+            return;
+        }
+        self.computers.saved.front = None;
+        let Some(state) = self.computers.client_of(key) else {
+            return;
+        };
+        if !state
+            .read(cx)
+            .chats
+            .iter()
+            .any(|chat| chat.id == front.chat)
+        {
+            return;
+        }
+        let cached = saved::read_transcript(&self.boot.data_dir, key)
+            .filter(|cached| cached.chat == front.chat);
+        self.open_computer_chat(
+            sidebar_model::ComputerRow {
+                computer: key.to_owned(),
+                row: RowId::Chat(front.chat.clone()),
+            },
+            cx,
+        );
+        if let Some(cached) = cached
+            && state.read(cx).selected_chat.as_deref() == Some(front.chat.as_str())
+            && state.read(cx).transcript.is_empty()
+        {
+            state.update(cx, |state, cx| {
+                state.show_cached_transcript(cached.entries);
+                cx.notify();
+            });
         }
     }
 
@@ -118,7 +155,7 @@ impl Shell {
                     .computers
                     .iter()
                     .find(|computer| &computer.key == controller)
-                    .map(|computer| computer.state.read(cx))
+                    .map(|computer| computer.client.read(cx))
                 else {
                     return SavedRoute::Unusable;
                 };
@@ -160,27 +197,23 @@ impl Shell {
         computer: crate::settings::devices::ComputerRemoved,
         cx: &mut Context<Self>,
     ) {
-        if let Some(owner) = self
-            .sidebar_owner
-            .as_ref()
-            .and_then(|owner| owner.upgrade())
-        {
-            cx.defer(move |cx| {
-                owner.update(cx, |owner, cx| {
-                    owner.request_remove_account_computer(page, computer, cx)
-                })
-            });
-            return;
-        }
-        let shells = std::iter::once(&*self).chain(
-            self.computers
-                .remote()
-                .iter()
-                .map(|workspace| workspace.surface.read(cx)),
-        );
-        if let Some(message) = shells
-            .filter(|shell| shell.is_account_computer(&computer.environment, &computer.subject, cx))
-            .find_map(|shell| shell.unsent_work("removing this computer", cx))
+        let keys = std::iter::once(crate::computers::LOCAL.to_owned())
+            .filter(|_| self.is_account_computer(&computer.environment, &computer.subject, cx))
+            .chain(
+                self.computers
+                    .remote()
+                    .iter()
+                    .filter(|workspace| {
+                        workspace
+                            .recipe
+                            .has_account(&computer.environment, &computer.subject)
+                    })
+                    .map(|workspace| workspace.key.clone()),
+            )
+            .collect::<Vec<_>>();
+        if let Some(message) = keys
+            .iter()
+            .find_map(|key| self.unsent_work_on(key, "removing this computer", cx))
         {
             crate::toast::error(cx, message);
             cx.notify();
@@ -195,17 +228,19 @@ impl Shell {
         subject: &str,
         cx: &mut Context<Self>,
     ) {
-        if let Some(owner) = self.sidebar_owner.clone() {
-            let environment = environment.to_owned();
-            let subject = subject.to_owned();
-            cx.defer(move |cx| {
-                let _ = owner.update(cx, |owner, cx| {
-                    owner.account_computer_removed(&environment, &subject, cx)
-                });
-            });
-            return;
-        }
         self.computers.forget_pending_account(environment, subject);
+        // Unsent work keeps a removed computer (hidden) until it is gone.
+        let busy: std::collections::HashSet<String> = self
+            .computers
+            .remote()
+            .iter()
+            .filter(|workspace| {
+                self.unsent_work_on(&workspace.key, "removing this computer", cx)
+                    .is_some()
+            })
+            .map(|workspace| workspace.key.clone())
+            .collect();
+        let mut gone = Vec::new();
         self.computers.retain(|workspace| {
             // The same computer reached another way keeps that way: only
             // its account route goes.
@@ -216,16 +251,19 @@ impl Shell {
                 routes.routes.retain(|route| !matches!(route, crate::state::RouteTarget::Account(target) if target.environment == environment && target.subject == subject));
                 return true;
             }
-            let shell = workspace.surface.read(cx);
-            if !shell.is_account_computer(environment, subject, cx) {
+            if !workspace.recipe.has_account(environment, subject) {
                 return true;
             }
-            if shell.unsent_work("removing this computer", cx).is_some() {
+            if busy.contains(&workspace.key) {
                 workspace.removed = true;
                 return true;
             }
+            gone.push(workspace.key.clone());
             false
         });
+        for key in gone {
+            self.with_chat(cx, |chat, cx| chat.forget_computer(&key, cx));
+        }
         self.persist_computers(cx);
         cx.notify();
     }
@@ -244,12 +282,15 @@ impl Shell {
                         // states only mirror it, so their engines are not
                         // asked which account computers exist.
                         .filter(|source| {
-                            crate::computers::is_this_computer(source.state.entity_id(), cx)
+                            crate::computers::is_this_computer(
+                                source.data.client(cx).entity_id(),
+                                cx,
+                            )
                         })
                         .filter_map(|source| {
-                            let state = source.state.read(cx);
+                            let state = source.data.read(cx);
                             Some((
-                                source.state.clone(),
+                                source.data.client(cx),
                                 state.cloud_account.as_ref()?["user"]["id"]
                                     .as_str()?
                                     .to_owned(),
@@ -344,9 +385,6 @@ impl Shell {
     }
 
     pub(in crate::shell) fn flush_computers(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.sidebar_owner.is_some() {
-            return true;
-        }
         self.persist_computers(cx);
         self.computers.saved.save = None;
         if let Some(bytes) = &self.computers.saved.data {
@@ -360,6 +398,28 @@ impl Shell {
 }
 
 impl ChatSurface {
+    /// The first unsent draft the chat area holds for computer `key`: its
+    /// composer's, and for this computer, its side chats' and cloud chats'.
+    pub(in crate::shell) fn unsent_input_on(
+        &self,
+        key: &str,
+        cx: &App,
+    ) -> Option<(Entity<AppState>, String)> {
+        let composer = self
+            .computer_composers()
+            .into_iter()
+            .find(|(composer_key, _)| composer_key == key)
+            .map(|(_, composer)| composer)?;
+        let state = composer.read(cx).state_entity();
+        if key != crate::computers::LOCAL {
+            return composer
+                .read(cx)
+                .unsent_input_key(cx)
+                .map(|drafted| (state, drafted));
+        }
+        self.unsent_input(cx)
+    }
+
     pub(in crate::shell) fn unsent_input(&self, cx: &App) -> Option<(Entity<AppState>, String)> {
         let side_chats = self
             .chat
@@ -372,8 +432,14 @@ impl ChatSurface {
             .cloud()
             .into_iter()
             .chain(self.chat.cloud_tabs.conversations())
-            .map(|view| (self.state.clone(), view.read(cx).composer.clone()));
-        std::iter::once((self.state.clone(), self.chat.composer.clone()))
+            .map(|view| (self.local_state.clone(), view.read(cx).composer.clone()));
+        let local = self
+            .computer_composers()
+            .into_iter()
+            .find(|(key, _)| key == crate::computers::LOCAL)
+            .map(|(_, composer)| (self.local_state.clone(), composer));
+        local
+            .into_iter()
             .chain(side_chats)
             .chain(cloud_chats)
             .find_map(|(state, composer)| Some((state, composer.read(cx).unsent_input_key(cx)?)))
@@ -381,6 +447,33 @@ impl ChatSurface {
 }
 
 impl Shell {
+    /// What unsent work keeps computer `key` from going: this computer's
+    /// whole window for this computer, another computer's drafts for it.
+    pub(in crate::shell) fn unsent_work_on(
+        &self,
+        key: &str,
+        action: &str,
+        cx: &App,
+    ) -> Option<String> {
+        if key == crate::computers::LOCAL {
+            return self.unsent_work(action, cx);
+        }
+        let (state, drafted) = self.chat_surface.read(cx).unsent_input_on(key, cx)?;
+        Some(Self::draft_message(&state, &drafted, action, cx))
+    }
+
+    fn draft_message(state: &Entity<AppState>, drafted: &str, action: &str, cx: &App) -> String {
+        match state.read(cx).chats.iter().find(|chat| chat.id == drafted) {
+            Some(chat) => format!(
+                "\"{}\" has an unsent draft. Send or clear it before {action}.",
+                chat.title.as_deref().unwrap_or("New session")
+            ),
+            None => format!(
+                "A chat on this computer has an unsent draft. Send or clear it before {action}."
+            ),
+        }
+    }
+
     pub(in crate::shell) fn unsent_work(&self, action: &str, cx: &App) -> Option<String> {
         if !self.all_file_edits_flushed(cx) {
             return Some(format!("Save files and clear the draft before {action}."));
@@ -428,17 +521,7 @@ impl Shell {
             ));
         }
         let (state, drafted) = self.unsent_input(cx)?;
-        Some(
-            match state.read(cx).chats.iter().find(|chat| chat.id == drafted) {
-                Some(chat) => format!(
-                    "\"{}\" has an unsent draft. Send or clear it before {action}.",
-                    chat.title.as_deref().unwrap_or("New session")
-                ),
-                None => format!(
-                    "A chat on this computer has an unsent draft. Send or clear it before {action}."
-                ),
-            },
-        )
+        Some(Self::draft_message(&state, &drafted, action, cx))
     }
 
     pub(crate) fn request_remove_computer(&mut self, key: &str, cx: &mut Context<Self>) {
@@ -453,9 +536,7 @@ impl Shell {
         else {
             return;
         };
-        let shell = workspace.surface.read(cx);
-        if let Some(message) = shell.unsent_work("removing this computer", cx) {
-            self.computers.focus_key(key);
+        if let Some(message) = self.unsent_work_on(&workspace.key, "removing this computer", cx) {
             crate::toast::error(cx, message);
             cx.notify();
             return;
@@ -481,6 +562,7 @@ impl Shell {
                 }
                 // Remove drops the computer with every route it has.
                 let root = shell.boot.data_dir.clone();
+                shell.with_chat(cx, |chat, cx| chat.forget_computer(&task_key, cx));
                 shell.computers.forget(&task_key, &root);
                 shell.flush_computers(cx);
                 cx.notify();
@@ -498,7 +580,7 @@ impl Shell {
             if workspace.removed {
                 continue;
             }
-            let state = workspace.state.clone();
+            let state = workspace.client.clone();
             let s = state.read(cx);
             if !matches!(s.connection, ConnectionStatus::Ready)
                 || s.computer_offline()
@@ -552,11 +634,15 @@ impl Shell {
     }
 
     pub(in crate::shell) fn persist_computers(&mut self, cx: &mut Context<Self>) {
-        if self.sidebar_owner.is_some() || !self.computers.saved.loaded {
+        if !self.computers.saved.loaded {
             return;
         }
         self.cache_computer_chats(cx);
-        let Some(bytes) = self.computers.encode(cx) else {
+        // Until the saved chat in front is restored, it stays the one saved.
+        let front = self
+            .front_chat(cx)
+            .or_else(|| self.computers.saved.front.clone());
+        let Some(bytes) = self.computers.encode(front, cx) else {
             return;
         };
         let digest = Sha256::digest(&bytes).into();

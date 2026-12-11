@@ -128,7 +128,7 @@ impl CloudTabs {
 }
 impl ChatSurface {
     pub(super) fn cloud_tab_navigation_ready(&mut self, cx: &mut Context<Self>) -> bool {
-        self.chat.composer.update(cx, |composer, cx| {
+        self.chat.composer().update(cx, |composer, cx| {
             composer.cloud_canvas_navigation_ready(cx)
         })
     }
@@ -137,17 +137,15 @@ impl ChatSurface {
         if self.chat.cloud_tabs.canvas.is_none() || !self.canvas_in_front(cx) {
             return;
         }
-        let canvas_key = self
-            .chat
-            .composer
-            .update(cx, |composer, cx| composer.ensure_cloud_canvas_key(cx));
+        let composer = self.chat.composer().clone();
+        let canvas_key = composer.update(cx, |composer, cx| composer.ensure_cloud_canvas_key(cx));
         if let Some(draft) = self.chat.cloud_tabs.canvas.as_mut() {
-            let state = self.state.read(cx);
+            let state = self.local_state.read(cx);
             draft.project = state.cloud_project.clone();
             draft.device = state.selected_device.clone();
             draft.space = state.selected_space.clone();
             let cloud = state.cloud_project.is_some();
-            let composer = self.chat.composer.read(cx);
+            let composer = composer.read(cx);
             draft.key = canvas_key;
             // On Local the pickers hold local choices; its Cloud ones stay.
             if cloud {
@@ -160,16 +158,19 @@ impl ChatSurface {
         if !self.canvas_in_front(cx) {
             return;
         }
-        self.chat.cloud_tabs.left_on = Some(match self.state.read(cx).cloud_project.clone() {
-            Some(project) => CanvasDestination::Cloud(project),
-            None => CanvasDestination::Local,
-        });
+        self.chat.cloud_tabs.left_on =
+            Some(match self.local_state.read(cx).cloud_project.clone() {
+                Some(project) => CanvasDestination::Cloud(project),
+                None => CanvasDestination::Local,
+            });
         // A canvas switched to Local keeps its key; it notes that too.
-        if self.state.read(cx).cloud_project.is_none() && self.chat.cloud_tabs.canvas.is_none() {
+        if self.local_state.read(cx).cloud_project.is_none()
+            && self.chat.cloud_tabs.canvas.is_none()
+        {
             return;
         }
         let scope = {
-            let state = self.state.read(cx);
+            let state = self.local_state.read(cx);
             state.cloud_user_id().map(|id| {
                 (
                     id.to_owned(),
@@ -200,7 +201,7 @@ impl ChatSurface {
     /// The key the unsent new-chat canvas drafts under: its cloud canvas
     /// (in front or parked), or the local `""` draft.
     fn unsent_canvas_key(&self, cx: &App) -> String {
-        let composer = self.chat.composer.read(cx);
+        let composer = self.chat.composer().read(cx);
         self.chat
             .cloud_tabs
             .canvas
@@ -234,7 +235,7 @@ impl ChatSurface {
             }
         };
         self.chat
-            .composer
+            .composer()
             .read(cx)
             .key_has_draft(&key, cx)
             .then_some(destination)
@@ -248,7 +249,7 @@ impl ChatSurface {
         // and space may already be in the state.
         let choice = self.canvas_in_front(cx).then(|| {
             self.chat
-                .composer
+                .composer()
                 .read(cx)
                 .pickers()
                 .read(cx)
@@ -260,10 +261,10 @@ impl ChatSurface {
         if choice.is_some() {
             draft.choice = choice;
         }
-        if self.chat.composer.read(cx).has_cloud_launch(&draft.key) {
+        if self.chat.composer().read(cx).has_cloud_launch(&draft.key) {
             self.chat.cloud_tabs.launches.push(draft);
         } else if let Some(old) = self.chat.cloud_tabs.parked.replace(draft) {
-            self.chat.composer.update(cx, |composer, cx| {
+            self.chat.composer().update(cx, |composer, cx| {
                 composer.discard_cloud_canvas_keys(&[old.key], cx)
             });
         }
@@ -279,7 +280,7 @@ impl ChatSurface {
             .cloud_tabs
             .canvas
             .as_ref()
-            .is_some_and(|draft| self.chat.composer.read(cx).has_cloud_launch(&draft.key));
+            .is_some_and(|draft| self.chat.composer().read(cx).has_cloud_launch(&draft.key));
         if launching {
             self.set_cloud_canvas_aside(cx);
         }
@@ -288,7 +289,7 @@ impl ChatSurface {
         {
             // A launch reopened meanwhile set its own project and device.
             let (device, space) = (parked.device.clone(), parked.space.clone());
-            self.state.update(cx, |state, cx| {
+            self.local_state.update(cx, |state, cx| {
                 if let Some(device) = device {
                     state.select_device(device, cx);
                 }
@@ -296,7 +297,7 @@ impl ChatSurface {
             });
             self.chat.cloud_tabs.canvas = Some(parked);
         }
-        let state = self.state.read(cx);
+        let state = self.local_state.read(cx);
         let Some(project) = state.cloud_project.clone() else {
             // Local: an unsent canvas keeps its key (and draft) while Local.
             let key = self
@@ -306,7 +307,7 @@ impl ChatSurface {
                 .as_ref()
                 .map(|draft| draft.key.clone());
             self.chat
-                .composer
+                .composer()
                 .update(cx, |composer, cx| composer.set_cloud_canvas_key(key, cx));
             return;
         };
@@ -334,9 +335,9 @@ impl ChatSurface {
             }
             None => {
                 // A local draft typed on this canvas moves with it to Cloud.
-                let key = if self.chat.composer.read(cx).cloud_canvas_key().is_none() {
+                let key = if self.chat.composer().read(cx).cloud_canvas_key().is_none() {
                     self.chat
-                        .composer
+                        .composer()
                         .update(cx, |composer, cx| composer.adopt_new_chat_draft(cx))
                 } else {
                     CloudDraft::default().key
@@ -351,7 +352,7 @@ impl ChatSurface {
                 (key, None)
             }
         };
-        self.chat.composer.update(cx, |composer, cx| {
+        self.chat.composer().update(cx, |composer, cx| {
             composer.set_cloud_canvas_key(Some(key), cx);
             composer.pickers().update(cx, |pickers, cx| match choice {
                 Some(choice) => pickers.restore_cloud_canvas(Some(project), Some(choice), cx),
@@ -362,7 +363,7 @@ impl ChatSurface {
 
     pub(super) fn sync_cloud_tab_scope(&mut self, cx: &mut Context<Self>) {
         let current = {
-            let state = self.state.read(cx);
+            let state = self.local_state.read(cx);
             state.cloud_user_id().map(|id| {
                 (
                     id.to_owned(),
@@ -395,9 +396,9 @@ impl ChatSurface {
             self.chat.cloud_tabs = CloudTabs::default();
             self.chat.cloud_activity.clear();
             self.chat
-                .composer
+                .composer()
                 .update(cx, |composer, cx| composer.revoke_cloud_canvases(&keys, cx));
-            self.state.update(cx, |state, cx| {
+            self.local_state.update(cx, |state, cx| {
                 state.cloud_project = None;
                 cx.notify();
             });
@@ -566,7 +567,7 @@ impl ChatSurface {
         }
         {
             let target = &view.read(cx).target;
-            let state = self.state.read(cx);
+            let state = self.local_state.read(cx);
             if state.cloud_user_id() != Some(target.subject.as_str())
                 || state.cloud_organization_id() != target.organization.as_deref()
             {
@@ -624,14 +625,14 @@ impl ChatSurface {
         let device = draft.device.clone();
         let space = draft.space.clone();
         self.show_front(super::front_conversation::Front::Launch, cx);
-        self.state.update(cx, |state, cx| {
+        self.local_state.update(cx, |state, cx| {
             state.cloud_project = project.clone();
             if let Some(device) = device {
                 state.select_device(device, cx);
             }
             state.select_space(space, cx);
         });
-        self.chat.composer.update(cx, |composer, cx| {
+        self.chat.composer().update(cx, |composer, cx| {
             composer.set_cloud_canvas_key(Some(key), cx);
             composer
                 .pickers()
@@ -665,7 +666,7 @@ impl ChatSurface {
             .canvas
             .as_ref()
             .is_some_and(|draft| draft.key == key);
-        let in_front = self.canvas_in_front(cx) && self.chat.composer.read(cx).current_key == key;
+        let in_front = self.canvas_in_front(cx) && self.chat.composer().read(cx).current_key == key;
         if is_canvas {
             // The chat replaces its canvas; its key stays for the composer.
             self.chat.cloud_tabs.canvas = None;
@@ -686,7 +687,7 @@ impl ChatSurface {
     }
 
     /// The cloud computer adapter: the strip of `front`'s computer, its
-    /// open conversations in tab order and the others it reports.
+    /// open conversations in tab order.
     pub(super) fn computer_strip(
         &self,
         front: &Entity<CloudConversation>,
@@ -703,7 +704,6 @@ impl ChatSurface {
         let strip = Strip::new(
             order,
             |_| true,
-            view.conversations(cx),
             &view.target.initial_session,
             owner.policy(),
         );
@@ -718,7 +718,10 @@ impl ChatSurface {
         open: &[String],
         cx: &App,
     ) -> Vec<super::conversation_strip::StripTab> {
-        let row = self.state.read(cx).cloud_sidebar_workspace(workspace, cx);
+        let row = self
+            .local_state
+            .read(cx)
+            .cloud_sidebar_workspace(workspace, cx);
         open.iter()
             .filter_map(|session| self.chat.cloud_tabs.view(workspace, session, cx))
             .map(|view| {
@@ -768,13 +771,6 @@ impl ChatSurface {
             self.chat.cloud_tabs.views.retain(|open| *open != view);
         }
     }
-
-    /// Reopen a conversation on the computer in front in a tab of its own.
-    pub(super) fn reopen_computer_tab(&mut self, session: String, cx: &mut Context<Self>) {
-        if let Some(view) = self.chat.front.cloud().cloned() {
-            self.open_cloud_conversation_tab(&view, session, true, cx);
-        }
-    }
 }
 
 impl ChatSurface {
@@ -792,7 +788,7 @@ impl ChatSurface {
         match self.cloud_open_activity(workspace, cx) {
             Some((_, online)) => online,
             None => self
-                .state
+                .local_state
                 .read(cx)
                 .cloud_sidebar_workspace(workspace, cx)
                 .is_some_and(|row| crate::state::Lifecycle::of_row(row).online()),
@@ -805,7 +801,7 @@ impl ChatSurface {
     pub(super) fn cloud_open_activity(&self, workspace: &str, cx: &App) -> Option<(bool, bool)> {
         // A computer can show several conversations: the app state combines
         // their reports, working when any is and online when any sees it up.
-        self.state
+        self.local_state
             .read(cx)
             .cloud_chat_activity(workspace, cx)
             .live
@@ -929,7 +925,7 @@ mod tests {
             .unwrap();
         window
             .update(cx, |shell, _, cx| {
-                shell.chat(cx).composer.clone().update(cx, |c, cx| {
+                shell.chat(cx).composer().clone().update(cx, |c, cx| {
                     c.pickers().update(cx, |p, cx| {
                         p.seed_cloud_creation_for_test(
                             draft_context(),
@@ -963,20 +959,20 @@ mod tests {
             .unwrap();
         let first_key = window
             .update(cx, |shell, _, cx| {
-                let first_key = shell.chat(cx).composer.read(cx).current_key.clone();
+                let first_key = shell.chat(cx).composer().read(cx).current_key.clone();
                 shell.open_new_conversation_tab(cx);
                 first_key
             })
             .unwrap();
         window
             .update(cx, |shell, _, cx| {
-                let second_key = shell.chat(cx).composer.read(cx).current_key.clone();
+                let second_key = shell.chat(cx).composer().read(cx).current_key.clone();
                 assert_eq!(first_key, second_key, "plus on the canvas keeps its draft");
                 assert_eq!(
-                    shell.chat(cx).composer.read(cx).input.read(cx).text(),
+                    shell.chat(cx).composer().read(cx).input.read(cx).text(),
                     "First unsent draft"
                 );
-                shell.chat(cx).composer.clone().update(cx, |c, cx| {
+                shell.chat(cx).composer().clone().update(cx, |c, cx| {
                     c.pickers().update(cx, |p, cx| {
                         p.seed_cloud_creation_for_test(
                             draft_context(),
@@ -1009,7 +1005,7 @@ mod tests {
                         && shell.render_conversation_strip(cx).is_none(),
                     "plus on the new-chat canvas starts another new chat, never a tab"
                 );
-                shell.chat(cx).composer.clone().update(cx, |c, cx| {
+                shell.chat(cx).composer().clone().update(cx, |c, cx| {
                     c.pickers().update(cx, |p, cx| {
                         p.seed_cloud_source_for_test(
                             zuse_protocol::creation_source::Resolution::Issue {
@@ -1027,7 +1023,7 @@ mod tests {
                     state.apply_cloud_account(json!({"user":{"id":"other"},"orgId":null}));
                 });
                 shell.sync_cloud_tab_scope(cx);
-                let c = shell.chat(cx).composer.read(cx);
+                let c = shell.chat(cx).composer().read(cx);
                 assert!(c.input.read(cx).text().is_empty());
                 assert!(c.drafts.stages_nothing());
                 assert!(
@@ -1077,13 +1073,13 @@ mod tests {
             step(&mut |shell, cx| {
                 if switched {
                     assert!(shell.state.read(cx).cloud_project.is_some());
-                    let pickers = shell.chat(cx).composer.read(cx).pickers().clone();
+                    let pickers = shell.chat(cx).composer().read(cx).pickers().clone();
                     pickers.update(cx, |p, cx| p.leave_cloud_canvas(cx));
                 }
             });
             step(&mut |shell, cx| {
                 assert!(shell.state.read(cx).cloud_project.is_none());
-                shell.chat(cx).composer.clone().update(cx, |c, cx| {
+                shell.chat(cx).composer().clone().update(cx, |c, cx| {
                     c.input
                         .update(cx, |input, cx| input.set_text("Unsent local chat", cx));
                     c.drafts.insert_files(
@@ -1094,7 +1090,7 @@ mod tests {
                         )],
                     );
                 });
-                key = shell.chat(cx).composer.read(cx).current_key.clone();
+                key = shell.chat(cx).composer().read(cx).current_key.clone();
                 assert_eq!(key.is_empty(), !switched);
             });
             step(&mut |shell, cx| shell.open_chat("local-a".into(), cx));
@@ -1102,7 +1098,7 @@ mod tests {
                 assert!(
                     shell
                         .chat(cx)
-                        .composer
+                        .composer()
                         .read(cx)
                         .input
                         .read(cx)
@@ -1112,7 +1108,7 @@ mod tests {
             });
             step(&mut |shell, cx| shell.open_new_session(None, cx));
             step(&mut |shell, cx| {
-                let c = shell.chat(cx).composer.read(cx);
+                let c = shell.chat(cx).composer().read(cx);
                 assert_eq!(c.current_key, key);
                 assert_eq!(c.input.read(cx).text(), "Unsent local chat");
                 assert_eq!(c.staged()[0].name, "local.txt");
@@ -1123,7 +1119,7 @@ mod tests {
             });
             // An empty new chat opens where New thread starts it.
             step(&mut |shell, cx| {
-                shell.chat(cx).composer.clone().update(cx, |c, cx| {
+                shell.chat(cx).composer().clone().update(cx, |c, cx| {
                     c.drafts.retain_files(&c.current_key, |_| false);
                     c.input.update(cx, |input, cx| input.set_text("", cx));
                 });
@@ -1153,7 +1149,7 @@ mod tests {
                     state.selected_chat = Some("local-session".into());
                     state.cloud_project = None;
                 });
-                shell.chat(cx).composer.clone().update(cx, |c, cx| {
+                shell.chat(cx).composer().clone().update(cx, |c, cx| {
                     c.set_cloud_canvas_key(None, cx);
                     c.input
                         .update(cx, |input, cx| input.set_text("Keep local draft", cx));
@@ -1179,7 +1175,7 @@ mod tests {
                 );
                 shell
                     .chat(cx)
-                    .composer
+                    .composer()
                     .clone()
                     .update(cx, |c, cx| c.set_cloud_canvas_key(None, cx));
                 shell.state.update(cx, |state, _| {
@@ -1191,10 +1187,10 @@ mod tests {
                 });
                 shell
                     .chat(cx)
-                    .composer
+                    .composer()
                     .clone()
                     .update(cx, |c, cx| c.set_cloud_canvas_key(None, cx));
-                let c = shell.chat(cx).composer.read(cx);
+                let c = shell.chat(cx).composer().read(cx);
                 assert_eq!(c.input.read(cx).text(), "Keep local draft");
                 assert_eq!(c.drafts.files("local-session")[0].name, "local.txt");
             })
@@ -1230,7 +1226,7 @@ mod tests {
                 assert_eq!(
                     shell
                         .chat(cx)
-                        .composer
+                        .composer()
                         .read(cx)
                         .drafts
                         .captures(&first)
@@ -1248,11 +1244,11 @@ mod tests {
             .unwrap();
         window
             .update(cx, |shell, _, cx| {
-                assert_eq!(shell.chat(cx).composer.read(cx).current_key, first);
+                assert_eq!(shell.chat(cx).composer().read(cx).current_key, first);
                 assert_eq!(
                     shell
                         .chat(cx)
-                        .composer
+                        .composer()
                         .read(cx)
                         .drafts
                         .captures(&first)
@@ -1261,7 +1257,7 @@ mod tests {
                 );
                 // Once that canvas is closed, a late shot for it is refused,
                 // not staged on the new one.
-                shell.chat(cx).composer.clone().update(cx, |c, cx| {
+                shell.chat(cx).composer().clone().update(cx, |c, cx| {
                     c.discard_cloud_canvas_keys(std::slice::from_ref(&first), cx)
                 });
                 shell
@@ -1272,7 +1268,7 @@ mod tests {
             .unwrap();
         window
             .update(cx, |shell, window, cx| {
-                let second = shell.chat(cx).composer.read(cx).current_key.clone();
+                let second = shell.chat(cx).composer().read(cx).current_key.clone();
                 assert_ne!(first, second);
                 assert!(!shell.receive_scoped_appshot(
                     identity,
@@ -1283,7 +1279,7 @@ mod tests {
                 assert!(
                     shell
                         .chat(cx)
-                        .composer
+                        .composer()
                         .read(cx)
                         .drafts
                         .captures(&second)
@@ -1299,7 +1295,7 @@ mod tests {
                     window,
                     cx
                 ));
-                assert!(shell.chat(cx).composer.read(cx).drafts.stages_nothing());
+                assert!(shell.chat(cx).composer().read(cx).drafts.stages_nothing());
             })
             .unwrap();
         window

@@ -409,7 +409,6 @@ native-new_side_chat = Neuer Nebenchat
 native-add_action = Aktion hinzufügen
 
 # Context: application-owned interface text; do not translate paths or product names.
-native-no_earlier_chats = Keine früheren Chats
 
 # Context: application-owned interface text; do not translate paths or product names.
 native-open_voice = Sprachfunktion öffnen

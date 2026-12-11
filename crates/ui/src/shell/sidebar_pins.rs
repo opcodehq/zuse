@@ -42,7 +42,7 @@ impl Shell {
     ) -> bool {
         self.active_sidebar_pin_profile_key(on, cx).as_ref() == Some(&pending.profile_key)
             && on
-                .state
+                .source
                 .read(cx)
                 .engine()
                 .is_some_and(|engine| engine.same_connection(&pending.engine))
@@ -59,7 +59,7 @@ impl Shell {
             .as_ref()
             .filter(|pending| !pending.unconfirmed && self.pin_write_is_current(on, pending, cx))?;
         let mut pins = on
-            .state
+            .source
             .read(cx)
             .sidebar_preferences
             .pinned_session_ids
@@ -88,7 +88,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> bool {
         self.discard_stale_sidebar_pin_writes(on, cx);
-        let Some(engine) = on.state.read(cx).engine().cloned() else {
+        let Some(engine) = on.source.read(cx).engine().cloned() else {
             self.set_pin_write_notice("Engine not connected. Sidebar was not changed.".into(), cx);
             cx.notify();
             return false;
@@ -152,7 +152,7 @@ impl Shell {
                     };
                 let queued = this
                     .update(cx, |shell, cx| {
-                        let on = shell.row_computer(&computer)?;
+                        let on = shell.row_computer(&computer, cx)?;
                         shell.finish_sidebar_pin_write(&on, id, result, cx)
                     })
                     .ok()
@@ -199,7 +199,7 @@ impl Shell {
         match result {
             Ok(value) => {
                 self.clear_pin_write_notice();
-                on.state.update(cx, |state, cx| {
+                on.source.update(cx, |state, cx| {
                     if state.apply_sidebar_preferences(value) {
                         cx.notify();
                     }

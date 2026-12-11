@@ -25,6 +25,8 @@ class RpcClient(
     private val accountEnvironmentId: String? = null,
     private val cloudExpiresAt: Long? = null,
     private val onRoute: ((PairedRouteStatus) -> Unit)? = null,
+    /** The paired computer's identity, so its pairings share the routes that worked. */
+    private val place: String? = null,
     /** Runs once when the connection ends, such as releasing an SSH tunnel. */
     private val onClosed: (() -> Unit)? = null,
     val canonical: Boolean =
@@ -68,7 +70,7 @@ class RpcClient(
         }
         if (pairingLink != null) {
             try {
-                paired = PairedSocket(pairingLink, http, ::receive, ::fail, onRoute)
+                paired = PairedSocket(pairingLink, http, ::receive, ::fail, onRoute, place)
                 paired!!.connect()
                 call("EngineInfo")
                 return
@@ -217,6 +219,10 @@ class RpcClient(
 
     suspend fun awaitDisconnect(): Throwable = terminal.await()
 
+    /** Whether the connection is still usable. */
+    val isOpen: Boolean
+        get() = !closed
+
     private fun receive(text: String) {
         try {
             text
@@ -261,7 +267,13 @@ class RpcClient(
             when {
                 "err" in fields -> {
                     pending.remove(id)
-                    channel.close(RpcRequestFailure(null, frame.text("err") ?: "Request failed"))
+                    val err = fields.getValue("err")
+                    channel.close(
+                        RpcRequestFailure(
+                            err.text("code"),
+                            frame.text("err") ?: err.text("message") ?: "Request failed",
+                        )
+                    )
                 }
                 "ok" in fields -> {
                     offer(channel, fields.getValue("ok"))

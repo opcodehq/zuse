@@ -225,7 +225,7 @@ impl ChatSurface {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let state = self.state.read(cx);
+        let state = self.local_state.read(cx);
         let project = state.cloud_project.as_ref()?;
         if project[SETUP_PROJECT_FLAG] == true {
             return Some(self.machine_setup_guide(theme, cx));
@@ -276,7 +276,7 @@ impl ChatSurface {
                     .child(*prompt)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.chat
-                            .composer
+                            .composer()
                             .update(cx, |composer, cx| composer.suggest_prompt(prompt, cx));
                     })),
             );
@@ -397,7 +397,7 @@ impl ChatSurface {
                     .child(*prompt)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.chat
-                            .composer
+                            .composer()
                             .update(cx, |composer, cx| composer.suggest_prompt(prompt, cx));
                     })),
             );

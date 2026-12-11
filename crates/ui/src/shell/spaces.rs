@@ -1516,17 +1516,7 @@ impl Shell {
         self.settings.space_filter = filter.clone();
         self.close_spaces_menu(cx);
         self.schedule_save(cx);
-        let catalog = self.sidebar_project_spaces(cx);
-        if let Some(index) = self.computers.focus() {
-            self.computers.remote()[index]
-                .surface
-                .clone()
-                .update(cx, |shell, cx| {
-                    shell.sidebar_project_catalog = catalog;
-                    shell.settings.space_filter = filter;
-                    shell.apply_canvas_project_filter(cx);
-                });
-        } else {
+        {
             self.apply_canvas_project_filter(cx);
         }
         if let Some(page) = self.pull_requests_page.as_ref() {
@@ -1545,12 +1535,14 @@ impl Shell {
         if self.sidebar_filter_space(&filter, cx).is_none() {
             return;
         }
-        self.state.update(cx, |state, _| state.no_project = false);
-        if let Some(id) = self.computer_project_filter(&self.own_rows(), Some(&filter), cx)
-            && self.state.read(cx).space_row(&id).is_some()
+        // The canvas in front is on the computer in front.
+        let front = self.front_source(cx);
+        front.update(cx, |state, _| state.no_project = false);
+        let on = self.row_computer(&self.front_key(cx), cx);
+        if let Some(id) = on.and_then(|on| self.computer_project_filter(&on, Some(&filter), cx))
+            && front.read(cx).space_row(&id).is_some()
         {
-            self.state
-                .update(cx, |state, cx| state.select_space(Some(id), cx));
+            front.update(cx, |state, cx| state.select_space(Some(id), cx));
         } else {
             self.route_filtered_canvas(cx);
         }
@@ -1805,7 +1797,7 @@ impl Shell {
         payload: &SidebarSessionDrag,
         cx: &App,
     ) -> bool {
-        let Some(on) = &self.row_computer(&payload.computer) else {
+        let Some(on) = &self.row_computer(&payload.computer, cx) else {
             return false;
         };
         if payload.filter != self.settings.space_filter
@@ -1813,7 +1805,7 @@ impl Shell {
         {
             return false;
         }
-        let state = on.state.read(cx);
+        let state = on.source.read(cx);
         let visible: HashSet<String> = self
             .computer_sidebar_chats(on, state, Utc::now(), payload.filter.as_deref(), cx)
             .into_iter()
@@ -2069,7 +2061,7 @@ impl Shell {
                 session_id: payload.chat_id.clone(),
             }
         };
-        if on.state.read(cx).workspace_scope != Some(WorkspaceScope::Local)
+        if on.source.read(cx).workspace_scope != Some(WorkspaceScope::Local)
             && !matches!(target, SidebarSessionDrop::Pinned(_))
         {
             if !self.change_sidebar_section(
@@ -2093,7 +2085,7 @@ impl Shell {
                 return;
             }
             if !matches!(target, SidebarSessionDrop::Pinned(_))
-                || on.state.read(cx).workspace_scope == Some(WorkspaceScope::Local)
+                || on.source.read(cx).workspace_scope == Some(WorkspaceScope::Local)
                 || saved == next
             {
                 self.change_sidebar_section(
@@ -2196,7 +2188,7 @@ impl Shell {
         over: usize,
         cx: &mut Context<Self>,
     ) {
-        let Some(on) = self.row_computer(&payload.computer) else {
+        let Some(on) = self.row_computer(&payload.computer, cx) else {
             self.cancel_pinned_session_drag(cx);
             return;
         };
@@ -2399,7 +2391,7 @@ impl Shell {
         let Some(drag) = self.pinned_session_drag.as_ref() else {
             return true;
         };
-        let Some(on) = &self.row_computer(&drag.computer) else {
+        let Some(on) = &self.row_computer(&drag.computer, cx) else {
             return false;
         };
         if !self.pinned_open
@@ -2409,7 +2401,7 @@ impl Shell {
             return false;
         }
         let current_pins = self.sidebar_pins_for_profile(on, &drag.profile_key, cx);
-        let state = on.state.read(cx);
+        let state = on.source.read(cx);
         let visible_ids: HashSet<String> = self
             .computer_sidebar_chats(on, state, Utc::now(), drag.filter.as_deref(), cx)
             .into_iter()
@@ -3942,7 +3934,7 @@ impl Shell {
         let frozen_pins = self.frozen_sidebar_pins(on, cx);
         let sections = self.active_sidebar_sections(on, cx);
         let cloud_groups = self.cloud_sidebar_groups(cx);
-        let state = on.state.read(cx);
+        let state = on.source.read(cx);
         let mut chats = std::collections::HashMap::new();
         let mut entries = Vec::new();
         for (status, chat) in self.computer_sidebar_chats(on, state, now, filter.as_deref(), cx) {
@@ -3983,9 +3975,8 @@ impl Shell {
             })
             .filter(|drag| drag.payload.computer == on.key)
             .map(|drag| drag.payload.chat_id.clone());
-        let mut keep: HashSet<RowId> = state
-            .selected_chat_row()
-            .map(|chat| chat.thread_id().to_owned())
+        let mut keep: HashSet<RowId> = self
+            .front_thread_on(on, cx)
             .into_iter()
             .chain(drag)
             .chain(
@@ -4083,7 +4074,7 @@ impl Shell {
             return self.reveal_activity_chat(on, chat_id, cx);
         }
         let (active, archived, quiet) = {
-            let state = on.state.read(cx);
+            let state = on.source.read(cx);
             let now = Utc::now();
             let active = self
                 .computer_sidebar_chats(on, state, now, self.settings.space_filter.as_deref(), cx)
@@ -4139,7 +4130,7 @@ impl Shell {
                 }
                 self.queue_sidebar_reveal(on, &format!("custom:{}", section.id));
             }
-        } else if let Some((group, _)) = self.sidebar_group(on.state.read(cx), &chat) {
+        } else if let Some((group, _)) = self.sidebar_group(on.source.read(cx), &chat) {
             let collapse_key = self.sidebar_group_collapse_key(&group);
             if self.sidebar_collapsed_groups.remove(&collapse_key) {
                 self.queue_sidebar_reveal(on, &format!("group:{collapse_key}"));
@@ -4266,7 +4257,7 @@ impl Shell {
             ..
         } = self.sidebar_listing(on, shared_projects, cx);
         let group_labels = {
-            let state = on.state.read(cx);
+            let state = on.source.read(cx);
             state.project_labels(&state.cloud_sidebar_projects(cx))
         };
         let organization = self.settings.sidebar_organization;
@@ -4428,11 +4419,8 @@ impl Shell {
             }
         }
 
-        let selected = on
-            .state
-            .read(cx)
-            .selected_chat_row()
-            .map(|chat| chat.thread_id().to_owned());
+        // Only the window's chat in front reads as selected.
+        let selected = self.front_thread_on(on, cx);
         // Re-checked at render so the chips drop the FRAME a popover opens,
         // not on the next modifier event — the jumps are suppressed under it.
         let jump_hints = self.jump_hints && !self.overlay_owns_keyboard(cx);
@@ -4510,7 +4498,7 @@ impl Shell {
                     branch,
                     change_request,
                 } = {
-                    let state = on.state.read(cx);
+                    let state = on.source.read(cx);
                     self.sidebar_chat_data(on, status, chat, state)
                 };
                 let time_ago: SharedString =
@@ -4519,7 +4507,7 @@ impl Shell {
                 // Under a project heading, the card names its branch instead
                 // of repeating the project.
                 let folder = if project_group {
-                    let state = on.state.read(cx);
+                    let state = on.source.read(cx);
                     crate::change_requests::conversation_branch(&chat, &state.spaces)
                         .map(str::trim)
                         .filter(|_| self.settings.sidebar_show_branch)
@@ -4589,7 +4577,7 @@ impl Shell {
                     change_request,
                     harness,
                     status,
-                    on.state.read(cx).background_work_for(&chat.id, now),
+                    on.source.read(cx).background_work_for(&chat.id, now),
                     is_selected,
                     false,
                     is_moving,
@@ -4778,7 +4766,7 @@ impl Shell {
                             .mb(px((extra_gap - SIDEBAR_LIST_GAP).min(0.0))),
                     )
                 });
-            let shared_key = remote_workspaces::merged_project_key(on.state.read(cx), &key);
+            let shared_key = remote_workspaces::merged_project_key(on.source.read(cx), &key);
             let header_collapsed = shared_projects.map_or(collapsed, |groups| {
                 groups.collapsed.contains(&format!("shared:{shared_key}"))
             });
@@ -4791,7 +4779,7 @@ impl Shell {
             let group_icon =
                 (project_group && self.settings.sidebar_show_project_icon).then(|| {
                     let space = {
-                        let state = on.state.read(cx);
+                        let state = on.source.read(cx);
                         header_icon_chat
                             .as_ref()
                             .and_then(|chat_id| state.chats.iter().find(|chat| &chat.id == chat_id))
@@ -4832,7 +4820,7 @@ impl Shell {
             let group_space = (self.settings.sidebar_organization
                 == SidebarOrganization::ByProject)
                 .then(|| {
-                    let state = on.state.read(cx);
+                    let state = on.source.read(cx);
                     state
                         .spaces
                         .iter()
@@ -4859,10 +4847,9 @@ impl Shell {
                         let computer = on.key.clone();
                         move |this, event: &gpui::ClickEvent, _, cx| {
                             cx.stop_propagation();
-                            let Some(on) = this.row_computer(&computer) else {
+                            let Some(on) = this.row_computer(&computer, cx) else {
                                 return;
                             };
-                            this.focus_row_computer(&on, cx);
                             this.space_menu_active = 0;
                             this.space_menu
                                 .open((on.key, project.clone(), event.position()));
@@ -4924,7 +4911,7 @@ impl Shell {
                 )
             } else if device_group {
                 let glyph = {
-                    let state = on.state.read(cx);
+                    let state = on.source.read(cx);
                     sidebar_device_glyph(&key, state)
                 };
                 sidebar_project_header(
@@ -5118,7 +5105,6 @@ impl Shell {
     }
 
     pub(super) fn open_add_space(&mut self, cx: &mut Context<Self>) {
-        self.activate_sidebar_computer(cx);
         self.open_project_setup(None, cx);
     }
 
@@ -6628,7 +6614,7 @@ impl Shell {
     ) {
         self.close_space_menu(cx);
         let current = on
-            .state
+            .source
             .read(cx)
             .space_row(&space_id)
             .map(|s| s.display_name().to_string())
@@ -6656,7 +6642,7 @@ impl Shell {
         };
         let name = dialog.input.read(cx).text().trim().to_string();
         if !name.is_empty()
-            && let Some(on) = &self.row_computer(&dialog.computer)
+            && let Some(on) = &self.row_computer(&dialog.computer, cx)
         {
             self.mutate(on, serde_json::json!({ "op": "renameSpace", "spaceId": dialog.space_id, "name": name }),
                 cx,
@@ -6751,7 +6737,7 @@ impl Shell {
                     )
                     .child(tr(cx, msg::chat::archived_chats_page_archived_chats))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(on) = this.row_computer(&archive_computer) {
+                        if let Some(on) = this.row_computer(&archive_computer, cx) {
                             this.open_project_archives(&on, archive_id.clone(), window, cx)
                         }
                     })),
@@ -6923,10 +6909,10 @@ impl Shell {
         }
 
         if let Some((computer, space_id)) = self.delete_space_confirm.clone()
-            && let Some(on) = self.row_computer(&computer)
+            && let Some(on) = self.row_computer(&computer, cx)
         {
             let (name, device, count) = {
-                let state = on.state.read(cx);
+                let state = on.source.read(cx);
                 let space = state.space_row(&space_id);
                 (
                     space

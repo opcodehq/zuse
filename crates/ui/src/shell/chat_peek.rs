@@ -199,9 +199,9 @@ impl Shell {
             }
             RowId::Launch(_) => None,
             RowId::Chat(_) => {
-                let mut peek = local_peek(on.state.read(cx), id, status, time_ago)?;
+                let mut peek = local_peek(on.source.read(cx), id, status, time_ago)?;
                 if !on.is_local() {
-                    let state = on.state.read(cx);
+                    let state = on.source.read(cx);
                     let device = state
                         .local_device_id
                         .as_deref()
@@ -232,7 +232,7 @@ impl Shell {
         row.hover_card(move |_, cx| {
             let peek = shell.upgrade().and_then(|shell| {
                 let shell = shell.read(cx);
-                let on = shell.row_computer(&computer)?;
+                let on = shell.row_computer(&computer, cx)?;
                 shell.chat_peek(&on, &id, status, &time_ago, cx)
             });
             cx.new(|_| ChatPeekCard { peek }).into()

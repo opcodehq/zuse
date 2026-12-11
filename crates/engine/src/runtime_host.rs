@@ -7,6 +7,7 @@ use futures::StreamExt;
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
+use zuse_protocol::WorkspaceScope;
 use zuse_protocol::methods;
 use zuse_rpc::{RpcError, RpcReply, RpcService};
 pub const CAPABILITY: &str = "workspace-runtime-host-v1";
@@ -148,6 +149,7 @@ pub struct NativeRuntimeHost {
     foreground: Mutex<Foreground>,
     selection: Mutex<()>,
     weak: std::sync::OnceLock<std::sync::Weak<NativeRuntimeHost>>,
+    scope: fn(&Auth) -> WorkspaceScope,
 }
 impl NativeRuntimeHost {
     pub async fn new(
@@ -155,6 +157,17 @@ impl NativeRuntimeHost {
         auth: Auth,
         runtime: EngineRuntime,
     ) -> anyhow::Result<Arc<Self>> {
+        Self::new_with_scope(config, auth, runtime, Engine::initial_workspace_scope).await
+    }
+    /// `scope` must agree with the scope that chose `runtime`'s profile,
+    /// because a later sign-out resolves the profile again.
+    pub async fn new_with_scope(
+        config: EngineConfig,
+        auth: Auth,
+        runtime: EngineRuntime,
+        scope: fn(&Auth) -> WorkspaceScope,
+    ) -> anyhow::Result<Arc<Self>> {
+        let mut boot = crate::boot_timing::BootPhases::start("runtime host");
         let key = runtime
             .core
             .desktop_import_profile
@@ -176,6 +189,7 @@ impl NativeRuntimeHost {
                 });
         account.join_runtime_host();
         let profile = Self::serve_profile(runtime).await?;
+        boot.mark("serve_profile");
         let host = Arc::new(Self {
             config,
             auth,
@@ -192,13 +206,17 @@ impl NativeRuntimeHost {
             }),
             selection: Mutex::new(()),
             weak: std::sync::OnceLock::new(),
+            scope,
         });
         let _ = host.weak.set(Arc::downgrade(&host));
         host.remember_binding().await;
         host.reconcile_actor()
             .await
             .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        boot.mark("reconcile_actor");
         host.install_profile_services(&key).await;
+        boot.mark("profile_services");
+        boot.finish();
         let weak = Arc::downgrade(&host);
         let mut changes = host.account.watch();
         tokio::spawn(async move {
@@ -291,24 +309,18 @@ impl NativeRuntimeHost {
                 .relay_access
                 .control()
                 .set_services(public.clone(), gateway);
-            runtime
-                .core
-                .managed_host
-                .control()
-                .restore_listener(&runtime.core.browser_access.control(), public.clone())
-                .await;
-            runtime
-                .core
-                .direct_access
-                .control()
-                .restore_on_startup(public.clone())
-                .await;
-            runtime
-                .core
-                .relay_access
-                .control()
-                .restore_on_startup(public)
-                .await;
+            // Saved network listeners come back in the background: restoring
+            // them runs Tailscale commands and binds ports, and the window
+            // waits on this host. Each owner refuses to start once closed.
+            let managed = runtime.core.managed_host.control();
+            let browser = runtime.core.browser_access.control();
+            let direct = runtime.core.direct_access.control();
+            let relay = runtime.core.relay_access.control();
+            tokio::spawn(async move {
+                managed.restore_listener(&browser, public.clone()).await;
+                direct.restore_on_startup(public.clone()).await;
+                relay.restore_on_startup(public).await;
+            });
             let weak = weak.clone();
             *runtime
                 .core
@@ -471,13 +483,9 @@ impl NativeRuntimeHost {
         if self.actor_current(&actor).await {
             return Ok(());
         }
-        let profile = Engine::resolve_profile(
-            &self.config,
-            &self.auth,
-            Engine::initial_workspace_scope(&self.auth),
-        )
-        .map_err(|e| RpcError::Failed(e.to_string()))?
-        .ok_or_else(|| RpcError::Failed("Select a workspace to continue.".into()))?;
+        let profile = Engine::resolve_profile(&self.config, &self.auth, (self.scope)(&self.auth))
+            .map_err(|e| RpcError::Failed(e.to_string()))?
+            .ok_or_else(|| RpcError::Failed("Select a workspace to continue.".into()))?;
         let key = profile.store_root().to_string_lossy().into_owned();
         self.discard_revoked_graph(&key).await;
         if !self.profiles.lock().await.contains_key(&key) {

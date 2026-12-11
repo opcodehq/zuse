@@ -8,6 +8,7 @@ pub(in crate::runtime) fn agent(harness: &HarnessId) -> Option<&'static str> {
         HarnessId::ClaudeCode => Some("claude"),
         HarnessId::Codex => Some("codex"),
         HarnessId::Grok => Some("grok"),
+        HarnessId::Antigravity => Some("antigravity"),
         _ => None,
     }
 }

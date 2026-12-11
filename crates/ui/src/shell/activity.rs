@@ -37,11 +37,9 @@ impl ActivityEntry {
     /// Whether this entry is the open thread on its computer `on`.
     pub(super) fn selected(&self, shell: &Shell, on: &RowComputer, cx: &App) -> bool {
         match &self.source {
-            ActivitySource::Chat(_) => on
-                .state
-                .read(cx)
-                .selected_chat_row()
-                .is_some_and(|chat| self.id == *chat.thread_id()),
+            ActivitySource::Chat(_) => shell
+                .front_thread_on(on, cx)
+                .is_some_and(|thread| self.id == *thread),
             ActivitySource::Cloud(row) => on.is_local() && shell.cloud_row_selected(row, cx),
         }
     }
@@ -64,12 +62,6 @@ impl Shell {
     }
 
     pub(super) fn toggle_activity_shelf(&mut self, shelf: ActivityShelf, cx: &mut Context<Self>) {
-        if let Some(owner) = self.sidebar_owner.clone() {
-            cx.defer(move |cx| {
-                let _ = owner.update(cx, |owner, cx| owner.toggle_activity_shelf(shelf, cx));
-            });
-            return;
-        }
         if shelf == ActivityShelf::Pinned {
             self.pinned_open = !self.pinned_open;
         } else {
@@ -87,12 +79,6 @@ impl Shell {
     /// Switch layouts. Nothing else changes: organization, pins, sections,
     /// collapsed projects and the open conversation all stay.
     pub(super) fn set_sidebar_layout(&mut self, layout: SidebarLayout, cx: &mut Context<Self>) {
-        if let Some(owner) = self.sidebar_owner.clone() {
-            cx.defer(move |cx| {
-                let _ = owner.update(cx, |owner, cx| owner.set_sidebar_layout(layout, cx));
-            });
-            return;
-        }
         self.pull_settings(cx);
         if self.settings.sidebar_layout == layout {
             return;
@@ -122,7 +108,7 @@ impl Shell {
         filter: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Vec<ActivityEntry> {
-        let generation = on.state.read(cx).runtime_generation;
+        let generation = on.source.read(cx).runtime_generation;
         let rows = self.rows_of(&on.key);
         let mut tracker = std::mem::take(&mut rows.activity_tracker);
         if rows.activity_generation != generation {
@@ -146,7 +132,7 @@ impl Shell {
         let pins = self.active_sidebar_pins(on, cx);
         let selected_filter = filter.and_then(|id| self.sidebar_filter_space(id, cx));
         let local_filter = self.computer_project_filter(on, filter, cx);
-        let state = on.state.read(cx);
+        let state = on.source.read(cx);
         if self
             .rows_ref(&on.key)
             .is_none_or(|rows| rows.activity_generation != state.runtime_generation)
@@ -410,7 +396,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         // A dragged row changes its own computer's pins and attention.
-        let Some(on) = &self.row_computer(&payload.computer) else {
+        let Some(on) = &self.row_computer(&payload.computer, cx) else {
             self.cancel_sidebar_session_transfer(cx);
             return;
         };
@@ -437,7 +423,7 @@ impl Shell {
         self.cancel_sidebar_session_transfer(cx);
         let now = Utc::now();
         let target = self.attention_target_for_row(on, chat_id, cx);
-        let state = on.state.read(cx);
+        let state = on.source.read(cx);
         let quiet = target
             .as_ref()
             .and_then(|target| state.attention_policy(target))
@@ -468,11 +454,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let now = Utc::now();
-        let selected = on
-            .state
-            .read(cx)
-            .selected_chat_row()
-            .map(|chat| chat.thread_id().to_owned());
+        // Only the window's chat in front reads as selected.
+        let selected = self.front_thread_on(on, cx);
         let jump_hints = self.jump_hints && !self.overlay_owns_keyboard(cx);
         let profile_key = self.active_sidebar_pin_profile_key(on, cx);
         let filter = self.settings.space_filter.clone();
@@ -515,7 +498,7 @@ impl Shell {
             }
         };
         let data = {
-            let state = on.state.read(cx);
+            let state = on.source.read(cx);
             self.sidebar_chat_data(on, entry.status, chat.clone(), state)
         };
         let drag = profile_key.clone().map(|profile_key| SidebarSessionDrag {
@@ -530,7 +513,7 @@ impl Shell {
             .sidebar_show_harness
             .then(|| chat.config.as_ref().map(|c| c.harness))
             .flatten();
-        let background = on.state.read(cx).background_work_for(&chat.id, now);
+        let background = on.source.read(cx).background_work_for(&chat.id, now);
         let attention = entry.attention;
         let full_label = match attention {
             AttentionState::Snoozed { until } => format!(

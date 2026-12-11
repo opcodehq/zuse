@@ -30,6 +30,50 @@ class CloudClientTests {
         } finally { server.shutdown() }
     }
     @Test
+    fun `an organization scope goes on cloud routes only`(): Unit = runBlocking {
+        val server = MockWebServer()
+        server.dispatcher =
+            object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: RecordedRequest) =
+                    MockResponse().setBody("{\"workspaces\":[],\"environments\":[],\"projects\":[]}")
+            }
+        server.start()
+        try {
+            val origin = "http://127.0.0.1:${server.port}"
+            val team = CloudClient(origin, { "account" }, allowLoopbackHttp = true, organizationId = "org_team")
+            team.chats()
+            team.request("/v1/cloud/projects")
+            team.environments()
+            val scopes = List(3) { server.takeRequest().let { it.path to it.getHeader("x-zuse-workspace") } }
+            assertEquals("organization:org_team", scopes.single { it.first == "/v1/cloud/workspaces" }.second)
+            assertEquals("organization:org_team", scopes.single { it.first == "/v1/cloud/projects" }.second)
+            // Personal computers refuse an organization scope.
+            assertNull(scopes.single { it.first == "/v1/environments" }.second)
+            CloudClient(origin, { "account" }, allowLoopbackHttp = true, organizationId = "").chats()
+            assertNull(server.takeRequest().getHeader("x-zuse-workspace"))
+            CloudClient(origin, { "account" }, allowLoopbackHttp = true).chats()
+            assertNull(server.takeRequest().getHeader("x-zuse-workspace"))
+        } finally { server.shutdown() }
+    }
+    @Test
+    fun `deleting the account sends an empty DELETE and surfaces refusals`(): Unit = runBlocking {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setResponseCode(202).setBody("{\"cleanupPending\":true}"))
+        server.enqueue(MockResponse().setResponseCode(500))
+        server.start()
+        try {
+            val cloud =
+                CloudClient("http://127.0.0.1:${server.port}", { "account" }, allowLoopbackHttp = true)
+            cloud.deleteAccount()
+            val request = server.takeRequest()
+            assertEquals("DELETE", request.method)
+            assertEquals("/v1/account", request.path)
+            assertEquals(0L, request.bodySize)
+            assertEquals("Bearer account", request.getHeader("Authorization"))
+            assertFailsWith<HttpRequestFailure> { cloud.deleteAccount() }
+        } finally { server.shutdown() }
+    }
+    @Test
     fun `cloud requests keep bearer tokens on the configured secure origin and reject redirects`() =
         runBlocking {
             val certificate =

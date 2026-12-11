@@ -44,6 +44,17 @@ use crate::registry::{HarnessDescriptor, HarnessRegistry};
 use crate::run_journal::RunJournal;
 use crate::{EngineError, new_id, now_ms};
 
+/// Background work the chat runtimes hold (see
+/// [`SessionsEngine::background_work`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackgroundWork {
+    /// Background subagents, tasks and shells still running, at least one
+    /// per runtime that reports any.
+    pub tasks: usize,
+    /// Epoch ms any of those runtimes last showed progress.
+    pub progress_at: i64,
+}
+
 /// One journaled event: the durable seq plus the event, as broadcast to subscribers.
 #[derive(Debug, Clone)]
 pub struct JournaledEvent {
@@ -638,6 +649,19 @@ impl SessionsEngine {
 
     pub fn set_zappers(&self, zappers: crate::zappers::Zappers) {
         let _ = self.inner.zappers.set(zappers);
+        // The control port may be bound before the Zapper store opens:
+        // publish discovery now, or `control.json` is never written.
+        let port = self
+            .inner
+            .ipc_port
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if port != 0 {
+            if let Some(zappers) = self.inner.zappers.get() {
+                if let Err(error) = zappers.publish_discovery(port) {
+                    tracing::warn!(%error, "control discovery publication failed");
+                }
+            }
+        }
     }
 
     pub(crate) fn set_prompt_context(&self, context: PromptContext) {
@@ -1076,6 +1100,25 @@ impl SessionsEngine {
             .is_some_and(|h| h.turn.background_live())
     }
 
+    /// The background work every live runtime holds beside its turns, with
+    /// when any of those runtimes last showed progress. `None` when no
+    /// runtime holds background work.
+    pub fn background_work(&self) -> Option<BackgroundWork> {
+        let runs = lock(&self.inner.runs);
+        let mut out: Option<BackgroundWork> = None;
+        for handle in runs.values().filter(|h| h.turn.background_live()) {
+            let work = out.get_or_insert(BackgroundWork {
+                tasks: 0,
+                progress_at: 0,
+            });
+            work.tasks = work
+                .tasks
+                .saturating_add(handle.turn.background_count().max(1));
+            work.progress_at = work.progress_at.max(handle.turn.activity_at());
+        }
+        out
+    }
+
     /// Any run currently working or blocked on input — the auto-updater's
     /// "don't restart from under a session" gate. Background work doesn't
     /// count: a dev server left running must not hold updates off forever.
@@ -1332,13 +1375,19 @@ impl SessionsEngine {
         turn_protection: Option<Arc<str>>,
     ) -> Result<String, EngineError> {
         let account_lifetime = if let Some(admission) = self.inner.execution_admission.get() {
-            admission(harness_id).await?
+            match admission(harness_id).await {
+                Ok(lifetime) => lifetime,
+                Err(error) => return Err(self.refuse_turn(chat_id, harness_id, idle, error)),
+            }
         } else {
             CancellationToken::new()
         };
         if account_lifetime.is_cancelled() {
-            return Err(EngineError::Other(
-                "Your account changed during execution admission.".into(),
+            return Err(self.refuse_turn(
+                chat_id,
+                harness_id,
+                idle,
+                EngineError::Other("Your account changed during execution admission.".into()),
             ));
         }
         if !self.agent_preparation_ready() {
@@ -1366,6 +1415,64 @@ impl SessionsEngine {
             tracing::warn!(chat = %chat_id, error = %err, "Zapper turn ledger reset failed");
         }
         dispatched
+    }
+
+    /// Execution admission refused this turn before anything reached the
+    /// agent. Without a record the user's message would sit in the transcript
+    /// unanswered, so the turn ends the way a run that failed to start does:
+    /// an error entry with the reason and an errored session.
+    fn refuse_turn(
+        &self,
+        chat_id: &str,
+        harness_id: HarnessId,
+        idle: bool,
+        error: EngineError,
+    ) -> EngineError {
+        let message = error.to_string();
+        tracing::warn!(chat = %chat_id, harness = ?harness_id, error = %message, "execution admission refused the turn");
+        if idle {
+            // A background warm start has no turn to fail.
+            return EngineError::ExecutionRefused(message);
+        }
+        match self.doc_handle(chat_id) {
+            Ok(handle) => {
+                let parts = [MessagePart::Error {
+                    id: "e0".into(),
+                    message: message.clone(),
+                }];
+                if let Err(err) = finish_segment(
+                    handle.doc(),
+                    None,
+                    &new_id(),
+                    &self.inner.device_id,
+                    now_ms(),
+                    &parts,
+                    MessageStatus::Complete,
+                ) {
+                    tracing::warn!(chat = %chat_id, error = %err, "refused turn entry failed");
+                }
+            }
+            Err(err) => {
+                tracing::warn!(chat = %chat_id, error = %err, "refused turn entry unavailable");
+            }
+        }
+        self.inner.publish(
+            chat_id,
+            &AgentEvent::Error {
+                message: message.clone(),
+            },
+        );
+        self.inner.publish(
+            chat_id,
+            &AgentEvent::Done {
+                status: DoneStatus::Errored,
+                result: None,
+                error: Some(message.clone()),
+                session_id: None,
+            },
+        );
+        self.set_status(chat_id, SessionStatus::Errored, false);
+        EngineError::ExecutionRefused(message)
     }
 
     async fn dispatch_admitted(
@@ -4957,7 +5064,12 @@ async fn drive_run(
                 }
                 Some(event) = engine_rx.recv() => event,
                 next = stream.next() => match next {
-                    Some(Ok(event)) => event,
+                    Some(Ok(event)) => {
+                        // Progress the cloud computer's background-work
+                        // report carries (see `background_work`).
+                        turn.note_activity();
+                        event
+                    }
                     // A stream error while PARKED is a post-turn child death —
                     // the turn was already finalized, so the run ends clean
                     // instead of stamping a completed session Errored.
@@ -6734,9 +6846,15 @@ mod tests {
             .dispatch("chat", HarnessId::Mock, request(), None)
             .await
             .unwrap_err();
-        assert!(error.to_string().contains("account ownership changed"));
+        assert!(
+            matches!(&error, EngineError::ExecutionRefused(why) if why.contains("account ownership changed"))
+        );
         assert!(!sessions.any_active());
-        assert!(sessions.watch_sessions().borrow().is_empty());
+        // No agent ran; the refused turn ends errored instead of silently.
+        assert_eq!(
+            sessions.session_status("chat").map(|s| s.status),
+            Some(SessionStatus::Errored)
+        );
     }
     #[tokio::test]
     async fn steering_waits_for_stop_settlement_even_after_reserving_mailbox_capacity() {

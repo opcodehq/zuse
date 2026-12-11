@@ -75,7 +75,7 @@ impl Shell {
         let focus = if open {
             self.voice_stage_focus.clone()
         } else {
-            self.chat(cx).composer.focus_handle(cx)
+            self.chat(cx).composer().focus_handle(cx)
         };
         if window.is_window_active() {
             window.focus(&focus, cx);

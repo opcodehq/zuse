@@ -70,17 +70,12 @@ impl Shell {
             .update(cx, |controls, cx| controls.set_properties(properties, cx));
     }
     pub(super) fn sidebar_working_count(&self, cx: &App) -> usize {
-        // A child's state observer runs while that child is leased. Only the sidebar owner
-        // aggregates connections; reading back through its parent would re-enter the child.
-        let restrict_device = self.sidebar_owner.is_some() || !self.computers.remote().is_empty();
-        let states = if self.sidebar_owner.is_some() {
-            vec![self.state.clone()]
-        } else {
-            self.computer_sources(cx)
-                .into_iter()
-                .map(|source| source.state)
-                .collect()
-        };
+        let restrict_device = !self.computers.remote().is_empty();
+        let states: Vec<_> = self
+            .computer_sources(cx)
+            .into_iter()
+            .map(|source| source.data.client(cx))
+            .collect();
         states
             .into_iter()
             .map(|state| {

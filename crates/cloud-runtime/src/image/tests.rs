@@ -100,6 +100,15 @@ fn managed_base_is_empty_and_rejects_task_state_and_unconsumed_credentials() {
     fs::create_dir_all(p.home.join(".codex")).unwrap();
     fs::write(p.home.join(".codex/auth.json"), "test-only").unwrap();
     assert!(prepare(&p).is_err());
+    fs::remove_file(p.home.join(".codex/auth.json")).unwrap();
+    assert!(prepare(&p).is_ok());
+    // Antigravity's Google sign-in never reaches an image either.
+    let token = p
+        .home
+        .join(zuse_protocol::cloud_auth::antigravity::TOKEN_FILE_IN_HOME);
+    fs::create_dir_all(token.parent().unwrap()).unwrap();
+    fs::write(&token, "test-only").unwrap();
+    assert!(prepare(&p).is_err());
 }
 #[tokio::test]
 async fn private_git_image_manifest_is_journaled_and_tokens_are_removed_before_ready() {

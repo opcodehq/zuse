@@ -891,25 +891,6 @@ impl CloudConversation {
             .filter(|id| !id.is_empty())
             .map(str::to_owned)
     }
-    /// This computer's active conversations, oldest first: the computer's
-    /// own thread members and those the server has registered.
-    pub(super) fn conversations(&self, cx: &App) -> Vec<zuse_protocol::Chat> {
-        let Some(thread) = self.thread_id() else {
-            return Vec::new();
-        };
-        let mut rows: Vec<zuse_protocol::Chat> = Vec::new();
-        for chat in self.state.read(cx).chats.iter().chain(&self.registered) {
-            if chat.thread_id.as_deref() == Some(thread.as_str())
-                && chat.parent_chat_id.is_none()
-                && !chat.archived
-                && !rows.iter().any(|row| row.id == chat.id)
-            {
-                rows.push(chat.clone());
-            }
-        }
-        rows.sort_by_key(|chat| chat.created_at);
-        rows
-    }
     /// The chat a new conversation on this computer copies its agent and
     /// model from: this conversation's own.
     pub(super) fn template_chat(&self, cx: &App) -> Value {
@@ -1980,11 +1961,11 @@ impl ChatSurface {
     /// them, so nothing moves when the conversation takes over.
     pub(super) fn render_cloud_launch_outlet(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::of(cx).clone();
-        let Some(prompt) = self.chat.composer.read(cx).cloud_launch_prompt() else {
+        let Some(prompt) = self.chat.composer().read(cx).cloud_launch_prompt() else {
             return div().into_any_element();
         };
         // A failed start says why on the status line; nothing spins here.
-        let working = self.chat.composer.read(cx).cloud_launch_working();
+        let working = self.chat.composer().read(cx).cloud_launch_working();
         let width = crate::settings::transcript_width(cx);
         // The first message sits where the transcript puts a new chat's
         // first message when its send anchors it (the top, the reply below),
@@ -2088,7 +2069,7 @@ impl ChatSurface {
         cx: &mut Context<Self>,
     ) {
         self.sync_cloud_tab_scope(cx);
-        let state = self.state.read(cx);
+        let state = self.local_state.read(cx);
         if state.cloud_user_id() != Some(target.subject.as_str())
             || state.cloud_organization_id() != target.organization.as_deref()
         {
@@ -2143,7 +2124,7 @@ impl ChatSurface {
             .or_else(|| launch["projectId"].as_str())
             .map(str::to_owned);
         if let Some(project) = project_id.and_then(|id| {
-            self.state
+            self.local_state
                 .read(cx)
                 .cloud_sidebar_projects(cx)
                 .into_iter()

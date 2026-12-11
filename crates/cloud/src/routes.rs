@@ -412,6 +412,10 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             get(agent_login_operation).delete(cancel_agent_login),
         )
         .route(
+            "/v1/cloud/agents/operations/{id}/code",
+            post(submit_agent_login_code).layer(DefaultBodyLimit::max(8192)),
+        )
+        .route(
             "/v1/cloud/agents/{id}",
             axum::routing::delete(disconnect_agent),
         )
@@ -808,6 +812,10 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             .route(
                 "/v1/cloud/workspaces/{id}/runtime/commands/progress",
                 post(task_commands::progress).layer(DefaultBodyLimit::max(16 * 1024)),
+            )
+            .route(
+                "/v1/cloud/workspaces/{id}/runtime/background-work",
+                post(task_commands::background_work).layer(DefaultBodyLimit::max(4096)),
             )
             .route(
                 "/v1/cloud/workspaces/{id}/runtime/commands/usage-resume",
@@ -1600,6 +1608,33 @@ async fn agent_login_operation(
     Ok(Json(
         control
             .operation(&owner, &id, chrono::Utc::now().timestamp_millis())
+            .await?,
+    ))
+}
+async fn submit_agent_login_code(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Result<Json<zuse_protocol::cloud_connections::SubmitLoginCode>, JsonRejection>,
+) -> Result<Json<zuse_protocol::cloud_connections::LoginOperation>, ApiError> {
+    // Interactive sign-ins are personal: only the person who started one
+    // may finish it, whatever workspace they are in.
+    let access = state.access(&headers, AccessKind::Content).await?;
+    let Json(request) = body.map_err(|_| ApiError::bad_request("invalid_login_code"))?;
+    let control = state
+        .store
+        .connections
+        .as_ref()
+        .ok_or_else(|| ApiError::unavailable("cloud_agent_connection_writes_disabled"))?;
+    Ok(Json(
+        control
+            .submit_code(
+                &access.actor.account_id,
+                &access.actor.account_id,
+                &id,
+                request,
+                chrono::Utc::now().timestamp_millis(),
+            )
             .await?,
     ))
 }

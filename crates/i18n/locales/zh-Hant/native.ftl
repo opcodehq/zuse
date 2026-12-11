@@ -409,7 +409,6 @@ native-new_side_chat = 新增側邊聊天
 native-add_action = 新增動作
 
 # Context: application-owned interface text; do not translate paths or product names.
-native-no_earlier_chats = 沒有更早的聊天
 
 # Context: application-owned interface text; do not translate paths or product names.
 native-open_voice = 開啟語音

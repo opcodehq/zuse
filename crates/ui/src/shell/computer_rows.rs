@@ -1,10 +1,12 @@
-//! Every computer's sidebar rows, drawn by this window's one shell.
+//! Every computer's sidebar rows, drawn by this window's one shell, and which
+//! computer's chat is in front of the window's one chat area.
 //!
 //! A row belongs to one computer. The shell draws it from that computer's
-//! state ([`RowComputer`]) and every listener it registers captures the
-//! computer's key, so opening, renaming, pinning, archiving, dragging or a
-//! menu action on the row reaches that computer's engine and state, never
-//! this computer's.
+//! data source ([`RowComputer`]: this computer's state or another
+//! computer's [`crate::computers::RemoteComputerSource`]) and every listener
+//! it registers captures the computer's key, so opening, renaming, pinning,
+//! archiving, dragging or a menu action on the row reaches that computer's
+//! engine, never this computer's.
 use super::*;
 
 /// The computer whose sidebar rows are being drawn or acted on.
@@ -12,10 +14,11 @@ use super::*;
 pub(crate) struct RowComputer {
     /// Its key in [`crate::computers::Computers`]; [`crate::computers::LOCAL`] for this one.
     pub(super) key: String,
-    pub(super) state: Entity<AppState>,
+    /// Where its rows are read from and its row actions go.
+    pub(super) source: crate::computers::ChatSource,
     /// What its rows call it while the list holds chats from several computers.
     pub(super) name: Option<String>,
-    /// Its chat is the one in front.
+    /// It is the computer in front of the chat area.
     pub(super) front: bool,
     /// The jump slots its rows wear this frame, when the list spans computers.
     pub(super) slots: Option<std::collections::HashMap<RowId, usize>>,
@@ -69,37 +72,43 @@ pub(super) struct ComputerRows {
 
 impl Shell {
     /// The computer `key` names (an alias included), for its rows.
-    pub(super) fn row_computer(&self, key: &str) -> Option<RowComputer> {
+    pub(super) fn row_computer(&self, key: &str, cx: &App) -> Option<RowComputer> {
         let key = self.computers.canonical_key(key)?;
-        let source = self
-            .computers
-            .sources()
-            .into_iter()
-            .find(|source| source.key == key)?;
-        Some(self.row_computer_for(source.key, source.state))
+        let source = self.computers.source_of(&key)?;
+        Some(self.row_computer_for(key, source, cx))
     }
 
-    /// This shell's own computer, for its rows and chats.
+    /// This computer, for its rows and chats.
     pub(super) fn own_rows(&self) -> RowComputer {
-        self.row_computer_for(self.computer_key.clone(), self.state.clone())
+        RowComputer {
+            name: self
+                .row_computer_names
+                .get(crate::computers::LOCAL)
+                .cloned(),
+            front: false,
+            key: crate::computers::LOCAL.to_owned(),
+            source: crate::computers::ChatSource::Local(self.state.clone()),
+            slots: None,
+        }
     }
 
-    fn row_computer_for(&self, key: String, state: Entity<AppState>) -> RowComputer {
-        let front = match self.computers.focused() {
-            Some(remote) => remote.key == key,
-            None => key == crate::computers::LOCAL,
-        };
+    fn row_computer_for(
+        &self,
+        key: String,
+        source: crate::computers::ChatSource,
+        cx: &App,
+    ) -> RowComputer {
         RowComputer {
             name: self.row_computer_names.get(&key).cloned(),
-            front,
+            front: self.front_key(cx) == key,
             key,
-            state,
+            source,
             slots: None,
         }
     }
 
     /// Every computer listed in the sidebar, this computer first.
-    pub(super) fn row_computers(&self) -> Vec<RowComputer> {
+    pub(super) fn row_computers(&self, cx: &App) -> Vec<RowComputer> {
         self.computers
             .sources()
             .into_iter()
@@ -109,7 +118,7 @@ impl Shell {
                     .iter()
                     .all(|remote| remote.key != source.key || !remote.removed)
             })
-            .map(|source| self.row_computer_for(source.key, source.state))
+            .map(|source| self.row_computer_for(source.key, source.data, cx))
             .collect()
     }
 
@@ -145,22 +154,8 @@ impl Shell {
         cx: &mut Context<Self>,
         action: impl FnOnce(&mut Self, &RowComputer, &mut Context<Self>),
     ) {
-        if let Some(on) = self.row_computer(key) {
+        if let Some(on) = self.row_computer(key, cx) {
             action(self, &on, cx);
-        }
-    }
-
-    /// Bring the computer whose row was used to the front, so the main pane
-    /// and its menus belong to it.
-    pub(super) fn focus_row_computer(&mut self, on: &RowComputer, cx: &mut Context<Self>) {
-        let focus = if on.is_local() {
-            None
-        } else {
-            self.computers.position(&on.key)
-        };
-        if (on.is_local() || focus.is_some()) && self.computers.focus() != focus {
-            self.computers.set_focus(focus);
-            cx.notify();
         }
     }
 
@@ -173,12 +168,9 @@ impl Shell {
         space: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        self.on_row_computer(computer, cx, |this, on, cx| {
-            this.focus_row_computer(on, cx);
-            this.on_chat_surface(on, cx, |surface, cx| {
-                surface.open_new_chat_in_project(cloud_project, space, cx)
-            });
-        });
+        if self.front_computer(computer, cx) {
+            self.open_new_chat_in_project(cloud_project, space, cx);
+        }
     }
 
     /// Open a sidebar row's chat on its own computer.
@@ -194,58 +186,89 @@ impl Shell {
 }
 
 impl Shell {
-    /// The computer the open chat runs on, named beside its title once
-    /// there is more than one computer.
-    pub(super) fn front_computer_name(&self, cx: &App) -> Option<String> {
-        if self.sidebar_owner.is_none() && self.computers.remote().is_empty() {
+    /// The key of the computer whose chat (or canvas) is in front.
+    pub(super) fn front_key(&self, cx: &App) -> String {
+        self.chat_surface.read(cx).computer_key()
+    }
+
+    /// Where the chat in front is read from: another computer's data source
+    /// while its remote conversation is in front, else this computer's state.
+    pub(super) fn front_source(&self, cx: &App) -> crate::computers::ChatSource {
+        self.chat_surface.read(cx).source()
+    }
+
+    /// The chat in front with its computer: the one value every sidebar
+    /// row's selection, keyboard navigation, the tabs and the titlebar read.
+    /// `None` on the new-chat canvas and while a cloud chat is in front (its
+    /// row reads the cloud view, see `cloud_row_selected`).
+    pub(crate) fn front_chat(&self, cx: &App) -> Option<crate::computers::ChatRef> {
+        let surface = self.chat_surface.read(cx);
+        if surface.chat.front.cloud().is_some() {
             return None;
         }
-        let state = self.state.read(cx);
-        state.selected_chat.as_ref()?;
-        if self.computer_key == crate::computers::LOCAL {
-            return Some("This computer".into());
-        }
-        let device = state.local_device_id.as_deref();
-        Some(
-            device
-                .and_then(|device| state.device_name(device))
-                .or(state.computer_label.as_deref())
-                .unwrap_or("Another computer")
-                .to_owned(),
-        )
+        // Another computer's chat in front is the one its source streams,
+        // chosen by `ChatRef`; this computer's is its selected chat.
+        let chat = surface.source().open_chat(cx)?;
+        Some(crate::computers::ChatRef::new(surface.computer_key(), chat))
     }
 
-    pub(super) fn render_front_computer_name(&self, theme: &Theme, cx: &App) -> Option<AnyElement> {
-        let name = self.front_computer_name(cx)?;
-        Some(
-            div()
-                .id("front-computer-name")
-                .debug_selector(|| "front-computer-name".into())
-                .flex_none()
-                .text_size(crate::typography::text_xs())
-                .text_color(theme.text_muted)
-                .child(name)
-                .into_any_element(),
-        )
+    /// Whether `chat` on computer `on` is the chat in front.
+    pub(super) fn is_front_chat(&self, on: &RowComputer, chat: &str, cx: &App) -> bool {
+        self.front_chat(cx)
+            .is_some_and(|front| front.computer == on.key && front.chat == chat)
     }
 
-    /// Run a chat action where `on`'s chats live: this shell for this
-    /// computer, that computer's surface for another.
-    pub(super) fn on_chat_surface(
-        &mut self,
-        on: &RowComputer,
-        cx: &mut Context<Self>,
-        action: impl FnOnce(&mut Shell, &mut Context<Shell>),
-    ) {
-        if on.is_local() {
-            action(self, cx);
-        } else if let Some(surface) = self
-            .computers
-            .position(&on.key)
-            .map(|index| self.computers.remote()[index].surface.clone())
-        {
-            surface.update(cx, action);
+    /// The thread (root chat) in front on computer `on`, if its chat is the
+    /// one in front.
+    pub(super) fn front_thread_on(&self, on: &RowComputer, cx: &App) -> Option<String> {
+        let front = self.front_chat(cx)?;
+        if front.computer != on.key {
+            return None;
         }
+        let state = on.source.read(cx);
+        let chat = state.chats.iter().find(|chat| chat.id == front.chat)?;
+        Some(chat.thread_id().to_owned())
+    }
+
+    /// Put the computer `key` names (an alias included) in front of the
+    /// chat area: another computer's remote conversation, the way a cloud
+    /// conversation is put in front, or this computer's own. The window's
+    /// state, sidebar, pages and dialogs never change. Returns false when no
+    /// such computer is listed.
+    pub(super) fn front_computer(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let Some(key) = self.computers.canonical_key(key) else {
+            return false;
+        };
+        if key == crate::computers::LOCAL {
+            self.zapper_ui.computer = key;
+            self.with_chat(cx, |chat, cx| chat.show_local(cx));
+            cx.notify();
+            return true;
+        }
+        let Some(source) = self.computers.remote_source(&key) else {
+            return false;
+        };
+        self.zapper_ui.computer = key.clone();
+        self.with_chat(cx, |chat, cx| chat.show_remote(key, source, cx));
+        cx.notify();
+        true
+    }
+
+    /// Another computer's source changed: redraw, and note its sessions'
+    /// alerts and snooze deadlines as this computer's own are noted.
+    pub(crate) fn on_computer_state_changed(&mut self, key: &str, cx: &mut Context<Self>) {
+        if let Some(on) = self.row_computer(key, cx) {
+            self.schedule_attention_wake(&on, cx);
+            self.close_stale_snooze_dialog(&on, cx);
+            let client = on.source.client(cx);
+            self.notify_sessions(key, &client, cx);
+        }
+        // Its remote conversation is in front: the active chat follows its
+        // stream, as this computer's state changes are followed.
+        if self.front_key(cx) == key {
+            self.follow_selection(cx);
+        }
+        cx.notify();
     }
 }
 
@@ -261,10 +284,9 @@ impl Shell {
         sidebar_actions: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(on) = self.row_computer(computer) else {
+        let Some(on) = self.row_computer(computer, cx) else {
             return;
         };
-        self.focus_row_computer(&on, cx);
         self.chat_menu.open(ChatMenuState {
             computer: on.key,
             chat_id,

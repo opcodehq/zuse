@@ -540,7 +540,7 @@ impl ChatSurface {
                 .synced_folder()
                 .map(|path| (path, true));
         }
-        let state = self.state.read(cx);
+        let state = self.source().read(cx);
         let chat = state.selected_chat_row()?;
         let path = chat_copy_path(chat)?.to_owned();
         let local = state.local_device_id.as_deref() == Some(chat.device_id.as_str());

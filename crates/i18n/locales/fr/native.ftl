@@ -409,7 +409,6 @@ native-new_side_chat = Nouvelle discussion secondaire
 native-add_action = Ajouter une action
 
 # Context: application-owned interface text; do not translate paths or product names.
-native-no_earlier_chats = Aucune discussion antérieure
 
 # Context: application-owned interface text; do not translate paths or product names.
 native-open_voice = Ouvrir la voix

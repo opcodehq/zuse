@@ -85,6 +85,7 @@ mod preview_authority_tests {
                 cwd: "/project".into(),
                 started_at: 1,
                 zuse_owned: true,
+                url: None,
             }],
             ..Default::default()
         };

@@ -23,7 +23,7 @@ pub(super) async fn exercise(
     config["rustActorId"] = json!(access.actor.account_id);
     let row = json!({"workspace_id":id,"account_id":access.owner_id,"chat_id":"chat:agent-switch","initial_session_id":sid,"wrapped_transcript_key":wrapped,"state":"provisioning","desired_state":"ready","request_config":config});
     let catalog = |agent: &str| json!({"id":if agent=="claude"{"claude-code"}else{agent},"name":"Fixture","defaultModel":"fixture","models":[{"id":"fixture","label":"Fixture"}]});
-    let mut release = json!({"manifest":{"commandAdmission":{"managedAgentVersion":1}},"harnesses":[{"agent":"codex","catalog":catalog("codex")},{"agent":"claude","catalog":catalog("claude")},{"agent":"grok","catalog":catalog("grok")}]});
+    let mut release = json!({"manifest":{"commandAdmission":{"managedAgentVersion":1}},"harnesses":[{"agent":"codex","catalog":catalog("codex")},{"agent":"claude","catalog":catalog("claude")},{"agent":"grok","catalog":catalog("grok")},{"agent":"antigravity","catalog":catalog("antigravity")}]});
     release["harnesses"][2]["catalog"]["models"][0]["reasoningLevels"] = json!(["high"]);
     release["harnesses"][2]["catalog"]["models"][0]["options"] = json!([{"id":"speed","label":"Speed","defaultChoice":"fast","choices":[{"id":"fast","label":"Fast"}]}]);
     let intent = json!({"runtimeMode":"approval-required","model":"fixture","reasoning":null,"modelOptions":{},"firstMessage":"","title":"Agent switch fixture","attachments":[]});
@@ -127,6 +127,71 @@ pub(super) async fn exercise(
         "switch-grok"
     );
     queued_selection(control, pool, access, &key, id, sid, now + 100).await;
+    antigravity_runs_only_its_owners_turns(control, pool, access, id, sid, now + 200).await;
+}
+
+/// An Antigravity sign-in is personal: the chat binds its owner's own
+/// connection, and a turn from anyone else is refused before it is queued.
+async fn antigravity_runs_only_its_owners_turns(
+    control: &std::sync::Arc<RuntimeControl>,
+    pool: &PgPool,
+    access: &crate::access::Access,
+    id: &str,
+    sid: &str,
+    now: i64,
+) {
+    sqlx::query("INSERT INTO cloud_agent_connections(connection_id,owner_id,idempotency_key,request_digest,agent,method,state,credential_ciphertext,created_at,updated_at) VALUES('switch-antigravity',$1,'switch-antigravity','fixture','antigravity','google-sign-in','connected','synthetic-not-opened',$2,$2)")
+        .bind(&access.owner_id).bind(now).execute(pool).await.unwrap();
+    let run = |index: usize| {
+        let payload:SessionCommandPayload=serde_json::from_value(json!({"kind":"run","messageId":format!("agy-message-{index}"),"request":{"prompt":"Continue","harness":"antigravity","model":"fixture","reasoning":null,"modelOptions":{},"cwd":".","sandbox":"workspace-write","autoApprove":false,"resume":null,"worktree":null,"mcp":null,"attachments":[]}})).unwrap();
+        w::Request {
+            command_id: format!("agy-command-{index}"),
+            session_id: sid.into(),
+            action: w::Action::Submit {
+                message_id: format!("agy-message-{index}"),
+                payload,
+                attachments: vec![],
+                based_on: None,
+            },
+            wake: w::WakePolicy::PreserveSleep,
+        }
+    };
+    let someone_else = crate::access::Access {
+        actor: crate::auth::Principal {
+            account_id: "someone-else".into(),
+        },
+        scope: access.scope.clone(),
+        owner_id: access.owner_id.clone(),
+        membership: None,
+    };
+    let refused = control
+        .task_command_submit(id, &someone_else, run(0), now)
+        .await
+        .unwrap_err();
+    // Workspace access refuses a non-member first; the personal-only guard
+    // backs it up for members of a shared chat.
+    assert!(
+        matches!(
+            refused.code,
+            "workspace_access_denied" | "agent_connection_personal_only"
+        ),
+        "{}",
+        refused.code
+    );
+    control
+        .task_command_submit(id, access, run(1), now + 1)
+        .await
+        .unwrap();
+    let config: Value =
+        sqlx::query_scalar("SELECT request_config FROM api_cloud_workspaces WHERE workspace_id=$1")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        config["agentConnectionBindings"]["antigravity"],
+        json!({"ownerId":access.owner_id,"connectionId":"switch-antigravity"})
+    );
 }
 
 /// The computer stamps a chat's config only when it creates the chat, so
