@@ -610,11 +610,9 @@ impl CloudApi {
             request
         };
         let request = request.query(query);
-        let request = if let Some(org) = organization {
-            request.header("x-zuse-workspace", format!("organization:{org}"))
-        } else {
-            request
-        };
+        // Every request names its workspace (docs/adr/0001); no organization
+        // means the account's legacy personal space.
+        let request = request.header("x-zuse-workspace", workspace_header(organization));
         let request = if let Some(etag) = if_none_match {
             request.header(reqwest::header::IF_NONE_MATCH, etag)
         } else {
@@ -3358,9 +3356,27 @@ pub async fn handle(auth: &Auth, method: &str, params: Value) -> Result<Value> {
     api.handle(auth, method, params).await
 }
 
+/// The `x-zuse-workspace` value for a request in `organization`, or in the
+/// account's legacy personal space when there is none.
+pub(crate) fn workspace_header(organization: Option<&str>) -> String {
+    organization
+        .map(|org| zuse_protocol::workspace_account::WorkspaceId::Organization(org.to_owned()))
+        .unwrap_or(zuse_protocol::workspace_account::WorkspaceId::LegacyPersonal)
+        .header_value()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_request_names_its_workspace() {
+        assert_eq!(workspace_header(None), "personal");
+        assert_eq!(
+            workspace_header(Some("org_01ABC")),
+            "organization:org_01ABC"
+        );
+    }
 
     #[test]
     fn credentials_require_a_valid_secure_cloud_origin() {

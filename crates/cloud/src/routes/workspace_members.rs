@@ -2,7 +2,7 @@
 use super::*;
 use crate::access::Scope;
 use crate::github::native::organizations::{Directory, WorkosDirectory};
-use zuse_protocol::workspace_account::WorkspaceRole;
+use zuse_protocol::workspace_account::{WorkspaceId, WorkspaceRole};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -355,12 +355,35 @@ async fn personal_actor(state: &AppState, headers: &HeaderMap) -> Result<Access,
     headers.remove("x-zuse-workspace");
     state.setup_access(&headers, AccessKind::Content).await
 }
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ListQuery {
+    /// Clients that treat every space as a workspace (docs/adr/0001) ask for
+    /// the caller's legacy personal space to be listed with the others.
+    #[serde(default)]
+    include_personal: bool,
+}
+/// The caller's legacy personal space as a workspace-list row. It has no
+/// organization or membership yet; clients label it with the account's name.
+fn legacy_personal_row() -> Value {
+    json!({
+        "id": WorkspaceId::LEGACY_PERSONAL,
+        "name": null,
+        "role": "owner",
+        "membershipId": null,
+        "legacy": true,
+    })
+}
 async fn list_workspaces(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(query): Query<ListQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let access = personal_actor(&state, &headers).await?;
     let mut workspaces = vec![];
+    if query.include_personal {
+        workspaces.push(legacy_personal_row());
+    }
     if state.organizations_enabled {
         for workspace in user_workspaces(directory(&state)?, &access.actor.account_id).await? {
             let id = workspace["id"].as_str().unwrap_or("");
