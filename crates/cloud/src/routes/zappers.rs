@@ -12,7 +12,8 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/v1/cloud/workspaces/{id}/zappers", get(read))
         .route(
             "/v1/cloud/workspaces/{id}/runtime/zappers/{zapper}/files",
-            post(files).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
+            // JSON escapes each byte of a 1 MiB text file to at most six bytes.
+            post(files).layer(DefaultBodyLimit::max(6 * 1024 * 1024 + 64 * 1024)),
         )
 }
 

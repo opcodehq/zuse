@@ -29,7 +29,7 @@ impl RuntimeControl {
         if snapshots.len() > MAX_ZAPPERS
             || snapshots.iter().any(|s| {
                 s.zapper.id.is_empty()
-                    || s.zapper.id.len() > 128
+                    || s.zapper.id.len() > 160
                     || s.files
                         .iter()
                         .any(|f| f.content.len() > zuse_protocol::zappers::SNAPSHOT_FILE_BYTES)

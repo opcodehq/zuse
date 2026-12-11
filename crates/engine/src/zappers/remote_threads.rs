@@ -115,6 +115,7 @@ impl Zappers {
                 }
                 let name = worker
                     .objective
+                    .trim()
                     .lines()
                     .next()
                     .unwrap_or_default()

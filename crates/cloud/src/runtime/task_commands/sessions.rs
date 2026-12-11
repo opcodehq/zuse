@@ -179,6 +179,16 @@ impl RuntimeControl {
         .await?;
         let mut added = 0i64;
         for session in sessions {
+            let known: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2)",
+            )
+            .bind(id)
+            .bind(session)
+            .fetch_one(&mut *tx)
+            .await?;
+            if known {
+                continue;
+            }
             if existing + added >= MAX_RUNTIME_SESSIONS {
                 return Err(ApiError::conflict("cloud_task_session_limit"));
             }
