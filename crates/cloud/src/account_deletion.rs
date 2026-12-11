@@ -410,9 +410,13 @@ impl AccountDeletions {
             "cloud-computers",
             "images",
             "publications",
+            "drive",
         ] {
             // Steps that reach another company's service stay done once done.
-            let external = !matches!(step, "cloud-computers" | "images" | "publications");
+            let external = !matches!(
+                step,
+                "cloud-computers" | "images" | "publications" | "drive"
+            );
             if external && claimed.done.iter().any(|d| d == step) {
                 continue;
             }
@@ -432,6 +436,8 @@ impl AccountDeletions {
                 "linked-computers" => self.unlink_computers(state, account).await,
                 "cloud-computers" => self.delete_computers(state, account, now).await,
                 "publications" => self.remove_publications(state, account, now).await,
+                "drive" if waiting.contains(&"cloud-computers") => Ok(false),
+                "drive" => self.remove_drive(state, account, now).await,
                 // A computer may still be using its image.
                 _ if waiting.contains(&"cloud-computers") => Ok(false),
                 _ => self.remove_images(state, account, now).await,
@@ -682,6 +688,30 @@ impl AccountDeletions {
         .fetch_one(&self.pool)
         .await?;
         Ok(!remains)
+    }
+
+    async fn remove_drive(
+        &self,
+        state: &AppState,
+        account: &str,
+        now: i64,
+    ) -> Result<bool, ApiError> {
+        let mut tx = self.pool.begin().await?;
+        if !present(&mut tx, "zuse_drive_items").await? {
+            return Ok(true);
+        }
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_drive_items WHERE owner_id=$1) OR EXISTS(SELECT 1 FROM zuse_drive_uploads WHERE owner_id=$1)")
+            .bind(account).fetch_one(&mut *tx).await?;
+        tx.rollback().await?;
+        if !exists {
+            return Ok(true);
+        }
+        state
+            .runtime
+            .as_ref()
+            .ok_or_else(|| ApiError::unavailable("cloud_runtime_disabled"))?
+            .purge_personal_drive(account, now - SETTLE_MS)
+            .await
     }
 
     /// Removes the account's rows and marks the request complete, together.

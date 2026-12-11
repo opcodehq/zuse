@@ -12,7 +12,7 @@ impl Request {
     pub fn is_mutation(&self) -> bool {
         matches!(
             self.action,
-            Action::Submit { .. } | Action::CreateThread { .. }
+            Action::Submit { .. } | Action::CreateThread { .. } | Action::ArchiveThread { .. }
         )
     }
 }
@@ -33,6 +33,10 @@ pub enum Action {
         /// A Zapper's worker thread: report each finished turn to it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         zapper: Option<ZapperThread>,
+    },
+    #[serde(rename_all = "camelCase")]
+    ArchiveThread {
+        request_id: String,
     },
     #[serde(rename_all = "camelCase")]
     Sessions {
