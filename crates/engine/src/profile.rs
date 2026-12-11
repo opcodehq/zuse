@@ -1,9 +1,10 @@
 //! Workspace profile identity and storage boundaries.
 //!
-//! Every runtime opens one workspace folder,
-//! `{data_dir}/workspaces/<workspace>/<membership>/` (docs/adr/0001). Stores,
-//! journals, and uploads live there. Repositories, worktrees, UI settings,
-//! local agent logins, and the device id stay device-scoped.
+//! Stores, journals, and uploads live in each runtime's workspace folder.
+//! Account workspaces use `{data_dir}/workspaces/<workspace>/<membership>/`
+//! (docs/adr/0001). Cloud computers keep the path bound at storage enrollment.
+//! Repositories, worktrees, UI settings, local agent logins, and the device id
+//! stay device-scoped.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -35,6 +36,8 @@ pub enum ProfileWorkspace {
     LegacyPersonal,
     /// An organization workspace, by organization id.
     Organization(String),
+    /// A cloud computer, identified by the runtime's enrollment.
+    CloudComputer(String),
 }
 
 impl ProfileWorkspace {
@@ -45,22 +48,22 @@ impl ProfileWorkspace {
         }
     }
 
-    /// The folder name under `workspaces/`: `local`, `personal`, or `org_<id>`.
+    /// The workspace folder name within its storage layout.
     pub fn folder_key(&self) -> String {
         match self {
             Self::Local => "local".into(),
             Self::LegacyPersonal => WorkspaceId::LEGACY_PERSONAL.into(),
             Self::Organization(org) => format!("org_{}", sanitize_path_id(org)),
+            Self::CloudComputer(id) => sanitize_path_id(id),
         }
     }
 
-    /// The id this workspace's rows are owned by: `local`, `personal`, or
-    /// the organization id.
+    /// The workspace or computer id used to key the engine's rows.
     pub fn owner_id(&self) -> &str {
         match self {
             Self::Local => "local",
             Self::LegacyPersonal => WorkspaceId::LEGACY_PERSONAL,
-            Self::Organization(org) => org,
+            Self::Organization(id) | Self::CloudComputer(id) => id,
         }
     }
 
@@ -87,9 +90,9 @@ pub struct EngineProfile {
 }
 
 impl EngineProfile {
-    /// The folder for `membership` in `workspace`,
-    /// `{data_dir}/workspaces/<workspace>/<membership>/`, acted in by
-    /// `user_id` (the stable local id when signed out).
+    /// Open the workspace folder keyed by `membership`, acted in by
+    /// `user_id` (the stable local id when signed out). Cloud computers use
+    /// the enrolled account id as their storage key.
     pub fn new(
         data_dir: &Path,
         workspace: ProfileWorkspace,
@@ -129,9 +132,13 @@ impl EngineProfile {
     }
 
     /// The (workspace, membership) an account selects to open this folder;
-    /// `None` for the local workspace, which is open while signed out.
+    /// `None` for the signed-out workspace and for cloud computers.
     pub(crate) fn selection(&self) -> Option<(String, String)> {
-        (self.workspace != ProfileWorkspace::Local).then(|| {
+        matches!(
+            self.workspace,
+            ProfileWorkspace::LegacyPersonal | ProfileWorkspace::Organization(_)
+        )
+        .then(|| {
             (
                 self.workspace.owner_id().to_owned(),
                 self.membership.clone(),
@@ -203,7 +210,7 @@ impl EngineProfile {
         &self.uploads_root
     }
 
-    /// The owning workspace's id: `local`, `personal`, or the organization id.
+    /// The owning workspace or cloud computer id.
     pub fn org_id(&self) -> &str {
         self.workspace.owner_id()
     }
@@ -262,14 +269,18 @@ impl EngineProfile {
     }
 }
 
-/// `{data_dir}/workspaces/<workspace>/<membership>`.
 pub(crate) fn workspace_folder(
     data_dir: &Path,
     workspace: &ProfileWorkspace,
     membership: &str,
 ) -> PathBuf {
+    // Cloud storage markers and restore receipts bind this relative path.
+    let root = match workspace {
+        ProfileWorkspace::CloudComputer(_) => "orgs",
+        _ => WORKSPACES_DIR,
+    };
     data_dir
-        .join(WORKSPACES_DIR)
+        .join(root)
         .join(workspace.folder_key())
         .join(sanitize_path_id(membership))
 }
@@ -539,6 +550,27 @@ mod tests {
         assert_eq!(local.scope(), WorkspaceScope::Local);
         assert_eq!(org("org-a", "m1").org_id(), "org-a");
         assert_eq!(alice.org_id(), "personal");
+    }
+
+    #[test]
+    fn cloud_computer_profiles_preserve_enrolled_storage() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = EngineProfile::new(
+            root.path(),
+            ProfileWorkspace::CloudComputer("computer-1".into()),
+            "organization:team",
+            "organization:team",
+        );
+
+        assert_eq!(
+            profile.store_root(),
+            root.path().join("orgs/computer-1/organization_team")
+        );
+        assert_eq!(profile.uploads_root(), profile.store_root().join("uploads"));
+        assert_eq!(profile.org_id(), "computer-1");
+        assert_eq!(profile.user_id(), "organization:team");
+        assert!(profile.selection().is_none());
+        assert!(profile.chat_ownership().is_none());
     }
 
     #[test]
