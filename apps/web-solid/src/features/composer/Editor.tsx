@@ -52,7 +52,7 @@ export function Editor(props: EditorProps) {
   const resize = () => {
     if (!textarea || nativeSizing) return;
     textarea.style.height = "auto";
-    textarea.style.height = `${Math.min(textarea.scrollHeight, 226)}px`;
+    textarea.style.height = `${Math.min(textarea.scrollHeight, parseFloat(getComputedStyle(textarea).maxHeight))}px`;
   };
   createEffect(text, () => queueMicrotask(resize));
 
