@@ -1127,6 +1127,32 @@ impl Composer {
         if state.computer_offline() && self.pending_held_send(cx).is_some() {
             return None;
         }
+        // A cloud computer that went to sleep: say so, and offer Wake (the
+        // same resume a cloud chat's Wake asks for). Not a refusal.
+        if state.computer_asleep() {
+            let theme = Theme::of(cx);
+            let action = if state.connecting_now() {
+                div()
+                    .px(px(8.0))
+                    .text_color(theme.text_muted)
+                    .child("Waking…")
+                    .into_any_element()
+            } else {
+                let target = self.state.downgrade();
+                tray_text_action("tray-computer-asleep-wake", "Wake", None, theme)
+                    .on_click(move |_, _, cx| {
+                        if let Some(target) = target.upgrade() {
+                            crate::state::AppState::wake_computer(target, cx)
+                        }
+                    })
+                    .into_any_element()
+            };
+            return Some(
+                TrayPill::new("tray-computer-asleep", "Sleeping")
+                    .glyph(icons::MOON)
+                    .action(action),
+            );
+        }
         if state.computer_offline() {
             let theme = Theme::of(cx);
             let action = if state.connecting_now() {

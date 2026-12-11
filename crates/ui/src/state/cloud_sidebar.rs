@@ -240,9 +240,35 @@ impl Record for Value {
         }
     }
 }
+/// The engine's text for a 401 from the account API.
+const SESSION_REFUSED: &str =
+    "Cloud could not verify your session. Reconnect in Settings → General.";
+/// Shown while the account API refuses this session. Retry reads again
+/// (the engine refreshes its sign-in first); signing out and in from the
+/// account menu starts a new session.
+const SESSION_REFUSED_LABEL: &str =
+    "Cloud couldn't verify your sign-in. Retry, or sign out and in again.";
+const ACCESS_CHANGED_LABEL: &str = "Cloud access changed. Retry, or sign out and in again.";
+const SAVED_LABEL: &str = "Showing saved cloud items. Reconnecting…";
+/// Why the account API refused a list, when it did. Only the signed-in
+/// account's own API refusing the session or the scope is a change of
+/// access. A computer that is asleep, offline or reconnecting (the read
+/// went through its connection and that connection closed), a missing
+/// workspace or a timeout keeps the saved list.
+fn refusal(error: &RpcError) -> Option<&'static str> {
+    match error {
+        RpcError::Capability(code) if code == "workspace_access_denied" => {
+            Some(ACCESS_CHANGED_LABEL)
+        }
+        RpcError::Failed(message) if message == "You do not have access to this workspace." => {
+            Some(ACCESS_CHANGED_LABEL)
+        }
+        RpcError::Failed(message) if message == SESSION_REFUSED => Some(SESSION_REFUSED_LABEL),
+        _ => None,
+    }
+}
 fn access_denied(error: &RpcError) -> bool {
-    matches!(error,RpcError::Capability(code) if code=="workspace_access_denied"||code=="workspace_not_found")
-        || matches!(error,RpcError::Failed(message) if matches!(message.as_str(),"You do not have access to this workspace."|"Cloud could not verify your session. Reconnect in Settings → General."))
+    refusal(error).is_some()
 }
 impl Catalog {
     fn fresh(&self, part: Part) -> bool {
@@ -376,14 +402,7 @@ impl CloudCatalogs {
             Part::Projects => catalog.projects_fresh = false,
             Part::Workspaces => catalog.workspaces_fresh = false,
         }
-        catalog.error = Some(
-            if access_denied(error) {
-                "Cloud access changed. Reconnect in Settings → General."
-            } else {
-                "Showing saved cloud items. Reconnecting…"
-            }
-            .into(),
-        );
+        catalog.error = Some(refusal(error).unwrap_or(SAVED_LABEL).into());
         if access_denied(error) {
             catalog.projects.clear();
             catalog.workspaces.clear();
@@ -950,7 +969,7 @@ pub(super) fn spawn(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<()
                         tokio::select!{biased;
                             value=auth.recv()=>{let Some(value)=value else{continue 'reconnect;};if Scope::from_value(&value).as_ref()!=Some(&scope){pending=Some(value);continue 'account;}},
                             value=reads.next()=>{if let Some((part,provisional,result))=value{
-                                if let Err(ref error)=result{if !provisional&&!access_denied(error){retry=true;retry_projects|=part==Part::Projects;}}
+                                if result.is_err()&&!provisional{retry=true;retry_projects|=part==Part::Projects;}
                                 if this.update(cx,|state,cx|{if !scope.matches(state){return;}match result{Ok(value)=>{if state.apply_sidebar_part(part,&value,read,cx){cx.notify();}},Err(error)if !provisional=>{state.sidebar_error(part,&error,read,cx);cx.notify();},_=>{}}}).is_err(){return;}
                             }}
                         }
@@ -1322,6 +1341,50 @@ mod tests {
         assert!(!catalogs.apply(&owner(), Part::Workspaces, &workspaces(false), other));
         let later = catalogs.begin_read();
         assert!(catalogs.apply(&owner(), Part::Projects, &projects(false, "back"), later));
+    }
+
+    /// A read that failed because the computer it went through is asleep,
+    /// offline or reconnecting keeps the saved list and says so. Only the
+    /// account API refusing the session or scope reads as access changed.
+    #[test]
+    fn a_sleeping_or_unreachable_computer_is_not_a_change_of_access() {
+        use zuse_engine::cloud::environment::{PAUSED_MESSAGE, PAUSING_MESSAGE};
+        for error in [
+            RpcError::Failed(PAUSED_MESSAGE.into()),
+            RpcError::Failed(PAUSING_MESSAGE.into()),
+            RpcError::Closed,
+            RpcError::Transport("Reconnecting".into()),
+            RpcError::Capability("workspace_not_found".into()),
+            RpcError::Failed("Cloud sidebar request timed out.".into()),
+        ] {
+            assert!(!access_denied(&error), "{error:?}");
+            let mut catalogs = CloudCatalogs::default();
+            let read = catalogs.begin_read();
+            catalogs.apply(&owner(), Part::Projects, &projects(false, "saved"), read);
+            catalogs.apply(&owner(), Part::Workspaces, &workspaces(false), read);
+            let failed = catalogs.begin_read();
+            catalogs.fail(&owner(), Part::Workspaces, &error, failed);
+            let catalog = catalogs.catalog(&owner()).unwrap();
+            assert_eq!(catalog.error.as_deref(), Some(SAVED_LABEL), "{error:?}");
+            assert_eq!(catalog.projects[0]["projectId"], "saved");
+            assert!(catalog.denied_through.is_none());
+            // The next read lands and clears the note.
+            let next = catalogs.begin_read();
+            assert!(catalogs.apply(&owner(), Part::Workspaces, &workspaces(false), next));
+            assert!(catalogs.catalog(&owner()).unwrap().error.is_none());
+        }
+        assert_eq!(
+            refusal(&RpcError::Failed(SESSION_REFUSED.into())),
+            Some(SESSION_REFUSED_LABEL)
+        );
+        assert_eq!(
+            refusal(&RpcError::Capability("workspace_access_denied".into())),
+            Some(ACCESS_CHANGED_LABEL)
+        );
+        // Neither label points at a control that does not exist.
+        for label in [SESSION_REFUSED_LABEL, ACCESS_CHANGED_LABEL] {
+            assert!(!label.contains("Settings"), "{label}");
+        }
     }
 
     #[test]

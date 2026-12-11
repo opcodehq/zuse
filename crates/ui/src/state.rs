@@ -54,6 +54,17 @@ struct BootAttempt {
     unreachable: bool,
     /// The remote computer this workspace opens, kept for Retry.
     remote: Option<EngineBootConfig>,
+    /// The cloud computer this workspace opens, kept for Wake.
+    cloud: Option<EngineBootConfig>,
+    /// A sleeping cloud computer is being woken.
+    waking: bool,
+}
+
+/// A cloud computer's connection ended because the computer is asleep or
+/// going to sleep, not because access changed.
+pub(crate) fn asleep_error(error: &str) -> bool {
+    use zuse_engine::cloud::environment::{PAUSED_MESSAGE, PAUSING_MESSAGE};
+    error.contains(PAUSED_MESSAGE) || error.contains(PAUSING_MESSAGE)
 }
 
 /// The failure is the network, not the computer refusing: it reads as offline.
@@ -4674,6 +4685,9 @@ impl AppState {
             if remote {
                 s.boot_attempt.remote = Some(config.clone());
             }
+            if matches!(config.target, Some(RemoteTarget::Cloud(_))) {
+                s.boot_attempt.cloud = Some(config.clone());
+            }
             // A computer already shown offline stays that way while the next
             // attempt runs, rather than blanking to a loading state.
             if !(remote && matches!(s.connection, ConnectionStatus::Failed(_))) {
@@ -4753,16 +4767,78 @@ impl AppState {
                     .is_some_and(|engine| !engine.connection_stopped()))
     }
 
-    /// A connection attempt is running right now.
+    /// A connection attempt (or a sleeping computer's wake) is running
+    /// right now.
     pub(crate) fn connecting_now(&self) -> bool {
-        self.boot_attempt.in_flight
+        self.boot_attempt.in_flight || self.boot_attempt.waking
+    }
+
+    /// The cloud computer behind this workspace is asleep: its connection
+    /// stopped (or could not open) because the computer was paused. Shown as
+    /// sleeping with Wake, never as a refusal or a lost account.
+    pub(crate) fn computer_asleep(&self) -> bool {
+        let ConnectionStatus::Failed(error) = &self.connection else {
+            return false;
+        };
+        if !asleep_error(error) {
+            return false;
+        }
+        match &self.engine {
+            Some(engine) => engine.cloud_workspace().is_some() && engine.connection_stopped(),
+            None => self.boot_attempt.cloud.is_some(),
+        }
+    }
+
+    /// Wake a sleeping cloud computer through this computer's engine (the
+    /// same interactive resume a cloud chat's Wake uses), then connect to it
+    /// again. Only a workspace opened on a cloud computer can; anything else
+    /// is retried as usual.
+    pub(crate) fn wake_computer(state: Entity<Self>, cx: &mut App) {
+        let s = state.read(cx);
+        if s.boot_attempt.in_flight || s.boot_attempt.waking {
+            return;
+        }
+        let Some(config) = s.boot_attempt.cloud.clone() else {
+            return Self::retry_computer(state, cx);
+        };
+        let Some(RemoteTarget::Cloud(mut target)) = config.target.clone() else {
+            return Self::retry_computer(state, cx);
+        };
+        if let Some(local) = crate::computers::local_engine(cx) {
+            target.controller = local;
+        }
+        state.update(cx, |s, cx| {
+            s.boot_attempt.waking = true;
+            cx.notify();
+        });
+        let wake = Tokio::spawn(cx, wake_cloud_computer(target));
+        cx.spawn(async move |cx| {
+            let failure = match wake.await {
+                Ok(Ok(())) => None,
+                Ok(Err(message)) => Some(message),
+                Err(error) => Some(error.to_string()),
+            };
+            state.update(cx, |s, cx| {
+                s.boot_attempt.waking = false;
+                if let Some(message) = &failure {
+                    tracing::warn!(error = %message, "cloud computer wake failed");
+                    s.connection = ConnectionStatus::Failed(message.clone());
+                }
+                cx.notify();
+            });
+            if failure.is_none() {
+                cx.update(|cx| Self::bootstrap(state, config, cx));
+            }
+        })
+        .detach();
     }
 
     /// This workspace shows a remote computer that isn't connected, from
     /// what it last cached: a live connection reconnecting, or one that
     /// failed to open or was refused.
     pub(crate) fn computer_offline(&self) -> bool {
-        self.remote_reconnecting
+        self.computer_asleep()
+            || self.remote_reconnecting
             || (self.boot_attempt.remote.is_some()
                 && matches!(self.connection, ConnectionStatus::Failed(_)))
     }
@@ -4978,6 +5054,11 @@ impl AppState {
                                 state.reconcile_configuration_watch(cx);
                                 if was_down {
                                     state.restart_chat_watches(cx);
+                                    // A cloud list that failed while this
+                                    // computer was away is read again now.
+                                    if state.cloud_sidebar_error(cx).is_some() {
+                                        state.retry_cloud_sidebar(cx);
+                                    }
                                 }
                             }
                             cx.notify();
@@ -5579,7 +5660,9 @@ fn spawn_chats_watch(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<(
                     if this.update(cx, |_, _| {}).is_err() {
                         return;
                     }
-                    cx.background_executor().timer(RETRY_DELAY).await;
+                    if !wait_to_resubscribe(&handle, 1, cx.background_executor()).await {
+                        return;
+                    }
                     continue;
                 }
             };
@@ -5728,7 +5811,9 @@ fn spawn_change_request_watch(
                     if this.update(cx, |_, _| {}).is_err() {
                         return;
                     }
-                    cx.background_executor().timer(RETRY_DELAY).await;
+                    if !wait_to_resubscribe(&handle, 1, cx.background_executor()).await {
+                        return;
+                    }
                     continue;
                 }
             };
@@ -5805,7 +5890,9 @@ fn spawn_watch<T: DeserializeOwned + 'static>(
                     if this.update(cx, |_, _| {}).is_err() {
                         return;
                     }
-                    cx.background_executor().timer(RETRY_DELAY).await;
+                    if !wait_to_resubscribe(&handle, 1, cx.background_executor()).await {
+                        return;
+                    }
                     continue;
                 }
             };
@@ -5904,6 +5991,162 @@ fn spawn_local_device_probe(cx: &mut Context<AppState>, handle: EngineHandle) ->
     })
 }
 
+/// Ask a sleeping cloud computer to resume and wait until it is ready.
+/// The error says why it did not come up.
+async fn wake_cloud_computer(target: CloudTarget) -> Result<(), String> {
+    let mut stream = target
+        .controller
+        .client()
+        .subscribe_scoped(
+            methods::CLOUD_ENVIRONMENT,
+            serde_json::json!({
+                "workspaceId": target.workspace,
+                "expectedAccountId": target.subject,
+                "expectedOrganizationId": target.organization,
+                "interactiveResume": true,
+            }),
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+    let ready = async {
+        while let Some(status) = stream.recv().await {
+            match status["state"].as_str() {
+                Some("ready") => return Ok(()),
+                Some("failed" | "blocked" | "error") => {
+                    return Err(status["message"]
+                        .as_str()
+                        .filter(|message| !message.is_empty())
+                        .unwrap_or("The computer couldn't start.")
+                        .to_owned());
+                }
+                _ => {}
+            }
+        }
+        Err("Couldn't reach the computer.".to_owned())
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(150), ready)
+        .await
+        .unwrap_or_else(|_| Err("The computer didn't wake. Try again.".to_owned()))
+}
+
+/// What a watch whose subscribe failed does next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WatchRetry {
+    /// The connection ended for good (the computer went to sleep, access
+    /// ended): nothing will answer. A new attachment starts new watches.
+    Stop,
+    /// The connection is reconnecting: wait for it rather than poll it.
+    AwaitConnection,
+    /// Connected, or not a remote connection: try again after this long.
+    After(std::time::Duration),
+}
+
+/// First wait after a failed subscribe; doubles per failure up to
+/// [`WATCH_MAX_RETRY_DELAY`].
+const WATCH_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+const WATCH_MAX_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(15);
+
+fn watch_retry(
+    stopped: bool,
+    status: Option<&remote_connection::Status>,
+    failures: u32,
+) -> WatchRetry {
+    match status {
+        _ if stopped => WatchRetry::Stop,
+        Some(remote_connection::Status::Blocked(_)) => WatchRetry::Stop,
+        Some(remote_connection::Status::Reconnecting) => WatchRetry::AwaitConnection,
+        _ => WatchRetry::After(
+            WATCH_RETRY_DELAY
+                .saturating_mul(1 << failures.saturating_sub(1).min(3))
+                .min(WATCH_MAX_RETRY_DELAY),
+        ),
+    }
+}
+
+/// Wait before a failed watch subscribes again. False when it should stop:
+/// the connection is asleep, blocked or ended, so retrying would only hit a
+/// closed connection every few seconds for as long as the chat stays open
+/// (in front or in a background tab). A reconnecting connection is waited
+/// on, not polled; one that comes back restarts the selected chat's watches
+/// itself (`restart_chat_watches`), and a new attachment starts new ones.
+async fn wait_to_resubscribe(
+    handle: &EngineHandle,
+    failures: u32,
+    executor: &gpui::BackgroundExecutor,
+) -> bool {
+    let mut status = handle.inner.remote_status();
+    loop {
+        let snapshot = status
+            .as_mut()
+            .map(|status| status.borrow_and_update().clone());
+        match watch_retry(handle.connection_stopped(), snapshot.as_ref(), failures) {
+            WatchRetry::Stop => return false,
+            WatchRetry::After(delay) => {
+                executor.timer(delay).await;
+                return !handle.connection_stopped();
+            }
+            WatchRetry::AwaitConnection => {
+                let Some(status) = status.as_mut() else {
+                    return false;
+                };
+                if status.changed().await.is_err() {
+                    return false;
+                }
+                if matches!(*status.borrow(), remote_connection::Status::Ready) {
+                    return true;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod watch_retry_tests {
+    use super::*;
+    use remote_connection::Status;
+
+    /// A computer gone to sleep closes its connection for good: the watch
+    /// stops instead of retrying against it for as long as the chat is open.
+    #[test]
+    fn a_stopped_or_blocked_connection_stops_the_watch() {
+        let asleep = Status::Blocked(zuse_engine::cloud::environment::PAUSED_MESSAGE.into());
+        for failures in [1, 20, 165] {
+            assert_eq!(watch_retry(true, Some(&asleep), failures), WatchRetry::Stop);
+            assert_eq!(
+                watch_retry(true, Some(&Status::Ready), failures),
+                WatchRetry::Stop
+            );
+            assert_eq!(
+                watch_retry(false, Some(&asleep), failures),
+                WatchRetry::Stop
+            );
+        }
+    }
+
+    /// A reconnecting connection is waited on, not polled.
+    #[test]
+    fn a_reconnecting_connection_is_awaited() {
+        assert_eq!(
+            watch_retry(false, Some(&Status::Reconnecting), 3),
+            WatchRetry::AwaitConnection
+        );
+    }
+
+    /// A live connection whose subscribe failed backs off from 2 s to 15 s.
+    #[test]
+    fn a_live_connection_backs_off() {
+        let delay = |failures| match watch_retry(false, Some(&Status::Ready), failures) {
+            WatchRetry::After(delay) => delay.as_secs(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!([1, 2, 3, 4, 5, 100].map(delay), [2, 4, 8, 15, 15, 15]);
+        assert_eq!(
+            watch_retry(false, None, 1),
+            WatchRetry::After(WATCH_RETRY_DELAY)
+        );
+    }
+}
+
 fn spawn_transcript_watch(
     cx: &mut Context<AppState>,
     handle: EngineHandle,
@@ -5921,11 +6164,9 @@ fn spawn_transcript_watch(
         // its engine-side room are the ONLY transcript delivery path). The
         // task itself is dropped by select_chat/apply_chats when the chat is
         // deselected or deleted, so retrying can't outlive relevance.
-        const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
-        // Subscribe failures back off to this. A connection that comes back
-        // restarts the watch at once (`restart_chat_watches`), so the longer
-        // wait only spares a dead connection the 2 s polling and its log.
-        const MAX_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(15);
+        // Subscribe failures back off (`wait_to_resubscribe`) and stop once
+        // the connection ended for good: a sleeping computer is not polled.
+        const RETRY_DELAY: std::time::Duration = WATCH_RETRY_DELAY;
         let mut failures = 0u32;
         'resubscribe: loop {
             let Ok(Some(seed)) = this.update(cx, |state, _| {
@@ -5971,10 +6212,10 @@ fn spawn_transcript_watch(
                     if this.update(cx, |_, _| {}).is_err() {
                         return;
                     }
-                    let delay = RETRY_DELAY
-                        .saturating_mul(1 << (failures - 1).min(3))
-                        .min(MAX_RETRY_DELAY);
-                    cx.background_executor().timer(delay).await;
+                    if !wait_to_resubscribe(&handle, failures, cx.background_executor()).await {
+                        tracing::info!(%chat_id, failures, "transcript watch stopped: the computer's connection ended");
+                        return;
+                    }
                     continue 'resubscribe;
                 }
             };
@@ -6093,7 +6334,9 @@ fn spawn_queue_watch(
                     if this.update(cx, |_, _| {}).is_err() {
                         return;
                     }
-                    cx.background_executor().timer(RETRY_DELAY).await;
+                    if !wait_to_resubscribe(&handle, 1, cx.background_executor()).await {
+                        return;
+                    }
                     continue 'resubscribe;
                 }
             };
@@ -6209,7 +6452,9 @@ fn spawn_subagent_watch(
                     if this.update(cx, |_, _| {}).is_err() {
                         return;
                     }
-                    cx.background_executor().timer(RETRY_DELAY).await;
+                    if !wait_to_resubscribe(&handle, 1, cx.background_executor()).await {
+                        return;
+                    }
                     continue 'resubscribe;
                 }
             };

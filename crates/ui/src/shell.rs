@@ -10712,7 +10712,9 @@ impl Shell {
         let computer_offline = on.name.is_some()
             && matches!(
                 crate::computers::Health::of(state),
-                crate::computers::Health::Offline | crate::computers::Health::Blocked(_)
+                crate::computers::Health::Offline
+                    | crate::computers::Health::Blocked(_)
+                    | crate::computers::Health::Asleep
             );
         // A cloud task row opens its account conversation. Pending launches
         // have no workspace yet, and organization tasks have no restore list.
