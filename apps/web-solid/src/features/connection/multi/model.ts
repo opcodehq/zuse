@@ -12,7 +12,8 @@ export interface Snapshot {
   cloudActivity?: CloudActivityEntry[];
   rowMetadata?: Record<string, { provider?: string; pullRequest?: { number: number; url: string; state: string }; additions?: number; deletions?: number }>;
   activityWakeAt?: number | null;
-  undoExpires?: number;
+  /** Opening time of the open Undo window; 0 or absent when none is open. */
+  undoToken?: number;
   deviceId: string | null;
   label: string;
   connected: boolean;
@@ -52,7 +53,7 @@ function load(): Computer[] {
     return values.filter((value): value is Computer => {
       if (!value || typeof value !== "object" || typeof value.id !== "string" || value.id.length > 1024 || typeof value.label !== "string" || !validRecipe(value.recipe) || seen.has(value.id)) return false;
       seen.add(value.id); return true;
-    }).map(value => ({ ...value, snapshot: value.snapshot && Array.isArray(value.snapshot.spaces) && Array.isArray(value.snapshot.chats) ? { ...value.snapshot, connected: false, dirty: false, undoExpires: 0 } : undefined }));
+    }).map(value => ({ ...value, snapshot: value.snapshot && Array.isArray(value.snapshot.spaces) && Array.isArray(value.snapshot.chats) ? { ...value.snapshot, connected: false, dirty: false, undoToken: 0 } : undefined }));
   } catch { return []; }
 }
 const initialComputers = load();
@@ -70,7 +71,7 @@ function persist(values: Computer[], immediate = false) {
   clearTimeout(persistTimer);
   const write = () => {
   try { sessionStorage.setItem(KEY + ".pending", JSON.stringify(values)); } catch { /* memory only */ }
-  try { localStorage.setItem(KEY, JSON.stringify(values.filter(value => value.id === "primary" || value.snapshot?.synced).map(value => ({ ...value, snapshot: value.snapshot ? { ...value.snapshot, dirty: false, sessions: {}, undoExpires: 0 } : undefined })))); } catch { /* memory only */ }
+  try { localStorage.setItem(KEY, JSON.stringify(values.filter(value => value.id === "primary" || value.snapshot?.synced).map(value => ({ ...value, snapshot: value.snapshot ? { ...value.snapshot, dirty: false, sessions: {}, undoToken: 0 } : undefined })))); } catch { /* memory only */ }
   };
   if (immediate) write(); else persistTimer = setTimeout(write, 200);
 }
