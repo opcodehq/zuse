@@ -428,7 +428,9 @@ impl SandboxLevel {
     /// approver. `Err` carries the reason shown beside the disabled option.
     pub fn automatic_review_support(harness: &HarnessId) -> Result<(), &'static str> {
         match harness {
-            HarnessId::ClaudeCode | HarnessId::Codex | HarnessId::Mock => Ok(()),
+            HarnessId::ClaudeCode | HarnessId::Codex | HarnessId::Antigravity | HarnessId::Mock => {
+                Ok(())
+            }
             _ => Err("Not available for this agent"),
         }
     }

@@ -204,8 +204,8 @@ pub(crate) fn provider_name(harness: HarnessId) -> &'static str {
 
 /// Whether the provider reports plan usage. One that doesn't shows no meters
 /// and no "usage unavailable" note — there is nothing missing. Pure.
-pub fn reports_usage(harness: HarnessId) -> bool {
-    harness != HarnessId::Antigravity
+pub fn reports_usage(_harness: HarnessId) -> bool {
+    true
 }
 
 /// Providers whose agent holds exactly ONE login (Antigravity): once it is
@@ -442,7 +442,7 @@ impl LoginFlow {
 /// revalidates in place instead of flashing a skeleton.
 #[derive(Default)]
 pub(crate) struct AccountsSnapshotCache(
-    pub(crate) std::collections::HashMap<Option<String>, AgentAccountsSnapshot>,
+    pub(crate) std::collections::HashMap<(Option<String>, Option<String>), AgentAccountsSnapshot>,
 );
 
 impl gpui::Global for AccountsSnapshotCache {}
@@ -477,6 +477,7 @@ pub struct AccountsPage {
     /// relay-forwardable, CLI logins are per-device).
     target_device: Option<String>,
     snapshot: Loadable<AgentAccountsSnapshot>,
+    owner: Option<String>,
     /// A list is in flight over an already-painted snapshot.
     refreshing: bool,
     /// Account id with an in-flight Switch/Forget.
@@ -518,7 +519,23 @@ impl AccountsPage {
         embedded_harness: Option<HarnessId>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let observe = cx.observe(&state, |_, _, cx| cx.notify());
+        let owner = state.read(cx).cloud_user_id().map(str::to_owned);
+        let observe = cx.observe(&state, |this: &mut Self, state, cx| {
+            let owner = state.read(cx).cloud_user_id().map(str::to_owned);
+            if owner != this.owner {
+                this.owner = owner;
+                this.load_task = None;
+                this.action_task = None;
+                this.poll_task = None;
+                this.snapshot = Loadable::Idle;
+                this.login = None;
+                this.busy_account = None;
+                this.refreshing = false;
+                this.error = None;
+                this.load(false, cx);
+            }
+            cx.notify();
+        });
         let code_input = cx.new(|cx| ComposerInput::new("Paste the authorization code", cx));
         let code_events = cx.subscribe(&code_input, |this: &mut Self, _, event, cx| {
             if matches!(event, ComposerInputEvent::Submitted) {
@@ -568,6 +585,7 @@ impl AccountsPage {
             scroll: widgets::PageScroll::default(),
             target_device,
             snapshot: Loadable::Idle,
+            owner,
             refreshing: false,
             busy_account: None,
             row_menu: popover::Popup::default(),
@@ -645,7 +663,7 @@ impl AccountsPage {
             self.snapshot = Loadable::Error("Engine not connected".into());
             return;
         };
-        let key = self.target_device.clone();
+        let key = (self.target_device.clone(), self.owner.clone());
         if !matches!(self.snapshot, Loadable::Ready(_)) {
             self.snapshot = match cx
                 .try_global::<AccountsSnapshotCache>()
@@ -677,6 +695,9 @@ impl AccountsPage {
             if paint_first && let Ok(snapshot) = fetch(plain).await {
                 let key = key.clone();
                 this.update(cx, |page, cx| {
+                    if (page.target_device.clone(), page.owner.clone()) != key {
+                        return;
+                    }
                     cx.default_global::<AccountsSnapshotCache>()
                         .0
                         .insert(key, snapshot.clone());
@@ -687,6 +708,9 @@ impl AccountsPage {
             }
             let result = fetch(params).await;
             this.update(cx, |page, cx| {
+                if (page.target_device.clone(), page.owner.clone()) != key {
+                    return;
+                }
                 page.refreshing = false;
                 match result {
                     Ok(snapshot) => {
@@ -757,10 +781,11 @@ impl AccountsPage {
             "accountId": account.id,
             "harness": account.harness,
         }));
-        let key = self.target_device.clone();
+        let key = (self.target_device.clone(), self.owner.clone());
         self.action_task = Some(cx.spawn(async move |this, cx| {
             let result = engine.client().call(method, params).await;
             this.update(cx, |page, cx| {
+                if (page.target_device.clone(),page.owner.clone())!=key {return;}
                 page.busy_account = None;
                 match result.map(serde_json::from_value::<AgentAccountsSnapshot>) {
                     Ok(Ok(snapshot)) => {
@@ -769,6 +794,7 @@ impl AccountsPage {
                             .insert(key, snapshot.clone());
                         page.snapshot = Loadable::Ready(snapshot);
                         page.account_rows.update(cx, |rows,cx| rows.finish(Ok(()),cx));
+                        crate::pickers::agent_accounts_changed(cx);
                     }
                     // An older engine's reply without the list: fetch it.
                     Ok(Err(_)) => {
@@ -945,6 +971,7 @@ impl AccountsPage {
                         page.login = None;
                         page.load(force_usage_for(LoadTrigger::PostLogin), cx);
                         note_sign_in(harness, page.target_device.clone(), cx);
+                        crate::pickers::agent_accounts_changed(cx);
                     }
                     Err(err) => {
                         flow.step = LoginStep::PasteCode {
@@ -1018,6 +1045,7 @@ impl AccountsPage {
                     self.login = None;
                     self.load(force_usage_for(LoadTrigger::PostLogin), cx);
                     note_sign_in(harness, self.target_device.clone(), cx);
+                    crate::pickers::agent_accounts_changed(cx);
                     true
                 }
                 AgentLoginStatus::Error => {
@@ -1781,7 +1809,8 @@ impl AccountsPage {
 
     fn account_scope(&self) -> String {
         format!(
-            "{}:{:?}",
+            "{}:{}:{:?}",
+            self.owner.as_deref().unwrap_or("signed-out"),
             self.target_device.as_deref().unwrap_or("local"),
             self.embedded_harness
         )
@@ -2260,7 +2289,7 @@ impl Render for AccountsPage {
                     .track_scroll(&self.scroll.scroll)
                     .child(
                         widgets::settings_page_column(window)
-                            .child(widgets::section_title_with_action(
+                            .child(widgets::section_title_full(
                                 &theme,
                                 "Accounts",
                                 account_count,
@@ -2297,6 +2326,7 @@ impl Render for AccountsPage {
                                     )
                                     .into_any_element(),
                                 ),
+                                widgets::title_trailing(cx),
                             ))
                             .child(
                                 widgets::section_stack()

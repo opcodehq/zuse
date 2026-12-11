@@ -12,13 +12,6 @@ const PAD: f32 = 12.;
 const HEADER: f32 = 40.;
 /// Option rows and toggle chips share one height.
 const ROW: f32 = 30.;
-const TOGGLE: f32 = 28.;
-/// The reasoning slider: a pill track, a soft pill knob and dot stops.
-const TRACK: f32 = 20.;
-const KNOB_W: f32 = 22.;
-const KNOB_H: f32 = 14.;
-const DOT: f32 = 3.;
-
 /// Everything the card shows for one row.
 pub(super) struct Detail {
     pub row: ModelRowData,
@@ -31,7 +24,6 @@ pub(super) struct Detail {
     /// slider and the fast-mode switch own.
     pub options: Vec<SettingGroup>,
     pub favorite: bool,
-    pub is_default: bool,
 }
 
 /// A model's long-context option as one switch ("1M context").
@@ -98,48 +90,6 @@ fn long_context(
             off_default: option.default_choice == off,
         })
     })
-}
-
-/// An icon-only toggle in the card: the pixel icon, muted when off and in
-/// the accent on a faint wash when on. The tooltip names it and its state.
-fn icon_toggle(
-    id: &'static str,
-    icon: &'static str,
-    label: &'static str,
-    on: bool,
-    tip: &'static str,
-    theme: &Theme,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    let hover = theme.muted_fill().opacity(0.8);
-    div()
-        .id(id)
-        .role(gpui::Role::Button)
-        .aria_label(label)
-        .aria_toggled(if on {
-            gpui::Toggled::True
-        } else {
-            gpui::Toggled::False
-        })
-        .tab_index(0)
-        .size(px(TOGGLE))
-        .flex_none()
-        .rounded(px(7.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .when(on, |el| el.bg(theme.accent.opacity(0.12)))
-        .when(!on, |el| el.hover(move |s| s.bg(hover)))
-        .tip(tip)
-        .on_click(on_click)
-        .child(
-            crate::icons::icon(icon)
-                .size(px(16.))
-                .flex_none()
-                .text_color(if on { theme.accent } else { theme.text_muted }),
-        )
-        .into_any_element()
 }
 
 /// The card's tooltip on the name: the description, or for a model that
@@ -289,9 +239,6 @@ impl Pickers {
         };
         Some(Detail {
             favorite: self.defaults.is_favorite(row.harness, &row.model.id),
-            is_default: crate::settings::default_model(cx).is_some_and(|m| {
-                super::entry(m.provider, &m.model_options) == row.harness && m.model == row.model.id
-            }),
             effort,
             fast,
             long_context: long,
@@ -447,40 +394,6 @@ impl Pickers {
         cx.notify();
     }
 
-    /// Make the card's model the default for new chats (Settings → Default
-    /// models).
-    pub(super) fn set_detail_default(
-        &mut self,
-        harness: HarnessId,
-        model: &str,
-        label: &str,
-        cx: &mut Context<Self>,
-    ) {
-        let mut selection = zuse_protocol::presentation::DefaultModelSelection {
-            provider: harness,
-            model: model.to_owned(),
-            label: label.to_owned(),
-            model_options: Default::default(),
-        };
-        super::to_wire(&mut selection.provider, &mut selection.model_options);
-        crate::settings::update(crate::settings::SavePolicy::Immediate, cx, |settings| {
-            settings.default_model = Some(selection);
-        });
-        self.catalog_rev += 1;
-        cx.refresh_windows();
-        cx.notify();
-    }
-
-    /// Stop starting new chats with a particular model.
-    pub(super) fn clear_detail_default(&mut self, cx: &mut Context<Self>) {
-        crate::settings::update(crate::settings::SavePolicy::Immediate, cx, |settings| {
-            settings.default_model = None;
-        });
-        self.catalog_rev += 1;
-        cx.refresh_windows();
-        cx.notify();
-    }
-
     pub(super) fn render_model_detail(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let detail = self.model_detail(cx)?;
         let theme = Theme::of(cx).for_popup();
@@ -490,6 +403,12 @@ impl Pickers {
         let label: SharedString = detail.row.model.label.clone().into();
         let (path, tint) = harness_brand_icon(harness);
         let divider = || div().h(px(1.)).flex_none().bg(theme.border.opacity(0.5));
+        let way = self.way_label(&detail.row, cx);
+        let provider_name: SharedString = if harness == HarnessId::ClaudeProxy && way.is_some() {
+            "Claude Code".into()
+        } else {
+            detail.row.harness_name.clone()
+        };
         let header = div()
             .relative()
             .h(px(HEADER))
@@ -537,7 +456,7 @@ impl Pickers {
                             .truncate()
                             .text_size(crate::typography::text_xs())
                             .text_color(theme.text_muted)
-                            .child(detail.row.harness_name.clone()),
+                            .child(provider_name),
                     )
                     .when_some(card_note(&detail.row), |el, note| el.tip(note)),
             );
@@ -549,6 +468,28 @@ impl Pickers {
             .flex()
             .flex_col()
             .gap(px(8.));
+        // Which of the provider's accounts (or CLIProxyAPI) the model runs
+        // on; the chips in its group heading switch it.
+        if let Some(way) = way {
+            body = body.child(
+                div()
+                    .h(px(ROW - 6.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .text_size(crate::typography::text_xs())
+                    .child(div().text_color(theme.text_muted).child("Account"))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme.text_strong)
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(way),
+                    ),
+            );
+        }
         if let Some(effort) = detail.effort.as_ref() {
             let current = effort
                 .labels
@@ -562,78 +503,55 @@ impl Pickers {
                     .justify_between()
                     .text_size(crate::typography::text_xs())
                     .child(div().text_color(theme.text_muted).child("Reasoning"))
-                    .child(div().text_color(theme.text).child(current)),
+                    .child(
+                        div()
+                            .text_color(theme.text_strong)
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(crate::roll_text::roll_text(
+                                "model-detail-effort-label",
+                                current,
+                                motion::reduced_motion(cx),
+                            )),
+                    ),
             );
             if effort.labels.len() > 1 {
                 body =
                     body.child(self.detail_slider(effort, harness, model_id.clone(), &theme, cx));
             }
-            body = body.child(div().h(px(1.)));
         }
 
-        // One row under the slider: icon toggles on the left, the context
-        // window switch on the right. Hover names each toggle.
-        let mut toggles = div().flex().items_center().gap(px(2.));
         if let Some(on) = detail.fast {
             let model = model_id.clone();
-            toggles = toggles.child(icon_toggle(
-                "model-detail-fast",
-                crate::icons::DITHER_BOLT,
-                "Fast mode",
-                on,
-                if on {
-                    "Fast mode · On"
-                } else {
-                    "Fast mode · Off"
-                },
-                &theme,
-                cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.set_detail_fast(harness, &model, !on, cx);
-                }),
-            ));
+            body = body.child(
+                div()
+                    .id("model-detail-fast")
+                    .role(gpui::Role::Switch)
+                    .aria_label("Fast mode")
+                    .aria_toggled(if on {
+                        gpui::Toggled::True
+                    } else {
+                        gpui::Toggled::False
+                    })
+                    .tab_index(0)
+                    .h(px(ROW))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .cursor_pointer()
+                    .text_size(crate::typography::text_xs())
+                    .text_color(theme.text_muted)
+                    .child("Fast mode")
+                    .child(crate::settings::widgets::toggle_switch(
+                        &theme,
+                        on,
+                        "model-detail-fast",
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.set_detail_fast(harness, &model, !on, cx);
+                    })),
+            );
         }
-        let favorite = detail.favorite;
-        let favorite_model = model_id.clone();
-        toggles = toggles.child(icon_toggle(
-            "model-detail-favorite",
-            crate::icons::DITHER_BOOKMARK,
-            "Favorite",
-            favorite,
-            if favorite {
-                "Remove from favorites"
-            } else {
-                "Add to favorites"
-            },
-            &theme,
-            cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-                cx.stop_propagation();
-                this.toggle_detail_favorite(harness, &favorite_model, cx);
-            }),
-        ));
-        let is_default = detail.is_default;
-        let default_model = model_id.clone();
-        let default_label = label.clone();
-        toggles = toggles.child(icon_toggle(
-            "model-detail-default",
-            crate::icons::DITHER_FLAG,
-            "Default model",
-            is_default,
-            if is_default {
-                "Default model · New chats start here"
-            } else {
-                "Set as default"
-            },
-            &theme,
-            cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-                cx.stop_propagation();
-                if is_default {
-                    this.clear_detail_default(cx);
-                } else {
-                    this.set_detail_default(harness, &default_model, &default_label, cx);
-                }
-            }),
-        ));
         let context = detail.long_context.clone().map(|long| {
             let segment =
                 |id: &'static str, text: String, value: String, default: bool, on: bool| {
@@ -702,17 +620,65 @@ impl Pickers {
                     long.on,
                 ))
         });
-        body = body.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(toggles)
-                .children(context),
-        );
+        if let Some(context) = context {
+            body = body.child(
+                div()
+                    .h(px(ROW))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(crate::typography::text_xs())
+                    .child(div().text_color(theme.text_muted).child("Context"))
+                    .child(context),
+            );
+        }
         for (gx, group) in detail.options.iter().enumerate() {
             body = body.child(self.detail_option(gx, group, harness, &model_id, &theme, cx));
         }
+
+        let favorite = detail.favorite;
+        let favorite_model = model_id.clone();
+        let footer = div().p(px(8.)).child(
+            div()
+                .id("model-detail-favorite")
+                .role(gpui::Role::Button)
+                .aria_label("Favorite")
+                .aria_toggled(if favorite {
+                    gpui::Toggled::True
+                } else {
+                    gpui::Toggled::False
+                })
+                .tab_index(0)
+                .h(px(34.))
+                .rounded(px(8.))
+                .bg(theme.muted_fill().opacity(0.8))
+                .hover(|s| s.bg(theme.muted_fill()))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .cursor_pointer()
+                .text_size(crate::typography::text_sm())
+                .text_color(theme.text)
+                .child(
+                    crate::icons::icon(if favorite {
+                        crate::icons::DITHER_BOOKMARK
+                    } else {
+                        crate::icons::PLUS
+                    })
+                    .size(px(14.))
+                    .text_color(theme.text),
+                )
+                .child(if favorite {
+                    "Remove from favorites"
+                } else {
+                    "Add to favorites"
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_detail_favorite(harness, &favorite_model, cx);
+                })),
+        );
 
         let entity = cx.entity().downgrade();
         Some(
@@ -725,6 +691,8 @@ impl Pickers {
                 .child(header)
                 .child(divider())
                 .child(body)
+                .child(divider())
+                .child(footer)
                 .child(
                     gpui::canvas(
                         move |bounds, _, cx| {
@@ -741,8 +709,7 @@ impl Pickers {
         )
     }
 
-    /// The reasoning slider: a rounded track with a dithered fill up to a
-    /// knob that rests on the model's reasoning levels.
+    /// The spring track shares the model card's existing pointer and keyboard actions.
     fn detail_slider(
         &self,
         effort: &compact::CompactEffort,
@@ -754,17 +721,12 @@ impl Pickers {
         let count = effort.labels.len();
         let selected = effort.selected;
         let width = CARD_WIDTH - 2. * PAD;
-        let inset = compact::THUMB_INSET;
-        let stop_x = |index: usize| {
-            inset + index as f32 / count.saturating_sub(1).max(1) as f32 * (width - 2. * inset)
+        let fraction = if self.effort_dragging {
+            self.compact_motion.drag_fraction.unwrap_or(0.)
+        } else {
+            selected as f32 / count.saturating_sub(1).max(1) as f32
         };
-        let knob_x = stop_x(selected);
-        let (track, knob_w, knob_h) = (TRACK, KNOB_W, KNOB_H);
-        let radius = track / 2.;
-        // The hit area stays comfortable when the track is slim.
-        let height = track.max(knob_h) + 4.;
-        let top = (height - track) / 2.;
-        let ink = popover::dither_ink(theme);
+        let height = preview_slider::SLIDER_HEIGHT;
         let label = effort.labels.get(selected).cloned().unwrap_or_default();
         let entity = cx.entity().downgrade();
         let down_model = model.clone();
@@ -840,49 +802,17 @@ impl Pickers {
                 .absolute()
                 .inset_0(),
             )
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top(px(top))
-                    .w(px(width))
-                    .h(px(track))
-                    .rounded_full()
-                    .bg(theme.muted_fill().opacity(0.55)),
-            )
-            // The filled span: a faint accent wash with a light dither
-            // texture, rounded at both ends like the track.
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top(px(top))
-                    .h(px(track))
-                    .w(px((knob_x + radius.max(knob_w / 2.)).min(width)))
-                    .rounded_full()
-                    .bg(theme.accent.opacity(0.12))
-                    .child(zuse_viewport::dither::ramp(ink.opacity(0.32), radius)),
-            )
-            .children(((selected + 1)..count).map(|index| {
-                div()
-                    .absolute()
-                    .left(px(stop_x(index) - DOT / 2.))
-                    .top(px((height - DOT) / 2.))
-                    .size(px(DOT))
-                    .rounded_full()
-                    .bg(theme.text_muted.opacity(0.5))
-            }))
-            .child(
-                div()
-                    .absolute()
-                    .left(px(knob_x - knob_w / 2.))
-                    .top(px((height - knob_h) / 2.))
-                    .w(px(knob_w))
-                    .h(px(knob_h))
-                    .rounded_full()
-                    .bg(gpui::white())
-                    .shadow_sm(),
-            )
+            .child(preview_slider::PreviewTrack {
+                fraction,
+                overshoot: if self.effort_dragging {
+                    self.compact_motion.overshoot
+                } else {
+                    0.
+                },
+                preview: self.effort_dragging,
+                steps: count,
+                theme: theme.clone(),
+            })
             .into_any_element()
     }
 
@@ -905,7 +835,7 @@ impl Pickers {
             .flex_1()
             .min_w_0()
             .truncate()
-            .text_color(theme.text)
+            .text_color(theme.text_muted)
             .child(SharedString::from(group.label.clone()));
         if is_toggle(group) && is_on_off(group) {
             let on = toggle_group_is_on(group);
@@ -1040,6 +970,13 @@ impl Pickers {
             .find(|choice| choice.selected)
             .map(|choice| choice.label.clone())
             .unwrap_or_default();
+        // A few short choices (context sizes) are a regular select; long
+        // lists (Fusion's lead and sidekick) open a submenu beside the card.
+        let inline =
+            group.choices.len() <= 5 && group.choices.iter().all(|c| c.label.chars().count() <= 5);
+        if inline {
+            return self.detail_select(gx, group, label, open, harness, model, theme, cx);
+        }
         let click_option = option.clone();
         let select_model = model.clone();
         let mut select = div()
@@ -1062,33 +999,26 @@ impl Pickers {
         select = select.child(
             div()
                 .flex_none()
-                .h(px(22.))
                 .max_w(px(CARD_WIDTH - 2. * PAD - 90.))
-                .px(px(8.))
-                .rounded(px(6.))
-                .bg(theme.muted_fill().opacity(0.45))
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(px(4.))
                 .child(
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_color(theme.text)
+                        .text_color(theme.text_strong)
+                        .font_weight(gpui::FontWeight::MEDIUM)
                         .child(SharedString::from(current)),
                 )
                 .child(
-                    crate::icons::icon(if open {
-                        crate::icons::ALT_ARROW_UP
-                    } else {
-                        crate::icons::ALT_ARROW_DOWN
-                    })
-                    .size(px(10.))
-                    .flex_none()
-                    .text_color(theme.text_muted),
+                    crate::icons::icon(crate::icons::ALT_ARROW_RIGHT)
+                        .size(px(10.))
+                        .flex_none()
+                        .text_color(theme.text_muted),
                 ),
         );
-        let mut container = div().flex().flex_col().child(select);
+        let mut container = div().relative().flex().flex_col().child(select);
         if open {
             let rows = group.choices.iter().enumerate().map(|(cx_ix, choice)| {
                 let model = model.clone();
@@ -1103,22 +1033,20 @@ impl Pickers {
                     .aria_label(SharedString::from(choice.label.clone()))
                     .aria_selected(choice.selected)
                     .tab_index(0)
-                    .h(px(24.))
+                    .h(px(26.))
                     .flex_shrink_0()
                     .px(px(8.))
                     .rounded(px(6.))
                     .flex()
                     .items_center()
+                    .gap(px(8.))
                     .cursor_pointer()
                     .text_color(if choice.selected {
-                        theme.text
+                        theme.text_strong
                     } else {
-                        theme.text_muted
+                        theme.text
                     })
-                    .when(choice.selected, |el| model_selected(el, theme))
-                    .when(!choice.selected, |el| {
-                        el.hover(|s| s.bg(theme.muted_fill().opacity(0.8)))
-                    })
+                    .hover(|s| s.bg(theme.muted_fill().opacity(0.7)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.model_menu.open_option = None;
@@ -1133,29 +1061,145 @@ impl Pickers {
                     }))
                     .child(
                         div()
+                            .flex_1()
                             .min_w_0()
                             .truncate()
                             .child(SharedString::from(choice.label.clone())),
                     )
+                    .when(choice.selected, |el| el.child(model_check(theme)))
             });
+            // The choices open beside the card, away from the model list,
+            // as a submenu of their own.
+            let menu = popover::popover_card(theme)
+                .w(px(220.))
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .px(px(8.))
+                        .pt(px(2.))
+                        .pb(px(6.))
+                        .text_size(crate::typography::text_xs())
+                        .text_color(theme.text_muted)
+                        .child(SharedString::from(group.label.clone())),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("model-detail-choices-{gx}")))
+                        .role(gpui::Role::RadioGroup)
+                        .aria_label(SharedString::from(group.label.clone()))
+                        .max_h(px(8. * 26.))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .text_size(crate::typography::text_xs())
+                        .children(rows),
+                );
+            // Anchor at the card's edge rather than the padded row's.
             container = container.child(
                 div()
-                    .id(SharedString::from(format!("model-detail-choices-{gx}")))
-                    .role(gpui::Role::RadioGroup)
-                    .aria_label(SharedString::from(group.label.clone()))
-                    .max_h(px(7. * 24. + 8.))
-                    .overflow_y_scroll()
-                    .mt(px(2.))
-                    .p(px(2.))
-                    .rounded(px(8.))
-                    .bg(theme.muted_fill().opacity(0.25))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .children(rows),
+                    .absolute()
+                    .top(px(-6.))
+                    .left(px(-PAD))
+                    .right(px(-PAD))
+                    .h(px(0.))
+                    .child(popover::nested_menu(
+                        format!("model-detail-option-menu-{gx}"),
+                        menu.into_any_element(),
+                        self.model_menu.card_left,
+                    )),
             );
         }
         container.into_any_element()
+    }
+
+    /// A regular select for an option with a few short choices: the
+    /// settings' filled trigger beside the label, its list dropping below.
+    #[allow(clippy::too_many_arguments)]
+    fn detail_select(
+        &self,
+        gx: usize,
+        group: &SettingGroup,
+        label: gpui::Div,
+        open: bool,
+        harness: HarnessId,
+        model: &SharedString,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use crate::settings::widgets;
+        let ModelSetting::Option(option) = group.id.clone() else {
+            return gpui::Empty.into_any_element();
+        };
+        let current = group
+            .choices
+            .iter()
+            .find(|choice| choice.selected)
+            .map(|choice| choice.label.clone())
+            .unwrap_or_default();
+        let click_option = option.clone();
+        let click_model = model.clone();
+        let mut trigger = widgets::select_trigger(theme, format!("model-detail-select-{gx}"), open)
+            .aria_label(SharedString::from(group.label.clone()))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_detail_option_list(&click_model, &click_option, cx);
+            }))
+            .child(widgets::select_value(SharedString::from(current)))
+            .child(widgets::select_chevron(theme, open));
+        if open {
+            let rows = group.choices.iter().enumerate().map(|(n, choice)| {
+                let model = model.clone();
+                let option = option.clone();
+                let value = choice.value.clone();
+                let default = choice.default;
+                widgets::select_row(
+                    theme,
+                    choice.selected,
+                    false,
+                    format!("model-detail-choice-{gx}-{n}"),
+                )
+                .id(SharedString::from(format!("model-detail-choice-{gx}-{n}")))
+                .role(gpui::Role::MenuItemRadio)
+                .aria_label(SharedString::from(choice.label.clone()))
+                .aria_selected(choice.selected)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.model_menu.open_option = None;
+                    this.set_detail_option(
+                        harness,
+                        &model,
+                        option.clone(),
+                        value.clone(),
+                        default,
+                        cx,
+                    );
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .child(SharedString::from(choice.label.clone())),
+                )
+                .child(widgets::select_check(theme, choice.selected))
+            });
+            let menu = widgets::select_menu(theme)
+                .w(px(140.))
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .children(rows);
+            trigger = trigger.child(popover::nested_menu_below_end(
+                format!("model-detail-select-menu-{gx}"),
+                menu.into_any_element(),
+            ));
+        }
+        div()
+            .h(px(ROW))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .text_size(crate::typography::text_xs())
+            .child(label)
+            .child(trigger)
+            .into_any_element()
     }
 }
 

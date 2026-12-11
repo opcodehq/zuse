@@ -24,7 +24,7 @@ export type SessionCheck = "owner" | "signedOut" | "noOwnerSessions" | "hostedUn
 /** Whether this origin offers an owner session, and if so whether the cookie is valid. */
 export async function checkSession(): Promise<SessionCheck> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3000);
+  const timer = setTimeout(() => controller.abort(), 10_000);
   try {
     const response = await fetch("/api/session/check", {
       method: "POST",

@@ -137,6 +137,7 @@ impl Zappers {
                 name: zapper.config.name.clone(),
                 avatar: zapper.config.avatar.clone(),
                 activity: false,
+                person: None,
             },
         }))
     }

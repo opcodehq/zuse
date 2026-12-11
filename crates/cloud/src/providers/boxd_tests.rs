@@ -408,46 +408,18 @@ async fn sdk_snapshot_capture_read_provenance_and_delete_never_replay_uncertain_
 #[tokio::test]
 async fn memory_sleep_completes_in_standby_or_hibernation_but_never_after_a_stop() {
     use super::contract::{DesiredState, OperationState, Provider, ProviderOperation};
-    use prost::Message;
-    // Hibernation restores memory on wake (same boot, same processes), so it
-    // completes a memory sleep in either mode. A stop loses memory.
+    // In standby mode a memory sleep ends in standby by design. Hibernation
+    // restores memory on wake (same boot, same processes), so it completes a
+    // memory sleep in either mode. A stop loses memory. Hibernate mode is
+    // covered by `in_hibernate_mode_no_sleep_completes_in_standby`.
     for (status, expected) in [
         ("suspended", OperationState::Completed),
         ("hibernated", OperationState::Completed),
         ("stopped", OperationState::Superseded),
         ("running", OperationState::Pending),
     ] {
-        let mut wire: Value =
-            serde_json::from_str(include_str!("../../tests/fixtures/boxd-wire.json")).unwrap();
-        let mut machine = super::boxd_wire::MachineDetails::decode(
-            decode(wire["machineResponse"].as_str().unwrap()).as_slice(),
-        )
-        .unwrap();
-        machine.status = status.into();
-        wire["machineResponse"] = json!(
-            machine
-                .encode_to_vec()
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>()
-        );
-        let fixture = Fixture {
-            wire: Arc::new(wire),
-            exchanges: Arc::new(AtomicUsize::new(0)),
-            creates: Arc::new(AtomicUsize::new(0)),
-            truncate_create: Arc::new(AtomicBool::new(false)),
-            reject: Arc::new(AtomicBool::new(false)),
-            methods: Arc::new(Mutex::new(vec![])),
-        };
-        let app = axum::Router::new()
-            .route("/token", post(exchange))
-            .route("/boxd.api.v1.BoxdApi/{method}", post(rpc))
-            .with_state(fixture.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let mut provider = Boxd::new("fixture-api-key".into(), Some("fixture-org".into())).unwrap();
-        provider.set_test_endpoint(format!("http://{address}"));
+        let (provider, fixture, server) = boxd_reporting(status).await;
+        let provider = provider.with_sleep_mode(SleepMode::Standby);
         let receipt = ProviderOperation {
             resource_id: "vm-fixture".into(),
             operation_id: None,
@@ -461,6 +433,138 @@ async fn memory_sleep_completes_in_standby_or_hibernation_but_never_after_a_stop
         );
         assert_eq!(&*fixture.methods.lock().unwrap(), &["GetVm"]);
         server.abort();
+    }
+}
+
+/// A fixture Boxd whose `GetVm` reports `status`.
+async fn boxd_reporting(status: &str) -> (Boxd, Fixture, tokio::task::JoinHandle<()>) {
+    use prost::Message;
+    let mut wire: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/boxd-wire.json")).unwrap();
+    let mut machine = super::boxd_wire::MachineDetails::decode(
+        decode(wire["machineResponse"].as_str().unwrap()).as_slice(),
+    )
+    .unwrap();
+    machine.status = status.into();
+    wire["machineResponse"] = json!(
+        machine
+            .encode_to_vec()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    );
+    let fixture = Fixture {
+        wire: Arc::new(wire),
+        exchanges: Arc::new(AtomicUsize::new(0)),
+        creates: Arc::new(AtomicUsize::new(0)),
+        truncate_create: Arc::new(AtomicBool::new(false)),
+        reject: Arc::new(AtomicBool::new(false)),
+        methods: Arc::new(Mutex::new(vec![])),
+    };
+    let app = axum::Router::new()
+        .route("/token", post(exchange))
+        .route("/boxd.api.v1.BoxdApi/{method}", post(rpc))
+        .with_state(fixture.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut provider = Boxd::new("fixture-api-key".into(), Some("fixture-org".into())).unwrap();
+    provider.set_test_endpoint(format!("http://{address}"));
+    (provider, fixture, server)
+}
+
+/// Invariant: in hibernate mode no sleep completes while the machine is in
+/// standby (memory resident and billed). Every completion check (the pause
+/// worker's "already asleep" test through the runtime adapter, a sleep
+/// receipt and a memory-sleep receipt) keeps it pending, so the sleep is
+/// submitted again. Standby mode keeps completing a memory sleep in standby,
+/// and every other state completes exactly as before in both modes.
+#[tokio::test]
+async fn in_hibernate_mode_no_sleep_completes_in_standby() {
+    use super::contract::{DesiredState, OperationState, Provider, ProviderOperation};
+    use crate::runtime::lifecycle::RetainedProvider;
+    let receipt = ProviderOperation {
+        resource_id: "vm-fixture".into(),
+        operation_id: None,
+        desired: DesiredState::Sleeping,
+    };
+    for mode in [SleepMode::Hibernate, SleepMode::Standby] {
+        for (status, state, sleep, memory) in [
+            (
+                "suspended",
+                MachineState::Standby,
+                if mode == SleepMode::Hibernate {
+                    OperationState::Pending
+                } else {
+                    OperationState::Completed
+                },
+                if mode == SleepMode::Hibernate {
+                    OperationState::Pending
+                } else {
+                    OperationState::Completed
+                },
+            ),
+            (
+                "hibernated",
+                MachineState::Paused,
+                OperationState::Completed,
+                OperationState::Completed,
+            ),
+            (
+                "stopped",
+                MachineState::Stopped,
+                OperationState::Completed,
+                OperationState::Superseded,
+            ),
+            (
+                "running",
+                MachineState::Running,
+                OperationState::Pending,
+                OperationState::Pending,
+            ),
+        ] {
+            let (provider, _fixture, server) = boxd_reporting(status).await;
+            let provider = provider.with_sleep_mode(mode);
+            let done = mode == SleepMode::Standby || state != MachineState::Standby;
+            let asleep = state != MachineState::Running;
+            for memory_sleep in [false, true] {
+                assert_eq!(
+                    Provider::completes_sleep(&provider, &state, memory_sleep),
+                    done && asleep,
+                    "{mode:?} {status} memory={memory_sleep}"
+                );
+            }
+            assert_eq!(
+                Provider::operation(&provider, &receipt).await.unwrap(),
+                sleep,
+                "{mode:?} {status}"
+            );
+            assert_eq!(
+                Provider::memory_operation(&provider, &receipt)
+                    .await
+                    .unwrap(),
+                memory,
+                "{mode:?} {status}"
+            );
+            let runtime = crate::runtime::provider::RuntimeProvider::new(
+                Arc::new(provider),
+                "default".into(),
+            );
+            for memory_sleep in [false, true] {
+                assert_eq!(
+                    RetainedProvider::completes_sleep(&runtime, &state, memory_sleep),
+                    done && asleep,
+                    "runtime {mode:?} {status} memory={memory_sleep}"
+                );
+                assert_eq!(
+                    RetainedProvider::receipt_state(&runtime, &receipt)
+                        .await
+                        .unwrap(),
+                    sleep
+                );
+            }
+            server.abort();
+        }
     }
 }
 

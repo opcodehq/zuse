@@ -54,8 +54,9 @@ struct ModelPicker {
   @MainActor func button(_ open: @escaping () -> Void) -> some View {
     Button(action: open) {
       HStack(spacing: 5) {
-        ProviderMark(providerID: providerID, size: 15)
-        Text(label).lineLimit(1).truncationMode(.middle)
+        // Until the chat says which agent it has, there is no logo to show.
+        if !providerID.isEmpty { ProviderMark(providerID: providerID, size: 15) }
+        Text(label).lineLimit(1)
         if let reasoning {
           Text(reasoning).foregroundStyle(.tertiary).lineLimit(1).layoutPriority(1)
         }
@@ -134,7 +135,8 @@ private struct ModelSheet: View {
   var body: some View {
     NavigationStack {
       List {
-        if catalog.count > 1 {
+        // The chat's own agent may no longer be on its computer.
+        if catalog.count > 1 || provider == nil {
           Section {
             PillRow(
               pills: catalog.map {
@@ -169,7 +171,14 @@ private struct ModelSheet: View {
             .accessibilityAddTraits(row.id == model ? .isSelected : [])
           }
         } footer: {
-          if sample { Text("Sample models for preview") }
+          if sample {
+            Text("Sample models for preview")
+          } else if !remembers {
+            Text(
+              catalog.count > 1
+                ? "Starts with your next message. A different agent gets this chat’s history."
+                : "Starts with your next message.")
+          }
         }
       }
       .settingsList()

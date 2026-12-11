@@ -56,7 +56,8 @@ const CHAT_COMMANDS: [Command; 7] = [
     Command::StopBackgroundTasks,
 ];
 
-const APP_COMMANDS: [Command; 7] = [
+const APP_COMMANDS: [Command; 8] = [
+    Command::SwitchWorkspace,
     Command::NewChat,
     Command::OpenChatSwitcher,
     Command::SearchFiles,
@@ -110,7 +111,7 @@ impl Shell {
                         state.session_for(&chat_id),
                         Utc::now(),
                     );
-                    let stoppable = self.stoppable_background_tasks(tasks);
+                    let stoppable = self.stoppable_background_tasks(tasks, cx);
                     (Some(chat_id), stoppable)
                 }
                 _ => (None, Vec::new()),

@@ -91,6 +91,7 @@ async fn departure_closes_gateway_and_rejects_queued_author(
         ciphertext: "fixture-ciphertext".into(),
         dependencies: vec![],
         actor: None,
+        author: None,
     };
     control
         .command_enqueue("task", &member, envelope("before-departure"), now())

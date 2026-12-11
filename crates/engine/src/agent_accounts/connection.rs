@@ -337,6 +337,10 @@ impl AgentAccounts {
                 || inherited.is_some_and(|(base_url, from)| store.at(&base_url) != from);
             if let Some(enabled) = request.enabled.filter(|_| !stale) {
                 store.hidden = !enabled;
+                // Turning on the proxy found running here saves it.
+                if enabled && proxy.is_none() && store.proxy.is_none() {
+                    store.proxy = store.found.clone();
+                }
             }
             if proxy.is_some() && !stale {
                 store.proxy = proxy;
@@ -364,12 +368,19 @@ impl AgentAccounts {
         claude: &HarnessDescriptor,
     ) -> Option<HarnessDescriptor> {
         let (proxy, store) = self.claude_proxy().await;
-        let working = self.check_endpoint(proxy.as_ref()?).await.is_ok();
+        // A proxy that answers with no models has no accounts behind it yet:
+        // nothing to run on.
+        let working = self
+            .check_endpoint(proxy.as_ref()?)
+            .await
+            .is_ok_and(|listing| listing["data"].as_array().is_some_and(|m| !m.is_empty()));
         Some(HarnessDescriptor {
             id: HarnessId::ClaudeProxy,
             name: "CLIProxyAPI".into(),
             can_install: false,
-            enabled: Some(!store.hidden),
+            // One found running here stays off until it is turned on in
+            // Settings, which saves it.
+            enabled: Some(!store.hidden && store.proxy.is_some()),
             signed_in: Some(working),
             claude_default: store.proxy_is_claude_default(),
             ..claude.clone()
@@ -385,7 +396,14 @@ impl AgentAccounts {
                 c => c.message(),
             })
         })?;
-        Ok(zuse_providers::claude::proxy_models(&listing))
+        let models = zuse_providers::claude::proxy_models(&listing);
+        if models.is_empty() {
+            return Err(EngineError::Other(
+                "CLIProxyAPI is running, but no accounts are connected to it yet. Sign in to one in CLIProxyAPI."
+                    .into(),
+            ));
+        }
+        Ok(models)
     }
 
     /// A CLIProxyAPI on this machine: its port and access keys from the
@@ -842,13 +860,11 @@ mod tests {
             .unwrap()
         };
         let synced = || {
-            crate::EngineCore::assemble_with_identity(
-                dir.path(),
+            crate::EngineCore::assemble_with_profile(
+                crate::EngineProfile::legacy_personal(dir.path(), "user"),
                 registry.clone(),
                 HarnessId::Mock,
                 None,
-                "org",
-                "user",
             )
             .unwrap()
         };
@@ -946,7 +962,7 @@ mod tests {
 
         let core = synced();
         let store = zuse_sync::DocsStore::open(
-            crate::EngineProfile::synced(dir.path(), "org", "user").store_root(),
+            crate::EngineProfile::legacy_personal(dir.path(), "user").store_root(),
         )
         .unwrap();
         let saved = store.load_snapshot(zuse_doc::REGISTRY_DOC_ID).unwrap();

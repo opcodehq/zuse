@@ -362,6 +362,8 @@ pub struct ToolItem {
     /// Stable document part identity, independent of arrival order.
     pub part_id: String,
     pub call: ToolCall,
+    computer_request: Option<String>,
+    computer_name: Option<String>,
     pub is_error: bool,
     pub resolved: bool,
     /// Expandable detail: a code-block of output lines, or a real diff
@@ -816,6 +818,8 @@ fn thought_item(part_id: &str, tree: &BlockTree, live: bool) -> ToolItem {
             name: "Thinking".into(),
             input: None,
         },
+        computer_request: None,
+        computer_name: None,
         is_error: false,
         resolved: !live,
         detail: (!lines.is_empty()).then(|| {
@@ -1246,6 +1250,11 @@ pub enum RowKind {
         source_chat_id: SharedString,
         source_title: SharedString,
     },
+    /// Where the chat moved between computers: a labeled divider,
+    /// "Moved to Cloud" or "Moved back to <device>".
+    Moved {
+        label: SharedString,
+    },
     /// The pull request this turn opened, followed live by
     /// [`crate::pull_request_card::PullRequestCard`].
     PullRequestCard {
@@ -1522,7 +1531,7 @@ fn zapper_full_prompt(
         Some(
             source @ (zuse_protocol::slack::MessageSource::Zapper { typed: false, .. }
             | zuse_protocol::slack::MessageSource::GitHub { .. }),
-        ) if !raw.trim().is_empty() && raw.trim() != source.text().trim() => {
+        ) if !raw.trim().is_empty() && Some(raw.trim()) != source.text().map(str::trim) => {
             Some(raw.to_owned().into())
         }
         _ => None,
@@ -1583,7 +1592,10 @@ pub fn rows_for_entry(
         if source.is_none() && zuse_protocol::presentation::image_note::is_image_note(&raw) {
             return rows;
         }
-        let raw = source.as_ref().map(|s| s.text().to_owned()).unwrap_or(raw);
+        let raw = source
+            .as_ref()
+            .and_then(|s| s.text().map(str::to_owned))
+            .unwrap_or(raw);
         // Attachment refs ride the plain text (the `withAttachments`
         // transport); split them back out for the thumbnail strip.
         let parsed = crate::attachments::parse_user_message_images(&raw);
@@ -1766,6 +1778,7 @@ pub fn rows_for_entry(
                 is_error,
                 resolved,
                 output,
+                computer_label,
                 diff,
                 output_ref,
                 output_bytes,
@@ -1788,6 +1801,10 @@ pub fn rows_for_entry(
                     } else {
                         call.clone()
                     },
+                    computer_request: computer_command(call)
+                        .and_then(|_| output.as_deref())
+                        .and_then(computer_request_id),
+                    computer_name: computer_label.clone(),
                     is_error: *is_error,
                     resolved: *resolved,
                     detail: tool_detail(output.as_deref(), diff.as_ref(), diff_stats.as_deref())
@@ -2112,7 +2129,10 @@ pub fn rows_for_entry(
                             turn_start: false,
                             kind: RowKind::ErrorChip {
                                 // Harness-generated; the chip is one line.
-                                message: single_line(message).into(),
+                                message: single_line(
+                                    crate::composer::tray::provider_error_message(entry, message),
+                                )
+                                .into(),
                             },
                             entry_id: entry_id.clone(),
                             timestamp: None,
@@ -2132,6 +2152,25 @@ pub fn rows_for_entry(
                             kind: RowKind::ForkMarker {
                                 source_chat_id: source_chat_id.clone().into(),
                                 source_title: single_line(source_title).into(),
+                            },
+                            entry_id: entry_id.clone(),
+                            timestamp: None,
+                            copy_text: None,
+                            compact_fold: None,
+                        });
+                    }
+                    MessagePart::Moved {
+                        id: part_id,
+                        destination,
+                        back,
+                    } => {
+                        let label = moved_label(destination, *back);
+                        rows.push(Row {
+                            id: format!("{}#{}", entry.id, part_id).into(),
+                            version: fnv1a(label.as_bytes()),
+                            turn_start: false,
+                            kind: RowKind::Moved {
+                                label: label.into(),
                             },
                             entry_id: entry_id.clone(),
                             timestamp: None,
@@ -2279,7 +2318,10 @@ pub fn rows_for_entry(
     // change when streaming flips off (chips).
     if !streaming
         && let Some(last) = rows.last_mut()
-        && !matches!(last.kind, RowKind::ForkMarker { .. })
+        && !matches!(
+            last.kind,
+            RowKind::ForkMarker { .. } | RowKind::Moved { .. }
+        )
     {
         last.timestamp = Some(entry.created_at);
         last.copy_text = assistant_copy_text(entry);
@@ -3726,6 +3768,7 @@ pub struct Transcript {
     history_loader: Option<SharedString>,
     /// Mirrors the loader's in-flight state so a label change repaints.
     history_loading: bool,
+    saved_history: Option<bool>,
     /// First row id an automatic load was last requested from. A page that
     /// adds nothing leaves it unchanged, which falls back to a manual click
     /// instead of requesting the same page forever.
@@ -3808,6 +3851,13 @@ pub struct Transcript {
     /// link-roots revision that resets `file_link_roots`.
     inline_code_links: crate::markdown::inline_code_links::InlineCodeLinkCache,
     rendered_rows: HashSet<SharedString>,
+    /// Recently rendered rows kept warm in `render_cache` / `user_markdown`
+    /// across short back-and-forth scrolls while keeping memory bounded.
+    recent_cache_order: VecDeque<SharedString>,
+    recent_cache_set: HashSet<SharedString>,
+    /// Bumped whenever `row_model` rows splice or the attached chat changes,
+    /// invalidating memoized rail tick positions.
+    rows_generation: u64,
     /// Last UI typography generation reflected in `list` item measurements.
     /// Family and size changes can alter prose wrapping without changing row
     /// identity, so the virtual list must explicitly discard cached heights.
@@ -3994,6 +4044,7 @@ enum BlobFetch {
 /// Shell-facing events (the transcript itself hosts no surfaces).
 #[derive(Debug, Clone)]
 pub enum TranscriptEvent {
+    LoadEarlierHistory,
     /// Staged alongside other context in the composer that owns this transcript.
     StageContext(crate::context_items::ContextItem),
     /// A spawn chip's "Open subagent" affordance: open the subagent's
@@ -4016,13 +4067,19 @@ pub enum TranscriptEvent {
     /// An assistant message's Fork menu: branch `chat_id` into `target`.
     /// The engine copies the conversation through its latest completed
     /// response (it has no per-message fork point).
-    ForkChat { chat_id: String, target: ForkTarget },
+    ForkChat {
+        chat_id: String,
+        target: ForkTarget,
+    },
     /// The find bar closed; focus returns to the composer.
     FindClosed,
     /// A UI block's form or follow-up: send `text` as the user's next
     /// message through this transcript's composer, then report back with
     /// [`Transcript::ui_block_reply_sent`].
-    SendUiBlockReply { row_id: SharedString, text: String },
+    SendUiBlockReply {
+        row_id: SharedString,
+        text: String,
+    },
     /// A plugin card's button (connect, manage, browse, sign in).
     UiBlockPlugin(zuse_viewport::ui_block::PluginAction),
     /// The not-sent line's Retry ([`Line::NotSent`]): send the messages the
@@ -4414,6 +4471,7 @@ impl Transcript {
             saved_viewports: SavedViewportCache::default(),
             history_loader: None,
             history_loading: false,
+            saved_history: None,
             history_auto_from: None,
             pending_viewport: None,
             viewport_generation: 0,
@@ -4440,6 +4498,9 @@ impl Transcript {
             file_link_roots: Default::default(),
             inline_code_links: Default::default(),
             rendered_rows: HashSet::new(),
+            recent_cache_order: VecDeque::new(),
+            recent_cache_set: HashSet::new(),
+            rows_generation: 0,
             typography_generation: crate::typography::generation(cx),
             content_width: crate::settings::transcript_width(cx),
             #[cfg(feature = "browser-fixture")]
@@ -4636,6 +4697,10 @@ impl Transcript {
 
     pub(crate) fn rows(&self) -> &[Row] {
         self.row_model.rows()
+    }
+
+    pub(crate) fn rows_generation(&self) -> u64 {
+        self.rows_generation
     }
 
     pub(crate) fn list_state(&self) -> &ListState {
@@ -4892,6 +4957,9 @@ impl Transcript {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if self.pinned {
+            return div().h(px(HISTORY_LOADER_HEIGHT)).into_any_element();
+        }
         let auto = !self.history_loading && self.history_auto_from.as_ref() != Some(first_row);
         if auto {
             self.history_auto_from = Some(first_row.clone());
@@ -4926,7 +4994,23 @@ impl Transcript {
             .into_any_element()
     }
 
+    pub(crate) fn set_saved_history(&mut self, status: Option<bool>, cx: &mut Context<Self>) {
+        if self.saved_history != status {
+            self.saved_history = status;
+            self.sync(cx);
+            cx.notify();
+        }
+    }
+
     fn request_earlier_history(&mut self, cx: &mut Context<Self>) {
+        if self.state.read(cx).engine().is_none() && self.saved_history.is_some() {
+            let transcript = cx.entity();
+            cx.defer(move |cx| {
+                transcript.update(cx, |_, cx| cx.emit(TranscriptEvent::LoadEarlierHistory))
+            });
+            return;
+        }
+
         let state = self.state.clone();
         let doc = self.doc_override.clone();
         // Called while rendering rows: update app state after this frame.
@@ -5869,10 +5953,13 @@ impl Transcript {
             }
         };
 
-        let history = self
-            .state
-            .read(cx)
-            .native_history_status(self.doc_override.as_deref());
+        let history = if self.doc_override.is_none() && self.state.read(cx).engine().is_none() {
+            self.saved_history
+        } else {
+            self.state
+                .read(cx)
+                .native_history_status(self.doc_override.as_deref())
+        };
         let history_loading = history == Some(true);
         if history_loading != self.history_loading {
             self.history_loading = history_loading;
@@ -5942,6 +6029,10 @@ impl Transcript {
             self.user_folds.clear();
             self.user_heights.clear();
             self.user_markdown.clear();
+            self.recent_cache_order.clear();
+            self.recent_cache_set.clear();
+            self.outline_menu.clear_cache();
+            self.rows_generation = self.rows_generation.wrapping_add(1);
             self.compact_fold_heights.clear();
             self.compact_fold_settle = None;
             self.user_hold_token = self.user_hold_token.wrapping_add(1);
@@ -6081,12 +6172,14 @@ impl Transcript {
         // Runtime scroll handles follow the stable code rows exactly. A live
         // block keeps its handle through completion; deleted/reindexed tail
         // blocks and the previous chat cannot accumulate stale handles.
-        let active_code_fences: HashSet<SharedString> = model
-            .rows()
-            .iter()
-            .flat_map(|row| match &row.kind {
-                RowKind::Markdown { tree, block_ix } | RowKind::LiveMarkdown { tree, block_ix } => {
-                    tree.blocks
+        if !self.code_fences.is_empty() {
+            let active_code_fences: HashSet<SharedString> = model
+                .rows()
+                .iter()
+                .flat_map(|row| match &row.kind {
+                    RowKind::Markdown { tree, block_ix }
+                    | RowKind::LiveMarkdown { tree, block_ix } => tree
+                        .blocks
                         .get(*block_ix)
                         .map(|top| {
                             render::code_block_indices(&top.block, *block_ix)
@@ -6094,13 +6187,13 @@ impl Transcript {
                                 .map(|ix| format!("{}#code{ix}", row.id).into())
                                 .collect()
                         })
-                        .unwrap_or_default()
-                }
-                _ => Vec::new(),
-            })
-            .collect();
-        self.code_fences
-            .retain(|key, _| active_code_fences.contains(key));
+                        .unwrap_or_default(),
+                    _ => Vec::new(),
+                })
+                .collect();
+            self.code_fences
+                .retain(|key, _| active_code_fences.contains(key));
+        }
         // Diagram source toggles follow the same stable row identity.
         if self.diagrams.borrow().has_source_toggles() {
             let row_ids: HashSet<&str> = model.rows().iter().map(|row| row.id.as_ref()).collect();
@@ -6125,6 +6218,7 @@ impl Transcript {
                 return;
             }
             Some((old_range, count)) => {
+                self.rows_generation = self.rows_generation.wrapping_add(1);
                 // Any replaced row's cached flatten results are stale — and
                 // because live replies splice only the rows whose content hash
                 // changed (the tail), this is O(changed rows) per commit, never
@@ -7691,7 +7785,7 @@ impl Transcript {
             .or_insert_with(|| (text.clone(), Arc::new(parse_full(text))));
         if cached.0 != *text {
             *cached = (text.clone(), Arc::new(parse_full(text)));
-            self.render_cache.borrow_mut().clear();
+            self.render_cache.borrow_mut().invalidate_row(row_id);
         }
         let tree = cached.1.clone();
         let link = self.link_ui(cx);
@@ -9464,6 +9558,9 @@ impl Transcript {
                 let text = text.clone();
                 let mentions = mentions.clone();
                 let pending = *pending;
+                // A teammate's message carries their name; the viewer's own
+                // messages stay plain, right-aligned bubbles.
+                let sender = zuse_viewport::zapper_issues::visible_sender(sender.clone(), cx);
                 // Chips ride ABOVE the bubble, right-aligned: context pills
                 // first, then attachments and mentioned files. A message with
                 // no text of its own shows no bubble at all.
@@ -9767,6 +9864,7 @@ impl Transcript {
             } => self.render_image_generation(&row.id, tool, assets, *streaming, cx),
             RowKind::ErrorChip { message } => error_chip(message.clone(), &theme),
             RowKind::ForkMarker { source_title, .. } => fork_marker(source_title.clone(), &theme),
+            RowKind::Moved { label } => labeled_rule(label.clone().into_any_element(), &theme),
             RowKind::PullRequestCard { opened } => {
                 self.render_pull_request_card(&row.id, opened, cx)
             }
@@ -10293,8 +10391,8 @@ impl Transcript {
             let mut calls = tools.iter().filter(|tool| tool.kind == ToolItemKind::Call);
             match (calls.next(), calls.next()) {
                 (Some(only), None) => computer_command(&only.call).map(|(command, device)| {
+                    let found = computer_label(only, device.as_deref(), cx);
                     let command = single_line(&command);
-                    let found = computer_label(device.as_deref(), cx);
                     let verb = if live && !only.resolved {
                         "Running"
                     } else {
@@ -11703,6 +11801,42 @@ fn compaction_divider(
         )),
         _ => None,
     };
+    labeled_rule(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(shimmer_title(
+                label.into(),
+                shimmer_phase,
+                theme.text_muted,
+                theme.text_strong,
+                theme,
+            ))
+            .children(tokens.map(|tokens| div().text_color(theme.text_faint).child(tokens)))
+            .into_any_element(),
+        theme,
+    )
+}
+
+/// The label of a handoff seam.
+pub(crate) fn moved_label(destination: &str, back: bool) -> String {
+    let destination = single_line(destination);
+    let destination = if destination.trim().is_empty() {
+        if back { "this device" } else { "Cloud" }.to_owned()
+    } else {
+        destination
+    };
+    if back {
+        format!("Moved back to {destination}")
+    } else {
+        format!("Moved to {destination}")
+    }
+}
+
+/// A quiet centered label on a rule across the transcript: compactions and
+/// handoff seams.
+pub(crate) fn labeled_rule(label: AnyElement, theme: &Theme) -> AnyElement {
     let rule = || div().flex_1().min_w_0().h(px(1.0)).bg(theme.separator());
     div()
         .py(px(10.0))
@@ -11722,14 +11856,7 @@ fn compaction_divider(
                 .text_size(px(TOOL_LABEL_SIZE))
                 .line_height(px(TOOL_LABEL_LINE_HEIGHT))
                 .text_color(theme.text_muted)
-                .child(shimmer_title(
-                    label.into(),
-                    shimmer_phase,
-                    theme.text_muted,
-                    theme.text_strong,
-                    theme,
-                ))
-                .children(tokens.map(|tokens| div().text_color(theme.text_faint).child(tokens))),
+                .child(label),
         )
         .child(rule())
         .into_any_element()
@@ -12159,7 +12286,7 @@ fn chip_header_row(
     let detail = match (tool.kind == ToolItemKind::Call)
         .then(|| computer_command(&tool.call))
         .flatten()
-        .and_then(|(_, device)| computer_label(device.as_deref(), cx))
+        .and_then(|(_, device)| computer_label(tool, device.as_deref(), cx))
     {
         Some((name, _)) => format!("{detail} · {name}"),
         None => detail,
@@ -12782,6 +12909,11 @@ fn activity_rail(
     } else {
         theme.text_muted
     };
+    let computer_icon = (tool.kind == ToolItemKind::Call)
+        .then(|| computer_command(&tool.call))
+        .flatten()
+        .and_then(|(_, device)| computer_label(tool, device.as_deref(), cx))
+        .map(|(_, icon)| icon);
     let (_, branch_reveal) = tool_connector_parts(reveal, has_predecessor);
     activity_connectors(
         has_predecessor,
@@ -12793,12 +12925,14 @@ fn activity_rail(
         theme,
     )
     .child(
-        match (tool.kind == ToolItemKind::Call)
-            .then(|| plugin_tool_logo(&tool.call))
-            .flatten()
-        {
+        match (
+            computer_icon,
+            (tool.kind == ToolItemKind::Call)
+                .then(|| plugin_tool_logo(&tool.call))
+                .flatten(),
+        ) {
             // A plugin call shows its plugin's logo in place of the glyph.
-            Some(logo) => gpui::img(logo)
+            (None, Some(logo)) => gpui::img(logo)
                 .absolute()
                 .left(px(ACTIVITY_ICON_LEFT))
                 .top(px(row_height / 2.0 - ACTIVITY_ICON_SIZE / 2.0))
@@ -12806,20 +12940,20 @@ fn activity_rail(
                 .rounded(px(3.0))
                 .opacity(branch_reveal)
                 .into_any_element(),
-            None => crate::icons::icon(match tool.kind {
-                ToolItemKind::Thought => crate::icons::BRAIN,
-                ToolItemKind::Note => crate::icons::PEN,
-                ToolItemKind::Call => computer_command(&tool.call)
-                    .and_then(|(_, device)| computer_label(device.as_deref(), cx))
-                    .map_or_else(|| tool_icon_path(&tool.call), |(_, icon)| icon),
-            })
-            .absolute()
-            .left(px(ACTIVITY_ICON_LEFT))
-            .top(px(row_height / 2.0 - ACTIVITY_ICON_SIZE / 2.0))
-            .size(px(ACTIVITY_ICON_SIZE))
-            .opacity(branch_reveal)
-            .text_color(tint)
-            .into_any_element(),
+            (computer_icon, _) => {
+                crate::icons::icon(computer_icon.unwrap_or_else(|| match tool.kind {
+                    ToolItemKind::Thought => crate::icons::BRAIN,
+                    ToolItemKind::Note => crate::icons::PEN,
+                    ToolItemKind::Call => tool_icon_path(&tool.call),
+                }))
+                .absolute()
+                .left(px(ACTIVITY_ICON_LEFT))
+                .top(px(row_height / 2.0 - ACTIVITY_ICON_SIZE / 2.0))
+                .size(px(ACTIVITY_ICON_SIZE))
+                .opacity(branch_reveal)
+                .text_color(tint)
+                .into_any_element()
+            }
         },
     )
 }
@@ -12852,10 +12986,30 @@ pub(crate) fn computer_command(call: &ToolCall) -> Option<(String, Option<String
     Some((command, computer.map(str::to_owned)))
 }
 
-/// The name and icon of a command's computer, from the account's computers.
-fn computer_label(device: Option<&str>, cx: &gpui::App) -> Option<(String, &'static str)> {
-    cx.try_global::<crate::composer::computers::ComputerDirectory>()?
-        .label(device)
+/// The name and icon of a command's computer, from the account's computers
+/// or, in a shared chat, a teammate's ("Bruno's MacBook").
+fn computer_label(
+    tool: &ToolItem,
+    device: Option<&str>,
+    cx: &gpui::App,
+) -> Option<(String, &'static str)> {
+    cx.try_global::<crate::composer::computers::ComputerDirectory>()
+        .and_then(|directory| directory.label_for(device, tool.computer_request.as_deref()))
+        .or_else(|| {
+            tool.computer_name
+                .clone()
+                .map(|name| (name, crate::icons::MONITOR))
+        })
+}
+
+fn computer_request_id(output: &str) -> Option<String> {
+    let result: serde_json::Value = serde_json::from_str(output).ok()?;
+    let decoded = result["content"][0]["text"]
+        .as_str()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+    decoded.as_ref().unwrap_or(&result)["requestId"]
+        .as_str()
+        .map(str::to_owned)
 }
 
 /// The task tree's trunk and rounded elbow for one row, `width` wide; the
@@ -13250,11 +13404,31 @@ impl Render for Transcript {
                 "transcript motion state"
             );
         }
+        const RECENT_RENDER_CACHE_ROWS: usize = 96;
+        for id in &self.rendered_rows {
+            if self.recent_cache_set.insert(id.clone()) {
+                self.recent_cache_order.push_back(id.clone());
+            }
+        }
+        let mut rotated = 0usize;
+        while self.recent_cache_order.len() > RECENT_RENDER_CACHE_ROWS
+            && rotated < self.recent_cache_order.len()
+        {
+            if let Some(oldest) = self.recent_cache_order.pop_front() {
+                if self.rendered_rows.contains(&oldest) {
+                    self.recent_cache_order.push_back(oldest);
+                    rotated += 1;
+                } else {
+                    self.recent_cache_set.remove(&oldest);
+                    rotated = 0;
+                }
+            }
+        }
         self.render_cache
             .borrow_mut()
-            .retain_rows(&self.rendered_rows);
+            .retain_rows(&self.recent_cache_set);
         self.user_markdown
-            .retain(|id, _| self.rendered_rows.contains(id));
+            .retain(|id, _| self.recent_cache_set.contains(id));
         // Release embedded browser pages once their rows leave the viewport.
         self.html_visuals
             .retain(|id, _| self.rendered_rows.contains(id));
@@ -13682,6 +13856,76 @@ mod tests {
     }
 
     #[gpui::test]
+    fn saved_history_loads_only_above_messages_after_scrolling_up(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::dark());
+            crate::settings::init(Default::default(), dir.path(), cx);
+        });
+        let state = cloud_chat_state(cx, "history-host");
+        state.update(cx, |state, _| {
+            state.apply_transcript(vec![assistant(
+                "latest",
+                MessageStatus::Complete,
+                vec![text_part("body", "Latest message")],
+            )])
+        });
+        let view = cx.new(|cx| Transcript::new(state.clone(), cx));
+        let requests = Rc::new(RefCell::new(0));
+        let received = requests.clone();
+        let _observer = cx.new(|cx| {
+            cx.subscribe(&view, move |_: &mut (), _, event, _| {
+                if matches!(event, TranscriptEvent::LoadEarlierHistory) {
+                    *received.borrow_mut() += 1;
+                }
+            })
+            .detach();
+        });
+        view.update(cx, |view, cx| {
+            view.set_saved_history(Some(false), cx);
+            assert!(view.pinned);
+            let first = view
+                .history_loader
+                .clone()
+                .expect("loader belongs to the first message");
+            assert_eq!(
+                Some(&first),
+                view.row_model.rows().first().map(|row| &row.id)
+            );
+            drop(view.render_history_loader(&first, &Theme::dark(), cx));
+            assert!(
+                view.history_auto_from.is_none(),
+                "opening at the bottom must not request earlier messages"
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(*requests.borrow(), 0);
+        view.update(cx, |view, cx| {
+            view.pinned = false; // The user's upward scroll releases the bottom pin.
+            let first = view.history_loader.clone().unwrap();
+            drop(view.render_history_loader(&first, &Theme::dark(), cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(*requests.borrow(), 1);
+        view.update(cx, |view, cx| {
+            let first = view.history_loader.clone().unwrap();
+            drop(view.render_history_loader(&first, &Theme::dark(), cx));
+            view.set_saved_history(None, cx);
+            assert!(
+                view.history_loader.is_none(),
+                "exhausted history removes the loader"
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            *requests.borrow(),
+            1,
+            "repainting the same first message must not page twice"
+        );
+    }
+
+    #[gpui::test]
     fn linked_images_read_only_from_the_owning_chats_machine(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         cx.update(|cx| {
@@ -13751,6 +13995,7 @@ mod tests {
             diff: None,
             output_ref: None,
             output_bytes: None,
+            computer_label: None,
             diff_ref: None,
             diff_stats: None,
             subagent_ref: None,
@@ -13787,6 +14032,7 @@ mod tests {
             diff: None,
             output_ref,
             output_bytes,
+            computer_label: None,
             diff_ref,
             diff_stats,
             subagent_ref,
@@ -13844,6 +14090,39 @@ mod tests {
                 .flatten()
                 .any(|tool| is_compaction_call(&tool.call));
             assert!(!folded, "{status:?} compact={compact}");
+        }
+    }
+
+    #[test]
+    fn a_moved_chat_reads_where_it_moved_as_a_divider() {
+        for (destination, back, label) in [
+            ("Cloud", false, "Moved to Cloud"),
+            ("Studio Linux", true, "Moved back to Studio Linux"),
+            ("", true, "Moved back to this device"),
+        ] {
+            let entry = SessionMessageEntry {
+                role: MessageRole::System,
+                ..assistant(
+                    "moved:chat",
+                    MessageStatus::Complete,
+                    vec![MessagePart::Moved {
+                        id: "moved:chat".into(),
+                        destination: destination.into(),
+                        back,
+                    }],
+                )
+            };
+            let rows = compaction_rows(&entry, false);
+            let labels: Vec<_> = rows
+                .iter()
+                .filter_map(|row| match &row.kind {
+                    RowKind::Moved { label } => Some(label.to_string()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(labels, [label]);
+            // A seam, not a message: no timestamp or copy strip under it.
+            assert!(rows.iter().all(|row| row.timestamp.is_none()));
         }
     }
 

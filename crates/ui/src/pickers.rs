@@ -20,6 +20,7 @@ pub(crate) use cloud::CloudCanvasChoices;
 mod cloud_models;
 mod compact;
 mod computers;
+mod preview_slider;
 pub(crate) use computers::{ComputerChoice, ComputerPicked};
 mod creation_sources;
 mod import_chat;
@@ -83,6 +84,7 @@ use crate::popover::{self, Loadable, MenuKey};
 use crate::settings::composer::{ComposerDefaults, NewChatDestination};
 use crate::state::{AppState, EngineHandle};
 use crate::theme::Theme;
+use crate::tooltip::TooltipExt as _;
 
 /// Dev/testing knob: `ZUSE_SLOW_CATALOG_MS=<ms>` delays every harness and
 /// model catalog result app-side — the chip/tab/list loading states are
@@ -113,6 +115,22 @@ impl gpui::Global for HarnessCatalogChanged {}
 /// the observers re-fetch from the engine (the source of truth).
 pub fn bump_harness_catalog(cx: &mut App) {
     cx.default_global::<HarnessCatalogChanged>();
+}
+
+/// Marker global: [`agent_accounts_changed`] pokes it whenever an agent
+/// account changes (a sign-in lands, an account is added, switched to,
+/// removed, or device logins are imported). Pages that show sign-in state
+/// observe it and re-read it from the engine.
+#[derive(Default)]
+pub struct AgentAccountsChanged;
+
+impl gpui::Global for AgentAccountsChanged {}
+
+/// An agent account changed: every page and composer picker that shows
+/// harness sign-in state re-reads the harness list and statuses.
+pub fn agent_accounts_changed(cx: &mut App) {
+    cx.default_global::<AgentAccountsChanged>();
+    bump_harness_catalog(cx);
 }
 
 // ---------------------------------------------------------------------------
@@ -587,6 +605,14 @@ struct ProjectRow {
     name: String,
 }
 
+/// A project row for a project only another computer holds is keyed by
+/// this prefix and the project's repository identity.
+const ELSEWHERE_PROJECT: &str = "elsewhere:";
+
+fn elsewhere_project_key(project: &str) -> String {
+    format!("{ELSEWHERE_PROJECT}{project}")
+}
+
 /// One device-picker row: a device, and the picked project's checkout on it.
 #[derive(Clone, Debug, PartialEq)]
 struct DeviceRow {
@@ -826,6 +852,9 @@ pub struct Pickers {
     /// The saved account a rail tab narrows `model_scope` to, when that
     /// provider has more than one.
     model_account: Option<String>,
+    /// The way (saved account, CLIProxyAPI) each provider's group lists its
+    /// models in this opening of the menu, after a click on its chip.
+    ways_view: HashMap<HarnessId, accounts::Way>,
     model_menu: model_menu::MenuState,
     setting_menu: Option<ModelSetting>,
     setting_active: usize,
@@ -1089,7 +1118,13 @@ impl Pickers {
             .map(ComposerDefaults::load)
             .unwrap_or_default();
         // Restore explicit opt-outs as well as project picks before the first frame.
-        if title.is_none() && !default_settings {
+        // The saved device and project are ids on this computer: another
+        // computer's view starts on its own device and never reads them, so
+        // a new chat there can never target this computer's device.
+        if title.is_none()
+            && !default_settings
+            && crate::computers::is_this_computer(state.entity_id(), cx)
+        {
             state.update(cx, |s, _| s.restore_composer_target(&defaults));
         }
         let settings_observe =
@@ -1141,6 +1176,7 @@ impl Pickers {
             model_rail: ModelRail::default(),
             model_scope: None,
             model_account: None,
+            ways_view: HashMap::new(),
             model_menu: Default::default(),
             setting_menu: None,
             setting_active: 0,
@@ -1526,8 +1562,13 @@ impl Pickers {
             self.model_scope = self
                 .selection(cx)
                 .harness
-                .or_else(|| self.rail_descriptors(cx).first().map(|p| p.id));
+                .or_else(|| self.rail_descriptors(cx).first().map(|p| p.id))
+                .map(accounts::family);
             self.model_account = None;
+            if !self.ways_view.is_empty() {
+                self.ways_view.clear();
+                self.catalog_rev += 1;
+            }
             self.open_model_height = model_menu_height(self.tray_group_count(cx));
             self.compact_model_list = true;
             self.compact_strip_viewed = None;
@@ -2452,29 +2493,26 @@ impl Pickers {
             return rows.clone();
         }
         let rows = self.visible_model_rows(cx);
-        let rows = std::sync::Arc::new(
-            if self.cloud_models_active(cx) || self.is_settings_model() {
-                rows
-            } else {
-                let starred = rows
-                    .iter()
-                    .take_while(|row| self.defaults.is_favorite(row.harness, &row.model.id))
-                    .count();
-                let mut favorites =
-                    accounts::expand_rows(rows[..starred].to_vec(), &self.accounts.rows);
-                favorites.extend(accounts::expand_rows(
-                    rows[starred..].to_vec(),
-                    &self.accounts.rows,
-                ));
-                // An account's rail tab lists only that account's models.
-                if let (Some(scope), Some(account)) = (self.model_scope, &self.model_account) {
-                    favorites.retain(|row| {
-                        row.harness != scope || row.account_id.as_ref() == Some(account)
-                    });
-                }
+        let rows = std::sync::Arc::new(if self.is_settings_model() {
+            rows
+        } else if self.compact_model_picker(cx) {
+            // One copy of each model, on its provider's chosen way.
+            self.rows_on_current_ways(rows, cx)
+        } else {
+            let starred = rows
+                .iter()
+                .take_while(|row| self.defaults.is_favorite(row.harness, &row.model.id))
+                .count();
+            let accounts = self.picker_accounts(cx);
+            let mut favorites = accounts::expand_rows(rows[..starred].to_vec(), &accounts);
+            favorites.extend(accounts::expand_rows(rows[starred..].to_vec(), &accounts));
+            // An account's rail tab lists only that account's models.
+            if let (Some(scope), Some(account)) = (self.model_scope, &self.model_account) {
                 favorites
-            },
-        );
+                    .retain(|row| row.harness != scope || row.account_id.as_ref() == Some(account));
+            }
+            favorites
+        });
         *self.model_rows_cache.borrow_mut() = Some((key, rows.clone()));
         rows
     }
@@ -2759,6 +2797,29 @@ impl Pickers {
                 });
             rows.push(ProjectRow { key, name });
         }
+        // Projects only another computer holds, merged by repository: picking
+        // one runs the chat there.
+        let here: std::collections::HashSet<String> = state
+            .spaces
+            .iter()
+            .map(crate::shell::shared_project_key)
+            .collect();
+        let local = state.local_device_id.as_deref();
+        for computer in &self.computers {
+            if local == Some(computer.device_id.as_str()) {
+                continue;
+            }
+            for (project, name) in &computer.project_names {
+                let key = elsewhere_project_key(project);
+                if here.contains(project) || rows.iter().any(|row| row.key == key) {
+                    continue;
+                }
+                rows.push(ProjectRow {
+                    key,
+                    name: name.clone(),
+                });
+            }
+        }
         rows.sort_by_key(|row| (row.name.to_lowercase(), row.key.clone()));
         rows
     }
@@ -2823,6 +2884,10 @@ impl Pickers {
     /// the current checkout, else one on the current device, else this
     /// device's, else the first.
     fn pick_project(&mut self, key: String, cx: &mut Context<Self>) {
+        if let Some(project) = key.strip_prefix(ELSEWHERE_PROJECT) {
+            self.pick_project_elsewhere(project.to_owned(), cx);
+            return;
+        }
         let space_id = {
             let state = self.state.read(cx);
             let Some(member) = state
@@ -2851,6 +2916,29 @@ impl Pickers {
         }
     }
 
+    /// A project only other computers hold: the new chat goes to the one
+    /// last used for it if it holds it, else one that is online, else the
+    /// first.
+    fn pick_project_elsewhere(&mut self, project: String, cx: &mut Context<Self>) {
+        let local = self.state.read(cx).local_device_id.clone();
+        let holders: Vec<&ComputerChoice> = self
+            .computers
+            .iter()
+            .filter(|computer| local.as_deref() != Some(computer.device_id.as_str()))
+            .filter(|computer| computer.projects.contains(&project))
+            .collect();
+        let Some(computer) = holders
+            .iter()
+            .find(|computer| computer.online)
+            .or(holders.first())
+            .map(|computer| computer.key.clone())
+        else {
+            return;
+        };
+        self.close(cx);
+        cx.emit(ComputerPicked(computer, Some(project)));
+    }
+
     /// Re-home the canvas onto another project. The state observer does the
     /// heavy lifting: branch draft, ref cache, and the per-device
     /// harness/model catalogs all invalidate on the project change.
@@ -2862,6 +2950,10 @@ impl Pickers {
         });
         self.remember_target(cx);
         self.close(cx);
+        // The project's chats run where it was last used, even offline.
+        if let Some(computer) = self.default_computer_elsewhere(cx) {
+            cx.emit(ComputerPicked(computer, None));
+        }
     }
 
     fn pick_no_project(&mut self, cx: &mut Context<Self>) {
@@ -2889,6 +2981,11 @@ impl Pickers {
     /// Persist the device/project picks — the "last selected" defaults the
     /// next boot's canvas restores.
     fn remember_target(&mut self, cx: &App) {
+        // Device and project ids name this computer's devices and projects;
+        // picks on another computer's view are not saved over them.
+        if !crate::computers::is_this_computer(self.state.entity_id(), cx) {
+            return;
+        }
         {
             let state = self.state.read(cx);
             self.defaults.device = state
@@ -2907,11 +3004,115 @@ impl Pickers {
         }
     }
 
+    /// The selected project's repository identity, matched across computers.
+    fn selected_project_key(&self, cx: &App) -> Option<String> {
+        let state = self.state.read(cx);
+        if state.cloud_project.is_some() {
+            return None;
+        }
+        state
+            .selected_space_row()
+            .map(crate::shell::shared_project_key)
+    }
+
+    /// The computers a new chat for the selected project can run on, this
+    /// computer first (see [`crate::computers::run_on`]).
+    pub(crate) fn run_on_candidates(&self, cx: &App) -> Vec<crate::computers::run_on::Candidate> {
+        use crate::computers::run_on::Candidate;
+        let state = self.state.read(cx);
+        let now = chrono::Utc::now();
+        let mut candidates = self
+            .device_rows(cx)
+            .into_iter()
+            .map(|row| {
+                let computer = self.computers.iter().find(|c| c.device_id == row.device_id);
+                Candidate {
+                    key: row
+                        .computer
+                        .clone()
+                        .unwrap_or_else(|| row.device_id.clone()),
+                    device: Some(row.device_id.clone()),
+                    online: computer.map_or_else(
+                        || {
+                            state.local_device_id.as_deref() == Some(row.device_id.as_str())
+                                && !state.computer_offline()
+                                || state.device_online(&row.device_id, now)
+                        },
+                        |c| c.online,
+                    ),
+                    often_offline: computer.is_some_and(|c| c.often_offline),
+                }
+            })
+            .collect::<Vec<_>>();
+        // This computer first.
+        let local = state.local_device_id.clone();
+        candidates.sort_by_key(|candidate| candidate.device != local);
+        candidates
+    }
+
+    /// The selected project is on one computer only: nothing to choose.
+    fn project_on_one_computer(&self, cx: &App) -> bool {
+        self.selected_project_key(cx).is_some() && self.device_rows(cx).len() <= 1
+    }
+
+    /// The computer (device id) last used for a project, by repository identity.
+    pub(crate) fn last_computer_for(&self, project: &str) -> Option<String> {
+        self.defaults.computer_by_project.get(project).cloned()
+    }
+
+    /// The computer last used for the selected project, by device id.
+    fn last_computer_for_project(&self, cx: &App) -> Option<String> {
+        let project = self.selected_project_key(cx)?;
+        self.defaults.computer_by_project.get(&project).cloned()
+    }
+
+    /// Remember `device` as the computer last used for the selected project.
+    fn remember_project_computer(&mut self, device: String, cx: &App) {
+        let Some(project) = self.selected_project_key(cx) else {
+            return;
+        };
+        if self.defaults.computer_by_project.get(&project) == Some(&device) {
+            return;
+        }
+        // Other windows' pickers write this file too: start from what it holds.
+        self.reload_defaults();
+        self.defaults.computer_by_project.insert(project, device);
+        self.save_defaults();
+    }
+
+    /// The selected project's default computer, when it is another computer
+    /// than the one this picker's canvas is on. The caller moves the canvas
+    /// there; an offline default stays the default.
+    pub(crate) fn default_computer_elsewhere(&self, cx: &App) -> Option<String> {
+        // Without a remembered computer the project stays where it was picked.
+        let last = self.last_computer_for_project(cx)?;
+        let last = Some(last);
+        let run_on =
+            crate::computers::run_on::default_for(&self.run_on_candidates(cx), last.as_deref())?;
+        let here = self.state.read(cx).effective_device_id();
+        let computer = self
+            .computers
+            .iter()
+            .find(|c| c.key == run_on.key || c.device_id == run_on.key)?;
+        (here.as_deref() != Some(computer.device_id.as_str())
+            && self.state.read(cx).local_device_id.as_deref() != Some(computer.device_id.as_str()))
+        .then(|| computer.key.clone())
+    }
+
     /// Every known computer, keeping a matching project checkout when present.
     fn device_rows(&self, cx: &App) -> Vec<DeviceRow> {
         let mut rows = self.engine_device_rows(cx);
         let local = self.state.read(cx).local_device_id.as_deref();
+        let project = self.selected_project_key(cx);
         for computer in &self.computers {
+            // For a project, only the computers holding it can take the chat.
+            if local != Some(computer.device_id.as_str())
+                && project
+                    .as_ref()
+                    .is_some_and(|project| !computer.projects.contains(project))
+            {
+                continue;
+            }
             if local == Some(computer.device_id.as_str()) {
                 if !rows.iter().any(|row| row.device_id == computer.device_id) {
                     rows.push(DeviceRow {
@@ -3026,9 +3227,10 @@ impl Pickers {
     /// A device row picks the project's checkout there, or — without a
     /// project — the device itself.
     fn pick_device_row(&mut self, row: DeviceRow, cx: &mut Context<Self>) {
+        self.remember_project_computer(row.device_id.clone(), cx);
         if let Some(computer) = row.computer {
             self.dismiss(cx);
-            cx.emit(ComputerPicked(computer));
+            cx.emit(ComputerPicked(computer, None));
             return;
         }
         match row.space {
@@ -3826,6 +4028,14 @@ impl Pickers {
             );
             offline = false;
         }
+        let chip_tip = if offline {
+            crate::computers::run_on::offline_note(&device_label)
+        } else {
+            format!(
+                "Run on {}",
+                crate::computers::run_on::mid_sentence(&device_label)
+            )
+        };
         let device_chip = self
             .tray_chip(
                 PickerKind::Device,
@@ -3833,13 +4043,22 @@ impl Pickers {
                 if self.state.read(cx).cloud_project.is_some() {
                     crate::icons::DITHER_CLOUD
                 } else {
-                    crate::icons::DITHER_MONITOR
+                    let state = self.state.read(cx);
+                    let platform = state.effective_device_id().and_then(|device| {
+                        state
+                            .devices
+                            .iter()
+                            .find(|known| known.id == device)
+                            .map(|known| known.platform.clone())
+                    });
+                    crate::computers::run_on::device_icon(platform.as_deref())
                 },
                 device_label,
                 &theme,
                 cx,
             )
             .when(offline, |el| el.text_color(theme.warning.opacity(0.8)))
+            .tip(chip_tip)
             .debug_selector(|| "picker-device".into());
         let show_device_chip =
             self.shows_device_chip(zuse_viewport::cloud_gate::remote_enabled(), cx);
@@ -3887,7 +4106,9 @@ impl Pickers {
     /// doesn't wait for a picker to open, and until they arrive a
     /// subscriber's GitHub project already counts as able to use Cloud.
     fn shows_device_chip(&mut self, remote: bool, cx: &mut Context<Self>) -> bool {
-        if remote || self.state.read(cx).cloud_project.is_some() {
+        if self.state.read(cx).cloud_project.is_some()
+            || (remote && !self.project_on_one_computer(cx))
+        {
             return true;
         }
         self.ensure_cloud(cx);
@@ -4616,7 +4837,8 @@ impl Pickers {
         let compact = self.model_rail == ModelRail::Harness;
         // Single-line rows drop the identity subline; the account's short
         // name tells two accounts' copies of a model apart.
-        let attribution = attribution.or_else(|| compact.then(|| self.account_tag(row)).flatten());
+        let attribution =
+            attribution.or_else(|| compact.then(|| self.account_tag(row, cx)).flatten());
         let mut el = div()
             .id(("model-row", ix))
             .min_h(px(32.0))
@@ -5706,8 +5928,10 @@ impl Pickers {
                         "options":[
                             {"id":"fastMode","label":"Fast mode","defaultChoice":"off",
                              "choices":[{"id":"off","label":"Off"},{"id":"on","label":"On"}]},
-                            {"id":"contextWindow","label":"Context window","defaultChoice":"200k",
-                             "choices":[{"id":"200k","label":"200K"},{"id":"1m","label":"1M"}]}
+                            {"id":"contextWindow","label":"Context window","defaultChoice":"400k",
+                             "choices":[{"id":"200k","label":"200K"},{"id":"400k","label":"400K"},
+                                        {"id":"600k","label":"600K"},{"id":"800k","label":"800K"},
+                                        {"id":"1m","label":"1M"}]}
                         ]
                     },
                     {"id":"sonnet","label":"Sonnet","description":"Fast and capable",
@@ -5787,8 +6011,8 @@ impl Pickers {
         cx.notify();
     }
 
-    /// Fixture: CLIProxyAPI on this computer (`set_up`) scoped to its tab,
-    /// else none yet, so Claude Code's rail offers its setup.
+    /// Fixture: CLIProxyAPI on this computer (`set_up`), shown as Claude
+    /// Code's chosen way, else none.
     pub fn fixture_cliproxyapi(&mut self, set_up: bool, cx: &mut Context<Self>) {
         let Loadable::Ready(list) = &mut self.harnesses else {
             return;
@@ -5809,7 +6033,11 @@ impl Pickers {
             }
         }
         self.catalog_rev += 1;
-        self.model_scope = set_up.then_some(HarnessId::ClaudeProxy);
+        self.model_scope = set_up.then_some(HarnessId::ClaudeCode);
+        if set_up {
+            self.ways_view
+                .insert(HarnessId::ClaudeCode, accounts::Way::Proxy);
+        }
         self.model_rail = if set_up {
             ModelRail::Harness
         } else {
@@ -6743,6 +6971,64 @@ mod tests {
             claude_default: false,
         }
     }
+    /// The new-chat project picker lists projects every computer holds;
+    /// one only another computer has runs the chat there.
+    #[gpui::test]
+    fn a_project_only_another_computer_holds_is_listed_and_runs_there(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            cx.set_global(Theme::dark());
+            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
+        });
+        let picker = cx.add_window(|_, cx| {
+            let state = cx.new(|_| AppState::new());
+            state.update(cx, |state, _| {
+                state.data_dir = Some(dir.path().into());
+                state.local_device_id = Some("desk".into());
+            });
+            Pickers::new(state, cx)
+        });
+        let picked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        cx.update(|cx| {
+            let entity = picker.entity(cx).unwrap();
+            let picked = picked.clone();
+            cx.subscribe(&entity, move |_, event: &ComputerPicked, _| {
+                picked.borrow_mut().push((event.0.clone(), event.1.clone()))
+            })
+            .detach();
+        });
+        picker
+            .update(cx, |p, _, cx| {
+                p.set_computers(
+                    vec![ComputerChoice {
+                        key: "build".into(),
+                        device_id: "build".into(),
+                        label: "Build server".into(),
+                        online: true,
+                        often_offline: false,
+                        projects: vec!["github.com/acme/api".into()],
+                        project_names: vec![("github.com/acme/api".into(), "api".into())],
+                    }],
+                    cx,
+                );
+                let rows = p.project_rows(cx);
+                let row = rows
+                    .iter()
+                    .find(|row| row.name == "api")
+                    .expect("another computer's project is listed")
+                    .clone();
+                p.pick_project(row.key, cx);
+            })
+            .unwrap();
+        assert_eq!(
+            picked.borrow().as_slice(),
+            &[("build".to_owned(), Some("github.com/acme/api".to_owned()))],
+            "Run on moves to the computer holding it"
+        );
+    }
+
     #[cfg(unix)]
     #[gpui::test]
     fn a_save_never_replaces_composer_defaults_it_could_not_read(cx: &mut gpui::TestAppContext) {
@@ -6978,7 +7264,9 @@ mod tests {
             }
         }
 
-        fn click(&self, cx: &mut gpui::TestAppContext, row: &'static str) {
+        /// Open the model menu and click each of `targets` in turn (a way's
+        /// chip, then a model row).
+        fn click(&self, cx: &mut gpui::TestAppContext, targets: &[&'static str]) {
             self.handle
                 .update(cx, |p, window, cx| p.open_model_menu(window, cx))
                 .unwrap();
@@ -6990,11 +7278,14 @@ mod tests {
                     && p.accounts.rows.len() == self.accounts
                     && !p.state.read(cx).configuration_blocked()
             });
-            let mut visual = gpui::VisualTestContext::from_window(self.handle.into(), cx);
-            let bounds = visual
-                .debug_bounds(row)
-                .unwrap_or_else(|| panic!("{row} is not in the model picker"));
-            visual.simulate_click(bounds.center(), gpui::Modifiers::default());
+            for target in targets {
+                self.settle(cx, &|_, _| true);
+                let mut visual = gpui::VisualTestContext::from_window(self.handle.into(), cx);
+                let bounds = visual
+                    .debug_bounds(target)
+                    .unwrap_or_else(|| panic!("{target} is not in the model picker"));
+                visual.simulate_click(bounds.center(), gpui::Modifiers::default());
+            }
         }
 
         fn written(
@@ -7022,7 +7313,14 @@ mod tests {
                     "active":false,"switchable":true}],"warnings":[]}),
         );
         let on_work = serde_json::json!({ (accounts::OPTION): "work" });
-        chat.click(cx, "model-row-Claude Code · work-claude-opus-5-5");
+        // One Claude Code group; its accounts and CLIProxyAPI are chips.
+        chat.click(
+            cx,
+            &[
+                "model-tab Claude Code · work",
+                "model-row-Claude Code-claude-opus-5-5",
+            ],
+        );
         let picked = chat.written(cx, &|c| c.model_options.contains_key(accounts::OPTION));
         assert_eq!(
             serde_json::Value::Object(picked.model_options),
@@ -7038,7 +7336,13 @@ mod tests {
             on_work,
             "an effort edit keeps the saved account"
         );
-        chat.click(cx, "model-row-Claude Code · CLIProxyAPI-claude-haiku-4-5");
+        chat.click(
+            cx,
+            &[
+                "model-tab Claude Code · CLIProxy",
+                "model-row-Claude Code · CLIProxyAPI-claude-haiku-4-5",
+            ],
+        );
         let switched = chat.written(cx, &|c| c.model.as_deref() == Some("claude-haiku-4-5"));
         assert_eq!(
             serde_json::Value::Object(switched.model_options),

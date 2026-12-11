@@ -3,8 +3,13 @@ import FeatureTabs from "@/components/demos/FeatureTabs";
 import AppDemo from "@/components/demos/AppDemo";
 import HeroPhone from "@/components/demos/HeroPhone";
 import Workflow from "@/components/demos/Workflow";
-import { AppIcon, PROVIDERS, type Provider } from "@/components/demos/zuse-ui";
+import { AgentCluster } from "@/components/demos/AgentChips";
+import DelegateFlow from "@/components/demos/DelegateFlow";
+import PlatformGrid from "@/components/demos/PlatformGrid";
+import "@/components/demos/sections.css";
 import DownloadButton from "@/components/site/DownloadButton.astro";
+import ZuseMark from "@/components/site/ZuseMark.astro";
+import { Brand } from "@/components/demos/brands";
 import GlassArt from "@/components/site/GlassArt.astro";
 import { catalog } from "@/i18n/catalog";
 import { landingCopy } from "@/i18n/landing";
@@ -39,14 +44,10 @@ const structuredData = [createHomepageStructuredData(locale, messages, english)]
 const faqs = FAQ_ITEMS.map((item) => ({ q: messages[item.question], a: messages[item.answer] }));
 const pricingHref = localizedHref(PRICING_PATH, locale);
 
-const agents = Object.keys(PROVIDERS) as Provider[];
-const ICONS = [
-	"M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.6.07-.6 1 .07 1.53 1.03 1.53 1.03.9 1.52 2.34 1.08 2.91.83.09-.65.35-1.09.63-1.34-2.22-.25-4.55-1.11-4.55-4.94 0-1.1.39-1.99 1.03-2.69-.1-.25-.45-1.27.1-2.64 0 0 .84-.27 2.75 1.02a9.6 9.6 0 0 1 5 0c1.91-1.29 2.75-1.02 2.75-1.02.55 1.37.2 2.39.1 2.64.64.7 1.03 1.6 1.03 2.69 0 3.84-2.34 4.68-4.57 4.93.36.31.68.92.68 1.85v2.74c0 .27.18.58.69.48A10 10 0 0 0 12 2Z",
-	"M12 1v22M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6",
-	"M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z",
-	"M2 4h20v12H2zM8 20h8M12 16v4",
-];
-const pillars = t.pillars.map((p, i) => ({ ...p, icon: ICONS[i] }));
+// "{agents}" in the subtitle becomes the row of agent marks.
+const [subtitleBefore, subtitleAfter = ""] = t.subtitle.split("{agents}");
+const pillars = t.pillars;
+const repoPath = GITHUB_URL.replace(/^https?:\/\//, "");
 ---
 
 <Base seo={seo} lang={locale} structuredData={structuredData}>
@@ -66,8 +67,8 @@ const pillars = t.pillars.map((p, i) => ({ ...p, icon: ICONS[i] }));
 				<h1 class="mt-6 max-w-[15ch] text-[48px] md:text-[76px]">
 					{t.title}
 				</h1>
-				<p class="text-ink-2 mt-5 max-w-[46ch] text-lg md:text-xl">
-					{t.subtitle}
+				<p class="text-ink-2 mt-5 max-w-[50ch] text-lg leading-[1.6] md:text-xl">
+					{subtitleBefore}<AgentCluster />{subtitleAfter}
 				</p>
 				<div class="mt-8 flex flex-wrap items-center gap-3">
 					<DownloadButton locale={locale} />
@@ -91,26 +92,18 @@ const pillars = t.pillars.map((p, i) => ({ ...p, icon: ICONS[i] }));
 			</div>
 		</section>
 
-		<!-- Agents strip -->
-		<section class="container-page mt-28 md:mt-32" aria-label="Supported agents">
-			<div class="flex flex-wrap items-center justify-center gap-x-10 gap-y-5">
-				<span class="text-muted text-sm">{t.agentsLabel}</span>
-				{
-					agents.map((p) => (
-						<span class="text-ink-2 flex items-center gap-2.5 text-[17px] font-medium">
-							<span style={`color:${PROVIDERS[p].color ?? "var(--ink)"}`}>
-								<AppIcon name={p} size={20} />
-							</span>
-							{PROVIDERS[p].label}
-						</span>
-					))
-				}
-				<span class="text-muted text-[17px]">{t.anyAcp}</span>
+		<!-- Tag @zuse -->
+		<section id="cloud" class="container-page scroll-mt-24 pt-32 md:pt-44" data-reveal>
+			<span class="section-eyebrow">{t.delegateEyebrow}</span>
+			<h2 class="mt-5 max-w-[18ch] text-4xl md:text-[56px]">{t.delegateTitle}</h2>
+			<p class="text-ink-2 mt-4 max-w-[56ch] text-lg">{t.delegateBody}</p>
+			<div class="mt-14">
+				<DelegateFlow client:visible cards={t.delegateCards} />
 			</div>
 		</section>
 
 		<!-- Workflow -->
-		<section id="product" class="container-page scroll-mt-24 pt-28 md:pt-36">
+		<section id="product" class="container-page scroll-mt-24 pt-28 md:pt-40" data-reveal>
 			<h2 class="max-w-[18ch] text-4xl md:text-[56px]">{t.workflowTitle}</h2>
 			<p class="text-ink-2 mt-4 max-w-[52ch] text-lg">
 				{t.workflowBody}
@@ -118,13 +111,27 @@ const pillars = t.pillars.map((p, i) => ({ ...p, icon: ICONS[i] }));
 			<a href={DOCS_START_URL} class="text-ink mt-5 inline-flex items-center gap-1.5 text-[15px] font-medium hover:underline hover:underline-offset-4">
 				{t.quickstart} <span aria-hidden="true">→</span>
 			</a>
-			<div class="wf-panel mt-12 p-5 md:p-10">
+			<div class="wk-panel mt-12">
 				<Workflow client:visible />
 			</div>
 		</section>
 
+		<!-- Platform -->
+		<section id="platform" class="container-page scroll-mt-24 pt-28 md:pt-40" data-reveal>
+			<div class="grid gap-6 md:grid-cols-2 md:items-end">
+				<div>
+					<span class="section-eyebrow">{t.platformEyebrow}</span>
+					<h2 class="mt-5 max-w-[16ch] text-4xl md:text-[56px]">{t.platformTitle}</h2>
+				</div>
+				<p class="text-ink-2 max-w-[44ch] text-lg md:justify-self-end">{t.platformBody}</p>
+			</div>
+			<div class="mt-14">
+				<PlatformGrid client:visible tiles={t.platformTiles} />
+			</div>
+		</section>
+
 		<!-- How it works -->
-		<section class="container-page pt-28 md:pt-40">
+		<section class="container-page pt-28 md:pt-40" data-reveal>
 			<div class="grid gap-6 md:grid-cols-2 md:items-end">
 				<h2 class="max-w-[16ch] text-4xl md:text-[56px]">{t.tabsTitle}</h2>
 				<p class="text-ink-2 max-w-[44ch] text-lg md:justify-self-end">
@@ -134,25 +141,68 @@ const pillars = t.pillars.map((p, i) => ({ ...p, icon: ICONS[i] }));
 			<div class="mt-14">
 				<FeatureTabs client:visible tabs={t.tabs} />
 			</div>
+			{
+				t.tabsGuides && (
+					<p class="text-ink-2 mt-8 flex flex-wrap gap-x-5 gap-y-2 text-[15px]">
+						<span>{t.tabsGuides.label}:</span>
+						{t.tabsGuides.links.map((link) => (
+							<a href={link.href} class="text-ink font-medium hover:underline hover:underline-offset-4">
+								{link.text}
+							</a>
+						))}
+					</p>
+				)
+			}
 		</section>
 
 		<!-- Why Zuse -->
-		<section class="container-page pt-28 md:pt-40" aria-labelledby="why-heading">
+		<section class="container-page pt-28 md:pt-40" aria-labelledby="why-heading" data-reveal>
 			<div class="grid gap-6 md:grid-cols-2 md:items-end">
 				<h2 id="why-heading" class="max-w-[16ch] text-4xl md:text-[56px]">{t.pillarsTitle}</h2>
 				<p class="text-ink-2 max-w-[44ch] text-lg md:justify-self-end">{t.pillarsBody}</p>
 			</div>
-			<div class="border-line mt-14 grid gap-x-10 gap-y-10 border-t pt-10 sm:grid-cols-2 lg:grid-cols-4">
+			<div class="tiles tiles-4 mt-12">
 				{
-					pillars.map((pillar) => (
-						<div>
-							<span class="bg-accent/30 text-[#3f6212] grid size-10 place-items-center rounded-xl dark:bg-[#c8f542]/10 dark:text-[#c8f542]">
-								<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-									<path d={pillar.icon} />
-								</svg>
-							</span>
-							<h3 class="mt-5 text-xl">{pillar.title}</h3>
-							<p class="text-ink-2 mt-2 text-[15px]">{pillar.body}</p>
+					pillars.map((pillar, i) => (
+						<div class="tile pillar">
+							<div class="tile-copy">
+								<h3>{pillar.title}</h3>
+								<p>{pillar.body}</p>
+							</div>
+							<div class="tile-art pillar-art" aria-hidden="true">
+								{i === 0 && (
+									<div class="pa-term fill">
+										<span><b>$</b> git clone {repoPath}</span>
+										<span class="pa-dim">Cloning into 'zuse'…</span>
+										<span class="pa-ok">LICENSE · AGPL-3.0</span>
+									</div>
+								)}
+								{i === 1 && (
+									<div class="pa-receipt">
+										<span class="fill"><Brand name="claude" size={14} />Claude Max<em>Your plan</em></span>
+										<span class="fill"><Brand name="codex" size={14} />ChatGPT Pro<em>Your plan</em></span>
+										<span class="fill" data-lit><ZuseMark size={13} />Zuse markup<em>$0</em></span>
+									</div>
+								)}
+								{i === 2 && (
+									<div class="pa-tree">
+										<span class="pa-root">main</span>
+										<span class="fill">zuse/fix-login<em>worktree</em></span>
+										<span class="fill">zuse/dark-tokens<em>worktree</em></span>
+										<span class="fill" data-lit>zuse/billing-v2<em>cloud</em></span>
+									</div>
+								)}
+								{i === 3 && (
+									<div class="pa-platforms">
+										<span class="fill">macOS</span>
+										<span class="fill">Windows</span>
+										<span class="fill">Linux</span>
+										<span class="fill">Web</span>
+										<span class="fill">iOS</span>
+										<span class="fill">Android</span>
+									</div>
+								)}
+							</div>
 						</div>
 					))
 				}
@@ -201,3 +251,25 @@ const pillars = t.pillars.map((p, i) => ({ ...p, icon: ICONS[i] }));
 		</section>
 	</main>
 </Base>
+
+<script>
+	// Sections rise in as they reach the viewport. Content stays visible without JS.
+	const sections = document.querySelectorAll<HTMLElement>("[data-reveal]");
+	if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches && "IntersectionObserver" in window) {
+		const observer = new IntersectionObserver(
+			(entries) => {
+				for (const entry of entries) {
+					if (!entry.isIntersecting) continue;
+					entry.target.setAttribute("data-shown", "");
+					observer.unobserve(entry.target);
+				}
+			},
+			{ rootMargin: "0px 0px -10% 0px" },
+		);
+		for (const el of sections) {
+			if (el.getBoundingClientRect().top < window.innerHeight) el.setAttribute("data-shown", "");
+			else observer.observe(el);
+		}
+		document.documentElement.classList.add("reveal-ready");
+	}
+</script>

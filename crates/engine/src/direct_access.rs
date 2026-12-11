@@ -582,6 +582,8 @@ pub struct OtherRoutes {
     pub managed: Option<crate::managed_access::host::Host>,
 }
 struct Shared {
+    services:
+        std::sync::RwLock<Option<(Arc<dyn zuse_rpc::RpcService>, Arc<dyn zuse_rpc::RpcService>)>>,
     profile: PathBuf,
     device: String,
     pairings: zuse_remote::authority::Authority,
@@ -628,6 +630,7 @@ impl Owner {
             },
         };
         Self(DirectAccess(Arc::new(Shared {
+            services: std::sync::RwLock::new(None),
             profile,
             device,
             pairings,
@@ -657,6 +660,18 @@ impl Owner {
     }
 }
 impl DirectAccess {
+    pub(crate) fn set_services(
+        &self,
+        public: Arc<dyn zuse_rpc::RpcService>,
+        gateway: Arc<dyn zuse_rpc::RpcService>,
+    ) {
+        *self
+            .0
+            .services
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((public, gateway));
+    }
+
     pub fn set_other_routes(&self, other: OtherRoutes) {
         *self.0.other.lock().unwrap_or_else(|e| e.into_inner()) = other;
         self.0.refresh.notify_one();
@@ -696,8 +711,18 @@ impl DirectAccess {
         service: Arc<dyn zuse_rpc::RpcService>,
         stop: &CancellationToken,
     ) -> anyhow::Result<BrowserServer> {
+        // A workspace runtime host lends a scoped service plus its gateway;
+        // without one, the engine service serves both roles.
+        let (service, gateway) = self
+            .0
+            .services
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .unwrap_or_else(|| (service.clone(), service));
         Ok(
             BrowserServer::new(service, BrowserServer::random_token(), None)?
+                .with_gateway_service(gateway)
                 .with_pairings(self.0.pairings.clone(), self.0.device.clone())
                 .with_pairing_slots(self.0.slots.clone())
                 .with_paired_sessions(self.0.sessions.clone())

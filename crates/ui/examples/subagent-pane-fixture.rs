@@ -57,9 +57,8 @@ fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|| temp.path().join("engine"));
     let runtime = tokio::runtime::Runtime::new()?;
     let core = runtime.block_on(async {
-        // ZUSE_FIXTURE_ROOT mode seeds the LOCAL profile store
-        // (`profiles/local`), the same root `zuse serve` uses; the default dev
-        // profile (`orgs/dev-org/dev-user`) is invisible to it.
+        // ZUSE_FIXTURE_ROOT mode seeds the local workspace
+        // (`workspaces/local/local`), the folder a signed-out `zuse serve` opens.
         if fixture_root.is_some() {
             let profile = zuse_engine::EngineProfile::local(&engine_dir)?;
             zuse_engine::EngineCore::assemble_with_profile(

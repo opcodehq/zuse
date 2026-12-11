@@ -329,6 +329,7 @@ fn main() -> anyhow::Result<()> {
                         view.composer.update(cx, |composer, cx| {
                             composer.pickers().update(cx, |pickers, cx| {
                                 pickers.fixture_saved_accounts(cx);
+                                pickers.fixture_account_labels(cx);
                                 pickers.open_model_menu(window, cx);
                             });
                         });
@@ -345,6 +346,134 @@ fn main() -> anyhow::Result<()> {
                     })?;
                     pause(cx).await;
                     capture(window.into(), cx, &output, "model-picker-account-tab-dark.png")
+                        .await?;
+
+                    // Two labeled accounts and CLIProxyAPI: one Claude Code
+                    // tab, its three ways as chips, in both appearances.
+                    for (mode, name) in [
+                        (appearance::AppearanceMode::Dark, "model-picker-ways-dark.png"),
+                        (appearance::AppearanceMode::Light, "model-picker-ways-light.png"),
+                    ] {
+                        window.update(cx, |view, window, cx| {
+                            appearance::set_mode(mode, cx);
+                            view.title = "Model picker · accounts and CLIProxyAPI";
+                            view.composer.update(cx, |composer, cx| {
+                                composer.pickers().update(cx, |pickers, cx| {
+                                    pickers.open_model_menu(window, cx);
+                                    pickers.fixture_cliproxyapi(true, cx);
+                                    pickers.fixture_scope_account(1, cx);
+                                    pickers.fixture_highlight_model("opus", cx);
+                                });
+                            });
+                        })?;
+                        pause(cx).await;
+                        pause(cx).await;
+                        capture(window.into(), cx, &output, name).await?;
+                    }
+
+                    // Each way in turn, then every provider at once.
+                    for (scene, name) in [
+                        ("personal", "model-picker-ways-personal-dark.png"),
+                        ("proxy", "model-picker-ways-proxy-dark.png"),
+                        ("all", "model-picker-ways-all-dark.png"),
+                    ] {
+                        window.update(cx, |view, _, cx| {
+                            view.composer.update(cx, |composer, cx| {
+                                composer
+                                    .pickers()
+                                    .update(cx, |pickers, cx| pickers.fixture_close_model_menu(cx));
+                            });
+                        })?;
+                        pause(cx).await;
+                        pause(cx).await;
+                        window.update(cx, |view, window, cx| {
+                            appearance::set_mode(appearance::AppearanceMode::Dark, cx);
+                            view.composer.update(cx, |composer, cx| {
+                                composer.pickers().update(cx, |pickers, cx| {
+                                    pickers.fixture_saved_accounts(cx);
+                                    pickers.fixture_account_labels(cx);
+                                    pickers.open_model_menu(window, cx);
+                                    pickers.fixture_cliproxyapi(true, cx);
+                                    match scene {
+                                        "personal" => pickers.fixture_scope_account(0, cx),
+                                        "proxy" => pickers.fixture_show_proxy(cx),
+                                        _ => {
+                                            pickers.fixture_scope_account(1, cx);
+                                            pickers.fixture_scope_all(cx);
+                                        }
+                                    }
+                                    pickers.fixture_highlight_model("opus", cx);
+                                });
+                            });
+                        })?;
+                        pause(cx).await;
+                        pause(cx).await;
+                        // Hover again once the menu has settled, so the card
+                        // is captured fully shown rather than mid-fade.
+                        window.update(cx, |view, window, cx| {
+                            view.composer.update(cx, |composer, cx| {
+                                composer.pickers().update(cx, |pickers, cx| {
+                                    pickers.open_model_menu(window, cx);
+                                    pickers.fixture_highlight_model("opus", cx);
+                                });
+                            });
+                        })?;
+                        for _ in 0..4 {
+                            pause(cx).await;
+                        }
+                        capture(window.into(), cx, &output, name).await?;
+                    }
+                    // Pick Opus on Work, then reopen: the chip and the check
+                    // follow the chat's choice, and the composer names it.
+                    window.update(cx, |view, _, cx| {
+                        view.composer.update(cx, |composer, cx| {
+                            composer
+                                .pickers()
+                                .update(cx, |pickers, cx| pickers.fixture_close_model_menu(cx));
+                        });
+                    })?;
+                    pause(cx).await;
+                    pause(cx).await;
+                    window.update(cx, |view, window, cx| {
+                        view.composer.update(cx, |composer, cx| {
+                            composer.pickers().update(cx, |pickers, cx| {
+                                pickers.fixture_saved_accounts(cx);
+                                pickers.fixture_account_labels(cx);
+                                pickers.open_model_menu(window, cx);
+                                pickers.fixture_cliproxyapi(true, cx);
+                                pickers.fixture_scope_account(1, cx);
+                                pickers.fixture_highlight_model("opus", cx);
+                                pickers.fixture_pick_highlighted(cx);
+                            });
+                        });
+                    })?;
+                    pause(cx).await;
+                    pause(cx).await;
+                    window.update(cx, |view, window, cx| {
+                        view.composer.update(cx, |composer, cx| {
+                            composer.pickers().update(cx, |pickers, cx| {
+                                pickers.open_model_menu(window, cx);
+                                pickers.fixture_highlight_model("opus", cx);
+                            });
+                        });
+                    })?;
+                    for _ in 0..4 {
+                        pause(cx).await;
+                    }
+                    capture(window.into(), cx, &output, "model-picker-ways-picked-dark.png")
+                        .await?;
+
+                    // The context window's sizes, dropped down in place.
+                    window.update(cx, |view, _, cx| {
+                        appearance::set_mode(appearance::AppearanceMode::Dark, cx);
+                        view.composer.update(cx, |composer, cx| {
+                            composer.pickers().update(cx, |pickers, cx| {
+                                pickers.fixture_open_detail_option("contextWindow", cx)
+                            });
+                        });
+                    })?;
+                    pause(cx).await;
+                    capture(window.into(), cx, &output, "model-picker-context-open-dark.png")
                         .await?;
 
                     std::fs::write(

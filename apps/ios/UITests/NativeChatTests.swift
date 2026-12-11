@@ -45,6 +45,9 @@ final class NativeChatTests: XCTestCase {
     composer.tap()
     composer.typeText("A fresh native chat")
     app.buttons["Send message"].tap()
-    XCTAssertTrue(app.staticTexts["Received: A fresh native chat"].waitForExistence(timeout: 10))
+    // A reply is selectable text.
+    let reply = app.textViews.matching(
+      NSPredicate(format: "value == %@", "Received: A fresh native chat"))
+    XCTAssertTrue(reply.firstMatch.waitForExistence(timeout: 10))
   }
 }

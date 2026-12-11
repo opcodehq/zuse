@@ -1699,6 +1699,7 @@ impl Composer {
                         ).await.map(|loaded| crate::attachments::StagedAttachment {
                             id: uuid::Uuid::new_v4().to_string(),
                             mention: None,
+                            workspace_handoff: false,
                             name: loaded.name,
                             content: crate::attachments::AttachmentContent::Image(loaded.image),
                         })
@@ -2075,19 +2076,24 @@ impl Composer {
         let renewal = self.queue_edit_renew_task.take();
         self.failure = None;
         self.clear_queue_edit_local(cx);
+        let profile_epoch = self.profile_epoch;
+        let chat = self.current_key.clone();
         self.queue_edit_saving = Some(cx.spawn(async move |this, cx| {
             // Renewal keeps the row out of delivery while the files travel.
             let renewal = renewal;
             let result: Result<serde_json::Value, String> = async {
-                let engine = match crate::composer::cloud::computer_engine(&this, cx).await {
-                    Ok(engine) => engine,
-                    Err(crate::composer::cloud::ComputerWait::Gone) => {
-                        return Err(String::new());
-                    }
-                    Err(crate::composer::cloud::ComputerWait::TimedOut) => {
-                        return Err(crate::composer::cloud::COMPUTER_TIMEOUT.into());
-                    }
-                };
+                let engine =
+                    match crate::composer::cloud::computer_engine(&this, profile_epoch, &chat, cx)
+                        .await
+                    {
+                        Ok(engine) => engine,
+                        Err(crate::composer::cloud::ComputerWait::Gone) => {
+                            return Err(String::new());
+                        }
+                        Err(crate::composer::cloud::ComputerWait::TimedOut) => {
+                            return Err(crate::composer::cloud::COMPUTER_TIMEOUT.into());
+                        }
+                    };
                 let paths = crate::composer::cloud::upload_to_computer(
                     &engine,
                     cx.background_executor(),
@@ -2126,6 +2132,9 @@ impl Composer {
             .await;
             let _ = this.update(cx, |composer, cx| {
                 composer.queue_edit_saving = None;
+                if composer.profile_epoch != profile_epoch {
+                    return;
+                }
                 let error = match result {
                     Ok(reply) => match reply.get("outcome").and_then(|v| v.as_str()) {
                         Some("committed") => {
@@ -2319,6 +2328,7 @@ impl Composer {
         if let Some(id) = &pending_message {
             self.state.update(cx, |state, cx| {
                 state.begin_pending_send(&chat_id, id, chrono::Utc::now());
+                state.watch_pending_send(&chat_id, cx);
                 cx.notify();
             });
         }

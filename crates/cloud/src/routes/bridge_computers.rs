@@ -1,6 +1,10 @@
 //! Owner catalog, chat attachments and the chat's primary computer. Enrolling
 //! a key grants nothing by itself: every command still needs approval.
-use super::{bridge_approvals::personal_owner, bridge_proof::host_key, *};
+use super::{
+    bridge_approvals::{Who, chat_member, person},
+    bridge_proof::host_key,
+    *,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -14,7 +18,8 @@ pub(super) async fn enroll(
     headers: HeaderMap,
     Json(input): Json<Enrollment>,
 ) -> Result<Json<Value>, ApiError> {
-    let owner = personal_owner(&state, &headers).await?;
+    // A computer belongs to the person who enrolls it, in every scope.
+    let owner = person(&state, &headers).await?.actor.account_id;
     let label = input.label.trim();
     if label.is_empty()
         || label.len() > 128
@@ -40,18 +45,22 @@ pub(super) async fn enroll(
     Ok(Json(json!({"deviceId":id})))
 }
 
+/// The signed-in person's own computers, in any scope; nobody lists anyone
+/// else's. `alwaysAllowed` is for the current account's chats.
 pub(super) async fn list(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<Value>>, ApiError> {
-    let owner = personal_owner(&state, &headers).await?;
+    let access = person(&state, &headers).await?;
     let rows = sqlx::query_scalar(
         "SELECT jsonb_build_object('deviceId',enrollment_id,'name',label,'platform',platform,
         'connected',EXISTS(SELECT FROM api_bridge_tasks t WHERE t.owner_id=c.owner_id AND t.enrollment_id=c.enrollment_id AND t.expires_at>now()),
-        'alwaysAllowed',EXISTS(SELECT FROM api_bridge_always_grants g WHERE g.owner_id=c.owner_id AND g.enrollment_id=c.enrollment_id))
+        'alwaysAllowed',EXISTS(SELECT FROM api_bridge_always_grants g WHERE g.owner_id=c.owner_id
+            AND g.enrollment_id=c.enrollment_id AND g.account_id=$2))
         FROM api_bridge_computers c WHERE owner_id=$1 ORDER BY lower(label),enrollment_id",
     )
-    .bind(owner)
+    .bind(&access.actor.account_id)
+    .bind(&access.owner_id)
     .fetch_all(&runtime(&state)?.shared_pool())
     .await?;
     Ok(Json(rows))
@@ -62,20 +71,27 @@ pub(super) async fn attached(
     headers: HeaderMap,
     Path((workspace, chat)): Path<(String, String)>,
 ) -> Result<Json<Vec<Value>>, ApiError> {
-    let owner = personal_owner(&state, &headers).await?;
+    let member = chat_member(&state, &headers, &workspace, false).await?;
     Ok(Json(
-        attached_for(&runtime(&state)?.shared_pool(), &owner, &workspace, &chat).await?,
+        attached_for(
+            &runtime(&state)?.shared_pool(),
+            member.who(),
+            &workspace,
+            &chat,
+        )
+        .await?,
     ))
 }
 
-/// The chat's primary (first, when there is one) and its explicitly attached
-/// secondaries.
-pub(super) async fn attached_for(
+/// The person's primary in the chat (first, when there is one) and their
+/// explicitly attached secondaries.
+pub(super) async fn attached_for<'a>(
     pool: &sqlx::PgPool,
-    owner: &str,
+    who: impl Into<Who<'a>>,
     workspace: &str,
     chat: &str,
 ) -> Result<Vec<Value>, ApiError> {
+    let owner = who.into().person;
     Ok(sqlx::query_scalar(
         "SELECT jsonb_build_object('deviceId',a.enrollment_id,
             'role',CASE WHEN p.enrollment_id IS NULL THEN 'secondary' ELSE 'primary' END)
@@ -91,26 +107,28 @@ pub(super) async fn attached_for(
     .await?)
 }
 
-/// The owner's active chat on a usable computer, and their enrollment, locked
-/// against a concurrent archive or removal.
+/// The account's active chat on a usable computer, and the person's
+/// enrollment, locked against a concurrent archive or removal.
 async fn usable_chat(
     tx: &mut sqlx::PgConnection,
-    owner: &str,
+    who: Who<'_>,
     workspace: &str,
     chat: &str,
     device: &str,
 ) -> Result<(), ApiError> {
+    super::bridge_approvals::check_edit_revision(tx, who, workspace).await?;
     sqlx::query(
         "SELECT 1 FROM api_cloud_workspaces w JOIN zuse_rust_task_command_sessions s USING(workspace_id)
-         JOIN api_bridge_computers c ON c.owner_id=w.account_id
-         WHERE w.account_id=$1 AND workspace_id=$2 AND s.session_id=$3 AND c.enrollment_id=$4
+         JOIN api_bridge_computers c ON c.owner_id=$1
+         WHERE w.account_id=$5 AND workspace_id=$2 AND s.session_id=$3 AND c.enrollment_id=$4
            AND s.state='active' AND w.desired_state IN ('ready','paused')
            AND w.state NOT IN ('archived','archiving','deleting','deleted') FOR SHARE OF w,s,c",
     )
-    .bind(owner)
+    .bind(who.person)
     .bind(workspace)
     .bind(chat)
     .bind(device)
+    .bind(who.account)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| ApiError::not_found("bridge_computer_or_chat_unavailable"))?;
@@ -122,10 +140,10 @@ pub(super) async fn attach(
     headers: HeaderMap,
     Path((workspace, chat, id)): Path<(String, String, String)>,
 ) -> Result<StatusCode, ApiError> {
-    let owner = personal_owner(&state, &headers).await?;
+    let member = chat_member(&state, &headers, &workspace, true).await?;
     attach_for(
         &runtime(&state)?.shared_pool(),
-        &owner,
+        member.who(),
         &workspace,
         &chat,
         &id,
@@ -135,15 +153,17 @@ pub(super) async fn attach(
 }
 
 /// Attach a computer as a secondary the agent may target when asked.
-pub(super) async fn attach_for(
+pub(super) async fn attach_for<'a>(
     pool: &sqlx::PgPool,
-    owner: &str,
+    who: impl Into<Who<'a>>,
     workspace: &str,
     chat: &str,
     device: &str,
 ) -> Result<(), ApiError> {
+    let who = who.into();
+    let owner = who.person;
     let mut tx = pool.begin().await?;
-    usable_chat(&mut tx, owner, workspace, chat, device).await?;
+    usable_chat(&mut tx, who, workspace, chat, device).await?;
     sqlx::query(
         "INSERT INTO api_bridge_attachments(owner_id,workspace_id,chat_id,enrollment_id,explicit)
          VALUES($1,$2,$3,$4,true) ON CONFLICT(owner_id,workspace_id,chat_id,enrollment_id)
@@ -164,7 +184,10 @@ pub(super) async fn claim_primary(
     headers: HeaderMap,
     Json(input): Json<PrimaryClaim>,
 ) -> Result<Json<Value>, ApiError> {
-    let owner = personal_owner(&state, &headers).await?;
+    // The connector calls from personal scope; a workspace chat needs the
+    // person's current Edit access to it.
+    let member = chat_member(&state, &headers, &input.workspace_id, true).await?;
+    let owner = member.person.clone();
     let pool = runtime(&state)?.shared_pool();
     let key = host_key(&pool, &headers, "/v1/cloud/bridge/primary").await?;
     let device: String = sqlx::query_scalar(
@@ -177,7 +200,7 @@ pub(super) async fn claim_primary(
     .ok_or_else(|| ApiError::forbidden("computer_not_enrolled"))?;
     let primary = claim_for(
         &pool,
-        &owner,
+        member.who(),
         &input.workspace_id,
         &input.chat_id,
         &device,
@@ -202,20 +225,25 @@ pub(super) struct PrimaryClaim {
     synced_cwd: Option<String>,
 }
 
-/// When the owner's message `command` was admitted in the chat (ms).
+/// When `person`'s message `command` was admitted in the chat (ms). A
+/// command someone else sent is never theirs to claim.
 async fn admitted_at(
     tx: &mut sqlx::PgConnection,
+    person: &str,
     workspace: &str,
     chat: &str,
     command: &str,
 ) -> Result<i64, ApiError> {
     sqlx::query_scalar(
-        "SELECT created_at FROM zuse_rust_task_command_actions
-         WHERE workspace_id=$1 AND session_id=$2 AND command_id=$3",
+        "SELECT a.created_at FROM zuse_rust_task_command_actions a
+         JOIN zuse_rust_task_command_execution e USING(workspace_id,session_id,command_id)
+         WHERE a.workspace_id=$1 AND a.session_id=$2 AND a.command_id=$3 AND a.actor_id=$4
+           AND e.message_id IS NOT NULL",
     )
     .bind(workspace)
     .bind(chat)
     .bind(command)
+    .bind(person)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| ApiError::not_found("bridge_message_unavailable"))
@@ -228,15 +256,15 @@ async fn admitted_at(
 /// (a new chat) only sets a default when there is none. The previous
 /// computer keeps its running work. Returns the chat's default after.
 #[cfg(test)]
-pub(super) async fn primary_for(
+pub(super) async fn primary_for<'a>(
     pool: &sqlx::PgPool,
-    owner: &str,
+    who: impl Into<Who<'a>>,
     workspace: &str,
     chat: &str,
     device: &str,
     command: Option<&str>,
 ) -> Result<Option<String>, ApiError> {
-    claim_for(pool, owner, workspace, chat, device, command, None).await
+    claim_for(pool, who, workspace, chat, device, command, None).await
 }
 
 /// A folder path on the owner's computer: absolute (Unix or Windows), at
@@ -255,22 +283,24 @@ fn valid_folder(path: &str) -> bool {
 /// that computer (`None`: not synced there). The folder is the default
 /// working directory of the chat's commands on that computer and is set
 /// whether or not this claim moves the default computer.
-pub(super) async fn claim_for(
+pub(super) async fn claim_for<'a>(
     pool: &sqlx::PgPool,
-    owner: &str,
+    who: impl Into<Who<'a>>,
     workspace: &str,
     chat: &str,
     device: &str,
     command: Option<&str>,
     synced: Option<&str>,
 ) -> Result<Option<String>, ApiError> {
+    let who = who.into();
+    let owner = who.person;
     if synced.is_some_and(|path| !valid_folder(path)) {
         return Err(ApiError::bad_request("invalid_synced_folder"));
     }
     let mut tx = pool.begin().await?;
-    usable_chat(&mut tx, owner, workspace, chat, device).await?;
+    usable_chat(&mut tx, who, workspace, chat, device).await?;
     let ordered_at = match command {
-        Some(command) => admitted_at(&mut tx, workspace, chat, command).await?,
+        Some(command) => admitted_at(&mut tx, owner, workspace, chat, command).await?,
         None => 0,
     };
     sqlx::query(
@@ -324,16 +354,19 @@ pub(super) async fn claim_for(
 
 /// The owner sent `command` from a computer that isn't enabled (or from
 /// elsewhere): clear the default unless a later message already set one.
-pub(super) async fn clear_primary_for(
+pub(super) async fn clear_primary_for<'a>(
     pool: &sqlx::PgPool,
-    owner: &str,
+    who: impl Into<Who<'a>>,
     workspace: &str,
     chat: &str,
     command: Option<&str>,
 ) -> Result<(), ApiError> {
+    let who = who.into();
+    let owner = who.person;
     let mut tx = pool.begin().await?;
+    super::bridge_approvals::check_edit_revision(&mut tx, who, workspace).await?;
     let before = match command {
-        Some(command) => admitted_at(&mut tx, workspace, chat, command).await?,
+        Some(command) => admitted_at(&mut tx, owner, workspace, chat, command).await?,
         None => i64::MAX,
     };
     if before == i64::MAX {
@@ -352,7 +385,7 @@ pub(super) async fn clear_primary_for(
         sqlx::query(
             "INSERT INTO api_bridge_primaries(owner_id,workspace_id,chat_id,enrollment_id,ordered_at)
              SELECT $1,$2,$3,NULL,$4 WHERE EXISTS(SELECT FROM api_cloud_workspaces
-                 WHERE workspace_id=$2 AND account_id=$1)
+                 WHERE workspace_id=$2 AND account_id=$5)
              ON CONFLICT(owner_id,workspace_id,chat_id) DO UPDATE
              SET enrollment_id=NULL, ordered_at=excluded.ordered_at, updated_at=now()
              WHERE api_bridge_primaries.ordered_at < excluded.ordered_at",
@@ -361,6 +394,7 @@ pub(super) async fn clear_primary_for(
         .bind(workspace)
         .bind(chat)
         .bind(before)
+        .bind(who.account)
         .execute(&mut *tx)
         .await?;
     }
@@ -373,7 +407,9 @@ pub(super) async fn primary(
     headers: HeaderMap,
     Path((workspace, chat)): Path<(String, String)>,
 ) -> Result<Json<Value>, ApiError> {
-    let owner = personal_owner(&state, &headers).await?;
+    let owner = chat_member(&state, &headers, &workspace, false)
+        .await?
+        .person;
     let device: Option<String> = sqlx::query_scalar(
         "SELECT enrollment_id FROM api_bridge_primaries
          WHERE owner_id=$1 AND workspace_id=$2 AND chat_id=$3 AND enrollment_id IS NOT NULL",
@@ -401,10 +437,10 @@ pub(super) async fn clear_primary(
     Path((workspace, chat)): Path<(String, String)>,
     Query(query): Query<ClearQuery>,
 ) -> Result<StatusCode, ApiError> {
-    let owner = personal_owner(&state, &headers).await?;
+    let member = chat_member(&state, &headers, &workspace, true).await?;
     clear_primary_for(
         &runtime(&state)?.shared_pool(),
-        &owner,
+        member.who(),
         &workspace,
         &chat,
         query.command_id.as_deref(),
@@ -426,7 +462,7 @@ pub(super) async fn rename(
     Path(id): Path<String>,
     Json(input): Json<Rename>,
 ) -> Result<StatusCode, ApiError> {
-    let owner = personal_owner(&state, &headers).await?;
+    let owner = person(&state, &headers).await?.actor.account_id;
     rename_for(&runtime(&state)?.shared_pool(), &owner, &id, &input.name).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -460,7 +496,7 @@ pub(super) async fn forget(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    let owner = personal_owner(&state, &headers).await?;
+    let owner = person(&state, &headers).await?.actor.account_id;
     sqlx::query("DELETE FROM api_bridge_computers WHERE owner_id=$1 AND enrollment_id=$2")
         .bind(owner)
         .bind(id)

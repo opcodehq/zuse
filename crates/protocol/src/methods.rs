@@ -77,6 +77,10 @@ pub const RELAY_COMMAND: &str = "RelayCommand";
 pub const RETRY_DELIVERY: &str = "RetryDelivery";
 pub const CREATE_THREAD_SESSION: &str = "CreateThreadSession";
 pub const FORK_SIDE_CHAT: &str = "ForkSideChat";
+/// An external MCP connection's call for one of this account's other
+/// computers. `{ targetDeviceId, grant, method, params }`; the destination
+/// derives a local grant from `grant` and runs `method` under it.
+pub const DELEGATED_MCP_REQUEST: &str = "DelegatedMcpRequest";
 pub const WATCH_DOC_MESSAGES: &str = "WatchDocMessages";
 /// Explicit user navigation, `{chatId}`. Prioritizes this device's sync
 /// connection; automatic subscriptions and retries must not call it.
@@ -173,6 +177,8 @@ pub const GET_BRANCH_GRAPH: &str = "GetBranchGraph";
 pub const SEARCH_GIT_HISTORY: &str = "SearchGitHistory";
 /// Resolve hosted profile images for a page of Git commit authors.
 pub const RESOLVE_GIT_AVATARS: &str = "ResolveGitAvatars";
+/// The profile image of one hosted account, as image bytes the engine fetched and cached.
+pub const RESOLVE_AVATAR: &str = "ResolveAvatar";
 /// Update remote-tracking refs without changing HEAD, the index, or files.
 pub const FETCH_ALL: &str = "FetchAll";
 pub const SWITCH_REF: &str = "SwitchRef";
@@ -245,6 +251,8 @@ pub const GET_CHECKOUT_DIFF: &str = "GetCheckoutDiff";
 pub const DISCARD_WORKING_TREE: &str = "DiscardWorkingTree";
 pub const GET_CHECKOUT_FILE_DIFF_TEXT: &str = "GetCheckoutFileDiffText";
 // Agent accounts (ControlRpc, relay-forwardable — CLI logins are per-device).
+pub const LIST_PICKER_LABELS: &str = "ListPickerLabels";
+pub const SET_PICKER_LABEL: &str = "SetPickerLabel";
 pub const LIST_AGENT_ACCOUNTS: &str = "ListAgentAccounts";
 pub const ACTIVATE_AGENT_ACCOUNT: &str = "ActivateAgentAccount";
 pub const FORGET_AGENT_ACCOUNT: &str = "ForgetAgentAccount";
@@ -308,6 +316,16 @@ pub const CLOUD_CREATE: &str = "CloudCreate";
 pub const CLOUD_ENVIRONMENT: &str = "CloudEnvironment";
 pub const CLOUD_RPC: &str = "CloudRpc";
 pub const CLOUD_WORKSPACES: &str = "CloudWorkspaces";
+pub const CLOUD_LIST_PUBLICATIONS: &str = "CloudListPublications";
+pub const CLOUD_SET_PUBLICATION_VISIBILITY: &str = "CloudSetPublicationVisibility";
+pub const CLOUD_UNPUBLISH_OUTPUT: &str = "CloudUnpublishOutput";
+pub const CLOUD_LIST_PUBLICATION_VERSIONS: &str = "CloudListPublicationVersions";
+pub const CLOUD_ACTIVATE_PUBLICATION_VERSION: &str = "CloudActivatePublicationVersion";
+pub const CLOUD_LIST_PREVIEWS: &str = "CloudListPreviews";
+pub const CLOUD_WAKE_PREVIEW: &str = "CloudWakePreview";
+pub const CLOUD_STOP_PREVIEW: &str = "CloudStopPreview";
+pub const CLOUD_CONFIGURE_PREVIEW: &str = "CloudConfigurePreview";
+pub const CLOUD_SET_PREVIEW_ACCESS: &str = "CloudSetPreviewAccess";
 pub const CLOUD_HISTORY: &str = "CloudHistory";
 /// CPU, memory and disk of the machine the engine runs on.
 pub const MACHINE_RESOURCES: &str = "MachineResources";
@@ -350,6 +368,9 @@ pub const CLOUD_COMPUTER_RECREATION: &str = "CloudComputerRecreation";
 pub const CLOUD_RUNTIME_UPDATE_STATUS: &str = "CloudRuntimeUpdateStatus";
 pub const CLOUD_WORKSPACE: &str = "CloudWorkspace";
 pub const CLOUD_WORKSPACE_RENAME: &str = "CloudWorkspaceRename";
+/// Read-only copies of the Zappers living on one cloud computer, readable
+/// while it sleeps (`{workspaceId}` → `[ZapperSnapshot]`).
+pub const CLOUD_ZAPPERS: &str = "CloudZappers";
 /// The account's cloud computers: list, pending and finished tasks.
 pub const CLOUD_COMPUTER_CONTROL: &str = "CloudComputerControl";
 pub const CLOUD_ACCOUNT_STATUS: &str = "CloudAccountStatus";
@@ -413,6 +434,25 @@ pub const WATCH_CHANGE_REQUEST: &str = "WatchChangeRequest";
 pub const GIT_WORKSPACE_ACTION: &str = "GitWorkspaceAction";
 
 /// Account-scoped cloud administration; handled by the host authority.
+pub const CLOUD_WORKSPACE_TEAM: &str = "CloudWorkspaceTeam";
+pub const CLOUD_WORKSPACE_INVITATIONS_RECEIVED: &str = "CloudWorkspaceInvitationsReceived";
+pub const CLOUD_WORKSPACE_INVITATION_ACCEPT: &str = "CloudWorkspaceInvitationAccept";
+pub const CLOUD_WORKSPACE_INVITATION_DECLINE: &str = "CloudWorkspaceInvitationDecline";
+pub const CLOUD_WORKSPACE_MEMBER_UPDATE: &str = "CloudWorkspaceMemberUpdate";
+pub const CLOUD_WORKSPACE_INVITE: &str = "CloudWorkspaceInvite";
+pub const CLOUD_WORKSPACE_INVITE_RESEND: &str = "CloudWorkspaceInviteResend";
+pub const CLOUD_WORKSPACE_INVITE_REVOKE: &str = "CloudWorkspaceInviteRevoke";
+pub const CLOUD_WORKSPACE_CLEANUP: &str = "CloudWorkspaceCleanup";
+pub const CLOUD_WORKSPACE_LIST: &str = "CloudWorkspaceList";
+pub const CLOUD_WORKSPACE_CREATE: &str = "CloudWorkspaceCreate";
+pub const CLOUD_WORKSPACE_DEFAULT: &str = "CloudWorkspaceDefault";
+pub const CLOUD_WORKSPACE_AGREEMENT: &str = "CloudWorkspaceAgreement";
+/// Owner/admin workspace defaults, e.g. `{newChatSharing, expectedRevision}`.
+/// The current values arrive with `CloudWorkspaceTeam` as `defaults`.
+pub const CLOUD_WORKSPACE_DEFAULTS_UPDATE: &str = "CloudWorkspaceDefaultsUpdate";
+/// Who else in the workspace can open a cloud chat; only its creator changes it.
+pub const CLOUD_CHAT_SHARING: &str = "CloudChatSharing";
+pub const CLOUD_CHAT_SHARING_UPDATE: &str = "CloudChatSharingUpdate";
 pub const CLOUD_BILLING_SUMMARY: &str = "CloudBillingSummary";
 pub const USAGE_SUMMARY: &str = "UsageSummary";
 pub const ZAPPER_USAGE_SUMMARY: &str = "ZapperUsageSummary";
@@ -424,6 +464,16 @@ pub const CLOUD_BILLING_ENTITLEMENTS: &str = "CloudBillingEntitlements";
 pub const CLOUD_BILLING_CHECKOUT: &str = "CloudBillingCheckout";
 pub const CLOUD_BILLING_PORTAL: &str = "CloudBillingPortal";
 pub const CLOUD_BILLING_CAP: &str = "CloudBillingSetCap";
+/// Cloud phones for the active workspace: settings, the admin switch and its own Revyl key.
+pub const CLOUD_PHONE_SETTINGS: &str = "CloudPhoneSettings";
+pub const CLOUD_PHONE_SETTINGS_UPDATE: &str = "CloudPhoneSettingsUpdate";
+pub const CLOUD_PHONE_KEY_CONNECT: &str = "CloudPhoneKeyConnect";
+pub const CLOUD_PHONE_KEY_DISCONNECT: &str = "CloudPhoneKeyDisconnect";
+/// Per-member monthly machine-minute limits of a workspace and this period's
+/// usage against them.
+pub const CLOUD_BILLING_MEMBER_LIMITS: &str = "CloudBillingMemberLimits";
+/// Replace the per-member limits (owners, admins and billing members).
+pub const CLOUD_BILLING_MEMBER_LIMITS_UPDATE: &str = "CloudBillingMemberLimitsUpdate";
 
 pub const CLOUD_PROJECTS: &str = "CloudProjects";
 pub const CLOUD_PROJECT_CONNECT: &str = "CloudProjectConnect";
@@ -436,6 +486,8 @@ pub const CLOUD_AGENT_CONFIGURE: &str = "CloudAgentConfigure";
 pub const CLOUD_AGENT_LOGIN: &str = "CloudAgentLogin";
 pub const CLOUD_AGENT_LOGIN_STATUS: &str = "CloudAgentLoginStatus";
 pub const CLOUD_AGENT_LOGIN_CANCEL: &str = "CloudAgentLoginCancel";
+/// Send the code a Google sign-in page showed to the pending login.
+pub const CLOUD_AGENT_LOGIN_CODE: &str = "CloudAgentLoginCode";
 pub const CLOUD_AGENT_DISCONNECT: &str = "CloudAgentDisconnect";
 pub const CLOUD_PROJECT_ENVIRONMENT: &str = "CloudProjectEnvironment";
 pub const CLOUD_PROJECT_ENVIRONMENT_SAVE: &str = "CloudProjectEnvironmentSave";
@@ -460,6 +512,9 @@ pub const CLOUD_IMAGE_DELETE: &str = "CloudImageDelete";
 pub const OBSERVE_PR_WATCH: &str = "ObservePrWatch";
 pub const SET_PR_WATCH: &str = "SetPrWatch";
 pub const WATCH_PR_WATCHES: &str = "WatchPrWatches";
+/// Host-wide auto-fix defaults for new watches (`PrWatchDefaults`).
+pub const GET_PR_WATCH_DEFAULTS: &str = "GetPrWatchDefaults";
+pub const SET_PR_WATCH_DEFAULTS: &str = "SetPrWatchDefaults";
 /// Pull requests owned by chats on this engine (`{chatId?}`); streams updates.
 pub const WATCH_PULL_REQUEST_LINKS: &str = "WatchPullRequestLinks";
 /// Make a chat the owner of a pull request (`{chatId, url}` or
@@ -490,3 +545,33 @@ pub const SLACK_CHAT_LINK_CREATE: &str = "SlackChatLinkCreate";
 pub const SLACK_CHAT_LINK_UPDATE: &str = "SlackChatLinkUpdate";
 /// Unlink a chat from its Slack thread (`{chatId}`).
 pub const SLACK_CHAT_LINK_REMOVE: &str = "SlackChatLinkRemove";
+
+pub const PUBLISH_OUTPUT: &str = "PublishOutput";
+pub const LIST_PUBLICATIONS: &str = "ListPublications";
+pub const UNPUBLISH_OUTPUT: &str = "UnpublishOutput";
+
+pub const CONFIGURE_PREVIEW: &str = "ConfigurePreview";
+
+pub const LIST_PREVIEWS: &str = "ListPreviews";
+// Subscription-backed review runs, owned and executed by the addressed device.
+pub const START_CODE_REVIEW: &str = "StartCodeReview";
+pub const LIST_CODE_REVIEWS: &str = "ListCodeReviews";
+pub const GET_CODE_REVIEW: &str = "GetCodeReview";
+pub const CANCEL_CODE_REVIEW: &str = "CancelCodeReview";
+pub const GET_CODE_REVIEW_SETUP: &str = "GetCodeReviewSetup";
+
+pub const CLOUD_WORKSPACE_NAME_UPDATE: &str = "CloudWorkspaceNameUpdate";
+pub const CLOUD_WORKSPACE_DELETION: &str = "CloudWorkspaceDeletion";
+pub const CLOUD_WORKSPACE_DELETION_REQUEST: &str = "CloudWorkspaceDeletionRequest";
+pub const CLOUD_WORKSPACE_AUTOMATIONS: &str = "CloudWorkspaceAutomations";
+pub const CLOUD_WORKSPACE_AUTOMATION_SAVE: &str = "CloudWorkspaceAutomationSave";
+pub const CLOUD_WORKSPACE_AUTOMATION_TRIGGER: &str = "CloudWorkspaceAutomationTrigger";
+pub const CLOUD_WORKSPACE_AUTOMATION_RUNS: &str = "CloudWorkspaceAutomationRuns";
+
+pub const CLOUD_MODEL_POLICY: &str = "CloudModelPolicy";
+pub const CLOUD_MODEL_POLICY_UPDATE: &str = "CloudModelPolicyUpdate";
+pub const CLOUD_MODEL_PREFERENCES: &str = "CloudModelPreferences";
+pub const CLOUD_MODEL_PREFERENCES_UPDATE: &str = "CloudModelPreferencesUpdate";
+
+/// Profile-pinned content eligibility; billing/account controls remain available.
+pub const WATCH_WORKSPACE_CONTENT_ACCESS: &str = "WatchWorkspaceContentAccess";

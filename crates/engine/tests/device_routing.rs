@@ -246,3 +246,255 @@ async fn workspace_entry_mutations_are_forwarded_to_the_owning_plain_folder() {
     viewer.shutdown().await;
     host.shutdown().await;
 }
+
+/// Records each run it is handed, then finishes like [`InstantHarness`].
+/// Registered as an agent that is enabled once installed, as a real one would be.
+struct RecordingHarness(Arc<Mutex<Vec<RunRequest>>>);
+
+#[async_trait]
+impl Harness for RecordingHarness {
+    fn id(&self) -> HarnessId {
+        HarnessId::Codex
+    }
+    fn display_name(&self) -> &str {
+        "Recording"
+    }
+    fn supports_steering(&self) -> bool {
+        false
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::TurnBoundary
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[]
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        Ok(vec![])
+    }
+    async fn run(
+        &self,
+        request: RunRequest,
+        controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        self.0.lock().unwrap().push(request.clone());
+        InstantHarness(HarnessId::Codex)
+            .run(request, controls)
+            .await
+    }
+}
+
+const MCP_RESOURCE: &str = "http://localhost/mcp";
+const MCP_REDIRECT: &str = "http://127.0.0.1:1234/callback";
+
+async fn mcp_tool(
+    client: &zuse_rpc::RpcClient,
+    token: &str,
+    name: &str,
+    arguments: serde_json::Value,
+) -> Result<serde_json::Value, zuse_rpc::RpcError> {
+    let reply = client
+        .call(
+            "ExternalMcpRequest",
+            serde_json::json!({"token":token,"resource":MCP_RESOURCE,"request":{
+                "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}
+            }}),
+        )
+        .await?;
+    Ok(reply["result"].clone())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_external_connection_runs_granted_work_on_another_computer_of_the_account() {
+    use serde_json::json;
+    let (relay_url, _relay) = fake_device_room().await;
+    let dirs = tempfile::tempdir().unwrap();
+    let runs = Arc::new(Mutex::new(Vec::new()));
+    let host_dir = dirs.path().join("host");
+    std::fs::create_dir_all(&host_dir).unwrap();
+    std::fs::write(host_dir.join("device-id"), "mcp-host").unwrap();
+    let registry = HarnessRegistry::new();
+    registry.register(Arc::new(RecordingHarness(runs.clone())));
+    let host = EngineCore::assemble(&host_dir, Arc::new(registry), HarnessId::Codex, None).unwrap();
+    // Runs get Zuse's own tools only when the engine serves a port.
+    host.sessions.set_ipc_port(1);
+    let _host_relay = host.start_host_relay(&relay_url);
+    let entry = assemble(&dirs.path().join("entry"), "mcp-entry");
+    let mut config = LinkCacheConfig::new(relay_url, Arc::new(StaticToken("test-user".into())));
+    config.probe_timeout = Duration::from_secs(5);
+    entry.set_links(LinkCache::new(config));
+    // What account sync gives the entry point: the other computer and its projects.
+    entry.workspace.upsert_device_row(
+        &serde_json::from_value(json!({"id":"mcp-host","name":"Studio","platform":"linux",
+            "lastSeenAt":null,"capabilities":zuse_protocol::capabilities::current()}))
+        .unwrap(),
+    );
+    for project in ["shared", "private"] {
+        let folder = dirs.path().join(project);
+        std::fs::create_dir(&folder).unwrap();
+        for core in [&host, &entry] {
+            core.workspace
+                .create_space(
+                    project,
+                    "mcp-host",
+                    &folder.to_string_lossy(),
+                    Some(project.into()),
+                    false,
+                )
+                .unwrap();
+        }
+    }
+
+    let client = zuse_rpc::memory_client(entry.rpc_service());
+    let choices = client
+        .call("ManageMcpConnections", json!({"action":"choices"}))
+        .await
+        .unwrap();
+    assert!(
+        choices
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|computer| computer["id"] == "mcp-host" && computer["name"] == "Studio"),
+        "{choices}"
+    );
+    let app = client
+        .call(
+            "ExternalMcpOAuth",
+            json!({"action":"register","input":{"client_name":"Assistant","redirect_uris":[MCP_REDIRECT]}}),
+        )
+        .await
+        .unwrap();
+    let request = json!({"client_id":app["client_id"],"redirect_uri":MCP_REDIRECT,"resource":MCP_RESOURCE,
+        "response_type":"code","code_challenge_method":"S256",
+        "code_challenge":"7w_YNF9DSfIdPf_pRjSq646_kPr-2-o9NAl16JGghdM"});
+    let code = client
+        .call(
+            "ManageMcpConnections",
+            json!({"action":"authorize","request":request,"projects":["shared"],"execute":true}),
+        )
+        .await
+        .unwrap();
+    let issued = client
+        .call(
+            "ExternalMcpOAuth",
+            json!({"action":"exchange","input":{"grant_type":"authorization_code","code":code["code"],
+                "code_verifier":"v".repeat(43),"client_id":app["client_id"],
+                "redirect_uri":MCP_REDIRECT,"resource":MCP_RESOURCE}}),
+        )
+        .await
+        .unwrap();
+    let token = issued["access_token"].as_str().unwrap();
+
+    let projects = mcp_tool(&client, token, "list_projects", json!({}))
+        .await
+        .unwrap()
+        .to_string();
+    assert!(
+        projects.contains("shared") && !projects.contains("private"),
+        "{projects}"
+    );
+    let refused = mcp_tool(
+        &client,
+        token,
+        "create_chat",
+        json!({"project":"private","harness":"codex","prompt":"hello"}),
+    )
+    .await;
+    assert!(refused.is_err() || refused.unwrap()["isError"] == true);
+    // Stands in for account sync: the host's chats reach the entry computer's list.
+    let mirror = {
+        let (from, to) = (host.workspace.clone(), entry.workspace.clone());
+        tokio::spawn(async move {
+            let mut chats = from.watch_chats();
+            loop {
+                for chat in chats.borrow_and_update().clone() {
+                    if to.chat(&chat.id).ok().flatten().is_none() {
+                        let _ = to.create_chat(
+                            &chat.id,
+                            chat.space_id.as_deref(),
+                            Some(&chat.device_id),
+                            None,
+                            None,
+                        );
+                    }
+                }
+                if chats.changed().await.is_err() {
+                    return;
+                }
+            }
+        })
+    };
+    let created = mcp_tool(
+        &client,
+        token,
+        "create_chat",
+        json!({"project":"shared","harness":"codex","prompt":"hello"}),
+    )
+    .await
+    .unwrap();
+    assert_ne!(created["isError"], true, "{created}");
+
+    // The run happens on the project's computer, under that computer's copy of the grant.
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while runs.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the host ran the delegated work");
+    let run = runs.lock().unwrap()[0].clone();
+    assert!(!run.auto_approve);
+    assert!(
+        run.mcp
+            .as_ref()
+            .is_some_and(|mcp| mcp.env.contains_key("ZUSE_EXTERNAL_MCP_TOKEN")),
+        "the host's agent inherits the connection's projects"
+    );
+    let chat = host.workspace.read_chats().unwrap().remove(0);
+    assert_eq!(chat.device_id, "mcp-host");
+    let transcript = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let read = mcp_tool(&client, token, "read_chat", json!({"chat":chat.id}))
+                .await
+                .unwrap()
+                .to_string();
+            if read.contains("remote reply") {
+                return read;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the transcript is read from the host");
+    assert!(transcript.contains("remote reply"));
+
+    let connection = client
+        .call("ManageMcpConnections", json!({"action":"list"}))
+        .await
+        .unwrap()[0]["id"]
+        .clone();
+    client
+        .call(
+            "ManageMcpConnections",
+            json!({"action":"revoke","id":connection}),
+        )
+        .await
+        .unwrap();
+    assert!(
+        mcp_tool(&client, token, "list_projects", json!({}))
+            .await
+            .is_err()
+    );
+    // The host dropped its copy, and a late call cannot bring it back.
+    let late = zuse_rpc::memory_client(host.rpc_service())
+        .call(
+            methods::DELEGATED_MCP_REQUEST,
+            json!({"grant":{"id":connection,"name":"Assistant","projects":["shared"],"execute":true,
+                "expiresAt":i64::MAX},"method":methods::WATCH_SPACES,"params":{}}),
+        )
+        .await;
+    assert!(late.is_err());
+    mirror.abort();
+    entry.shutdown().await;
+    host.shutdown().await;
+}

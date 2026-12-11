@@ -1,6 +1,7 @@
 ---
+import ZuseMark from "./ZuseMark.astro";
 import { languageNames } from "@/i18n/registry";
-import { localesFor, localizedHref, localizedPath, splitLocalizedPath } from "@/lib/localized-pages";
+import { localesFor, localizedHref, localizedPath, splitLocalizedPath, cleanPathname } from "@/lib/localized-pages";
 import {
 	BLOG_PATH,
 	CHANGELOG_PATH,
@@ -28,6 +29,8 @@ const columns = [
 		links: [
 			{ label: t.links.download, href: "/download" },
 			{ label: t.links.pricing, href: PRICING_PATH },
+			{ label: "For teams", href: "/teams" },
+			{ label: "Teams FAQ", href: "/teams/faq" },
 			{ label: t.links.changelog, href: CHANGELOG_PATH },
 			{ label: t.links.releases, href: RELEASES_URL },
 		],
@@ -76,7 +79,7 @@ const columns = [
 
 // Plain, crawlable links to every shipped version of this page; the header
 // menu covers the rest.
-const { path } = splitLocalizedPath(Astro.url.pathname);
+const { path } = splitLocalizedPath(cleanPathname(Astro.url.pathname));
 const versions = localesFor(path).map((value) => ({ value, href: localizedPath(path, value) }));
 const suggestions = Object.fromEntries(
 	Object.entries(SITE_COPY).map(([value, copy]) => [value, { label: copy.language, text: copy.suggestion, dismiss: copy.dismissSuggestion }]),
@@ -84,16 +87,17 @@ const suggestions = Object.fromEntries(
 ---
 
 <footer class="relative overflow-hidden">
-	<div class="container-page grid gap-10 pt-20 pb-10 grid-cols-2 sm:grid-cols-3 lg:grid-cols-[1.3fr_repeat(5,1fr)]">
+	<div class="container-page flex flex-col gap-10 pt-20 pb-10 lg:flex-row lg:justify-between">
 		<div>
 			<a href={localizedHref("/", locale)} class="text-ink flex items-center gap-2 font-medium tracking-tight">
-				<img src="/app-icon.png" alt="" width="28" height="28" class="size-7 rounded-lg" />
+				<ZuseMark size={22} />
 				<span class="text-lg">Zuse</span>
 			</a>
 			<p class="text-muted mt-3 max-w-[28ch] text-sm">
 				{t.tagline}
 			</p>
 		</div>
+		<div class="grid grid-cols-2 gap-x-8 gap-y-10 sm:grid-cols-3 lg:grid-cols-[repeat(5,9.5rem)] lg:gap-x-6">
 		{
 			columns.map((column, i) => (
 				<div>
@@ -118,6 +122,7 @@ const suggestions = Object.fromEntries(
 				</div>
 			))
 		}
+		</div>
 	</div>
 	<div class="container-page text-faint flex flex-wrap items-center justify-between gap-2 pb-6 text-xs">
 		<p>{t.copyright}</p>

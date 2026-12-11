@@ -190,7 +190,16 @@ impl Controller {
     async fn select_organization(&self, params: &Value) -> Result<RpcReply, RpcError> {
         let organization = match params.get("organizationId") {
             None | Some(Value::Null) => None,
-            Some(Value::String(id)) if self.organizations.contains(id) => Some(id.clone()),
+            Some(Value::String(id)) if id == "personal" => None,
+            Some(Value::String(id))
+                if !id.is_empty()
+                    && id.len() <= 128
+                    && id
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-') =>
+            {
+                Some(id.clone())
+            }
             _ => {
                 return Err(RpcError::BadParams(
                     "Choose an available organization.".into(),
@@ -206,12 +215,37 @@ impl Controller {
             .credential()
             .await
             .map_err(|e| RpcError::Failed(e.to_string()))?;
+        if let Some(org) = &organization {
+            if !self.organizations.contains(org) {
+                let list = self
+                    .api
+                    .request_scoped(
+                        &credential.access_token,
+                        &["v1", "workspaces"],
+                        None,
+                        None,
+                        &[],
+                    )
+                    .await
+                    .map_err(cloud::rpc_error)?;
+                if !list["workspaces"]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().any(|row| row["id"] == *org))
+                {
+                    return Err(RpcError::Capability("workspace_access_denied".into()));
+                }
+            }
+        }
         // The existing API's membership and scope-admission gates remain the
         // authority. A failed check leaves the prior selection intact.
         self.api
             .request_scoped(
                 &credential.access_token,
-                &["v1", "cloud", "context"],
+                if organization.is_some() {
+                    &["v1", "workspace", "team"]
+                } else {
+                    &["v1", "cloud", "context"]
+                },
                 None,
                 organization.as_deref(),
                 &[],

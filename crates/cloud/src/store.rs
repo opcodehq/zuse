@@ -5,6 +5,9 @@ use sqlx::{PgPool, Row};
 #[derive(Clone)]
 pub struct Store {
     pub account_deletions: Option<std::sync::Arc<crate::account_deletion::AccountDeletions>>,
+    pub(crate) workspace_writer: Option<PgPool>,
+    pub(crate) workspace_directory:
+        Option<std::sync::Arc<crate::github::native::organizations::WorkosDirectory>>,
     pub(crate) staging_candidate:
         Option<std::sync::Arc<crate::managed_bases::candidate::StagingBasePin>>,
     pub(crate) events: Option<std::sync::Arc<crate::events::hub::Hub>>,
@@ -12,6 +15,11 @@ pub struct Store {
     pub(crate) computers: Option<std::sync::Arc<crate::computers::ComputerControl>>,
     pub devices: Option<std::sync::Arc<crate::devices::Authority>>,
     pub(crate) plugins: Option<std::sync::Arc<crate::plugins::PluginControl>>,
+    /// Set only when [`crate::phones::FLAG`] is on.
+    pub(crate) phones: Option<std::sync::Arc<crate::phones::Phones>>,
+    /// Set only when [`crate::provider_connections::FLAG`] is on.
+    pub(crate) provider_connections:
+        Option<std::sync::Arc<crate::provider_connections::ProviderConnections>>,
     pub(crate) images: Option<std::sync::Arc<crate::images::ImageControl>>,
     pub(crate) github: Option<std::sync::Arc<crate::github::LegacyGithub>>,
     pub(crate) github_joining:
@@ -333,12 +341,16 @@ impl Store {
     pub fn from_pool(pool: PgPool) -> Self {
         Self {
             account_deletions: None,
+            workspace_writer: Some(pool.clone()),
+            workspace_directory: None,
             staging_candidate: None,
             events: None,
             connections: None,
             computers: None,
             devices: None,
             plugins: None,
+            provider_connections: None,
+            phones: None,
             pool,
             billing: None,
             images: None,
@@ -354,6 +366,9 @@ impl Store {
     pub async fn ready(&self) -> Result<(), ApiError> {
         if let Some(plugins) = &self.plugins {
             plugins.ready().await?;
+        }
+        if let Some(connections) = &self.provider_connections {
+            connections.ready().await?;
         }
         let present: bool = sqlx::query_scalar("SELECT to_regclass('api_cloud_workspaces') IS NOT NULL AND to_regclass('api_entitlements') IS NOT NULL AND to_regclass('api_machines') IS NOT NULL")
             .fetch_one(&self.pool).await?;
@@ -405,6 +420,21 @@ impl Store {
         }).collect())
     }
 
+    /// Client visibility includes a pending Cloud checkout while it settles.
+    pub async fn has_cloud_subscription(&self, owner: &str, now: i64) -> Result<bool, ApiError> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM api_entitlements
+             WHERE account_id=$1 AND kind='cloud-workspace'
+               AND (status='pending'
+                    OR (status IN ('active','grace') AND (paid_through IS NULL OR paid_through>$2))
+                    OR (status='ended' AND paid_through>$2)))",
+        )
+        .bind(owner)
+        .bind(now)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     pub async fn entitlements(&self, owner: &str) -> Result<Vec<Value>, ApiError> {
         let rows = sqlx::query("SELECT to_jsonb(e) AS data, (SELECT m.machine_id FROM api_machines m WHERE m.account_id=e.account_id AND m.entitlement_id=e.entitlement_id AND m.state <> 'destroyed' ORDER BY m.created_at DESC LIMIT 1) AS machine_id FROM api_entitlements e WHERE account_id=$1 ORDER BY created_at DESC, entitlement_id")
             .bind(owner).fetch_all(&self.pool).await?;
@@ -427,13 +457,57 @@ impl Store {
     ) -> Result<Vec<Value>, ApiError> {
         let rows: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE account_id=$1 AND ($2::text IS NULL OR project_id=$2) AND (state<>'deleted' OR (to_jsonb(w)->>'deletion_tombstone_expires_at')::bigint>(extract(epoch from clock_timestamp())*1000)::bigint) ORDER BY created_at, workspace_id")
             .bind(&access.owner_id).bind(project).fetch_all(&self.pool).await?;
+        // Chats the caller created plus chats shared with them, each with its badge.
         let mut visible = Vec::new();
+        let mut sharing = Vec::new();
         for row in rows {
-            if access
-                .workspace_permission(&access.owner_id, &row["request_config"])
-                .is_ok()
+            if let Some(badge) =
+                crate::routes::chat_sharing::row_sharing(access, &row["request_config"])
             {
                 visible.push(Workspace { row }.public());
+                sharing.push(badge);
+            }
+        }
+        crate::routes::chat_sharing::name_creators(
+            self.workspace_directory.as_deref(),
+            &mut sharing,
+        )
+        .await;
+        let teammate_messages: std::collections::HashMap<String, i64> =
+            if access.membership.is_some()
+                && !visible.is_empty()
+                && crate::db::schema::present(
+                    &self.pool,
+                    "SELECT to_regclass('zuse_rust_task_command_actions') IS NOT NULL",
+                )
+                .await?
+            {
+                let ids: Vec<_> = visible
+                    .iter()
+                    .filter_map(|row| row["workspaceId"].as_str())
+                    .collect();
+                sqlx::query_as::<_, (String, i64)>(
+                    "SELECT workspace_id,max(created_at) FROM zuse_rust_task_command_actions
+                     WHERE workspace_id=ANY($1) AND actor_id<>$2
+                       AND acceptance->>'viewerWake'='true'
+                     GROUP BY workspace_id",
+                )
+                .bind(ids)
+                .bind(&access.actor.account_id)
+                .fetch_all(&self.pool)
+                .await?
+                .into_iter()
+                .collect()
+            } else {
+                Default::default()
+            };
+        for (public, (badge, _)) in visible.iter_mut().zip(sharing) {
+            public["sharing"] = badge;
+            if let Some(at) = public["workspaceId"]
+                .as_str()
+                .and_then(|id| teammate_messages.get(id))
+            {
+                public["lastTeammateMessageAt"] = json!(at);
             }
         }
         Ok(visible)
@@ -512,7 +586,7 @@ impl Workspace {
         // Recovery may name the immutable selected account, never a credential.
         if let Some(agent) = config["agent"]
             .as_str()
-            .filter(|agent| matches!(*agent, "codex" | "claude" | "grok"))
+            .filter(|agent| matches!(*agent, "codex" | "claude" | "grok" | "antigravity"))
         {
             out["agent"] = json!(agent);
             if let Some(connection) = config["agentConnectionId"]
@@ -559,6 +633,24 @@ impl Workspace {
             ),
         ] {
             out[to] = row[from].clone();
+        }
+        // Why it slept, when the app explains it: a member's monthly limit,
+        // or background work that stopped showing progress or ran past its
+        // maximum (it no longer kept the computer awake).
+        if matches!(row["state"].as_str(), Some("pausing" | "paused"))
+            && let Some(reason) =
+                config["rustLifecycleOperation"]["reason"]
+                    .as_str()
+                    .filter(|reason| {
+                        matches!(
+                            *reason,
+                            "member-limit"
+                                | crate::runtime::background_work::STALLED_REASON
+                                | crate::runtime::background_work::LIMIT_REASON
+                        )
+                    })
+        {
+            out["pauseReason"] = json!(reason);
         }
         // How the computer last woke: from memory, or restarted from disk.
         let wake = &config["rustLastWake"];
@@ -738,6 +830,20 @@ impl Workspace {
 }
 
 impl Store {
+    pub fn with_phones(mut self, phones: Option<crate::phones::Phones>) -> Self {
+        self.phones = phones.map(std::sync::Arc::new);
+        self
+    }
+    pub fn phones(&self) -> Option<std::sync::Arc<crate::phones::Phones>> {
+        self.phones.clone()
+    }
+    pub fn with_provider_connections(
+        mut self,
+        connections: Option<crate::provider_connections::ProviderConnections>,
+    ) -> Self {
+        self.provider_connections = connections.map(std::sync::Arc::new);
+        self
+    }
     pub fn with_staging_base_pin(
         mut self,
         pin: Option<std::sync::Arc<crate::managed_bases::candidate::StagingBasePin>>,
@@ -769,7 +875,16 @@ impl Store {
     pub fn with_github_organization_authority(
         mut self,
         config: &crate::config::Config,
+        write_pool: PgPool,
     ) -> anyhow::Result<Self> {
+        if config.organizations_enabled && config.workos_api_key.is_some() {
+            self.workspace_writer = Some(write_pool);
+
+            self.workspace_directory = Some(std::sync::Arc::new(
+                crate::github::native::organizations::WorkosDirectory::from_config(config)
+                    .map_err(|e| anyhow::anyhow!("{}", e.code))?,
+            ));
+        }
         if config.organizations_enabled && !config.organization_ids.is_empty() {
             if let Some(native) = &self.github_native {
                 if !config

@@ -79,6 +79,7 @@ async fn staging_candidate_is_owner_only_uncertified_and_fenced() {
             .unwrap();
     assert_eq!(state, ("preparing".into(), true));
     let connection = AgentConnection {
+        owner: None,
         connection_id: "selected".into(),
         agent: AgentId::Codex,
         method: ConnectionMethod::DeviceCode,

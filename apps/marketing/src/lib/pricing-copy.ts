@@ -1,7 +1,15 @@
 import { MINUTES_CALCULATOR_EN, type MinutesCalculatorCopy } from "@/components/demos/MinutesCalculator";
-import type { ChineseLocale } from "./chinese-locales";
+import type { WebsiteLocale } from "@/i18n/registry";
 import zhHansJson from "./copy/pricing.zh-Hans.json";
 import zhHantJson from "./copy/pricing.zh-Hant.json";
+
+// Full copies, calculator included. Written from PRICING_COPY_EN; numbers must match lib/pricing.ts.
+const full = import.meta.glob<{ default: PricingCopy }>("./copy/pricing.{fr,de,ja,ko}.json", { eager: true });
+const fullCopy = (locale: string): PricingCopy => {
+	const mod = full[`./copy/pricing.${locale}.json`];
+	if (!mod) throw new Error(`Missing lib/copy/pricing.${locale}.json`);
+	return mod.default;
+};
 
 export interface PricingPlanCopy {
 	name: string;
@@ -189,8 +197,12 @@ const PRICING_COPY_ZH_HANT: PricingCopy = {
 	compareTitle: "方案比較",
 };
 
-export const PRICING_COPY: Record<"en" | ChineseLocale, PricingCopy> = {
+export const PRICING_COPY: Record<WebsiteLocale, PricingCopy> = {
 	en: PRICING_COPY_EN,
+	fr: fullCopy("fr"),
+	de: fullCopy("de"),
 	"zh-Hans": PRICING_COPY_ZH_HANS,
 	"zh-Hant": PRICING_COPY_ZH_HANT,
+	ja: fullCopy("ja"),
+	ko: fullCopy("ko"),
 };

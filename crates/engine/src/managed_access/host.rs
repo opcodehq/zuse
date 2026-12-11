@@ -14,6 +14,7 @@ use zuse_serve::managed::{Authority, Authorization};
 mod install;
 mod orphans;
 mod runtime;
+pub use runtime::start_connector;
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

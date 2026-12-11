@@ -40,6 +40,7 @@ fn same_choice(a: &ChatConfig, b: &ChatConfig) -> bool {
         && a.model_options == b.model_options
         && a.sandbox == b.sandbox
 }
+use connections::ConnectionChoice;
 use connections::ConnectionChoices;
 
 #[derive(Default)]
@@ -71,6 +72,7 @@ pub(super) struct Cloud {
 pub(super) struct TaskBinding {
     pub(super) target: crate::state::CloudTarget,
     pub(super) provider: String,
+    connection_id: Option<String>,
     pub(super) choice: Option<ChatConfig>,
 }
 impl Cloud {
@@ -239,6 +241,7 @@ impl Pickers {
         &mut self,
         target: crate::state::CloudTarget,
         provider: String,
+        connection_id: Option<String>,
         seed: Option<ChatConfig>,
         cx: &mut Context<Self>,
     ) {
@@ -256,8 +259,13 @@ impl Pickers {
             self.cloud.task_binding = Some(TaskBinding {
                 target,
                 provider,
+                connection_id,
                 choice: None,
             });
+        } else if let Some(binding) = self.cloud.task_binding.as_mut()
+            && connection_id.is_some()
+        {
+            binding.connection_id = connection_id;
         }
         let seed = seed.filter(|seed| {
             seed.model
@@ -499,7 +507,7 @@ impl Pickers {
             .task_binding
             .as_ref()
             .map(|binding| binding.target.controller.clone())
-            .or_else(|| state.engine().map(|engine| engine.controller()));
+            .or_else(|| crate::computers::local_engine(cx));
         if self.cloud.owner != owner || self.cloud.organization != organization {
             self.cloud.frozen = false;
             self.cloud.sizes_expanded = false;
@@ -674,6 +682,107 @@ impl Pickers {
             .cloned()
             .collect()
     }
+    /// The new computer a chat of `space` moves to on Hand off → Cloud, as
+    /// `MoveChatToCloud` takes it: the space's cloud project, the chat's
+    /// agent and model when the cloud runs them (else the cloud's first
+    /// connected agent), the plan size. `Err` says why the move can't start.
+    pub(crate) fn cloud_handoff_request(
+        &mut self,
+        space: Option<&zuse_protocol::Space>,
+        config: Option<&ChatConfig>,
+        cx: &mut Context<Self>,
+    ) -> Result<Value, String> {
+        self.ensure_cloud(cx);
+        if !crate::cloud_beta() || !zuse_viewport::cloud_gate::enabled() {
+            return Err("Cloud isn't available in this build.".into());
+        }
+        if self.cloud.owner.is_none() {
+            return Err("Sign in to Cloud to hand off this chat.".into());
+        }
+        if self.cloud.rows.is_empty() && self.cloud.task.is_some() {
+            return Err("Loading your cloud repositories…".into());
+        }
+        let wanted = space
+            .and_then(|space| {
+                [
+                    space.remote_repository.as_deref(),
+                    space.repository_id.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .find_map(zuse_protocol::presentation::repository_key)
+            })
+            .ok_or_else(|| "This project has no GitHub remote for Cloud.".to_owned())?;
+        let project = self
+            .cloud
+            .rows
+            .iter()
+            .find(|row| {
+                row["canCreate"] != false
+                    && row["repositoryIdentity"]
+                        .as_str()
+                        .and_then(zuse_protocol::presentation::repository_key)
+                        .as_ref()
+                        == Some(&wanted)
+            })
+            .cloned()
+            .ok_or_else(|| "Add this repository to Cloud to hand off this chat.".to_owned())?;
+        let provider = providers::select(&self.cloud.context).unwrap_or_else(|_| {
+            project["providerId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        });
+        if !self.cloud_v2_available(&provider) {
+            return Err("Cloud can't take a handoff from this provider yet.".into());
+        }
+        let catalog = self
+            .cloud
+            .catalog
+            .as_ref()
+            .ok_or_else(|| "Loading your cloud agents…".to_owned())?;
+        let same = config.and_then(|config| {
+            catalog
+                .providers
+                .iter()
+                .find(|provider| provider.id == config.harness)
+                .filter(|provider| self.cloud_connection_for(provider.id).is_some())
+        });
+        let agent = same
+            .or_else(|| {
+                catalog
+                    .providers
+                    .iter()
+                    .find(|provider| self.cloud_connection_for(provider.id).is_some())
+            })
+            .ok_or_else(|| "Connect an agent to Cloud to hand off this chat.".to_owned())?;
+        let picked = same
+            .zip(config)
+            .and_then(|(provider, config)| provider.resolve_model(config.model.as_deref()?));
+        let model = picked
+            .map(|model| model.id.clone())
+            .unwrap_or_else(|| agent.default_model.clone());
+        let connection = self.cloud_connection_for(agent.id);
+        let size = self.cloud_launch_size(&provider, cx)?;
+        let runtime_mode = match config.map(|config| config.sandbox) {
+            Some(SandboxLevel::Auto) => "auto",
+            Some(SandboxLevel::DangerFullAccess) => "full-access",
+            _ => "approval-required",
+        };
+        Ok(json!({
+            "runtimeMode": runtime_mode,
+            "agentConnectionId": connection,
+            "projectId": project["projectId"],
+            "providerId": provider,
+            "sizeId": size,
+            "baseRef": project["defaultBranch"].as_str().unwrap_or("main"),
+            "agent": agent.id,
+            "model": model,
+            "reasoning": picked.and(config.and_then(|config| config.reasoning)),
+            "idempotencyKey": "",
+            "initialMessageDelivery": "server-admitted-v2",
+        }))
+    }
     pub(crate) fn cloud_connection_for(&self, agent: HarnessId) -> Option<String> {
         self.cloud.connection_choices.borrow_mut().resolve(
             &self.cloud.context,
@@ -681,6 +790,78 @@ impl Pickers {
             self.cloud.organization.as_deref(),
             agent,
         )
+    }
+    /// The connections a new cloud draft for `harness` can run on. Empty
+    /// for an existing cloud chat: the server keeps its bound connection.
+    pub(super) fn cloud_connection_choices(&self, harness: HarnessId) -> Vec<ConnectionChoice> {
+        if self.cloud.task_binding.is_some() {
+            return vec![];
+        }
+        let Some(owner) = self.cloud.owner.as_deref() else {
+            return vec![];
+        };
+        ConnectionChoices::choices(
+            &self.cloud.context,
+            owner,
+            self.cloud.organization.as_deref(),
+            harness,
+        )
+    }
+    /// Run new cloud drafts for `harness` on connection `id`.
+    pub(super) fn choose_cloud_connection(&self, harness: HarnessId, id: &str) -> bool {
+        if self.cloud.task_binding.is_some() {
+            return false;
+        }
+        let Some(owner) = self.cloud.owner.as_deref() else {
+            return false;
+        };
+        self.cloud.connection_choices.borrow_mut().choose(
+            &self.cloud.context,
+            owner,
+            self.cloud.organization.as_deref(),
+            harness,
+            id,
+        )
+    }
+    /// The connection a cloud row runs on: the existing chat's bound one,
+    /// else the row's own (`connection`) or the draft's choice for `harness`.
+    pub(super) fn cloud_connection_in_use(
+        &self,
+        harness: HarnessId,
+        connection: Option<&str>,
+    ) -> Option<String> {
+        match self.cloud.task_binding.as_ref() {
+            Some(binding) => binding.connection_id.clone(),
+            None => connection
+                .map(str::to_owned)
+                .or_else(|| self.cloud_connection_for(harness)),
+        }
+    }
+    pub(super) fn cloud_model_runs_on(
+        &self,
+        harness: HarnessId,
+        connection: Option<&str>,
+    ) -> Option<zuse_viewport::model_runs_on::RunsOn> {
+        let connection_id = self.cloud_connection_in_use(harness, connection)?;
+        let agent = if harness == HarnessId::ClaudeCode {
+            "claude".to_owned()
+        } else {
+            String::from(harness)
+        };
+        let connection = self.cloud.context["agentConnections"]
+            .as_array()?
+            .iter()
+            .find(|row| {
+                row["connectionId"] == connection_id
+                    && row["agent"] == agent
+                    && row["state"] == "connected"
+            })?;
+        Some(zuse_viewport::model_runs_on::cloud_connection(
+            &agent,
+            connection["method"].as_str(),
+            connection["connectionScope"].as_str(),
+            None,
+        ))
     }
     pub(crate) fn cloud_launch_provider(&self, _cx: &App) -> Result<String, String> {
         if let Some(binding) = &self.cloud.task_binding {
@@ -924,9 +1105,7 @@ impl Pickers {
     fn open_cloud_setup(&mut self, cx: &mut Context<Self>) {
         let target = {
             let state = self.state.read(cx);
-            state
-                .engine()
-                .map(|engine| engine.controller())
+            crate::computers::local_engine(cx)
                 .zip(state.cloud_user_id().map(str::to_owned))
                 .map(|(engine, user)| {
                     (
@@ -948,7 +1127,7 @@ impl Pickers {
     fn connect_cloud_repository(&mut self, repository: String, cx: &mut Context<Self>) {
         let (engine, owner, organization, scope) = {
             let state = self.state.read(cx);
-            let Some(engine) = state.engine().map(|engine| engine.controller()) else {
+            let Some(engine) = crate::computers::local_engine(cx) else {
                 return;
             };
             let Some(owner) = state.cloud_user_id().map(str::to_owned) else {
@@ -1339,9 +1518,7 @@ impl Pickers {
                         .on_click(cx.listener(|this, _, window, cx| {
                             let target = {
                                 let state = this.state.read(cx);
-                                state
-                                    .engine()
-                                    .map(|engine| engine.controller())
+                                crate::computers::local_engine(cx)
                                     .zip(state.cloud_user_id().map(str::to_owned))
                                     .map(|(engine, user)| {
                                         (

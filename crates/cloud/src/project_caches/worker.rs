@@ -58,7 +58,9 @@ impl PreparationPlan {
             {
                 return Err(ApiError::conflict("project_cache_artifact_binding_invalid"));
             }
-        } else if self.identity.provider == zuse_protocol::cloud_computers::ProviderId::E2b {
+        } else if crate::providers::manifest::manifest(self.identity.provider)
+            .requires_artifact_binding()
+        {
             return Err(ApiError::conflict(
                 "project_cache_artifact_binding_required",
             ));
@@ -182,6 +184,13 @@ pub trait PreparationBackend: Send + Sync {
     /// No task snapshot or agent connection may enter the returned plans.
     async fn resolve(&self, request: &Request) -> Result<Vec<PreparationPlan>, ApiError>;
     async fn step(&self, operation: &Operation, mode: StepMode) -> Result<StepResult, ApiError>;
+}
+
+/// What a provider's preparation backend is built with besides its
+/// connection: the operation ledger and the source bundles it prepares from.
+pub struct PreparationContext {
+    pub(crate) pool: PgPool,
+    pub(crate) bundles: Arc<dyn super::source::Bundles>,
 }
 
 struct Configuration {
@@ -866,7 +875,8 @@ impl CacheControl {
                             ));
                         }
                     }
-                    if plan.identity.provider == zuse_protocol::cloud_computers::ProviderId::E2b
+                    if crate::providers::manifest::manifest(plan.identity.provider)
+                        .requires_artifact_binding()
                         && artifact_binding.is_none()
                     {
                         return Err(ApiError::conflict(

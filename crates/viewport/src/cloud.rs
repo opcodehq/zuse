@@ -83,6 +83,7 @@ pub(super) struct Cloud {
     project_id: Option<String>,
     context: Option<u64>,
     list: Option<u64>,
+    workspace_patch: Option<(u64, String)>,
     create: Option<u64>,
     pause: Option<u64>,
     pause_command: Option<String>,
@@ -257,13 +258,140 @@ mod admission_tests {
             assert_eq!(explicit["params"]["interactiveResume"],true,"Only an explicit user action can request resume");
         }).unwrap();
     }
+
+    #[gpui::test]
+    fn open_cloud_sends_known_cursor_and_receive_not_modified_updates_saved_config_or_refetches(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(initialize);
+        let (requests, mut sent) = futures::channel::mpsc::unbounded();
+        let (_events, frames) = futures::channel::mpsc::unbounded();
+        let window = cx.add_window(|window, cx| {
+            WorkspaceView::new(
+                Transport {
+                    requests,
+                    events: frames,
+                },
+                window,
+                cx,
+            )
+        });
+        window
+            .update(cx, |view, _, cx| {
+                view.cloud = Cloud::default();
+                view.cloud.namespace = Some("https://api.example".into());
+                view.cloud.account = Some("acct-1".into());
+                let cached_head: zuse_model::cloud::Head = serde_json::from_value(json!({
+                    "schemaVersion": 1,
+                    "payloadFormat": "zuse-cloud-admission-v1",
+                    "workspaceId": "ws-1",
+                    "sessionId": "sess-1",
+                    "runtimeGeneration": 4,
+                    "cursor": {"epoch": "ep-9", "version": 12},
+                    "chat": {
+                        "id": "sess-1",
+                        "deviceId": "cloud:ws-1",
+                        "archived": false,
+                        "config": {"harness": "codex", "model": "old-model", "reasoning": "medium", "sandbox": "workspace-write"},
+                        "createdAt": "2026-01-01T00:00:00Z",
+                        "threadId": "thread-1"
+                    },
+                    "conversations": [],
+                    "transcript": {"reset": []},
+                    "queue": [],
+                    "queuePaused": false
+                }))
+                .unwrap();
+                view.cloud.head = Some(cached_head);
+                view.cloud.head_verified = Some(web_time::Instant::now());
+                view.open_cloud(json!({"workspaceId": "ws-1", "initialSessionId": "sess-1", "state": "paused"}));
+
+                let mut sent_calls = Vec::new();
+                while let Ok(frame) = sent.try_recv() {
+                    sent_calls.push(frame);
+                }
+                let history_call = sent_calls
+                    .iter()
+                    .find(|f| f["method"] == methods::CLOUD_HISTORY && f["params"]["cacheOnly"] != true)
+                    .expect("expected live CLOUD_HISTORY call");
+                assert_eq!(history_call["params"]["sessionId"], "sess-1");
+                assert_eq!(
+                    history_call["params"]["knownCursor"],
+                    json!({"runtimeGeneration": 4, "epoch": "ep-9", "version": 12})
+                );
+
+                let req_id = history_call["id"].as_u64().unwrap();
+                view.cloud.history_request = Some(req_id);
+                assert!(view.receive_cloud(
+                    &json!({
+                        "id": req_id,
+                        "ok": {
+                            "accountId": "acct-1",
+                            "organizationId": null,
+                            "workspace": {"workspaceId": "ws-1", "state": "paused"},
+                            "source": "postgres",
+                            "notModified": true,
+                            "sessionId": "sess-1",
+                            "runtimeGeneration": 4,
+                            "cursor": {"epoch": "ep-9", "version": 12},
+                            "savedConfig": {"harness": "codex", "model": "new-model", "reasoning": "high", "sandbox": "workspace-write"},
+                            "commandAdmissions": [],
+                            "registeredConversations": [],
+                            "queuePaused": false
+                        }
+                    }),
+                    cx
+                ));
+                let updated = view.cloud.head.as_ref().expect("head retained on notModified");
+                assert_eq!(
+                    updated.chat.config.as_ref().and_then(|c| c.model.as_deref()),
+                    Some("new-model")
+                );
+                assert!(view.cloud.notice.is_none());
+                assert!(view.cloud.history_request.is_none(), "a matching validator completes the request");
+                assert!(!view.pending.contains_key(&req_id));
+
+                // Mismatched cursor triggers an unconditional CLOUD_HISTORY refresh without knownCursor.
+                view.cloud.history_request = Some(999);
+                view.pending.insert(999, methods::CLOUD_HISTORY.into());
+                assert!(view.receive_cloud(
+                    &json!({
+                        "id": 999,
+                        "ok": {
+                            "accountId": "acct-1",
+                            "organizationId": null,
+                            "workspace": {"workspaceId": "ws-1", "state": "paused"},
+                            "source": "postgres",
+                            "notModified": true,
+                            "sessionId": "sess-1",
+                            "runtimeGeneration": 5,
+                            "cursor": {"epoch": "ep-10", "version": 1},
+                            "savedConfig": null,
+                            "commandAdmissions": [],
+                            "registeredConversations": [],
+                            "queuePaused": false
+                        }
+                    }),
+                    cx
+                ));
+                let refetch = sent.try_recv().expect("expected fallback CLOUD_HISTORY refetch");
+                assert_eq!(refetch["method"], methods::CLOUD_HISTORY);
+                assert!(refetch["params"].get("knownCursor").is_none());
+                assert_eq!(refetch["params"]["sessionId"], "sess-1");
+                let refetch_id = refetch["id"].as_u64().unwrap();
+                assert!(!view.pending.contains_key(&999), "the finished request is retired");
+                assert_eq!(view.cloud.history_request, Some(refetch_id));
+                assert!(view.pending.contains_key(&refetch_id));
+            })
+            .unwrap();
+    }
 }
 impl WorkspaceView {
     fn open_selected_cloud_agent(&mut self, cx: &mut Context<Self>) {
         self.settings = true;
         self.billing.tab = crate::cloud_settings::Tab::Setup;
         self.cloud.sync.open = false;
-        self.select_settings_section(crate::settings_view::Section::Cloud, cx);
+        self.select_settings_section(crate::settings_view::Section::CloudAgents, cx);
         if let (Some(account), Some(target)) =
             (self.cloud.account.clone(), self.cloud.target.clone())
         {
@@ -328,15 +456,74 @@ impl WorkspaceView {
         }));
     }
     pub(super) fn refresh_cloud(&mut self) {
+        self.refresh_cloud_context();
+        self.refresh_cloud_list();
+    }
+    pub(super) fn refresh_cloud_context(&mut self) {
         if !crate::cloud_gate::enabled() {
             return;
         }
         if self.cloud.context.is_none() {
             self.cloud.context = Some(self.call(methods::CLOUD_CONTEXT, json!({})));
         }
+    }
+    pub(super) fn refresh_cloud_list(&mut self) {
+        if !crate::cloud_gate::enabled() {
+            return;
+        }
         if self.cloud.list.is_none() {
             self.cloud.list = Some(self.call(methods::CLOUD_WORKSPACES, json!({})));
         }
+    }
+    pub(super) fn remove_cloud_workspace(&mut self, workspace_id: &str, cx: &mut Context<Self>) {
+        let before = self.cloud.workspaces.len();
+        self.cloud
+            .workspaces
+            .retain(|row| row["workspaceId"].as_str() != Some(workspace_id));
+        if self.cloud.workspaces.len() != before {
+            self.sync_cloud_navigation_catalog(cx);
+        }
+    }
+    pub(super) fn upsert_cloud_workspace(&mut self, row: &Value, cx: &mut Context<Self>) {
+        let Some(workspace_id) = row["workspaceId"].as_str().filter(|id| !id.is_empty()) else {
+            return;
+        };
+        let hidden = row["desiredState"] == "archived"
+            || row["desiredState"] == "deleted"
+            || row["state"] == "deleted"
+            || row["state"] == "archived";
+        let supported = row["rpcProtocol"].as_str() == Some("zuse-rpc-v1");
+        if hidden || !supported {
+            self.remove_cloud_workspace(workspace_id, cx);
+            return;
+        }
+        if let Some(existing) = self
+            .cloud
+            .workspaces
+            .iter_mut()
+            .find(|candidate| candidate["workspaceId"].as_str() == Some(workspace_id))
+        {
+            *existing = row.clone();
+        } else {
+            self.cloud.workspaces.insert(0, row.clone());
+        }
+        if let Some(target) = &mut self.cloud.target {
+            if target["workspaceId"] == workspace_id {
+                let mut merged = row.clone();
+                for key in [
+                    "commandDeliveryMode",
+                    "commandAdmissionVersion",
+                    "queueRunSelectionVersion",
+                    "taskCommandCanEdit",
+                ] {
+                    if merged[key].is_null() && !target[key].is_null() {
+                        merged[key] = target[key].clone();
+                    }
+                }
+                *target = merged;
+            }
+        }
+        self.sync_cloud_navigation_catalog(cx);
     }
     fn connect_cloud(&mut self) {
         self.connect_cloud_with_intent(true);
@@ -598,8 +785,25 @@ impl WorkspaceView {
         self.cloud.target = Some(target);
         self.cloud.cache_request=Some(self.call(methods::CLOUD_HISTORY,json!({"workspaceId":id,"sessionId":session,"cacheOnly":true,"incremental":true,"expectedAccountId":self.cloud.account,"expectedOrganizationId":self.cloud.organization})));
         self.cloud.notice = Some("Opening saved history…".into());
-        self.cloud.history_request =
-            Some(self.call(methods::CLOUD_HISTORY, json!({"workspaceId":id,"incremental":true,"expectedAccountId":self.cloud.account,"expectedOrganizationId":self.cloud.organization})));
+        let mut history_params = json!({
+            "workspaceId": id,
+            "sessionId": session,
+            "incremental": true,
+            "expectedAccountId": self.cloud.account,
+            "expectedOrganizationId": self.cloud.organization
+        });
+        if let Some(head) = &self.cloud.head {
+            if Some(head.workspace_id.as_str()) == id.as_str()
+                && Some(head.session_id.as_str()) == session.as_str()
+            {
+                history_params["knownCursor"] = json!({
+                    "runtimeGeneration": head.runtime_generation,
+                    "epoch": head.cursor.epoch,
+                    "version": head.cursor.version,
+                });
+            }
+        }
+        self.cloud.history_request = Some(self.call(methods::CLOUD_HISTORY, history_params));
     }
     pub(super) fn submit_cloud(&mut self, cx: &mut Context<Self>) {
         if self.cloud.create.is_some() {
@@ -836,7 +1040,7 @@ impl WorkspaceView {
         if self.receive_cloud_repair(frame, cx) {
             return true;
         }
-        if self.receive_cloud_sync(frame) {
+        if self.receive_cloud_sync(frame, cx) {
             self.flush_cloud_preparation_logs(cx);
             let status = self.cloud_guest_status();
             if let Some(child) = &self.cloud.child {
@@ -933,6 +1137,13 @@ impl WorkspaceView {
             6
         } else if self.cloud.metadata == Some(id) {
             7
+        } else if self
+            .cloud
+            .workspace_patch
+            .as_ref()
+            .is_some_and(|(req, _)| *req == id)
+        {
+            8
         } else {
             return false;
         };
@@ -968,13 +1179,27 @@ impl WorkspaceView {
                     self.cloud.poll = None;
                 }
             }
-            self.cloud.notice = Some(
-                error
+            if kind == 8 {
+                let text = error
                     .as_str()
                     .or_else(|| error["message"].as_str())
-                    .unwrap_or("Cloud request failed. Retry to check its current state.")
-                    .into(),
-            );
+                    .unwrap_or_default();
+                if text.contains("workspace_not_found") || text.contains("no longer available") {
+                    if let Some((_, workspace_id)) = &self.cloud.workspace_patch {
+                        let workspace_id = workspace_id.clone();
+                        self.remove_cloud_workspace(&workspace_id, cx);
+                    }
+                }
+            }
+            if kind != 8 {
+                self.cloud.notice = Some(
+                    error
+                        .as_str()
+                        .or_else(|| error["message"].as_str())
+                        .unwrap_or("Cloud request failed. Retry to check its current state.")
+                        .into(),
+                );
+            }
         }
         if let Some(value) = frame.get("ok").or_else(|| frame.get("item")) {
             match kind {
@@ -1025,10 +1250,18 @@ impl WorkspaceView {
                         self.close_cloud();
                         self.cloud.heads.clear();
                         self.cloud.connection = None;
+                        if let Some((req, _)) = self.cloud.workspace_patch.take() {
+                            self.cancel(req);
+                            self.pending.remove(&req);
+                        }
                     }
                     if change.origin {
                         self.close_cloud();
                         self.cloud.heads.clear();
+                        if let Some((req, _)) = self.cloud.workspace_patch.take() {
+                            self.cancel(req);
+                            self.pending.remove(&req);
+                        }
                     }
                     if change.account {
                         self.close_cloud();
@@ -1036,6 +1269,10 @@ impl WorkspaceView {
                         self.cloud.connection = None;
                         self.cloud.connections.clear();
                         self.cloud.heads.clear();
+                        if let Some((req, _)) = self.cloud.workspace_patch.take() {
+                            self.cancel(req);
+                            self.pending.remove(&req);
+                        }
                     }
                     self.cloud.account = account;
                     self.cloud.organization = organization;
@@ -1213,7 +1450,7 @@ impl WorkspaceView {
                             .unbounded_send(json!({"connection":"connected","epoch":epoch}));
                     }
                 }
-                5 => {
+                5 => 'history: {
                     if value["accountId"].as_str() != self.cloud.account.as_deref()
                         || value["organizationId"].as_str() != self.cloud.organization.as_deref()
                         || value["apiOrigin"].as_str().is_some_and(|origin| {
@@ -1254,6 +1491,67 @@ impl WorkspaceView {
                             ] {
                                 target[key] = value[key].clone();
                             }
+                        }
+                    }
+                    if frame["cachedHistory"] != true
+                        && value["provisional"] != true
+                        && value["historyPage"] != true
+                        && value["notModified"] == true
+                    {
+                        let matches = self.cloud.head.as_ref().is_some_and(|head| {
+                            value["workspace"]["workspaceId"]
+                                .as_str()
+                                .is_none_or(|id| id == head.workspace_id)
+                                && value["sessionId"].as_str() == Some(head.session_id.as_str())
+                                && value["runtimeGeneration"].as_i64()
+                                    == Some(head.runtime_generation)
+                                && serde_json::from_value::<zuse_model::cloud::Cursor>(
+                                    value["cursor"].clone(),
+                                )
+                                .ok()
+                                .as_ref()
+                                    == Some(&head.cursor)
+                        });
+                        if matches {
+                            if let Some(head) = &mut self.cloud.head {
+                                if value["savedConfig"].is_object() {
+                                    let session = head.session_id.clone();
+                                    zuse_model::cloud::overlay_saved_config(
+                                        head,
+                                        &session,
+                                        &value["savedConfig"],
+                                    );
+                                }
+                            }
+                            self.cloud.retained_history_refresh = false;
+                            self.cloud.head_verified = Some(web_time::Instant::now());
+                            self.remember_cloud_head();
+                            self.cloud.notice = None;
+                            self.cloud.refresh_cached = true;
+                            self.attach_running_cloud_history(frame, value);
+                            // Fall through to the shared completion below so the
+                            // request slot clears and Load Earlier stays usable.
+                            break 'history;
+                        } else if let Some(target) = &self.cloud.target {
+                            let mut body = json!({
+                                "workspaceId": target["workspaceId"],
+                                "incremental": true,
+                                "expectedAccountId": self.cloud.account,
+                                "expectedOrganizationId": self.cloud.organization,
+                            });
+                            if let Some(session) = value["sessionId"]
+                                .as_str()
+                                .or_else(|| target["initialSessionId"].as_str())
+                            {
+                                body["sessionId"] = json!(session);
+                            }
+                            // Retire the finished request without clearing the
+                            // slot, which now belongs to the refetch.
+                            self.pending.remove(&id);
+                            self.cloud.history_request =
+                                Some(self.call(methods::CLOUD_HISTORY, body));
+                            cx.notify();
+                            return true;
                         }
                     }
                     let mut incoming: Option<zuse_model::cloud::Head> =
@@ -1370,6 +1668,7 @@ impl WorkspaceView {
                 7 => {
                     self.cloud.metadata_failures = 0;
                     self.cloud.target = Some(value["workspace"].clone());
+                    self.upsert_cloud_workspace(&value["workspace"], cx);
                     self.sync_cloud_repair_metadata();
                     self.sync_cloud_recreation_metadata();
                     self.cloud.notice = Some(
@@ -1385,6 +1684,13 @@ impl WorkspaceView {
                         }
                         .into(),
                     );
+                }
+                8 => {
+                    if value["accountId"].as_str() == self.cloud.account.as_deref()
+                        && value["organizationId"].as_str() == self.cloud.organization.as_deref()
+                    {
+                        self.upsert_cloud_workspace(&value["workspace"], cx);
+                    }
                 }
                 _ => {}
             }
@@ -1411,6 +1717,7 @@ impl WorkspaceView {
                 5 => self.cloud.history_request = None,
                 6 => self.cloud.pause = None,
                 7 => self.cloud.metadata = None,
+                8 => self.cloud.workspace_patch = None,
                 _ => {}
             }
         }
@@ -1666,7 +1973,7 @@ impl WorkspaceView {
             status["message"] = json!("Reconnect to continue in this workspace.");
         }
         child.update(cx, |view, cx| {
-            self.seed_cloud_child_authority(view);
+            self.seed_cloud_child_authority(view, cx);
             if new_child {
                 view.requests = requests;
                 view.pending.clear();
@@ -1674,6 +1981,12 @@ impl WorkspaceView {
             }
             view.cloud.guest = true;
             view.cloud.cached = true;
+            view.chat_view_only = self
+                .cloud
+                .target
+                .as_ref()
+                .and_then(crate::chat_sharing::row_sharing)
+                .and_then(|sharing| sharing.view_only_note);
             view.cloud.local_navigation = navigation;
             view.cloud.guest_status = status.clone();
             view.cloud.guest_workspace = self
@@ -1755,7 +2068,7 @@ impl WorkspaceView {
             if !view.draft_journal_ready && view.device_id.is_some() {
                 let _ = view
                     .requests
-                    .unbounded_send(json!({"ui":"loadDrafts","deviceId":view.device_id}));
+                    .unbounded_send(json!({"ui":"loadDrafts","deviceId":view.device_id,"profileScope":view.runtime_profile_id}));
             }
 
             view.status = if pending.is_some() {
@@ -1964,8 +2277,8 @@ impl WorkspaceView {
             // draft, editor and in-flight HTTP admission identities.
             self.cloud.events = self.cloud.cached_events.clone();
             if let Some(child) = &self.cloud.child {
-                child.update(cx, |view, _| {
-                    self.initialize_live_cloud_child(view);
+                child.update(cx, |view, cx| {
+                    self.initialize_live_cloud_child(view, cx);
                     view.cloud.cached = false;
                     view.cached_only = false;
                 });
@@ -2015,8 +2328,8 @@ impl WorkspaceView {
                     cx,
                 )
             });
-            child.update(cx, |view, _| {
-                self.initialize_live_cloud_child(view);
+            child.update(cx, |view, cx| {
+                self.initialize_live_cloud_child(view, cx);
                 view.cloud.local_navigation =
                     if !self.cloud.guest && !self.cached_only && self.connected {
                         self.device_id.clone().map(|device| LocalNavigation {
@@ -2161,6 +2474,7 @@ impl WorkspaceView {
                         .child(icon("git-branch").size(px(14.)))
                         .child(label(SharedString::from(branch)))
                         .child(div().flex_1())
+                        .child(self.chat_sharing.clone())
                         .child(self.cloud_details_button(window, cx)),
                 )
             })
@@ -2173,6 +2487,10 @@ impl WorkspaceView {
                         .absolute()
                         .top(px(4.))
                         .right(px(44.))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(self.chat_sharing.clone())
                         .child(self.cloud_details_button(window, cx)),
                 )
             })

@@ -24,6 +24,24 @@ use crate::zuse::{HarnessInfo, TurnOutcome, Zuse, session_for, short};
 
 /// Default and ceiling for the blocking waits.
 const MAX_BATCH: usize = 32;
+pub const EXTERNAL_READ_TOOLS: &[&str] = &[
+    "whoami",
+    "list_devices",
+    "list_projects",
+    "list_harnesses",
+    "list_models",
+    "list_chats",
+    "get_chat",
+    "read_chat",
+    "wait_for_turn",
+];
+pub const EXTERNAL_WRITE_TOOLS: &[&str] = &[
+    "create_chat",
+    "create_chats",
+    "send_message",
+    "send_messages",
+    "interrupt_chat",
+];
 const DEFAULT_WAIT: Duration = Duration::from_secs(600);
 const MAX_WAIT: Duration = Duration::from_secs(3600);
 /// A session row older than this is not trusted to still be working
@@ -326,6 +344,8 @@ fn catalog() -> Vec<ToolDef> {
                     "title": { "type": "string", "description": "Sidebar title. Otherwise the engine titles it from the first exchange." },
                     "branch": { "type": "string", "description": "Branch label to record on the chat." },
                     "cwd": { "type": "string", "description": "Working directory override (an existing worktree path). Defaults to the project folder." },
+                    "worktree": { "type": "boolean", "default": false, "description": "Create an isolated git worktree on a fresh branch for this chat's first prompt (requires a git project/cwd)." },
+                    "base_branch": { "type": "string", "description": "Base git ref for worktree creation (defaults to HEAD)." },
                     "prompt": { "type": "string", "description": "First message to send right away." },
                     "wait": { "type": "boolean", "default": false, "description": "With prompt: block until the first turn finishes and return the reply." },
                     "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 600 }
@@ -425,13 +445,13 @@ fn catalog() -> Vec<ToolDef> {
     for (name, description, properties, required) in [
         (
             "list_attached_computers",
-            "List the user's own computers (their laptop or desktop) this chat can run commands on: role is primary for the computer the user is typing on (the default target) and secondary for their other computers. Includes deviceId, name (refer to computers by this name), platform, whether it is online, shell, OS user and default working directory (cwd). When the user syncs this chat into their local checkout of the repository on a computer, syncedCheckout is that folder and is its default working directory: it holds this chat's tracked files (one way, updated as you edit), so commands there (dev servers, containers, builds, tests) run against your changes. Edit files in this chat's own workspace, not in syncedCheckout. Not needed before run_on_computer, which takes a computer's name.",
+            "List the user's own computers (their laptop or desktop) this chat can run commands on: role is primary for the computer the user is typing on (the default target) and secondary for their other computers. In a shared workspace chat these are the computers of the member who sent the message you are answering, never anyone else's, and each has owner (their name): call it by their name, like \"Bruno's MacBook\". Includes deviceId, name (refer to computers by this name), platform, whether it is online, shell, OS user and default working directory (cwd). When the user syncs this chat into their local checkout of the repository on a computer, syncedCheckout is that folder and is its default working directory: it holds this chat's tracked files (one way, updated as you edit), so commands there (dev servers, containers, builds, tests) run against your changes. Edit files in this chat's own workspace, not in syncedCheckout. Not needed before run_on_computer, which takes a computer's name.",
             json!({}),
             json!([]),
         ),
         (
             "run_on_computer",
-            "Run a command on the user's computer and wait for it, like a normal shell command. Omit computer to use the primary computer (the one the user is typing on). When the user names one of their computers (\"my Mac\", \"the build box\"), pass that name as computer; no need to list them first. Use another computer only when the user asked for it or the task can only be done there; never as a default or fallback. Without cwd, the command starts in the computer's default working directory: the chat's synced checkout when there is one (see list_attached_computers), else the user's home. The owner approves each command unless they already allowed this chat or that computer: this call waits for their decision and for the command to finish, then returns its output and exit status (or that it was denied or stopped). Long builds and tests can ask for up to 3600 seconds (default 600). If it returns while still waiting, call computer_task_results with its request_id. Never resubmit a request whose outcome is unknown.",
+            "Run a command on the user's computer and wait for it, like a normal shell command. Omit computer to use the primary computer (the one the user is typing on). In a shared workspace chat \"the user\" is the member who sent the message you are answering: it runs only on their computers. When the user names one of their computers (\"my Mac\", \"the build box\"), pass that name as computer; no need to list them first. Use another computer only when the user asked for it or the task can only be done there; never as a default or fallback. Without cwd, the command starts in the computer's default working directory: the chat's synced checkout when there is one (see list_attached_computers), else the user's home. The owner approves each command unless they already allowed this chat or that computer: this call waits for their decision and for the command to finish, then returns its output and exit status (or that it was denied or stopped). Long builds and tests can ask for up to 3600 seconds (default 600). If it returns while still waiting, call computer_task_results with its request_id. Never resubmit a request whose outcome is unknown.",
             json!({"computer":{"type":"string","description":"The computer's name as the user calls it (or as list_attached_computers shows it)"},
                 "device_id":{"type":"string","description":"A deviceId from list_attached_computers, instead of computer"},
                 "command":{"type":"string"},"cwd":{"type":"string"},
@@ -937,6 +957,10 @@ struct CreateChatArgs {
     title: Option<String>,
     branch: Option<String>,
     cwd: Option<String>,
+    #[serde(default)]
+    worktree: bool,
+    #[serde(alias = "baseBranch")]
+    base_branch: Option<String>,
     prompt: Option<String>,
     #[serde(default)]
     wait: bool,
@@ -1212,6 +1236,10 @@ impl Tools {
         }
     }
 
+    pub(crate) fn cloud_computers(&self) -> bool {
+        self.cloud_computers
+    }
+
     pub fn with_cloud_computers(mut self, cloud_computers: bool) -> Self {
         self.cloud_computers = cloud_computers;
         self
@@ -1285,12 +1313,33 @@ impl Tools {
                 input_schema: if name=="zapper_command" {zapper_command_schema()}else if name=="zapper_issue" {json!({"type":"object","properties":{"zapperId":{"type":"string"},"issueId":{"type":"string"},"closed":{"type":"boolean","description":"Without issueId: list closed issues too."},"full":{"type":"boolean","description":"Without issueId: the whole board, every issue with its recent activity, instead of the compact list."}},"required":["zapperId"]})}else if name=="zapper_events" {json!({"type":"object","properties":{"zapperId":{"type":"string"},"history":{"type":"boolean","description":"Also list events already acknowledged."}},"required":["zapperId"]})}else{json!({"type":"object","properties":{"zapperId":{"type":"string"},"history":{"type":"boolean"},"path":{"type":"string"},"eventIds":{"type":"array","items":{"type":"string"}}},"required":["zapperId"]})},
             });
         }
+        if self.cloud_computers && in_chat {
+            all.extend(crate::publications::definitions());
+        }
         all.extend(crate::machine_setup::definitions());
         let machine_setup = in_chat && self.machine_setup;
         all.into_iter()
             .filter(|tool| {
+                if self.zuse.is_external()
+                    && !EXTERNAL_READ_TOOLS.contains(&tool.name)
+                    && !EXTERNAL_WRITE_TOOLS.contains(&tool.name)
+                {
+                    return false;
+                }
                 if crate::machine_setup::NAMES.contains(&tool.name) {
                     return machine_setup && !self.zuse.is_coordinator();
+                }
+                if !self.cloud_computers
+                    && matches!(
+                        tool.name,
+                        "list_attached_computers"
+                            | "run_on_computer"
+                            | "list_computer_tasks"
+                            | "run_computer_task"
+                            | "computer_task_results"
+                    )
+                {
+                    return false;
                 }
                 (in_chat
                     || (tool.name != "request_secret"
@@ -1314,6 +1363,9 @@ impl Tools {
     /// `Ok` is the tool's structured result; `Err` is a message the model
     /// should read (surfaced as `isError`, never as a protocol error).
     pub async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
+        if self.zuse.is_external() && !self.has(name) {
+            return Err("Tool is unavailable to this external connection".into());
+        }
         if self.zuse.is_coordinator() && !coordinator_tool(name) {
             return Err("a Zapper delegates repository work to threads; use zapper_command".into());
         }
@@ -1326,6 +1378,16 @@ impl Tools {
                 .map_err(|e| format!("{e:#}"));
         }
         let result = match name {
+            crate::publications::LIST_PREVIEWS
+            | crate::publications::CONFIGURE_PREVIEW
+            | crate::publications::PUBLISH
+            | crate::publications::LIST
+            | crate::publications::UNPUBLISH => {
+                if !self.has(name) {
+                    return Err("Preview and publishing tools require a cloud chat".into());
+                }
+                crate::publications::call(&self.zuse, name, args).await
+            }
             "request_secret" => {
                 let chat = self
                     .zuse
@@ -1389,7 +1451,7 @@ impl Tools {
                 self.plugin_tool(name, args).await
             }
             "device_list" | "device_open" | "device_close" | "device_screenshot"
-            | "device_input" => self.device_tool(name, args).await,
+            | "device_input" | "device_install" => self.device_tool(name, args).await,
             "automation_catalog" | "automation_save" | "automation_run" | "automation_runs"
             | "automation_cancel" | "automation_delete" => self.automation_tool(name, args).await,
             "whoami" => self.whoami().await,
@@ -1471,7 +1533,19 @@ impl Tools {
         }
         let request =
             computer_request(name, &args, uuid::Uuid::new_v4()).map_err(|e| anyhow::anyhow!(e))?;
-        let created = call(request).await?;
+        let created = match call(request).await {
+            Ok(created) => created,
+            // Nothing could take it: in a shared chat, say whose computer
+            // it needs (the sender's), from their computers' list.
+            Err(error) if format!("{error:#}").starts_with(computer_wait::NOT_CONNECTED) => {
+                let owner = call(json!({"action":"computers"}))
+                    .await
+                    .ok()
+                    .and_then(|computers| computer_wait::owner_of(&computers));
+                return Err(computer_wait::explain_for(error, owner.as_deref()));
+            }
+            Err(error) => return Err(error),
+        };
         match name {
             "run_on_computer" | "run_computer_task" => {
                 let id = created["id"]
@@ -1491,7 +1565,10 @@ impl Tools {
                     .as_array()
                     .is_some_and(|computers| !computers.iter().any(|c| c["online"] == true)) =>
             {
-                Ok(json!({"computers":created,"note":computer_wait::NOT_CONNECTED}))
+                let owner = computer_wait::owner_of(&created);
+                Ok(
+                    json!({"computers":created,"note":computer_wait::not_connected(owner.as_deref())}),
+                )
             }
             _ => Ok(created),
         }
@@ -1580,7 +1657,7 @@ impl Tools {
                 });
             return Ok(
                 json!({"projectId":space.id,"automations":rows,"capabilities":capabilities,"templates":templates,
-                "configExample":a::AutomationConfig {project_id:space.id,name:"Daily review".into(),description:String::new(),enabled:false,triggers:vec![a::AutomationTrigger::Schedule {cron:"0 9 * * MON-FRI".into(),timezone:"UTC".into(),once_at:None}],action:a::AutomationAction::CodeScan,session_id:None,prompt:"Review recent commits for bugs. Report findings without changing files.".into(),agent,queue:Default::default(),rate_limit:Default::default(),notifications:vec![],cloud_machine:None}}),
+                "configExample":a::AutomationConfig {project_id:space.id,name:"Daily review".into(),description:String::new(),enabled:false,triggers:vec![a::AutomationTrigger::Schedule {cron:"0 9 * * MON-FRI".into(),timezone:"UTC".into(),once_at:None}],action:a::AutomationAction::CodeScan,session_id:None,worktree:false,reuse_session:false,prompt:"Review recent commits for bugs. Report findings without changing files.".into(),agent,queue:Default::default(),rate_limit:Default::default(),notifications:vec![],cloud_machine:None}}),
             );
         }
         let id = args["id"].as_str();
@@ -2024,8 +2101,39 @@ impl Tools {
                 last_seen_at: None,
                 room_gen: None,
             };
+            let worktree = if args.worktree {
+                let repo_path = space
+                    .as_ref()
+                    .map(|s| s.path.clone())
+                    .or_else(|| cwd.clone())
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("worktree: true requires a git project or cwd")
+                    })?;
+                let base = args
+                    .base_branch
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|b| !b.is_empty())
+                    .unwrap_or("HEAD")
+                    .to_owned();
+                Some(zuse_protocol::WorktreeSpec {
+                    repo_path,
+                    base,
+                    space_id: space.as_ref().map(|s| s.id.clone()),
+                })
+            } else {
+                None
+            };
             let sent = self
-                .deliver(&chat, space.as_ref(), &harnesses, None, prompt, "run")
+                .deliver_with_worktree(
+                    &chat,
+                    space.as_ref(),
+                    &harnesses,
+                    None,
+                    prompt,
+                    "run",
+                    worktree,
+                )
                 .await?;
             result["sent"] = sent;
             let pending = Arc::new(PendingTurn {
@@ -2444,6 +2552,21 @@ impl Tools {
         text: String,
         mode: &str,
     ) -> anyhow::Result<Value> {
+        self.deliver_with_worktree(chat, space, harnesses, session, text, mode, None)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn deliver_with_worktree(
+        &self,
+        chat: &Chat,
+        space: Option<&Space>,
+        harnesses: &[HarnessInfo],
+        session: Option<&Session>,
+        text: String,
+        mode: &str,
+        worktree: Option<zuse_protocol::WorktreeSpec>,
+    ) -> anyhow::Result<Value> {
         let harness = chat
             .config
             .as_ref()
@@ -2492,7 +2615,7 @@ impl Tools {
                     auto_approve: false,
                     resume: None,
                     attachments: Vec::new(),
-                    worktree: None,
+                    worktree,
                 };
                 self.zuse
                     .queue_command(
@@ -2924,6 +3047,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn publication_tools_dispatch_real_rpc_and_preserve_structured_urls() {
+        #[derive(Default)]
+        struct Capture(Mutex<Vec<(String, Value)>>);
+        #[async_trait]
+        impl RpcService for Capture {
+            async fn handle(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
+                self.0.lock().unwrap().push((method.into(), params));
+                Ok(RpcReply::Value(
+                    json!({"url":"https://output.example","visibility":"private","revision":2}),
+                ))
+            }
+        }
+        let capture = Arc::new(Capture::default());
+        let tools = Tools::new(Arc::new(Zuse::with_client(
+            memory_client(capture.clone()),
+            Origin {
+                chat_id: Some("chat".into()),
+                device_id: None,
+            },
+        )))
+        .with_cloud_computers(true);
+        for (name, method) in [
+            ("configure_preview", methods::CONFIGURE_PREVIEW),
+            ("publish_output", methods::PUBLISH_OUTPUT),
+            ("list_publications", methods::LIST_PUBLICATIONS),
+            ("unpublish_output", methods::UNPUBLISH_OUTPUT),
+        ] {
+            assert!(tools.has(name));
+            let response = tools
+                .call(name, json!({"requestId":"stable"}))
+                .await
+                .unwrap();
+            assert_eq!(response["url"], "https://output.example");
+            assert_eq!(capture.0.lock().unwrap().last().unwrap().0, method);
+        }
+        let outside = Tools::new(Arc::new(Zuse::with_client(
+            memory_client(capture.clone()),
+            Origin::default(),
+        )))
+        .with_cloud_computers(true);
+        assert!(!outside.has("publish_output"));
+        assert!(outside.call("publish_output", json!({})).await.is_err());
+        assert_eq!(capture.0.lock().unwrap().len(), 4);
+    }
+
+    #[tokio::test]
     async fn plugin_calls_are_bound_to_origin_and_reject_invalid_arguments() {
         #[derive(Default)]
         struct Capture(Mutex<Vec<Value>>);
@@ -3163,5 +3332,85 @@ mod tests {
             whoami["result"]["structuredContent"]["localDeviceId"],
             "dev-local"
         );
+    }
+
+    #[tokio::test]
+    async fn local_mode_prunes_cloud_computer_tools_and_trims_instructions() {
+        let world = Arc::new(World::default());
+        let local_tools = tools(world.clone(), Origin::default());
+        let local_names: Vec<&'static str> =
+            local_tools.list().into_iter().map(|t| t.name).collect();
+        for hidden in [
+            "list_attached_computers",
+            "run_on_computer",
+            "list_computer_tasks",
+            "run_computer_task",
+            "computer_task_results",
+        ] {
+            assert!(
+                !local_names.contains(&hidden),
+                "local mode should omit cloud-only tool {hidden}"
+            );
+        }
+        let local_init = crate::jsonrpc::handle_request(
+            &local_tools,
+            json!(1),
+            "initialize",
+            json!({ "protocolVersion": "2025-03-26" }),
+        )
+        .await;
+        let local_instr = local_init["result"]["instructions"].as_str().unwrap();
+        assert!(!local_instr.contains("run_on_computer"));
+        assert!(
+            local_instr.len() < 900,
+            "local instructions should stay concise, got {} bytes",
+            local_instr.len()
+        );
+
+        let cloud_tools = local_tools.with_cloud_computers(true);
+        let cloud_names: Vec<&'static str> =
+            cloud_tools.list().into_iter().map(|t| t.name).collect();
+        assert!(cloud_names.contains(&"run_on_computer"));
+        let cloud_init = crate::jsonrpc::handle_request(
+            &cloud_tools,
+            json!(2),
+            "initialize",
+            json!({ "protocolVersion": "2025-03-26" }),
+        )
+        .await;
+        assert!(
+            cloud_init["result"]["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("run_on_computer")
+        );
+    }
+
+    #[tokio::test]
+    async fn create_chat_worktree_forwards_worktree_spec() {
+        let world = Arc::new(World::default());
+        let t = tools(world.clone(), Origin::default());
+        let out = t
+            .call(
+                "create_chat",
+                json!({
+                    "project": "space-1",
+                    "prompt": "implement feature in isolation",
+                    "worktree": true,
+                    "baseBranch": "main"
+                }),
+            )
+            .await
+            .unwrap();
+        assert!(out["chatId"].as_str().is_some());
+        let writes = world.writes.lock().unwrap();
+        let (method, params) = writes
+            .iter()
+            .find(|(m, p)| m == methods::QUEUE_COMMAND && p["command"]["kind"] == "run")
+            .expect("Run command written");
+        assert_eq!(method, methods::QUEUE_COMMAND);
+        let wt = &params["command"]["request"]["worktree"];
+        assert_eq!(wt["base"], "main");
+        assert_eq!(wt["repoPath"], "/repo/zuse");
     }
 }

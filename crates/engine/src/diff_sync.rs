@@ -213,6 +213,11 @@ struct DiffSyncInner {
     /// chat_id → turn-start tree (see [`TurnSnapshot`]).
     turn_trees: Mutex<HashMap<String, TurnSnapshot>>,
     turn_gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Monotonic per-chat turn capture generation so a superseded background
+    /// `persist_latest` never overwrites a newer turn's saved record.
+    turn_gens: Mutex<HashMap<String, u64>>,
+    /// Serializes per-chat `persist_latest` / `forget_saved` disk writes.
+    persist_gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// The tasks hold `Weak` refs, but an in-flight iteration holds an
     /// upgraded Arc — the token cuts it so no sidecar HTTP outlives shutdown.
     cancel: CancellationToken,
@@ -370,6 +375,8 @@ impl CheckoutDiffSync {
                 statuses_tx: watch::channel(Vec::new()).0,
                 turn_trees: Mutex::new(HashMap::new()),
                 turn_gates: Mutex::new(HashMap::new()),
+                turn_gens: Mutex::new(HashMap::new()),
+                persist_gates: Mutex::new(HashMap::new()),
                 cancel: CancellationToken::new(),
                 supervisor: Mutex::new(None),
                 interest: Mutex::new(HashMap::new()),
@@ -492,6 +499,12 @@ impl CheckoutDiffSync {
             .or_default()
             .clone();
         let _capture = gate.lock().await;
+        let my_gen = {
+            let mut gens = lock(&inner.turn_gens);
+            let next = gens.get(chat_id).copied().unwrap_or(0).wrapping_add(1);
+            gens.insert(chat_id.to_owned(), next);
+            next
+        };
         let previous = {
             let mut trees = lock(&inner.turn_trees);
             trees.remove(chat_id).or_else(|| {
@@ -500,33 +513,102 @@ impl CheckoutDiffSync {
                     .flatten()
             })
         };
-        if let Err(error) = turn_snapshot::forget_saved(inner.repos.data_dir(), chat_id) {
-            tracing::debug!(chat = %chat_id, %error, "diff-sync: could not invalidate turn metadata");
-            return;
-        }
-        if let Some(previous) = previous {
-            previous.tree.retire();
-        }
-        let captured = async {
-            let identity = inner.repos.checkout_identity(Path::new(cwd)).await?;
-            let at = chrono::Utc::now();
-            let tree = snapshot_tree(&inner.repos, &identity.root).await?;
-            let tree = tree
-                .persist_latest(inner.repos.data_dir(), chat_id, &identity.root, at)
-                .await?;
-            Ok::<_, EngineError>(TurnSnapshot {
-                root: identity.root,
-                tree,
-                at,
-            })
-        }
-        .await;
+        let identity = {
+            let cached = lock(&inner.identities).get(cwd).cloned();
+            match cached {
+                Some(identity) => Ok(identity),
+                None => inner.repos.checkout_identity(Path::new(cwd)).await,
+            }
+        };
+        let at = chrono::Utc::now();
+        let captured = match identity {
+            Ok(identity) => snapshot_tree(&inner.repos, &identity.root)
+                .await
+                .map(|tree| (identity.root, tree)),
+            Err(error) => Err(error),
+        };
         match captured {
-            Ok(snapshot) => {
-                lock(&inner.turn_trees).insert(chat_id.to_owned(), snapshot);
+            Ok((root, tree)) => {
+                // If the working tree is identical to the already-persisted
+                // snapshot for this chat, reuse its pack directly with zero
+                // disk I/O or repacking.
+                if let Some(prev) = previous.as_ref()
+                    && prev.root == root
+                    && prev.tree.is_persistent()
+                    && prev.tree.tree() == tree.tree()
+                    && !prev.tree.has_skipped()
+                    && !tree.has_skipped()
+                {
+                    lock(&inner.turn_trees).insert(
+                        chat_id.to_owned(),
+                        TurnSnapshot {
+                            root,
+                            tree: prev.tree.clone(),
+                            at,
+                        },
+                    );
+                    return;
+                }
+                if let Err(error) = turn_snapshot::forget_saved(inner.repos.data_dir(), chat_id) {
+                    tracing::debug!(chat = %chat_id, %error, "diff-sync: could not invalidate turn metadata");
+                    return;
+                }
+                if let Some(previous) = previous {
+                    previous.tree.retire();
+                }
+                lock(&inner.turn_trees).insert(
+                    chat_id.to_owned(),
+                    TurnSnapshot {
+                        root: root.clone(),
+                        tree: tree.clone(),
+                        at,
+                    },
+                );
+                // Persist the self-contained restart pack asynchronously so
+                // `git pack-objects` + `fsync` never block prompt delivery.
+                let inner_bg = Arc::clone(&self.inner);
+                let chat_bg = chat_id.to_owned();
+                let persist_gate = lock(&inner.persist_gates)
+                    .entry(chat_bg.clone())
+                    .or_default()
+                    .clone();
+                tokio::spawn(async move {
+                    let _persist = persist_gate.lock().await;
+                    if lock(&inner_bg.turn_gens).get(&chat_bg).copied() != Some(my_gen) {
+                        return;
+                    }
+                    match tree
+                        .persist_latest(inner_bg.repos.data_dir(), &chat_bg, &root, at)
+                        .await
+                    {
+                        Ok(persisted) => {
+                            let is_current =
+                                lock(&inner_bg.turn_gens).get(&chat_bg).copied() == Some(my_gen);
+                            if is_current {
+                                lock(&inner_bg.turn_trees).insert(
+                                    chat_bg,
+                                    TurnSnapshot {
+                                        root,
+                                        tree: persisted,
+                                        at,
+                                    },
+                                );
+                            } else {
+                                persisted.retire();
+                            }
+                        }
+                        Err(error) => {
+                            tracing::debug!(chat = %chat_bg, %error, "diff-sync: background turn snapshot persistence unavailable");
+                        }
+                    }
+                });
             }
             Err(error) => {
-                tracing::debug!(chat = %chat_id, %error, "diff-sync: turn snapshot unavailable")
+                let _ = turn_snapshot::forget_saved(inner.repos.data_dir(), chat_id);
+                if let Some(previous) = previous {
+                    previous.tree.retire();
+                }
+                tracing::debug!(chat = %chat_id, %error, "diff-sync: turn snapshot unavailable");
             }
         }
     }

@@ -103,8 +103,11 @@ impl WorkspaceView {
         let value = frame.get("item").or_else(|| frame.get("ok"));
         if method == methods::WATCH_CHATS {
             if let (Some(value), Some(selected)) = (value, self.zappers.selection.clone()) {
-                if let Some(chat) = value
+                let rows = value
                     .as_array()
+                    .or_else(|| value.get("reset").and_then(Value::as_array))
+                    .or_else(|| value.get("upsert").and_then(Value::as_array));
+                if let Some(chat) = rows
                     .and_then(|chats| chats.iter().find(|c| c["id"] == selected))
                     .cloned()
                 {
@@ -166,10 +169,18 @@ impl WorkspaceView {
                     }
                 }
                 methods::WATCH_SPACES => {
-                    self.zappers.spaces = value.as_array().cloned().unwrap_or_default()
+                    if zuse_protocol::list_delta::apply(&mut self.zappers.spaces, value, "id")
+                        .is_err()
+                    {
+                        self.zappers.spaces.clear();
+                    }
                 }
                 methods::WATCH_DEVICES => {
-                    self.zappers.devices = value.as_array().cloned().unwrap_or_default();
+                    if zuse_protocol::list_delta::apply(&mut self.zappers.devices, value, "id")
+                        .is_err()
+                    {
+                        self.zappers.devices.clear();
+                    }
                     let devices = self
                         .zappers
                         .devices
@@ -571,7 +582,8 @@ impl WorkspaceView {
                             )),
                         },
                         worker_device_id: form.worker_device.clone(),
-                        max_concurrent_workers: 4,
+                        max_concurrent_workers:
+                            zuse_protocol::zappers::DEFAULT_MAX_CONCURRENT_WORKERS,
                         max_followups: 3,
                         avatar: None,
                         avatar_image: None,

@@ -109,7 +109,7 @@ pub(super) fn event_id(parts: &[&str]) -> String {
     format!("{:x}", Sha256::digest(parts.join("\0")))
 }
 
-fn bounded_report(text: &str) -> String {
+pub(super) fn bounded_report(text: &str) -> String {
     let mut chars = text.chars();
     let mut report: String = chars.by_ref().take(16384).collect();
     if chars.next().is_some() {
@@ -264,6 +264,9 @@ fn reconcile_with_pending(
             ),
             None,
         )?;
+        if let Some(thread) = zappers.hosted_thread() {
+            workspace.join_thread(&zapper.coordinator_chat_id, thread)?;
+        }
         let mut selected = workspace
             .chat_config(&zapper.coordinator_chat_id)
             .unwrap_or(config(&zapper.config.coordinator_model, None)?);
@@ -591,7 +594,12 @@ fn reconcile_with_pending(
             }
         }
     }
-    for (id, zapper_id, chat, action, phase) in zappers.outbox()? {
+    let outbox = if zappers.threads_placed() {
+        zappers.outbox()?
+    } else {
+        vec![]
+    };
+    for (id, zapper_id, chat, action, phase) in outbox {
         let Some(zapper) = all.iter().find(|z| z.id == zapper_id) else {
             continue;
         };
@@ -682,6 +690,10 @@ fn reconcile_with_pending(
             tx.commit()?;
         }
         let sent: Result<()> = (|| {
+            // On a cloud computer each worker runs on its own computer.
+            if let Some(remote) = zappers.remote_threads() {
+                return zappers.deliver_remote(remote.as_ref(), zapper, &id, &chat, &action);
+            }
             if stopping && workspace.chat(&chat)?.is_none() {
                 // A cancelled queued delegate never created a conversation.
                 // Stop has nothing to interrupt; archive still needs a durable
@@ -713,6 +725,9 @@ fn reconcile_with_pending(
                         None,
                         None,
                     )?;
+                    if let Some(thread) = zappers.hosted_thread() {
+                        workspace.join_thread(&chat, thread)?;
+                    }
                     let text = zuse_protocol::presentation::zapper_message::envelope(
                         zapper,
                         &worker.objective,
@@ -762,4 +777,50 @@ fn reconcile_with_pending(
         zappers.prune_turn_summaries(pending)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod hosted_tests {
+    use super::*;
+    use crate::zappers::tests::{command, config};
+
+    /// On a cloud computer, a Zapper's chats join the computer's thread, so
+    /// the computer archives, reopens and publishes them with it.
+    #[tokio::test]
+    async fn hosted_zapper_chats_join_the_computer_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(&dir.path().join("engine")).unwrap(),
+            Arc::new(crate::HarnessRegistry::new()),
+            zuse_protocol::HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        core.set_hosted_thread("computer-thread");
+        let mut zapper = config();
+        zapper.home_device_id = core.device_id.clone();
+        zapper.worker_device_id = core.device_id.clone();
+        zapper.repositories = vec![];
+        core.zappers
+            .command(command(
+                "release",
+                "create",
+                ZapperAction::Create { config: zapper },
+            ))
+            .unwrap();
+        reconcile_with_pending(
+            &core.zappers,
+            &core.sessions,
+            &core.workspace,
+            &core.doc_host,
+            &core.chat_runtime,
+            &Default::default(),
+            |_, _| Ok(Default::default()),
+        )
+        .unwrap();
+        let coordinator = core.zappers.get("release").unwrap().coordinator_chat_id;
+        let chat = core.workspace.chat(&coordinator).unwrap().unwrap();
+        assert_eq!(chat.thread_id.as_deref(), Some("computer-thread"));
+        core.shutdown().await;
+    }
 }

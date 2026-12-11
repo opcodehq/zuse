@@ -18,6 +18,80 @@ impl std::fmt::Display for Failure {
     }
 }
 impl std::error::Error for Failure {}
+/// HTTPS, or plain HTTP to this machine, without embedded credentials.
+pub(crate) fn secure_endpoint(url: &reqwest::Url) -> bool {
+    let loopback = url.host_str().is_some_and(|h| {
+        h == "localhost"
+            || h.parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    });
+    (url.scheme() == "https" || (url.scheme() == "http" && loopback))
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+/// Runtime API calls that stop once the runtime identity they started with is
+/// replaced, closed or expired; renewed credentials are picked up per call.
+#[cfg(feature = "engine")]
+#[derive(Clone)]
+pub(crate) struct Pinned {
+    authority: Authority,
+    credentials: tokio::sync::watch::Receiver<CloudRuntimeBootstrap>,
+    identity: (String, String, i64),
+}
+#[cfg(feature = "engine")]
+impl Pinned {
+    pub(crate) fn new(
+        authority: Authority,
+        credentials: tokio::sync::watch::Receiver<CloudRuntimeBootstrap>,
+    ) -> Self {
+        let boot = credentials.borrow().clone();
+        Self {
+            authority,
+            credentials,
+            identity: (
+                boot.workspace_id,
+                boot.zuse_account_id,
+                boot.runtime_generation,
+            ),
+        }
+    }
+    pub(crate) fn workspace_id(&self) -> &str {
+        &self.identity.0
+    }
+    pub(crate) fn http(&self) -> &reqwest::Client {
+        &self.authority.client
+    }
+    pub(crate) fn current(&self) -> Option<CloudRuntimeBootstrap> {
+        let boot = self.credentials.borrow().clone();
+        (self.credentials.has_changed().is_ok()
+            && (
+                &boot.workspace_id,
+                &boot.zuse_account_id,
+                boot.runtime_generation,
+            ) == (&self.identity.0, &self.identity.1, self.identity.2)
+            && boot.runtime_credential_expires_at > now_ms())
+        .then_some(boot)
+    }
+    /// POST with a body, GET without.
+    pub(crate) async fn call(&self, suffix: &[&str], body: Option<&Value>) -> Result<Value> {
+        let boot = self.current().ok_or_else(|| {
+            anyhow::anyhow!("Cloud runtime identity expired; reconnect the computer")
+        })?;
+        let method = match body {
+            Some(_) => reqwest::Method::POST,
+            None => reqwest::Method::GET,
+        };
+        self.authority
+            .send(
+                method,
+                &boot.workspace_id,
+                suffix,
+                &boot.runtime_credential,
+                body,
+            )
+            .await
+    }
+}
 #[derive(Clone)]
 pub struct Authority {
     client: reqwest::Client,
@@ -36,15 +110,8 @@ impl Authority {
     }
     pub fn new(origin: &str) -> Result<Self> {
         let parsed = reqwest::Url::parse(origin)?;
-        let loopback = parsed.host_str().is_some_and(|h| {
-            h == "localhost"
-                || h.parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback())
-        });
         ensure!(
-            (parsed.scheme() == "https" || (parsed.scheme() == "http" && loopback))
-                && parsed.username().is_empty()
-                && parsed.password().is_none()
+            secure_endpoint(&parsed)
                 && parsed.path() == "/"
                 && parsed.query().is_none()
                 && parsed.fragment().is_none(),
@@ -321,6 +388,10 @@ impl Authority {
                     || suffix == ["runtime", "commands", "lease"]
                 {
                     35
+                } else if suffix == ["runtime", "publications", "commit"] {
+                    180
+                } else if suffix == ["runtime", "previews"] {
+                    120
                 } else if suffix == ["runtime", "github", "grant"] {
                     25
                 } else {
@@ -390,6 +461,7 @@ impl Authority {
                 "cloud_github_unavailable",
                 // Why a computer command can't be taken; the agent relays it.
                 "no_primary_computer",
+                "computer_sender_cannot_run",
                 "computer_offline",
                 "computer_not_found",
                 "task_offline_or_detached",
@@ -405,6 +477,38 @@ impl Authority {
                 "invalid_machine_recipe",
                 "automation_event_missing",
                 "automation_result_not_admitted",
+                // Why a Zapper file change was refused (see `zappers::DriveFiles`).
+                "zapper_file_version_conflict",
+                "zapper_file_not_found",
+                "zapper_file_invalid",
+                "zapper_file_parent_not_folder",
+                "zapper_file_not_text",
+                "drive_name_taken",
+                "drive_move_into_itself",
+                "invalid_preview_request_id",
+                "invalid_preview_configuration",
+                "preview_service_not_found",
+                "preview_revision_conflict",
+                "preview_idempotency_conflict",
+                "cloud_previews_authority_changed",
+                "invalid_publication_id",
+                "invalid_publication_manifest",
+                "publication_private_required",
+                "publication_public_update_requires_private",
+                "publication_idempotency_conflict",
+                "publication_revision_conflict",
+                "publication_quota_exceeded",
+                "publication_size_limit",
+                "publication_upload_checksum_mismatch",
+                "publication_upload_incomplete",
+                "publication_verification_busy",
+                "publication_manifest_invalid",
+                "publication_not_found",
+                "publication_workspace_mismatch",
+                "publication_edit_required",
+                "publication_version_not_found",
+                "publications_unavailable",
+                "publications_disabled",
             ];
             let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
             let code = CODES
@@ -829,6 +933,27 @@ async fn fetch_part(
     cipher::open(&key, &asset, seq, size, &sealed)
         .filter(|plain| plain.len() == wire::part_len(size, seq))
         .ok_or_else(|| anyhow::anyhow!("runtime_asset_integrity_failed"))
+}
+
+impl Authority {
+    pub(crate) fn model_proxy_url(
+        &self,
+        provider: zuse_protocol::cloud_auth::CloudAuthProvider,
+        value: &str,
+    ) -> Result<reqwest::Url> {
+        let url = reqwest::Url::parse(value)?;
+        let expected = format!("/v1/runtime/models/{}", provider.id());
+        ensure!(
+            url.origin() == self.origin.origin()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.path() == expected
+                && url.query().is_none()
+                && url.fragment().is_none(),
+            "provider_proxy_origin_invalid"
+        );
+        Ok(url)
+    }
 }
 
 /// The authority returns safe codes, but an intermediary can return arbitrary bodies.

@@ -116,6 +116,7 @@ impl Shell {
             && !matches!(
                 command,
                 Command::Settings
+                    | Command::SwitchWorkspace
                     | Command::OpenChatSwitcher
                     | Command::SearchFiles
                     | Command::ShowShortcuts
@@ -132,6 +133,18 @@ impl Shell {
             }
             Command::OpenProject => window.dispatch_action(Box::new(AddSpacePalette), cx),
             Command::Settings => self.toggle_settings(cx),
+            Command::SwitchWorkspace => {
+                if self.settings.sidebar_collapsed {
+                    self.toggle_sidebar(cx);
+                }
+                if let Some(card) = &self.workspace_card {
+                    card.update(cx, |card, cx| {
+                        card.toggle_switcher(cx);
+                        card.focus_switcher(window, cx);
+                    });
+                }
+                cx.notify();
+            }
             Command::CloseTab => {
                 if self.close_active_surface(window, cx) {
                     return;
@@ -215,7 +228,7 @@ impl Shell {
             }
             Command::FocusNextPane | Command::FocusPrevPane => {
                 let mut panes = Vec::new();
-                if self.sidebar_now() > 1. {
+                if self.sidebar_now(cx) > 1. {
                     panes.push(0);
                 }
                 if matches!(self.route, Route::Chat) {
@@ -315,9 +328,9 @@ impl Shell {
             Command::EditorAnnotate => {
                 let file = self
                     .active_main_file(cx)
-                    .and_then(|id| self.file_surfaces.get(&id).cloned())
+                    .and_then(|id| self.chat(cx).file_surfaces.get(&id).cloned())
                     .or_else(|| match self.resolved_right_active(cx) {
-                        RightSurface::File(id) => self.file_surfaces.get(&id).cloned(),
+                        RightSurface::File(id) => self.chat(cx).file_surfaces.get(&id).cloned(),
                         _ => None,
                     });
                 if let Some(file) = file {
@@ -354,7 +367,7 @@ impl Shell {
             .and_then(|chat| chat.space_id.clone())
             .or_else(|| state.selected_space.clone());
         let order: Vec<String> = self
-            .sidebar_visible_order(cx)
+            .sidebar_visible_order(&self.own_rows(), cx)
             .into_iter()
             .filter_map(|row| row.chat().map(str::to_owned))
             .filter(|id| {

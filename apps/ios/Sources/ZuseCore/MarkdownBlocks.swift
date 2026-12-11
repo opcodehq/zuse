@@ -55,6 +55,9 @@ public struct MarkdownBlock: Identifiable, Equatable, Sendable {
     appendText()
     return blocks.flatMap { block in
       block.kind == .text ? splitCitations(block.content) : [block]
+    }.flatMap { block in
+      block.kind == .text
+        ? sections(block.content).map { MarkdownBlock(id: 0, kind: .text, content: $0) } : [block]
     }.enumerated().map { index, block in
       MarkdownBlock(id: index, kind: block.kind, content: block.content)
     }
@@ -234,5 +237,100 @@ extension MarkdownBlock {
       }
     }
     return nil
+  }
+}
+
+extension MarkdownBlock {
+  /// Whether a section opens with a heading, which stands further from what is above it.
+  public var startsWithHeading: Bool { kind == .text && content.hasPrefix("#") }
+
+  /// The last blocks, with about `size` characters in them.
+  public static func tail(_ blocks: [MarkdownBlock], size: Int) -> ArraySlice<MarkdownBlock> {
+    var start = blocks.endIndex
+    var shown = 0
+    while start > blocks.startIndex, start == blocks.endIndex || shown < size {
+      start -= 1
+      shown += blocks[start].content.utf8.count
+    }
+    return blocks[start...]
+  }
+
+  /// Prose in parts that read the same drawn one after another. Code, tables, quotes and rules
+  /// stand alone, so what is around them can be drawn as plain text. Long text is split again
+  /// before a paragraph or heading, never inside a list, so a reply being written only redraws
+  /// its last part.
+  static func sections(_ text: String, size: Int = 900) -> [String] {
+    let all = text.split(separator: "\n", omittingEmptySubsequences: false)
+    var sections: [String] = []
+    var lines: [Substring] = []
+    var length = 0
+    var fence: Substring?
+    var math = false
+    // A table, quote or rule: alone until the blank line after it.
+    var alone = false
+    func blank(_ line: Substring?) -> Bool { line?.allSatisfy(\.isWhitespace) ?? true }
+    func close() {
+      while let last = lines.last, blank(last) { lines.removeLast() }
+      while let first = lines.first, blank(first) { lines.removeFirst() }
+      if !lines.isEmpty { sections.append(lines.joined(separator: "\n")) }
+      lines = []
+      length = 0
+      alone = false
+    }
+    for (index, line) in all.enumerated() {
+      let content = line.drop { $0 == " " || $0 == "\t" }
+      let opensFence = content.hasPrefix("```") || content.hasPrefix("~~~")
+      if let open = fence {
+        lines.append(line)
+        let marks = content.prefix { $0 == open.first }
+        // Only as many marks again, alone on their line, end a code block.
+        if marks.hasPrefix(open), blank(content.dropFirst(marks.count)) {
+          fence = nil
+          if alone { close() }
+        }
+        continue
+      }
+      // A link defined anywhere is used anywhere.
+      if content.first == "[", content.contains("]:") { return [text] }
+      let afterBlank = blank(lines.last)
+      if opensFence {
+        fence = content.prefix { $0 == content.first }
+        // Indented, it belongs to a list.
+        if !math, content.startIndex == line.startIndex {
+          close()
+          alone = true
+        }
+      } else if content.hasPrefix("$$"), !content.dropFirst(2).contains("$$") {
+        math.toggle()
+      } else if !math, alone {
+        if blank(line) { close() }
+      } else if !math, afterBlank,
+        standsAlone(line, next: index + 1 < all.count ? all[index + 1] : "")
+      {
+        close()
+        alone = true
+      } else if !math, afterBlank, length >= size, startsParagraph(line) {
+        close()
+      }
+      lines.append(line)
+      length += line.utf8.count + 1
+    }
+    close()
+    return sections
+  }
+  private static func standsAlone(_ line: Substring, next: Substring) -> Bool {
+    guard let first = line.first, !first.isWhitespace else { return false }
+    if first == ">" { return true }
+    if "-*_".contains(first), line.count >= 3, line.allSatisfy({ $0 == first }) { return true }
+    return line.contains("|") && next.contains("|") && next.contains("-")
+      && next.allSatisfy { "|-: \t".contains($0) }
+  }
+  private static func startsParagraph(_ line: Substring) -> Bool {
+    guard let first = line.first, !first.isWhitespace, !"-*+>|[<$".contains(first) else {
+      // Bold opens a paragraph; a star and a space opens a list.
+      return line.hasPrefix("**")
+    }
+    let rest = line.drop(while: \.isNumber)
+    return rest.startIndex == line.startIndex || !(rest.isEmpty || ".)".contains(rest.first!))
   }
 }

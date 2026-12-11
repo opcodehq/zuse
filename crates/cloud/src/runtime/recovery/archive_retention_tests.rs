@@ -20,8 +20,9 @@ CREATE TABLE cloud_machine_images(image_id text PRIMARY KEY, state text NOT NULL
 ";
 const MIGRATION_0050: &str = include_str!("../../../migrations/0050_archive_machine_deletion.sql");
 const MIGRATION_0051: &str = include_str!("../../../migrations/0051_archive_machine_due_cap.sql");
+const MIGRATION_0070: &str = include_str!("../../../migrations/0070_archive_retention_one_day.sql");
 /// Both archive deletion migrations, as installed in production.
-const ARCHIVE_DUE: &[&str] = &[MIGRATION_0050, MIGRATION_0051];
+const ARCHIVE_DUE: &[&str] = &[MIGRATION_0050, MIGRATION_0051, MIGRATION_0070];
 
 async fn scoped_pool(url: &str, schema: &str, max: u32) -> PgPool {
     let scope = schema.to_owned();
@@ -126,7 +127,7 @@ async fn archive_schedules_machine_deletion_and_unarchive_cancels_it() {
     let wakeups = Wakeups::listen_with(listen).await.unwrap();
     let mut receiver = wakeups.subscribe();
 
-    // The fixture's archive (requested at 100) is backfilled to seven days.
+    // The fixture's archive (requested at 100) is backfilled to the retention.
     assert_eq!(
         due_at(&pool).await,
         Some(100 + zuse_protocol::cloud::ARCHIVE_RETENTION_MS)
@@ -141,11 +142,11 @@ async fn archive_schedules_machine_deletion_and_unarchive_cancels_it() {
     let enabled = control(&pool, true);
     assert_eq!(enabled.worker_due().await.unwrap().archive_retention, None);
 
-    // Archive: due at archived_at + 7 days, and the worker hears about it.
+    // Archive: due at archived_at + 1 day, and the worker hears about it.
     archive(&pool, now).await;
     assert_eq!(next(&mut receiver).await, Some(Work::ArchiveRetention));
     let deadline = now + zuse_protocol::cloud::ARCHIVE_RETENTION_MS;
-    assert_eq!(deadline - now, 7 * 24 * 60 * 60 * 1000);
+    assert_eq!(deadline - now, 24 * 60 * 60 * 1000);
     assert_eq!(due_at(&pool).await, Some(deadline));
     assert_eq!(
         enabled.worker_due().await.unwrap().archive_retention,

@@ -1,9 +1,17 @@
-//! Embedded billing. Resource accounting and legacy invoice credit remain host-owned.
+//! Embedded billing. Resource accounting, machine-minute allowances and legacy
+//! invoice credit remain host-owned.
+mod agreements;
+mod closing;
 mod commerce;
-mod compute;
+mod cutover;
+pub(crate) use cutover::CUTOVER_ACCOUNT_TABLES;
+mod cutover_resources;
+mod financial_identity;
 mod follow_up;
 mod models;
 mod projection;
+mod restricted_portal;
+mod seats;
 pub(in crate::billing) use follow_up::FollowUps;
 pub use models::ModelReservation;
 
@@ -22,48 +30,34 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::{collections::HashSet, sync::Arc};
 
-pub const MIGRATION: &str = concat!(
-    include_str!("../../../migrations/0032_brokeboy.sql"),
-    "\n",
-    include_str!("../../../migrations/0033_shared_credits.sql")
-);
+pub const MIGRATION: &str = include_str!("../../../migrations/0032_brokeboy.sql");
+/// Prepaid USD balance for Zuse-billed models. Cloud computers never draw on
+/// it: they use the period's machine-minute allowance.
 pub const CREDIT_WALLET: &str = "zuse-usd";
-const CLOUD_PLAN: &str = "cloud-workspace-standard-v1";
-/// Catalog plans that grant cloud computers from the shared wallet.
+/// Catalog plans that grant cloud computers.
 pub(super) fn cloud_plan(id: &Value) -> bool {
     id.as_str()
         .is_some_and(|id| zuse_protocol::cloud_billing::plans::CLOUD_OFFERS.contains(&id))
 }
-/// Price and monthly wallet grant, in whole dollars, each cloud plan must have.
-/// The original plan keeps its $40 grant on the embedded engine.
-fn compute_terms(id: &str) -> Option<(&'static str, &'static str)> {
+/// Monthly price, in whole dollars, each public cloud plan must have.
+fn compute_price(id: &str) -> Option<&'static str> {
     use zuse_protocol::cloud_billing::plans;
     match id {
-        CLOUD_PLAN => Some(("40", "40")),
-        plans::CLOUD_OFFER => Some(("20", "20")),
-        plans::CLOUD_MAX_OFFER => Some(("50", "50")),
+        plans::CLOUD_OFFER => Some("20"),
+        plans::CLOUD_MAX_OFFER => Some("50"),
         _ => None,
     }
 }
-/// The monthly wallet grant of a validated cloud plan, in micros.
-pub(super) fn plan_credit_micros(plan: &Value) -> i64 {
-    plan["items"]
-        .as_array()
-        .and_then(|items| items.iter().find(|i| i["feature"] == CREDIT_WALLET))
-        .and_then(|i| i["included"].as_str())
-        .and_then(|v| v.parse::<i64>().ok())
-        .map_or(0, |dollars| dollars * 1_000_000)
-}
 
 pub struct NativeBilling {
-    engine: Billing,
+    engine: financial_identity::FinancialEngine,
     environment: Environment,
     provider: Arc<dyn PaymentProvider>,
     accounts: HashSet<String>,
     default_provider: String,
     return_origin: String,
     automatic_tax: bool,
-    stripe_cloud_price: Option<String>,
+    portal_configuration: Option<String>,
     pub(in crate::billing) signer: Option<crate::tickets::TicketSigner>,
 }
 
@@ -74,7 +68,7 @@ pub(super) fn failure(error: BillingError) -> ApiError {
             ApiError::unauthorized("invalid_billing_event")
         }
         "insufficient_balance" | "spend_limit_exceeded" => {
-            ApiError::forbidden("shared_credit_exhausted")
+            ApiError::forbidden("prepaid_credit_exhausted")
         }
         "customer_mapping_conflict" => {
             ApiError::conflict("billing_customer_reconciliation_required")
@@ -101,6 +95,10 @@ fn env_required(key: &str) -> anyhow::Result<String> {
 pub(super) fn secure_url(value: &str) -> Result<(), ApiError> {
     let url =
         reqwest::Url::parse(value).map_err(|_| ApiError::unavailable("invalid_billing_url"))?;
+    #[cfg(feature = "local-acceptance")]
+    if crate::local_acceptance::loopback_http(&url) {
+        return Ok(());
+    }
     if url.scheme() != "https"
         || url.host_str().is_none()
         || !url.username().is_empty()
@@ -145,17 +143,43 @@ impl NativeBilling {
             let mut options =
                 brokeboy::stripe::StripeOptions::new(key, env_required("STRIPE_WEBHOOK_SECRET")?);
             options.environment = environment;
+            #[cfg(feature = "local-acceptance")]
+            {
+                anyhow::ensure!(
+                    environment == Environment::Test,
+                    "Local billing requires test mode"
+                );
+                options.api_base = crate::local_acceptance::directory_origin()?
+                    .join("v1")?
+                    .into();
+            }
             adapters.push(Arc::new(brokeboy::stripe::Stripe::new(options).map_err(
                 |_| anyhow::anyhow!("Invalid embedded Stripe configuration"),
             )?));
+        }
+        if let Some(stripe) = adapters.pop() {
+            adapters.push(
+                seats::SeatStripe::wrap(stripe, env_required("STRIPE_SECRET_KEY")?)
+                    .map_err(|e| anyhow::anyhow!("{}", e.code))?,
+            );
+        }
+        let portal_configuration = std::env::var("STRIPE_WORKSPACE_PORTAL_CONFIGURATION")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        if let Some(configuration) = &portal_configuration {
+            let stripe = adapters
+                .pop()
+                .ok_or_else(|| anyhow::anyhow!("Restricted portal requires Stripe"))?;
+            let key = env_required("STRIPE_SECRET_KEY")?;
+            adapters.push(
+                restricted_portal::RestrictedPortal::wrap(stripe, key, configuration.clone())
+                    .map_err(|e| anyhow::anyhow!("{}", e.code))?,
+            );
         }
         if let Ok(key) = std::env::var("POLAR_ACCESS_TOKEN") {
             let mut options =
                 brokeboy::polar::PolarOptions::new(key, env_required("POLAR_WEBHOOK_SECRET")?);
             options.environment = environment;
-            if let Ok(product) = std::env::var("POLAR_PRODUCT_CLOUD_WORKSPACE_STANDARD_V1") {
-                options.products.insert(product, CLOUD_PLAN.into());
-            }
             options.legacy_literal_secret =
                 std::env::var("POLAR_LEGACY_LITERAL_SECRET").as_deref() == Ok("true");
             adapters.push(Arc::new(brokeboy::polar::Polar::new(options).map_err(
@@ -207,7 +231,7 @@ impl NativeBilling {
                 )
             })?;
         Ok(Some(Self {
-            engine,
+            engine: engine.into(),
             environment,
             provider,
             accounts,
@@ -215,7 +239,7 @@ impl NativeBilling {
             return_origin: return_origin.trim_end_matches('/').into(),
             automatic_tax: std::env::var("STRIPE_AUTOMATIC_TAX_ENABLED").as_deref() != Ok("false"),
             signer,
-            stripe_cloud_price: std::env::var("STRIPE_PRICE_CLOUD_WORKSPACE_STANDARD_V1").ok(),
+            portal_configuration,
         }))
     }
     pub async fn close(&self) -> Result<(), ApiError> {
@@ -226,6 +250,7 @@ impl NativeBilling {
         catalog: Value,
         expected_revision: i64,
     ) -> Result<Value, ApiError> {
+        agreements::require_regular_catalog(&catalog)?;
         for plan in catalog["plans"]
             .as_array()
             .into_iter()
@@ -243,9 +268,9 @@ impl NativeBilling {
             .map_err(failure)
     }
     pub(super) fn validate_compute_plan(&self, plan: &Value) -> Result<(), ApiError> {
-        // Host resource accounting still owns these terms. Do not sell a catalog
-        // variant that the existing compute settlement policy cannot represent.
-        let Some((amount, included)) = plan["id"].as_str().and_then(compute_terms) else {
+        // Host resource accounting owns the machine-minute allowance. Do not
+        // sell a catalog variant the period terms cannot represent.
+        let Some(amount) = plan["id"].as_str().and_then(compute_price) else {
             return Err(ApiError::conflict("billing_compute_catalog_mismatch"));
         };
         if plan["amount"] != amount
@@ -255,36 +280,28 @@ impl NativeBilling {
         {
             return Err(ApiError::conflict("billing_compute_catalog_mismatch"));
         }
-        if let Some(price) = self
-            .stripe_cloud_price
-            .as_ref()
-            .filter(|_| plan["id"] == CLOUD_PLAN)
-        {
-            if plan["stripePriceId"] != *price {
-                return Err(ApiError::conflict("billing_compute_catalog_mismatch"));
-            }
-        }
-        // Enrolled accounts pay usage from the shared wallet, never a Stripe meter.
+        // No metered overage and no wallet grant: periods stop at their allowance.
         if plan["stripeMeterPriceIds"]
             .as_object()
             .is_some_and(|m| !m.is_empty())
             || plan["items"]
                 .as_array()
-                .is_some_and(|items| items.iter().any(|i| i["overage"] == true))
+                .is_some_and(|items| !items.is_empty())
         {
             return Err(ApiError::conflict("billing_compute_catalog_mismatch"));
-        }
-        let wallet = plan["items"]
-            .as_array()
-            .and_then(|items| items.iter().find(|i| i["feature"] == CREDIT_WALLET));
-        if !wallet.is_some_and(|i| {
-            i["included"] == included && i["reset"] == "month" && i["pool"].is_null()
-        }) {
-            return Err(ApiError::conflict("billing_shared_allowance_required"));
         }
         Ok(())
     }
     pub(super) async fn enrolled(&self, pool: &PgPool, owner: &str) -> Result<bool, ApiError> {
+        self.engine.refresh(pool, owner).await?;
+        let bindings: bool = sqlx::query_scalar(
+            "SELECT to_regclass('zuse_brokeboy_financial_bindings') IS NOT NULL",
+        )
+        .fetch_one(pool)
+        .await?;
+        if bindings && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM zuse_brokeboy_financial_bindings WHERE financial_owner=$1 AND workspace_owner<>$1)").bind(owner).fetch_one(pool).await? {
+            return Err(ApiError::conflict("billing_workspace_migration_required"));
+        }
         // Always read the durable marker, including accounts removed from the allowlist.
         let state: Option<String> =
             sqlx::query_scalar("SELECT state FROM zuse_brokeboy_accounts WHERE account_id=$1")
@@ -313,12 +330,20 @@ impl BillingControl {
                         .fetch_one(&self.pool)
                         .await?;
                 if exists {
-                    let count: i64 = sqlx::query_scalar(
+                    let mut count: i64 = sqlx::query_scalar(
                         "SELECT COUNT(*) FROM zuse_brokeboy_accounts WHERE ($1::text[] IS NULL OR account_id=ANY($1))",
                     )
                     .bind(self.accounts.filter())
                     .fetch_one(&self.pool)
                     .await?;
+                    let bindings: bool = sqlx::query_scalar(
+                        "SELECT to_regclass('zuse_brokeboy_financial_bindings') IS NOT NULL",
+                    )
+                    .fetch_one(&self.pool)
+                    .await?;
+                    if bindings {
+                        count+=sqlx::query_scalar::<_,i64>("SELECT COUNT(*) FROM zuse_brokeboy_financial_bindings WHERE ($1::text[] IS NULL OR financial_owner=ANY($1) OR workspace_owner=ANY($1))").bind(self.accounts.filter()).fetch_one(&self.pool).await?;
+                    }
                     anyhow::ensure!(
                         count == 0,
                         "Embedded billing enrollment exists; restore ZUSE_BROKEBOY_ACCOUNTS before starting the billing writer"
@@ -326,6 +351,19 @@ impl BillingControl {
                 }
                 Ok(self)
             }
+        }
+    }
+    pub(in crate::billing) async fn has_native_enrollment(
+        &self,
+        owner: &str,
+    ) -> Result<bool, ApiError> {
+        let Some(native) = &self.native else {
+            return Ok(false);
+        };
+        match native.enrolled(&self.pool, owner).await {
+            Ok(enrolled) => Ok(enrolled),
+            Err(error) if error.code == "billing_workspace_migration_required" => Ok(true),
+            Err(error) => Err(error),
         }
     }
     pub async fn close_native_billing(&self) -> Result<(), ApiError> {
@@ -387,21 +425,22 @@ impl BillingControl {
         }
         Ok(json!({"enabled":true,"reports":reports}))
     }
-    /// Engine work, subscription projection, compute debits, expired model
-    /// reservations and the shared-credit hold for one enrolled account.
+    /// Engine work, subscription projection and expired model reservations
+    /// for one enrolled account.
     /// `None` when the account is not active. The engine report's `more` is
     /// true when its work limit was reached.
     pub(in crate::billing) async fn maintain_native_account(
         &self,
         owner: &str,
     ) -> Result<Option<Value>, ApiError> {
-        let Some(native) = &self.native else {
-            return Ok(None);
+        // Resolve the durable financial alias before taking the write fence.
+        let native = match self.native_for(owner).await {
+            Ok(Some(native)) => native,
+            Ok(None) => return Ok(None),
+            // The old financial ID remains in the allowlist after cutover.
+            Err(error) if error.code == "billing_workspace_migration_required" => return Ok(None),
+            Err(error) => return Err(error),
         };
-        let active:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_brokeboy_accounts WHERE account_id=$1 AND state='active')").bind(owner).fetch_one(&self.pool).await?;
-        if !active {
-            return Ok(None);
-        }
         self.recover_model_requests(owner).await?;
         let tx = self.owned_transaction(owner).await?;
         let result = native
@@ -410,10 +449,10 @@ impl BillingControl {
             .await
             .map_err(failure)?;
         tx.commit().await?;
+        let now = chrono::Utc::now().timestamp_millis();
+        self.expire_workspace_agreement(owner, now).await?;
         self.sync_native_subscriptions(owner).await?;
-        self.settle_compute_credits(owner).await?;
         self.sync_expired_model_requests(owner).await?;
-        self.sync_credit_capacity(owner).await?;
         Ok(Some(result))
     }
     /// Earliest instant after `floor` at which time alone changes embedded
@@ -437,7 +476,20 @@ impl BillingControl {
         let Some(native) = &self.native else {
             return Ok(None);
         };
-        let scopes: Vec<String> = accounts
+        let has_bindings: bool = sqlx::query_scalar(
+            "SELECT to_regclass('zuse_brokeboy_financial_bindings') IS NOT NULL",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        let owners: Vec<String> = if has_bindings {
+            sqlx::query_scalar("SELECT COALESCE(b.financial_owner, a.owner) FROM unnest($1::text[]) a(owner) LEFT JOIN zuse_brokeboy_financial_bindings b ON b.workspace_owner=a.owner")
+                .bind(accounts)
+                .fetch_all(&self.pool)
+                .await?
+        } else {
+            accounts.to_vec()
+        };
+        let scopes: Vec<String> = owners
             .iter()
             .map(|account| format!("{}:c:{account}", native.environment.name()))
             .collect();

@@ -34,6 +34,9 @@ pub struct Publisher {
     /// Reads turn liveness for heartbeats. Weak: the engine's observer
     /// already holds this publisher.
     core: std::sync::Weak<EngineCore>,
+    /// The last background-work report said work was live, so the next one
+    /// must report its end even when there is nothing left to report.
+    background_live: AtomicBool,
 }
 impl Publisher {
     pub fn open(
@@ -59,6 +62,7 @@ impl Publisher {
             changed: Notify::new(),
             fatal: AtomicBool::new(false),
             core: Arc::downgrade(core),
+            background_live: AtomicBool::new(false),
         });
         // No turn on a cloud computer runs unwatched: one whose agent goes
         // quiet with nothing in flight ends as `stalled` (a long tool call is
@@ -172,8 +176,15 @@ impl Publisher {
         } else {
             tx.query_row("SELECT command_id FROM zuse_task_execution_progress WHERE workspace_id=?1 AND session_id=?2 AND message_id=?3 AND generation=?4 AND disk=?5",params![self.workspace,fact.chat_id,fact.message_id,self.generation,self.disk],|r|r.get(0)).optional()?
         };
-        let command =
-            command.ok_or_else(|| anyhow::anyhow!("task_progress_unregistered_execution"))?;
+        let Some(command) = command else {
+            // A turn this computer started itself (a Zapper, an automation)
+            // was never admitted by the server, so it has nothing to report.
+            // A server command seen under another generation or disk is a
+            // fence violation, not an internal turn.
+            let known: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM zuse_task_execution_progress WHERE workspace_id=?1 AND session_id=?2 AND (command_id=?3 OR message_id=?4))",params![self.workspace,fact.chat_id,fact.command_id,fact.message_id],|r|r.get(0))?;
+            ensure!(!known, "task_progress_unregistered_execution");
+            return Ok(());
+        };
         let (state, code) = execution_report(fact);
         self.append_tx(
             &tx,
@@ -286,6 +297,12 @@ impl Publisher {
         }
         Ok(sent)
     }
+    fn any_live_run(&self, now: i64) -> bool {
+        self.core
+            .upgrade()
+            .and_then(|core| core.chat_runtime.latest_run_alive_at())
+            .is_some_and(|at| now.saturating_sub(at) <= HEARTBEAT_FRESH_MS)
+    }
     fn next(&self) -> Result<Option<Progress>> {
         let db = self.connect()?;
         let raw:Option<String>=db.query_row("SELECT o.body FROM zuse_task_execution_outbox o JOIN zuse_task_execution_progress p USING(command_id) WHERE p.workspace_id=?1 AND p.generation=?2 AND p.disk=?3 ORDER BY o.ordinal LIMIT 1",params![self.workspace,self.generation,self.disk],|r|r.get(0)).optional()?;
@@ -348,8 +365,22 @@ impl Publisher {
                     _=cancel.cancelled()=>return Ok(()),
                     _=changed=>{}
                     _=beat.tick()=>{
-                        if let Err(error) = self.heartbeat(crate::now_ms()) {
+                        let now = crate::now_ms();
+                        if let Err(error) = self.heartbeat(now) {
                             tracing::warn!(error = %error, "Turn heartbeat skipped");
+                        }
+                        let boot = updates.borrow().clone();
+                        self.report_background_work(&authority, &boot).await;
+                        // Turns this computer started itself (Zappers,
+                        // automations) have no server command to beat; keep
+                        // the computer awake while any turn is live.
+                        if self.any_live_run(now) {
+                            if let Err(error) = authority
+                                .post(&self.workspace, &["runtime", "activity"], &boot.runtime_credential, &json!({}))
+                                .await
+                            {
+                                tracing::warn!(error = %error, "Runtime activity beat skipped");
+                            }
                         }
                     }
                 };
@@ -378,6 +409,44 @@ impl Publisher {
                     tokio::select! {_=cancel.cancelled()=>return Ok(()),_=tokio::time::sleep(Duration::from_secs(1))=>{}}
                 }
                 Err(error) => return Err(error),
+            }
+        }
+    }
+    /// Tell the server about the agent's background work, so the computer
+    /// stays awake for it with no turn running (it used to sleep under
+    /// running background agents). Lossy by design: a missed report is
+    /// repeated on the next beat, and a computer that stops reporting stops
+    /// being held awake once its last progress ages past the server's bound.
+    async fn report_background_work(&self, authority: &Authority, boot: &CloudRuntimeBootstrap) {
+        let Some(core) = self.core.upgrade() else {
+            return;
+        };
+        let work = core.chat_runtime.background_work();
+        let was_live = self.background_live.load(Ordering::Acquire);
+        let Some(report) = background_report(work, was_live, crate::now_ms(), &self.disk) else {
+            return;
+        };
+        if boot.workspace_id != self.workspace || boot.runtime_generation != self.generation {
+            return;
+        }
+        let body = match serde_json::to_value(&report) {
+            Ok(body) => body,
+            Err(_) => return,
+        };
+        match authority
+            .post(
+                &self.workspace,
+                &zuse_protocol::cloud_task_commands::BACKGROUND_WORK_PATH,
+                &boot.runtime_credential,
+                &body,
+            )
+            .await
+        {
+            Ok(_) => self
+                .background_live
+                .store(report.tasks > 0, Ordering::Release),
+            Err(error) => {
+                tracing::warn!(error = %error, "Background work report not sent; retrying next beat")
             }
         }
     }
@@ -414,6 +483,29 @@ fn turn_stall_window() -> Option<Duration> {
         Some(ms) => Some(Duration::from_millis(ms)),
         None => Some(Duration::from_millis(TURN_STALL_DEFAULT_MS)),
     }
+}
+/// The background-work report due on a beat: one while work is live, and
+/// one more (`tasks: 0`) after the last report said it was. `None` when
+/// there is nothing to say.
+fn background_report(
+    work: Option<zuse_engine::BackgroundWork>,
+    was_live: bool,
+    now: i64,
+    disk: &str,
+) -> Option<zuse_protocol::cloud_task_commands::BackgroundWork> {
+    let (tasks, quiet_ms) = match work {
+        Some(work) if work.tasks > 0 => (
+            u32::try_from(work.tasks).unwrap_or(u32::MAX),
+            now.saturating_sub(work.progress_at).max(0),
+        ),
+        _ if was_live => (0, 0),
+        _ => return None,
+    };
+    Some(zuse_protocol::cloud_task_commands::BackgroundWork {
+        storage_incarnation_id: disk.to_owned(),
+        tasks,
+        quiet_ms,
+    })
 }
 /// Whether a turn in `state` earns a heartbeat. A started turn needs its run
 /// to be alive; one still waiting to start is alive while its computer is
@@ -482,7 +574,7 @@ mod tests {
         }));
         let core = Arc::new(
             EngineCore::assemble_with_profile(
-                EngineProfile::synced(root, "task", "owner")
+                EngineProfile::legacy_personal(root, "owner")
                     .with_durable_command_commits()
                     .with_managed_recovery()
                     .with_preparation_pending(),
@@ -494,6 +586,43 @@ mod tests {
         );
         core.rpc_service().handle(methods::MUTATE,json!({"op":"createChat","chatId":"session","deviceId":core.device_id,"cwd":root,"config":{"harness":"mock","model":"fixture","sandbox":"workspace-write"}})).await.unwrap();
         core
+    }
+    #[tokio::test]
+    async fn turns_the_server_never_admitted_report_nothing_but_stale_generations_fail() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = setup(dir.path()).await;
+        let database = EngineProfile::legacy_personal(dir.path(), "owner")
+            .store_root()
+            .join("docs.sqlite3");
+        let progress = Publisher::open(&database, &boot(), &core).unwrap();
+        let internal = zuse_engine::execution_progress::Fact {
+            chat_id: "session".into(),
+            message_id: "zapper-delivery".into(),
+            command_id: Some("zapper-delivery".into()),
+            assistant_message_id: None,
+            state: zuse_engine::execution_progress::State::Running,
+            at: 1,
+        };
+        progress.record(&internal).unwrap();
+        assert!(progress.next().unwrap().is_none());
+        progress
+            .register(&payload(dir.path()), "hmac-sha256:fixture")
+            .unwrap();
+        // The registered command now belongs to an older generation.
+        rusqlite::Connection::open(&database)
+            .unwrap()
+            .execute(
+                "UPDATE zuse_task_execution_progress SET generation=generation-1 WHERE command_id='command'",
+                [],
+            )
+            .unwrap();
+        let registered = zuse_engine::execution_progress::Fact {
+            command_id: Some("command".into()),
+            message_id: "message".into(),
+            ..internal
+        };
+        assert!(progress.record(&registered).is_err());
+        core.shutdown().await;
     }
     #[tokio::test]
     async fn lost_authority_response_retries_only_the_same_progress_receipt() {
@@ -519,7 +648,7 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let core = setup(dir.path()).await;
-        let database = EngineProfile::synced(dir.path(), "task", "owner")
+        let database = EngineProfile::legacy_personal(dir.path(), "owner")
             .store_root()
             .join("docs.sqlite3");
         let progress = Publisher::open(&database, &boot(), &core).unwrap();
@@ -558,7 +687,7 @@ mod tests {
     async fn cold_admission_is_quarantined_before_preparation_gate_can_open() {
         let dir = tempfile::tempdir().unwrap();
         let core = setup(dir.path()).await;
-        let database = EngineProfile::synced(dir.path(), "task", "owner")
+        let database = EngineProfile::legacy_personal(dir.path(), "owner")
             .store_root()
             .join("docs.sqlite3");
         let progress = Publisher::open(&database, &boot(), &core).unwrap();
@@ -621,7 +750,7 @@ mod tests {
     async fn expired_and_superseded_commands_have_factual_terminal_reports_without_model_calls() {
         let dir = tempfile::tempdir().unwrap();
         let core = setup(dir.path()).await;
-        let database = EngineProfile::synced(dir.path(), "task", "owner")
+        let database = EngineProfile::legacy_personal(dir.path(), "owner")
             .store_root()
             .join("docs.sqlite3");
         let progress = Publisher::open(&database, &boot(), &core).unwrap();
@@ -681,7 +810,7 @@ mod tests {
         drop(original);
         let core = setup(dir.path()).await;
         core.chat_runtime.require_canonical_commands();
-        let database = EngineProfile::synced(dir.path(), "task", "owner")
+        let database = EngineProfile::legacy_personal(dir.path(), "owner")
             .store_root()
             .join("docs.sqlite3");
         let progress = Publisher::open(&database, &boot(), &core).unwrap();
@@ -710,6 +839,24 @@ mod tests {
         assert!(handle.doc().read_entries().unwrap().is_empty());
         assert!(core.sessions.watch_sessions().borrow().is_empty());
         core.shutdown().await;
+    }
+    #[test]
+    fn background_work_is_reported_while_live_and_once_when_it_ends() {
+        let live = zuse_engine::BackgroundWork {
+            tasks: 6,
+            progress_at: 1_000,
+        };
+        // Live work with no turn: reported with how long it has been quiet.
+        let report = background_report(Some(live), false, 61_000, "disk").unwrap();
+        assert_eq!((report.tasks, report.quiet_ms), (6, 60_000));
+        assert_eq!(report.storage_incarnation_id, "disk");
+        // A progress stamp from a skewed clock is never a negative quiet.
+        let ahead = background_report(Some(live), true, 500, "disk").unwrap();
+        assert_eq!(ahead.quiet_ms, 0);
+        // The work ended: one report says so, then nothing more.
+        let ended = background_report(None, true, 61_000, "disk").unwrap();
+        assert_eq!((ended.tasks, ended.quiet_ms), (0, 0));
+        assert!(background_report(None, false, 61_000, "disk").is_none());
     }
 }
 

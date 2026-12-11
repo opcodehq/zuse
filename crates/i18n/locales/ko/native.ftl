@@ -409,7 +409,6 @@ native-new_side_chat = 새 보조 채팅
 native-add_action = 작업 추가
 
 # Context: application-owned interface text; do not translate paths or product names.
-native-no_earlier_chats = 이전 채팅 없음
 
 # Context: application-owned interface text; do not translate paths or product names.
 native-open_voice = 음성 열기
@@ -1298,3 +1297,6 @@ native-background_work_collapse = 백그라운드 작업 숨기기
 
 # Context: composer tray, accessible label of a running subagent row; opens its transcript.
 native-background_work_open_agent = 에이전트 열기
+
+# Context: composer, caption under an attached context card's title (for example a pull request under review).
+native-context_for_message = 이 메시지의 컨텍스트

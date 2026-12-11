@@ -49,8 +49,8 @@ pub enum Work {
     /// Credential worker: a sign-in or proposal became claimable, a refresh
     /// started, or a refresh result went stale (migration 0045).
     Auth,
-    /// An account's shared-credit hold turned on; its online computers should
-    /// be paused (trigger from optional migration `0047_billing_wakeups.sql`).
+    /// A plan usage hold or a member's monthly limit turned on; the held
+    /// online computers should be paused (migrations 0054 and 0078).
     IdleSleep,
     /// A plugin connection or custom server row changed (migration
     /// `0046_plugin_wakeups.sql`); cached plugin views must be re-read.

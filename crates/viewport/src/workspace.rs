@@ -275,6 +275,30 @@ impl WorkspaceView {
     }
 
     /// Admit a browser paste only from this composer's focused editor.
+    pub(super) fn recover_stale_attachment(&self, frame: &Value) {
+        let origin = &frame["draftOrigin"];
+        if frame["attachment"]["path"]
+            .as_str()
+            .is_some_and(|path| !path.is_empty())
+            && frame["attachment"]["error"].is_null()
+            && origin["deviceId"].is_string()
+            && origin["draftKey"].is_string()
+            && origin["text"].is_string()
+        {
+            let _ = self
+                .requests
+                .unbounded_send(json!({"ui":"recoverDraftAttachment",
+                "draftOrigin":origin,"attachment":frame["attachment"]}));
+        }
+    }
+
+    pub(super) fn upload_draft_origin(&self, cx: &App) -> Value {
+        json!({"deviceId":self.device_id,"profileScope":self.runtime_profile_id,
+            "draftKey":self.draft_key(),"text":self.input.read(cx).value(cx),
+            "attachments":self.attachments,"chatId":self.selected.as_ref().and_then(|chat| chat["id"].as_str()),
+            "hostId":self.draft_host(),"generation":self.composer_generation,"epoch":self.connection_epoch})
+    }
+
     pub fn paste_attachments(
         &mut self,
         ticket: u64,
@@ -294,14 +318,14 @@ impl WorkspaceView {
         }
         self.requests
             .unbounded_send(json!({"ui":"pasteAttachments","ticket":ticket,
-            "generation":self.composer_generation,"epoch":self.connection_epoch}))
+            "generation":self.composer_generation,"epoch":self.connection_epoch,"profileBinding":self.runtime_profile_binding,"draftOrigin":self.upload_draft_origin(cx)}))
             .is_ok()
     }
 
-    pub(super) fn pick_attachments(&mut self) {
+    pub(super) fn pick_attachments(&mut self, cx: &App) {
         let _ = self
             .requests
-            .unbounded_send(json!({"ui":"pickAttachments","generation":self.composer_generation,"epoch":self.connection_epoch}));
+            .unbounded_send(json!({"ui":"pickAttachments","generation":self.composer_generation,"epoch":self.connection_epoch,"profileBinding":self.runtime_profile_binding,"draftOrigin":self.upload_draft_origin(cx)}));
     }
 }
 

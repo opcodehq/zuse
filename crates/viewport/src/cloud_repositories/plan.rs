@@ -1,4 +1,4 @@
-//! The account's Cloud plan as onboarding and the Machine page show it: the
+//! The account's Cloud plan as Overview and the Machine page show it: the
 //! plan name, whether it is the first-week trial, and machine minutes. Read
 //! from the billing summary's plan (the same numbers Billing shows); never
 //! names a provider.
@@ -56,7 +56,7 @@ fn tier_for_offer(offer: &str) -> Option<(Tier, bool)> {
     match offer {
         plans::CLOUD_MAX_OFFER => Some((Tier::CloudMax, false)),
         plans::CLOUD_TRIAL_OFFER => Some((Tier::Cloud, true)),
-        plans::CLOUD_OFFER | plans::LEGACY_OFFER => Some((Tier::Cloud, false)),
+        plans::CLOUD_OFFER => Some((Tier::Cloud, false)),
         _ => None,
     }
 }

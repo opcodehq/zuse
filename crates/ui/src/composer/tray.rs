@@ -127,11 +127,18 @@ pub(crate) fn latest_transcript_error(entries: &[SessionMessageEntry]) -> Option
         return None;
     }
     last.parts.iter().rev().find_map(|part| match part {
-        MessagePart::Error { id, message } if !message.trim().is_empty() => {
-            Some((format!("{}#{id}", last.id), message.trim().to_string()))
-        }
+        MessagePart::Error { id, message } if !message.trim().is_empty() => Some((
+            format!("{}#{id}", last.id),
+            provider_error_message(last, message).trim().to_string(),
+        )),
         _ => None,
     })
+}
+
+pub(crate) fn provider_error_message<'a>(entry: &SessionMessageEntry, message: &'a str) -> &'a str {
+    if message == "The agent refused to continue." && entry.parts.iter().any(|part| {
+        matches!(part, MessagePart::Text { text, .. } if zuse_protocol::usage_limit::UsageLimitNotice::parse(text, entry.created_at).is_some())
+    }) { "Limit reached" } else { message }
 }
 
 /// The prompt a Retry sends again: the text of the last user entry.
@@ -183,7 +190,7 @@ fn proxy_error_copy(kind: ProviderErrorKind, message: &str) -> Option<(String, &
 
 fn provider_error_copy(kind: ProviderErrorKind) -> &'static str {
     match kind {
-        ProviderErrorKind::UsageLimit => "Usage limit reached",
+        ProviderErrorKind::UsageLimit => "Limit reached",
         ProviderErrorKind::Reconnecting => "Reconnecting",
         ProviderErrorKind::SignIn => "Sign-in expired",
         ProviderErrorKind::Generic => "Run failed",
@@ -743,10 +750,31 @@ pub(crate) struct TrayState {
     annotations: AnnotationPreview,
     login: Option<TrayLogin>,
     login_attempts: u64,
+    usage_recovery: Option<UsageRecovery>,
     /// Chats whose Background work row is expanded.
     pub(super) background_open: std::collections::HashSet<String>,
     /// Background processes with a stop request on its way.
     pub(super) background_stops: std::collections::HashSet<String>,
+}
+
+#[derive(Default, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UsageResumeStatus {
+    pending: Option<UsagePending>,
+}
+#[derive(PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UsagePending {
+    resets_at: Option<i64>,
+    enabled: bool,
+}
+struct UsageRecovery {
+    key: String,
+    status: UsageResumeStatus,
+    busy: bool,
+    revision: u64,
+    error: Option<String>,
+    _task: Task<()>,
 }
 
 #[derive(Default)]
@@ -837,6 +865,7 @@ impl Composer {
                 .into_iter()
                 .map(TrayRow::Pill),
         );
+        rows.extend(self.held_send_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(self.connection_row(cx).map(TrayRow::Pill));
         rows.extend(self.attachment_limit_row(cx).map(TrayRow::Pill));
         rows.extend(self.cloud_refused_row(&theme, cx).map(TrayRow::Pill));
@@ -1059,9 +1088,24 @@ impl Composer {
         )
     }
 
+    /// A message held for an offline computer: it sends when the computer is
+    /// back, and Cancel leaves it as a draft.
+    fn held_send_row(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<TrayPill> {
+        self.pending_held_send(cx)?;
+        let name = offline_computer_name(self.state.read(cx));
+        Some(
+            TrayPill::new("tray-held-send", held_send_note(&name))
+                .glyph(icons::WIFI_OFF)
+                .action(
+                    tray_text_action("tray-held-send-cancel", "Cancel", None, theme)
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel_held_send(cx))),
+                ),
+        )
+    }
+
     /// "No connection" while offline; a quiet reconnecting row while only the
     /// selected target's delivery path is degraded (sends will queue).
-    fn connection_row(&self, cx: &App) -> Option<TrayPill> {
+    pub(super) fn connection_row(&self, cx: &App) -> Option<TrayPill> {
         use zuse_protocol::ConnectivityState as S;
         let state = self.state.read(cx);
         if state.connectivity.state == S::Offline {
@@ -1071,8 +1115,18 @@ impl Composer {
                     .subtitle("Cloud and remote computers reconnect when you're back online."),
             );
         }
+        // A cloud chat says its computer can't be reached in its own strip
+        // above the composer, with Reconnect. A second offline row here
+        // would only repeat it.
+        if self.native_cloud_target().is_some() {
+            return None;
+        }
         // A remote computer this workspace can't reach: its cached chats stay
         // readable, and Retry tries it once more. Nothing retries on its own.
+        // A held message's row already says the computer is away.
+        if state.computer_offline() && self.pending_held_send(cx).is_some() {
+            return None;
+        }
         if state.computer_offline() {
             let theme = Theme::of(cx);
             let action = if state.connecting_now() {
@@ -1082,17 +1136,26 @@ impl Composer {
                     .child("Connecting…")
                     .into_any_element()
             } else {
-                let target = self.state.clone();
+                // Weak: a built row can outlive its frame (elements live in
+                // an arena until the next draw), and must not keep the
+                // computer's state alive.
+                let target = self.state.downgrade();
                 tray_text_action("tray-device-offline-retry", "Retry", None, theme)
                     .on_click(move |_, _, cx| {
-                        crate::state::AppState::retry_computer(target.clone(), cx)
+                        if let Some(target) = target.upgrade() {
+                            crate::state::AppState::retry_computer(target, cx)
+                        }
                     })
                     .into_any_element()
             };
             let pill = match state.computer_refusal() {
                 Some(reason) => TrayPill::new("tray-device-offline", "Couldn't connect")
                     .subtitle(reason.to_owned()),
-                None => TrayPill::new("tray-device-offline", "Device offline"),
+                None => TrayPill::new(
+                    "tray-device-offline",
+                    crate::computers::run_on::offline_note(&offline_computer_name(state)),
+                )
+                .subtitle(crate::computers::run_on::KEEPS_DRAFT),
             };
             return Some(pill.glyph(icons::WIFI_OFF).action(action));
         }
@@ -1870,8 +1933,113 @@ impl Composer {
 
     // ---- provider sign-in and errors ----
 
-    /// The sign-in row (lost credentials, or a sign-in in flight) and the
-    /// error row (a failed send, else the error that ended the last turn).
+    fn watch_usage_recovery(&mut self, chat: &str, key: &str, cx: &mut Context<Self>) {
+        if self
+            .tray
+            .usage_recovery
+            .as_ref()
+            .is_some_and(|r| r.key == key)
+        {
+            return;
+        }
+        let Some(engine) = self.state.read(cx).engine().cloned() else {
+            return;
+        };
+        let target = self.login_target(cx);
+        let params = login_params(&target, serde_json::json!({"chatId": chat}));
+        let key = key.to_owned();
+        let watch_key = key.clone();
+        let watched_chat = chat.to_owned();
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(revision) = this.update(cx, |this, cx| {
+                    if this.state.read(cx).selected_chat.as_deref() != Some(watched_chat.as_str()) {
+                        this.tray.usage_recovery = None;
+                        return None;
+                    }
+                    this.tray
+                        .usage_recovery
+                        .as_ref()
+                        .filter(|r| r.key == watch_key && !r.busy)
+                        .map(|r| r.revision)
+                }) else {
+                    return;
+                };
+                if let Some(revision) = revision
+                    && let Ok(status) = engine
+                        .client()
+                        .call_as::<UsageResumeStatus>(methods::GET_USAGE_RESUME, params.clone())
+                        .await
+                {
+                    this.update(cx, |this, cx| {
+                        let Some(r) =
+                            this.tray.usage_recovery.as_mut().filter(|r| {
+                                r.key == watch_key && r.revision == revision && !r.busy
+                            })
+                        else {
+                            return;
+                        };
+                        if r.status != status {
+                            r.status = status;
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                }
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+            }
+        });
+        self.tray.usage_recovery = Some(UsageRecovery {
+            key,
+            status: Default::default(),
+            busy: false,
+            revision: 0,
+            error: None,
+            _task: task,
+        });
+    }
+
+    fn change_usage_recovery(&mut self, chat: &str, enabled: Option<bool>, cx: &mut Context<Self>) {
+        let Some(engine) = self.state.read(cx).engine().cloned() else {
+            return;
+        };
+        let target = self.login_target(cx);
+        let Some(r) = self.tray.usage_recovery.as_mut().filter(|r| !r.busy) else {
+            return;
+        };
+        r.busy = true;
+        r.revision = r.revision.wrapping_add(1);
+        r.error = None;
+        let key = r.key.clone();
+        let mut params = login_params(&target, serde_json::json!({"chatId": chat}));
+        let method = if let Some(enabled) = enabled {
+            params["enabled"] = enabled.into();
+            methods::SET_USAGE_RESUME
+        } else {
+            methods::RESUME_USAGE_LIMIT
+        };
+        cx.spawn(async move |this, cx| {
+            let result = engine
+                .client()
+                .call_as::<UsageResumeStatus>(method, params)
+                .await;
+            this.update(cx, |this, cx| {
+                if let Some(r) = this.tray.usage_recovery.as_mut().filter(|r| r.key == key) {
+                    r.busy = false;
+                    match result {
+                        Ok(status) => r.status = status,
+                        Err(error) => r.error = Some(error.to_string()),
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The sign-in row and the last turn's recovery actions.
     fn provider_rows(
         &mut self,
         theme: &Theme,
@@ -1994,6 +2162,11 @@ impl Composer {
         let kind = error
             .as_ref()
             .map(|(_, message)| classify_provider_error(message));
+        if kind == Some(ProviderErrorKind::UsageLimit) {
+            self.watch_usage_recovery(&chat, &error.as_ref().unwrap().0, cx);
+        } else {
+            self.tray.usage_recovery = None;
+        }
         let can_sign_in = harness.is_some_and(crate::settings::accounts::signs_in);
         let signed_in = error
             .as_ref()
@@ -2017,8 +2190,45 @@ impl Composer {
             self.staged().len() + self.staged_appshots().len(),
             self.staged_note_count(cx),
         );
-        if let Some(prompt) =
-            entries_prompt.filter(|_| draft_empty && kind != ProviderErrorKind::Reconnecting)
+        let pending = self
+            .tray
+            .usage_recovery
+            .as_ref()
+            .and_then(|r| r.status.pending.as_ref());
+        let reset_at = pending.and_then(|p| p.resets_at);
+        let auto_resume = pending.is_some_and(|p| p.enabled);
+        let has_pending = pending.is_some();
+        if kind == ProviderErrorKind::UsageLimit && has_pending {
+            let resume_chat = chat.clone();
+            actions.push(
+                tray_text_action("tray-limit-resume", "Resume now", None, theme)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.change_usage_recovery(&resume_chat, None, cx)
+                    }))
+                    .into_any_element(),
+            );
+            if reset_at.is_some() {
+                let schedule_chat = chat.clone();
+                actions.push(
+                    tray_text_action(
+                        "tray-limit-schedule",
+                        if auto_resume {
+                            "Cancel auto-resume"
+                        } else {
+                            "Auto-resume"
+                        },
+                        None,
+                        theme,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.change_usage_recovery(&schedule_chat, Some(!auto_resume), cx)
+                    }))
+                    .into_any_element(),
+                );
+            }
+        }
+        if let Some(prompt) = entries_prompt
+            .filter(|_| draft_empty && kind != ProviderErrorKind::Reconnecting && !has_pending)
         {
             let retry_chat = chat.clone();
             let retry_id = error_id.clone();
@@ -2075,6 +2285,26 @@ impl Composer {
                 provider_error_copy(kind).into(),
                 first_line(&message).to_string(),
             )
+        };
+        let subtitle = if kind == ProviderErrorKind::UsageLimit {
+            self.tray
+                .usage_recovery
+                .as_ref()
+                .and_then(|r| r.error.clone())
+                .unwrap_or_else(|| {
+                    reset_at
+                        .and_then(chrono::DateTime::from_timestamp_millis)
+                        .map(|at| {
+                            format!(
+                                "{} at {}",
+                                if auto_resume { "Resuming" } else { "Resets" },
+                                at.with_timezone(&chrono::Local).format("%b %-d, %-I:%M %p")
+                            )
+                        })
+                        .unwrap_or_else(|| "Resume when your limit resets.".into())
+                })
+        } else {
+            subtitle
         };
         let pill = self.error_pill(
             "tray-provider-error",
@@ -2201,8 +2431,9 @@ impl Composer {
             return false;
         };
         let target = self.login_target(cx);
+        let owner = self.state.read(cx).cloud_user_id().map(str::to_owned);
         cx.try_global::<crate::settings::accounts::AccountsSnapshotCache>()
-            .and_then(|cache| cache.0.get(&target))
+            .and_then(|cache| cache.0.get(&(target, owner)))
             .is_some_and(|snapshot| {
                 crate::settings::accounts::provider_accounts(snapshot, harness).len() > 1
             })
@@ -2509,6 +2740,7 @@ impl Composer {
                 };
                 match result {
                     Ok(_) => {
+                        crate::pickers::agent_accounts_changed(cx);
                         if let Some(login) = this.tray.login.take()
                             && let Some(error_id) = login.error_id
                         {
@@ -2547,6 +2779,7 @@ impl Composer {
         let finished = match result {
             Ok(poll) => match poll.status {
                 AgentLoginStatus::Done => {
+                    crate::pickers::agent_accounts_changed(cx);
                     // Signed in: the auth failure is resolved, so the chat
                     // carries on without waiting for another send.
                     if let Some(login) = self.tray.login.take()
@@ -2984,6 +3217,7 @@ impl Composer {
                 diff: None,
                 output_ref: None,
                 output_bytes: None,
+                computer_label: None,
                 diff_ref: None,
                 diff_stats: None,
                 subagent_ref: None,
@@ -3080,9 +3314,43 @@ impl Composer {
     }
 }
 
+/// The row under a message held for an offline computer.
+pub(crate) fn held_send_note(computer: &str) -> String {
+    format!(
+        "Sends when {} is back",
+        crate::computers::run_on::mid_sentence(computer)
+    )
+}
+
+/// What an offline computer's tray row calls it: its own device name.
+pub(crate) fn offline_computer_name(state: &crate::state::AppState) -> String {
+    state
+        .local_device_id
+        .as_deref()
+        .and_then(|device| state.device_name(device))
+        .unwrap_or("This computer")
+        .to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A computer offline since launch never sent its device list: the tray
+    /// names it by its label, never as this computer.
+    #[test]
+    fn an_offline_computer_is_named_by_its_label() {
+        let mut state = crate::state::AppState::new();
+        state.local_device_id = Some("studio".into());
+        state.computer_label = Some("Studio".into());
+        assert_eq!(offline_computer_name(&state), "Studio");
+        assert_eq!(
+            held_send_note(&offline_computer_name(&state)),
+            "Sends when Studio is back"
+        );
+        state.computer_label = None;
+        assert_eq!(offline_computer_name(&state), "This computer");
+    }
 
     #[gpui::test]
     fn an_account_sign_in_never_resumes_a_chat_its_proxy_refused(cx: &mut gpui::TestAppContext) {
@@ -3136,6 +3404,91 @@ mod tests {
                 })
                 .unwrap();
         }
+    }
+
+    #[gpui::test]
+    fn usage_recovery_schedules_once_and_keeps_the_engine_reply(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        let (_dir, handle) = super::super::tests::composer_focus_window(cx);
+        let (out, mut requests) = tokio::sync::mpsc::channel::<String>(64);
+        let (replies, inbound) = tokio::sync::mpsc::channel::<String>(64);
+        handle
+            .update(cx, |composer, _, cx| {
+                composer.state.update(cx, |state, _| {
+                    state.set_test_engine(crate::state::EngineHandle::from_test_client(
+                        zuse_rpc::RpcClient::new(out, inbound),
+                    ));
+                    state.selected_chat = Some("limited".into());
+                    state.transcript = vec![entry(
+                        "reply",
+                        MessageRole::Assistant,
+                        vec![error("Limit reached")],
+                    )];
+                });
+                composer.watch_usage_recovery("limited", "reply#e", cx);
+                composer.change_usage_recovery("limited", Some(true), cx);
+                composer.change_usage_recovery("limited", Some(true), cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let mut sets = Vec::new();
+        while let Ok(frame) = requests.try_recv() {
+            let frame: zuse_rpc::ClientFrame = serde_json::from_str(&frame).unwrap();
+            if frame.method.as_deref() == Some(methods::SET_USAGE_RESUME) {
+                sets.push(frame);
+            }
+        }
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].params["chatId"], "limited");
+        assert_eq!(sets[0].params["enabled"], true);
+        replies.try_send(serde_json::json!({"id": sets[0].id, "ok": {"enabled": false, "pending": {"enabled": true, "resetsAt": 9000}}}).to_string()).unwrap();
+        runtime.block_on(async {
+            tokio::task::yield_now().await;
+        });
+        cx.run_until_parked();
+        handle
+            .read_with(cx, |composer, _| {
+                let recovery = composer.tray.usage_recovery.as_ref().unwrap();
+                assert!(!recovery.busy);
+                assert!(recovery.status.pending.as_ref().unwrap().enabled);
+                assert_eq!(
+                    recovery.status.pending.as_ref().unwrap().resets_at,
+                    Some(9000)
+                );
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn quota_refusal_is_presented_as_a_limit_without_hiding_real_refusals() {
+        let notice = "Usage Limit Reached\nYou have reached your current quota for this period. Your limit will reset in 2 hours, 31 minutes.";
+        let limited = entry(
+            "limited",
+            MessageRole::Assistant,
+            vec![text(notice), error("The agent refused to continue.")],
+        );
+        let (_, message) = latest_transcript_error(&[limited]).unwrap();
+        assert_eq!(message, "Limit reached");
+        assert_eq!(
+            classify_provider_error(&message),
+            ProviderErrorKind::UsageLimit
+        );
+        let refusal = entry(
+            "refusal",
+            MessageRole::Assistant,
+            vec![
+                text("I cannot do that."),
+                error("The agent refused to continue."),
+            ],
+        );
+        assert_eq!(
+            latest_transcript_error(&[refusal]).unwrap().1,
+            "The agent refused to continue."
+        );
     }
 
     fn entry(id: &str, role: MessageRole, parts: Vec<MessagePart>) -> SessionMessageEntry {

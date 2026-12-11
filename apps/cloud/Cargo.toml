@@ -10,6 +10,7 @@ name = "zuse-cloud-api"
 path = "src/main.rs"
 
 [features]
+local-acceptance = ["zuse-cloud/local-acceptance"]
 hosted-browser = ["zuse-cloud/hosted-browser"]
 
 [dependencies]

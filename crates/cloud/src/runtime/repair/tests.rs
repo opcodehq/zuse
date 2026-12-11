@@ -39,7 +39,6 @@ fn runtime_repair_attention_holds_new_leases_until_explicit_resolution() {
         "starting",
         "waiting-for-runtime",
         "attention-required",
-        "failed",
     ] {
         assert!(leases_blocked(
             &json!({"request_config":{"rustRuntimeRepair":{"phase":phase}}})
@@ -49,6 +48,49 @@ fn runtime_repair_attention_holds_new_leases_until_explicit_resolution() {
         &json!({"request_config":{"rustRuntimeRepair":{"phase":"ready"}}})
     ));
     assert!(!leases_blocked(&json!({"request_config":{}})));
+}
+/// REGRESSION GUARD (2026-12-10): a repair whose runtime never came back
+/// errored every attempt until its job died, stuck in `waiting-for-runtime`,
+/// and refused Restart, Recreate and Resolve forever. It now gives up as
+/// `failed`, which holds nothing.
+#[test]
+fn a_repair_past_its_readiness_window_gives_up_and_releases_the_computer() {
+    let start = 1_000_000;
+    let op = |phase: &str| json!({"phase":phase,"run_started_at":start});
+    for phase in [
+        "quiescing",
+        "stopping",
+        "stopped",
+        "starting",
+        "waiting-for-runtime",
+    ] {
+        assert!(
+            !worker::readiness_timed_out(&op(phase), start + worker::READINESS_WINDOW_MS).unwrap()
+        );
+        assert!(
+            worker::readiness_timed_out(&op(phase), start + worker::READINESS_WINDOW_MS + 1)
+                .unwrap()
+        );
+    }
+    // Settled repairs never time out again.
+    for phase in ["ready", "attention-required", "failed"] {
+        assert!(
+            !worker::readiness_timed_out(&op(phase), start + 10 * worker::READINESS_WINDOW_MS)
+                .unwrap()
+        );
+    }
+    let failed = json!({"request_config":{"rustRuntimeRepair":{"phase":"failed","errorCode":worker::READINESS_TIMEOUT}}});
+    assert!(
+        !leases_blocked(&failed),
+        "Wake, Restart and Recreate are allowed again"
+    );
+    assert!(!restarting(&failed));
+    let summary = &workspace_metadata(
+        &json!({"request_config":{"rustRuntimeRepair":{"operationId":uuid::Uuid::new_v4().to_string(),"phase":"failed","errorCode":worker::READINESS_TIMEOUT}}}),
+    )["runtimeRepair"];
+    assert_eq!(summary["state"], "failed");
+    assert_eq!(summary["requiresAttention"], true);
+    assert_eq!(summary["errorCode"], worker::READINESS_TIMEOUT);
 }
 
 use crate::{access::Scope, auth::Principal, crypto::MasterKey, tickets::TicketSigner};
@@ -790,9 +832,10 @@ async fn run_repair_fixture(real: bool, stage: &str) {
         bridge.lock().await.verify_and_close().await;
     }
     // Delayed repair is an execution operation: current membership is required
-    // for both the immutable task author and the actor requesting repair.
+    // for both the immutable task author and the actor requesting repair. Admins
+    // have no implicit chat access, so the repairing admin holds an edit share.
     sqlx::raw_sql("CREATE TABLE api_github_enrollments(organization_id text,account_id text,installation_id bigint,data jsonb);CREATE TABLE api_github_join_policies(organization_id text,installation_id bigint,data jsonb)").execute(&pool).await.unwrap();
-    sqlx::query("UPDATE api_cloud_workspaces SET account_id='organization:repair-team',desired_state='paused',request_config=(request_config-'managedCandidateSha256'-'managedCandidateArtifactId'-'managedBaseReadiness')||$1 WHERE workspace_id='ws-bob'").bind(json!({"rustActorId":"creator","rustOrganizationExecutionVersion":1,"providerAuthMode":"broker-v1","managedReleaseId":"release","agentConnectionId":"connection","agentConnectionOwnerId":"creator","sharingPolicy":{"audience":"private","permission":"view","creatorSubject":"creator","creatorMembershipId":"membership-creator","grants":[]},"rustRuntimeRepair":{"operationId":operation,"phase":"stopping","updatedAt":now+10000}})).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE api_cloud_workspaces SET account_id='organization:repair-team',desired_state='paused',request_config=(request_config-'managedCandidateSha256'-'managedCandidateArtifactId'-'managedBaseReadiness')||$1 WHERE workspace_id='ws-bob'").bind(json!({"rustActorId":"creator","rustOrganizationExecutionVersion":1,"providerAuthMode":"broker-v1","managedReleaseId":"release","agentConnectionId":"connection","agentConnectionOwnerId":"creator","sharingPolicy":{"audience":"private","permission":"view","creatorSubject":"creator","creatorMembershipId":"membership-creator","grants":[{"membershipId":"membership-user-bob","permission":"edit"}]},"rustRuntimeRepair":{"operationId":operation,"phase":"stopping","updatedAt":now+10000}})).execute(&pool).await.unwrap();
     sqlx::query("UPDATE zuse_rust_runtime_repairs SET phase='stopping' WHERE operation_id=$1")
         .bind(operation)
         .execute(&pool)
@@ -1071,6 +1114,9 @@ async fn assert_real_authority_withdrawal(control: &RuntimeControl, now: i64) {
 struct NoAllocationRpc;
 #[async_trait]
 impl super::super::allocation::AllocationProvider for NoAllocationRpc {
+    fn provider_id(&self) -> &'static str {
+        "boxd"
+    }
     async fn find(&self, _: &str) -> Result<Option<Machine>, ProviderError> {
         panic!("held original allocation must not inspect/find a provider resource")
     }

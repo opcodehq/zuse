@@ -8,9 +8,10 @@ import { navigate, openChat, setView, view } from "@/core/view";
 import { openPanel } from "@/features/workspace/store";
 import { filePreviewUrl } from "@/ui/imageUrl";
 import { createEffect, createRoot } from "solid-js";
+import { deleteAttachments, loadAttachments, pruneAttachments, type StoredAttachment } from "./attachmentStore";
 import { catalog, chatConfig, draftSpace, resolve, selectedChat, setCatalog, targetDeviceId } from "./catalog";
 import { canonicalText, workspaceCommandFor, type WorkspaceCommand } from "./completion";
-import { addAttachment, attachmentsFor, clearDraft, clearFailure, composer, draftFor, fail, restoreAttachments, setComposer, setDraft, snapshotDraft, takeAttachments, updateAttachment, type Attachment, type Draft, } from "./drafts";
+import { addAttachment, attachmentsFor, removeAttachment, clearDraft, clearFailure, composer, draftFor, fail, restoreAttachments, setComposer, setDraft, snapshotDraft, takeAttachments, updateAttachment, type Attachment, type Draft, } from "./drafts";
 
 export const MAX_ATTACHMENT = 32 * 1024 * 1024;
 const CHUNK = 45_000;
@@ -61,21 +62,49 @@ async function upload(file: File, uploadId: string, targetDeviceId?: string | nu
 
 /** Stage files from the picker, a paste or a drop. Bytes land on the connected engine right away. */
 export function stageFiles(files: File[], key = draftKey()) {
-  for (const file of files) {
-    const id = uuid();
-    const image = file.type.startsWith("image/");
-    const row: Attachment = { id, name: file.name || (image ? "image.png" : "file"), mime: file.type, size: file.size, file, preview: filePreviewUrl(file) };
-    if (file.size > MAX_ATTACHMENT) row.error = "Attachments must be 32 MB or smaller.";
-    addAttachment(key, row);
-    if (row.error) continue;
-    const uploadId = uuid().replace(/-/g, "");
-    updateAttachment(key, id, { uploadId });
-    upload(new File([file], row.name, { type: file.type }), uploadId).then(
-      (path) => updateAttachment(key, id, { path }),
-      (error) => updateAttachment(key, id, { error: errorText(error) || "Couldn't upload the attachment." }),
-    );
+  // Each new file is a good time to drop the stored files that have expired.
+  void pruneAttachments();
+  for (const file of files) stageFile(file, key);
+}
+
+/** `restored` is the stored record of a file that comes back after a reload; it keeps its id and time. */
+function stageFile(file: File, key: string, restored?: StoredAttachment, onEngine = false) {
+  const id = restored?.id ?? uuid();
+  const image = file.type.startsWith("image/");
+  const row: Attachment = { id, name: file.name || (image ? "image.png" : "file"), mime: file.type, size: file.size, file, preview: filePreviewUrl(file), savedAt: restored?.savedAt };
+  if (file.size > MAX_ATTACHMENT) row.error = "Attachments must be 32 MB or smaller.";
+  // The engine still holds the bytes, so the file is ready at once.
+  if (onEngine) Object.assign(row, { uploadId: restored!.uploadId, path: restored!.path });
+  addAttachment(key, row);
+  if (row.error || onEngine) return;
+  const uploadId = uuid().replace(/-/g, "");
+  updateAttachment(key, id, { uploadId });
+  upload(new File([file], row.name, { type: file.type }), uploadId).then(
+    (path) => updateAttachment(key, id, { uploadId, path }),
+    (error) => updateAttachment(key, id, { error: errorText(error) || "Couldn't upload the attachment." }),
+  );
+}
+
+/** A committed upload stays on the engine, but the file can be gone: check before the page trusts it. */
+const onEngine = (record: StoredAttachment) =>
+  record.path && record.uploadId
+    ? rpc.call(M.READ_ATTACHMENT_CHUNK, { path: record.path, metadataOnly: true }).then(() => true, () => false)
+    : Promise.resolve(false);
+
+/** After a reload, bring back the files that were attached and not sent. Each one returns to its own chat. */
+async function restoreStaged() {
+  await pruneAttachments();
+  for (const record of await loadAttachments()) {
+    // The chat was deleted while this page was closed.
+    if (record.key && !state.chats[record.key]) { void deleteAttachments(record.key); continue; }
+    if (attachmentsFor(record.key).some((a) => a.id === record.id)) continue;
+    stageFile(new File([record.file], record.name, { type: record.mime }), record.key, record, await onEngine(record));
   }
 }
+
+// Once per page load, after the chat list is known: a stored file of a deleted chat is dropped, and a file the engine
+// lost is uploaded again. A tab that opens later restores its own copy, and each tab sends its own.
+let restoreStarted = false;
 
 const IMAGE = /\.(png|jpe?g|gif|webp|svg|bmp|tiff?)$/i;
 function withAttachments(text: string, paths: string[]) {
@@ -238,6 +267,15 @@ async function run(key: string, draft: Draft) {
 }
 
 createRoot(() => {
+  createEffect(() => state.connection.kind === "connected" && state.workspaceSynced, (ready) => {
+    if (!ready || restoreStarted) return;
+    restoreStarted = true;
+    void restoreStaged();
+  });
+  // A chat deleted elsewhere takes its staged files with it. The open chat is handled below: it hands its files on.
+  createEffect(() => (state.workspaceSynced ? Object.keys(composer.attachments).filter((key) => key && !state.chats[key] && key !== view.selectedChatId) : []), (gone) => {
+    for (const key of gone) for (const row of attachmentsFor(key)) removeAttachment(key, row.id);
+  });
   // A stop request lasts until its run ends; the next run gets a fresh Stop key.
   createEffect(
     () => Object.entries(composer.interrupting).filter(([id, pending]) => pending && !runLive(id)).map(([id]) => id),

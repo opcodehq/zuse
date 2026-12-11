@@ -5,7 +5,7 @@ use zuse_protocol::{
     DeleteWorkspaceEntryRequest, MoveWorkspaceEntryRequest, WorkspaceMutationOutcome,
 };
 
-impl Shell {
+impl ChatSurface {
     pub(super) fn start_file_mutation(
         &mut self,
         source: Entity<FilesSurface>,
@@ -41,16 +41,17 @@ impl Shell {
         if !source.read(cx).accepts_origin(&intent.origin, cx) {
             return;
         }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(engine) = self.source().read(cx).engine().cloned() else {
             source.update(cx, |files, cx| {
                 files.report_mutation_error("Workspace service is unavailable".into(), cx)
             });
             return;
         };
         let surfaces = self
+            .chat
             .files
             .values()
-            .chain(self.file_surfaces.values())
+            .chain(self.chat.file_surfaces.values())
             .filter(|surface| surface.read(cx).shares_workspace(&intent.origin))
             .cloned()
             .collect::<Vec<_>>();
@@ -119,7 +120,7 @@ impl Shell {
                 }
                 let owner_active = shell
                     .update(cx, |shell, cx| {
-                        matches!(shell.route, Route::Chat)
+                        matches!(shell.chrome.route, Route::Chat)
                             && intent.origin.context.target.chat_id.as_deref()
                                 == Some(shell.panel_key(cx).as_str())
                     })

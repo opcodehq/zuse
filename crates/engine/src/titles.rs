@@ -142,14 +142,21 @@ impl TitleGenerator {
             return Ok(()); // already named
         }
 
-        let reply = match self.run_title_model(harness_id, turn).await {
-            Some(reply) => reply,
-            // A completed turn still names the chat from its request.
-            None if fallback => NamingReply {
-                title: first_words(&turn.prompt),
+        let reply = if let Some(direct) = direct_title_from_prompt(&turn.prompt) {
+            NamingReply {
+                title: direct,
                 branch: String::new(),
-            },
-            None => return Ok(()),
+            }
+        } else {
+            match self.run_title_model(harness_id, turn).await {
+                Some(reply) => reply,
+                // A completed turn still names the chat from its request.
+                None if fallback => NamingReply {
+                    title: first_words(&turn.prompt),
+                    branch: String::new(),
+                },
+                None => return Ok(()),
+            }
         };
         let title = reply.title;
         if !usable_automatic_title(&title) {
@@ -294,6 +301,9 @@ impl TitleGenerator {
                         attempt = attempt + 1,
                         "automatic chat title reply was not a naming object"
                     );
+                    // The model answered cleanly without JSON (e.g. quota text
+                    // or a fixed reply): retrying immediately just burns tokens.
+                    return None;
                 }
                 Err(err) => {
                     tracing::warn!(attempt = attempt + 1, error = %err,
@@ -452,6 +462,28 @@ async fn collect_text(
     }
 }
 
+/// Short, single-line prompts with no code blocks, URLs, or file paths are
+/// already concise session titles: avoid spawning a throwaway LLM subprocess
+/// just to summarize `"hi"` or `"check status"`.
+fn direct_title_from_prompt(prompt: &str) -> Option<String> {
+    let display = zuse_protocol::file_mentions::mention_display_text(prompt);
+    let trimmed = display.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('\n')
+        || trimmed.contains("```")
+        || trimmed.contains('/')
+        || trimmed.contains("://")
+    {
+        return None;
+    }
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    if words.is_empty() || words.len() > 4 {
+        return None;
+    }
+    let candidate = clean_title(&words.join(" "));
+    (candidate.chars().count() <= 32 && usable_automatic_title(&candidate)).then_some(candidate)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -473,5 +505,28 @@ mod tests {
             !usable_automatic_title(&first_words("k")),
             "fallback cannot reintroduce k"
         );
+    }
+
+    #[test]
+    fn direct_title_skips_llm_for_short_plain_prompts_only() {
+        assert_eq!(direct_title_from_prompt("hi").as_deref(), Some("hi"));
+        assert_eq!(
+            direct_title_from_prompt("  hey there  ").as_deref(),
+            Some("hey there")
+        );
+        assert_eq!(
+            direct_title_from_prompt("fix login bug").as_deref(),
+            Some("fix login bug")
+        );
+        assert_eq!(direct_title_from_prompt("k"), None);
+        assert_eq!(direct_title_from_prompt("fix src/auth.rs"), None);
+        assert_eq!(
+            direct_title_from_prompt(
+                "Please refactor the authentication middleware to support refresh tokens"
+            ),
+            None
+        );
+        assert_eq!(direct_title_from_prompt("line one\nline two"), None);
+        assert_eq!(direct_title_from_prompt("check ```code```"), None);
     }
 }

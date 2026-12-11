@@ -95,11 +95,8 @@ impl InitialRuntimeBootstrap {
         pins
     }
     pub fn valid(&self, provider: ProviderId) -> bool {
-        matches!(
-            (provider, self.mode.as_str()),
-            (ProviderId::Boxd, "stopped-memory-snapshot-v1")
-                | (ProviderId::Boat, "post-hydration-first-start-v1")
-        ) && self.version == 1
+        crate::providers::manifest::manifest(provider).initial_bootstrap == Some(self.mode.as_str())
+            && self.version == 1
             && self.pins().valid()
     }
     /// Base registration only: the installed manifest is base sanitation
@@ -165,18 +162,14 @@ fn identifier(v: &str, max: usize) -> bool {
 }
 /// The verified fixed-path loader every fresh boot helper call runs through.
 pub const LOADER: &str = include_str!("../../../../infra/cloud/managed-base-fresh-boot-loader.py");
-/// Runs before the loader on Boat: waits for the lazy restore's disk swap and
-/// restarts a supervisor whose lock was taken before it.
-pub const BOAT_SETTLE: &str = include_str!("../../../../infra/cloud/boat-machine-settle.py");
-/// How long one provider command waits inside the computer for the swap
-/// before answering `machine_disk_settling`.
-pub const BOAT_SETTLE_WAIT_SECONDS: u32 = 15;
 impl Request {
     pub fn valid(&self) -> bool {
         self.version == 1
-            && matches!(self.provider, ProviderId::Boxd | ProviderId::Boat)
+            && crate::providers::manifest::manifest(self.provider)
+                .initial_bootstrap
+                .is_some()
             && (!matches!(self.purpose, Purpose::RetainedResume)
-                || self.provider == ProviderId::Boat)
+                || crate::providers::manifest::manifest(self.provider).guest_start())
             && self.generation > 0
             && identifier(&self.operation_id, 160)
             && identifier(&self.workspace_id, 180)
@@ -220,17 +213,15 @@ impl Request {
             quote(&self.image_pins.helper_sha256),
             quote(&body)
         );
-        if self.provider != ProviderId::Boat {
+        // The provider's own first-start step, if it has one, runs first.
+        let Some(prelude) = crate::providers::manifest::manifest(self.provider).bootstrap_prelude
+        else {
             return Ok(loader);
-        }
-        // Boat swaps its lazily restored task directories for the local disk
-        // shortly after create or a cold resume. The settle step waits that
-        // out and replaces a supervisor whose lock was taken before the swap;
-        // it prints nothing when settled, so the helper's receipt stays the
-        // only output.
+        };
         Ok(format!(
-            "sudo -n /usr/bin/python3 -I -B -c {} {BOAT_SETTLE_WAIT_SECONDS} && {loader}",
-            quote(BOAT_SETTLE)
+            "sudo -n /usr/bin/python3 -I -B -c {} {} && {loader}",
+            quote(prelude.script),
+            prelude.wait_seconds
         ))
     }
     /// The helper's request argument, exactly as [`Self::command`] passes it.
@@ -421,6 +412,41 @@ mod tests {
         // requires it to name the base's initial runtime, not the swapped one.
         let manifest_runtime = base.runtime_sha256.clone();
         assert_ne!(manifest_runtime, swapped);
+    }
+    #[test]
+    fn fresh_boot_command_runs_the_providers_prelude_first_and_only_where_declared() {
+        let quote = |v: &str| format!("'{}'", v.replace('\'', "'\\''"));
+        let loader = |request: &Request| {
+            format!(
+                "sudo -n /usr/bin/python3 -I -B -c {} {} {}",
+                quote(LOADER),
+                quote(&request.image_pins.helper_sha256),
+                quote(&request.encoded().unwrap())
+            )
+        };
+        // Boat: the settle step, waiting 15 seconds, then the loader.
+        let mut boat = request();
+        boat.provider = ProviderId::Boat;
+        let settle = include_str!("../../../../infra/cloud/boat-machine-settle.py");
+        assert_eq!(
+            boat.command().unwrap(),
+            format!(
+                "sudo -n /usr/bin/python3 -I -B -c {} 15 && {}",
+                quote(settle),
+                loader(&boat)
+            )
+        );
+        // Every other provider runs the loader alone.
+        let boxd = request();
+        assert_eq!(boxd.command().unwrap(), loader(&boxd));
+        for id in ProviderId::ALL {
+            assert_eq!(
+                crate::providers::manifest::manifest(id)
+                    .bootstrap_prelude
+                    .is_some(),
+                id == ProviderId::Boat
+            );
+        }
     }
     #[test]
     fn install_script_ships_the_contract_release_signing_key() {

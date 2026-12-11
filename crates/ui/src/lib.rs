@@ -21,6 +21,7 @@ pub mod arcade;
 mod asset_http;
 pub mod attachments;
 pub mod badges;
+pub mod bedtime;
 pub mod browser;
 pub(crate) mod card;
 pub mod change_requests;
@@ -28,9 +29,11 @@ pub mod changes;
 mod chat_configuration;
 pub(crate) mod chat_find;
 pub(crate) mod cloud_destination;
+pub(crate) mod computers;
 pub(crate) mod squircle;
 pub use zuse_engine::cloud_ssh;
 mod background_work;
+pub mod code_reviews;
 mod comment_ui;
 pub mod comments;
 pub mod composer;
@@ -228,7 +231,18 @@ pub fn run_app(config: UiConfig) {
         let data_dir = config.boot().data_dir.clone();
         let ui_settings = settings::UiSettings::load(&data_dir);
         settings::init(ui_settings.clone(), data_dir.clone(), cx);
-        let font_availability = typography::register_fonts(cx);
+        bedtime::init(data_dir.clone(), cx);
+        let needs_installed_fonts = matches!(
+            ui_settings.ui_font_family,
+            typography::UiFontFamily::Installed(_)
+        ) || matches!(
+            ui_settings.terminal_font_family,
+            typography::UiFontFamily::Installed(_)
+        ) || matches!(
+            ui_settings.code_font_family,
+            typography::UiFontFamily::Installed(_)
+        );
+        let font_availability = typography::register_fonts_for_startup(cx, needs_installed_fonts);
         // Typography first: theme installation reads the effective family, so
         // the first frame has the final font and palette without a flash.
         typography::init(
@@ -677,6 +691,14 @@ fn current_appshot_identity(cx: &mut App) -> shell::AppshotDeliveryIdentity {
         .map(|reopen| {
             let state = reopen.state.read(cx);
             shell::AppshotDeliveryIdentity {
+                profile_binding: state.engine().and_then(|engine| {
+                    engine
+                        .engine_info()
+                        .capabilities
+                        .iter()
+                        .find(|cap| cap.starts_with("workspace-runtime-binding:"))
+                        .cloned()
+                }),
                 account: state.cloud_user_id().map(str::to_owned),
                 organization: state.cloud_organization_id().map(str::to_owned),
                 canvas: None,

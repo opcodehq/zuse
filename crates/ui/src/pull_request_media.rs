@@ -695,26 +695,6 @@ fn compact_images(runs: &mut Vec<markdown::parser::InlineRun>) {
     });
 }
 
-pub(super) fn feedback_preview(body: &BlockTree) -> BlockTree {
-    use markdown::parser::Block;
-    let mut preview = BlockTree {
-        blocks: body.blocks.iter().take(2).cloned().collect(),
-    };
-    for block in &mut preview.blocks {
-        match &mut std::sync::Arc::make_mut(block).block {
-            Block::Paragraph { runs } | Block::Heading { runs, .. } => compact_images(runs),
-            Block::Table { header, rows, .. } => {
-                rows.truncate(2);
-                for cell in header.iter_mut().chain(rows.iter_mut().flatten()) {
-                    compact_images(cell);
-                }
-            }
-            _ => {}
-        }
-    }
-    preview
-}
-
 /// Screenshot tables become wrapping media cards instead of tall table cells.
 /// Ordinary data tables retain their Markdown layout and reading order.
 pub(super) fn render_description(
@@ -876,7 +856,17 @@ pub(super) fn avatar_with_url(
             .child(initial.clone())
             .into_any_element()
     };
-    let Some(url) = avatar_url.and_then(trusted_avatar_url) else {
+    // A picture GitHub gave for this account anywhere (the board, a
+    // comment) serves wherever it comes without one, so the same person
+    // looks the same across the page.
+    let trusted = avatar_url.and_then(trusted_avatar_url);
+    if let Some(url) = &trusted {
+        remember_avatar(login, url);
+    }
+    let Some(url) = trusted
+        .or_else(|| known_avatar(login))
+        .or_else(|| login_avatar_url(login))
+    else {
         return fallback();
     };
     div()
@@ -895,6 +885,53 @@ pub(super) fn avatar_with_url(
                 .with_fallback(fallback),
         )
         .into_any_element()
+}
+
+thread_local! {
+    /// Avatar URLs GitHub reported, by account (see [`avatar_key`]).
+    static KNOWN_AVATARS: std::cell::RefCell<std::collections::HashMap<String, String>> =
+        Default::default();
+}
+
+/// One key for an account however it's spelled: "app/name", "name[bot]"
+/// and "name" are the same app.
+fn avatar_key(login: &str) -> String {
+    // `app/name` and `name[bot]` are the same GitHub App account; a bare
+    // `name` may be a person, so it keeps its own entry.
+    match login.strip_prefix("app/") {
+        Some(app) => format!("{app}[bot]"),
+        None => login.to_owned(),
+    }
+    .to_ascii_lowercase()
+}
+
+/// Note the avatar GitHub gave for `login`, for its appearances without one.
+pub(crate) fn remember_avatar(login: &str, url: &str) {
+    let key = avatar_key(login);
+    if key.is_empty() {
+        return;
+    }
+    KNOWN_AVATARS.with(|known| {
+        let mut known = known.borrow_mut();
+        if known.get(&key).map(String::as_str) != Some(url) {
+            known.insert(key, url.to_owned());
+        }
+    });
+}
+
+fn known_avatar(login: &str) -> Option<String> {
+    KNOWN_AVATARS.with(|known| known.borrow().get(&avatar_key(login)).cloned())
+}
+
+/// The avatar GitHub serves for a person's `login`. Apps and bots are left
+/// out: their accounts' pictures live under ids, and the same name can be
+/// another account's.
+fn login_avatar_url(login: &str) -> Option<String> {
+    if login.starts_with("app/") || login.ends_with("[bot]") {
+        return None;
+    }
+    let valid = !login.is_empty() && login.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    valid.then(|| format!("https://avatars.githubusercontent.com/{login}?s=64"))
 }
 
 fn trusted_avatar_url(value: &str) -> Option<String> {

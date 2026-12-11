@@ -10,7 +10,8 @@
 		"check": "astro check",
 		"deploy": "astro build && wrangler deploy",
 		"test": "vitest run",
-		"seo:indexnow": "node scripts/submit-indexnow.mjs"
+		"seo:indexnow": "node scripts/submit-indexnow.mjs",
+		"copy:marketing": "bun scripts/marketing-copy.ts"
 	},
 	"dependencies": {
 		"@astrojs/cloudflare": "^14.4.10",

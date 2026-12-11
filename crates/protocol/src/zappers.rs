@@ -132,6 +132,29 @@ pub struct ZapperModel {
     pub model_options: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
+/// A read-only copy of a Zapper living on a cloud computer, published by the
+/// computer after each change so it can be read while the computer sleeps.
+/// `files` holds the Zapper's text files up to [`SNAPSHOT_FILE_BYTES`] each.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ZapperSnapshot {
+    pub zapper: Zapper,
+    pub files: Vec<ZapperFile>,
+    /// Events not yet acknowledged.
+    pub events: Vec<ZapperEvent>,
+}
+/// Largest file a snapshot carries; open bigger ones on the computer.
+pub const SNAPSHOT_FILE_BYTES: usize = 64 * 1024;
+
+/// `purpose` of a cloud computer created to host a Zapper's coordinator. It
+/// takes the size and plan rules of any computer and sleeps between turns.
+pub const COMPUTER_PURPOSE: &str = "zapper";
+
+/// Threads a new Zapper may run at once: the most the engine allows, so the
+/// limit never decides for it. How many it starts is the Zapper's judgement
+/// (see the guides); a user can still set a lower limit.
+pub const DEFAULT_MAX_CONCURRENT_WORKERS: u32 = 32;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ZapperConfig {

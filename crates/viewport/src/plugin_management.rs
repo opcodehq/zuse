@@ -30,6 +30,11 @@ impl WorkspaceView {
         self.plugin_request = None;
         self.plugin_request_at = None;
         self.pending.remove(&id);
+        crate::plugin_share::settle(
+            &mut self.plugin_detail_menu,
+            &mut self.plugin_state.notice,
+            cx,
+        );
         if let Some(next) = next {
             self.plugin_action(next);
         }
@@ -42,7 +47,9 @@ impl WorkspaceView {
             return;
         }
         let id = self.plugin_state.attempt["id"].clone();
-        let tenant = self.plugin_state.snapshot["tenantId"].clone();
+        // A sign-in may run in Personal while a workspace snapshot is shown.
+        let tenant = json!(self.plugin_state.attempt_tenant());
+        let snapshot = self.plugin_state.snapshot["tenantId"].clone();
         let owner = self.cloud_account["user"]["id"].clone();
         let epoch = self.connection_epoch;
         self.plugin_poll = Some(cx.spawn(async move |this, cx| {
@@ -55,7 +62,7 @@ impl WorkspaceView {
                     && this.cloud_account["user"]["id"] == owner
                     && this.plugin_state.active_attempt()
                     && this.plugin_state.attempt["id"] == id
-                    && this.plugin_state.snapshot["tenantId"] == tenant
+                    && this.plugin_state.snapshot["tenantId"] == snapshot
                     && this.plugin_request.is_none()
                 {
                     this.plugin_action(json!({"action":"poll","tenantId":tenant,"attemptId":id}));

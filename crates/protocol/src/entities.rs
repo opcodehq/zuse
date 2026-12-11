@@ -30,9 +30,9 @@ pub fn validate_sidebar_pin_update(
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SidebarPreferences {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinned_session_ids: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sections: Vec<SidebarSection>,
 }
 
@@ -42,9 +42,9 @@ pub struct SidebarPreferences {
 pub struct SidebarSection {
     pub id: String,
     pub name: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub session_ids: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub collapsed: bool,
 }
 
@@ -86,7 +86,7 @@ pub struct Device {
     pub last_seen_at: Option<DateTime<Utc>>,
     /// First registration time (zuse devices.created_at — the Devices page
     /// "Added …" fragment). Optional so pre-existing docs stay readable.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<DateTime<Utc>>,
     /// App version the device's engine last booted with — fleet staleness at a
     /// glance (Devices page). Optional so pre-existing docs stay readable.
@@ -124,7 +124,7 @@ pub struct Space {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Owner-stamped: is `path` inside a git work tree?
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub git_detected: bool,
     /// Owner-stamped freshness timestamp of the last git check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -174,7 +174,7 @@ pub struct ChatConfig {
     pub harness: HarnessId,
     pub model: Option<String>,
     pub reasoning: Option<ReasoningLevel>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub model_options: serde_json::Map<String, serde_json::Value>,
     pub sandbox: SandboxLevel,
     /// Plan mode for this chat, chosen independently of the access level.
@@ -360,22 +360,26 @@ impl AwaitingInputKind {
 /// Live run status for a chat — drives the Working indicator and sidebar status dots.
 /// Staleness-checked client-side against `updated_at` so a crashed backend never shows
 /// an eternal "Working".
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
     /// Engine-recorded provenance; automatic coordinator completions do not alert.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub last_completed_turn_automatic: bool,
     /// When `last_completed_turn` completed (host clock), advanced with it.
     /// Clients compare it with their attention barriers so a completion that
     /// happened while quiet never cues, however late its frame arrives;
     /// `updated_at` can't serve, heartbeats refresh it.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_completed_turn_at: Option<chrono::DateTime<chrono::Utc>>,
     /// Last successfully completed assistant turn. Retained while the next turn
     /// runs so coalesced status watches do not lose normal queue completions.
     /// Interrupts, failures and liveness expiry never advance this marker.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_completed_turn: Option<String>,
     /// When the session last entered AwaitingInput or Errored (host clock).
     /// Kept until the next such entry, so a snooze chosen before it can be
@@ -391,7 +395,7 @@ pub struct Session {
     /// Subagents of this chat streaming right now. Rides the session row (and
     /// its staleness window) so every device's sidebar can badge a chat it
     /// has not opened; read it through `view::running_subagents`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub running_subagents: u32,
     /// Why a run in `AwaitingInput` is waiting. Absent from older engines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -450,7 +454,7 @@ pub struct BackgroundTask {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<BackgroundTaskOutcome>,
     /// The runtime can stop this task on its own, without ending the turn.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stoppable: bool,
 }
 
@@ -1029,7 +1033,7 @@ pub struct DiffFileSummary {
     pub status: String,
     pub additions: u32,
     pub deletions: u32,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub binary: bool,
 }
 
@@ -1360,6 +1364,9 @@ pub struct ChangeRequestReviewThread {
     pub diff_side: String,
     pub start_diff_side: Option<String>,
     pub comments: Vec<ChangeRequestComment>,
+    /// The Zuse Review finding this thread was posted for, parsed from its first comment's
+    /// `zuse-finding:` marker by the engine.
+    pub zuse_finding: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1939,5 +1946,144 @@ mod mutation_contract_tests {
         let change: WorkspaceFileChange =
             serde_json::from_value(serde_json::json!({"kind":"removed", "path":"a"})).unwrap();
         assert_eq!(change.operation_id, None);
+    }
+
+    #[test]
+    fn empty_default_entity_fields_round_trip_with_reduced_bytes() {
+        let now = DateTime::parse_from_rfc3339("2026-10-30T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let sessions: Vec<Session> = (0..10)
+            .map(|i| Session {
+                last_completed_turn_automatic: false,
+                last_completed_turn_at: None,
+                last_completed_turn: None,
+                last_urgent_at: None,
+                chat_id: format!("c-{i}"),
+                device_id: "d-1".into(),
+                status: SessionStatus::Idle,
+                started_at: Some(now),
+                updated_at: now,
+                running_subagents: 0,
+                awaiting_input: None,
+                background_tasks: vec![],
+                notice: None,
+            })
+            .collect();
+        let spaces: Vec<Space> = (0..5)
+            .map(|i| Space {
+                id: format!("sp-{i}"),
+                device_id: "d-1".into(),
+                path: format!("/repo/{i}"),
+                name: None,
+                git_detected: false,
+                git_checked_at: None,
+                checkout_id: None,
+                repository_id: None,
+                remote_repository: None,
+                created_at: now,
+            })
+            .collect();
+        let configs: Vec<ChatConfig> = (0..5)
+            .map(|_| ChatConfig {
+                harness: HarnessId::Codex,
+                model: Some("gpt-5".into()),
+                reasoning: Some(ReasoningLevel::Medium),
+                model_options: serde_json::Map::new(),
+                sandbox: SandboxLevel::WorkspaceWrite,
+                plan: false,
+            })
+            .collect();
+        let diffs: Vec<DiffFileSummary> = (0..10)
+            .map(|i| DiffFileSummary {
+                path: format!("src/f{i}.rs"),
+                old_path: None,
+                status: "modified".into(),
+                additions: 3,
+                deletions: 1,
+                binary: false,
+            })
+            .collect();
+        let prefs = SidebarPreferences::default();
+
+        let trimmed =
+            serde_json::to_string(&(&sessions, &spaces, &configs, &diffs, &prefs)).unwrap();
+        let (ds, dsp, dc, dd, dp): (
+            Vec<Session>,
+            Vec<Space>,
+            Vec<ChatConfig>,
+            Vec<DiffFileSummary>,
+            SidebarPreferences,
+        ) = serde_json::from_str(&trimmed).unwrap();
+        assert_eq!(ds, sessions);
+        assert_eq!(dsp, spaces);
+        assert_eq!(dc, configs);
+        assert_eq!(dd, diffs);
+        assert_eq!(dp, prefs);
+
+        let untrimmed_sample = serde_json::to_string(&(
+            sessions
+                .iter()
+                .map(|s| {
+                    serde_json::json!({
+                        "lastCompletedTurnAutomatic": s.last_completed_turn_automatic,
+                        "lastCompletedTurnAt": s.last_completed_turn_at,
+                        "lastCompletedTurn": s.last_completed_turn,
+                        "chatId": s.chat_id,
+                        "deviceId": s.device_id,
+                        "status": s.status,
+                        "startedAt": s.started_at,
+                        "updatedAt": s.updated_at,
+                        "runningSubagents": s.running_subagents,
+                    })
+                })
+                .collect::<Vec<_>>(),
+            spaces
+                .iter()
+                .map(|s| {
+                    serde_json::json!({
+                        "id": s.id,
+                        "deviceId": s.device_id,
+                        "path": s.path,
+                        "gitDetected": s.git_detected,
+                        "createdAt": s.created_at,
+                    })
+                })
+                .collect::<Vec<_>>(),
+            configs
+                .iter()
+                .map(|c| {
+                    serde_json::json!({
+                        "harness": c.harness,
+                        "model": c.model,
+                        "reasoning": c.reasoning,
+                        "modelOptions": c.model_options,
+                        "sandbox": c.sandbox,
+                    })
+                })
+                .collect::<Vec<_>>(),
+            diffs
+                .iter()
+                .map(|d| {
+                    serde_json::json!({
+                        "path": d.path,
+                        "status": d.status,
+                        "additions": d.additions,
+                        "deletions": d.deletions,
+                        "binary": d.binary,
+                    })
+                })
+                .collect::<Vec<_>>(),
+            serde_json::json!({"pinnedSessionIds": [], "sections": []}),
+        ))
+        .unwrap();
+        let saved = 100.0 * (1.0 - trimmed.len() as f64 / untrimmed_sample.len() as f64);
+        println!(
+            "MEASURED_PR8_ENTITIES baseline={} trimmed={} saved={:.1}%",
+            untrimmed_sample.len(),
+            trimmed.len(),
+            saved
+        );
+        assert!(trimmed.len() < untrimmed_sample.len());
     }
 }

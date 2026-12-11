@@ -1935,6 +1935,18 @@ impl Theme {
         self.ink(0.07)
     }
 
+    /// The conventional merged-pull-request purple, deepened on light
+    /// surfaces. Fixed rather than taken from the accent, so a merge reads
+    /// as one in every theme.
+    pub fn merged(&self) -> Hsla {
+        gpui::rgb(if self.appearance.is_dark() {
+            0xc084fc
+        } else {
+            0x9333ea
+        })
+        .into()
+    }
+
     /// A soft wash of a status color, for badges and chips; never an outline.
     pub fn tint(&self, color: Hsla) -> Hsla {
         color.opacity(0.14)
@@ -1965,7 +1977,6 @@ fn scrollbar_thumb_colors(theme: &Theme) -> (Hsla, Hsla, Hsla) {
 }
 
 fn sync_gpui_base_scrollbar(theme: &Theme, cx: &mut App) {
-    zuse_viewport::sidebar_controls::set_plan_ink(crate::popover::dither_ink(theme), cx);
     zuse_viewport::palette::set_accent(crate::popover::themed_accent(theme));
     zuse_viewport::palette::set_settings(
         (!matches!(theme.variant_id.as_ref(), "zuse-dark" | "zuse-light")

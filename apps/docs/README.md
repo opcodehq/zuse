@@ -13,8 +13,8 @@ docs-site maintainers and is not part of the published collection.
 
 ## Local development
 
-The docs app installs on its own, like `apps/website`. It shares the
-website's `@zuse/analytics` package through a `file:` dependency.
+The docs app installs on its own, like `apps/marketing`. Its dependencies
+are declared in its own `package.json`.
 
 ```bash
 cd apps/docs

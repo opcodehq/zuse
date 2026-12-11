@@ -13,8 +13,8 @@ import { now } from "./util";
 
 function AccountButton() {
   const label = () => planLabel();
-  const upgrade = () => label() === "Upgrade";
-  const tip = () => account.accountError ?? account.planError ?? label();
+  const upgrade = () => label() === "Free";
+  const tip = () => account.accountError ?? account.planError ?? (upgrade() ? "Free plan · Upgrade to Cloud" : label());
   return (
     <Tooltip content={tip()}>
       <button
@@ -73,9 +73,7 @@ function ProviderDetail(props: { name: string; icon: string; account: AgentAccou
           <div class="sb-detail-empty">
             {account.pending.usage
               ? "Loading usage…"
-              : props.account?.harness === "antigravity"
-                ? "Usage limits are unavailable for built-in Antigravity."
-                : "Usage limits are unavailable for this account."}
+              : "Usage limits are unavailable for this account."}
           </div>
         </Match>
       </Switch>

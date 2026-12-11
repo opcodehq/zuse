@@ -78,6 +78,10 @@ name = "settings-cloud-fixture"
 required-features = ["cloud-computer-fixture"]
 
 [[example]]
+name = "onboarding-fixture"
+required-features = ["cloud-computer-fixture"]
+
+[[example]]
 name = "desktop-pane-fixture"
 required-features = ["cloud-computer-fixture"]
 
@@ -111,6 +115,10 @@ required-features = ["appshots-fixture", "browser-fixture"]
 
 [[example]]
 name = "pull-request-fixture"
+required-features = ["pull-request-fixture"]
+
+[[example]]
+name = "zuse-review-fixture"
 required-features = ["pull-request-fixture"]
 
 [[example]]
@@ -213,6 +221,8 @@ chrono.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 sha2.workspace = true
+pbkdf2.workspace = true
+subtle.workspace = true
 roxmltree = "0.21.1"
 png = "0.18"
 thiserror.workspace = true
@@ -280,3 +290,7 @@ required-features = ["browser-fixture"]
 [[example]]
 name = "markdown-table-fixture"
 required-features = ["appshots-fixture"]
+
+[[example]]
+name = "toast-fixture"
+required-features = ["cloud-computer-fixture"]

@@ -440,7 +440,7 @@ impl RepositoryPanel {
     }
 
     /// Repositories already in Cloud or on their way, by lowercase name.
-    fn connected_repositories(&self) -> BTreeSet<String> {
+    pub(super) fn connected_repositories(&self) -> BTreeSet<String> {
         self.projects
             .iter()
             .map(|p| {
@@ -472,7 +472,7 @@ impl RepositoryPanel {
 
     /// Queues `names` for adding and closes the palette. Rows appear at
     /// once as "Adding…" and settle as each connect returns.
-    fn add_repositories(
+    pub(super) fn add_repositories(
         &mut self,
         names: Vec<String>,
         window: &mut Window,
@@ -542,7 +542,7 @@ impl RepositoryPanel {
         }
     }
 
-    fn toggle_choice(&mut self, name: String, cx: &mut Context<Self>) {
+    pub(super) fn toggle_choice(&mut self, name: String, cx: &mut Context<Self>) {
         if !self.selected.remove(&name) {
             self.selected.insert(name.clone());
         }

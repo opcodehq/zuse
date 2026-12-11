@@ -1,4 +1,5 @@
 //! Shared Cloud hosting and billing presentation. Hosts retain account-bound RPC ownership.
+use crate::cloud_settings::kit;
 use crate::cloud_settings::style::{badge, button, group, note, setting_row};
 use crate::localization::message as tr;
 use crate::{
@@ -9,13 +10,27 @@ use gpui::{prelude::*, *};
 use serde_json::Value;
 use zuse_i18n::messages as msg;
 use zuse_model::cloud_billing::{about_hours, cents, machine_minutes, per_minute, usd};
+mod member_limits;
 mod pages;
 pub mod plans;
-pub use pages::{Machine, billing, compute};
 use zuse_protocol::cloud_billing::plans::PlanCatalog;
+mod team;
+pub use member_limits::{LimitRow, default_dirty, limit_rows, parse_minutes};
+pub use pages::Machine;
+
+pub use team::{Scope, Slice, Split};
 use zuse_protocol::cloud_billing::{
-    BillingStatus, BillingSummary, BillingUsageItem, PrepaidBalance,
+    BillingStatus, BillingSummary, BillingUsageItem, MemberLimits, PrepaidBalance,
 };
+
+/// Host-owned text inputs the billing page embeds.
+pub struct Inputs {
+    pub cap: AnyElement,
+    /// The workspace default and the selected member's limit, for workspaces.
+    pub limits: Option<[AnyElement; 2]>,
+    /// The window size, for the floating unsaved-changes bar.
+    pub viewport: Size<Pixels>,
+}
 
 #[derive(Clone, Copy)]
 pub enum Action {
@@ -36,6 +51,22 @@ pub enum Action {
     OpenBilling,
     OpenUsage,
     OpenAgents,
+    /// Usage breakdown: whose usage (you or the whole workspace) and how it is split.
+    UsageScope(Scope),
+    UsageSplit(Split),
+    /// Save the edited default and, when one is being edited, the member's
+    /// own limit (blank: no limit) in one update.
+    SaveLimits,
+    /// Drop unsaved limit edits.
+    ResetLimits,
+    /// Open or close a member row's ⋯ menu (row index in `limit_rows`).
+    LimitMenu(Option<usize>),
+    /// Edit the member's own limit in place (row index in `limit_rows`).
+    EditMemberLimit(usize),
+    /// The member follows the workspace default again.
+    MemberDefault(usize),
+    /// The member has no limit, whatever the default.
+    MemberNoLimit(usize),
 }
 #[derive(Clone, Copy, Default)]
 pub struct Pending {
@@ -43,6 +74,7 @@ pub struct Pending {
     pub subscription: bool,
     pub credits: bool,
     pub cap: bool,
+    pub limits: bool,
 }
 pub struct Data<'a> {
     pub subscribed: Option<bool>,
@@ -59,7 +91,52 @@ pub struct Data<'a> {
     pub history_open: bool,
     pub workspaces: &'a [Value],
     pub personal: bool,
+    /// The workspace's display name, when the host knows it.
+    pub workspace_name: Option<&'a str>,
+    /// The signed-in account's user id, used to tell "your" usage apart.
+    pub viewer: Option<&'a str>,
+    /// (membership id, display name) for the workspace's members, when visible.
+    pub members: &'a [(String, String)],
+    pub scope: Scope,
+    pub split: Split,
+    /// Per-member monthly limits and usage; `None` for personal accounts and
+    /// for members who cannot manage billing.
+    pub limits: Option<&'a MemberLimits>,
+    /// Membership whose limit is being edited.
+    pub limit_member: Option<&'a str>,
+    /// Member row whose ⋯ menu is open.
+    pub limit_menu: Option<usize>,
+    /// The default field differs from the saved default.
+    pub limits_dirty: bool,
+    /// The viewer may change limits (owners, admins and billing members).
+    pub manage_limits: bool,
 }
+
+pub fn compute<T: 'static>(
+    data: &Data<'_>,
+    machines: &std::collections::BTreeMap<String, Machine>,
+    cx: &mut Context<T>,
+    act: impl Fn(&mut T, Action, &mut Window, &mut Context<T>) + Copy + 'static,
+) -> Div {
+    pages::compute(data, machines, cx, act)
+}
+
+pub fn billing<T: 'static>(
+    data: &Data<'_>,
+    inputs: Inputs,
+    focus: &[FocusHandle; 4],
+    cx: &mut Context<T>,
+    act: impl Fn(&mut T, Action, &mut Window, &mut Context<T>) + Copy + 'static,
+) -> Div {
+    let limits = match (data.limits.filter(|_| !data.personal), inputs.limits) {
+        (Some(limits), Some(fields)) => Some(
+            member_limits::card(data, limits, fields, inputs.viewport, cx, act).into_any_element(),
+        ),
+        _ => None,
+    };
+    pages::billing(data, inputs.cap, limits, focus, cx, act)
+}
+
 pub fn hosting<T: 'static>(
     data: &Data<'_>,
     workspace: &str,
@@ -69,6 +146,11 @@ pub fn hosting<T: 'static>(
     let busy = data.pending.subscription;
     let disabled = data.subscribed.is_none() || busy;
     let data_subscribed = data.subscribed == Some(true);
+    let checkout = if data.personal {
+        Action::Checkout(zuse_protocol::cloud_billing::plans::CLOUD_OFFER)
+    } else {
+        Action::OpenBilling
+    };
     let mut controls = div().flex().items_center().gap(px(6.));
     if data.subscribed == Some(true) {
         controls = controls.child(badge("In use", false, false));
@@ -76,7 +158,7 @@ pub fn hosting<T: 'static>(
     let label = if data.subscribed == Some(true) {
         "Manage subscription"
     } else {
-        "Subscribe · from $20/month"
+        "View workspace plan"
     };
     if data.subscribed.is_none() {
         controls = controls.child(badge(
@@ -111,7 +193,7 @@ pub fn hosting<T: 'static>(
                         if data_subscribed {
                             Action::ManageSubscription
                         } else {
-                            Action::Checkout(zuse_protocol::cloud_billing::plans::CLOUD_OFFER)
+                            checkout
                         },
                         window,
                         cx,
@@ -162,7 +244,7 @@ pub fn hosting<T: 'static>(
         );
     }
     root = root.child(group("Hosting",Some("Hosting pays for the machines. Agents and GitHub use your own accounts, connected through Zuse or already signed in on your snapshot."),None,body));
-    if data.subscribed == Some(false) {
+    if data.subscribed == Some(false) && data.personal {
         root = root.child(plans::plans_group(data, cx, act));
     }
     root
@@ -246,36 +328,21 @@ pub fn usage<T: 'static>(
             if by_minutes.is_none() {
                 rows = rows.child(setting_row(
                     first,
-                    SharedString::from(if summary.shared_credits {
-                        format!(
-                            "{} credits remaining",
-                            usd(summary.included_remaining_micros)
-                        )
-                    } else {
-                        format!(
-                            "{} of {} included used",
-                            usd(summary.included_used_micros),
-                            usd(summary.included_provider_cost_micros)
-                        )
-                    }),
-                    SharedString::from(if summary.shared_credits {
-                        format!(
-                            "{} monthly credits · {} subscription before tax",
-                            usd(summary.included_provider_cost_micros),
-                            usd(summary.base_price_micros)
-                        )
-                    } else {
-                        format!(
-                            "{} remaining · {} overage · {} invoice estimate before tax",
-                            usd(summary.included_remaining_micros),
-                            usd(summary.overage_charge_micros),
-                            usd(summary.current_invoice_estimate_micros)
-                        )
-                    }),
+                    SharedString::from(format!(
+                        "{} of {} included used",
+                        usd(summary.included_used_micros),
+                        usd(summary.included_provider_cost_micros)
+                    )),
+                    SharedString::from(format!(
+                        "{} remaining · {} overage · {} invoice estimate before tax",
+                        usd(summary.included_remaining_micros),
+                        usd(summary.overage_charge_micros),
+                        usd(summary.current_invoice_estimate_micros)
+                    )),
                     None,
                 ));
             }
-            if by_minutes.map_or(!summary.shared_credits, |h| h.pay_as_you_go) {
+            if by_minutes.is_none_or(|h| h.pay_as_you_go) {
                 let busy = data.pending.cap;
                 let disabled = data.pending.loading || busy;
                 rows = rows.child(setting_row(
@@ -397,8 +464,6 @@ pub fn usage<T: 'static>(
                 "Usage and billing",
                 Some(if by_minutes.is_some() {
                     "Plans include machine minutes. A 4 vCPU / 16 GB cloud computer uses 4 per awake minute; asleep computers and their storage use none."
-                } else if summary.shared_credits {
-                    "Your plan includes shared credits for compute, storage and Zuse-billed models."
                 } else {
                     "Your plan includes cloud compute and image storage. Additional usage has a 5% markup."
                 }),
@@ -572,13 +637,47 @@ fn credits_body<T: 'static>(
     cx: &mut Context<T>,
     act: impl Fn(&mut T, Action, &mut Window, &mut Context<T>) + Copy + 'static,
 ) -> Div {
-    use crate::cloud_settings::kit;
-    let busy = data.pending.credits;
-    let enabled = data.credits.is_some_and(|b| b.available) && !busy;
     let mut credits = div().flex().flex_col().gap(px(12.)).p(px(kit::INSET));
     if balance {
         credits = credits.child(s::description_text(credit_balance_line(data)));
     }
+    credits = credits.child(credit_picker(data, focus, cx, act));
+    if let Some(balance) = data.credits.filter(|b| b.debit_cents > 0) {
+        credits = credits.child(s::description_text(format!(
+            "{} owed on future invoices",
+            cents(balance.debit_cents)
+        )));
+    }
+    if let Some(credit) = data.credits.and_then(|b| b.invoice_credit_cents) {
+        credits = credits.child(s::description_text(format!(
+            "{} in earlier invoice credit, applied to subscription invoices.",
+            cents(credit)
+        )));
+    }
+    if data.credits.is_some_and(|b| !b.available) {
+        credits = credits.child(
+            div()
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .text_color(palette::rgb(MUTED))
+                .child(tr(cx, msg::settings::prepaid_disabled)),
+        );
+    }
+    if let Some(error) = data.credit_error {
+        credits = credits.child(note(error, true));
+    }
+    credits
+}
+
+/// Amount chips and the purchase button for adding prepaid credits.
+pub(crate) fn credit_picker<T: 'static>(
+    data: &Data<'_>,
+    focus: &[FocusHandle; 4],
+    cx: &mut Context<T>,
+    act: impl Fn(&mut T, Action, &mut Window, &mut Context<T>) + Copy + 'static,
+) -> Div {
+    let busy = data.pending.credits;
+    let enabled = data.credits.is_some_and(|b| b.available) && !busy;
     let mut options = div()
         .flex()
         .gap(px(8.))
@@ -589,9 +688,14 @@ fn credits_body<T: 'static>(
     for (i, amount) in [1000, 2500, 5000, 10000].into_iter().enumerate() {
         let handles = focus.clone();
         let selected = data.credit_amount == amount;
-        let minutes = format!("{} minutes", kit::thousands(credit_minutes(amount)));
+        let minutes = Some(format!(
+            "{} minutes",
+            kit::thousands(credit_minutes(amount))
+        ));
         let price = format!("${}", amount / 100);
-        let label = format!("{price} · {minutes}");
+        let label = minutes
+            .as_ref()
+            .map_or_else(|| price.clone(), |minutes| format!("{price} · {minutes}"));
         options = options.child(
             div()
                 .id(("credit-amount", i))
@@ -642,7 +746,9 @@ fn credits_body<T: 'static>(
                             )
                         }),
                 )
-                .child(s::description_text(minutes))
+                .when_some(minutes, |pack, minutes| {
+                    pack.child(s::description_text(minutes))
+                })
                 .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                     if !enabled {
                         return;
@@ -674,7 +780,7 @@ fn credits_body<T: 'static>(
                 })),
         );
     }
-    credits = credits.child(options).child(
+    div().flex().flex_col().gap(px(12.)).child(options).child(
         div()
             .flex()
             .items_center()
@@ -698,24 +804,5 @@ fn credits_body<T: 'static>(
                     }),
                 ),
             ),
-    );
-    if let Some(balance) = data.credits.filter(|b| b.debit_cents > 0) {
-        credits = credits.child(s::description_text(format!(
-            "{} owed on future invoices",
-            cents(balance.debit_cents)
-        )));
-    }
-    if let Some(credit) = data.credits.and_then(|b| b.invoice_credit_cents) {
-        credits = credits.child(s::description_text(format!(
-            "{} in earlier invoice credit, applied to subscription invoices.",
-            cents(credit)
-        )));
-    }
-    if data.credits.is_some_and(|b| !b.available) {
-        credits = credits.child(s::description_text(tr(cx, msg::settings::prepaid_disabled)));
-    }
-    if let Some(error) = data.credit_error {
-        credits = credits.child(note(error, true));
-    }
-    credits
+    )
 }

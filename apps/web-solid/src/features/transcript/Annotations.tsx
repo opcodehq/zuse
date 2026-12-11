@@ -23,12 +23,18 @@ export function Annotations(props: { chatId: string; scroller: () => HTMLElement
     const visible = rect.bottom > viewport.top && rect.top < viewport.bottom;
     const width = popup.offsetWidth;
     const height = popup.offsetHeight;
-    const below = rect.top < height + 16;
+    // The popover is portaled and fixed, so keep it inside the transcript viewport.
+    // Escaping past its bottom edge would cover the composer and steal its clicks.
+    const minTop = viewport.top + 8;
+    const maxTop = viewport.bottom - height - 8;
+    const above = rect.top - height - 8;
+    const below = above < minTop && rect.bottom + 8 <= maxTop;
+    const top = below ? rect.bottom + 8 : above;
     setPosition({
       left: Math.max(8, Math.min(window.innerWidth - width - 8, rect.left + rect.width / 2 - width / 2)),
-      top: below ? rect.bottom + 8 : rect.top - height - 8,
+      top: Math.max(minTop, Math.min(maxTop, top)),
       below,
-      visible,
+      visible: visible && maxTop >= minTop,
     });
   };
   const clearHighlight = () => { if (typeof CSS !== "undefined" && "highlights" in CSS) CSS.highlights.delete("chat-annotation"); };

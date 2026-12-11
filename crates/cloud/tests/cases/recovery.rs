@@ -72,6 +72,9 @@ impl RecoveryMachine {
 }
 #[async_trait]
 impl RecoveryProvider for RecoveryMachine {
+    fn provider_id(&self) -> &'static str {
+        "boxd"
+    }
     async fn inspect(&self, id: &str) -> Result<Option<Machine>, ProviderError> {
         assert_eq!(id, "machine-bob");
         self.assert_recovery_unlocked().await;
@@ -179,6 +182,9 @@ impl RecoveryProvider for RecoveryMachine {
 }
 #[async_trait]
 impl zuse_cloud::runtime::allocation::AllocationProvider for RecoveryMachine {
+    fn provider_id(&self) -> &'static str {
+        "boxd"
+    }
     async fn find(&self, name: &str) -> Result<Option<Machine>, ProviderError> {
         self.assert_recovery_unlocked().await;
         if name=="replacement-bob" && self.ready_during_inspection.swap(false,Ordering::SeqCst) {

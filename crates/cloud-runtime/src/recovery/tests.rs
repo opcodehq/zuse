@@ -269,7 +269,8 @@ async fn full_native_wal_round_trip_retains_history_journals_work_and_fresh_iden
         "verification validates repositories without writing them to scratch"
     );
     let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(
-        File::open(layout.work.join("capture.tar.gz")).unwrap(),
+        // The capture's own copy is removed once chunked; read the verified download.
+        File::open(verifier_layout.work.join("remote-verification.tar.gz")).unwrap(),
     ));
     let names: Vec<_> = archive
         .entries()
@@ -669,4 +670,385 @@ async fn populated_restored_storage_requires_matching_authority_and_installation
         )
         .is_err()
     );
+}
+
+/// One scripted outcome per request: a fault, or pass through to memory.
+enum Fault {
+    Status(u16),
+    Dropped,
+    Pass,
+}
+#[derive(Default)]
+struct Flaky {
+    inner: Memory,
+    script: Mutex<std::collections::VecDeque<Fault>>,
+    calls: AtomicUsize,
+}
+impl Flaky {
+    fn with(script: impl IntoIterator<Item = Fault>) -> Self {
+        Self {
+            script: Mutex::new(script.into_iter().collect()),
+            ..Default::default()
+        }
+    }
+}
+#[async_trait]
+impl Objects for Flaky {
+    async fn get(&self, name: &str) -> Result<Vec<u8>> {
+        self.inner.get(name).await
+    }
+    async fn put(&self, name: &str, bytes: &[u8]) -> Result<()> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let next = self.script.lock().unwrap().pop_front();
+        match next.unwrap_or(Fault::Pass) {
+            Fault::Status(status) => Err(TransportError::status(
+                status,
+                br#"{"error":"database_pool_exhausted"}"#,
+            )
+            .into()),
+            Fault::Dropped => Err(TransportError::failed("connection reset by peer").into()),
+            Fault::Pass => self.inner.put(name, bytes).await,
+        }
+    }
+}
+fn fast() -> RetryPolicy {
+    RetryPolicy {
+        attempts: 6,
+        base: Duration::from_millis(1),
+        cap: Duration::from_millis(4),
+    }
+}
+
+#[test]
+fn only_transient_transport_failures_are_retried() {
+    let failed = TransportError::failed("timed out");
+    assert!(failed.retryable());
+    assert_eq!(failed.code(), "recovery_transport_failed");
+    for status in [408, 429, 500, 502, 503, 504, 599] {
+        assert!(TransportError::status(status, b"").retryable(), "{status}");
+    }
+    for status in [400, 401, 403, 404, 409, 412, 413] {
+        assert!(!TransportError::status(status, b"").retryable(), "{status}");
+    }
+    assert_eq!(
+        TransportError::status(401, b"").code(),
+        "recovery_capability_rejected"
+    );
+    assert_eq!(
+        TransportError::status(503, b"").code(),
+        "recovery_transport_rejected:503"
+    );
+    // Errors that are not transport failures (a corrupt local chunk, a full
+    // disk) are never retried.
+    assert!(!transport::retryable(&anyhow::anyhow!(
+        "recovery_local_chunk_changed"
+    )));
+    assert!(transport::retryable(
+        &anyhow::Error::from(TransportError::status(503, b"")).context("uploading chunk 1/2")
+    ));
+    // Only a short code from the server's JSON body is kept.
+    let error = TransportError::status(409, br#"{"error":"workspace_archive_manifest_conflict"}"#);
+    assert_eq!(
+        error.to_string(),
+        "recovery_transport_rejected:409 (workspace_archive_manifest_conflict)"
+    );
+    assert_eq!(
+        TransportError::status(500, br#"{"error":"Has Spaces and <html>"}"#).server_code,
+        None
+    );
+    assert_eq!(TransportError::status(502, b"<html>").server_code, None);
+}
+
+#[test]
+fn backoff_doubles_from_one_second_with_jitter_up_to_thirty() {
+    let policy = RetryPolicy::default();
+    assert_eq!(policy.attempts, 6);
+    assert_eq!(policy.delay(0, 0.0), Duration::from_millis(500));
+    assert!(policy.delay(0, 0.999) < Duration::from_secs(1));
+    assert_eq!(policy.delay(1, 0.0), Duration::from_secs(1));
+    assert_eq!(policy.delay(3, 0.0), Duration::from_secs(4));
+    for retry in 0..40 {
+        for jitter in [0.0, 0.5, 0.999, 7.0, -1.0] {
+            let delay = policy.delay(retry, jitter);
+            assert!(delay <= Duration::from_secs(30), "{retry} {jitter}");
+            assert!(delay >= Duration::from_millis(500), "{retry} {jitter}");
+        }
+    }
+    assert!(policy.delay(30, 0.0) >= Duration::from_secs(15));
+}
+
+#[tokio::test]
+async fn transient_upload_failures_are_retried_until_the_backup_completes() {
+    let temp = tempfile::tempdir().unwrap();
+    let layout = layout(temp.path());
+    let _db = seed(&layout);
+    let helper = Recovery::acquire(binding(), layout, key()).unwrap();
+    let objects = Flaky::with([
+        Fault::Dropped,
+        Fault::Status(503),
+        Fault::Status(429),
+        Fault::Pass,
+        Fault::Status(408),
+        Fault::Status(502),
+    ]);
+    let retrying = Retrying {
+        inner: &objects,
+        policy: fast(),
+    };
+    let manifest = helper.backup(&retrying).await.unwrap();
+    let stored = objects.inner.bytes.lock().unwrap();
+    assert!(stored.contains_key("manifest"));
+    assert!(manifest.chunks.iter().all(|c| stored.contains_key(c)));
+    assert_eq!(
+        objects.calls.load(Ordering::SeqCst),
+        manifest.chunks.len() + 1 + 5,
+        "each fault costs exactly one extra request"
+    );
+}
+
+#[tokio::test]
+async fn rejected_uploads_fail_at_once_and_exhausted_retries_keep_their_code() {
+    for (script, calls, code) in [
+        (vec![Fault::Status(401)], 1, "recovery_capability_rejected"),
+        (
+            vec![Fault::Status(409)],
+            1,
+            "recovery_transport_rejected:409",
+        ),
+        (
+            vec![Fault::Status(400)],
+            1,
+            "recovery_transport_rejected:400",
+        ),
+        (
+            (0..6).map(|_| Fault::Status(503)).collect(),
+            6,
+            "recovery_transport_rejected:503",
+        ),
+        (
+            (0..6).map(|_| Fault::Dropped).collect(),
+            6,
+            "recovery_transport_failed",
+        ),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let layout = layout(temp.path());
+        let _db = seed(&layout);
+        let helper = Recovery::acquire(binding(), layout, key()).unwrap();
+        let objects = Flaky::with(script);
+        let retrying = Retrying {
+            inner: &objects,
+            policy: fast(),
+        };
+        let error = helper.backup(&retrying).await.unwrap_err();
+        assert_eq!(objects.calls.load(Ordering::SeqCst), calls, "{code}");
+        assert_eq!(failure_code(&error).as_deref(), Some(code));
+        let message = format!("{error:#}");
+        assert!(message.contains("uploading chunk 1/"), "{message}");
+        assert!(!objects.inner.bytes.lock().unwrap().contains_key("manifest"));
+    }
+}
+
+#[test]
+fn failure_codes_name_the_cause() {
+    let code = |error: anyhow::Error| failure_code(&error);
+    assert_eq!(
+        code(anyhow::anyhow!("recovery_source_changed")).as_deref(),
+        Some("recovery_source_changed")
+    );
+    assert_eq!(
+        code(anyhow::anyhow!("recovery_source_changed").context("capturing")).as_deref(),
+        Some("recovery_source_changed")
+    );
+    assert_eq!(
+        code(anyhow::Error::from(std::io::Error::from(
+            std::io::ErrorKind::StorageFull
+        )))
+        .as_deref(),
+        Some("recovery_scratch_full")
+    );
+    assert_eq!(
+        code(
+            anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::NotFound))
+                .context("reading chunk")
+        )
+        .as_deref(),
+        Some("recovery_io_notfound")
+    );
+    assert_eq!(
+        code(
+            anyhow::anyhow!("another zuse engine is already running")
+                .context("recovery_engine_lock_unavailable")
+        )
+        .as_deref(),
+        Some("recovery_engine_lock_unavailable")
+    );
+    assert_eq!(
+        code(
+            anyhow::Error::from(TransportError::status(503, b""))
+                .context("PUT chunk abc failed after 6 attempt(s)")
+                .context("uploading chunk 2/9")
+        )
+        .as_deref(),
+        Some("recovery_transport_rejected:503")
+    );
+    // No code: the launcher falls back to `archive-upload-failed`.
+    assert_eq!(code(anyhow::anyhow!("Something unexpected happened")), None);
+}
+
+#[test]
+fn printed_errors_never_contain_tokens_keys_or_signed_urls() {
+    let token = "4f9a1c0e7b2d8e6f3a5c9b1d0e2f4a6c8b0d2e4f6a8c0b2d4e6f8a0c2b4d6e8f";
+    let key = URL_SAFE_NO_PAD.encode([7u8; 32]);
+    let config = json!({"token": token, "key": key, "url": "https://api.example.invalid/v1/cloud/workspaces/ws/archive/op"}).to_string();
+    let error = anyhow::anyhow!(
+        "sent Authorization: Bearer {token} to https://user:hunter2@store.example.invalid/bucket/object?X-Amz-Signature=abcdef0123&X-Amz-Credential=AKIAEXAMPLE key={key} api_token=sk-short123 {}",
+        "QWxhZGRpbjpvcGVuIHNlc2FtZQ9876543210abcdefXYZ"
+    )
+    .context("recovery_archive_credentials_forbidden")
+    .context("uploading chunk 1/3 for operation 123e4567-e89b-12d3-a456-426614174000");
+    let failure = Failure::describe(&error, &config);
+    for secret in [
+        token,
+        key.as_str(),
+        "hunter2",
+        "abcdef0123",
+        "AKIAEXAMPLE",
+        "sk-short123",
+        "QWxhZGRpbjpvcGVuIHNlc2FtZQ9876543210abcdefXYZ",
+    ] {
+        assert!(
+            !failure.message.contains(secret),
+            "{secret} leaked: {}",
+            failure.message
+        );
+    }
+    // Codes, hosts, paths and identifiers stay readable.
+    for kept in [
+        "recovery_archive_credentials_forbidden",
+        "store.example.invalid/bucket/object",
+        "123e4567-e89b-12d3-a456-426614174000",
+        "uploading chunk 1/3",
+    ] {
+        assert!(
+            failure.message.contains(kept),
+            "{kept}: {}",
+            failure.message
+        );
+    }
+    assert_eq!(
+        failure.code.as_deref(),
+        Some("recovery_archive_credentials_forbidden")
+    );
+    // A secret shorter than the long-run rule is still removed when known.
+    let short = Failure::describe(
+        &anyhow::anyhow!("rejected deadbeef1"),
+        &json!({"token":"deadbeef1"}).to_string(),
+    );
+    assert_eq!(short.message, "rejected [redacted]");
+    // The code file holds just the code.
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("failure-code.next");
+    failure.write_code(&path).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "recovery_archive_credentials_forbidden\n"
+    );
+}
+
+fn chunk_files(work: &Path) -> usize {
+    std::fs::read_dir(work)
+        .unwrap()
+        .filter(|e| e.as_ref().unwrap().file_name().len() == 64)
+        .count()
+}
+
+#[tokio::test]
+async fn an_unchanged_earlier_archive_is_reused_and_a_changed_source_is_captured_again() {
+    let temp = tempfile::tempdir().unwrap();
+    let layout = layout(temp.path());
+    let _db = seed(&layout);
+    let helper = Recovery::acquire(binding(), layout.clone(), key()).unwrap();
+    assert!(matches!(helper.prior_archive().unwrap(), Prior::None));
+    let objects = Memory::default();
+    objects.fail_after.store(1, Ordering::SeqCst);
+    assert!(helper.backup(&objects).await.is_err());
+    let first: ArchiveManifest =
+        serde_json::from_slice(&std::fs::read(layout.work.join("manifest.json")).unwrap()).unwrap();
+    assert!(
+        !layout.work.join("capture.tar.gz").exists()
+            && !layout.work.join("capture-verification").exists(),
+        "only the chunks stay on the scratch disk"
+    );
+    // Supervisor records and locks are not archived; they never invalidate it.
+    put(
+        &layout.data.join("cloud-runtime-supervisor-recovery.json"),
+        b"{}",
+    );
+    match helper.prior_archive().unwrap() {
+        Prior::Reuse(m) => assert_eq!(m.chunks, first.chunks),
+        other => panic!("expected reuse, got {other:?}"),
+    }
+    // Newer work written after the first capture (a wake between attempts).
+    put(
+        &layout.repositories.join("project/after-wake.txt"),
+        b"written after the first capture",
+    );
+    assert!(matches!(
+        helper.prior_archive().unwrap(),
+        Prior::Discard("recovery_source_changed")
+    ));
+    objects.fail_after.store(0, Ordering::SeqCst);
+    let second = helper.backup(&objects).await.unwrap();
+    assert_ne!(second.chunks, first.chunks, "captured again");
+    assert_eq!(
+        chunk_files(&layout.work),
+        second.chunks.len(),
+        "the discarded archive's chunks are gone"
+    );
+    assert_eq!(
+        objects.order.lock().unwrap().last().map(String::as_str),
+        Some("manifest")
+    );
+    // Once published, the archive is never replaced, even if the source moves.
+    put(&layout.repositories.join("project/later.txt"), b"later");
+    match helper.prior_archive().unwrap() {
+        Prior::Reuse(m) => assert_eq!(m.chunks, second.chunks),
+        other => panic!("expected reuse, got {other:?}"),
+    }
+    helper.backup(&objects).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_damaged_or_unrecorded_earlier_archive_is_handled_without_failing() {
+    let temp = tempfile::tempdir().unwrap();
+    let layout = layout(temp.path());
+    let _db = seed(&layout);
+    let helper = Recovery::acquire(binding(), layout.clone(), key()).unwrap();
+    let objects = Memory::default();
+    objects.fail_after.store(1, Ordering::SeqCst);
+    assert!(helper.backup(&objects).await.is_err());
+    // Archives from runtimes without a source record are reused as before.
+    std::fs::remove_file(layout.work.join("source.sha256")).unwrap();
+    put(&layout.repositories.join("project/newer.txt"), b"newer");
+    assert!(matches!(helper.prior_archive().unwrap(), Prior::Reuse(_)));
+    // A damaged chunk means capturing again, not failing every relaunch.
+    let manifest: ArchiveManifest =
+        serde_json::from_slice(&std::fs::read(layout.work.join("manifest.json")).unwrap()).unwrap();
+    let last = layout.work.join(manifest.chunks.last().unwrap());
+    std::fs::write(&last, b"truncated").unwrap();
+    assert!(matches!(
+        helper.prior_archive().unwrap(),
+        Prior::Discard("recovery_local_chunk_changed")
+    ));
+    // So does an unreadable manifest.
+    std::fs::write(layout.work.join("manifest.json"), b"{").unwrap();
+    assert!(matches!(
+        helper.prior_archive().unwrap(),
+        Prior::Discard("recovery_local_manifest_invalid")
+    ));
+    objects.fail_after.store(0, Ordering::SeqCst);
+    let fresh = helper.backup(&objects).await.unwrap();
+    assert_eq!(chunk_files(&layout.work), fresh.chunks.len());
+    assert!(layout.work.join("source.sha256").exists());
 }

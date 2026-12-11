@@ -15,16 +15,20 @@ pub struct BoxdSettlementConfig {
 }
 impl BoxdSettlementConfig {
     pub fn from_env() -> anyhow::Result<Option<Self>> {
-        if std::env::var("BOXD_BILLING_ENABLED").as_deref() != Ok("true") {
+        Self::from_lookup(|name| std::env::var(name).ok())
+    }
+    pub fn from_lookup(env: impl Fn(&str) -> Option<String>) -> anyhow::Result<Option<Self>> {
+        if env("BOXD_BILLING_ENABLED").as_deref() != Some("true") {
             return Ok(None);
         }
-        let raw = std::env::var("BOXD_BILLING_CUTOVER_AT")?;
+        let raw = env("BOXD_BILLING_CUTOVER_AT")
+            .ok_or_else(|| anyhow::anyhow!("BOXD_BILLING_CUTOVER_AT is not set"))?;
         let cutover_at_ms = chrono::DateTime::parse_from_rfc3339(&raw)?.timestamp_millis();
         anyhow::ensure!(
             cutover_at_ms > 0 && cutover_at_ms % 1000 == 0,
             "Boxd billing cutover must be a positive whole second"
         );
-        if std::env::var("BOXD_ADAPTER_ENABLED").as_deref() != Ok("true") {
+        if env("BOXD_ADAPTER_ENABLED").as_deref() != Some("true") {
             return Ok(None);
         }
         Ok(Some(Self { cutover_at_ms }))
@@ -127,7 +131,7 @@ impl BillingControl {
                 };
                 let owner = resource["accountId"].as_str().ok_or_else(invalid)?;
                 if !self.accounts.contains(owner)
-                    || resource["config"]["providerConnectionId"].is_string()
+                    || crate::runtime::resolver::connection_id(&resource["config"]).is_some()
                 {
                     report.skipped += 1;
                     continue;
@@ -340,7 +344,7 @@ async fn resource(pool: &sqlx::PgPool, machine: &str) -> Result<Option<Value>, A
         .bind(o["resourceId"].as_str()).bind(o["resourceKind"].as_str()).fetch_optional(pool).await?;
     Ok(result.filter(|r| r["accountId"] == o["accountId"]))
 }
-fn deltas(
+pub(super) fn deltas(
     p: &Value,
     before: i64,
     charged: i64,
@@ -516,6 +520,16 @@ pub(super) async fn settle_segment(
     if inserted == 0 {
         return Ok(());
     }
+    let allocation = if plan.is_some()
+        && metered > 0
+        && owner.starts_with("organization:")
+        && super::member_limits::installed(&mut **tx).await?
+    {
+        super::turn_attribution::allocate(tx, resource, start, end, billed_ms.unwrap_or(0), metered)
+            .await?
+    } else {
+        Default::default()
+    };
     if let Some(machine) = identity.machine {
         let receipt = format!("{}:cost:{start}:{end}:{cost}", identity.execution);
         sqlx::query("INSERT INTO api_provider_usage_events(provider,event_id,type,provider_resource_id,payload,received_at,expires_at) VALUES('boxd',$1,'boxd.usage.cost',$2,$3,$4,$5) ON CONFLICT DO NOTHING")
@@ -540,6 +554,9 @@ pub(super) async fn settle_segment(
             json!({"provider":identity.provider,"resourceKind":kind,"resourceId":id})
         } else if k == super::plans::MACHINE_TIME {
             let mut metadata = json!({"resourceKind":kind,"resourceId":id,"awakeMs":billed_ms.unwrap_or(0),"machineRate":if identity.awake_ms.is_some() {rate} else {0}});
+            if !allocation.is_empty() {
+                metadata["memberMicros"] = json!(allocation);
+            }
             if let Some((e, ms)) = excluded {
                 let original = identity.awake_ms.unwrap_or(0);
                 let full = zuse_protocol::cloud_billing::plans::machine_time_micros(original, rate);
@@ -560,37 +577,7 @@ pub(super) async fn settle_segment(
         sqlx::query("INSERT INTO api_cloud_billing_ledger(entry_id,period_id,account_id,kind,amount_micros,source_id,metadata,occurred_at,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
             .bind(ledger).bind(period).bind(owner).bind(k).bind(amount).bind(&entry).bind(metadata).bind(end).bind(now).execute(&mut **tx).await?;
     }
-    let charged:i64=sqlx::query_scalar("SELECT COALESCE(SUM(amount_micros),0)::bigint FROM api_cloud_billing_ledger WHERE period_id=$1 AND kind='overage-charge'").bind(period).fetch_one(&mut **tx).await?;
-    let (exported,count):(i64,i64)=sqlx::query_as("SELECT COALESCE(SUM(amount_cents),0)::bigint,COUNT(*) FROM api_cloud_billing_outbox WHERE period_id=$1").bind(period).fetch_one(&mut **tx).await?;
-    let delta = (charged.max(0) + 5000) / 10000 - exported;
-    if p["shared_credit_account"] == true {
-        // Charge every confirmed retail-cost delta to the shared wallet, including
-        // costs inside the monthly allowance. The subscription funds that allowance.
-        // Machine-minute periods charge machine time at the list rate.
-        let markup = number(p, "markup_basis_points")?;
-        let retail = |n: i128| n * (10000 + i128::from(markup)) / 10000;
-        let amount = if plan.is_some() {
-            metered
-        } else {
-            i64::try_from(
-                retail(i128::from(before) + i128::from(cost)) - retail(i128::from(before)),
-            )
-            .map_err(|_| invalid())?
-        };
-        sqlx::query("INSERT INTO zuse_brokeboy_compute_charges(account_id,entry_id,period_id,amount_micros,created_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING").bind(owner).bind(entry).bind(period).bind(amount).bind(now).execute(&mut **tx).await?;
-    }
-    if delta != 0 && p["shared_credit_account"] != true {
-        let key = format!("{period}:{}", count + 1);
-        let period_start = number(p, "period_start")?;
-        let occurred = (if provider == "stripe" {
-            (period_start + 59999) / 60000 * 60000
-        } else {
-            period_start
-        })
-        .max(end.min(number(p, "period_end")? - 1000));
-        sqlx::query("INSERT INTO api_cloud_billing_outbox(outbox_id,period_id,account_id,provider,amount_cents,idempotency_key,attempt_count,next_attempt_at,created_at,occurred_at) VALUES($1,$2,$3,$4,$5,$6,0,$7,$7,$8)")
-            .bind(format!("outbox:{key}")).bind(period).bind(owner).bind(provider).bind(delta).bind(key).bind(now).bind(occurred).execute(&mut **tx).await?;
-    }
+    export_overage(tx, p, owner, provider, end, now).await?;
     let iso = |ms| {
         chrono::DateTime::from_timestamp_millis(ms)
             .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
@@ -609,7 +596,37 @@ pub(super) async fn settle_segment(
     let payload = json!({"eventId":telemetry_id,"accountId":owner,"eventName":"zuse_cloud_provider_cost_micros","units":cost,"occurredAtMs":end,"billingProvider":provider,"metadata":metadata});
     sqlx::query("INSERT INTO api_cloud_usage_outbox(event_id,payload,created_at,next_attempt_at) VALUES($1,$2,$3,$3) ON CONFLICT DO NOTHING").bind(telemetry_id).bind(payload).bind(now).execute(&mut **tx).await?;
     if plan.is_some() {
+        for (member, micros) in allocation {
+            super::member_limits::record(tx, period, owner, &member, micros, now).await?;
+        }
         super::plans::refresh_hold(tx, period).await?;
+    }
+    Ok(())
+}
+/// Queue the period's pay-as-you-go charge not yet sent to the payment provider.
+pub(super) async fn export_overage(
+    tx: &mut Transaction<'_, Postgres>,
+    p: &Value,
+    owner: &str,
+    provider: &str,
+    end: i64,
+    now: i64,
+) -> Result<(), ApiError> {
+    let period = p["period_id"].as_str().ok_or_else(invalid)?;
+    let charged:i64=sqlx::query_scalar("SELECT COALESCE(SUM(amount_micros),0)::bigint FROM api_cloud_billing_ledger WHERE period_id=$1 AND kind='overage-charge'").bind(period).fetch_one(&mut **tx).await?;
+    let (exported,count):(i64,i64)=sqlx::query_as("SELECT COALESCE(SUM(amount_cents),0)::bigint,COUNT(*) FROM api_cloud_billing_outbox WHERE period_id=$1").bind(period).fetch_one(&mut **tx).await?;
+    let delta = (charged.max(0) + 5000) / 10000 - exported;
+    if delta != 0 {
+        let key = format!("{period}:{}", count + 1);
+        let period_start = number(p, "period_start")?;
+        let occurred = (if provider == "stripe" {
+            (period_start + 59999) / 60000 * 60000
+        } else {
+            period_start
+        })
+        .max(end.min(number(p, "period_end")? - 1000));
+        sqlx::query("INSERT INTO api_cloud_billing_outbox(outbox_id,period_id,account_id,provider,amount_cents,idempotency_key,attempt_count,next_attempt_at,created_at,occurred_at) VALUES($1,$2,$3,$4,$5,$6,0,$7,$7,$8)")
+            .bind(format!("outbox:{key}")).bind(period).bind(owner).bind(provider).bind(delta).bind(key).bind(now).bind(occurred).execute(&mut **tx).await?;
     }
     Ok(())
 }

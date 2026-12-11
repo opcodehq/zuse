@@ -29,11 +29,15 @@ struct Target {
     #[serde(default)]
     delete_receipt: Option<ProviderOperation>,
 }
+/// Internal seam: the only production adapter is
+/// [`crate::runtime::provider::RuntimeProvider`], which translates these calls
+/// onto [`crate::providers::contract::Provider`]. Public only so the crate's
+/// integration tests can fake it.
 #[async_trait]
 pub trait DeletionProvider: Send + Sync {
-    fn provider_id(&self) -> &'static str {
-        "boxd"
-    }
+    /// The provider this adapter talks to; jobs whose workspace names another
+    /// provider are fenced. No default: no adapter may silently claim one.
+    fn provider_id(&self) -> &'static str;
     async fn find(&self, id_or_name: &str) -> Result<Option<Machine>, ProviderError>;
     async fn find_target(
         &self,
@@ -55,23 +59,12 @@ pub trait DeletionProvider: Send + Sync {
         &self,
         receipt: &ProviderOperation,
     ) -> Result<OperationState, ProviderError> {
-        if receipt.operation_id.is_some() || receipt.desired != DesiredState::Deleted {
-            return Err(ProviderError::InvalidResponse);
-        }
-        Ok(if self.find(&receipt.resource_id).await?.is_none() {
-            OperationState::Completed
-        } else {
-            OperationState::Pending
-        })
-    }
-}
-#[async_trait]
-impl DeletionProvider for crate::providers::boxd::Boxd {
-    async fn find(&self, id: &str) -> Result<Option<Machine>, ProviderError> {
-        self.inspect(id).await
-    }
-    async fn destroy(&self, id: &str) -> Result<(), ProviderError> {
-        self.destroy(id).await
+        crate::providers::contract::inspected(
+            receipt,
+            crate::providers::contract::Inspected::Only(DesiredState::Deleted),
+            self.find(&receipt.resource_id),
+        )
+        .await
     }
 }
 /// An archive retirement found the computer had state to capture once it held
@@ -109,8 +102,20 @@ impl RuntimeControl {
         command: Option<&str>,
         now: i64,
     ) -> Result<Value, ApiError> {
-        self.retire_workspace(id, access, command, now, Retire::Delete)
+        self.retire_workspace(id, access, command, now, Retire::Delete, false)
             .await
+    }
+    pub async fn administrative_delete_workspace(
+        &self,
+        id: &str,
+        access: &crate::access::Access,
+        command: Option<&str>,
+        now: i64,
+    ) -> Result<Value, ApiError> {
+        access.require_workspace_administration()?;
+        self.retire_workspace(id, access, command, now, Retire::Delete, true)
+            .await?;
+        Ok(json!({"resourceId":id,"requestedAction":"delete","accepted":true}))
     }
     pub(super) async fn retire_workspace(
         &self,
@@ -119,14 +124,17 @@ impl RuntimeControl {
         command: Option<&str>,
         now: i64,
         mode: Retire,
+        administrative: bool,
     ) -> Result<Value, ApiError> {
         if command.is_some_and(|s| s.is_empty() || s.len() > 128 || s.chars().any(char::is_control))
         {
             return Err(ApiError::bad_request("invalid_lifecycle_command_id"));
         }
-        self.scope_admission(access).await?;
-        self.scope_access(id, Some(&access.actor.account_id), true)
-            .await?;
+        if !administrative {
+            self.scope_admission(access).await?;
+            self.scope_access(id, Some(&access.actor.account_id), true)
+                .await?;
+        }
         let mut tx = self.pool.begin().await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
             .bind(format!("cloud-create:{}", access.owner_id))
@@ -137,11 +145,13 @@ impl RuntimeControl {
         if row["account_id"] != access.owner_id {
             return Err(ApiError::not_found("cloud_workspace_not_found"));
         }
-        if access.workspace_permission(&access.owner_id, &row["request_config"])?
-            != crate::access::Permission::Edit
-        {
-            return Err(ApiError::forbidden("workspace_access_denied"));
-        }
+        // Deleting a shared chat stays with its creator; Edit does not grant it.
+        let operation = if administrative {
+            crate::access::ChatOperation::AdminCleanup
+        } else {
+            crate::access::ChatOperation::DeleteOrArchive
+        };
+        crate::access::WorkspaceChat::from_row(&row)?.authorize(access, operation)?;
         let ready: bool = crate::db::schema::present_in(
             &mut *tx,
             "SELECT to_regclass('zuse_rust_deletions') IS NOT NULL",
@@ -161,12 +171,7 @@ impl RuntimeControl {
             tx.commit().await?;
             return Ok(crate::store::Workspace { row }.public());
         }
-        if (row["provider"] != "boxd"
-            && !(row["request_config"]["rustProviderControllerVersion"] == 1
-                && zuse_protocol::cloud_computers::ProviderId::ALL
-                    .iter()
-                    .any(|p| row["provider"] == p.as_str())))
-            || row["request_config"]["providerConnectionId"].is_string()
+        if super::resolver::Controller::of(&row).managed().is_none()
             || row["request_config"]["runtimeRpcProtocol"] != zuse_protocol::cloud_gateway::RUST_RPC
         {
             return Err(ApiError::conflict("cloud_delete_runtime_update_required"));

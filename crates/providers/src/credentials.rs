@@ -30,7 +30,22 @@ impl ChildEnvironment {
         mut self,
         values: impl IntoIterator<Item = (String, Zeroizing<String>)>,
     ) -> Self {
-        let mut workload = values.into_iter().collect::<Vec<_>>();
+        // Project settings cannot redirect a selected personal credential or
+        // override the host-owned model proxy. SDK workload identity variables
+        // remain independent and are still supplied below.
+        let mut workload = values
+            .into_iter()
+            .filter(|(key, _)| {
+                !matches!(
+                    key.as_str(),
+                    "ANTHROPIC_BASE_URL"
+                        | "OPENAI_BASE_URL"
+                        | "GROK_MODELS_BASE_URL"
+                        | "GROK_MODELS_LIST_URL"
+                        | "GROK_CLI_CHAT_PROXY_BASE_URL"
+                )
+            })
+            .collect::<Vec<_>>();
         workload.extend(self.values);
         self.values = workload;
         self
@@ -62,6 +77,10 @@ impl ChildEnvironment {
             command.env_remove(switch);
         }
         command
+            .env_remove("OPENAI_BASE_URL")
+            .env_remove("GROK_MODELS_BASE_URL")
+            .env_remove("GROK_MODELS_LIST_URL")
+            .env_remove("GROK_CLI_CHAT_PROXY_BASE_URL")
             .env_remove("CLAUDE_CODE_OAUTH_TOKEN")
             .env_remove("OPENAI_API_KEY")
             .env_remove("CODEX_API_KEY")

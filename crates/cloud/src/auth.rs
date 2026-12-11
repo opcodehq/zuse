@@ -32,6 +32,9 @@ pub struct MembershipRole {
 pub trait Identity: Send + Sync {
     async fn verify(&self, token: &str) -> Result<Principal, ApiError>;
     async fn membership(&self, account: &str, organization: &str) -> Result<Membership, ApiError>;
+    async fn organization_members(&self, _organization: &str) -> Result<Vec<Membership>, ApiError> {
+        Err(ApiError::unavailable("organization_members_unavailable"))
+    }
     async fn organization_name(&self, organization: &str) -> Result<String, ApiError> {
         Ok(organization.to_owned())
     }
@@ -57,6 +60,7 @@ const KEY_TTL: Duration = Duration::from_secs(300);
 const UNKNOWN_KID_REFETCH_FLOOR: Duration = Duration::from_secs(30);
 pub struct WorkosIdentity {
     http: reqwest::Client,
+    directory_origin: reqwest::Url,
     issuer: String,
     client_id: String,
     jwks_url: reqwest::Url,
@@ -76,6 +80,16 @@ impl WorkosIdentity {
                 .timeout(Duration::from_secs(15))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?,
+            directory_origin: {
+                #[cfg(feature = "local-acceptance")]
+                {
+                    crate::local_acceptance::directory_origin()?
+                }
+                #[cfg(not(feature = "local-acceptance"))]
+                {
+                    reqwest::Url::parse("https://api.workos.com/").unwrap()
+                }
+            },
             issuer: config.workos_issuer.clone(),
             client_id: config.workos_client_id.clone(),
             jwks_url: config.workos_jwks_url.clone(),
@@ -239,7 +253,9 @@ impl Identity for WorkosIdentity {
             .api_key
             .as_ref()
             .ok_or_else(|| ApiError::unavailable("workos_auth_not_configured"))?;
-        let mut url = reqwest::Url::parse("https://api.workos.com/user_management/users/")
+        let mut url = self
+            .directory_origin
+            .join("user_management/users/")
             .map_err(|_| ApiError::unavailable("workos_auth_unavailable"))?;
         url.path_segments_mut()
             .map_err(|_| ApiError::unavailable("workos_auth_unavailable"))?
@@ -264,7 +280,9 @@ impl Identity for WorkosIdentity {
             .api_key
             .as_ref()
             .ok_or_else(|| ApiError::unavailable("workos_auth_not_configured"))?;
-        let mut url = reqwest::Url::parse("https://api.workos.com/organizations/")
+        let mut url = self
+            .directory_origin
+            .join("organizations/")
             .map_err(|_| ApiError::unavailable("workos_auth_unavailable"))?;
         url.path_segments_mut()
             .map_err(|_| ApiError::unavailable("workos_auth_unavailable"))?
@@ -295,7 +313,9 @@ impl Identity for WorkosIdentity {
         let Some(key) = self.api_key.as_ref() else {
             return Ok(None);
         };
-        let mut url = reqwest::Url::parse("https://api.workos.com/user_management/users/")
+        let mut url = self
+            .directory_origin
+            .join("user_management/users/")
             .map_err(|_| ApiError::unavailable("workos_auth_unavailable"))?;
         url.path_segments_mut()
             .map_err(|_| ApiError::unavailable("workos_auth_unavailable"))?
@@ -318,6 +338,48 @@ impl Identity for WorkosIdentity {
         }
         Ok(account_label(&value))
     }
+    async fn organization_members(&self, organization: &str) -> Result<Vec<Membership>, ApiError> {
+        let key = self
+            .api_key
+            .as_ref()
+            .ok_or_else(|| ApiError::unavailable("workos_auth_not_configured"))?;
+        let mut result = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..10 {
+            let mut request = self
+                .http
+                .get("https://api.workos.com/user_management/organization_memberships")
+                .query(&[("organization_id", organization), ("limit", "100")])
+                .bearer_auth(key);
+            if let Some(cursor) = &cursor {
+                request = request.query(&[("after", cursor)]);
+            }
+            let response = request
+                .send()
+                .await
+                .map_err(|_| ApiError::unavailable("workos_auth_unavailable"))?;
+            if !response.status().is_success() {
+                return Err(ApiError::unavailable("workos_auth_unavailable"));
+            }
+            let body: serde_json::Value = serde_json::from_slice(&bounded_body(response).await?)
+                .map_err(|_| ApiError::unavailable("workos_auth_invalid_response"))?;
+            let rows: Vec<Membership> = serde_json::from_value(body["data"].clone())
+                .map_err(|_| ApiError::unavailable("workos_auth_invalid_response"))?;
+            if rows.len() > 100 || rows.iter().any(|m| m.organization_id != organization) {
+                return Err(ApiError::unavailable("workos_auth_invalid_response"));
+            }
+            result.extend(rows);
+            match body["list_metadata"]["after"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+            {
+                None => return Ok(result),
+                Some(next) if next.len() <= 256 => cursor = Some(next.into()),
+                _ => return Err(ApiError::unavailable("workos_auth_invalid_response")),
+            }
+        }
+        Err(ApiError::unavailable("organization_members_limit"))
+    }
     async fn membership(&self, account: &str, organization: &str) -> Result<Membership, ApiError> {
         let key = self
             .api_key
@@ -325,7 +387,11 @@ impl Identity for WorkosIdentity {
             .ok_or_else(|| ApiError::unavailable("workos_auth_not_configured"))?;
         let response = self
             .http
-            .get("https://api.workos.com/user_management/organization_memberships")
+            .get(
+                self.directory_origin
+                    .join("user_management/organization_memberships")
+                    .map_err(|_| ApiError::unavailable("workos_auth_unavailable"))?,
+            )
             .query(&[
                 ("user_id", account),
                 ("organization_id", organization),
@@ -417,6 +483,7 @@ mod tests {
             axum::serve(listener, app).await.unwrap();
         });
         let identity = WorkosIdentity {
+            directory_origin: reqwest::Url::parse("https://api.workos.com/").unwrap(),
             http: reqwest::Client::new(),
             issuer: "https://api.workos.com".into(),
             client_id: "client_fixture".into(),

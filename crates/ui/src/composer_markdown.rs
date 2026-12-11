@@ -11,7 +11,13 @@ pub enum Face {
 }
 
 pub fn faces(text: &str) -> Vec<(Range<usize>, Face)> {
-    if text.len() > 128 * 1024 {
+    if text.is_empty()
+        || text.len() > 128 * 1024
+        || (!text.starts_with("    ")
+            && !text
+                .bytes()
+                .any(|b| matches!(b, b'*' | b'_' | b'`' | b'~' | b'#' | b'\n' | b'\t')))
+    {
         return Vec::new();
     }
     Parser::new_ext(
@@ -36,7 +42,7 @@ pub fn faces(text: &str) -> Vec<(Range<usize>, Face)> {
 /// over the whole draft colors fence bodies as strings, including identifiers.
 /// Keep prose and fence markers neutral, and retain exact source byte offsets.
 pub fn syntax_spans(text: &str) -> Vec<zuse_syntax::HighlightSpan> {
-    if text.len() > 128 * 1024 {
+    if text.len() > 128 * 1024 || (!text.contains("```") && !text.contains("~~~")) {
         return Vec::new();
     }
     let mut language = None;
@@ -118,6 +124,14 @@ fn highlight_code_body(
 
 pub fn in_code(text: &str, cursor: usize) -> bool {
     if cursor > text.len() || !text.is_char_boundary(cursor) {
+        return false;
+    }
+    if text.is_empty()
+        || (!text.starts_with("    ")
+            && !text
+                .bytes()
+                .any(|b| matches!(b, b'`' | b'~' | b'\n' | b'\t')))
+    {
         return false;
     }
     let mut parsed_code = Vec::new();
@@ -413,7 +427,15 @@ fn decorate_atx_heading(source: &str, offset: usize, edits: &mut Vec<(Range<usiz
 /// Hidden delimiters outside the active logical line, and typographic bullets.
 /// Each replacement retains a source range for caret/IME mapping.
 pub fn decorations(text: &str, active: Range<usize>) -> Vec<(Range<usize>, String)> {
-    if text.len() > 128 * 1024 {
+    if text.is_empty()
+        || text.len() > 128 * 1024
+        || !text.bytes().any(|b| {
+            matches!(
+                b,
+                b'*' | b'_' | b'`' | b'~' | b'#' | b'-' | b'+' | b'[' | b'\n'
+            )
+        })
+    {
         return Vec::new();
     }
     let mut edits = Vec::new();

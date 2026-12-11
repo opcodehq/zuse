@@ -22,6 +22,28 @@ struct Guest {
     token: Zeroizing<String>,
     fetched: Instant,
 }
+pub const MANIFEST: super::manifest::ProviderManifest = super::manifest::ProviderManifest {
+    config: &[
+        super::manifest::ConfigField::api_key("E2B_API_KEY"),
+        super::manifest::ConfigField::optional("max_timeout_seconds", "E2B_MAX_TIMEOUT_SECONDS"),
+    ],
+    id: zuse_protocol::cloud_computers::ProviderId::E2b,
+    layout: super::manifest::MachineLayout::Root,
+    memory_sleep: true,
+    first_start: super::manifest::FirstStart::SnapshotResume,
+    initial_bootstrap: None,
+    bootstrap_prelude: None,
+    artifact_binding: super::manifest::ArtifactBinding::Required {
+        name_prefix: "zuse-e2b-stage-",
+    },
+    project_preparation: None,
+    images: super::manifest::ImageStrategy::None,
+    running_limit: true,
+    applies_size: false,
+    legacy_controller: false,
+    archive_recovery: true,
+};
+
 pub struct E2b {
     pub(super) rest: Rest,
     guests: Mutex<HashMap<String, Guest>>,
@@ -46,6 +68,16 @@ impl E2b {
         }
         self.max_timeout_seconds = seconds;
         Ok(self)
+    }
+    pub fn from_config(config: &super::plugin::ProviderConfig) -> Result<Self, ProviderError> {
+        let provider = Self::new(config.api_key_for(MANIFEST.id)?)?;
+        match config.get("max_timeout_seconds") {
+            Some(raw) => raw
+                .parse()
+                .map_err(|_| ProviderError::Rejected)
+                .and_then(|seconds| provider.with_max_timeout(seconds)),
+            None => Ok(provider),
+        }
     }
     fn machine(value: &Value) -> Result<Machine, ProviderError> {
         Ok(Machine {
@@ -364,9 +396,6 @@ impl Provider for E2b {
         .await
         .map(|_| ())
     }
-    fn has_running_limit(&self) -> bool {
-        true
-    }
     async fn delete(&self, id: &str) -> Result<ProviderOperation, ProviderError> {
         match self.call(Method::DELETE, &["sandboxes", id], None).await {
             Ok(_) | Err(ProviderError::NotFound) => {}
@@ -532,4 +561,18 @@ async fn read_process(mut response: reqwest::Response) -> Result<ExecResult, Pro
     }
     // A network disconnect is never an execution receipt.
     Err(ProviderError::OutcomeUnknown)
+}
+
+pub struct Plugin;
+pub static PLUGIN: Plugin = Plugin;
+impl super::plugin::ProviderPlugin for Plugin {
+    fn manifest(&self) -> &'static super::manifest::ProviderManifest {
+        &MANIFEST
+    }
+    fn connect(
+        &self,
+        config: &super::plugin::ProviderConfig,
+    ) -> Result<std::sync::Arc<dyn super::contract::Provider>, ProviderError> {
+        Ok(std::sync::Arc::new(E2b::from_config(config)?))
+    }
 }

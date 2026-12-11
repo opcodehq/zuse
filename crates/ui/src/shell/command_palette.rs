@@ -140,11 +140,11 @@ impl<T: Default> WorkspaceQuery<T> {
 
 /// The focused chat's workspace connection, when it has one.
 fn palette_workspace(shell: &Shell, cx: &App) -> Option<WorkspaceFilesClient> {
-    if shell.active_chat.is_empty() {
+    if shell.chat(cx).active_chat.is_empty() {
         return None;
     }
     let state = shell.state.read(cx);
-    let context = FilesRequestContext::for_chat(state, &shell.active_chat)?;
+    let context = FilesRequestContext::for_chat(state, &shell.chat(cx).active_chat)?;
     Some(WorkspaceFilesClient::new(state.engine()?.clone(), context))
 }
 
@@ -706,8 +706,9 @@ impl Shell {
         let recent_files = |limit| {
             let mut seen = std::collections::HashSet::new();
             let opened = self
-                .recent_files(&self.active_chat)
-                .map(|path| (path.clone(), false));
+                .recent_files(&self.chat(cx).active_chat, cx)
+                .into_iter()
+                .map(|path| (path, false));
             let changed = palette
                 .files
                 .results
@@ -776,17 +777,21 @@ impl Shell {
             .filter(|section| !section.is_empty())
             .collect()
     }
+}
 
+impl ChatSurface {
     /// Unarchived top-level chats by latest activity, the focused one aside.
     fn recent_threads(&self, limit: usize, cx: &App) -> Vec<String> {
-        let state = self.state.read(cx);
+        let state = self.source().read(cx);
         let now = Utc::now();
         // Snoozed and settled threads stay out of the unprompted list; typing
         // (or `is:quiet`) finds them.
         let mut chats: Vec<_> = state
             .chats
             .iter()
-            .filter(|chat| chat.is_top_level() && !chat.archived && chat.id != self.active_chat)
+            .filter(|chat| {
+                chat.is_top_level() && !chat.archived && chat.id != self.chat.active_chat
+            })
             .filter(|chat| !state.attention_quiet(&chat.id, now))
             .collect();
         chats
@@ -801,7 +806,7 @@ impl Shell {
     /// Top-level chats matching every word of `query`, best match first
     /// (see `thread_search`).
     fn thread_matches(&self, query: &str, limit: usize, cx: &App) -> Vec<String> {
-        let state = self.state.read(cx);
+        let state = self.source().read(cx);
         let mut terms = thread_search::search_terms(query);
         let filter = thread_search::take_attention_filter(&mut terms);
         let now = Utc::now();
@@ -858,7 +863,9 @@ impl Shell {
             .collect();
         thread_search::rank(scored, limit)
     }
+}
 
+impl Shell {
     /// Pointer motion moves the highlight, so hover and keyboard never light
     /// two rows. Motion only: rows scrolling under a resting pointer must not
     /// steal the keyboard's place.
@@ -959,7 +966,9 @@ impl Shell {
             }
         }
     }
+}
 
+impl ChatSurface {
     /// Open a workspace path of the focused chat: a file in an editor tab
     /// (at `location`, when given), a folder revealed in the files tree.
     fn open_palette_path(
@@ -970,27 +979,31 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.active_chat.is_empty() {
+        if self.chat.active_chat.is_empty() {
             return;
         }
         if is_dir {
             self.add_files_surface(window, cx);
-            if let Some(files) = self.files.get(&self.panel_key(cx)).cloned() {
+            if let Some(files) = self.chat.files.get(&self.panel_key(cx)).cloned() {
                 files.update(cx, |files, cx| files.reveal_file_explicit(path, cx));
             }
             return;
         }
         let key = self.panel_key(cx);
-        let was_open = self.panels.get(&key).changes_open;
+        let was_open = self.chat.panels.get(&key).changes_open;
         let from = self.right_target(cx);
-        self.panels.update(&key, |panel| panel.changes_open = true);
+        self.chat
+            .panels
+            .update(&key, |panel| panel.changes_open = true);
         if !was_open {
-            self.right_tween = Some(WidthTween::new(from, self.right_target(cx)));
+            self.chat.right_tween = Some(WidthTween::new(from, self.right_target(cx)));
         }
-        let owner = (self.active_chat.clone(), self.state.clone());
+        let owner = (self.chat.active_chat.clone(), self.source().client(cx));
         self.add_file_surface_at(owner, path, location, window, cx);
     }
+}
 
+impl Shell {
     fn command_shortcut(&self, command: &Command) -> Option<String> {
         let id = match command {
             Command::NewChat => ShortcutId::NewSession,
@@ -1147,7 +1160,7 @@ impl Shell {
                     .computer_sources(cx)
                     .into_iter()
                     .find(|source| source.key == target.computer)?;
-                let state = source.state.read(cx);
+                let state = source.data.read(cx);
                 let chat = state
                     .chats
                     .iter()
@@ -1231,6 +1244,7 @@ impl Shell {
                     .then(|| chat.config.as_ref().map(crate::pickers::chat_provider))
                     .flatten();
                 self.render_chat_row(
+                    &self.own_rows(),
                     id.clone(),
                     transcript::single_line(chat.title.as_deref().unwrap_or("New session")).into(),
                     format_time_ago(chat.last_message_at.unwrap_or(chat.created_at), Utc::now())
@@ -1848,5 +1862,29 @@ pub(super) mod cmd {
             .text_color(theme.text_muted)
             .child(keys(theme, keys_))
             .child(label)
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn open_palette_path(
+        &mut self,
+        path: String,
+        is_dir: bool,
+        location: Option<(u32, Option<FileColumn>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_chat(cx, |chat, cx| {
+            chat.open_palette_path(path, is_dir, location, window, cx)
+        })
+    }
+
+    pub(super) fn recent_threads(&self, limit: usize, cx: &App) -> Vec<String> {
+        self.chat_surface.read(cx).recent_threads(limit, cx)
+    }
+
+    pub(super) fn thread_matches(&self, query: &str, limit: usize, cx: &App) -> Vec<String> {
+        self.chat_surface.read(cx).thread_matches(query, limit, cx)
     }
 }

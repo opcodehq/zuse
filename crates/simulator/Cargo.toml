@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 zuse-protocol.workspace = true
+zuse-revyl.workspace = true
 tokio.workspace = true
 async-trait.workspace = true
 serde_json.workspace = true
@@ -20,4 +21,5 @@ tokio-tungstenite.workspace = true
 tempfile.workspace = true
 
 [dev-dependencies]
+axum.workspace = true
 tempfile.workspace = true

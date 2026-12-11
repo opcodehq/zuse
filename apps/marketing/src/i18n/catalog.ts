@@ -1,7 +1,7 @@
 import type { WebsiteLocale } from "./registry";
 
 /**
- * The website message catalogs carried over from apps/website. Metadata and
+ * The shared website message catalogs. Metadata and
  * structured data still read their landing strings, so titles, descriptions
  * and schema stay identical to what search engines already index.
  */

@@ -63,6 +63,24 @@ impl RuntimeControl {
         Ok(())
     }
 
+    /// A turn the computer started itself (a Zapper, an automation) is
+    /// running. The guest beats while it runs, so idle sleep waits for it as
+    /// it waits for a server-admitted command.
+    pub async fn runtime_activity(
+        &self,
+        id: &str,
+        credential: &str,
+        now: i64,
+    ) -> Result<(), ApiError> {
+        let mut tx = self.pool.begin().await?;
+        let (workspace, _, _) = locked_workspace(&mut tx, id).await?;
+        super::mailbox::runtime_auth(&workspace, credential, now)?;
+        self.record_activity_tx(&mut tx, &workspace, now, false)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// The first meaningful frame after a quiet interval is persisted before
     /// forwarding. Pause admission and this write share ownership/row lock order.
     pub(crate) async fn record_gateway_activity(
@@ -108,6 +126,8 @@ mod tests {
             "WriteWorkspaceFile",
             "SwitchRef",
             "RunProjectAction",
+            "PublishOutput",
+            "UnpublishOutput",
             "FocusChat",
         ] {
             let wire =
@@ -126,6 +146,7 @@ mod tests {
             "WatchChatConfig",
             "WatchWorkspaceFiles",
             "WatchPreviews",
+            "ListPublications",
             "CloudHistory",
             "ListTerminals",
             "ReadWorkspaceFile",

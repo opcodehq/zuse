@@ -1,6 +1,7 @@
 // Cloud workspaces page (crates/ui/src/settings/cloud_billing.rs): account gate, hosting, then Setup / Usage as on
 // desktop. Chats is web-only: desktop starts cloud chats from its composer and lists them in the sidebar.
-import { createEffect, createSignal, Match, Show, Switch } from "solid-js";
+import { LivePreviews, Publications } from "@/features/workspace/CloudOutputs";
+import { createEffect, createSignal, For, Match, Show, Switch } from "solid-js";
 import { accountError, accountSession, login, owner, ownerKey, signedIn, signIn } from "../account";
 import { PageTitle, Segmented } from "../ui";
 import { Archives } from "./Archives";
@@ -9,24 +10,27 @@ import { Chats } from "./Chats";
 import { Computers } from "./Computers";
 import { History } from "./History";
 import { ImageStorage, Setup } from "./Setup";
-import { cloud, loadBilling } from "./state";
+import { cloud, loadBilling, loadWorkspaces } from "./state";
 
-export type CloudTab = "setup" | "usage" | "chats";
+export type CloudTab = "setup" | "usage" | "chats" | "outputs";
 const [tab, setTab] = createSignal<CloudTab>("setup");
 export const selectCloudTab = (value: CloudTab) => setTab(value);
 // The tab resets when the account changes, not each time the page mounts.
 let shownFor = "";
 
 export function CloudSettings() {
+  const [previewWorkspace, setPreviewWorkspace] = createSignal("");
   createEffect(() => ownerKey(owner()), (key) => {
     if (!key) return;
     if (shownFor && shownFor !== key) setTab("setup");
+    if (shownFor !== key) setPreviewWorkspace("");
     shownFor = key;
     if (!cloud.billing.loaded) void loadBilling();
   });
   const choose = (value: CloudTab) => {
     setTab(value);
     if (value === "usage") void loadBilling();
+    if (value === "outputs") void loadWorkspaces();
   };
   return (
     <Show when={!cloud.history.workspaceId} fallback={<History />}>
@@ -34,7 +38,10 @@ export function CloudSettings() {
         <PageTitle title="Cloud workspaces (Beta)" subtitle="Connect GitHub and your coding agents, then keep work running when this app is closed." />
         <Show when={signedIn()} fallback={<AccountGate />}>
           <Hosting />
-          <Show when={cloud.billing.subscribed === true}>
+          <Show when={cloud.billing.subscribed !== true && tab() !== "outputs"}>
+            <button type="button" class="pc-action" onClick={() => choose("outputs")}>Manage published outputs</button>
+          </Show>
+          <Show when={cloud.billing.subscribed === true || tab() === "outputs"}>
             <Segmented
               class="pc-cloud-tabs"
               label="Cloud workspace settings"
@@ -44,9 +51,20 @@ export function CloudSettings() {
                 { value: "setup", label: "Setup" },
                 { value: "usage", label: "Usage" },
                 { value: "chats", label: "Chats" },
+                { value: "outputs", label: "Published outputs" },
               ]}
             />
             <Switch>
+              <Match when={tab() === "outputs"}>
+                <label class="pc-field"><span>Live previews on a cloud computer</span>
+                  <select class="field pc-select" aria-label="Cloud computer for live previews" value={previewWorkspace()} onChange={event => setPreviewWorkspace(event.currentTarget.value)}>
+                    <option value="">Choose a cloud computer</option>
+                    <For each={cloud.workspaces.rows}>{row => <option value={row.workspaceId}>{row.title || row.workspaceId}</option>}</For>
+                  </select>
+                </label>
+                <Show when={previewWorkspace()}>{id => <LivePreviews workspaceId={id()} />}</Show>
+                <Publications />
+              </Match>
               <Match when={tab() === "chats"}>
                 <Chats />
               </Match>

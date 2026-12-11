@@ -49,6 +49,7 @@
           #"{"connections":\#(connections),"supportsDeviceReconnect":true,"supportsCredentialReconfiguration":true}"#
         )
       case ("GET", "/v1/cloud/workspaces"): return (200, #"{"workspaces":[]}"#)
+      case ("GET", "/v1/account"): return (200, #"{"workspaces":[]}"#)
       case ("DELETE", "/v1/account"): return (202, #"{"cleanupPending":true}"#)
       case ("GET", "/v1/environments"): return (200, #"{"environments":[]}"#)
       default: return (409, #"{"error":"cloud_workspace_creation_disabled"}"#)

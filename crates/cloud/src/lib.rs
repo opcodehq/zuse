@@ -15,11 +15,14 @@ pub mod crypto;
 pub mod db;
 pub mod device_proof;
 pub mod devices;
+pub mod drive;
 pub mod error;
 pub mod events;
 pub mod harness_bundles;
 pub mod host_link;
 pub mod jobs;
+#[cfg(feature = "local-acceptance")]
+pub mod local_acceptance;
 pub mod managed_bases;
 pub mod model_catalog;
 pub mod project_caches;
@@ -41,7 +44,9 @@ pub mod certification;
 pub mod objects;
 pub mod transcript;
 
+pub mod phones;
 pub mod projects;
+pub mod provider_connections;
 
 pub mod github;
 
@@ -49,5 +54,6 @@ pub mod images;
 
 #[cfg(feature = "hosted-browser")]
 pub mod hosted_browser;
+pub mod personal_migration;
 pub mod plugins;
 pub mod slack;

@@ -32,5 +32,11 @@ WHERE ($1::text[] IS NULL OR w.account_id=ANY($1))
     SELECT 1 FROM zuse_rust_task_command_execution e WHERE e.workspace_id=w.workspace_id
       AND (e.state IN('queued','starting','running','waiting-input') OR e.updated_at>$2)
   )
+  -- Live background work that shows progress, inside its maximum, holds
+  -- the computer like a live turn (background_work.rs; $5 stall, $6 max).
+  AND NOT (COALESCE((w.request_config#>>'{rustBackgroundWork,tasks}')::bigint,0)>0
+    AND $5::bigint>0
+    AND COALESCE((w.request_config#>>'{rustBackgroundWork,progressAt}')::bigint,0)+$5>$3
+    AND COALESCE((w.request_config#>>'{rustBackgroundWork,since}')::bigint,0)+$6>$3)
 ORDER BY w.next_action_at,w.workspace_id
 LIMIT 1

@@ -12,8 +12,15 @@ pub struct Menu {
     pub account: Option<String>,
     pub removal: Option<Entity<crate::plugin_removal::ServerRemoval>>,
     pub removal_events: Option<Subscription>,
+    /// The "Share with workspace" dialog (see `plugin_share`).
+    pub share: Option<Entity<crate::plugin_share::PluginShare>>,
+    pub share_events: Option<Subscription>,
+    /// A share request from the dialog awaits its reply.
+    pub share_sent: bool,
+    /// The connected-list row whose ⋯ menu is open.
+    pub row_menu: Option<String>,
     pub connect_focus: Option<FocusHandle>,
-    account_focus: Option<[FocusHandle; 2]>,
+    account_focus: Option<Vec<FocusHandle>>,
     triggers: std::collections::HashMap<String, FocusHandle>,
     closed: Option<web_time::Instant>,
     account_closed: Option<(String, web_time::Instant)>,
@@ -63,6 +70,7 @@ impl Menu {
         self.closed = Some(web_time::Instant::now());
     }
 }
+#[derive(Clone)]
 pub enum Action {
     Back,
     MenuToggle,
@@ -71,9 +79,14 @@ pub enum Action {
     AccountClose,
     AccountDismiss,
     Connect,
-    Toggle { id: String, enabled: bool },
+    Toggle {
+        id: String,
+        enabled: bool,
+    },
     Disconnect(String),
     RemoveServer,
+    /// A sharing action on the row with this id.
+    Row(crate::plugin_share::RowAction, String),
 }
 
 pub fn render<T: 'static>(
@@ -92,11 +105,21 @@ pub fn render<T: 'static>(
         .clone();
     let account_focus = menu
         .account_focus
-        .get_or_insert_with(|| std::array::from_fn(|_| cx.focus_handle()))
+        .get_or_insert_with(|| (0..6).map(|_| cx.focus_handle()).collect())
         .clone();
     let asking_key = inline.is_some();
     let can_manage = snapshot["canManage"] != false;
     let available = can_manage && !busy;
+    // New connections from a workspace snapshot go to Personal (members
+    // share them afterwards), so every member may add one.
+    let can_add = can_manage
+        || (snapshot["tenantId"]
+            .as_str()
+            .is_some_and(|tenant| tenant.starts_with("organization:"))
+            && snapshot["tenants"]
+                .as_array()
+                .is_some_and(|tenants| tenants.iter().any(|t| t["kind"] == "personal")));
+    let add_available = can_add && !busy;
     let connections: Vec<_> = snapshot["connections"]
         .as_array()
         .into_iter()
@@ -144,6 +167,7 @@ pub fn render<T: 'static>(
         .border_color(colors.border.opacity(0.6))
         .bg(crate::settings_style::frame_bg().opacity(0.2))
         .px(px(12.));
+    let snapshot_tenant = snapshot["tenantId"].as_str().unwrap_or_default();
     for (index, connection) in connections.iter().enumerate() {
         let id = connection["id"].as_str().unwrap_or_default().to_owned();
         let menu_id = id.clone();
@@ -162,7 +186,18 @@ pub fn render<T: 'static>(
             .as_f64()
             .and_then(|milliseconds| chrono::DateTime::from_timestamp_millis(milliseconds as i64))
             .map(|date| date.format("%b %-d, %Y").to_string());
-        let status = if !enabled {
+        let workspace_row = connection["owner"] == "organization";
+        // Personal rows of a workspace snapshot are always yours to manage;
+        // workspace rows need an admin.
+        let personal_row = connection["tenantId"]
+            .as_str()
+            .is_some_and(|tenant| tenant != snapshot_tenant);
+        let manageable = (can_manage || personal_row) && !busy;
+        let status = if let Some(note) = crate::plugin_share::row_detail(connection) {
+            note.into()
+        } else if crate::plugin_share::needs_connection(connection) {
+            String::new()
+        } else if !enabled {
             "Off · agents can't use this account".into()
         } else {
             match state {
@@ -174,6 +209,45 @@ pub fn render<T: 'static>(
                 _ => "Connection failed".into(),
             }
         };
+        let badge = (workspace_row || snapshot_tenant.starts_with("organization:"))
+            .then(|| crate::plugin_share::owner_pill(connection));
+        let needs = crate::plugin_share::status_pill(connection);
+        let sharing = crate::plugin_share::row_actions(connection, snapshot);
+        // Menu entries: turn on/off and disconnect for rows you manage, then
+        // the sharing actions. Workspace rows are removed, not disconnected.
+        let mut entries: Vec<(String, String, bool, Action)> = Vec::new();
+        if manageable {
+            entries.push((
+                "toggle".into(),
+                if enabled { "Turn off" } else { "Turn on" }.into(),
+                false,
+                Action::Toggle {
+                    id: id.clone(),
+                    enabled: !enabled,
+                },
+            ));
+            if !workspace_row {
+                entries.push((
+                    "disconnect".into(),
+                    "Disconnect".into(),
+                    true,
+                    Action::Disconnect(id.clone()),
+                ));
+            }
+        }
+        let connect = sharing.contains(&crate::plugin_share::RowAction::Connect);
+        for row_action in sharing
+            .iter()
+            .filter(|a| **a != crate::plugin_share::RowAction::Connect)
+        {
+            entries.push((
+                row_action.key().into(),
+                row_action.title().into(),
+                row_action.danger(),
+                Action::Row(*row_action, id.clone()),
+            ));
+        }
+        let entries = std::rc::Rc::new(entries);
         let initials = label
             .split_whitespace()
             .take(2)
@@ -189,6 +263,7 @@ pub fn render<T: 'static>(
             .encode_utf16()
             .fold(0u32, |hash, c| hash.wrapping_mul(31).wrapping_add(c as u32))
             % 360;
+        let item_count = entries.len().min(account_focus.len());
         accounts = accounts.child(
             div()
                 .flex()
@@ -218,7 +293,7 @@ pub fn render<T: 'static>(
                         .flex_1()
                         .min_w_0()
                         .flex()
-                        .items_baseline()
+                        .items_center()
                         .gap(px(8.))
                         .child(
                             div()
@@ -228,6 +303,10 @@ pub fn render<T: 'static>(
                                 .text_color(if enabled { colors.text } else { colors.muted })
                                 .child(label),
                         )
+                        .when_some(badge, |d, badge| {
+                            d.child(div().id(("plugin-owner-badge", index)).flex_none().child(badge))
+                        })
+                        .children(needs)
                         .child(
                             div()
                                 .truncate()
@@ -237,70 +316,187 @@ pub fn render<T: 'static>(
                                 .child(status),
                         ),
                 )
-                .child(
-                    crate::settings_style::toggle(
-                        ("plugin-detail-enabled", index),
-                        enabled,
-                        "Enable connection",
+                .when(connect, |row| {
+                    let id = id.clone();
+                    row.child(
+                        crate::cloud_settings::kit::primary_button(
+                            ("plugin-detail-row-connect", index),
+                            "Connect",
+                            !busy,
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if !busy {
+                                action(
+                                    this,
+                                    Action::Row(crate::plugin_share::RowAction::Connect, id.clone()),
+                                    window,
+                                    cx,
+                                );
+                            }
+                        })),
                     )
-                    .when(!available, |d| d.opacity(0.5))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if available {
-                            action(
-                                this,
-                                Action::Toggle {
-                                    id: id.clone(),
-                                    enabled: !enabled,
-                                },
-                                window,
-                                cx,
-                            );
-                        }
-                    })),
-                )
-                .when(can_manage,|row|row.child(div().relative()
-                    .child(div().id(("plugin-account-actions",index)).role(Role::Button)
-                        .aria_label(format!("Account actions: {}",connection["label"].as_str().unwrap_or(&definition.name)))
-                        .track_focus(&trigger).tab_index(0).cursor_pointer().size(px(28.)).mr(px(-4.))
-                        .flex().items_center().justify_center().rounded(px(7.))
-                        .hover(|d|d.bg(colors.border.opacity(0.4)))
-                        .when(!available,|d|d.opacity(0.5))
-                        .child(icon("more-horizontal").size(px(16.)).text_color(colors.muted))
-                        .on_mouse_down(MouseButton::Left,|_,_,cx|cx.stop_propagation())
-                        .on_click(cx.listener({let id=menu_id.clone();move|this,_,window,cx|if available {action(this,Action::AccountMenu(id.clone()),window,cx)}}))
-                        .on_key_down(cx.listener({let id=menu_id.clone();move|this,event:&KeyDownEvent,window,cx| {
-                            if matches!(event.keystroke.key.as_str(),"enter"|"space"|"down") {if available {action(this,Action::AccountMenu(id.clone()),window,cx)}cx.stop_propagation();}
-                        }})))
-                    .when(menu.account.as_ref()==Some(&menu_id),|d|d.child(deferred(
-                        div().id("plugin-account-menu").role(Role::Menu).absolute().top_full().right_0().mt(px(4.))
-                            .w(px(192.)).p(px(4.)).rounded(px(10.)).border_1().border_color(colors.border)
-                            .bg(crate::palette::rgb(crate::shell::RAISED)).shadow_lg().occlude()
-                            .on_mouse_down_out(cx.listener(move|this,_,window,cx|action(this,Action::AccountDismiss,window,cx)))
-                            .on_key_down(cx.listener({let handles=account_focus.clone();move|this,event:&KeyDownEvent,window,cx| {
-                                let index=match event.keystroke.key.as_str() {
-                                    "escape"=>{action(this,Action::AccountClose,window,cx);cx.stop_propagation();return;},
-                                    "home"=>0,"end"=>1,"up"|"down"=>if handles[0].is_focused(window) {1}else{0},_=>return,
-                                }; window.focus(&handles[index],cx);cx.stop_propagation();
-                            }}))
-                            .children([(false,if enabled {"Turn off"}else{"Turn on"}),(true,"Disconnect")].into_iter().enumerate().map(|(i,(remove,title))| {
-                                let id=menu_id.clone();let handles=account_focus.clone();
-                                button(if remove {"plugin-account-disconnect"} else {"plugin-account-toggle"},title)
-                                    .role(Role::MenuItem).track_focus(&handles[i]).w_full().justify_start()
-                                    .when(remove,|d|d.text_color(colors.danger).child(icon("link-broken").size(px(14.))))
-                                    .child(title)
-                                    .on_click(cx.listener({let id=id.clone();move|this,_,window,cx| {
-                                        action(this,Action::AccountClose,window,cx);
-                                        if available {action(this,if remove {Action::Disconnect(id.clone())}else{Action::Toggle{id:id.clone(),enabled:!enabled}},window,cx)}
-                                    }}))
-                                    .on_key_down(cx.listener(move|this,event:&KeyDownEvent,window,cx| {
-                                        if matches!(event.keystroke.key.as_str(),"enter"|"space") {
-                                            action(this,Action::AccountClose,window,cx);
-                                            if available {action(this,if remove {Action::Disconnect(id.clone())}else{Action::Toggle{id:id.clone(),enabled:!enabled}},window,cx)}
-                                            cx.stop_propagation();
+                })
+                .when(manageable || can_manage, |row| {
+                    row.child(
+                        crate::settings_style::toggle(
+                            ("plugin-detail-enabled", index),
+                            enabled,
+                            "Enable connection",
+                        )
+                        .when(!manageable, |d| d.opacity(0.5))
+                        .on_click(cx.listener({
+                            let id = id.clone();
+                            move |this, _, window, cx| {
+                                if manageable {
+                                    action(
+                                        this,
+                                        Action::Toggle {
+                                            id: id.clone(),
+                                            enabled: !enabled,
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }
+                        })),
+                    )
+                })
+                .when(item_count > 0, |row| {
+                    row.child(
+                        div()
+                            .relative()
+                            .child(
+                                div()
+                                    .id(("plugin-account-actions", index))
+                                    .role(Role::Button)
+                                    .aria_label(format!("Account actions: {}", connection["label"].as_str().unwrap_or(&definition.name)))
+                                    .track_focus(&trigger)
+                                    .tab_index(0)
+                                    .cursor_pointer()
+                                    .size(px(28.))
+                                    .mr(px(-4.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(7.))
+                                    .hover(|d| d.bg(colors.border.opacity(0.4)))
+                                    .when(busy, |d| d.opacity(0.5))
+                                    .child(icon("more-horizontal").size(px(16.)).text_color(colors.muted))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                    .on_click(cx.listener({
+                                        let id = menu_id.clone();
+                                        move |this, _, window, cx| {
+                                            if !busy {
+                                                action(this, Action::AccountMenu(id.clone()), window, cx)
+                                            }
                                         }
                                     }))
-                            }))
-                    ).priority(2))))),
+                                    .on_key_down(cx.listener({
+                                        let id = menu_id.clone();
+                                        move |this, event: &KeyDownEvent, window, cx| {
+                                            if matches!(event.keystroke.key.as_str(), "enter" | "space" | "down") {
+                                                if !busy {
+                                                    action(this, Action::AccountMenu(id.clone()), window, cx)
+                                                }
+                                                cx.stop_propagation();
+                                            }
+                                        }
+                                    })),
+                            )
+                            .when(menu.account.as_ref() == Some(&menu_id), |d| {
+                                d.child(
+                                    deferred(
+                                        div()
+                                            .id("plugin-account-menu")
+                                            .role(Role::Menu)
+                                            .absolute()
+                                            .top_full()
+                                            .right_0()
+                                            .mt(px(4.))
+                                            .w(px(208.))
+                                            .p(px(4.))
+                                            .rounded(px(10.))
+                                            .border_1()
+                                            .border_color(colors.border)
+                                            .bg(crate::palette::rgb(crate::shell::RAISED))
+                                            .shadow_lg()
+                                            .occlude()
+                                            .on_mouse_down_out(cx.listener(move |this, _, window, cx| {
+                                                action(this, Action::AccountDismiss, window, cx)
+                                            }))
+                                            .on_key_down(cx.listener({
+                                                let handles = account_focus.clone();
+                                                move |this, event: &KeyDownEvent, window, cx| {
+                                                    let current = handles[..item_count]
+                                                        .iter()
+                                                        .position(|handle| handle.is_focused(window))
+                                                        .unwrap_or(0);
+                                                    let index = match event.keystroke.key.as_str() {
+                                                        "escape" => {
+                                                            action(this, Action::AccountClose, window, cx);
+                                                            cx.stop_propagation();
+                                                            return;
+                                                        }
+                                                        "home" => 0,
+                                                        "end" => item_count - 1,
+                                                        "down" => (current + 1) % item_count,
+                                                        "up" => (current + item_count - 1) % item_count,
+                                                        _ => return,
+                                                    };
+                                                    window.focus(&handles[index], cx);
+                                                    cx.stop_propagation();
+                                                }
+                                            }))
+                                            .children((0..item_count).map(|i| {
+                                                let (key, title, danger) =
+                                                    (entries[i].0.clone(), entries[i].1.clone(), entries[i].2);
+                                                let handles = account_focus.clone();
+                                                let entries = entries.clone();
+                                                let run = move |this: &mut T, window: &mut Window, cx: &mut Context<T>| {
+                                                    action(this, Action::AccountClose, window, cx);
+                                                    if !busy {
+                                                        action(this, entries[i].3.clone(), window, cx)
+                                                    }
+                                                };
+                                                let run_key = run.clone();
+                                                div()
+                                                .id(SharedString::from(format!("plugin-account-{key}")))
+                                                .role(Role::MenuItem)
+                                                .aria_label(SharedString::from(title.clone()))
+                                                .track_focus(&handles[i])
+                                                .tab_index(0)
+                                                .cursor_pointer()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(6.))
+                                                .h(px(28.))
+                                                .px(px(10.))
+                                                .rounded(px(7.))
+                                                .text_size(px(12.))
+                                                .text_color(colors.text)
+                                                .hover(|view| view.bg(colors.border.opacity(0.4)))
+                                                .w_full()
+                                                .justify_start()
+                                                .when(danger, |d| {
+                                                    d.text_color(colors.danger)
+                                                        .child(icon("link-broken").size(px(14.)))
+                                                })
+                                                .child(title)
+                                                .on_click(cx.listener(move |this, _, window, cx| run(this, window, cx)))
+                                                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                                                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                                        run_key(this, window, cx);
+                                                        cx.stop_propagation();
+                                                    }
+                                                }))
+                                            })),
+                                    )
+                                    .priority(2),
+                                )
+                            }),
+                    )
+                }),
         )
     }
     if let Some(form) = inline {
@@ -311,7 +507,7 @@ pub fn render<T: 'static>(
                 })
                 .child(form),
         );
-    } else if can_manage && !definition.id.starts_with("local-") {
+    } else if can_add && !definition.id.starts_with("local-") {
         accounts = accounts.child(
             div()
                 .id("plugin-detail-connect-another")
@@ -332,7 +528,7 @@ pub fn render<T: 'static>(
                 .child(add_glyph(colors))
                 .child(tr(cx, msg::providers::accounts_connect))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    if available {
+                    if add_available {
                         action(this, Action::Connect, window, cx);
                     }
                 })),
@@ -473,13 +669,13 @@ pub fn render<T: 'static>(
             );
         }
     }
-    if connections.is_empty() && can_manage && !asking_key {
+    if connections.is_empty() && can_add && !asking_key {
         actions = actions.child(
-            crate::styling::dither_action("plugin-detail-connect", "Connect", available, true)
+            crate::styling::dither_action("plugin-detail-connect", "Connect", add_available, true)
                 .track_focus(&connect_focus)
                 .tab_index(0)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    if available {
+                    if add_available {
                         action(this, Action::Connect, window, cx);
                     }
                 })),
@@ -586,7 +782,7 @@ pub fn render<T: 'static>(
                         ),
                 ),
         )
-        .when(!definition.description.is_empty() || !can_manage, |d| {
+        .when(!definition.description.is_empty() || !can_add, |d| {
             d.child(
                 div()
                     .flex()
@@ -600,7 +796,7 @@ pub fn render<T: 'static>(
                                 .child(definition.description.clone()),
                         )
                     })
-                    .when(!can_manage, |d| {
+                    .when(!can_add, |d| {
                         d.child(div().text_color(colors.muted).child(tr(
                             cx,
                             msg::native::only_workspace_administrators_can_manage_these_connections,
@@ -748,82 +944,5 @@ pub fn add_glyph(colors: SetupColors) -> Div {
         .child(icon("plus").size(px(12.)).text_color(colors.muted))
 }
 
-pub fn pending<T: 'static>(
-    name: &str,
-    url: Option<&str>,
-    busy: bool,
-    colors: SetupColors,
-    cx: &mut Context<T>,
-    cancel: impl Fn(&mut T, &mut Window, &mut Context<T>) + Copy + 'static,
-) -> AnyElement {
-    let url = url
-        .filter(|url| url.starts_with("https://"))
-        .map(str::to_owned);
-    let button = |id, title| {
-        div()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(title)
-            .tab_index(0)
-            .h(px(28.))
-            .px(px(10.))
-            .rounded(px(7.))
-            .flex()
-            .items_center()
-            .text_size(px(12.))
-            .cursor_pointer()
-            .child(title)
-            .hover(|d| d.bg(colors.border.opacity(0.4)))
-    };
-    div()
-        .id("plugin-pending")
-        .role(Role::Status)
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(8.))
-        .rounded(px(8.))
-        .bg(crate::settings_style::frame_bg().opacity(0.5))
-        .py(px(6.))
-        .pl(px(12.))
-        .pr(px(6.))
-        .text_size(px(13.))
-        .text_color(colors.muted)
-        .child(icon("refresh").size(px(14.)))
-        .child(div().flex_1().min_w_0().child(format!(
-            "Finish signing in to {name} in your browser. Zuse picks it up automatically."
-        )))
-        .when_some(url, |d, url| {
-            d.child(
-                button("authorize-hosted-plugin", "Reopen browser")
-                    .on_click({
-                        let url = url.clone();
-                        move |_, _, cx| cx.open_url(&url)
-                    })
-                    .on_key_down(move |event: &KeyDownEvent, _, cx| {
-                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                            cx.open_url(&url);
-                            cx.stop_propagation();
-                        }
-                    }),
-            )
-        })
-        .child(
-            button("cancel-plugin-attempt", "Cancel")
-                .when(busy, |d| d.opacity(0.5))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if !busy {
-                        cancel(this, window, cx)
-                    }
-                }))
-                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                        if !busy {
-                            cancel(this, window, cx)
-                        }
-                        cx.stop_propagation();
-                    }
-                })),
-        )
-        .into_any_element()
-}
+mod pending;
+pub use pending::pending;

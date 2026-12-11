@@ -1473,6 +1473,7 @@ pub(crate) async fn repository(
     api: &CloudApi,
     auth: &Auth,
     account: &str,
+    organization: Option<&str>,
     row: &Value,
 ) -> Result<(String, Option<String>)> {
     let token = auth
@@ -1480,11 +1481,11 @@ pub(crate) async fn repository(
         .await
         .map_err(|_| anyhow::anyhow!("Sign in to sync this chat."))?;
     ensure!(
-        authorized(auth, account),
+        auth.user_id().as_deref() == Some(account) && auth.state().org_id() == organization,
         "The account changed. Select the chat again."
     );
     let catalog = api
-        .request(&token, &["v1", "cloud", "context"], None)
+        .request_scoped(&token, &["v1", "cloud", "context"], None, organization, &[])
         .await?;
     let project = catalog["projects"]
         .as_array()
@@ -1667,7 +1668,7 @@ pub async fn handle(auth: Auth, method: &str, params: Value) -> Result<Value> {
         row.rpc_protocol.as_deref() == Some("zuse-rpc-v1"),
         "Update this cloud computer before syncing its files."
     );
-    let (repository, url) = repository(&api, &auth, &account, &value).await?;
+    let (repository, url) = repository(&api, &auth, &account, None, &value).await?;
     // The user's clone of the repository lends its objects to the chat's
     // folder; it is checked again when the folder is made.
     let source = params["sourcePath"]

@@ -1,19 +1,17 @@
 ---
+import ZuseMark from "./ZuseMark.astro";
 import { catalog } from "@/i18n/catalog";
 import { isWebsiteLocale, languageNames, websiteLocales } from "@/i18n/registry";
 import { getGitHubStars } from "@/lib/github";
-import { localizedHref, splitLocalizedPath } from "@/lib/localized-pages";
-import {
-	BLOG_PATH,
-	CHANGELOG_PATH,
-	DOCS_START_URL,
-	DISCORD_URL,
-	GITHUB_URL,
-	PRICING_PATH,
-} from "@/lib/site";
+import { localizedHref, splitLocalizedPath, cleanPathname } from "@/lib/localized-pages";
+import { DISCORD_URL, GITHUB_URL, PRICING_PATH } from "@/lib/site";
 import DownloadButton from "./DownloadButton.astro";
 import { SHORT_LANGUAGE_NAMES, SITE_COPY, siteLocale } from "./site-copy";
 import ThemeToggle from "./ThemeToggle.astro";
+import { marketingCopy } from "@/lib/copy/marketing-copy";
+import { menus } from "./menu";
+import MenuPanel from "./MenuPanel.astro";
+import "./menu.css";
 
 interface Props {
 	/** The page's language (Base passes its `lang`). */
@@ -26,15 +24,12 @@ const t = SITE_COPY[locale];
 const stars = await getGitHubStars();
 const starCount = stars?.toLocaleString(locale);
 // Internal links go to the translated page when one exists, as on the previous site.
-const nav = [
-	{ label: t.nav.product, href: "/#product" },
-	{ label: t.nav.pricing, href: PRICING_PATH },
-	{ label: t.nav.docs, href: DOCS_START_URL },
-	{ label: t.nav.blog, href: BLOG_PATH },
-	{ label: t.nav.changelog, href: CHANGELOG_PATH },
-].map((item) => ({ ...item, href: localizedHref(item.href, locale) }));
+const menuLabels = { product: t.nav.product, "use-cases": t.nav.useCases, resources: t.nav.resources } as const;
+const pricingHref = localizedHref(PRICING_PATH, locale);
+const MENUS = menus(locale);
+const soonLabel = marketingCopy(locale).ui.soonLabel;
 // The same page in each language when it exists, otherwise that page in English.
-const { path } = splitLocalizedPath(Astro.url.pathname);
+const { path } = splitLocalizedPath(cleanPathname(Astro.url.pathname));
 const languages = websiteLocales.map((value) => ({
 	value,
 	name: languageNames[value],
@@ -45,20 +40,26 @@ const languages = websiteLocales.map((value) => ({
 <header data-header class="sticky top-0 z-50 border-b border-transparent transition-colors data-[scrolled]:border-line data-[scrolled]:bg-bg/75 data-[scrolled]:backdrop-blur-xl">
 	<div class="container-page flex h-16 items-center gap-8">
 		<a href={localizedHref("/", locale)} class="text-ink flex items-center gap-2 font-semibold tracking-tight">
-			<img src="/app-icon.png" alt="" width="28" height="28" class="size-7 rounded-lg" />
+			<ZuseMark size={22} />
 			<span class="text-lg">Zuse</span>
 		</a>
-		<nav aria-label={t.mainNav} class="hidden items-center gap-1 md:flex">
+		<nav aria-label={t.mainNav} class="hidden items-center gap-0.5 lg:flex">
 			{
-				nav.map((item) => (
-					<a
-						href={item.href}
-						class="text-ink-2 hover:text-ink rounded-md px-3 py-1.5 text-[15px] transition-colors"
+				MENUS.map((menu) => (
+					<button
+						type="button"
+						class="menu-trigger"
+						data-menu={menu.id}
+						aria-expanded="false"
+						aria-controls={`menu-${menu.id}`}
 					>
-						{item.label}
-					</a>
+						{menuLabels[menu.id]}
+						<svg aria-hidden="true" viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m3 4.5 3 3 3-3" /></svg>
+					</button>
 				))
 			}
+			<a href="/teams" class="menu-trigger">For teams</a>
+			<a href={pricingHref} class="menu-trigger">{t.nav.pricing}</a>
 		</nav>
 		<div class="ml-auto flex items-center gap-1.5">
 			<a
@@ -89,7 +90,7 @@ const languages = websiteLocales.map((value) => ({
 					<svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="M2 12h20"></path><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
 					<span lang={locale}>{SHORT_LANGUAGE_NAMES[locale]}</span>
 				</summary>
-				<ul class="bg-surface ring-line absolute right-0 z-10 mt-2 grid min-w-44 gap-0.5 rounded-xl p-1.5 shadow-lg ring-1">
+				<ul class="bg-surface ring-line absolute right-0 z-10 mt-2 grid w-[248px] grid-cols-2 gap-0.5 rounded-xl p-1 shadow-lg ring-1">
 					{
 						languages.map((language) => (
 							<li>
@@ -100,13 +101,14 @@ const languages = websiteLocales.map((value) => ({
 									data-language={language.value}
 									aria-current={language.value === locale ? "page" : undefined}
 									class:list={[
-										"flex items-center justify-between gap-3 rounded-lg px-3 py-2 text-sm transition-colors",
+										"flex h-8 items-center gap-2 rounded-lg px-2 text-[13px] transition-colors",
 										language.value === locale ? "bg-bg-subtle text-ink font-medium" : "text-ink-2 hover:bg-bg-subtle hover:text-ink",
 									]}
 								>
-									{language.name}
+									<span class="text-faint w-6 font-mono text-[10.5px] uppercase">{SHORT_LANGUAGE_NAMES[language.value]}</span>
+									<span class="truncate">{language.name}</span>
 									{language.value === locale && (
-										<svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3.5 8.5 3 3 6-7" /></svg>
+										<svg aria-hidden="true" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ml-auto flex-none"><path d="m3.5 8.5 3 3 6-7" /></svg>
 									)}
 								</a>
 							</li>
@@ -115,10 +117,49 @@ const languages = websiteLocales.map((value) => ({
 				</ul>
 			</details>
 			<ThemeToggle locale={locale} />
-			<DownloadButton size="sm" locale={locale} class="ml-1" />
+			<DownloadButton size="sm" locale={locale} class="ml-1 max-sm:hidden" />
+			<button
+				type="button"
+				class="menu-burger"
+				data-mobile-toggle
+				aria-expanded="false"
+				aria-controls="mobile-menu"
+				aria-label={t.nav.menu}
+			>
+				<svg aria-hidden="true" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path class="menu-burger-top" d="M3 7h14" /><path class="menu-burger-bottom" d="M3 13h14" /></svg>
+			</button>
+		</div>
+	</div>
+	{MENUS.map((menu) => <MenuPanel menu={menu} locale={locale} />)}
+	<div class="mobile-menu lg:hidden" id="mobile-menu" data-mobile-menu hidden>
+		<div class="container-page">
+			{
+				MENUS.map((menu) => (
+					<details class="mobile-group">
+						<summary>
+							{menuLabels[menu.id]}
+							<svg aria-hidden="true" viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m3 4.5 3 3 3-3" /></svg>
+						</summary>
+						<ul>
+							{menu.columns.flatMap((c) => c.items).map((item) => (
+								<li>
+									<a href={localizedHref(item.href, locale)} {...(item.external ? { target: "_blank", rel: "noopener noreferrer" } : {})}>
+										{item.title}
+										{item.soon && <span class="soon-chip">{soonLabel}</span>}
+									</a>
+								</li>
+							))}
+						</ul>
+					</details>
+				))
+			}
+			<a class="mobile-link" href="/teams">For teams</a>
+			<a class="mobile-link" href={pricingHref}>{t.nav.pricing}</a>
+			<div class="mobile-download"><DownloadButton locale={locale} class="mt-6 w-full justify-center" /></div>
 		</div>
 	</div>
 </header>
+
 
 <script>
 	import { isWebsiteLocale } from "@/i18n/registry";
@@ -145,6 +186,73 @@ const languages = websiteLocales.map((value) => ({
 	}
 
 	const header = document.querySelector<HTMLElement>("[data-header]");
+
+	// Dropdown menus: open on hover with a mouse, on click or Enter otherwise.
+	const triggers = [...document.querySelectorAll<HTMLButtonElement>("[data-menu]")];
+	const panels = new Map(
+		[...document.querySelectorAll<HTMLElement>("[data-menu-panel]")].map((el) => [el.dataset.menuPanel, el]),
+	);
+	let current: string | null = null;
+	let closeTimer = 0;
+	let openTimer = 0;
+	const setMenu = (id: string | null) => {
+		clearTimeout(closeTimer);
+		clearTimeout(openTimer);
+		if (id === current) return;
+		for (const trigger of triggers) trigger.setAttribute("aria-expanded", String(trigger.dataset.menu === id));
+		for (const [key, panel] of panels) panel.hidden = key !== id;
+		// The dropdown opens under its own button, kept inside the window.
+		const panel = id ? panels.get(id) : null;
+		const trigger = triggers.find((t) => t.dataset.menu === id);
+		if (panel && trigger) {
+			const left = trigger.getBoundingClientRect().left - 10;
+			const width = panel.offsetWidth;
+			panel.style.left = `${Math.max(12, Math.min(left, window.innerWidth - width - 12))}px`;
+		}
+		// Switching between menus swaps the panel in place; only the first open fades in.
+		if (id && !current) panels.get(id)?.setAttribute("data-enter", "");
+		else if (id) panels.get(id)?.removeAttribute("data-enter");
+		current = id;
+	};
+	for (const trigger of triggers) {
+		const id = trigger.dataset.menu ?? null;
+		trigger.addEventListener("click", () => setMenu(current === id ? null : id));
+		trigger.addEventListener("pointerenter", (event) => {
+			if (event.pointerType !== "mouse") return;
+			clearTimeout(closeTimer);
+			clearTimeout(openTimer);
+			if (current) setMenu(id);
+			else openTimer = window.setTimeout(() => setMenu(id), 80);
+		});
+		trigger.addEventListener("pointerleave", () => clearTimeout(openTimer));
+	}
+	header?.addEventListener("pointerleave", (event) => {
+		if (event.pointerType !== "mouse" || !current) return;
+		closeTimer = window.setTimeout(() => setMenu(null), 160);
+	});
+	header?.addEventListener("pointerenter", () => clearTimeout(closeTimer));
+	document.addEventListener("keydown", (event) => {
+		if (event.key !== "Escape" || !current) return;
+		const open = triggers.find((t) => t.dataset.menu === current);
+		setMenu(null);
+		open?.focus();
+	});
+	document.addEventListener("click", (event) => {
+		if (current && !header?.contains(event.target as Node)) setMenu(null);
+	});
+
+	// The phone menu: a sheet under the header.
+	const mobileToggle = document.querySelector<HTMLButtonElement>("[data-mobile-toggle]");
+	const mobileMenu = document.querySelector<HTMLElement>("[data-mobile-menu]");
+	const setMobile = (open: boolean) => {
+		if (!mobileToggle || !mobileMenu) return;
+		mobileMenu.hidden = !open;
+		mobileToggle.setAttribute("aria-expanded", String(open));
+		header?.toggleAttribute("data-menu-open", open);
+		document.documentElement.style.overflow = open ? "hidden" : "";
+	};
+	mobileToggle?.addEventListener("click", () => setMobile(mobileMenu?.hidden === true));
+	window.matchMedia("(min-width: 1024px)").addEventListener("change", (e) => e.matches && setMobile(false));
 	const sync = () => header?.toggleAttribute("data-scrolled", window.scrollY > 8);
 	sync();
 	window.addEventListener("scroll", sync, { passive: true });

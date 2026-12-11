@@ -639,8 +639,8 @@ pub struct ChatDocHandle {
     /// only executes now (a loaded host, a slow agent) was cancelled by it:
     /// running it would start the stopped work again in a fresh runtime.
     stopped_by: Mutex<Option<String>>,
-    /// An explicit user interrupt freezes automatic queue delivery. The next
-    /// explicit prompt or queue send resumes it; incidental doc/status changes
+    /// An explicit user interrupt or failed turn freezes automatic queue delivery.
+    /// The next explicit prompt or queue send resumes it; incidental doc/status changes
     /// must not turn Cancel into "send the next row".
     queue_paused: AtomicBool,
     queue_changes: watch::Sender<u64>,
@@ -1766,9 +1766,13 @@ impl DocHost {
         // device has since cut over to chat2 would otherwise serve its frozen
         // fat lineage forever (the host writes only to the chat2 room now;
         // this device's s2 room has gone permanently silent).
+        // A quarantined registry binding is an authorization failure, never
+        // evidence of a new chat. Propagate it before cached handles or disk.
         let chat_row = self
             .workspace()
-            .and_then(|w| w.chat(chat_id).ok().flatten());
+            .map(|w| w.chat(chat_id))
+            .transpose()?
+            .flatten();
         // A row that EXISTS without `roomGen` is a pre-cutover legacy chat
         // (gen 1). A MISSING row is a chat being born right now: its
         // CreateChat mint (which stamps roomGen 2) is racing this open —
@@ -3639,11 +3643,9 @@ impl DocHost {
         {
             let host = self.clone();
             self.spawn_worker(async move {
-                let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
-                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 loop {
-                    tick.tick().await;
                     let next = host.compute_connectivity();
+                    let disabled = next.state == zuse_protocol::ConnectivityState::Disabled;
                     if let Some(tx) = host.inner.connectivity.get() {
                         tx.send_if_modified(|cur| {
                             if *cur == next {
@@ -3654,6 +3656,12 @@ impl DocHost {
                             }
                         });
                     }
+                    let delay = if disabled {
+                        std::time::Duration::from_secs(10)
+                    } else {
+                        std::time::Duration::from_secs(1)
+                    };
+                    tokio::time::sleep(delay).await;
                 }
             });
         }
@@ -3942,6 +3950,9 @@ impl DocHost {
                     "Unarchive this thread before sending another message.".into(),
                 ));
             }
+        }
+        if let Some(moved) = self.sessions().and_then(|s| s.chat_move(chat_id)) {
+            return Err(EngineError::Other(crate::sessions::moved_away(&moved)));
         }
         Ok(())
     }
@@ -4340,6 +4351,7 @@ impl DocHost {
     ///
     /// - Idle: send the head as the next turn (and loop — the agent is free).
     /// - Turn in flight: hold. The turn-end watcher comes back for it.
+    /// - Failed turn: persist a pause; only an explicit prompt or queue send resumes it.
     ///
     /// One at a time by design: each send changes the status this reads.
     pub async fn drain_queue(&self, handle: &Arc<ChatDocHandle>) {
@@ -4373,6 +4385,23 @@ impl DocHost {
         }
         loop {
             if sessions.execution_admission().is_closed() {
+                return;
+            }
+            // Failure is not a successful turn boundary. Do not let the next
+            // row silently overtake a prompt that never received an answer.
+            // Check under the take lock on EVERY drain (not just the status
+            // watcher), including the next iteration after a fast failed run.
+            // Explicit send-now/steer and fresh prompt paths bypass this drain
+            // and start a new turn before thawing the queue, so Errored does
+            // not permanently prevent deliberate recovery.
+            if sessions
+                .session_status(&handle.chat_id)
+                .is_some_and(|session| session.status == zuse_protocol::SessionStatus::Errored)
+                && handle.doc.read_queue().is_ok_and(|rows| !rows.is_empty())
+            {
+                handle.set_queue_paused(true);
+                handle.publish_queue();
+                self.save_snapshot(handle);
                 return;
             }
             let head = chat_queue::ready(chat_queue::head(&mut DocQueue::new(handle), now_ms()));
@@ -4526,6 +4555,79 @@ impl DocHost {
         // Parked with nothing the queue logic counts as work, yet still
         // holding memory (a detached build): end the runtime anyway.
         sessions.terminate(chat_id).await
+    }
+
+    /// Run `f` while no queued message of `chat_id` can start: a drain
+    /// already sending one finishes first. A handoff stops and captures the
+    /// chat inside it.
+    pub(crate) async fn with_queue_held<T, F, Fut>(
+        &self,
+        chat_id: &str,
+        f: F,
+    ) -> Result<T, EngineError>
+    where
+        F: FnOnce(Arc<ChatDocHandle>) -> Fut,
+        Fut: std::future::Future<Output = T>,
+    {
+        let handle = self.open_local(chat_id)?;
+        let _drain = handle.drain_lock.lock().await;
+        Ok(f(handle.clone()).await)
+    }
+
+    /// The Stop button's teardown for a handoff, inside
+    /// [`Self::with_queue_held`]: the queue pauses and the runtime ends with
+    /// everything it started. Unlike Stop, messages held for the turn's end
+    /// stay queued, so they move with the chat.
+    pub(crate) async fn stop_turn_for_handoff(
+        &self,
+        handle: &Arc<ChatDocHandle>,
+    ) -> Result<bool, EngineError> {
+        let Some(sessions) = self.sessions() else {
+            return Err(EngineError::Other("sessions engine not wired".into()));
+        };
+        handle.set_queue_paused(true);
+        sessions.interrupt(&handle.chat_id).await
+    }
+
+    /// Put moved queue rows on a chat that has just arrived, after any it
+    /// already has (a retried move adds nothing twice). The queue stays
+    /// paused; [`Self::release_moved_queue`] starts it.
+    pub(crate) fn queue_moved_rows(
+        &self,
+        chat_id: &str,
+        rows: &[QueuedMessage],
+    ) -> Result<(), EngineError> {
+        let handle = self.open_local(chat_id)?;
+        handle.set_queue_paused(true);
+        let existing: std::collections::HashSet<String> = handle
+            .doc
+            .read_queue()?
+            .into_iter()
+            .map(|row| row.id)
+            .chain(handle.doc.read_entries()?.into_iter().map(|entry| entry.id))
+            .collect();
+        for row in rows {
+            if !existing.contains(&row.id) {
+                handle.doc.push_queued(row)?;
+            }
+        }
+        handle.publish_queue();
+        self.flush_chat_checked(&handle)
+    }
+
+    /// Let a moved chat's queue run (or keep it paused) and drain it.
+    pub(crate) fn release_moved_queue(
+        &self,
+        chat_id: &str,
+        paused: bool,
+    ) -> Result<(), EngineError> {
+        let handle = self.open_local(chat_id)?;
+        handle.set_queue_paused(paused);
+        if !paused {
+            let host = self.clone();
+            tokio::spawn(async move { host.drain_queue(&handle).await });
+        }
+        Ok(())
     }
 
     /// Stop the active turn without treating the resulting Idle transition as
@@ -5224,11 +5326,17 @@ impl DocHost {
         source: Option<&zuse_protocol::slack::MessageSource>,
         sessions: SessionsEngine,
     ) -> Result<(), EngineError> {
-        // Mailboxes relay Slack requests; only the local engine labels Zapper turns.
-        let source = source.filter(|source| source.is_slack());
+        // The mailbox verifies workspace actors and supplies their display profile.
+        let source = source.filter(|source| {
+            matches!(
+                source,
+                zuse_protocol::slack::MessageSource::Slack { .. }
+                    | zuse_protocol::slack::MessageSource::Member { .. }
+            )
+        });
         let handle = self.open_local(chat_id)?;
         let exclusive = handle.mailbox_admission.lock().await;
-        let filesystem = sessions.filesystem_admission().await;
+        let filesystem = sessions.chat_admission(chat_id).await;
         self.require_unarchived(chat_id)?;
         let commands = handle.doc.read_commands()?;
         let canonical = self.inner.canonical_cloud_commands.load(Ordering::Acquire);
@@ -6318,6 +6426,10 @@ impl DocHost {
             SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
         );
         let state = match &result {
+            // Refused before anything reached the agent: the turn failed.
+            Err(EngineError::ExecutionRefused(why)) => Some(
+                crate::execution_progress::State::Failed(FailureClass::classify(why)),
+            ),
             // A failed execution may have crossed into the agent: never infer
             // that nothing happened.
             Err(error) => Some(crate::execution_progress::State::OutcomeUnknown(
@@ -6826,9 +6938,14 @@ impl DocHost {
     async fn capture_source_context(&self, cwd: &str) -> Option<ConversationSourceContext> {
         let repos = self.inner.repos.get()?;
         let path = Path::new(cwd);
-        let identity = repos.checkout_identity(path).await.ok()?;
-        let branch = repos.current_branch(path).await.ok()?;
-        let head_sha = repos.head_sha(path).await.ok().flatten();
+        let (identity, branch, head_sha) = tokio::join!(
+            repos.checkout_identity(path),
+            repos.current_branch(path),
+            repos.head_sha(path),
+        );
+        let identity = identity.ok()?;
+        let branch = branch.ok()?;
+        let head_sha = head_sha.ok().flatten();
         Some(ConversationSourceContext {
             checkout_id: identity.id,
             repo_root: identity.root.to_string_lossy().into_owned(),

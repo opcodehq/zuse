@@ -313,7 +313,9 @@ impl PullRequestWorker {
         let membership = self.identity.membership(actor, organization).await?;
         if membership.status != "active"
             || membership.user_id != actor
-            || !matches!(membership.role.slug.as_str(), "member" | "admin")
+            || membership.organization_id != organization
+            || !zuse_protocol::workspace_account::WorkspaceRole::parse(&membership.role.slug)
+                .is_some_and(|role| role.can_run())
         {
             return Err(ApiError::forbidden("workspace_access_denied"));
         }

@@ -3,7 +3,13 @@
 //! routes is lost. Logs only the code, workspace id and route template:
 //! never a message, header or body. The gateway upgrade is included: a
 //! runtime's first upgrade also commits its storage binding, and a refusal
-//! there was otherwise invisible on the server.
+//! there was otherwise invisible on the server. Backup chunk uploads are
+//! included, with server errors too: older capture helpers report every
+//! rejected upload as one generic failure. Runtime provider grants are
+//! included with server errors as well: a runtime shows every failed grant as
+//! "reconnecting", so the code here is the only record of why. The gateway
+//! upgrade also logs server errors, which a desktop only sees as a closed
+//! socket.
 use crate::error::ErrorCode;
 use axum::{
     extract::{MatchedPath, Request},
@@ -11,18 +17,32 @@ use axum::{
     response::Response,
 };
 
+const ARCHIVE_OBJECT: &str = "archive/{operation}/{object}";
+const PROVIDER_GRANT: &str = "runtime/providers/{provider}/grant";
+const GATEWAY: &str = "gateway";
+
+/// Routes whose server errors are logged too, not only refusals.
+fn logs_server_errors(route: &str) -> bool {
+    [ARCHIVE_OBJECT, PROVIDER_GRANT, GATEWAY]
+        .iter()
+        .any(|rest| route.strip_prefix("/v1/cloud/workspaces/{id}/") == Some(rest))
+}
+
 /// The routes a chat's messages and computer actions go through.
 fn logged(route: &str) -> bool {
     let Some(rest) = route.strip_prefix("/v1/cloud/workspaces/{id}/") else {
         return false;
     };
     let first = rest.split('/').next().unwrap_or_default();
+    if rest == ARCHIVE_OBJECT || rest.starts_with("runtime/providers/") {
+        return true;
+    }
     matches!(
         first,
         "task-commands" | "computer-recreations" | "runtime-repairs" | "allocations" | "commands"
     ) || matches!(
         rest,
-        "pause" | "resume" | "archive" | "unarchive" | "delete" | "runtime/lifecycle" | "gateway"
+        "pause" | "resume" | "archive" | "unarchive" | "delete" | "runtime/lifecycle" | GATEWAY
     )
 }
 
@@ -44,7 +64,8 @@ pub(super) async fn log(request: Request, next: Next) -> Response {
         .unwrap_or_default()
         .to_owned();
     let response = next.run(request).await;
-    if response.status().is_client_error() {
+    let status = response.status();
+    if status.is_client_error() || (status.is_server_error() && logs_server_errors(&route)) {
         let code = response.extensions().get::<ErrorCode>().map_or("", |c| c.0);
         tracing::info!(
             status = response.status().as_u16(),
@@ -55,4 +76,31 @@ pub(super) async fn log(request: Request, next: Next) -> Response {
         );
     }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn backup_chunk_uploads_are_logged() {
+        assert!(logged(
+            "/v1/cloud/workspaces/{id}/archive/{operation}/{object}"
+        ));
+        assert!(logged("/v1/cloud/workspaces/{id}/archive"));
+        assert!(!logged("/v1/cloud/workspaces/{id}/archive/{operation}"));
+        assert!(!logged(
+            "/v1/cloud/workspaces/{id}/runtime/transcript-checkpoint"
+        ));
+    }
+    #[test]
+    fn provider_grants_and_gateway_log_server_errors() {
+        let grant = "/v1/cloud/workspaces/{id}/runtime/providers/{provider}/grant";
+        assert!(logged(grant));
+        assert!(logs_server_errors(grant));
+        assert!(logs_server_errors("/v1/cloud/workspaces/{id}/gateway"));
+        assert!(logs_server_errors(
+            "/v1/cloud/workspaces/{id}/archive/{operation}/{object}"
+        ));
+        assert!(!logs_server_errors("/v1/cloud/workspaces/{id}/pause"));
+    }
 }

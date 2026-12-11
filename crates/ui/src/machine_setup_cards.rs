@@ -117,7 +117,7 @@ pub fn error_copy(error: &str) -> String {
         ),
         (
             "forbidden",
-            "Only the account owner or an organization admin can change the machine image.",
+            "A workspace owner, admin, or developer can apply this draft.",
         ),
     ];
     known
@@ -509,7 +509,7 @@ fn draft_bar(
     let directory = shared.read(cx).directory();
     let (id, card) =
         latest_draft(&directory, proposals).map(|(id, card)| (id.to_owned(), card.clone()))?;
-    let view = card.view.as_ref()?;
+    let view = card.view.as_ref().filter(|view| view.can_apply)?;
     let detail = match &card.error {
         Some(error) => (SharedString::from(error.clone()), true),
         None => (
@@ -716,8 +716,7 @@ impl MachineSetupCards {
         }
         cx.notify();
         let state = self.state.read(cx);
-        let (Some(engine), Some(owner)) = (state.engine().map(|e| e.controller()), owner(state))
-        else {
+        let (Some(engine), Some(owner)) = (crate::computers::local_engine(cx), owner(state)) else {
             let card = self.cards.entry(id.to_owned()).or_default();
             card.busy = false;
             if card.view.is_none() || !read {
@@ -840,8 +839,7 @@ impl MachineSetupCards {
 
     fn watch_feed(&mut self, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
-        let (Some(engine), Some(owner)) = (state.engine().map(|e| e.controller()), owner(state))
-        else {
+        let (Some(engine), Some(owner)) = (crate::computers::local_engine(cx), owner(state)) else {
             return;
         };
         self.feed = Some(cx.spawn(async move |this, cx| {

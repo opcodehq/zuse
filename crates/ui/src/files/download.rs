@@ -178,6 +178,7 @@ mod tests {
             fail: false.into(),
         });
         let context = super::super::client::FilesRequestContext {
+            profile_id: None,
             target: zuse_protocol::WorkspaceTarget {
                 chat_id: Some("chat".into()),
                 space_id: None,

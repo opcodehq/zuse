@@ -63,12 +63,29 @@ impl EngineRpc {
                 .authorize(&p.chat_id, true)
                 .await
                 .map_err(failed)?;
-            if matches!(name, "device_open" | "device_close" | "device_input")
-                && !chat.config.as_ref().is_some_and(|c| !c.plan)
+            if matches!(
+                name,
+                "device_open" | "device_close" | "device_input" | "device_install"
+            ) && !chat.config.as_ref().is_some_and(|c| !c.plan)
             {
                 return Err(RpcError::Failed(
                     "Device actions are blocked in plan mode".into(),
                 ));
+            }
+            if name == "device_install" {
+                let text = |key: &str| p.arguments[key].as_str().map(str::to_owned);
+                let target = Target {
+                    chat_id: p.chat_id.clone(),
+                    device_id: text("deviceId")
+                        .ok_or_else(|| RpcError::BadParams("deviceId is required".into()))?,
+                };
+                let app_url = text("appUrl")
+                    .ok_or_else(|| RpcError::BadParams("appUrl is required".into()))?;
+                self.simulators
+                    .install(&target, &app_url, text("bundleId").as_deref(), true)
+                    .await
+                    .map_err(failed)?;
+                return RpcReply::value(&json!({"ok":true}));
             }
             let action = match name {
                 "device_list" => return RpcReply::value(&self.simulators.state(&p.chat_id).await),
@@ -240,6 +257,13 @@ mod tests {
             .simulator_rpc(
                 methods::SIMULATOR_TOOL,
                 json!({"chatId":"chat","name":"device_open","arguments":{"deviceId":"anything"}}),
+            )
+            .await;
+        assert!(matches!(result,Err(RpcError::Failed(message)) if message.contains("plan mode")));
+        let result = rpc
+            .simulator_rpc(
+                methods::SIMULATOR_TOOL,
+                json!({"chatId":"chat","name":"device_install","arguments":{"deviceId":"revyl:ios:iPhone 16@iOS 26.2","appUrl":"https://example.com/app.zip"}}),
             )
             .await;
         assert!(matches!(result,Err(RpcError::Failed(message)) if message.contains("plan mode")));

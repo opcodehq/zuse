@@ -49,7 +49,7 @@ export function PullRequestsPage() {
           <Popover.Portal><Popover.Content class="ws-popover pr-repository-picker">
             <form onSubmit={event => { event.preventDefault(); const value = repositoryInput().trim(); if (/^[^/\s]+\/[^/\s]+$/.test(value)) { setRepository(value); setPickerOpen(false); } }}>
               <label for="pr-repository">Repository</label>
-              <input id="pr-repository" aria-label="Repository owner/name" placeholder="owner/repository" value={repositoryInput()} onInput={event => setRepositoryInput(event.currentTarget.value)} required pattern="[^/\s]+/[^/\s]+" autofocus />
+              <input id="pr-repository" aria-label="Repository owner/name" placeholder="owner/repository" value={repositoryInput()} onInput={event => setRepositoryInput(event.currentTarget.value)} required pattern="\s*[^\/\s]+\/[^\/\s]+\s*" autofocus />
               <Button type="submit" size="sm">Open repository</Button>
             </form>
           </Popover.Content></Popover.Portal>

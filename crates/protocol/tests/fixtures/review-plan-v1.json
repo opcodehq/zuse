@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "repository": "acme/storefront",
+  "number": 482,
+  "head": "1a954628a960aaef81d7b2d4521929579f3541e6",
+  "key": "eee056029e6790b9a9e7e52a101e282fca0c66877a8bdf1c63ac7c4bec7dfbd1",
+  "review": {
+    "commit_id": "1a954628a960aaef81d7b2d4521929579f3541e6",
+    "event": "COMMENT",
+    "body": "**Zuse Review found 2 potential issues (1 high, 1 medium).**\n\nRetries in the payment worker can charge a customer twice, and the removed idempotency guard leaves duplicate webhooks unhandled.\n\n<sub>Reviewed `1a954628a960` · each finding was re-checked against the source; code was not executed</sub>\n\n<!-- zuse-review:eee056029e6790b9a9e7e52a101e282fca0c66877a8bdf1c63ac7c4bec7dfbd1 -->",
+    "comments": [
+      {
+        "path": "src/payments/retry.ts",
+        "line": 48,
+        "side": "RIGHT",
+        "body": "### Retry loop re-sends a charge that already succeeded\n\n_High severity_\n\nWhen the provider times out after accepting the charge, the loop retries with a new request id and the customer is charged again.\n\n**Impact:** Customers can be billed twice for one order.\n\n**Suggested fix:** Reuse the original idempotency key on every retry.\n\n<details><summary>Evidence</summary>\n\n- [src/payments/retry.ts:42](https://github.com/acme/storefront/blob/1a954628a960aaef81d7b2d4521929579f3541e6/src/payments/retry.ts#L42-L48)\n\n</details>\n\n<details><summary>Prompt for AI agents</summary>\n\n```\nIn src/payments/retry.ts around lines 42-48: Retry loop re-sends a charge that already succeeded. When the provider times out after accepting the charge, the loop retries with a new request id and the customer is charged again. Suggested fix: Reuse the original idempotency key on every retry. Verify this against the current code before changing it.\n```\n\n</details>\n\n<!-- zuse-finding:f6bd111d49f36f4bd7a23cb081be53549eb7c5d24afba23d99ccebfed9255cb7 -->",
+        "start_line": 42,
+        "start_side": "RIGHT"
+      },
+      {
+        "path": "src/payments/webhook.ts",
+        "line": 17,
+        "side": "LEFT",
+        "body": "### Duplicate webhook guard was removed\n\n_Medium severity_\n\nThe base version skipped events whose id was already stored; without it a redelivered webhook marks the order paid twice.\n\n**Impact:** Redelivered webhooks run fulfilment twice.\n\n**Suggested fix:** Restore the processed-event check before handling the event.\n\n<details><summary>Evidence</summary>\n\n- [src/payments/webhook.ts:17](https://github.com/acme/storefront/blob/1405df66cbe219b0bf6355bc3d60361a8376b6b4/src/payments/webhook.ts#L17-L17)\n\n</details>\n\n<details><summary>Prompt for AI agents</summary>\n\n```\nIn src/payments/webhook.ts around line 17: Duplicate webhook guard was removed. The base version skipped events whose id was already stored; without it a redelivered webhook marks the order paid twice. Suggested fix: Restore the processed-event check before handling the event. Verify this against the current code before changing it.\n```\n\n</details>\n\n<!-- zuse-finding:68e922c897c12cfa3712c239637bd4eead3031ac1845d799c1bfb14e7968ec08 -->"
+      }
+    ]
+  },
+  "check": {
+    "title": "2 issues found",
+    "summary": "**Zuse Review found 2 potential issues (1 high, 1 medium).**\n\nRetries in the payment worker can charge a customer twice, and the removed idempotency guard leaves duplicate webhooks unhandled.\n\n<sub>Reviewed `1a954628a960` · each finding was re-checked against the source; code was not executed</sub>",
+    "findings": 2
+  }
+}

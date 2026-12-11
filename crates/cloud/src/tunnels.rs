@@ -4,6 +4,8 @@ use futures::StreamExt;
 use serde_json::Value;
 use std::time::Duration;
 
+pub mod previews;
+
 pub struct Provider {
     #[cfg(test)]
     test_origin: Option<String>,
@@ -22,8 +24,12 @@ mod tests {
     use serde_json::json;
     use std::{collections::VecDeque, sync::Arc};
     use tokio::sync::Mutex;
-    type Log = Arc<Mutex<(VecDeque<Value>, Vec<(String, Value)>)>>;
-    async fn reply(State(log): State<Log>, uri: Uri, body: axum::body::Bytes) -> Json<Value> {
+    pub(super) type Log = Arc<Mutex<(VecDeque<Value>, Vec<(String, Value)>)>>;
+    pub(super) async fn reply(
+        State(log): State<Log>,
+        uri: Uri,
+        body: axum::body::Bytes,
+    ) -> Json<Value> {
         let mut log = log.lock().await;
         log.1.push((
             uri.to_string(),
@@ -108,11 +114,13 @@ mod tests {
         task.abort();
     }
 }
+#[derive(Clone)]
 pub struct Allocation {
     pub hostname: String,
     pub tunnel_id: String,
     pub dns_record_id: String,
     pub connector_token: zeroize::Zeroizing<String>,
+    pub access: Option<zuse_protocol::cloud_previews::AccessScope>,
 }
 impl Provider {
     pub fn from_env() -> anyhow::Result<Option<Self>> {
@@ -159,9 +167,6 @@ impl Provider {
         environment: &str,
         port: u16,
     ) -> Result<Allocation, ApiError> {
-        use reqwest::Method;
-        use serde_json::json;
-        use sha2::{Digest, Sha256};
         let valid_identity = |s: &str| {
             !s.is_empty()
                 && s.len() <= 256
@@ -171,12 +176,20 @@ impl Provider {
         if port == 0 || !valid_identity(account) || !valid_identity(environment) {
             return Err(ApiError::bad_request("invalid_tunnel_origin"));
         }
-        let digest = format!(
-            "{:x}",
-            Sha256::digest(format!("{}:{account}:{environment}", self.namespace).as_bytes())
-        );
-        let name = format!("{}-{}", self.namespace, &digest[..32]);
-        let hostname = format!("{name}.{}", self.domain);
+        let (name, hostname) = self.address(account, environment);
+        self.provision_named_origin(name, hostname, port, None)
+            .await
+    }
+
+    async fn provision_named_origin(
+        &self,
+        name: String,
+        hostname: String,
+        port: u16,
+        access: Option<serde_json::Value>,
+    ) -> Result<Allocation, ApiError> {
+        use reqwest::Method;
+        use serde_json::json;
         if hostname.len() > 253 {
             return Err(ApiError::bad_request("invalid_tunnel_hostname"));
         }
@@ -212,7 +225,16 @@ impl Provider {
             .filter(|s| uuid::Uuid::parse_str(s).is_ok())
             .ok_or_else(|| ApiError::unavailable("invalid_tunnel_response"))?
             .to_owned();
-        self.request(Method::PUT,&format!("{base}/{id}/configurations"),Some(json!({"config":{"ingress":[{"hostname":hostname,"service":format!("http://127.0.0.1:{port}")},{"service":"http_status:404"}]}}))).await?;
+        let mut ingress = json!({"hostname":hostname,"service":format!("http://127.0.0.1:{port}")});
+        if let Some(access) = access {
+            ingress["originRequest"] = json!({"access":access});
+        }
+        self.request(
+            Method::PUT,
+            &format!("{base}/{id}/configurations"),
+            Some(json!({"config":{"ingress":[ingress,{"service":"http_status:404"}]}})),
+        )
+        .await?;
         let dns = format!("/zones/{}/dns_records", self.zone);
         let records = self
             .request(
@@ -253,7 +275,19 @@ impl Provider {
             tunnel_id: id,
             dns_record_id,
             connector_token: zeroize::Zeroizing::new(token.into()),
+            access: None,
         })
+    }
+
+    fn address(&self, account: &str, environment: &str) -> (String, String) {
+        use sha2::{Digest, Sha256};
+        let digest = format!(
+            "{:x}",
+            Sha256::digest(format!("{}:{account}:{environment}", self.namespace).as_bytes())
+        );
+        let name = format!("{}-{}", self.namespace, &digest[..32]);
+        let hostname = format!("{name}.{}", self.domain);
+        (name, hostname)
     }
 
     /// Removes a linked computer's tunnel and its DNS name. Removing one that

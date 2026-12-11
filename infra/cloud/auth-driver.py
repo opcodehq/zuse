@@ -60,12 +60,229 @@ def isolated_environment(home):
     env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "LANG": "C.UTF-8", "HOME": str(home),
            "CODEX_HOME": str(home / ".codex"), "GROK_HOME": str(home / ".grok"),
            "CLAUDE_CONFIG_DIR": str(home / ".claude"), "XDG_CONFIG_HOME": str(home / ".config"),
+           "GEMINI_HOME": str(home / ".gemini"), "AGY_CLI_DISABLE_AUTO_UPDATE": "1",
            "DISABLE_AUTOUPDATER": "1", "NO_COLOR": "1", "BROWSER": "/bin/false"}
+    if "TMPDIR" in os.environ:
+        # The server's private per-login folder, deleted when the login ends.
+        env["TMPDIR"] = os.environ["TMPDIR"]
     return env
 
 
 def binary(agent):
-    return os.environ.get("ZUSE_AUTH_" + agent.upper() + "_BINARY", agent)
+    return os.environ.get("ZUSE_AUTH_" + agent.upper() + "_BINARY", "agy" if agent == "antigravity" else agent)
+
+
+# Antigravity: `agy acp --login` prints Google's consent URL, then reads the
+# code Google's callback page shows. The server relays both; the token file
+# agy writes is stored as-is and only ever opened on the user's own machine.
+GOOGLE_PROMPT = re.compile(r"paste\s+the\s+authorization\s+code", re.I)
+ANTIGRAVITY_APP_DATA = "antigravity-cli"
+ANTIGRAVITY_TOKEN_LIMIT = 16 * 1024
+TOKEN_PATH = re.compile(r"^antigravity-cli(?:/[A-Za-z0-9._-]+)+$")
+
+
+def clean_terminal(text):
+    text = re.sub(r"\x1b\][^\x07]*(?:\x07|\x1b\\)", "", text)
+    return re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text).replace("\r", "")
+
+
+def google_url(text):
+    from urllib.parse import urlsplit
+    for url in re.findall(r"https://[^\s<>\"']+", clean_terminal(text)):
+        url = url.rstrip(".,);")
+        try:
+            parsed = urlsplit(url)
+            port = parsed.port
+        except ValueError:
+            continue
+        if (parsed.scheme == "https" and parsed.hostname == "accounts.google.com"
+                and parsed.path in ("/o/oauth2/auth", "/o/oauth2/v2/auth") and not parsed.username
+                and not parsed.password and not parsed.fragment and port in (None, 443) and len(url) <= 4096):
+            return url
+    return None
+
+
+def valid_token_path(relative):
+    return len(relative) <= 200 and TOKEN_PATH.match(relative) is not None and not any(
+        part in (".", "..") for part in relative.split("/"))
+
+
+def refresh_token(value):
+    token = value.get("token", value) if isinstance(value, dict) else None
+    if not isinstance(token, dict):
+        return None
+    refresh = token.get("refresh_token") or token.get("refreshToken")
+    return refresh if isinstance(refresh, str) and refresh else None
+
+
+def token_candidates(gemini, configured):
+    # The configured path first; otherwise any token file agy wrote inside its
+    # own app data folder. Never follow links or read large files.
+    first = gemini / configured
+    yield first
+    root = gemini / ANTIGRAVITY_APP_DATA
+    if root.is_symlink() or not root.is_dir():
+        return
+    seen = 0
+    for directory, folders, files in os.walk(root, followlinks=False):
+        if Path(directory).relative_to(root).parts.__len__() >= 3:
+            folders[:] = []
+        for name in files:
+            seen += 1
+            if seen > 256:
+                return
+            path = Path(directory) / name
+            if path != first:
+                yield path
+
+
+def read_antigravity_token(gemini, configured):
+    found = []
+    for path in token_candidates(gemini, configured):
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > ANTIGRAVITY_TOKEN_LIMIT:
+            continue
+        try:
+            text = path.read_text()
+            value = json.loads(text)
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+        if refresh_token(value):
+            found.append((path.relative_to(gemini).as_posix(), text, value))
+            if path == gemini / configured:
+                break
+    if not found:
+        raise AuthFailure("auth_credentials_missing")
+    relative, text, value = found[0]
+    if len(found) > 1 and relative != configured:
+        raise AuthFailure("auth_account_ambiguous")
+    if not valid_token_path(relative) or not text:
+        raise AuthFailure("auth_credentials_invalid")
+    # The account is read from the id_token agy already holds; nothing here
+    # calls Google or any model with the token.
+    token = value.get("token", value)
+    claims = {}
+    id_token = token.get("id_token") if isinstance(token, dict) else None
+    if isinstance(id_token, str) and id_token.count(".") == 2:
+        try:
+            claims = json.loads(base64.urlsafe_b64decode(id_token.split(".")[1] + "==="))
+        except (ValueError, TypeError):
+            claims = {}
+    email = claims.get("email") if isinstance(claims.get("email"), str) else None
+    subject = claims.get("sub") if isinstance(claims.get("sub"), str) else None
+    identity = subject or email
+    return {"formatVersion": 1, "agent": "antigravity", "method": "google-sign-in",
+            "tokenFile": {"tokenPath": relative, "contents": text},
+            "providerAccountId": identity if identity and len(identity) <= 256 else None,
+            "accountLabel": email if email and len(email) <= 300 else None, "expiresAt": None}
+
+
+def next_code(line):
+    try:
+        message = json.loads(line)
+    except ValueError:
+        raise AuthFailure("auth_code_invalid") from None
+    code = message.get("code") if isinstance(message, dict) and message.get("event") == "authorization-code" else None
+    if not isinstance(code, str):
+        raise AuthFailure("auth_code_invalid")
+    code = code.strip()
+    if not code or len(code) > 4096 or any(ord(c) < 33 or ord(c) > 126 for c in code):
+        raise AuthFailure("auth_code_invalid")
+    return code
+
+
+def google_login(home, env, timeout, configured, codes=None):
+    import fcntl
+    import pty
+    import struct
+    import termios
+    if not valid_token_path(configured):
+        raise AuthFailure("auth_method_unsupported")
+    gemini = home / ".gemini"
+    if env.get("GEMINI_HOME") != str(gemini) or gemini.is_symlink():
+        raise AuthFailure("auth_profile_unavailable")
+    gemini.mkdir(mode=0o700, exist_ok=True)
+    gemini.chmod(0o700)
+    codes = codes if codes is not None else sys.stdin
+    env = dict(env, TERM="dumb")
+    master, slave = pty.openpty()
+    try:
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 4096, 0, 0))
+    except OSError:
+        pass
+
+    def controlling_terminal():
+        try:
+            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+        except OSError:
+            pass
+    try:
+        child = subprocess.Popen([binary("antigravity"), "acp", "--login"], cwd=home, env=env, stdin=slave,
+                                 stdout=slave, stderr=slave, start_new_session=True, close_fds=True,
+                                 preexec_fn=controlling_terminal)
+    except FileNotFoundError:
+        os.close(master)
+        os.close(slave)
+        raise AuthFailure("auth_tool_unavailable") from None
+    os.close(slave)
+    selector = selectors.DefaultSelector()
+    try:
+        selector.register(master, selectors.EVENT_READ, "terminal")
+        selector.register(codes, selectors.EVENT_READ, "codes")
+        output, after_code, shown, sent = "", "", False, False
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            for key, _ in selector.select(timeout=0.25):
+                if key.data == "terminal":
+                    try:
+                        chunk = os.read(master, 4096)
+                    except OSError:
+                        chunk = b""
+                    if not chunk:
+                        selector.unregister(master)
+                        continue
+                    text = chunk.decode(errors="replace")
+                    if sent:
+                        after_code = (after_code + text)[-8192:]
+                        if GOOGLE_PROMPT.search(clean_terminal(after_code)):
+                            # agy asked again: Google refused the code.
+                            raise AuthFailure("auth_code_rejected")
+                    else:
+                        output = (output + text)[-16384:]
+                        url = google_url(output)
+                        if url and not shown and GOOGLE_PROMPT.search(clean_terminal(output)):
+                            emit({"event": "authorization-url", "verificationUrl": url})
+                            shown = True
+                else:
+                    line = codes.readline(8192)
+                    if not line:
+                        selector.unregister(codes)
+                        continue
+                    code = next_code(line)
+                    if not shown or sent:
+                        raise AuthFailure("auth_code_unexpected")
+                    os.write(master, code.encode() + b"\r")
+                    sent = True
+            if child.poll() is not None:
+                if child.returncode != 0 or not sent:
+                    raise AuthFailure("auth_login_failed")
+                return read_antigravity_token(gemini, configured)
+        raise AuthFailure("auth_login_expired")
+    finally:
+        if child.poll() is None:
+            try:
+                os.killpg(child.pid, signal.SIGTERM)
+            except OSError:
+                child.terminate()
+            try:
+                child.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except OSError:
+                    child.kill()
+                child.wait()
+        selector.close()
+        os.close(master)
 
 
 def run(command, home, env, timeout=30, input_text=None):
@@ -254,12 +471,17 @@ def refresh_native(agent, credential, home, env):
 
 def main():
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(AuthFailure("auth_cancelled")))
-    raw = sys.stdin.buffer.read(262145)
+    # One request line. A Google sign-in keeps stdin open for the pasted code.
+    raw = sys.stdin.readline(262145)
     if len(raw) > 262144:
         raise AuthFailure("invalid_auth_request")
     request = json.loads(raw)
     agent, method = request["agent"], request["method"]
-    if agent not in ("claude", "codex", "grok") or method not in ("api-key", "setup-token", "device-code") or (method == "setup-token" and agent != "claude") or (method == "device-code" and agent == "claude"):
+    google = agent == "antigravity" and method == "google-sign-in"
+    if not google and (agent not in ("claude", "codex", "grok") or method not in ("api-key", "setup-token", "device-code") or (method == "setup-token" and agent != "claude") or (method == "device-code" and agent == "claude")):
+        raise AuthFailure("auth_method_unsupported")
+    if google and request.get("action") is not None:
+        # agy refreshes its own token on the user's machine.
         raise AuthFailure("auth_method_unsupported")
     timeout = min(max(int(request.get("timeoutSeconds", 60)), 1), 900)
     signal.signal(signal.SIGALRM, lambda *_: (_ for _ in ()).throw(AuthFailure("auth_operation_timeout")))
@@ -268,7 +490,9 @@ def main():
         home = Path(directory)
         home.chmod(0o700)
         env = isolated_environment(home)
-        if request.get("action") == "refresh":
+        if google:
+            result = google_login(home, env, timeout, request.get("tokenPath", ""))
+        elif request.get("action") == "refresh":
             result = refresh_native(agent, request["credential"], home, env)
         elif method == "device-code":
             result = device_login(agent, home, env, timeout)

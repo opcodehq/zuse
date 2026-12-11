@@ -6,6 +6,8 @@ use zuse_model::cloud_billing::{cap_dollars, cap_micros};
 use zuse_protocol::cloud_billing::{BillingSummary, BillingUsageItem, BillingUsagePage};
 use zuse_rpc::methods;
 type Owner = (String, Option<String>);
+mod member_limits_ui;
+mod phones_ui;
 fn active_owner(state: &AppState) -> Option<Owner> {
     Some((
         state.cloud_user_id()?.to_owned(),
@@ -80,7 +82,7 @@ impl CloudView {
             ),
             CloudView::Agents => (
                 "Agent accounts",
-                "The coding-agent subscriptions cloud tasks sign in with. Agents on this computer are under Providers & accounts.",
+                "The subscriptions and keys cloud chats run on: yours first, then the workspace's, then Zuse credits.",
             ),
             CloudView::Compute => return None,
             CloudView::Billing => (
@@ -94,9 +96,6 @@ impl CloudView {
 #[derive(Clone, Debug)]
 pub enum Navigate {
     Cloud(CloudView),
-    /// The last onboarding step: leave Settings for a new cloud chat on the
-    /// chosen repository.
-    StartCloudChat(zuse_viewport::cloud_repositories::StartChat),
     /// "Configure with an agent": a setup chat on this repository whose
     /// agent configures the account's machine image.
     StartSetupChat(zuse_viewport::cloud_repositories::StartSetupChat),
@@ -142,7 +141,28 @@ pub struct CloudBillingPage {
     events: Option<Task<()>>,
     events_owner: Option<Owner>,
     /// A billing hint arrived while a billing read was in flight.
-    reload: bool,
+    reload_from_feed: bool,
+    /// Per-member limits; `None` until read, or for members without billing access.
+    limits: Option<zuse_protocol::cloud_billing::MemberLimits>,
+    limits_task: Option<Task<()>>,
+    /// The workspace default and the selected member's limit.
+    limit_inputs: [Entity<zuse_viewport::input::TextInput>; 2],
+    limit_member: Option<String>,
+    /// Member row whose ⋯ menu is open.
+    limit_menu: Option<usize>,
+    scope: zuse_viewport::cloud_billing_view::Scope,
+    split: zuse_viewport::cloud_billing_view::Split,
+    /// Active workspace name and visible members, supplied by the shell.
+    workspace_name: Option<String>,
+    members: Vec<(String, String)>,
+    billing_restricted: bool,
+    /// Cloud phone settings; `None` until read, or when the service has none.
+    phones: Option<zuse_protocol::cloud_phones::PhoneSettings>,
+    phone_task: Option<Task<()>>,
+    phone_call: Option<phones_ui::PhoneCall>,
+    phone_error: Option<String>,
+    /// The Revyl API key being connected; cleared once connected.
+    phone_key: Entity<zuse_viewport::input::TextInput>,
 }
 impl EventEmitter<Navigate> for CloudBillingPage {}
 /// What one account feed frame asks the Cloud settings pages to do.
@@ -207,7 +227,7 @@ impl CloudBillingPage {
                     this.slack_tasks.remove(id);
                 }
                 zuse_viewport::cloud_repositories::Request::Call { id, method, params } => {
-                    let Some(engine) = this.state.read(cx).engine().map(|e| e.controller()) else {
+                    let Some(engine) = crate::computers::local_engine(cx) else {
                         panel.update(cx, |p, cx| {
                             p.receive(*id, Err("Account connection unavailable.".into()), cx)
                         });
@@ -252,13 +272,6 @@ impl CloudBillingPage {
         .detach();
         cx.subscribe(
             &repository_panel,
-            |_, _, event: &zuse_viewport::cloud_repositories::StartChat, cx| {
-                cx.emit(Navigate::StartCloudChat(event.clone()));
-            },
-        )
-        .detach();
-        cx.subscribe(
-            &repository_panel,
             |_, _, event: &zuse_viewport::cloud_repositories::StartSetupChat, cx| {
                 cx.emit(Navigate::StartSetupChat(event.clone()));
             },
@@ -273,8 +286,7 @@ impl CloudBillingPage {
                         this.repository_tasks.remove(id);
                     }
                     Request::Call { id, method, params } => {
-                        let Some(engine) = this.state.read(cx).engine().map(|e| e.controller())
-                        else {
+                        let Some(engine) = crate::computers::local_engine(cx) else {
                             panel.update(cx, |panel, cx| {
                                 panel.receive(
                                     *id,
@@ -311,6 +323,16 @@ impl CloudBillingPage {
         let cap = cx.new(|cx| {
             zuse_viewport::input::TextInput::new("Monthly overage cap in dollars", window, cx)
         });
+        let phone_key =
+            cx.new(|cx| zuse_viewport::input::TextInput::password("Revyl API key", window, cx));
+        cx.observe(&phone_key, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(
+            &phone_key,
+            |this, _, _: &zuse_viewport::input::Submitted, cx| {
+                this.load_phones(phones_ui::PhoneCall::Connect, cx)
+            },
+        )
+        .detach();
         cx.observe(&state, |_: &mut Self, _, cx| cx.notify())
             .detach();
         // The browser's `zuse://github/confirm` link; the panel ignores any
@@ -360,7 +382,23 @@ impl CloudBillingPage {
             checkout_request: None,
             events: None,
             events_owner: None,
-            reload: false,
+            reload_from_feed: false,
+            limits: None,
+            limits_task: None,
+            limit_inputs: ["No limit", "No limit"]
+                .map(|label| cx.new(|cx| zuse_viewport::input::TextInput::new(label, window, cx))),
+            limit_member: None,
+            limit_menu: None,
+            scope: Default::default(),
+            split: Default::default(),
+            workspace_name: None,
+            members: vec![],
+            billing_restricted: false,
+            phones: None,
+            phone_task: None,
+            phone_call: None,
+            phone_error: None,
+            phone_key,
         }
     }
     /// Follows the account feed while this page exists. Hints carry only kinds
@@ -373,7 +411,7 @@ impl CloudBillingPage {
         let Some(owner) = self.owner.clone() else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().map(|e| e.controller()) else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             self.events_owner = None;
             return;
         };
@@ -425,10 +463,29 @@ impl CloudBillingPage {
             && matches!(self.view, CloudView::Compute | CloudView::Billing)
         {
             if self.task.is_some() {
-                self.reload = true;
+                self.reload_from_feed = true;
             } else {
                 self.load(false, cx);
             }
+        }
+    }
+    /// The shell passes the active workspace's name and visible members so
+    /// Billing can name the workspace and Usage can name who spent what.
+    pub fn set_identity(
+        &mut self,
+        workspace_name: Option<String>,
+        members: Vec<(String, String)>,
+        billing_restricted: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace_name != workspace_name
+            || self.members != members
+            || self.billing_restricted != billing_restricted
+        {
+            self.workspace_name = workspace_name;
+            self.members = members;
+            self.billing_restricted = billing_restricted;
+            cx.notify();
         }
     }
     fn sign_in(&mut self, cx: &mut Context<Self>) {
@@ -446,33 +503,18 @@ impl CloudBillingPage {
             cx.open_url(url);
             return;
         }
-        let Some(engine) = self
-            .state
-            .read(cx)
-            .engine()
-            .map(|engine| engine.controller())
-        else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         self.account_error = None;
-        let params = engine.account_sign_in_params();
         self.account_task = Some(cx.spawn(async move |this, cx| {
-            let result = engine
-                .client()
-                .call_scoped(methods::CLOUD_ACCOUNT_SIGN_IN, params)
-                .await;
+            let result = engine.start_account_sign_in().await;
             let _ = this.update(cx, |this, cx| {
                 this.account_task = None;
                 match result {
-                    Ok(value) => {
-                        if let Some(url) = value["url"]
-                            .as_str()
-                            .filter(|url| url.starts_with("https://"))
-                        {
-                            cx.open_url(url);
-                        }
-                    }
-                    Err(error) => this.account_error = Some(error.to_string()),
+                    Ok(Some(url)) => cx.open_url(&url),
+                    Ok(None) => {}
+                    Err(error) => this.account_error = Some(error),
                 }
                 cx.notify();
             });
@@ -486,13 +528,15 @@ impl CloudBillingPage {
         let Some(owner) = active_owner(self.state.read(cx)) else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().map(|e| e.controller()) else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         if !more {
             self.load_workspaces(cx);
             self.load_subscriptions(cx);
             self.load_credits(false, cx);
+            self.load_limits(None, cx);
+            self.load_phones(phones_ui::PhoneCall::Read, cx);
         }
         self.loaded = true;
         self.error = None;
@@ -518,7 +562,7 @@ impl CloudBillingPage {
                     return;
                 }
                 this.task = None;
-                if std::mem::take(&mut this.reload) {
+                if std::mem::take(&mut this.reload_from_feed) {
                     this.load(false, cx);
                     return;
                 }
@@ -581,12 +625,7 @@ impl CloudBillingPage {
         let Some(owner) = active_owner(self.state.read(cx)).filter(|(_, org)| org.is_none()) else {
             return;
         };
-        let Some(engine) = self
-            .state
-            .read(cx)
-            .engine()
-            .map(|engine| engine.controller())
-        else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         let expected = owner.clone();
@@ -625,7 +664,7 @@ impl CloudBillingPage {
         let Some(owner) = active_owner(self.state.read(cx)) else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().map(|e| e.controller()) else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         let expected = owner.clone();
@@ -684,7 +723,7 @@ impl CloudBillingPage {
         let Some(owner) = active_owner(self.state.read(cx)) else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().map(|e| e.controller()) else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         let subscribed = offer.is_none();
@@ -770,7 +809,7 @@ impl CloudBillingPage {
         let Some(owner) = active_owner(self.state.read(cx)) else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().map(|e| e.controller()) else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         let amount = self.credit_amount;
@@ -857,7 +896,7 @@ impl CloudBillingPage {
         let Some(owner) = active_owner(self.state.read(cx)) else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().map(|e| e.controller()) else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         if !self
@@ -946,7 +985,19 @@ impl Render for CloudBillingPage {
             self.cap_request = None;
             self.credit_request = None;
             self.checkout_request = None;
+            self.limits = None;
+            self.limits_task = None;
+            self.limit_member = None;
+            for input in &self.limit_inputs {
+                input.update(cx, |i, cx| i.set_value(String::new(), cx));
+            }
             self.cap.update(cx, |i, cx| i.set_value("".into(), cx));
+            self.phones = None;
+            self.phone_task = None;
+            self.phone_call = None;
+            self.phone_error = None;
+            self.phone_key
+                .update(cx, |i, cx| i.set_value(String::new(), cx));
         }
         if !self.loaded {
             self.load(false, cx);
@@ -961,9 +1012,19 @@ impl Render for CloudBillingPage {
         let theme = Theme::of(cx).for_settings_surface();
         zuse_viewport::palette::set_light(theme.appearance.is_light());
         let busy = self.task.is_some();
+        let billing_description = format!(
+            "Plan, balance and invoices for {}",
+            self.workspace_name.as_deref().unwrap_or("this workspace")
+        );
+        let billing = self.view == CloudView::Billing;
         let mut body = widgets::settings_page_column(window)
             .when(self.view == CloudView::Compute, |body| body.pt_0())
             .when_some(self.view.heading(), |body, (title, description)| {
+                let description = if billing {
+                    billing_description.as_str()
+                } else {
+                    description
+                };
                 body.child(widgets::section_title(&theme, title, description))
             });
         if self.owner.is_none() {
@@ -1019,6 +1080,21 @@ impl Render for CloudBillingPage {
             }
             return body.into_any_element();
         }
+        if self.billing_restricted && matches!(self.view, CloudView::Billing | CloudView::Compute) {
+            use zuse_viewport::cloud_settings::kit;
+            return body
+                .child(kit::section(
+                    if billing {
+                        "Workspace billing"
+                    } else {
+                        "Cloud compute"
+                    },
+                    "Owners, admins and billing members have access.",
+                    None,
+                    kit::empty_state("lock", "Restricted by your workspace role", "", None),
+                ))
+                .into_any_element();
+        }
         use zuse_viewport::cloud_billing_view as view;
         let data = view::Data {
             subscribed: self.subscribed,
@@ -1027,6 +1103,7 @@ impl Render for CloudBillingPage {
                 subscription: self.portal_task.is_some(),
                 credits: self.credit_task.is_some(),
                 cap: busy && self.cap_request.is_some(),
+                limits: self.limits_task.is_some(),
             },
             summary: self.summary.as_ref(),
             catalog: self.catalog.as_ref(),
@@ -1039,6 +1116,23 @@ impl Render for CloudBillingPage {
             history_open: self.history_open,
             workspaces: &self.workspaces,
             personal: self.owner.as_ref().is_some_and(|(_, org)| org.is_none()),
+            workspace_name: self.workspace_name.as_deref(),
+            viewer: self.owner.as_ref().map(|(account, _)| account.as_str()),
+            members: &self.members,
+            scope: self.scope,
+            split: self.split,
+            limits: self
+                .limits
+                .as_ref()
+                .filter(|_| self.owner.as_ref().is_some_and(|(_, org)| org.is_some())),
+            limit_member: self.limit_member.as_deref(),
+            limit_menu: self.limit_menu,
+            limits_dirty: self.limits.as_ref().is_some_and(|limits| {
+                view::default_dirty(limits, &self.limit_inputs[0].read(cx).value(cx))
+            }),
+            // Limits are only readable with billing access, which also
+            // allows changing them.
+            manage_limits: true,
         };
         let action = |this: &mut Self, action, _window: &mut Window, cx: &mut Context<Self>| {
             match action {
@@ -1060,6 +1154,14 @@ impl Render for CloudBillingPage {
                 view::Action::OpenBilling => cx.emit(Navigate::Cloud(CloudView::Billing)),
                 view::Action::OpenUsage => cx.emit(Navigate::Cloud(CloudView::Compute)),
                 view::Action::OpenAgents => cx.emit(Navigate::Cloud(CloudView::Agents)),
+                view::Action::UsageScope(scope) => this.scope = scope,
+                view::Action::UsageSplit(split) => this.split = split,
+                view::Action::SaveLimits
+                | view::Action::ResetLimits
+                | view::Action::LimitMenu(_)
+                | view::Action::EditMemberLimit(_)
+                | view::Action::MemberDefault(_)
+                | view::Action::MemberNoLimit(_) => this.limit_action(action, cx),
             }
             cx.notify();
         };
@@ -1068,13 +1170,22 @@ impl Render for CloudBillingPage {
                 let machines = self.machines(cx);
                 view::compute(&data, &machines, cx, action)
             }
-            CloudView::Billing => view::billing(
-                &data,
-                self.cap.clone().into_any_element(),
-                &self.credit_focus,
-                cx,
-                action,
-            ),
+            CloudView::Billing => {
+                let phones = self.phones_card(&theme, cx);
+                view::billing(
+                    &data,
+                    view::Inputs {
+                        cap: self.cap.clone().into_any_element(),
+                        limits: (!data.personal)
+                            .then(|| self.limit_inputs.clone().map(|i| i.into_any_element())),
+                        viewport: window.viewport_size(),
+                    },
+                    &self.credit_focus,
+                    cx,
+                    action,
+                )
+                .when_some(phones, |content, card| content.child(card))
+            }
             _ => {
                 let access = self.state.read(cx).cloud_access();
                 let subscribed = access.settled().then(|| access.subscribed());
@@ -1082,10 +1193,9 @@ impl Render for CloudBillingPage {
                     panel.set_usage(false, None, cx);
                     panel.set_cloud_subscribed(subscribed, cx);
                 });
-                let onboarding = self.repository_panel.read(cx).onboarding_active();
                 div()
                     .child(self.repository_panel.clone())
-                    .when(self.view == CloudView::Overview && !onboarding, |d| {
+                    .when(self.view == CloudView::Overview, |d| {
                         d.child(
                             div()
                                 .mt(px(zuse_viewport::cloud_settings::kit::SECTION_GAP))
@@ -1096,8 +1206,7 @@ impl Render for CloudBillingPage {
                     // computer overview, once first-run setup is out of the way.
                     .when(
                         zuse_viewport::slack_settings::SHOW_SLACK_SETTINGS
-                            && self.view == CloudView::Overview
-                            && !onboarding,
+                            && self.view == CloudView::Overview,
                         |d| d.child(div().mt(px(24.)).child(self.slack_panel.clone())),
                     )
             }
@@ -1116,10 +1225,25 @@ impl Render for CloudBillingPage {
     }
 }
 impl CloudBillingPage {
-    /// Opens first-run onboarding on Overview, optionally at a step.
-    pub fn open_onboarding(&mut self, step: Option<&str>, cx: &mut Context<Self>) {
-        self.repository_panel
-            .update(cx, |panel, cx| panel.open_onboarding(step, cx));
+    /// Lends the shared panels to the unified onboarding, bound to the
+    /// account and workspace in the foreground.
+    pub fn onboarding_panels(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> (
+        Entity<zuse_viewport::cloud_repositories::RepositoryPanel>,
+        Entity<zuse_viewport::slack_settings::SlackPanel>,
+    ) {
+        let owner = active_owner(self.state.read(cx));
+        let access = self.state.read(cx).cloud_access();
+        let subscribed = access.settled().then(|| access.subscribed());
+        self.repository_panel.update(cx, |panel, cx| {
+            panel.bind_owner(owner.clone(), cx);
+            panel.set_cloud_subscribed(subscribed, cx);
+        });
+        self.slack_panel
+            .update(cx, |panel, cx| panel.bind_owner(owner, cx));
+        (self.repository_panel.clone(), self.slack_panel.clone())
     }
     /// Names each cloud computer by the chat it ran, for the usage map.
     fn machines(

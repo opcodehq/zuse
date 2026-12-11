@@ -158,21 +158,17 @@ impl RepositoryPanel {
 
     /// The computer, its readiness and the plan's minutes.
     fn overview_hero(&self, ready: bool, cx: &mut Context<Self>) -> Div {
-        let action = if ready {
-            cs::button(
-                "cloud-guide-open",
-                "Review setup",
-                false,
-                !self.can_manage(),
-                false,
+        // Until a chat can start, the action opens the first page missing.
+        let action = (!ready).then(|| {
+            kit::primary_button("cloud-guide-open", "Continue setup", self.can_manage()).when(
+                self.can_manage(),
+                |b| {
+                    b.on_click(
+                        cx.listener(|this, _, _, cx| cx.emit(OpenPage(this.first_missing_page()))),
+                    )
+                },
             )
-            .on_click(cx.listener(|this, _, _, cx| this.onboarding_reopen(cx)))
-        } else {
-            kit::primary_button("cloud-guide-open", "Continue setup", self.can_manage())
-                .when(self.can_manage(), |b| {
-                    b.on_click(cx.listener(|this, _, _, cx| this.onboarding_reopen(cx)))
-                })
-        };
+        });
         // The shared settings double card: the title in the frame header,
         // the computer and the plan's minutes as rows of the inner card.
         let header = s::header_bar(
@@ -196,7 +192,7 @@ impl RepositoryPanel {
                     kit::pill("Setup isn't finished", Tone::Attention)
                 }))
                 .child(kit::spec_chip(DEFAULT_MACHINE))
-                .child(action),
+                .children(action),
         );
         // The image builds by itself; its progress sits with the computer.
         if let Some(image) = self.image_status_row(false, cx) {
@@ -218,7 +214,7 @@ impl RepositoryPanel {
     }
 
     pub(super) fn render_overview(&self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let ready = self.onboarding_progress().ready();
+        let ready = self.setup_ready();
         let mut rows = column();
         for (i, data) in self.setup_rows().into_iter().enumerate() {
             rows = rows.child(self.overview_row(i == 0, data, cx));
@@ -244,25 +240,17 @@ impl RepositoryPanel {
         if !self.loaded || self.owner.is_none() || !self.can_manage() {
             return None;
         }
-        let complete = self.onboarding_progress().ready();
+        let complete = self.setup_ready();
         Some(kit::section(
             "Setup",
             "",
-            Some(
-                cs::button(
-                    "cloud-guide-open",
-                    if complete {
-                        "Review setup"
-                    } else {
-                        "Continue setup"
-                    },
-                    !complete,
-                    false,
-                    false,
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.onboarding_reopen(cx)))
-                .into_any_element(),
-            ),
+            (!complete).then(|| {
+                cs::button("cloud-guide-open", "Continue setup", true, false, false)
+                    .on_click(
+                        cx.listener(|this, _, _, cx| cx.emit(OpenPage(this.first_missing_page()))),
+                    )
+                    .into_any_element()
+            }),
             kit::row_item(
                 true,
                 None,

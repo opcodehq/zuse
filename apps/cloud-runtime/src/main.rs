@@ -105,6 +105,20 @@ enum Command {
     },
 }
 fn main() -> Result<()> {
+    #[cfg(all(unix, feature = "local-acceptance"))]
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("local-github-cli-receipt"))
+    {
+        anyhow::ensure!(
+            std::env::var_os("ZUSE_LOCAL_GH_ROOT").is_some(),
+            "Local managed CLI root is required"
+        );
+        println!(
+            "{}",
+            serde_json::to_string(&zuse_cloud_runtime::github::managed_cli_receipt()?)?
+        );
+        return Ok(());
+    }
     if std::env::args_os().count() == 2
         && std::env::args_os().nth(1).as_deref()
             == Some(std::ffi::OsStr::new("bootstrap-capabilities"))
@@ -271,6 +285,10 @@ async fn run() -> Result<()> {
         )
         .init();
     let args = Args::parse();
+    #[cfg(all(unix, feature = "local-acceptance"))]
+    if args.command.is_none() {
+        zuse_cloud_runtime::github::validate_runtime_api(args.api_url.as_deref())?;
+    }
     if matches!(args.command, Some(Command::RuntimeCapabilities)) {
         println!(
             "{}",
@@ -347,11 +365,27 @@ async fn run() -> Result<()> {
             .ok_or_else(|| anyhow::anyhow!("runtime_data_directory_required"))?;
         let config = std::env::var("ZUSE_ARCHIVE_CONFIG")
             .map_err(|_| anyhow::anyhow!("recovery_config_required"))?;
-        let outcome = zuse_cloud_runtime::recovery::run(data, &config)
-            .await
-            .map_err(|_| anyhow::anyhow!("workspace_recovery_failed"))?;
-        println!("{}", outcome.phase());
-        return Ok(());
+        return match zuse_cloud_runtime::recovery::run(data, &config).await {
+            Ok(outcome) => {
+                println!("{}", outcome.phase());
+                Ok(())
+            }
+            Err(error) => {
+                // stderr is the helper log; the code goes to the status
+                // directory's `failed` marker through the launcher.
+                let failure = zuse_cloud_runtime::recovery::Failure::describe(&error, &config);
+                eprintln!("recovery failed: {}", failure.message);
+                if let Some(path) = std::env::var_os("ZUSE_RECOVERY_FAILURE_FILE") {
+                    if let Err(error) = failure.write_code(std::path::Path::new(&path)) {
+                        eprintln!("recovery: could not record the failure code: {error}");
+                    }
+                }
+                if let Some(code) = &failure.code {
+                    eprintln!("recovery failure code: {code}");
+                }
+                Err(anyhow::anyhow!("workspace_recovery_failed"))
+            }
+        };
     }
     #[cfg(unix)]
     if let Some(Command::NotifyResume { operation_id }) = &args.command {
@@ -406,6 +440,9 @@ async fn run() -> Result<()> {
     // resolver before any of them, then keep it repaired.
     tokio::task::spawn_blocking(zuse_cloud_runtime::cloud_dns::ensure).await?;
     tokio::spawn(zuse_cloud_runtime::cloud_dns::maintain());
+    // A build that runs the computer out of memory must not take the runtime
+    // (and the turn) down with it.
+    tokio::spawn(zuse_cloud_runtime::out_of_memory::maintain());
     let authority = Authority::new(
         &args
             .api_url
@@ -484,7 +521,7 @@ async fn run() -> Result<()> {
             .ok_or_else(|| anyhow::anyhow!("workspace_root_required"))?,
     )?;
     ensure!(checkout.is_dir(), "workspace_checkout_missing");
-    let profile = EngineProfile::synced(
+    let profile = EngineProfile::hosted(
         &directory,
         &bootstrap.workspace_id,
         &bootstrap.zuse_account_id,
@@ -588,6 +625,8 @@ async fn run() -> Result<()> {
         HarnessId::Codex
     } else if selected_agent == "grok" {
         HarnessId::Grok
+    } else if selected_agent == "antigravity" {
+        HarnessId::Antigravity
     } else {
         HarnessId::ClaudeCode
     };
@@ -631,6 +670,10 @@ async fn run() -> Result<()> {
     // Plugin calls use the renewable runtime credential, never a WorkOS session.
     core.plugins.set_runtime(Arc::new(
         zuse_cloud_runtime::plugins::RuntimePluginClient::new(authority.clone(), updates.clone()),
+    ));
+    // Cloud phones bill the computer's owner through the same runtime credential.
+    core.use_runtime_phones(Arc::new(
+        zuse_cloud_runtime::phones::RuntimePhoneGrants::new(authority.clone(), updates.clone()),
     ));
     core.sessions.set_cloud_computers();
     if bootstrap
@@ -684,9 +727,13 @@ async fn run() -> Result<()> {
         } else {
             core.rpc_service()
         };
+        let rpc = zuse_cloud_runtime::publications::PublicationRpc::new(rpc, authority.clone(), updates.clone(), checkout.clone());
         let rpc = zuse_cloud_runtime::engine::PreparationRpc::new(rpc, core.chat_runtime.clone(), directory.clone());
         // Moving a chat to a device: export only, through signed links.
-        let rpc = zuse_cloud_runtime::engine::HandoffRpc::new(rpc, core.rpc_service(), authority.clone(), updates.clone());
+        // A chat moving in waits for the project's checkout: the
+        // conversation is adopted below, long before the clone is in place.
+        let (checkout_state, checkout_watch) = tokio::sync::watch::channel(zuse_cloud_runtime::engine::Checkout::Preparing);
+        let rpc = zuse_cloud_runtime::engine::HandoffRpc::new(rpc, core.rpc_service(), authority.clone(), updates.clone(), checkout_watch);
         let ipc_task = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(
             zuse_rpc::serve_ws_listener(ipc, rpc.clone()),
         ));
@@ -709,6 +756,7 @@ async fn run() -> Result<()> {
                 "claude" | "claude-code" => zuse_protocol::cloud_auth::CloudAuthProvider::Claude,
                 "codex" => zuse_protocol::cloud_auth::CloudAuthProvider::Codex,
                 "grok" => zuse_protocol::cloud_auth::CloudAuthProvider::Grok,
+                "antigravity" => zuse_protocol::cloud_auth::CloudAuthProvider::Antigravity,
                 _ => anyhow::bail!("runtime_agent_unsupported"),
             };
             let broker = zuse_cloud_runtime::grants::ProviderBroker::new(
@@ -732,7 +780,8 @@ async fn run() -> Result<()> {
         if fast_start {
             for provider in [zuse_protocol::cloud_auth::CloudAuthProvider::Claude,
                 zuse_protocol::cloud_auth::CloudAuthProvider::Codex,
-                zuse_protocol::cloud_auth::CloudAuthProvider::Grok] {
+                zuse_protocol::cloud_auth::CloudAuthProvider::Grok,
+                zuse_protocol::cloud_auth::CloudAuthProvider::Antigravity] {
                 let broker = zuse_cloud_runtime::preparation::reuse_selected(selected_broker.as_ref(), provider, || {
                     let broker = zuse_cloud_runtime::grants::ProviderBroker::new(
                         identity.grant_recipient(&bootstrap)?, provider, authority.clone(), updates.clone());
@@ -796,11 +845,30 @@ async fn run() -> Result<()> {
         }
     }
     let repository = async {
+    // A restart (Restart, a retained wake) of a computer whose checkout
+    // already finished has nothing to prepare: re-verifying GitHub there
+    // only lets a refused grant fail a healthy computer.
+    let mut already_prepared = false;
     if let Some(plan) = bootstrap.extra.get("rustRepositoryCheckout") {
         ensure!(
             repository_import_allowed || directory.join("rust-repository-ready.json").is_file(),
             "runtime_repository_import_required"
         );
+        let plan: zuse_cloud_runtime::repository::CheckoutPlan =
+            serde_json::from_value(plan.clone())?;
+        already_prepared = zuse_cloud_runtime::repository::already_prepared(
+            &directory, &checkout, &binding.workspace, &binding.incarnation, &plan,
+        );
+        if already_prepared {
+            // Idempotent; a no-op without an initial task (retained starts).
+            let source = zuse_cloud_runtime::repository::prepared_source(
+                &directory, &binding.workspace, &binding.incarnation,
+            )?;
+            report_preparation(&authority, &updates, &cancel, &directory,
+                PreparationStage::Repository, PreparationStepState::Completed, Some(source)).await?;
+        }
+    }
+    if let Some(plan) = bootstrap.extra.get("rustRepositoryCheckout").filter(|_| !already_prepared) {
         let plan: zuse_cloud_runtime::repository::CheckoutPlan =
             serde_json::from_value(plan.clone())?;
         let repository_progress = report_preparation(
@@ -872,9 +940,27 @@ async fn run() -> Result<()> {
         }
     }
     if let Some(auth) = &git_auth {
-        auth.configure_checkout(&checkout).await?;
+        match auth.configure_checkout(&checkout).await {
+            Ok(()) => {}
+            // Configured on its first start; git asks the helper for a fresh
+            // grant on use, so a refused grant now must not stop the computer.
+            // Only a fixed code: grant errors may carry URLs or bodies.
+            Err(_) if already_prepared => tracing::warn!(
+                code = "github_checkout_configure_deferred",
+                "Could not refresh the prepared checkout's Git sign-in; keeping the existing one"
+            ),
+            Err(error) => return Err(error),
+        }
     }
         Ok(())
+    };
+    let repository = async {
+        let outcome = repository.await;
+        checkout_state.send_replace(match &outcome {
+            Ok(()) => zuse_cloud_runtime::engine::Checkout::Ready,
+            Err(error) => zuse_cloud_runtime::engine::Checkout::Failed(error.to_string()),
+        });
+        outcome
     };
     let credentials = async {
         // Retained resumes keep their lazy grants/processes; only fresh task
@@ -1134,6 +1220,13 @@ async fn run() -> Result<()> {
                             value
                         }
                         Err(error) => {
+                            // Failed before the repository step finished: a chat
+                            // moving in hears why instead of waiting.
+                            checkout_state.send_if_modified(|state| {
+                                let preparing = *state == zuse_cloud_runtime::engine::Checkout::Preparing;
+                                if preparing { *state = zuse_cloud_runtime::engine::Checkout::Failed(error.to_string()); }
+                                preparing
+                            });
                             if track_preparation { zuse_cloud_runtime::workspace_wait::publish(&directory, &bootstrap, if cancel.is_cancelled() { "cancelled" } else { "failed" })?; }
                             // Retain the same engine and diagnostic terminals.
                             // The failed stage remains visible; no retry can
@@ -1190,7 +1283,7 @@ async fn run() -> Result<()> {
         || bootstrap.extra.get("codexAuthMode") == Some(&serde_json::json!("broker-v1"))
     {
         let registry = zuse_engine::HarnessRegistry::new();
-        ensure!(matches!(selected_agent, "claude" | "claude-code" | "codex" | "grok"), "runtime_agent_unsupported");
+        ensure!(matches!(selected_agent, "claude" | "claude-code" | "codex" | "grok" | "antigravity"), "runtime_agent_unsupported");
         let managed_catalogs: std::collections::BTreeMap<String, zuse_protocol::cloud_catalog::CloudAgentModels> = bootstrap.extra.get("managedAgentCatalogs")
             .map(|value| serde_json::from_value(value.clone())).transpose()?.unwrap_or_default();
         let mut brokers = Vec::new();
@@ -1198,6 +1291,7 @@ async fn run() -> Result<()> {
             zuse_protocol::cloud_auth::CloudAuthProvider::Claude,
             zuse_protocol::cloud_auth::CloudAuthProvider::Codex,
             zuse_protocol::cloud_auth::CloudAuthProvider::Grok,
+            zuse_protocol::cloud_auth::CloudAuthProvider::Antigravity,
         ] {
         let broker = zuse_cloud_runtime::preparation::reuse_selected(
             early_brokers.iter().find(|(id, _)| *id == provider).or(selected_broker.as_ref()), provider, || {
@@ -1278,10 +1372,26 @@ async fn run() -> Result<()> {
                     None => harness,
                 }));
             }
+            #[cfg(unix)]
+            zuse_protocol::cloud_auth::CloudAuthProvider::Antigravity => {
+                let harness = zuse_cloud_runtime::antigravity_auth::harness(
+                    broker,
+                    &directory,
+                    workload.clone(),
+                )?;
+                registry.register(Arc::new(match source {
+                    Some(source) => harness.with_executable_source(source),
+                    None => harness,
+                }));
+            }
             _ => anyhow::bail!("runtime_agent_unsupported"),
         }
         }
-        resume_brokers = Some(zuse_cloud_runtime::grants::ProviderBrokers::new(brokers));
+        let brokers = zuse_cloud_runtime::grants::ProviderBrokers::new(brokers);
+        if bootstrap.zuse_account_id.starts_with("organization:") {
+            brokers.bind_usage_resume(&core.sessions);
+        }
+        resume_brokers = Some(brokers);
         registry
     } else {
         default_registry()
@@ -1411,6 +1521,50 @@ async fn run() -> Result<()> {
             } else {
                 None
             };
+        // Zapper files live on the scope Drive when the server offers it;
+        // files from before move there once.
+        if updates.borrow().extra.get("zapperFilesOnDrive") == Some(&serde_json::json!(true)) {
+            let drive: Arc<dyn zuse_engine::zappers::RemoteFiles> = Arc::new(
+                zuse_cloud_runtime::zappers::DriveFiles::new(authority.clone(), updates.clone()),
+            );
+            let core = core.clone();
+            tokio::task::spawn_blocking(move || {
+                let mut retry = std::time::Duration::from_secs(1);
+                loop {
+                    match core.zappers.use_remote_files(drive.clone()) {
+                        Ok(moved) => {
+                            if moved > 0 {
+                                tracing::info!(moved, "Zapper files moved to Drive");
+                            }
+                            return;
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "Zapper file move to Drive deferred");
+                            std::thread::sleep(retry);
+                            retry = (retry * 2).min(std::time::Duration::from_secs(60));
+                        }
+                    }
+                }
+            });
+        }
+        if updates.borrow().extra.get("zapperThreads") == Some(&serde_json::json!(true)) {
+            core.zappers
+                .set_remote_threads(Arc::new(zuse_cloud_runtime::zappers::OrchestrationThreads::new(
+                    authority.clone(),
+                    updates.clone(),
+                )));
+        } else {
+            core.zappers.keep_threads_here();
+        }
+        let _thread_sessions = {
+            let core = core.clone();
+            let authority = authority.clone();
+            let updates = updates.clone();
+            let cancel = cancel.clone();
+            tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
+                zuse_cloud_runtime::zappers::run(core, authority, updates, cancel).await
+            }))
+        };
         // Enrolled, storage committed, engine adopted: an updated runtime in
         // probation is now healthy and keeps the new binary.
         #[cfg(unix)]
@@ -1435,6 +1589,16 @@ async fn run() -> Result<()> {
             &cancel,
         )
         .await;
+        let previews = bootstrap.extra.get("cloudPreviewsEnabled") == Some(&serde_json::Value::Bool(true));
+        let preview_stop = cancel.child_token();
+        let preview_task = if previews {
+            let roots = vec![checkout.clone()];
+            core.previews.start(Arc::new(move || roots.clone()), None).await;
+            Some(tokio::spawn(zuse_cloud_runtime::previews::run(
+                core.previews.clone(), authority.clone(), updates.clone(),
+                directory.clone(), checkout.clone(), preview_stop.clone(),
+            )))
+        } else { None };
         let result = active::run(
             &core,
             &authority,
@@ -1451,8 +1615,11 @@ async fn run() -> Result<()> {
             resume_brokers.as_ref(),
             task_progress.as_ref(),
             runtime_updates.as_ref(),
+            previews,
         )
         .await;
+        preview_stop.cancel();
+        if let Some(task) = preview_task { let _ = task.await; }
         drop(runtime_updates);
         drop(ipc_task);
         result

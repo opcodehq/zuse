@@ -65,6 +65,9 @@ impl Fake {
 }
 #[async_trait]
 impl AllocationProvider for Fake {
+    fn provider_id(&self) -> &'static str {
+        "boxd"
+    }
     async fn find(&self, name: &str) -> Result<Option<Machine>, ProviderError> {
         if *self.find.lock().unwrap() == Find::Fails {
             return Err(ProviderError::Unavailable);
@@ -832,6 +835,9 @@ struct Deletable {
 }
 #[async_trait]
 impl crate::runtime::deletion::DeletionProvider for Deletable {
+    fn provider_id(&self) -> &'static str {
+        "boxd"
+    }
     async fn find(&self, id: &str) -> Result<Option<Machine>, ProviderError> {
         Ok(self
             .machine
@@ -1072,6 +1078,7 @@ async fn archive_never_retires_a_computer_whose_storage_committed_after_the_chec
             Some("archive-raced"),
             clock_ms(),
             super::super::deletion::Retire::Archive,
+            false,
         )
         .await
         .err()

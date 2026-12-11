@@ -90,40 +90,20 @@ impl PrWatchControl {
         let status = self.status.as_ref();
         let fixing = status.is_some_and(|s| s.auto_fix);
         let repairing = status.is_some_and(|s| s.repairing);
-        let exhausted = status.is_some_and(|s| s.attempts >= s.max_attempts.max(1));
-        let writable = self
-            .state
-            .read(cx)
-            .chats
-            .iter()
-            .find(|c| c.id == self.request.chat_id)
-            .is_some_and(|c| !c.archived && c.config.as_ref().is_some_and(|c| !c.plan));
-        let ready = self.connected
-            && !self.busy
-            && ((writable && status.is_some_and(|s| s.can_auto_fix)) || fixing);
+        let exhausted = status.is_some_and(|s| s.exhausted());
+        let waiting = status.is_some_and(|s| s.auto_fix && s.draft);
+        let ready = self.switchable(cx);
         let gold = theme.loader_glyph().mid;
         let label = if repairing {
             "Fixing…"
+        } else if waiting {
+            "Waiting"
         } else if exhausted && !fixing {
             "Restart auto-fix"
         } else {
             "Auto-fix"
         };
-        let tooltip = self
-            .error
-            .clone()
-            .or_else(|| status.and_then(|s| s.error.clone()))
-            .or_else(|| {
-                status.and_then(|s| {
-                    s.last_follow_up.as_ref().map(|label| {
-                        format!(
-                            "Last follow-up: {label} · {} of {}",
-                            s.attempts, s.max_attempts
-                        )
-                    })
-                })
-            })
-            .unwrap_or_else(|| tr(cx, msg::native::pr_watch_auto_fix_help).to_string());
+        let tooltip = self.summary(cx).detail;
         crate::pull_request_card::retro_chip(&theme, cx)
             .id("composer-pr-auto-fix")
             .debug_selector(|| "composer-pr-auto-fix".into())
@@ -162,7 +142,7 @@ impl PrWatchControl {
                     .hover(|style| style.bg(theme.element_active))
                     .on_click(cx.listener(move |control, _, _, cx| {
                         cx.stop_propagation();
-                        control.set(!fixing, !fixing, exhausted && !fixing, cx);
+                        control.toggle(cx);
                     }))
             })
             .into_any_element()
@@ -256,6 +236,152 @@ impl PrWatchControl {
     }
 }
 
+/// How a line of auto-fix status reads.
+#[derive(Clone, Copy, PartialEq)]
+enum Tone {
+    Quiet,
+    Active,
+    Attention,
+}
+
+/// The one line that says what auto-fix is doing and why.
+struct Summary {
+    tone: Tone,
+    /// A few words for the row.
+    text: String,
+    /// The whole story, on hover.
+    detail: String,
+    /// The budget is spent: offer a fresh one.
+    restart: bool,
+}
+
+impl PrWatchControl {
+    fn writable(&self, cx: &Context<Self>) -> bool {
+        self.state
+            .read(cx)
+            .chats
+            .iter()
+            .find(|c| c.id == self.request.chat_id)
+            .is_some_and(|c| !c.archived && c.config.as_ref().is_some_and(|c| !c.plan))
+    }
+
+    /// Whether the switch can be turned on (or off) right now.
+    fn switchable(&self, cx: &Context<Self>) -> bool {
+        let Some(status) = self.status.as_ref() else {
+            return false;
+        };
+        if !self.connected || self.busy {
+            return false;
+        }
+        if status.auto_fix {
+            return true;
+        }
+        // Newer hosts accept auto-fix before the first observation and on
+        // drafts; older ones only once the PR was seen ready.
+        let relaxed = status.pr_state.is_none()
+            && self.state.read(cx).chat_host_supports(
+                &self.request.chat_id,
+                zuse_protocol::capabilities::PR_WATCH_DEFAULTS_V1,
+            );
+        self.writable(cx) && (status.can_enable_auto_fix() || relaxed)
+    }
+
+    fn summary(&self, cx: &Context<Self>) -> Summary {
+        let summary = |tone, text: &str, detail: &str| Summary {
+            tone,
+            text: text.into(),
+            detail: detail.into(),
+            restart: false,
+        };
+        const WHAT: &str = "Fixes failing checks, review comments and merge conflicts, up to five times per PR, committing and pushing normally.";
+        if let Some(error) = &self.error {
+            return summary(Tone::Attention, "Couldn't update", error);
+        }
+        let Some(status) = self.status.as_ref() else {
+            return summary(
+                Tone::Quiet,
+                if self.connected {
+                    "Checking…"
+                } else {
+                    "Connecting…"
+                },
+                WHAT,
+            );
+        };
+        match status.pr_state.as_deref() {
+            Some("MERGED") => {
+                return summary(Tone::Quiet, "PR merged", "Nothing left to fix.");
+            }
+            Some(state) if state != "OPEN" => {
+                return summary(Tone::Quiet, "PR closed", "Reopen the PR to use auto-fix.");
+            }
+            _ => {}
+        }
+        let used = format!("{} of {} fixes used.", status.attempts, status.max_attempts);
+        if status.repairing {
+            let what = status.last_follow_up.as_deref().unwrap_or("this PR");
+            return summary(Tone::Active, "Fixing…", &format!("Fixing {what}. {used}"));
+        }
+        if status.auto_fix {
+            let last = status
+                .last_follow_up
+                .as_ref()
+                .map(|label| format!("Last fixed {label}. {used}"))
+                .unwrap_or_else(|| WHAT.to_owned());
+            return if status.draft {
+                summary(
+                    Tone::Active,
+                    "Waiting for ready",
+                    "Starts once the PR is marked ready for review.",
+                )
+            } else if status.ci == zuse_protocol::change_request_assessment::CiState::Pending {
+                summary(Tone::Active, "Waiting for checks", &last)
+            } else if status.attempts > 0 {
+                summary(
+                    Tone::Active,
+                    &format!("{} of {} used", status.attempts, status.max_attempts),
+                    &last,
+                )
+            } else {
+                summary(Tone::Active, "", &last)
+            };
+        }
+        if status.exhausted() {
+            return Summary {
+                restart: true,
+                ..summary(
+                    Tone::Attention,
+                    "All fixes used",
+                    &format!(
+                        "Used all {} fixes. Review the changes, then restart for a fresh budget.",
+                        status.max_attempts
+                    ),
+                )
+            };
+        }
+        if let Some(error) = &status.error {
+            return summary(Tone::Attention, "Paused", error);
+        }
+        if !self.writable(cx) {
+            return summary(
+                Tone::Quiet,
+                "Unavailable",
+                "Auto-fix needs a chat that can edit files.",
+            );
+        }
+        summary(Tone::Quiet, "", WHAT)
+    }
+
+    fn toggle(&mut self, cx: &mut Context<Self>) {
+        let Some(status) = self.status.as_ref() else {
+            return;
+        };
+        let on = !status.auto_fix;
+        let reset = on && status.exhausted();
+        self.set(on, on, reset, cx);
+    }
+}
+
 impl Render for PrWatchControl {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.button {
@@ -263,58 +389,39 @@ impl Render for PrWatchControl {
         }
         let theme = Theme::of(cx).clone();
         let status = self.status.as_ref();
-        let watching = status.is_some_and(|s| s.enabled);
         let fixing = status.is_some_and(|s| s.auto_fix);
-        // Older engines report their own, smaller budget.
-        let exhausted = status.is_some_and(|s| s.attempts >= s.max_attempts.max(1));
-        let writable = self
-            .state
-            .read(cx)
-            .chats
-            .iter()
-            .find(|c| c.id == self.request.chat_id)
-            .is_some_and(|c| !c.archived && c.config.as_ref().is_some_and(|c| !c.plan));
-        let ready = self.connected && !self.busy;
-        let error = self
-            .error
-            .clone()
-            .or_else(|| status.and_then(|s| s.error.clone()));
-        let follow_up = status
-            .filter(|_| !self.compact && error.is_none())
-            .and_then(|s| {
-                let label = s.last_follow_up.as_ref()?;
-                Some(if s.repairing {
-                    format!("Following up on {label}…")
-                } else {
-                    format!(
-                        "Last follow-up: {label} · {} of {}",
-                        s.attempts, s.max_attempts
-                    )
-                })
-            });
-        let fix_ready = ready && ((writable && status.is_some_and(|s| s.can_auto_fix)) || fixing);
-        let toggle = div()
+        let finished = status.is_some_and(|s| s.finished());
+        let switchable = self.switchable(cx);
+        let summary = self.summary(cx);
+        let repairing = status.is_some_and(|s| s.repairing);
+        let color = match summary.tone {
+            Tone::Quiet | Tone::Active => theme.text_muted,
+            Tone::Attention => theme.warning,
+        };
+        let switch = div()
             .id("pr-auto-fix-toggle")
+            .debug_selector(|| "pr-auto-fix-toggle".into())
             .role(gpui::Role::Switch)
             .aria_toggled(if fixing {
                 gpui::Toggled::True
             } else {
                 gpui::Toggled::False
             })
-            .tab_index(if fix_ready { 0 } else { -1 })
+            .tab_index(if switchable { 0 } else { -1 })
             .aria_label(tr(cx, msg::native::pr_watch_auto_fix))
+            .flex_none()
             .flex()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(8.0))
             .rounded(px(5.0))
-            .when(!fix_ready, |el| el.opacity(0.45))
+            .when(!switchable, |el| el.opacity(0.45))
             .focus_visible(move |el| el.border_1().border_color(theme.accent))
             .tip(tr(cx, msg::native::pr_watch_auto_fix_help))
-            .when(fix_ready, |el| {
+            .when(switchable, |el| {
                 el.cursor_pointer()
-                    .on_click(cx.listener(move |control, _, _, cx| {
+                    .on_click(cx.listener(|control, _, _, cx| {
                         cx.stop_propagation();
-                        control.set(!fixing, !fixing, exhausted && !fixing, cx);
+                        control.toggle(cx);
                     }))
                     .on_key_down(cx.listener(move |_, event: &gpui::KeyDownEvent, _, cx| {
                         if matches!(event.keystroke.key.as_str(), "enter" | "space") {
@@ -324,55 +431,85 @@ impl Render for PrWatchControl {
                     }))
             })
             .when(self.compact, |el| {
-                el.child(if exhausted && !fixing {
-                    tr(cx, msg::native::pr_watch_restart_auto_fix)
-                } else {
-                    tr(cx, msg::native::pr_watch_auto_fix)
-                })
+                el.child(tr(cx, msg::native::pr_watch_auto_fix))
             })
             .child(crate::settings::widgets::toggle_switch(
                 &theme,
                 fixing,
                 format!("pr-auto-fix-{}", cx.entity_id()),
             ));
-        div()
+        // The compact menu row only names the in-between states.
+        let compact_note = match (status, self.compact) {
+            (Some(s), true) if s.repairing => Some("Fixing…"),
+            (Some(s), true) if s.auto_fix && s.draft => Some("Waiting for ready"),
+            (Some(s), true) if !s.auto_fix && s.exhausted() => Some("Budget used"),
+            _ => None,
+        };
+        let restart = summary.restart && switchable;
+        let line = div()
+            .id("pr-auto-fix-status")
+            .debug_selector(|| "pr-auto-fix-status".into())
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .tooltip(crate::settings::widgets::text_tooltip(SharedString::from(
+                summary.detail,
+            )))
+            .gap_x(px(8.0))
+            .gap_y(px(2.0))
+            .text_color(color)
+            .when(repairing, |el| {
+                el.child(crate::loaders::retro_loader(
+                    format!("pr-auto-fix-working-{}", cx.entity_id()),
+                    10.0,
+                    theme.loader_glyph(),
+                ))
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(SharedString::from(summary.text)),
+            )
+            .when(restart, |el| {
+                el.child(
+                    div()
+                        .id("pr-auto-fix-restart")
+                        .debug_selector(|| "pr-auto-fix-restart".into())
+                        .role(gpui::Role::Button)
+                        .tab_index(0)
+                        .cursor_pointer()
+                        .text_color(theme.text)
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .hover(|style| style.underline())
+                        .child("Restart")
+                        .on_click(cx.listener(|control, _, _, cx| {
+                            cx.stop_propagation();
+                            control.set(true, true, true, cx);
+                        })),
+                )
+            });
+        let row = div()
             .id("pr-watch-controls")
             .w_full()
             .min_w_0()
             .flex()
             .items_center()
-            .flex_wrap()
-            .gap(px(8.0))
-            .text_size(crate::typography::text_xs())
-            .text_color(theme.text_muted)
-            .child(toggle)
-            // A watch started without auto-fix has no switch of its own.
-            .when(watching && !fixing && ready, |el| {
-                el.child(
-                    div()
-                        .id("pr-watch-stop")
-                        .role(gpui::Role::Button)
-                        .tab_index(0)
-                        .cursor_pointer()
-                        .hover(|style| style.text_color(theme.text))
-                        .child("Stop watching")
-                        .on_click(cx.listener(|control, _, _, cx| {
-                            cx.stop_propagation();
-                            control.set(false, false, false, cx);
-                        })),
-                )
-            })
-            .when_some(follow_up, |el, text| {
-                el.child(div().min_w_0().child(SharedString::from(text)))
-            })
-            .when_some(error.filter(|_| !self.compact), |el, error| {
-                el.child(
-                    div()
-                        .min_w_0()
-                        .text_color(theme.danger)
-                        .child(SharedString::from(error)),
-                )
-            })
+            .gap(px(10.0))
+            .text_color(theme.text_muted);
+        if self.compact {
+            return row
+                .text_size(crate::typography::text_xs())
+                .child(switch)
+                .children(compact_note.map(|note| div().child(SharedString::from(note))))
+                .into_any_element();
+        }
+        // The status card's row: what auto-fix is doing, then its switch at
+        // the edge. A finished PR has nothing to switch.
+        row.text_size(crate::typography::text_xs())
+            .child(line)
+            .when(!finished, |el| el.child(switch))
             .into_any_element()
     }
 }

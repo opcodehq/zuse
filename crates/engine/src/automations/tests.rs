@@ -9,6 +9,8 @@ fn config() -> AutomationConfig {
         triggers: vec![AutomationTrigger::Webhook {}],
         action: AutomationAction::NewSession,
         session_id: None,
+        worktree: false,
+        reuse_session: false,
         prompt: "Review the project".into(),
         agent: ChatConfig {
             plan: false,

@@ -105,7 +105,7 @@ export const ACCOUNT_PROVIDERS: Record<string, string> = {
 };
 export const signsIn = (id: string) => id in ACCOUNT_PROVIDERS;
 export const providerName = (id: string) => ACCOUNT_PROVIDERS[id] ?? "this provider";
-export const reportsUsage = (id: string) => id !== "antigravity";
+export const reportsUsage = (id: string) => signsIn(id);
 export const keepsOneLogin = (id: string) => id === "antigravity";
 export const switchesAccounts = (id: string) => id !== "hermes" && id !== "antigravity";
 

@@ -33,6 +33,7 @@ impl SelectedGrok {
                 .unwrap_or_else(|| chrono::Utc::now().timestamp_millis() + 300_000),
             account_id: credential.account_id,
             plan_type: None,
+            proxy_base_url: None,
         })
     }
 }

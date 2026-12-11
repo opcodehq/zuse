@@ -6,14 +6,6 @@
 //! this computer's own engine while that engine is asleep or offline.
 use super::*;
 
-/// This computer's own engine: embedded, or the daemon behind its local IPC
-/// port. Set by whichever state attaches it, cleared when that runtime is
-/// replaced.
-#[derive(Default)]
-struct ThisComputerEngine(Option<EngineHandle>);
-
-impl gpui::Global for ThisComputerEngine {}
-
 /// Call `f` whenever this computer's engine is registered or retired. Its
 /// owner is another state, so a view watching only its own state would miss
 /// a route appearing.
@@ -21,7 +13,7 @@ pub(crate) fn observe_pull_request_routes<T: 'static>(
     cx: &mut Context<T>,
     f: impl Fn(&mut T, &mut Context<T>) + 'static,
 ) -> gpui::Subscription {
-    cx.observe_global::<ThisComputerEngine>(f)
+    crate::computers::observe_this_computer_engine(cx, f)
 }
 
 /// The capability a cloud-only controller reports; it serves no GitHub reads.
@@ -66,21 +58,20 @@ impl EngineHandle {
 }
 
 impl AppState {
-    /// Remember the engine as this computer's GitHub route if it is one.
+    /// Remember the engine as this computer's GitHub route if it is one: this
+    /// computer's own engine, embedded or the daemon behind its local IPC port.
     pub(super) fn offer_this_computer_engine(handle: &EngineHandle, cx: &mut App) {
         if handle.serves_github_here() {
-            cx.set_global(ThisComputerEngine(Some(handle.clone())));
+            crate::computers::set_this_computer_engine(Some(handle.clone()), cx);
         }
     }
 
     /// The engine is going away; stop routing through it.
     pub(super) fn retire_this_computer_engine(handle: &EngineHandle, cx: &mut App) {
-        if cx
-            .try_global::<ThisComputerEngine>()
-            .and_then(|global| global.0.as_ref())
+        if crate::computers::this_computer_engine(cx)
             .is_some_and(|engine| engine.same_engine(handle))
         {
-            cx.set_global(ThisComputerEngine(None));
+            crate::computers::set_this_computer_engine(None, cx);
         }
     }
 
@@ -114,10 +105,7 @@ impl AppState {
                     engine.serves_github_here()
                         && matches!(self.connection, ConnectionStatus::Ready)
                 })
-                .or_else(|| {
-                    cx.try_global::<ThisComputerEngine>()
-                        .and_then(|global| global.0.clone())
-                })
+                .or_else(|| crate::computers::this_computer_engine(cx))
                 .map(|engine| PullRequestRoute {
                     engine,
                     target: None,

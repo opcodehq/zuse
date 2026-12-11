@@ -455,7 +455,7 @@ impl Shell {
         let fallback = self.project_icons.render_with_avatar_fallback(
             &self.state,
             space,
-            self.active_sidebar_pin_profile_key(cx),
+            self.active_sidebar_pin_profile_key(&self.own_rows(), cx),
             selected,
             avatar.is_none(),
             cx,
@@ -518,7 +518,7 @@ fn local_github_avatar(root: &std::path::Path) -> Option<String> {
 /// comes from the remote the owning device stamped (`github.com/owner/repo`),
 /// else a remote-shaped repository identity, else a pull request one of the
 /// project's sessions reported.
-pub(super) fn github_avatar_url(state: &AppState, space: &zuse_protocol::Space) -> Option<String> {
+pub(crate) fn github_avatar_url(state: &AppState, space: &zuse_protocol::Space) -> Option<String> {
     let members = state.project_members(space);
     let owner = members
         .iter()
@@ -590,6 +590,10 @@ impl ProjectIcons {
                 .unwrap_or_else(|| state.representative_space(space))
         });
         let context = artwork.map(|space| FilesRequestContext {
+            profile_id: state
+                .engine()
+                .and_then(|engine| engine.profile_id())
+                .map(str::to_owned),
             target: zuse_protocol::WorkspaceTarget {
                 chat_id: None,
                 space_id: Some(space.id.clone()),

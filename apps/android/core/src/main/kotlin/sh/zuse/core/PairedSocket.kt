@@ -17,6 +17,8 @@ data class PairedRouteStatus(
     val resumable: Boolean,
     /** `RouteKind` in camelCase, such as `lan` or `tailnet`. */
     val kind: String? = null,
+    /** Every address the link knows for the computer, and whether each answers here. */
+    val routes: List<ComputerRoute> = emptyList(),
 )
 
 /** Lets the app tell live paired connections that the network may have changed. */
@@ -43,6 +45,8 @@ class PairedSocket(
     private val receive: (String) -> Unit,
     private val failed: (Throwable) -> Unit,
     private val onRoute: ((PairedRouteStatus) -> Unit)? = null,
+    /** The computer's identity, so every pairing with it shares the addresses that worked. */
+    private val place: String? = null,
 ) : Closeable {
     private val lock = Any()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -78,6 +82,9 @@ class PairedSocket(
                         status.long("rttMs"),
                         status.flag("resumable"),
                         status.text("kind"),
+                        status.array("routes").mapNotNull {
+                            ComputerRoute.from(it.text("kind"), it.text("origin"), it.flag("answers"))
+                        },
                     )
                 )
             }
@@ -151,6 +158,8 @@ class PairedSocket(
                             "op" to "linkOpen".json(),
                             "link" to link.json(),
                             "store" to PairedNetwork.routesDirectory?.json(),
+                            "place" to
+                                place?.takeIf { it.isNotEmpty() && PairedNetwork.routesDirectory != null }?.json(),
                         )
                     )
                 handle = requireNotNull(opened.long("handle"))

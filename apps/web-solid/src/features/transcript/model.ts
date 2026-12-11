@@ -312,7 +312,6 @@ export function chipDiffStats(part: ToolPart): [number, number] | null {
 export const OUTPUT_DETAIL_MAX_LINES = 24;
 export const FULL_OUTPUT_MAX_LINES = 400;
 const OUTPUT_LINE_MAX_CHARS = 8 * 1024;
-const CALL_WRAP_COLS = 80;
 
 export interface OutputDetail {
   lines: string[];
@@ -327,20 +326,6 @@ export function outputDetail(text: string | undefined | null, max = OUTPUT_DETAI
   while (lines.length && !lines[lines.length - 1]!.trim()) lines.pop();
   if (!lines.length) return null;
   return { lines: lines.slice(0, max), truncatedBy: Math.max(0, lines.length - max) };
-}
-
-function wrapCols(line: string, cols: number): string[] {
-  const out: string[] = [];
-  let rest = line;
-  while (rest.length > cols) {
-    const window = rest.slice(0, cols);
-    const space = window.search(/\s\S*$/);
-    const cut = space + 1 >= cols / 2 ? space + 1 : cols;
-    out.push(rest.slice(0, cut));
-    rest = rest.slice(cut);
-  }
-  out.push(rest);
-  return out;
 }
 
 const todoMark = (item: TodoItem) =>
@@ -367,7 +352,7 @@ export function callBlock(call: ToolCall): OutputDetail | null {
     case "unknown": text = call.input !== undefined && call.input !== null ? `${call.name}\n${json(call.input)}` : call.name; break;
     default: return null;
   }
-  const lines = text.split("\n").flatMap((l) => wrapCols(l, CALL_WRAP_COLS));
+  const lines = text.split("\n").map(clipLine);
   while (lines.length && !lines[lines.length - 1]!.trim()) lines.pop();
   if (!lines.length) return null;
   return { lines: lines.slice(0, OUTPUT_DETAIL_MAX_LINES), truncatedBy: Math.max(0, lines.length - OUTPUT_DETAIL_MAX_LINES) };
@@ -508,11 +493,12 @@ export function agentBrand(agent: AgentIdentity) {
 
 /** The extension's icon in the bundled set; the desktop's full file-icon theme is not shipped to the web. */
 export function fileIcon(path: string) {
-  const ext = path.split(".").pop()?.toLowerCase() ?? "";
+  const clean = path.replace(/:\d+(?:-\d+|:\d+)?$/, "");
+  const ext = clean.split(".").pop()?.toLowerCase() ?? "";
   if (/^(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/.test(ext)) return "file-image";
   if (/^(md|mdx|markdown|txt|rst)$/.test(ext)) return "file-markdown";
   if (/^(css|scss|sass|less|styl)$/.test(ext)) return "file-style";
   if (/^(json|ya?ml|toml|csv|tsv|xml|lock|ini|env)$/.test(ext)) return "file-data";
-  if (ext && ext !== path.toLowerCase()) return "file-code";
+  if (ext && ext !== clean.toLowerCase()) return "file-code";
   return "document";
 }

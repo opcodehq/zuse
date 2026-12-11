@@ -33,19 +33,28 @@ jobs:
       retention_days: 14
     secrets:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
+      MAC_RUNNER_TOKEN: ${{ secrets.MAC_RUNNER_TOKEN }}
+
+  mac-runner:
+    if: inputs.intel_only == true && inputs.verify_intel_run_id == ''
+    uses: ./.github/workflows/mac-runner.yml
+    secrets:
+      MAC_RUNNER_TOKEN: ${{ secrets.MAC_RUNNER_TOKEN }}
 
   intel:
+    needs: mac-runner
     if: inputs.intel_only == true && inputs.verify_intel_run_id == ''
     uses: ./.github/workflows/native-compile.yml
     with:
       ref: ${{ github.sha }}
-      os: macos-latest
+      os: ${{ needs.mac-runner.outputs.os }}
       platform: macos
       arch: x86_64
       target: x86_64-apple-darwin
       retention_days: 14
     secrets:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
+      ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
   verify-intel:
     if: inputs.verify_intel_run_id != ''

@@ -218,6 +218,36 @@ impl PageCache {
         );
     }
 
+    fn load_saved_head(&self, saved: &SavedHead) -> Result<Option<Head>> {
+        let row: Option<(String, String)> = self.db.lock().unwrap().query_row(
+            "SELECT ciphertext,digest FROM encrypted_pages WHERE namespace=?1 AND identity=?2 AND length(ciphertext)<=?3",
+            params![self.namespace, saved.identity, 2 * PAGE_LIMIT],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?;
+        let Some((ciphertext, hash)) =
+            row.filter(|(ciphertext, hash)| digest(ciphertext.as_bytes()) == *hash)
+        else {
+            return Ok(None);
+        };
+        let _ = hash;
+        let head: Head = crate::TranscriptKey::parse(&saved.key)?.open(
+            &saved.workspace,
+            &saved.session,
+            &saved.cursor,
+            None,
+            &ciphertext,
+        )?;
+        ensure!(
+            head.workspace_id == saved.workspace
+                && head.session_id == saved.session
+                && head.cursor == saved.cursor
+                && head.runtime_generation == saved.generation
+                && Self::identity(&head, None) == saved.identity,
+            "cache_head_scope_mismatch"
+        );
+        Ok(Some(head))
+    }
+
     /// A persisted key permits provisional local painting only. It never installs
     /// a current authorization lease or permits page reuse/runtime execution.
     pub fn provisional_head(&self, workspace: &str, session: Option<&str>) -> Result<Option<Head>> {
@@ -239,28 +269,43 @@ impl PageCache {
         else {
             return Ok(None);
         };
-        let row:Option<(String,String)>=self.db.lock().unwrap().query_row("SELECT ciphertext,digest FROM encrypted_pages WHERE namespace=?1 AND identity=?2 AND length(ciphertext)<=?3",params![self.namespace,saved.identity,2*PAGE_LIMIT],|row|Ok((row.get(0)?,row.get(1)?))).optional()?;
-        let Some((ciphertext, hash)) =
-            row.filter(|(ciphertext, hash)| digest(ciphertext.as_bytes()) == *hash)
+        self.load_saved_head(saved)
+    }
+
+    /// Upgrade a matching persisted cache entry into an authorized short-lived
+    /// lease after the server confirms that the workspace/cursor is unchanged.
+    pub fn reauthorize_saved_head(
+        &self,
+        workspace: &str,
+        session: &str,
+        generation: i64,
+        cursor: &crate::Cursor,
+        token: &str,
+    ) -> Result<Option<Head>> {
+        let Some(bytes) = crate::secure_cache::read(&service(&self.root), &self.namespace) else {
+            return Ok(None);
+        };
+        let bytes = zeroize::Zeroizing::new(bytes);
+        let saved: Vec<SavedHead> = serde_json::from_slice(&bytes)?;
+        let now = now_seconds();
+        let Some(saved) = saved
+            .iter()
+            .filter(|v| {
+                v.workspace == workspace
+                    && v.session == session
+                    && v.generation == generation
+                    && v.cursor == *cursor
+                    && now >= v.saved_at
+                    && now - v.saved_at <= 7 * 86400
+            })
+            .max_by_key(|v| v.saved_at)
         else {
             return Ok(None);
         };
-        let _ = hash;
-        let head: Head = crate::TranscriptKey::parse(&saved.key)?.open(
-            workspace,
-            &saved.session,
-            &saved.cursor,
-            None,
-            &ciphertext,
-        )?;
-        ensure!(
-            head.workspace_id == workspace
-                && head.session_id == saved.session
-                && head.cursor == saved.cursor
-                && head.runtime_generation == saved.generation
-                && Self::identity(&head, None) == saved.identity,
-            "cache_head_scope_mismatch"
-        );
+        let Some(head) = self.load_saved_head(saved)? else {
+            return Ok(None);
+        };
+        self.authorize(&head, token, &saved.key);
         Ok(Some(head))
     }
     fn persist_key(&self, head: &Head, key: &str) {
@@ -446,5 +491,10 @@ impl PageCache {
         db.busy_timeout(Duration::from_millis(100))?;
         db.execute("DELETE FROM encrypted_pages", [])?;
         Ok(())
+    }
+    #[cfg(test)]
+    pub(crate) fn clear_in_memory_leases_for_test(&self) {
+        self.keys.lock().unwrap().clear();
+        self.heads.lock().unwrap().clear();
     }
 }

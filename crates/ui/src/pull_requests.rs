@@ -208,7 +208,7 @@ fn request_glyph(item: &ChangeRequestListItem) -> &'static str {
 
 fn request_color(item: &ChangeRequestListItem, theme: &Theme) -> gpui::Hsla {
     if item.state == ChangeRequestState::Merged {
-        theme.accent
+        theme.merged()
     } else if item.state == ChangeRequestState::Closed {
         theme.danger
     } else if item.is_draft {
@@ -336,6 +336,9 @@ pub(crate) fn toggle_star(key: &str, cx: &mut gpui::App) {
 /// Repository-scoped dashboard with lazy, cached relationship filters.
 pub struct PullRequestsPage {
     state: Entity<AppState>,
+    /// Extra room above the header while the sidebar is closed and the
+    /// titlebar's controls sit over the page's top edge (0 while it's open).
+    header_inset: f32,
     search: Entity<ComposerInput>,
     query: String,
     repository_input: Entity<ComposerInput>,
@@ -542,6 +545,14 @@ impl PullRequestsPage {
         }
         board
     }
+    /// The shell's titlebar clearance for the header, eased with the sidebar.
+    pub(crate) fn set_header_inset(&mut self, inset: f32, cx: &mut Context<Self>) {
+        if (self.header_inset - inset).abs() > 0.01 {
+            self.header_inset = inset;
+            cx.notify();
+        }
+    }
+
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         // The transcript's pattern: a virtualized list that tells the view
         // when it scrolls, so the floating rail can follow.
@@ -597,6 +608,7 @@ impl PullRequestsPage {
             }
         });
         let mut page = Self {
+            header_inset: 0.0,
             state,
             search,
             query: String::new(),
@@ -1127,13 +1139,23 @@ impl PullRequestsPage {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let label = self.repository.clone().unwrap_or_else(|| {
-            if self.initial_scope_task.is_some() {
-                "Detecting repository…".into()
-            } else {
-                "Choose repository".into()
-            }
-        });
+        // The repository's own name; its owner shows as the avatar beside it
+        // and in the tooltip.
+        let full_label = self.repository.clone();
+        let label = self
+            .repository
+            .clone()
+            .map(|repo| {
+                repo.split_once('/')
+                    .map_or(repo.clone(), |(_, name)| name.to_owned())
+            })
+            .unwrap_or_else(|| {
+                if self.initial_scope_task.is_some() {
+                    "Detecting repository…".into()
+                } else {
+                    "Choose repository".into()
+                }
+            });
         let (projects, local, profile, selected_space) = {
             let state = self.state.read(cx);
             let local = state.local_device_id.clone().or_else(|| {
@@ -1191,22 +1213,25 @@ impl PullRequestsPage {
                 .cloned();
             (projects, local, profile, selected_space)
         };
-        let trigger_icon = match selected_space.as_ref() {
-            Some(space) => div()
-                .size(px(16.0))
-                .flex_none()
-                .child(self.project_icons.render(
-                    &self.state,
-                    Some(space),
-                    profile.clone(),
-                    false,
-                    cx,
-                ))
-                .into_any_element(),
-            None => icon(icons::FOLDER_WITH_FILES)
-                .size(px(14.0))
-                .text_color(theme.text_muted)
-                .into_any_element(),
+        let trigger_icon = match owner_avatar_url(self.repository.as_deref()) {
+            Some(url) => avatar_tile(url, &label, theme),
+            None => match selected_space.as_ref() {
+                Some(space) => div()
+                    .size(px(16.0))
+                    .flex_none()
+                    .child(self.project_icons.render(
+                        &self.state,
+                        Some(space),
+                        profile.clone(),
+                        false,
+                        cx,
+                    ))
+                    .into_any_element(),
+                None => icon(icons::FOLDER_WITH_FILES)
+                    .size(px(14.0))
+                    .text_color(theme.text_muted)
+                    .into_any_element(),
+            },
         };
         let mut trigger =
             crate::surface_chrome::tab("pr-repository", self.repository_menu.is_open(), theme)
@@ -1222,10 +1247,15 @@ impl PullRequestsPage {
                 .text_size(crate::typography::text_xs())
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(theme.text)
-                .aria_label(format!("Repository: {label}"))
+                .aria_label(format!(
+                    "Repository: {}",
+                    full_label.as_deref().unwrap_or(&label)
+                ))
                 .aria_expanded(self.repository_menu.is_open())
                 .track_focus(&self.repository_focus)
-                .tooltip(widgets::text_tooltip(label.clone()))
+                .tooltip(widgets::text_tooltip(
+                    full_label.clone().unwrap_or_else(|| label.clone()),
+                ))
                 .on_mouse_down(
                     gpui::MouseButton::Left,
                     cx.listener(|page, _, _, _| page.repository_menu.note_trigger_press()),
@@ -1248,6 +1278,10 @@ impl PullRequestsPage {
                         page.close_repository_menu(cx);
                     } else {
                         page.repository_scroll.reset();
+                        // Start from an empty search: the current repository
+                        // is already the trigger's label.
+                        page.repository_input
+                            .update(cx, |input, cx| input.set_text("", cx));
                         page.repository_menu.open(());
                         window.focus(&page.repository_input.read(cx).focus_handle(cx), cx);
                     }
@@ -1261,9 +1295,19 @@ impl PullRequestsPage {
                         .text_color(theme.text_muted),
                 );
         if self.repository_menu.get().is_some() {
+            // What's typed narrows both lists; a full owner/name opens.
+            let query = self
+                .repository_input
+                .read(cx)
+                .text()
+                .trim()
+                .to_ascii_lowercase();
+            let matches =
+                |text: &str| query.is_empty() || text.to_ascii_lowercase().contains(&query);
             let recent: Vec<_> = self
                 .recent_repositories()
                 .into_iter()
+                .filter(|repo| matches(repo))
                 .filter(|repo| {
                     !projects
                         .iter()
@@ -1284,9 +1328,16 @@ impl PullRequestsPage {
                 .collect();
             // The project picker's rows: one 32pt line each, artwork and
             // name. Only checkouts that share a name say where they live.
+            let projects_empty = projects.is_empty();
+            let recent_empty = recent.is_empty();
             let mut options: Vec<AnyElement> = Vec::new();
             if !projects.is_empty() {
-                options.push(popover::menu_heading(theme, "Projects").into_any_element());
+                options.push(
+                    popover::menu_heading(theme, "Projects")
+                        .pt(px(4.0))
+                        .h(px(PICKER_HEADING))
+                        .into_any_element(),
+                );
                 for (name, members) in projects {
                     let multiple = members.len() > 1;
                     for (space, device, online) in members {
@@ -1294,6 +1345,14 @@ impl PullRequestsPage {
                             path: space.path.clone(),
                             device: space.device_id.clone(),
                         };
+                        let known_repository = self.project_repositories.get(&project).cloned();
+                        if !matches(&name)
+                            && !known_repository
+                                .as_deref()
+                                .is_some_and(|repo| matches(repo))
+                        {
+                            continue;
+                        }
                         let selected = self.project_is_selected(&project, local.as_deref());
                         let loading = self.resolving_project.as_ref() == Some(&project);
                         let detail: Option<SharedString> = if loading {
@@ -1303,16 +1362,31 @@ impl PullRequestsPage {
                         } else {
                             None
                         };
-                        let artwork = self.project_icons.render(
-                            &self.state,
-                            Some(&space),
-                            profile.clone(),
-                            selected,
-                            cx,
-                        );
+                        // The repository owner's avatar, as the sidebar shows
+                        // it; the project's own icon when no owner is known.
+                        let avatar = owner_avatar_url(known_repository.as_deref()).or_else(|| {
+                            crate::shell::project_icon::github_avatar_url(
+                                self.state.read(cx),
+                                &space,
+                            )
+                        });
+                        let artwork = match avatar {
+                            Some(url) => avatar_tile(url, &name, theme),
+                            None => self.project_icons.render(
+                                &self.state,
+                                Some(&space),
+                                profile.clone(),
+                                selected,
+                                cx,
+                            ),
+                        };
                         let id = format!("pr-project-{}", space.id);
                         let selector = id.clone();
                         let row = popover::picker_row(theme, selected, false, id.clone())
+                            .h(px(PICKER_COMPACT_ROW))
+                            .min_h(px(PICKER_COMPACT_ROW))
+                            .flex_none()
+                            .text_size(crate::typography::text_xs())
                             .id(SharedString::from(id))
                             .debug_selector(move || selector.clone())
                             .role(gpui::Role::Button)
@@ -1386,7 +1460,9 @@ impl PullRequestsPage {
             if !recent.is_empty() {
                 options.push(
                     popover::menu_heading(theme, "Recent repositories")
-                        .when(!options.is_empty(), |el| el.pt(px(10.0)))
+                        .pt(px(4.0))
+                        .h(px(PICKER_HEADING))
+                        .when(!options.is_empty(), |el| el.mt(px(4.0)))
                         .into_any_element(),
                 );
                 for repo in recent {
@@ -1396,6 +1472,10 @@ impl PullRequestsPage {
                         .is_some_and(|current| current.eq_ignore_ascii_case(&repo));
                     options.push(
                         popover::picker_row(theme, selected, false, format!("pr-recent-{repo}"))
+                            .h(px(PICKER_COMPACT_ROW))
+                            .min_h(px(PICKER_COMPACT_ROW))
+                            .flex_none()
+                            .text_size(crate::typography::text_xs())
                             .id(SharedString::from(format!("pr-recent-{repo}")))
                             .debug_selector(|| "pr-recent-option".into())
                             .role(gpui::Role::Button)
@@ -1403,10 +1483,13 @@ impl PullRequestsPage {
                             .tab_index(0)
                             .aria_label(format!("Open {repo}"))
                             .child(popover::picker_icon_slot(
-                                icon(icons::FOLDER)
-                                    .size(px(14.0))
-                                    .text_color(theme.text_muted)
-                                    .into_any_element(),
+                                match owner_avatar_url(Some(&repo)) {
+                                    Some(url) => avatar_tile(url, &repo, theme),
+                                    None => icon(icons::FOLDER)
+                                        .size(px(14.0))
+                                        .text_color(theme.text_muted)
+                                        .into_any_element(),
+                                },
                             ))
                             .child(div().flex_1().min_w_0().truncate().child(repo.clone()))
                             .on_click(cx.listener(move |page, _, _, cx| {
@@ -1420,6 +1503,31 @@ impl PullRequestsPage {
                     );
                 }
             }
+            // Sized outright: inside the anchored layer the card's height
+            // otherwise resolves against a zero-size anchor and the list
+            // collapses to a sliver under the search row.
+            let headings = usize::from(!projects_empty) + usize::from(!recent_empty);
+            let rows = options.len().saturating_sub(headings);
+            let content = headings as f32 * PICKER_HEADING
+                + if !projects_empty && !recent_empty {
+                    4.0
+                } else {
+                    0.0
+                }
+                + rows as f32 * PICKER_COMPACT_ROW
+                + options.len().saturating_sub(1) as f32 * popover::MENU_GAP;
+            let list_height =
+                content.min((f32::from(window.viewport_size().height) - 240.0).clamp(96.0, 360.0));
+            // Ring, insets, the search row (its -inset top and 2px bottom
+            // margins), then the gap and the list.
+            let card_height = 2.0
+                + 2.0 * popover::CARD_INSET
+                + (34.0 - popover::CARD_INSET + 2.0)
+                + if options.is_empty() {
+                    0.0
+                } else {
+                    popover::MENU_GAP + list_height
+                };
             let scrollbar = widgets::rail(
                 &mut self.repository_scroll,
                 "pr-repository-scrollbar",
@@ -1435,9 +1543,13 @@ impl PullRequestsPage {
                     .max(200.0)))
                 .flex()
                 .flex_col()
+                .h(px(card_height))
                 .on_mouse_down_out(cx.listener(|page, _, _, cx| page.close_repository_menu(cx)))
                 .child(
                     popover::search_row(theme)
+                        .mb(px(2.0))
+                        .h(px(34.0))
+                        .text_size(crate::typography::text_xs())
                         // The trailing button sits one card inset from the
                         // edge, like the row's own text.
                         .pr(px(popover::CARD_INSET + 2.0))
@@ -1462,8 +1574,8 @@ impl PullRequestsPage {
                         .child(
                             crate::surface_chrome::tab("pr-repository-load", false, theme)
                                 .debug_selector(|| "pr-repository-load".into())
-                                .h(px(28.0))
-                                .px(px(10.0))
+                                .h(px(22.0))
+                                .px(px(8.0))
                                 .flex_none()
                                 .text_size(crate::typography::text_xs())
                                 .aria_label(tr(cx, msg::native::open_repository))
@@ -1478,6 +1590,10 @@ impl PullRequestsPage {
                 .when(!options.is_empty(), |el| {
                     el.child(
                         popover::menu_scroll_host("pr-repository-list-host")
+                            // A scroller's minimum height is zero: without
+                            // this the card's fit-content sizing squeezes the
+                            // list to a sliver under the search row.
+                            .flex_none()
                             .on_hover(cx.listener(|page, hovered: &bool, _, cx| {
                                 if page.repository_scroll.set_list_hovered(*hovered) {
                                     cx.notify();
@@ -1491,8 +1607,7 @@ impl PullRequestsPage {
                                 )
                                 .debug_selector(|| "pr-repository-options".into())
                                 .min_w_0()
-                                .max_h(px((f32::from(window.viewport_size().height) - 240.0)
-                                    .clamp(96.0, 360.0)))
+                                .h(px(list_height))
                                 .flex()
                                 .flex_col()
                                 .gap(px(popover::MENU_GAP))
@@ -2500,36 +2615,76 @@ impl Render for PullRequestsPage {
                 "pr-filter-all-states",
             ),
         ];
+        // A segmented control, like the detail pane's Summary / Code: a soft
+        // track with the selected state raised on it.
         let tabs = div()
             .id("pr-filter-tray")
             .role(gpui::Role::TabList)
             .aria_label(tr(cx, msg::native::pull_requests_to_show))
-            .flex()
-            .items_center()
-            .gap(px(2.0))
-            .children(filters.into_iter().map(|(filter, label, id)| {
-                let selected = self.filter == filter;
-                crate::surface_chrome::workspace_tab(id, selected, &theme)
-                    .debug_selector(move || id.into())
-                    .role(gpui::Role::Tab)
-                    .aria_selected(selected)
-                    .tab_index(0)
-                    .h(px(24.0))
-                    .px(px(10.0))
+            .flex_none()
+            .p(px(2.0))
+            .bg(theme.pill_bg())
+            .map(|el| {
+                crate::card::squircle(
+                    el,
+                    crate::card::PILL_SQUIRCLE,
+                    theme.panel_bg(),
+                    None,
+                    &theme,
+                )
+            })
+            .child(
+                div()
                     .flex()
                     .items_center()
-                    .text_size(crate::typography::text_xs())
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(if selected {
-                        theme.text_strong
-                    } else {
-                        theme.text_muted
-                    })
-                    .cursor_pointer()
-                    .focus_visible(|style| style.border_2().border_color(theme.accent))
-                    .child(label)
-                    .on_click(cx.listener(move |page, _, _, cx| page.select_filter(filter, cx)))
-            }));
+                    .gap(px(2.0))
+                    .children(filters.into_iter().map(|(filter, label, id)| {
+                        let selected = self.filter == filter;
+                        let hover = theme.glass_hover();
+                        div()
+                            .id(id)
+                            .debug_selector(move || id.into())
+                            .role(gpui::Role::Tab)
+                            .aria_selected(selected)
+                            .tab_index(0)
+                            .h(px(24.0))
+                            .px(px(10.0))
+                            .flex()
+                            .items_center()
+                            .text_size(crate::typography::text_xs())
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(if selected {
+                                theme.text_strong
+                            } else {
+                                theme.text_muted
+                            })
+                            .cursor_pointer()
+                            .when(selected, |el| {
+                                el.bg(theme.pill_selected())
+                                    .when(!theme.appearance.is_dark(), |el| {
+                                        el.shadow(crate::theme::card_selected_shadows())
+                                    })
+                                    .map(|el| {
+                                        crate::card::squircle(
+                                            el,
+                                            6.0,
+                                            theme.pill_bg(),
+                                            None,
+                                            &theme,
+                                        )
+                                    })
+                            })
+                            .when(!selected, |el| {
+                                el.rounded(px(6.0))
+                                    .hover(move |style| style.bg(hover).text_color(theme.text))
+                            })
+                            .focus_visible(|style| style.border_2().border_color(theme.accent))
+                            .child(label)
+                            .on_click(
+                                cx.listener(move |page, _, _, cx| page.select_filter(filter, cx)),
+                            )
+                    })),
+            );
         let search = catalog_ui::search_field(
             &theme,
             Some(PR_SEARCH_WIDTH),
@@ -2625,7 +2780,9 @@ impl Render for PullRequestsPage {
             .debug_selector(|| "pull-requests-column".to_owned())
             .max_w(px(PR_PAGE_MAX_WIDTH))
             .px(px(PR_PAGE_HORIZONTAL_PADDING))
-            .pt_0()
+            // Clear of the titlebar's controls, which sit over the page's top
+            // edge while the sidebar is closed.
+            .pt(px(self.header_inset))
             .pb(px(Theme::SPACE_LG))
             .flex_none()
             .text_size(crate::typography::text_xs())
@@ -3610,6 +3767,28 @@ pub(crate) fn relative_time(timestamp: DateTime<Utc>, now: DateTime<Utc>) -> Str
     format!("{amount} {unit}{} ago", if amount == 1 { "" } else { "s" })
 }
 
+/// Ages for headers, short but spelled: `5 min ago`, `3 hr ago`, `2 d ago`,
+/// `2 wk ago`, `3 mo ago`, `1 yr ago`.
+pub(crate) fn short_relative_time(timestamp: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let seconds = now.signed_duration_since(timestamp).num_seconds().max(0);
+    let (amount, unit) = if seconds < 60 {
+        return "just now".into();
+    } else if seconds < 3_600 {
+        (seconds / 60, "min")
+    } else if seconds < 86_400 {
+        (seconds / 3_600, "hr")
+    } else if seconds < 604_800 {
+        (seconds / 86_400, "d")
+    } else if seconds < 2_592_000 {
+        (seconds / 604_800, "wk")
+    } else if seconds < 31_536_000 {
+        (seconds / 2_592_000, "mo")
+    } else {
+        (seconds / 31_536_000, "yr")
+    };
+    format!("{amount} {unit} ago")
+}
+
 /// Short ages for rows: `5m`, `3h`, `2d`, `8w`, `9mo`, `1y`. Months take
 /// `mo` so they never read as minutes.
 fn compact_relative_time(timestamp: DateTime<Utc>, now: DateTime<Utc>) -> String {
@@ -3681,4 +3860,67 @@ fn settle_snapshot<T>(
         }
         Err(error) => PullRequestsLoadState::Failed(error),
     }
+}
+
+/// Room above the page title, below the titlebar row.
+pub(crate) const PR_HEADER_TOP: f32 = 20.0;
+
+/// The repository picker's rows: one line of small text each, like the
+/// board's other menus.
+const PICKER_COMPACT_ROW: f32 = 28.0;
+/// A heading in the repository picker: 4px above, 16px line, 4px below.
+const PICKER_HEADING: f32 = 24.0;
+
+/// The GitHub avatar of `repository`'s owner (`owner/name`).
+fn owner_avatar_url(repository: Option<&str>) -> Option<String> {
+    let owner = repository?.split('/').next()?;
+    let valid = !owner.is_empty()
+        && owner
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+    valid.then(|| format!("https://avatars.githubusercontent.com/{owner}?s=64"))
+}
+
+/// A 16pt rounded avatar. Initials stand in while it loads and if it
+/// can't be fetched, never underneath it, so nothing shows through.
+fn avatar_tile(url: String, name: &str, theme: &Theme) -> AnyElement {
+    let initials: String = name
+        .rsplit('/')
+        .next()
+        .unwrap_or(name)
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .take(2)
+        .collect::<String>()
+        .to_uppercase();
+    let fill = theme.ink(0.08);
+    let text = theme.text_muted;
+    let tile = move || {
+        div()
+            .size(px(16.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(4.0))
+            .bg(fill)
+            .text_size(px(7.5))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(text)
+            .child(initials.clone())
+            .into_any_element()
+    };
+    div()
+        .size(px(16.0))
+        .flex_none()
+        .rounded(px(4.0))
+        .overflow_hidden()
+        .child(
+            gpui::img(SharedString::from(url))
+                .size(px(16.0))
+                .rounded(px(4.0))
+                .object_fit(gpui::ObjectFit::Cover)
+                .with_loading(tile.clone())
+                .with_fallback(tile),
+        )
+        .into_any_element()
 }

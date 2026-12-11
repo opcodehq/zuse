@@ -4,11 +4,12 @@ use zuse_model::{TranscriptBaseline, TranscriptFrame, cloud::Head};
 
 /// Capability failures are stable across RPC transports. Keep the original
 /// fixed 401/403 display errors compatible with controllers predating typed errors.
+/// The server refused this chat (403) or no longer has it. An unverified
+/// session (401) is not a refusal: the token is refreshed, and a real
+/// sign-out shows in the account status.
 pub(super) fn access_revoked(error: &zuse_rpc::RpcError) -> bool {
     matches!(error, zuse_rpc::RpcError::Capability(code) if code == "workspace_access_denied" || code == "workspace_not_found")
-        || matches!(error, zuse_rpc::RpcError::Failed(message) if matches!(message.as_str(),
-            "You do not have access to this workspace."
-                | "Cloud could not verify your session. Reconnect in Settings → General."))
+        || matches!(error, zuse_rpc::RpcError::Failed(message) if message == "You do not have access to this workspace.")
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -364,38 +365,6 @@ impl CloudConversation {
             state.apply_transcript(rows);
             cx.notify();
         });
-    }
-    pub(super) fn render_older_history(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.availability.owner()
-            || self.state.read(cx).engine().is_some()
-            || self.history.retains_complete_live()
-            || self.history.head.as_ref()?.older_message_sequence.is_none()
-        {
-            return None;
-        }
-        let loading = self.history.older_read.is_some();
-        let enabled = !loading && self.history_read.is_none();
-        let theme = Theme::of(cx).clone();
-        Some(
-            popover::btn_ghost(
-                &theme,
-                if loading {
-                    "Loading earlier messages…"
-                } else {
-                    "Load earlier messages"
-                },
-                "native-cloud-history-older",
-            )
-            .id("native-cloud-history-older")
-            .debug_selector(|| "native-cloud-history-older".into())
-            .opacity(if enabled { 1. } else { 0.5 })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if enabled {
-                    this.load_older(cx);
-                }
-            }))
-            .into_any_element(),
-        )
     }
 }
 

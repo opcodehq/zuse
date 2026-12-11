@@ -11,7 +11,10 @@ fn personal_memory_resume(row: &Value, request: &RuntimeRequest) -> bool {
     ) && row["account_id"]
         .as_str()
         .is_some_and(|v| !v.starts_with("organization:"))
-        && matches!(row["provider"].as_str(), Some("boxd" | "e2b"))
+        && row["provider"]
+            .as_str()
+            .and_then(crate::providers::manifest::by_name)
+            .is_some_and(|m| m.memory_sleep)
         && row["desired_state"] == "ready"
         && c["rustLifecycleOperation"]["action"] == "resume"
         && c["rustMemorySleepVersion"] == 1

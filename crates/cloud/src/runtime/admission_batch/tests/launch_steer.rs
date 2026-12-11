@@ -143,7 +143,7 @@ pub(super) async fn exercise(
             "explicit defaults",
             unchanged(&|s| {
                 s.model_options
-                    .insert("contextWindow".into(), json!("200k"));
+                    .insert("contextWindow".into(), json!("400k"));
                 s.model_options.insert("fastMode".into(), json!("off"));
             }),
         ),

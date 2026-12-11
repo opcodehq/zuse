@@ -35,7 +35,7 @@ env:
 jobs:
   verify:
     if: inputs.formats_only != true
-    runs-on: ubuntu-24.04
+    runs-on: instabox-medium
     timeout-minutes: 130
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -90,18 +90,26 @@ jobs:
     secrets:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
 
+  mac-runner:
+    needs: verify
+    if: needs.verify.outputs.prebuilt_run_id == ''
+    uses: ./.github/workflows/mac-runner.yml
+    secrets:
+      MAC_RUNNER_TOKEN: ${{ secrets.MAC_RUNNER_TOKEN }}
+
   build-linux-x64:
     needs: verify
     if: needs.verify.outputs.prebuilt_run_id == ''
     uses: ./.github/workflows/native-compile.yml
     with:
       ref: ${{ inputs.tag || github.ref_name }}
-      os: ubuntu-24.04
+      os: instabox-medium
       platform: linux
       arch: x86_64
       target: x86_64-unknown-linux-gnu
     secrets:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
+      ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
   package-linux-x64:
     needs: [verify, web, build-linux-x64]
@@ -112,7 +120,7 @@ jobs:
     uses: ./.github/workflows/native-package.yml
     with:
       ref: ${{ inputs.tag || github.ref_name }}
-      os: ubuntu-24.04
+      os: instabox-medium
       platform: linux
       arch: x86_64
       version: ${{ needs.verify.outputs.version }}
@@ -130,6 +138,7 @@ jobs:
       target: aarch64-unknown-linux-gnu
     secrets:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
+      ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
   package-linux-arm64:
     needs: [verify, web, build-linux-arm64]
@@ -147,17 +156,18 @@ jobs:
       artifact_run_id: ${{ needs.verify.outputs.prebuilt_run_id || github.run_id }}
 
   build-macos-arm64:
-    needs: verify
+    needs: [verify, mac-runner]
     if: needs.verify.outputs.prebuilt_run_id == ''
     uses: ./.github/workflows/native-compile.yml
     with:
       ref: ${{ inputs.tag || github.ref_name }}
-      os: macos-latest
+      os: ${{ needs.mac-runner.outputs.os }}
       platform: macos
       arch: aarch64
       target: aarch64-apple-darwin
     secrets:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
+      ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
   package-macos-arm64:
     needs: [verify, web, build-macos-arm64]
@@ -181,17 +191,18 @@ jobs:
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
 
   build-macos-x64:
-    needs: verify
+    needs: [verify, mac-runner]
     if: needs.verify.outputs.prebuilt_run_id == ''
     uses: ./.github/workflows/native-compile.yml
     with:
       ref: ${{ inputs.tag || github.ref_name }}
-      os: macos-latest
+      os: ${{ needs.mac-runner.outputs.os }}
       platform: macos
       arch: x86_64
       target: x86_64-apple-darwin
     secrets:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
+      ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
   package-macos-x64:
     needs: [verify, web, build-macos-x64]
@@ -226,6 +237,7 @@ jobs:
       target: x86_64-pc-windows-msvc
     secrets:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
+      ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
   package-windows-x64:
     needs: [verify, web, build-windows-x64]
@@ -255,7 +267,7 @@ jobs:
         needs.package-macos-x64.result == 'success' &&
         needs.package-windows-x64.result == 'success' &&
         needs.distributions.result == 'success' }}
-    runs-on: ubuntu-24.04
+    runs-on: instabox-medium
     steps:
       - uses: actions/checkout@v4
         with:

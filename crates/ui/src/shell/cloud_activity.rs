@@ -29,7 +29,7 @@ impl CloudActivity {
         self.busy.clear();
     }
 }
-impl Shell {
+impl ChatSurface {
     /// Report `view`'s activity now and on every change until it closes.
     pub(super) fn track_cloud_conversation(
         &mut self,
@@ -37,7 +37,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let id = view.entity_id();
-        if self.cloud_activity.watches.contains_key(&id) {
+        if self.chat.cloud_activity.watches.contains_key(&id) {
             return;
         }
         let mut title = view.read(cx).tab_title(cx);
@@ -53,24 +53,25 @@ impl Shell {
             this.report_cloud_activity(&view, cx);
         });
         let release = cx.observe_release(view, move |this, view, cx| {
-            this.cloud_activity.watches.remove(&id);
+            this.chat.cloud_activity.watches.remove(&id);
             // Reports are kept by chat for the whole app, so a closed view
             // withdraws its report even after the account changed.
             let workspace = view.target.workspace.clone();
-            this.state.update(cx, |state, cx| {
+            this.local_state.update(cx, |state, cx| {
                 if state.report_cloud_chat_activity(&workspace, id.as_u64(), None, false, cx) {
                     cx.notify();
                 }
             });
         });
         let workspace = view.read(cx).target.workspace.clone();
-        self.cloud_activity
+        self.chat
+            .cloud_activity
             .watches
             .insert(id, (workspace, [changes, release]));
-        if self.cloud_activity.teardown.is_none() {
-            self.cloud_activity.teardown = Some(cx.on_release(|this, cx| {
-                let watches = std::mem::take(&mut this.cloud_activity.watches);
-                this.state.update(cx, |state, cx| {
+        if self.chat.cloud_activity.teardown.is_none() {
+            self.chat.cloud_activity.teardown = Some(cx.on_release(|this, cx| {
+                let watches = std::mem::take(&mut this.chat.cloud_activity.watches);
+                this.local_state.update(cx, |state, cx| {
                     let mut changed = false;
                     for (id, (workspace, _)) in watches {
                         changed |= state.report_cloud_chat_activity(
@@ -89,6 +90,7 @@ impl Shell {
         }
         self.report_cloud_activity(view, cx);
     }
+
     fn report_cloud_activity(&mut self, view: &Entity<CloudConversation>, cx: &mut Context<Self>) {
         let id = view.entity_id();
         let (workspace, report, in_scope) = {
@@ -102,30 +104,33 @@ impl Shell {
         // Background work the turn left running keeps the conversation too:
         // its row shows the work and settles when it ends.
         if in_scope && report.busy() {
-            self.cloud_activity
+            self.chat
+                .cloud_activity
                 .busy
                 .entry(id)
                 .or_insert_with(|| view.clone());
         } else {
             // Released once no tab or front view holds it either.
-            self.cloud_activity.busy.remove(&id);
+            self.chat.cloud_activity.busy.remove(&id);
         }
         if !in_scope {
             return;
         }
         // Only a conversation on screen sees its turn end.
-        let in_front = matches!(self.route, Route::Chat)
+        let in_front = matches!(self.chrome.route, Route::Chat)
             && self
+                .chat
                 .front
                 .cloud()
                 .is_some_and(|front| front.entity_id() == id);
-        self.state.update(cx, |state, cx| {
+        self.local_state.update(cx, |state, cx| {
             if state.report_cloud_chat_activity(&workspace, id.as_u64(), Some(report), in_front, cx)
             {
                 cx.notify();
             }
         });
     }
+
     /// `view` came to the front: its chat's finished turn is seen.
     pub(super) fn mark_cloud_conversation_seen(
         &mut self,
@@ -133,12 +138,13 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let workspace = view.read(cx).target.workspace.clone();
-        self.state.update(cx, |state, cx| {
+        self.local_state.update(cx, |state, cx| {
             if state.mark_cloud_chat_seen(&workspace, cx) {
                 cx.notify();
             }
         });
     }
+
     /// A conversation for `target` still running in the background, to
     /// bring back instead of opening a second one.
     pub(super) fn background_cloud_conversation(
@@ -146,7 +152,8 @@ impl Shell {
         target: &crate::state::CloudTarget,
         cx: &App,
     ) -> Option<Entity<CloudConversation>> {
-        self.cloud_activity
+        self.chat
+            .cloud_activity
             .busy
             .values()
             .find(|view| {
@@ -158,9 +165,21 @@ impl Shell {
             })
             .cloned()
     }
+
     fn cloud_scope_matches(&self, target: &crate::state::CloudTarget, cx: &App) -> bool {
-        let state = self.state.read(cx);
+        let state = self.local_state.read(cx);
         state.cloud_user_id() == Some(target.subject.as_str())
             && state.cloud_organization_id() == target.organization.as_deref()
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn mark_cloud_conversation_seen(
+        &mut self,
+        view: &Entity<CloudConversation>,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_chat(cx, |chat, cx| chat.mark_cloud_conversation_seen(view, cx))
     }
 }
