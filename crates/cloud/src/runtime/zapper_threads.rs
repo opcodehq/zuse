@@ -135,9 +135,14 @@ impl RuntimeControl {
         let turn = command
             .rsplit_once(':')
             .map_or(command.as_str(), |(turn, _)| turn);
+        // The execution turn id is the assistant message id, not the command
+        // id. Keep it in the report so delayed delivery cannot read a later turn.
+        let reply: Option<String> = sqlx::query_scalar("SELECT turn_id FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND command_id=$2")
+            .bind(&child).bind(turn).fetch_optional(&self.pool).await?.flatten();
         let body = format!(
-            "Status: {state}{}\nTurn: {turn}\nThe thread finished a turn on its own computer; read its reply in its conversation.",
-            error.map(|e| format!(" ({e})")).unwrap_or_default()
+            "Status: {state}{}\nTurn: {turn}\nReply: {}\nThe thread finished a turn on its own computer; read its reply in its conversation.",
+            error.map(|e| format!(" ({e})")).unwrap_or_default(),
+            reply.as_deref().unwrap_or_default()
         );
         let text = from_sender(
             &ZapperSender {

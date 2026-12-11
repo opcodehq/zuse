@@ -25,8 +25,8 @@ pub trait RemoteThreads: Send + Sync {
     ) -> Result<RemoteThread>;
     fn message(&self, thread: &RemoteThread, request: &str, text: &str) -> Result<()>;
     fn stop(&self, thread: &RemoteThread, request: &str) -> Result<()>;
-    /// The thread's latest reply, if it has one.
-    fn reply(&self, thread: &RemoteThread) -> Result<Option<String>>;
+    /// The assistant reply for this exact reported turn, if available.
+    fn reply(&self, thread: &RemoteThread, turn: &str) -> Result<Option<String>>;
 }
 
 pub(super) fn create_tables(db: &Connection) -> Result<()> {
@@ -186,10 +186,12 @@ impl Zappers {
             return Ok(None);
         };
         let kind = report_kind(body);
-        let summary = remote
-            .reply(&thread)
-            .ok()
-            .flatten()
+        let reply_id = body
+            .lines()
+            .find_map(|line| line.strip_prefix("Reply: "))
+            .filter(|id| !id.trim().is_empty());
+        let summary = reply_id
+            .and_then(|id| remote.reply(&thread, id).ok().flatten())
             .filter(|reply| !reply.trim().is_empty())
             .map(|reply| supervision::bounded_report(&reply))
             .unwrap_or_else(|| body.to_owned());
@@ -260,7 +262,8 @@ mod tests {
                 .push(format!("stop {request} {}", thread.workspace));
             Ok(())
         }
-        fn reply(&self, _thread: &RemoteThread) -> Result<Option<String>> {
+        fn reply(&self, _thread: &RemoteThread, turn: &str) -> Result<Option<String>> {
+            assert_eq!(turn, "assistant-t1");
             Ok(Some(
                 "Status: done\nFixed the login redirect; PR #12.".into(),
             ))
@@ -330,7 +333,11 @@ mod tests {
             activity: true,
         };
         let turn = store
-            .take_remote_report(&zapper, &sender, "Status: completed\nTurn: t1")
+            .take_remote_report(
+                &zapper,
+                &sender,
+                "Status: completed\nTurn: t1\nReply: assistant-t1",
+            )
             .unwrap()
             .unwrap();
         assert!(turn.contains("PR #12"), "{turn}");
@@ -341,6 +348,14 @@ mod tests {
             .unwrap();
         assert_eq!(report.kind, "settled");
         assert!(turn.contains(&report.id));
+        // Older reports without an exact reply id retain their status rather
+        // than fetching an unrelated latest assistant message.
+        let status_only = store
+            .take_remote_report(&zapper, &sender, "Status: completed\nTurn: old-command")
+            .unwrap()
+            .unwrap();
+        assert!(status_only.contains("Turn: old-command"));
+        assert!(!status_only.contains("PR #12"));
         // A message from someone who isn't a worker is left alone.
         let stranger = zuse_protocol::presentation::zapper_message::ZapperSender {
             chat_id: "someone-else".into(),

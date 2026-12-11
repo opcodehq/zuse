@@ -399,7 +399,7 @@ mod tests {
                     json!({"workspace":{"workspaceId":"child"},"initialSessionId":"child-chat"})
                 }
                 Some("transcript") => {
-                    json!({"messages":[{"role":"user","text":"go"},{"role":"assistant","text":"Status: done\nPR #4"}]})
+                    json!({"messages":[{"id":"turn-one","role":"assistant","text":"Status: done\nPR #4"},{"id":"turn-two","role":"assistant","text":"Later reply"}]})
                 }
                 _ => json!({"commandId":"ok"}),
             })
@@ -431,9 +431,10 @@ mod tests {
         threads.message(&thread, "m1", "Also add a test").unwrap();
         threads.stop(&thread, "s1").unwrap();
         assert_eq!(
-            threads.reply(&thread).unwrap().as_deref(),
+            threads.reply(&thread, "turn-one").unwrap().as_deref(),
             Some("Status: done\nPR #4")
         );
+        assert_eq!(threads.reply(&thread, "missing-turn").unwrap(), None);
         let seen = seen.lock().unwrap();
         // The computer's own conversation is the source; the Zapper link rides along.
         assert_eq!(seen[0]["chatId"], "session");
@@ -566,7 +567,11 @@ impl zuse_engine::zappers::RemoteThreads for OrchestrationThreads {
             false,
         )
     }
-    fn reply(&self, thread: &zuse_engine::zappers::RemoteThread) -> Result<Option<String>> {
+    fn reply(
+        &self,
+        thread: &zuse_engine::zappers::RemoteThread,
+        turn: &str,
+    ) -> Result<Option<String>> {
         let transcript = self.call(
             Some(&thread.workspace),
             zuse_protocol::cloud_orchestration::Action::Transcript {
@@ -582,7 +587,9 @@ impl zuse_engine::zappers::RemoteThreads for OrchestrationThreads {
             .flatten()
             .rev()
             .find(|m| {
-                m["role"] == "assistant" && m["text"].as_str().is_some_and(|t| !t.trim().is_empty())
+                m["id"].as_str() == Some(turn)
+                    && m["role"] == "assistant"
+                    && m["text"].as_str().is_some_and(|t| !t.trim().is_empty())
             })
             .and_then(|m| m["text"].as_str().map(str::to_owned)))
     }
