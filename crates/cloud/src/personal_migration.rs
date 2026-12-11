@@ -392,6 +392,33 @@ impl Survey {
     }
 }
 
+/// The account still owns rows under its legacy personal owner that a move
+/// would carry, so its personal space is a workspace worth listing. A brand
+/// new account, or one already moved, owns none and names a workspace instead.
+pub async fn has_legacy_data(pool: &sqlx::PgPool, account: &str) -> Result<bool, ApiError> {
+    let mut tx = pool.begin().await?;
+    for column in OWNER_COLUMNS {
+        if matches!(column.treatment, Stays(_))
+            || !present(&mut tx, column.table, column.column).await?
+        {
+            continue;
+        }
+        let sql = format!(
+            "SELECT EXISTS(SELECT 1 FROM {} WHERE {}=$1)",
+            identifier(column.table)?,
+            identifier(column.column)?
+        );
+        let found: bool = sqlx::query_scalar(&sql)
+            .bind(column.form.legacy(account))
+            .fetch_one(&mut *tx)
+            .await?;
+        if found {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Count every legacy owner row of `account` and find what blocks its move.
 pub async fn survey(
     tx: &mut Transaction<'_, Postgres>,

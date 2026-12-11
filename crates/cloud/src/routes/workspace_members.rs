@@ -385,7 +385,10 @@ async fn list_workspaces(
 ) -> Result<Json<Value>, ApiError> {
     let access = personal_actor(&state, &headers).await?;
     let mut workspaces = vec![];
-    if query.include_personal {
+    if query.include_personal
+        && crate::personal_migration::has_legacy_data(&state.store.pool, &access.actor.account_id)
+            .await?
+    {
         workspaces.push(legacy_personal_row());
     }
     if state.organizations_enabled {

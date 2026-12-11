@@ -84,7 +84,13 @@ async fn personal_migration_runs_once_and_selects_the_returned_workspace() {
         run_once(&account, &http, &origin, &account_dir).await,
         Outcome::NotNeeded
     );
-    account.clear_workspace_selection("alice").unwrap();
+    account
+        .publish_workspace_selection(
+            "alice",
+            &zuse_protocol::workspace_account::WorkspaceId::LegacyPersonal,
+            None,
+        )
+        .unwrap();
     let reopened = Account::open(root.path()).unwrap();
     assert_eq!(
         run_once(&reopened, &http, &origin, &account_dir).await,

@@ -1,6 +1,5 @@
 use super::*;
 use crate::cloud_settings::kit;
-use zuse_protocol::workspace_account::WorkspaceId;
 
 #[derive(Default)]
 pub(super) struct Invitations {
@@ -48,17 +47,12 @@ impl TeamCard {
     /// legacy personal space, which the engine moves into a workspace of its
     /// own in the background. Either way there is nothing to name.
     pub fn has_workspace(&self) -> bool {
-        self.selected_id().is_some() || self.in_legacy_personal()
+        self.selected_org().is_some() || self.in_legacy_personal()
     }
     /// No organization is selected and the workspace list reports the
     /// account's legacy personal space (`{"id":"personal","legacy":true}`).
     fn in_legacy_personal(&self) -> bool {
-        self.selected_id().is_none()
-            && self.workspaces.iter().any(|row| {
-                row["legacy"] == true
-                    || row["id"].as_str().and_then(WorkspaceId::parse)
-                        == Some(WorkspaceId::LegacyPersonal)
-            })
+        self.selected_org().is_none() && self.workspaces.iter().any(is_legacy_personal)
     }
     /// False once the server reports workspaces are turned off.
     pub fn workspaces_available(&self) -> bool {
@@ -92,7 +86,7 @@ impl TeamCard {
 impl TeamCard {
     /// Signed in, with no workspace to work in yet.
     pub fn needs_team(&self) -> bool {
-        self.selected_id().is_none() && self.workspaces_loaded && self.workspaces.is_empty()
+        self.selected_org().is_none() && self.workspaces_loaded && self.workspaces.is_empty()
     }
 
     pub(super) fn refresh_invitations(&mut self, cx: &mut Context<Self>) {

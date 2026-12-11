@@ -549,7 +549,7 @@ mod tests {
         }));
         let core = Arc::new(
             EngineCore::assemble_with_profile(
-                EngineProfile::synced(root, "task", "owner")
+                EngineProfile::legacy_personal(root, "owner")
                     .with_durable_command_commits()
                     .with_managed_recovery()
                     .with_preparation_pending(),
@@ -586,7 +586,7 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let core = setup(dir.path()).await;
-        let database = EngineProfile::synced(dir.path(), "task", "owner")
+        let database = EngineProfile::legacy_personal(dir.path(), "owner")
             .store_root()
             .join("docs.sqlite3");
         let progress = Publisher::open(&database, &boot(), &core).unwrap();
@@ -625,7 +625,7 @@ mod tests {
     async fn cold_admission_is_quarantined_before_preparation_gate_can_open() {
         let dir = tempfile::tempdir().unwrap();
         let core = setup(dir.path()).await;
-        let database = EngineProfile::synced(dir.path(), "task", "owner")
+        let database = EngineProfile::legacy_personal(dir.path(), "owner")
             .store_root()
             .join("docs.sqlite3");
         let progress = Publisher::open(&database, &boot(), &core).unwrap();
@@ -688,7 +688,7 @@ mod tests {
     async fn expired_and_superseded_commands_have_factual_terminal_reports_without_model_calls() {
         let dir = tempfile::tempdir().unwrap();
         let core = setup(dir.path()).await;
-        let database = EngineProfile::synced(dir.path(), "task", "owner")
+        let database = EngineProfile::legacy_personal(dir.path(), "owner")
             .store_root()
             .join("docs.sqlite3");
         let progress = Publisher::open(&database, &boot(), &core).unwrap();
@@ -748,7 +748,7 @@ mod tests {
         drop(original);
         let core = setup(dir.path()).await;
         core.chat_runtime.require_canonical_commands();
-        let database = EngineProfile::synced(dir.path(), "task", "owner")
+        let database = EngineProfile::legacy_personal(dir.path(), "owner")
             .store_root()
             .join("docs.sqlite3");
         let progress = Publisher::open(&database, &boot(), &core).unwrap();

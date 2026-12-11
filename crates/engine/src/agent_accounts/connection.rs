@@ -860,13 +860,11 @@ mod tests {
             .unwrap()
         };
         let synced = || {
-            crate::EngineCore::assemble_with_identity(
-                dir.path(),
+            crate::EngineCore::assemble_with_profile(
+                crate::EngineProfile::legacy_personal(dir.path(), "user"),
                 registry.clone(),
                 HarnessId::Mock,
                 None,
-                "org",
-                "user",
             )
             .unwrap()
         };
@@ -964,7 +962,7 @@ mod tests {
 
         let core = synced();
         let store = zuse_sync::DocsStore::open(
-            crate::EngineProfile::synced(dir.path(), "org", "user").store_root(),
+            crate::EngineProfile::legacy_personal(dir.path(), "user").store_root(),
         )
         .unwrap();
         let saved = store.load_snapshot(zuse_doc::REGISTRY_DOC_ID).unwrap();

@@ -189,7 +189,11 @@ pub(crate) async fn run_once(
         return Outcome::Retry;
     }
     // The native host follows the published selection to the new workspace.
-    match account.publish_workspace_membership(&user.id, &organization, membership) {
+    match account.publish_workspace_selection(
+        &user.id,
+        &zuse_protocol::workspace_account::WorkspaceId::Organization(organization.clone()),
+        Some(membership),
+    ) {
         Ok(()) => Outcome::Migrated { organization },
         // Signed out or switched while the request ran; the move stays
         // recorded and the workspace is in the switcher.

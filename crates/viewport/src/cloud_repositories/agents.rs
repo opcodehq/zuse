@@ -2336,7 +2336,10 @@ impl RepositoryPanel {
             rows.push(
                 look::list_row(
                     index == 0,
-                    Some(look::tile(agent_tile(agent).bg(gpui::transparent_black())).into_any_element()),
+                    Some(
+                        look::tile(agent_tile(agent).bg(gpui::transparent_black()))
+                            .into_any_element(),
+                    ),
                     product_name(agent),
                     plan_line(agent),
                     Some(trailing),
@@ -2476,7 +2479,12 @@ impl RepositoryPanel {
             }
         } else {
             // Tokens, keys and Google sign-in keep the settings form.
-            body = body.child(self.agent_form(agent, busy, cx).pl(px(0.)).pr(px(0.)).pb(px(0.)));
+            body = body.child(
+                self.agent_form(agent, busy, cx)
+                    .pl(px(0.))
+                    .pr(px(0.))
+                    .pb(px(0.)),
+            );
         }
         if let Some(error) = &self.agents.error {
             body = body.child(look::error(error.clone()));
@@ -2484,7 +2492,10 @@ impl RepositoryPanel {
         let card = look::dialog_card(460.)
             .id("onboarding-agent-dialog")
             .role(Role::Dialog)
-            .aria_label(SharedString::from(format!("Connect {}", product_name(agent))))
+            .aria_label(SharedString::from(format!(
+                "Connect {}",
+                product_name(agent)
+            )))
             .p(px(24.))
             .gap(px(16.))
             .child(
@@ -2502,9 +2513,8 @@ impl RepositoryPanel {
                             .child(agent_tile(agent).bg(gpui::transparent_black())),
                     )
                     .child(
-                        look::close_button("onboarding-agent-dialog-close").on_click(
-                            cx.listener(|this, _, _, cx| this.cancel_agent_edit(cx)),
-                        ),
+                        look::close_button("onboarding-agent-dialog-close")
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_agent_edit(cx))),
                     ),
             )
             .child(
@@ -2521,7 +2531,11 @@ impl RepositoryPanel {
                     .child(look::note(subtitle)),
             )
             .child(body);
-        Some(look::dialog("onboarding-agent-dialog-scrim", self.viewport, card))
+        Some(look::dialog(
+            "onboarding-agent-dialog-scrim",
+            self.viewport,
+            card,
+        ))
     }
 }
 
