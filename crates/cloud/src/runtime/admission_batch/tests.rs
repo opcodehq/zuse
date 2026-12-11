@@ -65,7 +65,7 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
         include_str!("../../../migrations/0034_runtime_releases.sql"),
         include_str!("../../../migrations/0036_harness_bundles.sql"),
         include_str!("../../../migrations/0086_antigravity_connections.sql"),
-        include_str!("../../../migrations/0088_member_agent_connections.sql"),
+        include_str!("../../../migrations/0089_member_agent_connections.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pool).await.unwrap();
     }

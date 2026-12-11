@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 
 /// Set to `1` or `true` to accept `POST /v1/workspaces/migrate-personal`.
 pub const FLAG: &str = "ZUSE_CLOUD_PERSONAL_WORKSPACE_MIGRATION";
-pub const MIGRATION: &str = include_str!("../migrations/0089_personal_workspace_migrations.sql");
+pub const MIGRATION: &str = include_str!("../migrations/0090_personal_workspace_migrations.sql");
 /// The provisioning request key (and external id seed) of a migrated
 /// account's organization. Ordinary workspace creation refuses this prefix.
 pub const REQUEST_KEY: &str = "personal-migration";

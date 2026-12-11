@@ -792,6 +792,23 @@ impl CloudApi {
                     return Err(zuse_rpc::RpcError::Capability(code.to_owned()).into());
                 }
             }
+            // Cloud phone settings name their outcome (key rejected, plan
+            // required) so the settings card can say what to do next.
+            if path.starts_with(&["v1", "cloud", "phones"]) {
+                let error: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                if let Some(code) = error["error"]
+                    .as_str()
+                    .filter(|code| code.starts_with("cloud_phone"))
+                {
+                    return Err(zuse_rpc::RpcError::Capability(code.to_owned()).into());
+                }
+                // No phone routes at all: this cloud service doesn't offer them.
+                if status.as_u16() == 404 {
+                    return Err(
+                        zuse_rpc::RpcError::Capability("cloud_phones_missing".into()).into(),
+                    );
+                }
+            }
             #[cfg(not(target_arch = "wasm32"))]
             if !self.hosted
                 && matches!(status.as_u16(), 401 | 403)
@@ -1943,6 +1960,41 @@ impl CloudApi {
                         org.as_deref(),
                         &query,
                     )
+                    .await?;
+                json!({"accountId":account,"organizationId":org,"data":value})
+            }
+            zuse_protocol::methods::CLOUD_PHONE_SETTINGS
+            | zuse_protocol::methods::CLOUD_PHONE_SETTINGS_UPDATE
+            | zuse_protocol::methods::CLOUD_PHONE_KEY_CONNECT
+            | zuse_protocol::methods::CLOUD_PHONE_KEY_DISCONNECT => {
+                use zuse_protocol::cloud_phones::{ConnectRevylKey, UpdatePhoneSettings};
+                let settings = ["v1", "cloud", "phones", "settings"];
+                let key = ["v1", "cloud", "phones", "settings", "revyl-key"];
+                let (path, body, verb): (&[&str], _, _) = match method {
+                    zuse_protocol::methods::CLOUD_PHONE_SETTINGS => {
+                        (&settings, None, reqwest::Method::GET)
+                    }
+                    zuse_protocol::methods::CLOUD_PHONE_SETTINGS_UPDATE => {
+                        let request: UpdatePhoneSettings = serde_json::from_value(params)?;
+                        (
+                            &settings,
+                            Some(serde_json::to_value(request)?),
+                            reqwest::Method::POST,
+                        )
+                    }
+                    zuse_protocol::methods::CLOUD_PHONE_KEY_CONNECT => {
+                        let request: ConnectRevylKey = serde_json::from_value(params)?;
+                        (
+                            &key,
+                            Some(serde_json::to_value(request)?),
+                            reqwest::Method::POST,
+                        )
+                    }
+                    _ => (&key, None, reqwest::Method::DELETE),
+                };
+                let org = organization.clone();
+                let value = self
+                    .request_scoped_verb(&token, path, body, org.as_deref(), &[], verb)
                     .await?;
                 json!({"accountId":account,"organizationId":org,"data":value})
             }

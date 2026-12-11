@@ -120,7 +120,7 @@ async fn existing_non_device_credentials_verify_before_promotion_and_fence_refre
     .await
     .unwrap();
     sqlx::raw_sql(include_str!(
-        "../../migrations/0088_member_agent_connections.sql"
+        "../../migrations/0089_member_agent_connections.sql"
     ))
     .execute(&pool)
     .await

@@ -1462,6 +1462,23 @@ async fn main() -> Result<()> {
                             }
                         })
                     });
+            // Cloud phones: the session limit, stuck starts, spending holds, Revyl
+            // stop retries and settlement. Only when the feature flag is on.
+            let phone_task = match zuse_cloud::phones::Phones::from_env(runtime.shared_pool())? {
+                Some(phones) if !once => Some(tokio::spawn(async move {
+                    loop {
+                        match phones.sweep_once(now_ms()).await {
+                            Ok(true) => continue,
+                            Ok(false) => {}
+                            Err(error) => {
+                                tracing::warn!(code = error.code, "Cloud phone sweep deferred");
+                            }
+                        }
+                        tokio::time::sleep(zuse_cloud::phones::SWEEP_INTERVAL).await;
+                    }
+                })),
+                _ => None,
+            };
             // Provider running limits (E2B: one hour) must not pause a busy computer.
             let keep_running_task = if once {
                 None
@@ -1931,6 +1948,9 @@ async fn main() -> Result<()> {
             if let Some(task) = keep_running_task {
                 task.abort();
             }
+            if let Some(task) = phone_task {
+                task.abort();
+            }
             if let Some(task) = connection_task {
                 task.abort();
             }
@@ -1994,6 +2014,7 @@ async fn main() -> Result<()> {
                         auth_accounts,
                     ));
             }
+            store = store.with_phones(zuse_cloud::phones::Phones::from_env(db.pool.clone())?);
             store = store.with_provider_connections(
                 zuse_cloud::provider_connections::ProviderConnections::from_env(db.pool.clone())?,
             );

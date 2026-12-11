@@ -843,10 +843,24 @@ enum SetupStep {
     Pending,
     Failed,
 }
+/// Why local setup failed, when cloud phones keep the picker open past it.
+fn local_setup_failure(state: &State) -> Option<&str> {
+    if !state.devices.iter().any(|d| d.cloud) {
+        return None;
+    }
+    let setup = state.setup.as_ref()?;
+    if state.agent_access && setup.agent_status == AgentStatus::Error {
+        return Some(&setup.agent_detail);
+    }
+    matches!(setup.status, SetupStatus::Error | SetupStatus::Unavailable).then_some(&setup.detail)
+}
+/// Cloud phones need no host tools, so they stay usable while local setup is unfinished.
 fn setup_pending(state: &State) -> bool {
-    state.setup.as_ref().is_some_and(|s| {
-        s.status != SetupStatus::Ready || state.agent_access && s.agent_status != AgentStatus::Ready
-    })
+    !state.devices.iter().any(|d| d.cloud)
+        && state.setup.as_ref().is_some_and(|s| {
+            s.status != SetupStatus::Ready
+                || state.agent_access && s.agent_status != AgentStatus::Ready
+        })
 }
 fn setup_steps(setup: &Setup, agents: bool) -> Vec<(String, SetupStep)> {
     let failed = matches!(setup.status, SetupStatus::Error | SetupStatus::Unavailable);
@@ -1033,6 +1047,40 @@ impl Render for SimulatorPane {
                     .p(px(12.0))
                     .text_color(theme.text_muted)
                     .child(error.clone()),
+            );
+        }
+        if let Some((detail, agents)) = self
+            .state
+            .as_ref()
+            .and_then(|s| local_setup_failure(s).map(|d| (d.to_owned(), s.agent_access)))
+        {
+            // Cloud phones stay usable; local devices still need their setup fixed.
+            body = body.child(
+                div()
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .line_height(px(16.))
+                            .text_color(theme.danger)
+                            .child(format!("Local devices aren't set up: {detail}")),
+                    )
+                    .child(self.button(
+                        "simulator-local-retry",
+                        "Try again",
+                        cx,
+                        move |this, _, cx| {
+                            this.request(
+                                methods::CONFIGURE_SIMULATORS,
+                                json!({"enabled":true,"agentAccess":agents}),
+                                cx,
+                            )
+                        },
+                    )),
             );
         }
         if let Some(notice) = &self.notice {

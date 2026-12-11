@@ -37,7 +37,7 @@ try {
 
   // 1280: desktop sidebar. 700: below the 800px breakpoint, where the sidebar is a drawer and `.zp-sidebar` had a 40vh cap.
   for (const width of [1280, 700]) {
-    const page = await openBrowser(engine.url, { width, height: 600 });
+    const page = await openBrowser(engine.url, { width, height: 900 });
     pages.push(page);
     const top = (selector) => page.eval(`Math.round(document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect().top)`);
     const inView = (selector) => page.eval(`(() => { const s = document.querySelector(".sb-slab").getBoundingClientRect(), r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return r.top >= s.top && r.bottom <= s.bottom })()`);
@@ -66,6 +66,101 @@ try {
     assert.equal(await page.eval(`(() => { const s = document.querySelector(".sb-slab").getBoundingClientRect(), row = document.querySelector('[data-chat-id="region-000"]'); if (!row) return false; const r = row.getBoundingClientRect(); return r.top >= s.top && r.bottom <= s.bottom })()`), true, `${label}: the final chat is reachable`);
     await page.eval(`document.querySelector(".sb-slab").scrollTop = 0; true`);
     await settle();
+
+    // Keep the same scroll element and position through two close/open cycles.
+    await page.eval(`document.querySelector(".sb-slab").scrollTop = 600; true`);
+    await settle();
+    await page.eval(`(() => {
+      const slab = document.querySelector('.sb-slab').getBoundingClientRect();
+      const middle = (slab.top + slab.bottom) / 2;
+      const rows = [...document.querySelectorAll('.sb-row-open')];
+      rows.sort((a, b) => Math.abs(a.getBoundingClientRect().top - middle) - Math.abs(b.getBoundingClientRect().top - middle));
+      rows[0].click();
+      return true;
+    })()`);
+    if (width < 800) await page.click('[aria-label="Show sidebar"]');
+    await settle();
+    await page.eval(`window.savedSlab = document.querySelector(".sb-slab"); window.savedTop = window.savedSlab.scrollTop; true`);
+    for (let cycle = 0; cycle < 2; cycle++) {
+      await page.click('[aria-label="Hide projects panel"]');
+      await settle();
+      assert.equal(await page.eval(`document.querySelector(".sb-slab") === window.savedSlab`), true, `${label}: closing keeps the scroll element`);
+      assert.equal(await page.eval(`document.querySelector('.app-sidebar').inert && getComputedStyle(document.querySelector('.app-sidebar')).visibility === 'hidden'`), true, `${label}: the closed sidebar is hidden and inert`);
+      await page.eval(`document.querySelector('.sb-row-open').focus(); true`);
+      assert.equal(await page.eval(`!!document.activeElement?.closest('.app-sidebar')`), false, `${label}: hidden rows cannot take focus`);
+      await page.click('[aria-label="Show sidebar"]');
+      await settle();
+      assert.equal(await page.eval(`document.querySelector(".sb-slab") === window.savedSlab && window.savedSlab.scrollTop === window.savedTop`), true, `${label}: reopening keeps the scroll position`);
+    }
+    await page.eval(`document.querySelector(".sb-slab").scrollTop = 0; true`);
+    await settle();
+
+    // Reload with the sidebar open and closed. Center the selected chat each time.
+    const selectedId = await page.eval(`window.__zuse.view.selectedChatId`);
+    for (const closed of [false, true]) {
+      if (closed) await page.click('[aria-label="Hide projects panel"]');
+      await settle();
+      await page.call("Page.reload", { ignoreCache: true });
+      await sleep(300);
+      await page.waitFor(`window.__zuse?.state.connection.kind === "connected" && window.__zuse.state.workspaceSynced`);
+      if (width < 800 || closed) await page.click('[aria-label="Show sidebar"]');
+      await page.waitFor(`!!document.querySelector('[data-chat-id="${selectedId}"]')`);
+      await settle();
+      const distance = await page.eval(`(() => {
+        const slab = document.querySelector('.sb-slab').getBoundingClientRect();
+        const row = document.querySelector('[data-chat-id="${selectedId}"]').getBoundingClientRect();
+        return Math.abs((row.top + row.bottom - slab.top - slab.bottom) / 2);
+      })()`);
+      assert.ok(distance < 16, `${label}: the restored chat is centered (${distance}px)`);
+    }
+    // Content above the list can arrive while the sidebar is closed.
+    const script = await page.call("Page.addScriptToEvaluateOnNewDocument", { source: `
+      const addHeader = () => {
+        const head = document.querySelector('.sb-slab-head');
+        if (!head) return setTimeout(addHeader, 20);
+        const block = document.createElement('div');
+        block.id = 'loaded-sidebar-header';
+        block.style.height = '600px';
+        head.prepend(block);
+      };
+      const waitForList = () => {
+        if (!window.__zuse?.state.workspaceSynced || !document.querySelector('.sb-row')) return setTimeout(waitForList, 20);
+        setTimeout(addHeader, 400);
+      };
+      waitForList();
+    ` });
+    for (const chatId of ['region-059', selectedId]) {
+      await page.eval(`document.querySelector('.sb-slab').scrollTop = ${chatId === 'region-059' ? 0 : 600}; true`);
+      await settle();
+      await page.click(`[data-chat-id="${chatId}"] .sb-row-open`);
+      if (width >= 800) await page.click('[aria-label="Hide projects panel"]');
+      await settle();
+      await page.call('Page.reload', { ignoreCache: true });
+      await sleep(300);
+      await page.waitFor(`window.__zuse?.state.workspaceSynced && !!document.querySelector('#loaded-sidebar-header')`);
+      await settle();
+      await page.click('[aria-label="Show sidebar"]');
+      await settle();
+      const distance = await page.eval(`(() => {
+        const slab = document.querySelector('.sb-slab').getBoundingClientRect();
+        const row = document.querySelector('[data-chat-id="${chatId}"]').getBoundingClientRect();
+        return Math.abs((row.top + row.bottom - slab.top - slab.bottom) / 2);
+      })()`);
+      assert.ok(distance < 16, `${label}: ${chatId} is centered after header loading (${distance}px)`);
+      await page.eval(`document.querySelector('#loaded-sidebar-header').remove(); true`);
+      await settle();
+    }
+    await page.call('Page.removeScriptToEvaluateOnNewDocument', { identifier: script.result.identifier });
+
+    await page.click('[aria-label="New chat"]');
+    await settle();
+    await page.call("Page.reload", { ignoreCache: true });
+    await sleep(300);
+    await page.waitFor(`window.__zuse?.state.connection.kind === "connected" && window.__zuse.state.workspaceSynced`);
+    if (width < 800) await page.click('[aria-label="Show sidebar"]');
+    await page.waitFor(`document.querySelectorAll('.sb-row').length > 3`);
+    await settle();
+    assert.equal(await page.eval(`document.querySelector('.sb-slab').scrollTop`), 0, `${label}: an empty chat starts at the top`);
 
     // A Zappers section taller than the region: same class as the real section, so the same CSS applies.
     await page.eval(`(() => { const section = document.createElement("section"); section.className = "zp-sidebar"; section.id = "tall-zappers"; section.innerHTML = Array.from({ length: 30 }, (_, i) => '<div style="height:28px">zapper ' + i + '</div>').join(""); document.querySelector(".sb-nav").after(section); return true })()`);

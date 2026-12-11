@@ -671,6 +671,10 @@ async fn run() -> Result<()> {
     core.plugins.set_runtime(Arc::new(
         zuse_cloud_runtime::plugins::RuntimePluginClient::new(authority.clone(), updates.clone()),
     ));
+    // Cloud phones bill the computer's owner through the same runtime credential.
+    core.use_runtime_phones(Arc::new(
+        zuse_cloud_runtime::phones::RuntimePhoneGrants::new(authority.clone(), updates.clone()),
+    ));
     core.sessions.set_cloud_computers();
     if bootstrap
         .extra
