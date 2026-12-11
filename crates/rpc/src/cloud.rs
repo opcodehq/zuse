@@ -311,7 +311,10 @@ enum PumpEnd {
     Stopped,
     Silent,
     Availability,
-    Closed { code: Option<u16>, reason: String },
+    Closed {
+        code: Option<u16>,
+        reason: String,
+    },
     ReadEnded,
     /// What was wrong with the frame (a fixed label) and its size on the wire
     /// and as declared in the compression header. Never the frame's content.
