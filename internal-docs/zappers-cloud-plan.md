@@ -78,14 +78,11 @@ it improves every Zapper before any cloud work lands.
 - **Group by code, not by step.** Related changes go to one thread, which works
   through them in order on one branch. Split an outcome only when the parts touch
   separate areas of code and each part can merge alone. When unsure, use one
-  thread. Capy's guidance is the same: "When in doubt, stack."
-  (docs.capy.ai/subagents)
+  thread.
 - **Split discovery by layer.** The coordinator reads enough to decide scope and
   grouping: which repository, which area, one outcome or several. The worker
   finds the files, reads the code and picks the approach. The coordinator writes
-  no file-level plans. Capy's own eval faults a Captain that "outsources the thing
-  it should be doing", so the coordinator still does the triage itself
-  (capy.ai/blog/gpt-5-5-captain-eval).
+  no file-level plans. The coordinator still does the triage itself.
 - **Briefs have four parts.**
   - Goal: the outcome and the reason for it.
   - Constraints: rules the user or repository actually set.
@@ -336,9 +333,9 @@ on each other.
 - 2026-12-10: Threads share the Zapper's computer in the first release. Separate computers for parallel writers come later.
 - 2026-12-10: A Zapper's computer uses the existing large size (8 vCPU / 32 GB, 8 machine minutes per awake minute) on every plan, including Cloud. Create it with `purpose: "zapper"`; the server picks the size and skips the Cloud Max check for that computer only. Cloud threads started from it use the default size.
 - 2026-12-10: No hard thread or machine limits. The Zapper decides how many threads to start and how long a brief is, steered by its guides. New Zappers default to the engine's maximum of 32 threads; the 4 KB brief cap and the planned machine budget were dropped.
-- 2026-12-10: A cloud Zapper's files live on the scope Drive (R2), not in its computer's SQLite, the way Capy keeps Drive as storage separate from the machine. Every version of a file used to stay in SQLite forever, which slowly fills a single shared machine. Local Zappers keep SQLite.
+- 2026-12-10: A cloud Zapper's files live on the scope Drive (R2), not in its computer's SQLite. Every version of a file used to stay in SQLite forever, which slowly fills a single shared machine. Local Zappers keep SQLite.
 - 2026-12-10: Opening cloud Zappers from the desktop app moves to the next version. The hosted web app is the client for the first release.
-- 2026-12-10: Reversed: a Zapper no longer gets one large machine. A busy large machine on every plan uses up the idle time the pricing depends on. The coordinator gets a default-size computer that sleeps between turns, and each thread gets its own default-size computer that sleeps when idle, like Capy. Sizes follow normal plan rules.
+- 2026-12-10: Reversed: a Zapper no longer gets one large machine. A busy large machine on every plan uses up the idle time the pricing depends on. The coordinator gets a default-size computer that sleeps between turns, and each thread gets its own default-size computer that sleeps when idle. Sizes follow normal plan rules.
 - 2026-12-11: No transfer of existing local Zappers. Each Zapper stays where it was created; a user picks local or cloud when creating one. The planned freeze/export/import step is dropped.
 - 2026-12-11: Web app work for cloud Zappers (a create flow, the read-only view while asleep) moves to a later release. The server routes and the `CloudZappers` method stay for when it comes back.
 - 2026-12-11: A brief may name files the Zapper already found relevant, as Links, so the thread doesn't repeat that reading. It still doesn't prescribe the files to change.
