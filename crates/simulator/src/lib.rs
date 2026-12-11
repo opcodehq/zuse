@@ -28,8 +28,18 @@ struct Cloud {
     starting: HashSet<SessionKey>,
     phones: HashMap<SessionKey, revyl::Phone>,
 }
+/// A cloud start in flight for one chat session; released however the start ends.
+struct Reservation(Simulators, SessionKey);
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.0.cloud().starting.remove(&self.1);
+    }
+}
 #[derive(Default)]
 struct Chat {
+    /// Changes whenever the chat's sessions are dropped, so a cloud start admitted
+    /// before that can tell it must not publish its phone.
+    generation: u64,
     enabled: bool,
     agent_access: bool,
     sessions: HashMap<String, Device>,
@@ -45,6 +55,7 @@ struct Inner {
     /// Lock order: `chats` before `cloud`.
     cloud: std::sync::Mutex<Cloud>,
     chats: std::sync::Mutex<HashMap<String, Chat>>,
+    generations: std::sync::atomic::AtomicU64,
     /// Serializes lifecycle and input against shutdown; each capture is bounded.
     operation: Mutex<()>,
 }
@@ -67,6 +78,7 @@ impl Simulators {
             revyl: None,
             cloud: std::sync::Mutex::new(Cloud::default()),
             chats: std::sync::Mutex::new(HashMap::new()),
+            generations: std::sync::atomic::AtomicU64::new(1),
             operation: Mutex::new(()),
         }))
     }
@@ -153,6 +165,11 @@ impl Simulators {
     fn chats(&self) -> std::sync::MutexGuard<'_, HashMap<String, Chat>> {
         self.0.chats.lock().unwrap_or_else(|e| e.into_inner())
     }
+    fn next_generation(&self) -> u64 {
+        self.0
+            .generations
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
     pub fn forget_chat(&self, chat_id: &str) {
         self.chats().remove(chat_id);
         self.reap_phones();
@@ -234,11 +251,16 @@ impl Simulators {
         if self.is_stopped() {
             return;
         }
-        let chat = chats.entry(chat_id.into()).or_default();
+        let generation = self.next_generation();
+        let chat = chats.entry(chat_id.into()).or_insert_with(|| Chat {
+            generation,
+            ..Chat::default()
+        });
         chat.enabled = enabled;
         chat.agent_access = enabled && agent_access;
         if !enabled {
             chat.sessions.clear();
+            chat.generation = generation;
         }
         if let Some(agents) = &self.0.agents {
             if enabled && agent_access {
@@ -519,46 +541,61 @@ impl Simulators {
             .clone()
             .context("Set REVYL_API_KEY on this execution host to use Revyl cloud phones")?;
         let key: SessionKey = (target.chat_id.clone(), target.device_id.clone());
-        if let Some(device) = self
-            .chats()
-            .get(&target.chat_id)
-            .and_then(|c| c.sessions.get(&target.device_id))
-            .cloned()
-        {
-            return Ok(device);
-        }
         let (platform, model, runtime) =
             revyl::parse_id(&target.device_id).context("Invalid cloud phone id")?;
         self.refresh_cloud().await;
-        let mut device = self
-            .cloud()
-            .devices
-            .iter()
-            .find(|d| d.id == target.device_id)
-            .cloned()
-            .context("Cloud phone not found; refresh the device list")?;
-        ensure!(
-            self.cloud().starting.insert(key.clone()),
-            "This cloud phone is already starting"
-        );
+        // Check for an open session and reserve the start in one step, so two opens
+        // can't both start a phone. Lock order: `chats` before `cloud`.
+        let (generation, mut device, reservation) = {
+            let chats = self.chats();
+            let chat = chats
+                .get(&target.chat_id)
+                .filter(|c| c.enabled && (!agent || c.agent_access))
+                .context("Enable device support in this chat's Simulator panel")?;
+            if let Some(device) = chat.sessions.get(&target.device_id) {
+                return Ok(device.clone());
+            }
+            let mut cloud = self.cloud();
+            let device = cloud
+                .devices
+                .iter()
+                .find(|d| d.id == target.device_id)
+                .cloned()
+                .context("Cloud phone not found; refresh the device list")?;
+            ensure!(
+                cloud.starting.insert(key.clone()),
+                "This cloud phone is already starting"
+            );
+            (
+                chat.generation,
+                device,
+                Reservation(self.clone(), key.clone()),
+            )
+        };
+        // Dropping this future (a closed connection) stops the phone through
+        // `Revyl::start`'s own guard and releases the reservation.
         let started = tokio::select! {biased;
             _=self.stopped()=>Err(anyhow::anyhow!("Simulator host stopped")),
             result=revyl.start(platform, model, runtime)=>result
         };
-        self.cloud().starting.remove(&key);
         let phone = started?;
         let mut chats = self.chats();
-        let Some(chat) = chats
-            .get_mut(&target.chat_id)
-            .filter(|c| c.enabled && (!agent || c.agent_access) && !self.is_stopped())
-        else {
+        // A close or disable since the start was admitted changes the generation.
+        let Some(chat) = chats.get_mut(&target.chat_id).filter(|c| {
+            c.generation == generation
+                && c.enabled
+                && (!agent || c.agent_access)
+                && !self.is_stopped()
+        }) else {
             drop(chats);
             revyl.stop_detached(phone);
-            bail!("Device access was revoked while the cloud phone started");
+            bail!("The chat closed or device access was revoked while the cloud phone started");
         };
         device.booted = true;
         chat.sessions.insert(device.id.clone(), device.clone());
         self.cloud().phones.insert(key, phone);
+        drop(chats);
+        drop(reservation);
         Ok(device)
     }
     fn phone(&self, target: &Target) -> Result<(revyl::Revyl, revyl::Phone)> {
@@ -701,8 +738,10 @@ impl Simulators {
         if let Some(agents) = &self.0.agents {
             agents.close_chat(chat_id);
         }
+        let generation = self.next_generation();
         if let Some(chat) = self.chats().get_mut(chat_id) {
             chat.sessions.clear();
+            chat.generation = generation;
         }
         self.reap_phones();
     }

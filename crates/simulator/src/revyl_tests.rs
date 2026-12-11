@@ -90,13 +90,24 @@ async fn handle(
     };
     axum::Json(reply).into_response()
 }
+/// No host toolchain, so the catalog holds only cloud phones whatever the machine has installed.
+struct NoLocalTools;
+#[async_trait::async_trait]
+impl Runner for NoLocalTools {
+    async fn run(&self, program: &str, _: &[String], _: Duration) -> Result<Vec<u8>> {
+        bail!("{program} is not installed in this test")
+    }
+    async fn start(&self, program: &str, _: &[String]) -> Result<()> {
+        bail!("{program} is not installed in this test")
+    }
+}
 async fn serve() -> (Simulators, Arc<Server>) {
     let server = Arc::new(Server::default());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let app = Router::new().fallback(handle).with_state(server.clone());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let simulators = Simulators::new(Arc::new(SystemRunner), Toolchain::default())
+    let simulators = Simulators::new(Arc::new(NoLocalTools), Toolchain::default())
         .with_revyl(revyl::Revyl::new(&base, "key").polling(Duration::from_millis(5)));
     (simulators, server)
 }
@@ -329,4 +340,60 @@ fn ios_taps_follow_rotation_and_android_taps_use_pixels() {
     );
     assert_eq!(revyl::parse_id("revyl:web:x@y"), None);
     assert_eq!(revyl::parse_id("android:Pixel_8"), None);
+}
+
+#[tokio::test]
+async fn a_start_outlived_by_its_chat_session_is_stopped_and_frees_its_slot() {
+    let (simulators, server) = serve().await;
+    simulators.configure("chat", true, true).await;
+    *server.worker_status.lock().unwrap() = Some("not_ready");
+    let pending = tokio::spawn({
+        let simulators = simulators.clone();
+        async move { simulators.open(&target(IPHONE), false).await }
+    });
+    eventually(|| {
+        !server
+            .calls("POST", "/api/v1/execution/start_device")
+            .is_empty()
+    })
+    .await;
+    let second = simulators.open(&target(IPHONE), false).await.unwrap_err();
+    assert!(second.to_string().contains("already starting"), "{second}");
+    simulators.close_chat("chat").await;
+    *server.worker_status.lock().unwrap() = Some("ready");
+    let late = pending.await.unwrap().unwrap_err();
+    assert!(late.to_string().contains("chat closed"), "{late}");
+    eventually(|| {
+        !server
+            .calls("POST", "/api/v1/execution/device/sessions/sess-1/stop")
+            .is_empty()
+    })
+    .await;
+    assert!(simulators.open(&target(IPHONE), false).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_cancelled_start_stops_its_phone_and_frees_its_slot() {
+    let (simulators, server) = serve().await;
+    simulators.configure("chat", true, true).await;
+    *server.worker_status.lock().unwrap() = Some("not_ready");
+    let pending = tokio::spawn({
+        let simulators = simulators.clone();
+        async move { simulators.open(&target(IPHONE), false).await }
+    });
+    eventually(|| {
+        !server
+            .calls("POST", "/api/v1/execution/start_device")
+            .is_empty()
+    })
+    .await;
+    pending.abort();
+    eventually(|| {
+        !server
+            .calls("POST", "/api/v1/execution/device/sessions/sess-1/stop")
+            .is_empty()
+    })
+    .await;
+    *server.worker_status.lock().unwrap() = Some("ready");
+    assert!(simulators.open(&target(IPHONE), false).await.is_ok());
 }
