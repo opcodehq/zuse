@@ -217,7 +217,7 @@ function ToolRow(props: {
         </Show>
         <Show when={open()}>
           <div id={panelId()} class="chip-panel" data-carded={carded() ? "true" : undefined} data-flat={flatThought() ? "true" : undefined}>
-            <Show when={invocation()}>{(lines) => <OutputLines detail={lines()} />}</Show>
+            <Show when={invocation()}>{(lines) => <OutputLines detail={lines()} wrap />}</Show>
             <Show when={detail()}>
               {(d) => (
                 <>
@@ -368,10 +368,10 @@ function DetailBody(props: { detail: Detail; text: () => string; live: boolean }
   );
 }
 
-function OutputLines(props: { detail: OutputDetail }) {
+function OutputLines(props: { detail: OutputDetail; wrap?: boolean }) {
   return (
     <div class="chip-output">
-      <pre tabindex={0}>{props.detail.lines.join("\n")}</pre>
+      <pre tabindex={0} data-wrap={props.wrap ? "true" : undefined}>{props.detail.lines.join("\n")}</pre>
       <Show when={props.detail.truncatedBy > 0}>
         <div class="chip-more-lines">… {props.detail.truncatedBy} more lines</div>
       </Show>
