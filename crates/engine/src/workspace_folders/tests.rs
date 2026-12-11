@@ -140,3 +140,48 @@ fn a_fresh_install_has_nothing_to_move() {
     assert!(move_legacy_folders(root.path(), None).unwrap().is_empty());
     assert!(root.path().join("workspaces").join(MARKER_FILE).exists());
 }
+
+#[test]
+fn cloud_folder_migration_preserves_the_store_and_repeats_safely() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("orgs/computer/account");
+    std::fs::create_dir_all(old.join("journals")).unwrap();
+    std::fs::write(old.join("docs.sqlite3"), b"retained database").unwrap();
+    std::fs::write(old.join("journals/turn.jsonl"), b"retained turn").unwrap();
+    move_legacy_cloud_folder(dir.path(), "computer", "account").unwrap();
+    let profile = crate::EngineProfile::legacy_personal(dir.path(), "account");
+    assert_eq!(
+        read(&profile.store_root().join("docs.sqlite3")),
+        "retained database"
+    );
+    assert_eq!(
+        read(&profile.store_root().join("journals/turn.jsonl")),
+        "retained turn"
+    );
+    move_legacy_cloud_folder(dir.path(), "computer", "account").unwrap();
+    assert_eq!(
+        read(&profile.store_root().join("docs.sqlite3")),
+        "retained database"
+    );
+}
+
+#[test]
+fn cloud_folder_migration_refuses_to_replace_an_existing_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("orgs/computer/account");
+    let profile = crate::EngineProfile::legacy_personal(dir.path(), "account");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::create_dir_all(profile.store_root()).unwrap();
+    std::fs::write(old.join("docs.sqlite3"), b"old database").unwrap();
+    std::fs::write(
+        profile.store_root().join("docs.sqlite3"),
+        b"current database",
+    )
+    .unwrap();
+    assert!(move_legacy_cloud_folder(dir.path(), "computer", "account").is_err());
+    assert_eq!(read(&old.join("docs.sqlite3")), "old database");
+    assert_eq!(
+        read(&profile.store_root().join("docs.sqlite3")),
+        "current database"
+    );
+}

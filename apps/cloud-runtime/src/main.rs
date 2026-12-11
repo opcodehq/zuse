@@ -521,14 +521,15 @@ async fn run() -> Result<()> {
             .ok_or_else(|| anyhow::anyhow!("workspace_root_required"))?,
     )?;
     ensure!(checkout.is_dir(), "workspace_checkout_missing");
-    let profile = EngineProfile::synced(
+    zuse_engine::workspace_folders::move_legacy_cloud_folder(
         &directory,
         &bootstrap.workspace_id,
         &bootstrap.zuse_account_id,
-    )
-    .with_durable_command_commits()
-    .with_managed_recovery()
-    .with_preparation_pending();
+    )?;
+    let profile = EngineProfile::legacy_personal(&directory, &bootstrap.zuse_account_id)
+        .with_durable_command_commits()
+        .with_managed_recovery()
+        .with_preparation_pending();
     let enrollment = match Storage::enrollment(&directory)? {
         Some(id) => id,
         None => authority.prepare_storage(&bootstrap).await?,
