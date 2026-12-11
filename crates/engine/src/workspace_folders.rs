@@ -88,29 +88,6 @@ pub fn move_legacy_folders(
     Ok(moved)
 }
 
-/// A hosted computer has its own bound data directory. Preserve its old
-/// computer/account folder before the guest opens the current profile layout.
-pub fn move_legacy_cloud_folder(
-    data_dir: &Path,
-    computer: &str,
-    account: &str,
-) -> Result<(), EngineError> {
-    let old = data_dir
-        .join("orgs")
-        .join(crate::profile::sanitize_path_id(computer))
-        .join(crate::profile::sanitize_path_id(account));
-    let profile = crate::EngineProfile::legacy_personal(data_dir, account);
-    if std::fs::symlink_metadata(&old).is_ok_and(|m| m.is_dir())
-        && std::fs::symlink_metadata(profile.store_root()).is_ok()
-    {
-        return Err(EngineError::Other(
-            "cloud_profile_migration_target_exists".into(),
-        ));
-    }
-    move_folder(&old, profile.store_root())?;
-    Ok(())
-}
-
 /// The first account to open its personal workspace adopts the old desktop
 /// folder if it is still in place.
 pub fn adopt_legacy_desktop_folder(

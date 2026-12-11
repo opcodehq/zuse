@@ -128,6 +128,19 @@ impl EngineProfile {
         Self::new(data_dir, ProfileWorkspace::LegacyPersonal, user_id, user_id)
     }
 
+    /// A hosted computer's database path is part of its enrolled storage
+    /// identity and recovery grants. Keep that layout until the storage
+    /// format provides a verified migration; authorization stays on the server.
+    pub fn hosted_runtime(data_dir: &Path, computer: &str, account: &str) -> Self {
+        let mut profile = Self::legacy_personal(data_dir, account);
+        profile.store_root = data_dir
+            .join("orgs")
+            .join(sanitize_path_id(computer))
+            .join(sanitize_path_id(account));
+        profile.uploads_root = profile.store_root.join("uploads");
+        profile
+    }
+
     /// The (workspace, membership) an account selects to open this folder;
     /// `None` for the local workspace, which is open while signed out.
     pub(crate) fn selection(&self) -> Option<(String, String)> {
@@ -469,6 +482,22 @@ pub(crate) fn sanitize_path_id(id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hosted_runtime_preserves_enrolled_paths_without_fabricating_membership() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = EngineProfile::hosted_runtime(dir.path(), "computer", "account");
+        assert_eq!(
+            profile.store_root(),
+            dir.path().join("orgs/computer/account")
+        );
+        assert_eq!(
+            profile.uploads_root(),
+            dir.path().join("orgs/computer/account/uploads")
+        );
+        assert_eq!(profile.user_id(), "account");
+        assert!(profile.chat_ownership().is_none());
+    }
 
     #[test]
     fn only_organization_workspaces_stamp_ownership() {
