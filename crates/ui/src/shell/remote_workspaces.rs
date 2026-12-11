@@ -313,11 +313,6 @@ impl Shell {
         let composer_on_screen = {
             let state = front.read(cx);
             self.debug_gate.clone().unwrap_or_else(|| state.gate()) == GatePhase::Ready
-                && sync_flow_after_auth(
-                    self.sync_flow,
-                    state.account_workspace_scope(),
-                    state.auth.as_ref(),
-                ) != SyncFlow::SignedOutRestartRequired
                 && !self.onboarding.read(cx).visible()
         };
         if composer_on_screen {

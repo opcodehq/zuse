@@ -927,43 +927,6 @@ fn session_presence(session: &Session, now: DateTime<Utc>) -> (Indicator, u32, u
 }
 
 // ---------------------------------------------------------------------------
-// Org gate (pure)
-// ---------------------------------------------------------------------------
-
-/// One org membership row (tolerant local mirror of the engine's ListOrgs
-/// reply — `{orgs: [{id, organizationId, name}]}`).
-#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OrgRow {
-    pub organization_id: String,
-    pub name: String,
-}
-
-/// Parse a ListOrgs reply tolerantly (accepts a bare array too).
-pub fn parse_orgs(value: &serde_json::Value) -> Vec<OrgRow> {
-    let list = value.get("orgs").unwrap_or(value);
-    serde_json::from_value(list.clone()).unwrap_or_default()
-}
-
-/// Workspace names must be non-empty (trimmed) and reasonably short.
-pub fn org_name_valid(name: &str) -> bool {
-    let trimmed = name.trim();
-    !trimmed.is_empty() && trimmed.chars().count() <= 64
-}
-
-/// Memberships sorted by name (case-insensitive), deduped by organization id.
-pub fn sort_memberships(mut orgs: Vec<OrgRow>) -> Vec<OrgRow> {
-    orgs.sort_by(|a, b| {
-        a.name
-            .to_lowercase()
-            .cmp(&b.name.to_lowercase())
-            .then_with(|| a.name.cmp(&b.name))
-    });
-    orgs.dedup_by(|a, b| a.organization_id == b.organization_id);
-    orgs
-}
-
-// ---------------------------------------------------------------------------
 // AppState entity
 // ---------------------------------------------------------------------------
 
@@ -4332,23 +4295,6 @@ impl AppState {
     ) {
         let events = self.desktop_analytics.screen(screen, section);
         self.record_desktop_events(events, cx);
-    }
-
-    /// The scope the account and sync UI act on. Under the workspace runtime
-    /// host, signing in already moves the foreground to the account's own
-    /// profile (team workspaces store chats on this device, so they report
-    /// `Local`). Treat that as synced so the legacy local-to-synced switch,
-    /// which restarts the daemon, is never offered.
-    pub fn account_workspace_scope(&self) -> Option<WorkspaceScope> {
-        match self.workspace_scope {
-            Some(WorkspaceScope::Local)
-                if self.has_workspace_runtime_host()
-                    && matches!(self.auth, Some(AuthState::SignedIn { .. })) =>
-            {
-                Some(WorkspaceScope::Synced)
-            }
-            scope => scope,
-        }
     }
 
     pub fn has_workspace_runtime_host(&self) -> bool {
