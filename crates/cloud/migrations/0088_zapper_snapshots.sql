@@ -4,7 +4,7 @@
 -- its computer sleeps. The computer's engine stays the authority.
 CREATE TABLE IF NOT EXISTS zuse_rust_zapper_snapshots (
  workspace_id text NOT NULL REFERENCES api_cloud_workspaces(workspace_id) ON DELETE CASCADE,
- zapper_id text NOT NULL CHECK(length(zapper_id) BETWEEN 1 AND 128),
+ zapper_id text NOT NULL CHECK(length(zapper_id) BETWEEN 1 AND 160),
  sealed text NOT NULL CHECK(octet_length(sealed)<=4194304),
  published_at bigint NOT NULL,
  PRIMARY KEY(workspace_id,zapper_id)

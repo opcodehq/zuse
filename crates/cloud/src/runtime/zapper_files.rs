@@ -12,7 +12,7 @@ use zuse_protocol::drive as wire;
 const ZAPPERS_FOLDER: &str = "zappers";
 
 #[derive(Deserialize)]
-#[serde(tag = "op", rename_all = "camelCase")]
+#[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Request {
     /// Every live file (path, version, size) and folder.
     List,
@@ -279,7 +279,7 @@ impl RuntimeControl {
         now: i64,
     ) -> Result<Value, ApiError> {
         if zapper.is_empty()
-            || zapper.len() > 128
+            || zapper.len() > 160
             || !zapper
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
@@ -301,6 +301,15 @@ impl RuntimeControl {
             | Request::CreateFolder { command_id, .. } => Some(command_id.clone()),
             Request::List | Request::Read { .. } | Request::History { .. } => None,
         };
+        let mut tx = self.pool.begin().await?;
+        // Serialize this computer's file commands, including concurrent retries,
+        // until the mutation and its durable replay result commit together.
+        if command.is_some() {
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                .bind(format!("zapper-files:{id}"))
+                .execute(&mut *tx)
+                .await?;
+        }
         if let Some(command) = &command {
             if command.is_empty() || command.len() > 256 {
                 return Err(invalid());
@@ -310,7 +319,7 @@ impl RuntimeControl {
             )
             .bind(id)
             .bind(command)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *tx)
             .await?;
             if let Some(result) = done {
                 return Ok(result);
@@ -360,7 +369,8 @@ impl RuntimeControl {
                         .digest_api("zapper-file", &format!("{id}\n{command_id}"))[..40]
                 );
                 let item = drive
-                    .put_bytes(
+                    .put_bytes_tx(
+                        &mut tx,
                         &access,
                         &upload,
                         Some(&folder),
@@ -383,7 +393,7 @@ impl RuntimeControl {
                     .await?
                     .ok_or_else(|| ApiError::not_found("zapper_file_not_found"))?;
                 check_version(&item, expected_version)?;
-                drive.delete(&access, &item.id, now).await?;
+                drive.delete_tx(&mut tx, &access, &item.id, now).await?;
                 json!({"path": path, "deleted": true})
             }
             Request::Move {
@@ -403,7 +413,8 @@ impl RuntimeControl {
                     .await?
                     .ok_or_else(invalid)?;
                 drive
-                    .change(
+                    .change_tx(
+                        &mut tx,
                         &access,
                         &item.id,
                         wire::Change {
@@ -443,9 +454,10 @@ impl RuntimeControl {
                 .bind(&command)
                 .bind(&result)
                 .bind(now)
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await?;
         }
+        tx.commit().await?;
         Ok(result)
     }
 }

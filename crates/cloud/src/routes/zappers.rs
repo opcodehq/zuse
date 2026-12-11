@@ -3,6 +3,9 @@
 use super::*;
 use zuse_protocol::zappers::ZapperSnapshot;
 
+// JSON escapes each byte of a 1 MiB text file to at most six bytes.
+const FILE_BODY_BYTES: usize = 6 * 1024 * 1024 + 64 * 1024;
+
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route(
@@ -12,8 +15,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/v1/cloud/workspaces/{id}/zappers", get(read))
         .route(
             "/v1/cloud/workspaces/{id}/runtime/zappers/{zapper}/files",
-            // JSON escapes each byte of a 1 MiB text file to at most six bytes.
-            post(files).layer(DefaultBodyLimit::max(6 * 1024 * 1024 + 64 * 1024)),
+            post(files).layer(DefaultBodyLimit::max(FILE_BODY_BYTES)),
         )
 }
 
@@ -68,4 +70,36 @@ async fn files(
             )
             .await?,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt as _;
+
+    #[tokio::test]
+    async fn file_body_accepts_supported_text_with_maximum_json_escaping() {
+        let router = Router::new().route(
+            "/",
+            post(|Json(_): Json<crate::runtime::zapper_files::Request>| async { "accepted" })
+                .layer(DefaultBodyLimit::max(FILE_BODY_BYTES)),
+        );
+        let body = serde_json::to_vec(&json!({
+            "op": "write", "commandId": "migration", "path": "NOTES.md",
+            "content": "\u{1}".repeat(1024 * 1024), "expectedVersion": 0
+        }))
+        .unwrap();
+        assert!(body.len() > 2 * 1024 * 1024);
+        let response = router
+            .oneshot(
+                Request::post("/")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+    }
 }

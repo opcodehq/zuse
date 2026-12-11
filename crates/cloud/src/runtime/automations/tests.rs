@@ -699,6 +699,44 @@ async fn computer_started_turns_keep_it_awake_and_register_their_conversations()
         .await
         .unwrap();
     assert_eq!(events, 1);
+    // At capacity, known IDs and duplicate entries consume no new slots.
+    sqlx::query("INSERT INTO zuse_rust_task_command_sessions(workspace_id,session_id,thread_id,state,created_at) SELECT 'ws-bob','filler-' || n,'chat-bob','active',$1 FROM generate_series(1,253) n")
+        .bind(t).execute(&f.control.pool).await.unwrap();
+    let mixed = vec!["last-session".into(), ids[0].clone(), "last-session".into()];
+    let result = f
+        .control
+        .runtime_register_sessions("ws-bob", "fixture-credential", &mixed, t)
+        .await
+        .unwrap();
+    assert_eq!(result["registered"], 1);
+    let retry = f
+        .control
+        .runtime_register_sessions("ws-bob", "fixture-credential", &mixed, t)
+        .await
+        .unwrap();
+    assert_eq!(retry["registered"], 0);
+    sqlx::query("DELETE FROM zuse_rust_task_command_sessions WHERE session_id='last-session'")
+        .execute(&f.control.pool)
+        .await
+        .unwrap();
+    assert!(
+        f.control
+            .runtime_register_sessions(
+                "ws-bob",
+                "fixture-credential",
+                &["new-a".into(), "new-b".into()],
+                t
+            )
+            .await
+            .is_err()
+    );
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM zuse_rust_task_command_sessions WHERE workspace_id='ws-bob'",
+    )
+    .fetch_one(&f.control.pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 255);
     f.close().await;
 }
 
@@ -715,6 +753,8 @@ async fn computer_publishes_zapper_copies_that_people_read_while_it_sleeps() {
     .unwrap();
     let t = now();
     let zapper: Zapper = serde_json::from_value(json!({"id":"release","revision":3,"activityRevision":1,"config":{"name":"Release","purpose":"Ship","homeDeviceId":"computer","repositories":[],"coordinatorModel":{"harness":"mock","model":null},"workerDeviceId":"computer","maxConcurrentWorkers":2,"maxFollowups":3},"status":"active","coordinatorChatId":"zapper-release-0","previousCoordinatorChats":[],"workers":[],"decisions":[],"issues":[],"folders":[]})).unwrap();
+    let mut zapper = zapper;
+    zapper.id = "z".repeat(160);
     let snapshot = |zapper: Zapper, notes: &str| ZapperSnapshot {
         zapper,
         files: vec![ZapperFile {
@@ -874,6 +914,57 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
             .await
             .is_err()
     );
+    // A receipt failure models a process loss between mutation and recording.
+    // Each mutation must roll back, and retrying the same command must succeed.
+    sqlx::raw_sql("CREATE FUNCTION reject_drive_receipt() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'receipt unavailable'; END $$")
+        .execute(&f.control.pool).await.unwrap();
+    for op in ["write", "move", "delete"] {
+        sqlx::raw_sql("CREATE TRIGGER reject_drive_receipt BEFORE INSERT ON zuse_rust_zapper_drive_writes FOR EACH ROW EXECUTE FUNCTION reject_drive_receipt()")
+            .execute(&f.control.pool).await.unwrap();
+        let request = || match op {
+            "write" => write("atomic-write", "atomic.md", "original", 0),
+            "move" => Request::Move {
+                command_id: "atomic-move".into(),
+                path: "atomic.md".into(),
+                to: "moved.md".into(),
+                expected_version: Some(1),
+            },
+            _ => Request::Delete {
+                command_id: "atomic-delete".into(),
+                path: "moved.md".into(),
+                expected_version: Some(1),
+            },
+        };
+        assert!(call("atomic", request()).await.is_err());
+        let listing = call("atomic", Request::List).await.unwrap();
+        let expected = match op {
+            "write" => json!([]),
+            "move" => json!([{"path":"atomic.md","version":1,"sizeBytes":8}]),
+            _ => json!([{"path":"moved.md","version":1,"sizeBytes":8}]),
+        };
+        assert_eq!(
+            listing["files"], expected,
+            "{op} must roll back with its receipt"
+        );
+        sqlx::raw_sql("DROP TRIGGER reject_drive_receipt ON zuse_rust_zapper_drive_writes")
+            .execute(&f.control.pool)
+            .await
+            .unwrap();
+        let result = call("atomic", request()).await.unwrap();
+        assert_eq!(call("atomic", request()).await.unwrap(), result);
+    }
+    // IDs accepted by the engine must also fit the remote folder mapping.
+    let longest = "z".repeat(160);
+    f.control
+        .runtime_zapper_files(
+            "ws-bob",
+            "fixture-credential",
+            &longest,
+            write("long-zapper-id", "NOTES.md", "supported", 0),
+            t,
+        )
+        .await
+        .unwrap();
     // A new Zapper's empty files, then a real edit.
     call("release", write("c1", "NOTES.md", "", 0))
         .await

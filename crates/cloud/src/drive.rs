@@ -277,9 +277,16 @@ impl<'a> Drive<'a> {
 
     async fn read(&self, access: &Access, item: &str) -> Result<wire::Item, ApiError> {
         let mut connection = self.pool.acquire().await?;
-        let (mut chain, permission) = self
-            .authorized(&mut connection, access, item, false)
-            .await?;
+        self.read_in(&mut connection, access, item).await
+    }
+
+    async fn read_in(
+        &self,
+        connection: &mut sqlx::PgConnection,
+        access: &Access,
+        item: &str,
+    ) -> Result<wire::Item, ApiError> {
+        let (mut chain, permission) = self.authorized(connection, access, item, false).await?;
         Ok(Self::item(chain.swap_remove(0), permission))
     }
 
@@ -473,6 +480,19 @@ impl<'a> Drive<'a> {
         request: wire::Commit,
         now: i64,
     ) -> Result<wire::Item, ApiError> {
+        let mut tx = self.pool.begin().await?;
+        let result = self.commit_upload_tx(&mut tx, access, request, now).await?;
+        tx.commit().await?;
+        Ok(result)
+    }
+
+    pub(crate) async fn commit_upload_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        access: &Access,
+        request: wire::Commit,
+        now: i64,
+    ) -> Result<wire::Item, ApiError> {
         let sha_ok = request.sha256.len() == 43
             && request
                 .sha256
@@ -489,7 +509,7 @@ impl<'a> Drive<'a> {
             .map(UploadRow::from)
             .ok_or_else(|| ApiError::not_found("drive_upload_not_found"))?;
         if upload.committed_version.is_some() {
-            return self.read(access, &upload.item_id).await;
+            return self.read_in(tx, access, &upload.item_id).await;
         }
         let size = upload.size_bytes as usize;
         let object = upload.object_id.as_str();
@@ -505,19 +525,17 @@ impl<'a> Drive<'a> {
         if checks.contains(&false) {
             return Err(ApiError::conflict("drive_upload_incomplete"));
         }
-        let mut tx = self.pool.begin().await?;
         let locked: Option<i64> = sqlx::query_scalar("SELECT committed_version FROM zuse_drive_uploads WHERE owner_id=$1 AND upload_id=$2 FOR UPDATE")
             .bind(&access.owner_id)
             .bind(&request.upload_id)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await?;
         if locked.is_some() {
-            tx.commit().await?;
-            return self.read(access, &upload.item_id).await;
+            return self.read_in(tx, access, &upload.item_id).await;
         }
         let version = match upload.expected_version {
             None => {
-                self.require_folder(&mut tx, access, upload.parent_id.as_deref())
+                self.require_folder(tx, access, upload.parent_id.as_deref())
                     .await?;
                 let inserted = sqlx::query("INSERT INTO zuse_drive_items(owner_id,item_id,parent_id,name,kind,created_by,sharing,current_version,created_at,updated_at) VALUES($1,$2,$3,$4,'file',$5,$6,1,$7,$7) ON CONFLICT DO NOTHING")
                     .bind(&access.owner_id)
@@ -527,7 +545,7 @@ impl<'a> Drive<'a> {
                     .bind(&access.actor.account_id)
                     .bind(Self::policy_for_new(access, upload.parent_id.as_deref()))
                     .bind(now)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?
                     .rows_affected();
                 if inserted == 0 {
@@ -536,12 +554,11 @@ impl<'a> Drive<'a> {
                 1
             }
             Some(expected) => {
-                self.authorized(&mut tx, access, &upload.item_id, true)
-                    .await?;
+                self.authorized(tx, access, &upload.item_id, true).await?;
                 let current: i64 = sqlx::query_scalar("SELECT current_version FROM zuse_drive_items WHERE owner_id=$1 AND item_id=$2 FOR UPDATE")
                     .bind(&access.owner_id)
                     .bind(&upload.item_id)
-                    .fetch_one(&mut *tx)
+                    .fetch_one(&mut **tx)
                     .await?;
                 if current != expected {
                     return Err(ApiError::conflict("drive_version_conflict"));
@@ -551,7 +568,7 @@ impl<'a> Drive<'a> {
                     .bind(&upload.item_id)
                     .bind(current + 1)
                     .bind(now)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
                 current + 1
             }
@@ -566,7 +583,7 @@ impl<'a> Drive<'a> {
             .bind(&upload.sealed_key)
             .bind(&access.actor.account_id)
             .bind(now)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         sqlx::query(
             "UPDATE zuse_drive_uploads SET committed_version=$3 WHERE owner_id=$1 AND upload_id=$2",
@@ -574,10 +591,9 @@ impl<'a> Drive<'a> {
         .bind(&access.owner_id)
         .bind(&request.upload_id)
         .bind(version)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
-        tx.commit().await?;
-        self.read(access, &upload.item_id).await
+        self.read_in(tx, access, &upload.item_id).await
     }
 
     /// Signed links to read one version of a file, the current one by default.
@@ -648,6 +664,36 @@ impl<'a> Drive<'a> {
         expected_version: Option<u64>,
         now: i64,
     ) -> Result<wire::Item, ApiError> {
+        let mut tx = self.pool.begin().await?;
+        let result = self
+            .put_bytes_tx(
+                &mut tx,
+                access,
+                upload_id,
+                parent,
+                item,
+                name,
+                bytes,
+                expected_version,
+                now,
+            )
+            .await?;
+        tx.commit().await?;
+        Ok(result)
+    }
+
+    pub(crate) async fn put_bytes_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        access: &Access,
+        upload_id: &str,
+        parent: Option<&str>,
+        item: Option<&str>,
+        name: &str,
+        bytes: &[u8],
+        expected_version: Option<u64>,
+        now: i64,
+    ) -> Result<wire::Item, ApiError> {
         let upload = self
             .start_upload(
                 access,
@@ -684,7 +730,8 @@ impl<'a> Drive<'a> {
         use sha2::Digest as _;
         let sha256 =
             base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(bytes));
-        self.commit_upload(
+        self.commit_upload_tx(
+            tx,
             access,
             wire::Commit {
                 upload_id: upload_id.into(),
@@ -781,13 +828,26 @@ impl<'a> Drive<'a> {
         request: wire::Change,
         now: i64,
     ) -> Result<wire::Item, ApiError> {
+        let mut tx = self.pool.begin().await?;
+        let result = self.change_tx(&mut tx, access, item, request, now).await?;
+        tx.commit().await?;
+        Ok(result)
+    }
+
+    pub(crate) async fn change_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        access: &Access,
+        item: &str,
+        request: wire::Change,
+        now: i64,
+    ) -> Result<wire::Item, ApiError> {
         if request.name.as_deref().is_some_and(|n| !valid_name(n))
             || (request.move_to_top && request.parent_id.is_some())
         {
             return Err(invalid());
         }
-        let mut tx = self.pool.begin().await?;
-        let (chain, _) = self.authorized(&mut tx, access, item, true).await?;
+        let (chain, _) = self.authorized(tx, access, item, true).await?;
         let parent = if request.move_to_top {
             None
         } else {
@@ -796,8 +856,8 @@ impl<'a> Drive<'a> {
         if parent != chain[0].parent_id
             && let Some(parent) = &parent
         {
-            self.require_folder(&mut tx, access, Some(parent)).await?;
-            let target = self.chain(&mut tx, &access.owner_id, parent).await?;
+            self.require_folder(tx, access, Some(parent)).await?;
+            let target = self.chain(tx, &access.owner_id, parent).await?;
             if target.iter().any(|row| row.item_id == item) {
                 return Err(ApiError::conflict("drive_move_into_itself"));
             }
@@ -813,14 +873,13 @@ impl<'a> Drive<'a> {
             .bind(&parent)
             .bind(pinned)
             .bind(now)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?
             .rows_affected();
         if updated == 0 {
             return Err(ApiError::conflict("drive_name_taken"));
         }
-        tx.commit().await?;
-        self.read(access, item).await
+        self.read_in(tx, access, item).await
     }
 
     /// Replace an item's own sharing policy; `None` inherits from its folder.
@@ -860,14 +919,25 @@ impl<'a> Drive<'a> {
     /// scope's Drive is purged.
     pub async fn delete(&self, access: &Access, item: &str, now: i64) -> Result<(), ApiError> {
         let mut tx = self.pool.begin().await?;
-        self.authorized(&mut tx, access, item, true).await?;
+        let result = self.delete_tx(&mut tx, access, item, now).await?;
+        tx.commit().await?;
+        Ok(result)
+    }
+
+    pub(crate) async fn delete_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        access: &Access,
+        item: &str,
+        now: i64,
+    ) -> Result<(), ApiError> {
+        self.authorized(tx, access, item, true).await?;
         sqlx::query("WITH RECURSIVE down(item_id) AS (SELECT $2::text UNION SELECT c.item_id FROM zuse_drive_items c JOIN down ON c.owner_id=$1 AND c.parent_id=down.item_id WHERE c.deleted_at IS NULL) UPDATE zuse_drive_items SET deleted_at=$3,updated_at=$3 WHERE owner_id=$1 AND item_id IN (SELECT item_id FROM down) AND deleted_at IS NULL")
             .bind(&access.owner_id)
             .bind(item)
             .bind(now)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
-        tx.commit().await?;
         Ok(())
     }
 

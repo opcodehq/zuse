@@ -235,6 +235,7 @@ mod tests {
             request: &str,
             prompt: &str,
         ) -> Result<RemoteThread> {
+            assert_eq!(link.name, "Fix the login redirect");
             self.calls.lock().unwrap().push(format!(
                 "start {request} {} {}",
                 link.worker_chat_id,
@@ -274,7 +275,7 @@ mod tests {
         store.set_remote_threads(threads.clone());
         create(&store, "release");
         let mut thread = worker();
-        thread.objective = "Fix the login redirect".into();
+        thread.objective = "\n \nFix the login redirect".into();
         store
             .command(command(
                 "release",
