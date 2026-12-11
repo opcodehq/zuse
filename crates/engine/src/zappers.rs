@@ -1285,6 +1285,18 @@ impl Zappers {
             .lock()
             .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?;
         let tx = db.transaction()?;
+        let inserted = Self::insert_event(&tx, event)?;
+        tx.commit()?;
+        if inserted {
+            self.inner.changed.send_modify(|n| *n = n.wrapping_add(1));
+        }
+        Ok(())
+    }
+
+    pub(super) fn insert_event(
+        tx: &rusqlite::Transaction<'_>,
+        event: &ZapperEvent,
+    ) -> Result<bool> {
         let inserted = tx.execute(
             "INSERT OR IGNORE INTO zapper_events VALUES(?1,?2,?3,?4,?5,0)",
             params![
@@ -1296,13 +1308,9 @@ impl Zappers {
             ],
         )? > 0;
         if inserted {
-            issues::report(&tx, event)?;
+            issues::report(tx, event)?;
         }
-        tx.commit()?;
-        if inserted {
-            self.inner.changed.send_modify(|n| *n = n.wrapping_add(1));
-        }
-        Ok(())
+        Ok(inserted)
     }
 
     pub fn events(&self, id: &str) -> Result<Vec<ZapperEvent>> {

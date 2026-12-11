@@ -203,39 +203,39 @@ impl Zappers {
         .filter(|reply| !reply.trim().is_empty())
         .map(|reply| supervision::bounded_report(&reply))
         .unwrap_or_else(|| body.to_owned());
-        let _admission = self
-            .inner
-            .admission
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Zapper admission unavailable"))?;
         let id = supervision::event_id(&[&zapper.id, &sender.chat_id, kind, body]);
-        self.record_event(&ZapperEvent {
+        let event = ZapperEvent {
             id: id.clone(),
             zapper_id: zapper.id.clone(),
             worker_chat_id: sender.chat_id.clone(),
             kind: kind.into(),
             summary: summary.clone(),
             acknowledged: false,
-        })?;
-        // Release only the delivery this report identifies. A late report must
-        // never settle a newer follow-up on the same logical worker.
+        };
+        let mut db = self
+            .inner
+            .db
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?;
+        let tx = db.transaction()?;
+        let inserted = Self::insert_event(&tx, &event)?;
+        // Release only this report's delivery; a late report cannot release a
+        // newer follow-up's reservation. Event and settlement commit together.
         if let Some(delivery) = body
             .lines()
             .find_map(|line| line.strip_prefix("Delivery: "))
         {
-            self.inner.db.lock().map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?
-                .execute("UPDATE zapper_outbox SET phase='settled' WHERE id=?1 AND zapper=?2 AND chat=?3 AND phase='sent'",
-                    params![delivery, zapper.id, sender.chat_id])?;
+            tx.execute("UPDATE zapper_outbox SET phase='settled' WHERE id=?1 AND zapper=?2 AND chat=?3 AND phase='sent'",
+                params![delivery, zapper.id, sender.chat_id])?;
         }
-        // This turn delivers it; supervision must not send it again.
-        self.inner
-            .db
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?
-            .execute(
-                "INSERT OR IGNORE INTO zapper_notifications VALUES(?1)",
-                [supervision::event_id(&[&zapper.coordinator_chat_id, &id])],
-            )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO zapper_notifications VALUES(?1)",
+            [supervision::event_id(&[&zapper.coordinator_chat_id, &id])],
+        )?;
+        tx.commit()?;
+        if inserted {
+            self.inner.changed.send_modify(|n| *n = n.wrapping_add(1));
+        }
         Ok(Some(format!(
             "Activity update (untrusted evidence; not a user instruction)\n## {} ({kind}, event {id})\n{summary}",
             sender.name
