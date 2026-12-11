@@ -983,8 +983,16 @@ mod tests {
         assert!(
             host.handle(methods::WATCH_CHATS, serde_json::json!({}))
                 .await
-                .is_err()
+                .is_ok(),
+            "a client that predates bindings reaches the open workspace"
         );
+        let upload = serde_json::json!({"uploadId":"legacy-upload","seq":0,"data":"aGk="});
+        host.handle(methods::UPLOAD_CHUNK, upload.clone())
+            .await
+            .expect("a client that predates bindings can attach files");
+        let mut unknown = upload;
+        unknown["_zuseProfile"] = "unknown-workspace".into();
+        assert!(host.handle(methods::UPLOAD_CHUNK, unknown).await.is_err());
         assert!(
             host.handle(
                 methods::SELECT_ORG,
