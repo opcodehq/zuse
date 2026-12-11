@@ -25,6 +25,7 @@ pub trait RemoteThreads: Send + Sync {
     ) -> Result<RemoteThread>;
     fn message(&self, thread: &RemoteThread, request: &str, text: &str) -> Result<()>;
     fn stop(&self, thread: &RemoteThread, request: &str) -> Result<()>;
+    fn archive(&self, thread: &RemoteThread, request: &str) -> Result<()>;
     /// The assistant reply for this exact reported turn, if available.
     fn reply(&self, thread: &RemoteThread, turn: &str) -> Result<Option<String>>;
 }
@@ -154,10 +155,15 @@ impl Zappers {
                     &zuse_protocol::presentation::zapper_message::envelope(zapper, text),
                 )?;
             }
-            ZapperAction::StopWorker { .. } | ZapperAction::ArchiveWorker { .. } => {
+            ZapperAction::StopWorker { .. } => {
                 // A thread that never started has nothing to stop.
                 if let Some(thread) = self.remote_thread(chat)? {
                     remote.stop(&thread, id)?;
+                }
+            }
+            ZapperAction::ArchiveWorker { .. } => {
+                if let Some(thread) = self.remote_thread(chat)? {
+                    remote.archive(&thread, id)?;
                 }
             }
             _ => bail!("unsupported Zapper delivery"),
@@ -190,11 +196,18 @@ impl Zappers {
             .lines()
             .find_map(|line| line.strip_prefix("Reply: "))
             .filter(|id| !id.trim().is_empty());
-        let summary = reply_id
-            .and_then(|id| remote.reply(&thread, id).ok().flatten())
-            .filter(|reply| !reply.trim().is_empty())
-            .map(|reply| supervision::bounded_report(&reply))
-            .unwrap_or_else(|| body.to_owned());
+        let summary = match reply_id {
+            Some(id) => remote.reply(&thread, id)?,
+            None => None,
+        }
+        .filter(|reply| !reply.trim().is_empty())
+        .map(|reply| supervision::bounded_report(&reply))
+        .unwrap_or_else(|| body.to_owned());
+        let _admission = self
+            .inner
+            .admission
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Zapper admission unavailable"))?;
         let id = supervision::event_id(&[&zapper.id, &sender.chat_id, kind, body]);
         self.record_event(&ZapperEvent {
             id: id.clone(),
@@ -204,6 +217,16 @@ impl Zappers {
             summary: summary.clone(),
             acknowledged: false,
         })?;
+        // Release only the delivery this report identifies. A late report must
+        // never settle a newer follow-up on the same logical worker.
+        if let Some(delivery) = body
+            .lines()
+            .find_map(|line| line.strip_prefix("Delivery: "))
+        {
+            self.inner.db.lock().map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?
+                .execute("UPDATE zapper_outbox SET phase='settled' WHERE id=?1 AND zapper=?2 AND chat=?3 AND phase='sent'",
+                    params![delivery, zapper.id, sender.chat_id])?;
+        }
         // This turn delivers it; supervision must not send it again.
         self.inner
             .db
@@ -229,6 +252,7 @@ mod tests {
     #[derive(Default)]
     struct MemoryThreads {
         calls: Mutex<Vec<String>>,
+        fail_reply: Mutex<bool>,
     }
     impl RemoteThreads for MemoryThreads {
         fn start(
@@ -262,7 +286,18 @@ mod tests {
                 .push(format!("stop {request} {}", thread.workspace));
             Ok(())
         }
+        fn archive(&self, thread: &RemoteThread, request: &str) -> Result<()> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("archive {request} {}", thread.workspace));
+            Ok(())
+        }
         fn reply(&self, _thread: &RemoteThread, turn: &str) -> Result<Option<String>> {
+            ensure!(
+                !*self.fail_reply.lock().unwrap(),
+                "temporary reply read failure"
+            );
             assert_eq!(turn, "assistant-t1");
             Ok(Some(
                 "Status: done\nFixed the login redirect; PR #12.".into(),
@@ -323,6 +358,21 @@ mod tests {
                 format!("message m1 computer-{}", thread.chat_id)
             ]
         );
+        store
+            .deliver_remote(
+                remote.as_ref(),
+                &zapper,
+                "a1",
+                &thread.chat_id,
+                &ZapperAction::ArchiveWorker {
+                    chat_id: thread.chat_id.clone(),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            threads.calls.lock().unwrap().last().unwrap(),
+            &format!("archive a1 computer-{}", thread.chat_id)
+        );
         // The server's report becomes the worker's event, with its reply.
         let sender = zuse_protocol::presentation::zapper_message::ZapperSender {
             zapper_id: "release".into(),
@@ -332,15 +382,44 @@ mod tests {
             person: None,
             activity: true,
         };
+        for delivery in ["d1", "newer"] {
+            store.inner.db.lock().unwrap().execute("INSERT INTO zapper_outbox(id,zapper,chat,action,phase) VALUES(?1,'release',?2,'{}','sent')", params![delivery, thread.chat_id]).unwrap();
+        }
+        *threads.fail_reply.lock().unwrap() = true;
+        assert!(
+            store
+                .take_remote_report(
+                    &zapper,
+                    &sender,
+                    "Status: completed\nTurn: t1\nReply: assistant-t1\nDelivery: d1"
+                )
+                .is_err()
+        );
+        assert!(store.events("release").unwrap().is_empty());
+        assert_eq!(store.active_dispatches("release").unwrap(), 2);
+        *threads.fail_reply.lock().unwrap() = false;
         let turn = store
             .take_remote_report(
                 &zapper,
                 &sender,
-                "Status: completed\nTurn: t1\nReply: assistant-t1",
+                "Status: completed\nTurn: t1\nReply: assistant-t1\nDelivery: d1",
             )
             .unwrap()
             .unwrap();
         assert!(turn.contains("PR #12"), "{turn}");
+        assert_eq!(store.active_dispatches("release").unwrap(), 1);
+        let newer: String = store
+            .inner
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT phase FROM zapper_outbox WHERE id='newer'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(newer, "sent");
         let events = store.events("release").unwrap();
         let report = events
             .iter()

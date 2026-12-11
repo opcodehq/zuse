@@ -43,6 +43,11 @@ impl EngineRpc {
             .and_then(|zapper| self.workspace.chat_config(&zapper.coordinator_chat_id));
         match &mut command.action {
             ZapperAction::Create { config } | ZapperAction::Configure { config } => {
+                for repository in &mut config.repositories {
+                    if repository.device_id.is_empty() {
+                        repository.device_id = self.doc_host.device_id().to_owned();
+                    }
+                }
                 claude_model(&mut config.coordinator_model, coordinator.as_ref())?
             }
             ZapperAction::Delegate { model, .. } => claude_model(model, None)?,
@@ -268,7 +273,7 @@ mod tests {
             .unwrap();
         let service = core.rpc_service();
         value(&service, "Mutate", serde_json::json!({"op":"createChat","chatId":"worker","deviceId":core.device_id,"spaceId":"repo"})).await;
-        value(&service, "ZapperCommand", serde_json::json!({"commandId":"create","zapperId":"release","expectedRevision":null,"action":{"type":"create","config":{"name":"Release","purpose":"Coordinate","homeDeviceId":core.device_id,"repositories":[{"deviceId":core.device_id,"spaceId":"repo"}],"coordinatorModel":{"harness":"mock","model":null},"workerDeviceId":core.device_id,"maxConcurrentWorkers":1,"maxFollowups":3}}})).await;
+        value(&service, "ZapperCommand", serde_json::json!({"commandId":"create","zapperId":"release","expectedRevision":null,"action":{"type":"create","config":{"name":"Release","purpose":"Coordinate","homeDeviceId":core.device_id,"repositories":[{"deviceId":"","spaceId":"repo"}],"coordinatorModel":{"harness":"mock","model":null},"workerDeviceId":core.device_id,"maxConcurrentWorkers":1,"maxFollowups":3}}})).await;
         value(&service, "ZapperCommand", serde_json::json!({"commandId":"adopt","zapperId":"release","expectedRevision":null,"action":{"type":"adoptWorker","worker":{"chatId":"worker","deviceId":core.device_id,"spaceId":"repo","objective":"Work","followups":0}}})).await;
         for id in ["linked", "unlinked"] {
             value(&service,"ZapperCommand",serde_json::json!({"commandId":format!("create-{id}"),"zapperId":"release","expectedRevision":null,"action":{"type":"createIssue","issueId":id,"details":{"title":"Work","description":"","dueDate":null}}})).await;

@@ -230,6 +230,42 @@ fn version(value: &serde_json::Value) -> Result<u32> {
 }
 
 impl RemoteFiles for DriveFiles {
+    fn snapshot(&self, zapper: &str) -> Result<(Vec<zuse_protocol::zappers::ZapperFile>, usize)> {
+        let snapshot = self.call(zapper, json!({"op": "snapshot"}))?;
+        let files = serde_json::from_value(snapshot["files"].clone())?;
+        let others = snapshot["otherFileCount"]
+            .as_u64()
+            .and_then(|v| usize::try_from(v).ok())
+            .ok_or_else(|| anyhow::anyhow!("zapper_file_response_invalid"))?;
+        Ok((files, others))
+    }
+    fn delete_folder(
+        &self,
+        zapper: &str,
+        change: &str,
+        path: &str,
+        files: &[zuse_protocol::zappers::ZapperFileVersion],
+    ) -> Result<()> {
+        self.call(
+            zapper,
+            json!({"op":"deleteFolder", "commandId":change, "path":path, "files":files}),
+        )?;
+        Ok(())
+    }
+    fn move_folder(
+        &self,
+        zapper: &str,
+        change: &str,
+        path: &str,
+        to: &str,
+        files: &[zuse_protocol::zappers::ZapperFileVersion],
+    ) -> Result<()> {
+        self.call(
+            zapper,
+            json!({"op":"moveFolder", "commandId":change, "path":path, "to":to, "files":files}),
+        )?;
+        Ok(())
+    }
     fn list(&self, zapper: &str) -> Result<RemoteListing> {
         let listing = self.call(zapper, json!({"op": "list"}))?;
         let files = listing["files"]
@@ -430,6 +466,7 @@ mod tests {
         );
         threads.message(&thread, "m1", "Also add a test").unwrap();
         threads.stop(&thread, "s1").unwrap();
+        threads.archive(&thread, "a1").unwrap();
         assert_eq!(
             threads.reply(&thread, "turn-one").unwrap().as_deref(),
             Some("Status: done\nPR #4")
@@ -442,6 +479,7 @@ mod tests {
             seen[0]["request"]["action"]["zapper"]["workerChatId"],
             "zapper-worker-1"
         );
+        assert_eq!(seen[3]["request"]["action"]["type"], "archive-thread");
         assert_eq!(seen[1]["request"]["workspaceId"], "child");
         assert_eq!(
             seen[1]["request"]["action"]["request"]["action"]["type"],
@@ -566,6 +604,15 @@ impl zuse_engine::zappers::RemoteThreads for OrchestrationThreads {
             json!({"type": "submit", "messageId": format!("{request}:message"), "payload": {"kind": "interrupt"}}),
             false,
         )
+    }
+    fn archive(&self, thread: &zuse_engine::zappers::RemoteThread, request: &str) -> Result<()> {
+        self.call(
+            Some(&thread.workspace),
+            zuse_protocol::cloud_orchestration::Action::ArchiveThread {
+                request_id: request.into(),
+            },
+        )?;
+        Ok(())
     }
     fn reply(
         &self,
