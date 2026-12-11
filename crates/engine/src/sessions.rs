@@ -683,6 +683,14 @@ impl SessionsEngine {
             .managed_recovery
             .store(true, std::sync::atomic::Ordering::Release);
     }
+    /// `text` with registered secrets masked, as transcripts store it.
+    fn mask_secrets<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
+        match self.inner.secret_filter.get() {
+            Some(filter) => std::borrow::Cow::Owned(filter.mask(text)),
+            None => std::borrow::Cow::Borrowed(text),
+        }
+    }
+
     pub fn set_secret_filter(&self, filter: Arc<zuse_providers::credentials::redaction::Secrets>) {
         let _ = self.inner.secret_filter.set(filter);
     }
@@ -1511,8 +1519,9 @@ impl SessionsEngine {
         if !idle {
             let user_id = message_id.get_or_insert_with(new_id);
             if let Some(zappers) = self.inner.zappers.get() {
+                let masked = self.mask_secrets(&request.prompt);
                 zappers
-                    .capture_request(chat_id, user_id, &request.prompt)
+                    .capture_request(chat_id, user_id, &masked)
                     .map_err(|e| EngineError::Other(e.to_string()))?;
             }
             self.begin_usage_turn(chat_id, user_id)?;
@@ -1761,6 +1770,12 @@ impl SessionsEngine {
                 .is_some_and(|ids| ids.remove(id))
         {
             tracing::info!(chat = %chat_id, "message cancelled by a later Stop: not dispatched");
+            // It never ran, so it isn't an open request either.
+            if let Some(zappers) = self.inner.zappers.get()
+                && let Err(error) = zappers.drop_request(chat_id, id)
+            {
+                tracing::warn!(chat = %chat_id, %error, "cancelled owner request still listed");
+            }
             return Ok(String::new());
         }
         let harness = self.inner.registry.resolve(harness_id)?;
@@ -2144,7 +2159,7 @@ impl SessionsEngine {
         let user_id = message_id.unwrap_or_else(new_id);
         if let Some(zappers) = self.inner.zappers.get() {
             zappers
-                .capture_request(chat_id, &user_id, prompt)
+                .capture_request(chat_id, &user_id, &self.mask_secrets(prompt))
                 .map_err(|e| EngineError::Other(e.to_string()))?;
         }
         self.begin_usage_turn(chat_id, &user_id)?;
