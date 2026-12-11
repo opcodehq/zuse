@@ -591,7 +591,7 @@ mod tests {
     async fn turns_the_server_never_admitted_report_nothing_but_stale_generations_fail() {
         let dir = tempfile::tempdir().unwrap();
         let core = setup(dir.path()).await;
-        let database = EngineProfile::synced(dir.path(), "task", "owner")
+        let database = EngineProfile::legacy_personal(dir.path(), "owner")
             .store_root()
             .join("docs.sqlite3");
         let progress = Publisher::open(&database, &boot(), &core).unwrap();
