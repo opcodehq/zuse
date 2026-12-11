@@ -27,6 +27,7 @@ pub const METHODS: &[&str] = &[
     "ControlUpdateStatus",
     "RetryControlUpdate",
     "EngineInfo",
+    "ManageMcpConnections",
     "WatchDevices",
     "WatchSpaces",
     "WatchChats",

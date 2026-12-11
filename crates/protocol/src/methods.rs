@@ -77,6 +77,10 @@ pub const RELAY_COMMAND: &str = "RelayCommand";
 pub const RETRY_DELIVERY: &str = "RetryDelivery";
 pub const CREATE_THREAD_SESSION: &str = "CreateThreadSession";
 pub const FORK_SIDE_CHAT: &str = "ForkSideChat";
+/// An external MCP connection's call for one of this account's other
+/// computers. `{ targetDeviceId, grant, method, params }`; the destination
+/// derives a local grant from `grant` and runs `method` under it.
+pub const DELEGATED_MCP_REQUEST: &str = "DelegatedMcpRequest";
 pub const WATCH_DOC_MESSAGES: &str = "WatchDocMessages";
 /// Explicit user navigation, `{chatId}`. Prioritizes this device's sync
 /// connection; automatic subscriptions and retries must not call it.

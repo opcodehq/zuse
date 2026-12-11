@@ -159,6 +159,7 @@ impl Drop for VoiceCall {
 }
 
 struct RunHandle {
+    external_grant: Option<String>,
     voice: Option<zuse_providers::codex::realtime::RealtimeHandle>,
     voice_active: Arc<VoiceActivity>,
     run_id: String,
@@ -404,6 +405,7 @@ struct Inner {
     execution_observer: OnceLock<crate::execution_progress::Observer>,
     turn_stall_fallback: OnceLock<std::time::Duration>,
     zappers: OnceLock<crate::zappers::Zappers>,
+    mcp_access: OnceLock<crate::rpc::mcp_access::Access>,
     /// Text to put before a chat's next prompt (outside activity kept as
     /// context by [`crate::ChatRuntime::deliver`]); taken once it is handed
     /// to a run.
@@ -635,6 +637,7 @@ impl SessionsEngine {
                 execution_observer: OnceLock::new(),
                 turn_stall_fallback: OnceLock::new(),
                 zappers: OnceLock::new(),
+                mcp_access: OnceLock::new(),
                 prompt_context: OnceLock::new(),
                 cloud_computers: std::sync::atomic::AtomicBool::new(false),
                 machine_setup: std::sync::atomic::AtomicBool::new(false),
@@ -662,6 +665,10 @@ impl SessionsEngine {
                 }
             }
         }
+    }
+
+    pub(crate) fn set_mcp_access(&self, access: crate::rpc::mcp_access::Access) {
+        let _ = self.inner.mcp_access.set(access.without_tools());
     }
 
     pub(crate) fn set_prompt_context(&self, context: PromptContext) {
@@ -1199,6 +1206,19 @@ impl SessionsEngine {
         lock(&self.inner.last_requests).get(chat_id).cloned()
     }
 
+    pub(crate) fn external_run_posture(
+        &self,
+        chat_id: &str,
+    ) -> Option<(String, zuse_protocol::SandboxLevel, bool)> {
+        let runs = lock(&self.inner.runs);
+        let run = runs.get(chat_id)?;
+        Some((
+            run.external_grant.clone()?,
+            run.runtime_config.request.sandbox,
+            run.runtime_config.request.auto_approve,
+        ))
+    }
+
     /// Bounded journal tail reads for persisted automation run cursors.
     pub(crate) fn journal_cursor(&self, chat_id: &str) -> Result<u64, EngineError> {
         Ok(self
@@ -1546,6 +1566,19 @@ impl SessionsEngine {
         let scratch_root = self.chat_scratch_root();
         request.cwd = crate::repos::resolve_chat_cwd(&request.cwd, &scratch_root)
             .map_err(EngineError::Other)?;
+        if let Some(access) = self.inner.mcp_access.get() {
+            access
+                .check_run(
+                    chat_id,
+                    &request,
+                    self.inner
+                        .doc_host()
+                        .and_then(|host| host.workspace_host())
+                        .as_ref(),
+                    &self.inner.device_id,
+                )
+                .map_err(|error| EngineError::Other(error.to_string()))?;
+        }
         if let Some(stamp) = self.inner.request_stamp.get() {
             stamp(chat_id, harness_id, &mut request);
         }
@@ -1900,6 +1933,11 @@ impl SessionsEngine {
         lock(&self.inner.runs).insert(
             chat_id.to_string(),
             RunHandle {
+                external_grant: self
+                    .inner
+                    .mcp_access
+                    .get()
+                    .and_then(|access| access.bound_grant(chat_id).ok().flatten()),
                 voice: (harness_id == HarnessId::Codex).then_some(voice_handle),
                 voice_active: voice_active.clone(),
                 run_id: run_id.clone(),
@@ -3307,6 +3345,12 @@ impl Inner {
             ]
             .into_iter()
             .chain(
+                self.mcp_access
+                    .get()
+                    .and_then(|access| access.session_token(chat_id))
+                    .map(|token| ("ZUSE_EXTERNAL_MCP_TOKEN".to_owned(), token)),
+            )
+            .chain(
                 self.cloud_computers
                     .load(std::sync::atomic::Ordering::Acquire)
                     .then(|| ("ZUSE_CLOUD_COMPUTERS".to_owned(), "1".to_owned())),
@@ -3553,6 +3597,9 @@ impl Inner {
         let mut runs = lock(&self.runs);
         if runs.get(chat_id).is_some_and(|h| h.run_id == run_id) {
             runs.remove(chat_id);
+            if let Some(access) = self.mcp_access.get() {
+                access.retire_session(chat_id);
+            }
         }
         lock(&self.usage_resume).stopped_runs.remove(run_id);
     }

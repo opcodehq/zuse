@@ -279,6 +279,21 @@ fn passive_attachment(spec: Method, params: &Value) -> Method {
         spec
     }
 }
+/// A delegated call is served like the call it carries, on its target.
+fn delegated(spec: Method, params: &Value) -> Method {
+    let inner = request(params["method"].as_str().unwrap_or(""), &params["params"]);
+    Method {
+        reply: if inner.reply.is_stream() {
+            Reply::Stream
+        } else {
+            Reply::Unary
+        },
+        admission: inner.admission,
+        deadline: inner.deadline,
+        activity: inner.activity,
+        ..spec
+    }
+}
 fn mutation(spec: Method, params: &Value) -> Method {
     match params["op"].as_str() {
         // Archiving waits for the host's checkpoint and checkout cleanup.
@@ -467,6 +482,10 @@ pub const METHODS: &[Method] = &[
     m(WATCH_SESSIONS).stream().read(),
     m(WATCH_SPACES).stream().read(),
     m(MUTATE).guest_blocked().by_params(mutation),
+    m(DELEGATED_MCP_REQUEST)
+        .device()
+        .guest_blocked()
+        .by_params(delegated),
     m(LOCAL_DEVICE).read(),
     m(ENGINE_INFO),
     m(ENGINE_READY),

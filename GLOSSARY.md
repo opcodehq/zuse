@@ -14,6 +14,8 @@
 
 **Durable command**: An accepted request whose identity and outcome can be recovered after a connection loss or restart.
 
+**External connection**: An app's revocable access to selected projects on the computer it connects to and on the account's other computers. Reading conversations and running work are separate permissions.
+
 **Live list**: One of a computer's lists (chats, projects, running work) held in memory on a phone and kept current by a single watch that carries only changes.
 
 **Chat window**: The newest stretch of a conversation that a viewer has loaded. It grows backwards as the reader scrolls up; the computer keeps the whole conversation.
