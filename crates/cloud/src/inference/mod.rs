@@ -255,6 +255,16 @@ impl Inference {
     }
 }
 
+async fn workspace_allowed_models(store: &Store, owner: &str) -> Result<Vec<String>, ApiError> {
+    let Some(org) = owner.strip_prefix("organization:") else {
+        return Ok(vec![]);
+    };
+    let policy = crate::routes::workspace_model_controls::policy(&store.pool, org).await?;
+    Ok(serde_json::from_value(policy["allowedModels"].clone()).unwrap_or_default())
+}
+fn managed_model_allowed(allowed: &[String], model: &str) -> bool {
+    allowed.is_empty() || allowed.iter().any(|id| id == model)
+}
 pub async fn models(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -266,7 +276,13 @@ pub async fn models(
     if inference.authorize(&access.owner_id).is_err() {
         return Ok(Json(json!({"data":[]})));
     }
-    Ok(Json(json!({"data": inference.models, "object":"list"})))
+    let allowed = workspace_allowed_models(&state.store, &access.owner_id).await?;
+    let models: Vec<_> = inference
+        .models
+        .iter()
+        .filter(|model| managed_model_allowed(&allowed, &model.id))
+        .collect();
+    Ok(Json(json!({"data": models, "object":"list"})))
 }
 pub async fn responses(
     State(state): State<AppState>,
@@ -279,6 +295,15 @@ pub async fn responses(
         .inference
         .clone()
         .ok_or_else(|| ApiError::unavailable("managed_inference_disabled"))?;
+    let allowed = workspace_allowed_models(&state.store, &access.owner_id).await?;
+    if let Some(model) = body["model"].as_str() {
+        if !managed_model_allowed(&allowed, model) {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "workspace_model_not_allowed",
+            ));
+        }
+    }
     let id =
         header(&headers, "x-zuse-request-id")?.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let chat = header(&headers, "x-zuse-chat-id")?.unwrap_or_else(|| id.clone());
@@ -340,7 +365,11 @@ fn header(headers: &HeaderMap, name: &str) -> Result<Option<String>, ApiError> {
         .transpose()
 }
 impl Store {
-    pub fn with_inference(mut self, inference: Inference) -> Self {
+    pub(super) fn inference_pool(&self) -> &sqlx::PgPool {
+        self.inference_writer.as_ref().unwrap_or(&self.pool)
+    }
+    pub fn with_inference(mut self, inference: Inference, writer: sqlx::PgPool) -> Self {
+        self.inference_writer = Some(writer);
         self.inference = Some(Arc::new(inference));
         self
     }

@@ -276,6 +276,8 @@ SELECT kind||':'||resource_id||':'||payload::text FROM zuse_rust_account_event_o
                 'decide',has_column_privilege(current_user,'api_bridge_requests','decision','UPDATE'),
                 'syncedFolder',has_column_privilege(current_user,'api_bridge_attachments','synced_cwd','UPDATE'));""")[-1]
             self.assertEqual(rights, {"editCommand": False, "decide": True, "syncedFolder": True})
+            inference = database.execute(url, "SELECT json_build_object('read',has_table_privilege(current_user,'zuse_inference_requests','SELECT'),'insert',has_table_privilege(current_user,'zuse_inference_requests','INSERT'),'update',has_table_privilege(current_user,'zuse_inference_requests','UPDATE'));")[-1]
+            self.assertEqual(inference, {"read": True, "insert": True, "update": True})
         key = json.loads(provision.signing_key())
         self.assertEqual(key["crv"], "Ed25519")
         self.assertEqual(len(key["d"]), 43)

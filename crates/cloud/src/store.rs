@@ -4,6 +4,7 @@ use sqlx::{PgPool, Row};
 
 #[derive(Clone)]
 pub struct Store {
+    pub(crate) inference_writer: Option<PgPool>,
     pub(crate) inference: Option<std::sync::Arc<crate::inference::Inference>>,
     pub account_deletions: Option<std::sync::Arc<crate::account_deletion::AccountDeletions>>,
     pub(crate) workspace_writer: Option<PgPool>,
@@ -351,6 +352,7 @@ impl Store {
             provider_connections: None,
             pool,
             billing: None,
+            inference_writer: None,
             inference: None,
             images: None,
             projects: None,

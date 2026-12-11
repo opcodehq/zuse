@@ -350,6 +350,31 @@ fn duplicate_models_and_invalid_prices_fail_closed() {
     assert!(header(&headers, "x-zuse-request-id").is_err());
 }
 
+struct PolicyMember;
+#[async_trait::async_trait]
+impl crate::auth::Identity for PolicyMember {
+    async fn verify(&self, _: &str) -> Result<crate::auth::Principal, ApiError> {
+        Ok(crate::auth::Principal {
+            account_id: "account".into(),
+        })
+    }
+    async fn membership(
+        &self,
+        actor: &str,
+        org: &str,
+    ) -> Result<crate::auth::Membership, ApiError> {
+        Ok(crate::auth::Membership {
+            id: "member".into(),
+            user_id: actor.into(),
+            organization_id: org.into(),
+            status: "active".into(),
+            role: crate::auth::MembershipRole {
+                slug: "member".into(),
+            },
+        })
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn postgres_execution_fence_limits_and_unadmitted_recovery() {
@@ -375,7 +400,84 @@ async fn postgres_execution_fence_limits_and_unadmitted_recovery() {
         .execute(&pool)
         .await
         .unwrap();
-    let store = Store::from_pool(pool.clone());
+    let read_only = sqlx::postgres::PgPoolOptions::new()
+        .after_connect(|connection, _| {
+            Box::pin(async move {
+                sqlx::query("SET default_transaction_read_only=on")
+                    .execute(connection)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect(scoped.as_str())
+        .await
+        .unwrap();
+    let store = Store::from_pool(read_only).with_inference(
+        Inference::new(
+            "fixture-key".into(),
+            vec![model()],
+            ["account".into(), "organization:team".into()].into(),
+        )
+        .unwrap(),
+        pool.clone(),
+    );
+    // Enforce workspace policy on both discovery and dispatch, before a hold exists.
+    sqlx::raw_sql("CREATE TABLE zuse_workspace_model_policy(organization_id text PRIMARY KEY, revision bigint, allow_personal_keys boolean, allowed_models jsonb); INSERT INTO zuse_workspace_model_policy VALUES('team',1,true,'[\"other/model\"]')").execute(&pool).await.unwrap();
+    let state = AppState {
+        store: store.clone(),
+        identity: Arc::new(PolicyMember),
+        organizations_enabled: true,
+        organization_ids: Arc::new(vec!["team".into()]),
+        runtime: None,
+        gateway: Arc::new(crate::gateway::Hub::default()),
+    };
+    let mut headers = HeaderMap::new();
+    headers.insert("authorization", "Bearer fixture".parse().unwrap());
+    let catalog = workspace_models(State(state.clone()), Path("team".into()), headers.clone())
+        .await
+        .unwrap();
+    assert!(catalog.0["data"].as_array().unwrap().is_empty());
+    let denied = workspace_responses(
+        State(state.clone()),
+        Path("team".into()),
+        headers.clone(),
+        Json(body()),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(denied.code, "workspace_model_not_allowed");
+    let reservations: i64 = sqlx::query_scalar("SELECT count(*) FROM zuse_inference_requests")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(reservations, 0);
+    assert_eq!(
+        models(State(state.clone()), headers.clone())
+            .await
+            .unwrap()
+            .0["data"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    for allowed in [json!(["fixture/model"]), json!([])] {
+        sqlx::query("UPDATE zuse_workspace_model_policy SET allowed_models=$1")
+            .bind(allowed)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            workspace_models(State(state.clone()), Path("team".into()), headers.clone())
+                .await
+                .unwrap()
+                .0["data"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
     let ledger = ledger::Database(store.clone());
     // Billing is disabled: admission must leave a recoverable execution fence,
     // and a duplicate must never start a second reservation attempt.
@@ -565,4 +667,12 @@ async fn postgres_execution_fence_limits_and_unadmitted_recovery() {
         .execute(&admin)
         .await
         .unwrap();
+}
+
+#[test]
+fn managed_workspace_allowlist_is_exact_and_empty_is_unrestricted() {
+    assert!(managed_model_allowed(&[], "fixture/model"));
+    let allowed = vec!["fixture/model".into()];
+    assert!(managed_model_allowed(&allowed, "fixture/model"));
+    assert!(!managed_model_allowed(&allowed, "other/model"));
 }

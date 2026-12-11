@@ -89,7 +89,7 @@ impl NativeHarness {
             // Credits are spent only on a model the user picked.
             None => inventory
                 .iter()
-                .find(|model| !model.id.starts_with("managed/")),
+                .find(|model| !model.id.starts_with("managed/") && !model.id.starts_with("local/claude/")),
         }
         .ok_or_else(|| {
             if request.model.is_none() && !inventory.is_empty() {
@@ -161,6 +161,7 @@ impl Harness for NativeHarness {
             source: "live",
             models: models
                 .into_iter()
+                .filter(|model| !model.id.starts_with("local/claude/"))
                 .map(|model| Model {
                     id: model.id,
                     label: model.label,

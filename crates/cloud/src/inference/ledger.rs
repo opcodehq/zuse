@@ -49,7 +49,7 @@ impl Ledger for Database {
             estimate,
         } = admission;
         // The unique insert is the execution fence; billing idempotency alone is insufficient.
-        let mut tx = self.0.pool.begin().await?;
+        let mut tx = self.0.inference_pool().begin().await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 66))")
             .bind(owner)
             .execute(&mut *tx)
@@ -120,7 +120,7 @@ impl Ledger for Database {
         // Recording usage and selecting its settlement outcome commit together.
         let state: Option<String> = sqlx::query_scalar(
             "UPDATE zuse_inference_requests SET state=CASE WHEN $5<=estimate_micros THEN 'settling' ELSE 'reconciliation' END,input_tokens=$3,output_tokens=$4,actual_micros=$5 WHERE account_id=$1 AND request_id=$2 AND state=ANY($7) AND (actual_micros IS NULL OR (input_tokens=$3 AND output_tokens=$4 AND actual_micros=$5)) AND ($5>estimate_micros OR created_at>$6) RETURNING state"
-        ).bind(owner).bind(id).bind(input).bind(output).bind(usage.charge_micros).bind(now() - lifecycle::HOLD_MS).bind(State::Settling.predecessor_names()).fetch_optional(&self.0.pool).await?;
+        ).bind(owner).bind(id).bind(input).bind(output).bind(usage.charge_micros).bind(now() - lifecycle::HOLD_MS).bind(State::Settling.predecessor_names()).fetch_optional(self.0.inference_pool()).await?;
         match state.as_deref().and_then(State::parse) {
             Some(State::Settling) => self.settle(owner, id, Some(usage.charge_micros)).await,
             Some(_) => Err(ApiError::unavailable("inference_usage_exceeds_reservation")),
@@ -128,7 +128,7 @@ impl Ledger for Database {
         }
     }
     async fn upstream_id(&self, owner: &str, id: &str, upstream: &str) -> Result<(), ApiError> {
-        sqlx::query("UPDATE zuse_inference_requests SET upstream_request_id=$3 WHERE account_id=$1 AND request_id=$2").bind(owner).bind(id).bind(upstream).execute(&self.0.pool).await?;
+        sqlx::query("UPDATE zuse_inference_requests SET upstream_request_id=$3 WHERE account_id=$1 AND request_id=$2").bind(owner).bind(id).bind(upstream).execute(self.0.inference_pool()).await?;
         Ok(())
     }
 }
@@ -138,7 +138,7 @@ impl Database {
     /// means the request is elsewhere in its lifecycle.
     async fn advance(&self, owner: &str, id: &str, to: State) -> Result<bool, ApiError> {
         let updated = sqlx::query("UPDATE zuse_inference_requests SET state=$3 WHERE account_id=$1 AND request_id=$2 AND state=ANY($4)")
-            .bind(owner).bind(id).bind(to.as_str()).bind(to.predecessor_names()).execute(&self.0.pool).await?;
+            .bind(owner).bind(id).bind(to.as_str()).bind(to.predecessor_names()).execute(self.0.inference_pool()).await?;
         Ok(updated.rows_affected() == 1)
     }
     async fn record(&self, owner: &str, id: &str, to: State) -> Result<(), ApiError> {
@@ -182,7 +182,7 @@ impl Database {
     /// returning. Only the winner of this transition may dispatch upstream.
     pub(super) async fn dispatch(&self, owner: &str, id: &str) -> Result<(), ApiError> {
         let updated = sqlx::query("UPDATE zuse_inference_requests SET state=$3 WHERE account_id=$1 AND request_id=$2 AND state=ANY($4) AND created_at>$5")
-            .bind(owner).bind(id).bind(State::Dispatching.as_str()).bind(State::Dispatching.predecessor_names()).bind(now() - lifecycle::HOLD_MS).execute(&self.0.pool).await?;
+            .bind(owner).bind(id).bind(State::Dispatching.as_str()).bind(State::Dispatching.predecessor_names()).bind(now() - lifecycle::HOLD_MS).execute(self.0.inference_pool()).await?;
         if updated.rows_affected() != 1 {
             return Err(ApiError::conflict("inference_admission_retired"));
         }
@@ -195,7 +195,7 @@ impl Store {
     /// Each replica claims distinct rows, so recovery never runs twice at once.
     pub async fn reconcile_inference(&self) -> Result<(), ApiError> {
         let rows: Vec<(String, String, String, Option<i64>, i64, i64)> = sqlx::query_as("UPDATE zuse_inference_requests r SET next_attempt_at=$3 FROM (SELECT account_id,request_id FROM zuse_inference_requests WHERE state NOT IN ('settled','released') AND created_at<$1 AND next_attempt_at<=$2 ORDER BY next_attempt_at,created_at LIMIT 100 FOR UPDATE SKIP LOCKED) due WHERE r.account_id=due.account_id AND r.request_id=due.request_id RETURNING r.account_id,r.request_id,r.state,r.actual_micros,r.estimate_micros,r.created_at")
-            .bind(now() - lifecycle::RECOVERY_GRACE_MS).bind(now()).bind(now() + 60_000).fetch_all(&self.pool).await?;
+            .bind(now() - lifecycle::RECOVERY_GRACE_MS).bind(now()).bind(now() + 60_000).fetch_all(self.inference_pool()).await?;
         let ledger = Database(self.clone());
         for (owner, id, state, actual, estimate, created) in rows {
             let Some(state) = State::parse(&state).filter(|s| !s.is_final()) else {

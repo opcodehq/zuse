@@ -726,7 +726,10 @@ impl EngineCore {
                 .map(|models| {
                     models
                         .with_local(agent_accounts.clone(), Arc::downgrade(&registry))
-                        .with_managed(account.clone())
+                        .with_managed(
+                            account.clone(),
+                            profile.membership_id().map(|_| profile.org_id().to_owned()),
+                        )
                 })
                 .map_err(|error| EngineError::Other(error.to_string()))?;
         boot.mark("managed_harness_models");

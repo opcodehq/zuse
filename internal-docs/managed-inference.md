@@ -112,14 +112,14 @@ calls.
 
 ## Who pays
 
-Credits inference is billed to the workspace selected in the app. In a team
+Credits inference is billed to the chat's execution workspace. In a team
 workspace the app calls `/v1/workspaces/{organization}/inference/models` and
 `/responses`; the cloud verifies membership and charges the organization's
 pooled credits, and the workspace's allowed-models policy applies to credit
 models as to any other. In the personal workspace it calls `/v1/inference/...`
 and charges the user's own credits. A user's own Claude Code, Codex and Grok
-logins stay personal in either workspace. Switching workspace mid-turn fails the
-request rather than billing a different account.
+logins stay personal in either workspace. Retained turns keep their original
+billing workspace, including personal scope, when the foreground workspace changes.
 
 ## Execution and accounting
 

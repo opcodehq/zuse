@@ -305,7 +305,8 @@ async fn managed_wire_forwards_tools_and_never_automatically_retries() {
                 assert_eq!(body["tools"][0]["name"],"read_file");
                 assert_eq!(body["tools"][0]["parameters"]["required"],json!(["path"]));
                 let attempt=count.fetch_add(1,Ordering::SeqCst);
-                if attempt > 0 { return (axum::http::StatusCode::SERVICE_UNAVAILABLE,[("content-type","text/event-stream")],String::new()); }
+                if attempt == 1 { return (axum::http::StatusCode::SERVICE_UNAVAILABLE,[("content-type","text/event-stream")],String::new()); }
+                if attempt == 2 { return (axum::http::StatusCode::UNAUTHORIZED,[("content-type","text/event-stream")],String::new()); }
                 let event=json!({"type":"response.completed","response":{"status":"completed","output":[{"type":"function_call","id":"fc_1","call_id":"call_1","name":"read_file","arguments":"{\"path\":\"README.md\"}"}],"usage":{"input_tokens":10,"output_tokens":5}}});
                 (axum::http::StatusCode::OK,[("content-type","text/event-stream")],format!("data: {event}\n\n"))
             }
@@ -336,7 +337,7 @@ async fn managed_wire_forwards_tools_and_never_automatically_retries() {
         models
             .transport
             .managed
-            .set(crate::harness_managed::ManagedModels::new(account, origin).unwrap())
+            .set(crate::harness_managed::ManagedModels::new(account, origin, None).unwrap())
             .is_ok()
     );
     let mut request = input(
@@ -356,8 +357,12 @@ async fn managed_wire_forwards_tools_and_never_automatically_retries() {
     let output = models.request(request.clone()).await.unwrap();
     assert_eq!(output.calls.len(), 1);
     assert_eq!(output.calls[0].name, "read_file");
-    assert!(models.request(request).await.is_err());
+    assert!(models.request(request.clone()).await.is_err());
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(models.request(request.clone()).await.is_err());
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert!(models.request(request).await.is_ok());
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
     models.shutdown().await;
     server.abort();
 }

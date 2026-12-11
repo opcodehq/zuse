@@ -6615,10 +6615,13 @@ pub fn offered_harnesses(list: &[HarnessDescriptor]) -> Vec<HarnessDescriptor> {
 pub(crate) const RUN_THROUGH_ZUSE: [HarnessId; 2] = [HarnessId::Codex, HarnessId::Grok];
 
 fn offered_harnesses_impl(list: &[HarnessDescriptor], allow_mock: bool) -> Vec<HarnessDescriptor> {
+    let replacement = list.iter().any(|d| {
+        d.id == HarnessId::Zuse && d.installed && zuse_engine::registry::descriptor_enabled(d)
+    });
     visible_harnesses_impl(list, allow_mock)
         .into_iter()
         .filter(|d| {
-            !RUN_THROUGH_ZUSE.contains(&d.id)
+            (!replacement || !RUN_THROUGH_ZUSE.contains(&d.id))
                 && d.installed
                 // An agent that only runs signed in, without a login (or a
                 // key standing in for one), would only fail at send.
@@ -7059,6 +7062,25 @@ impl Render for Pickers {
 mod tests {
     use super::*;
     use zuse_protocol::Model;
+
+    #[test]
+    fn target_catalog_keeps_agents_without_a_runnable_replacement() {
+        let agents = vec![
+            descriptor(HarnessId::Codex, "Codex"),
+            descriptor(HarnessId::Grok, "Grok"),
+        ];
+        assert_eq!(offered_harnesses_impl(&agents, false).len(), 2);
+        let mut catalog = agents;
+        catalog.push(descriptor(HarnessId::Zuse, "Zuse"));
+        let offered = offered_harnesses_impl(&catalog, false);
+        assert_eq!(offered.len(), 1);
+        assert_eq!(offered[0].id, HarnessId::Zuse);
+        catalog[2].enabled = Some(false);
+        assert_eq!(offered_harnesses_impl(&catalog, false).len(), 2);
+        catalog[2].enabled = Some(true);
+        catalog[2].installed = false;
+        assert_eq!(offered_harnesses_impl(&catalog, false).len(), 2);
+    }
 
     pub(super) fn bare_model(id: &str, label: &str) -> Model {
         Model {

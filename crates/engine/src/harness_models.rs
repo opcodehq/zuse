@@ -310,10 +310,15 @@ impl HarnessModels {
             .set(crate::harness_local::LocalModels::new(accounts, registry));
         self
     }
-    pub(crate) fn with_managed(self, account: crate::account::Account) -> Self {
+    pub(crate) fn with_managed(
+        self,
+        account: crate::account::Account,
+        workspace: Option<String>,
+    ) -> Self {
         match crate::harness_managed::ManagedModels::new(
             account,
             crate::cloud::configured_api_origin(),
+            workspace,
         ) {
             Ok(managed) => {
                 let _ = self.transport.managed.set(managed);
@@ -352,8 +357,6 @@ impl HarnessModels {
                 let managed = prefer_sign_ins(managed.models(force).await, &local);
                 local.extend(managed);
             }
-            // Claude runs through Claude Code on the user's own login.
-            local.retain(|model| !model.id.starts_with("local/claude/"));
             let rows = self.transport.sync().await?;
             let candidates = rows.iter().filter(|c| c.authorized).collect::<Vec<_>>();
             if candidates.is_empty() {

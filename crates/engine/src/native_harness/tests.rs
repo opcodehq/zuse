@@ -850,3 +850,37 @@ async fn credit_billed_models_are_never_picked_automatically() {
         "managed/glm"
     );
 }
+
+#[tokio::test]
+async fn legacy_models_resolve_for_existing_turns_but_are_hidden_from_the_catalog() {
+    let root = tempfile::tempdir().unwrap();
+    let harness = NativeHarness {
+        models: Arc::new(Inventory(vec![
+            "local/claude/fixture",
+            "local/codex/fixture",
+        ])),
+        ..harness(root.path(), ModelFixture::new(vec![]))
+    };
+    let mut request = request(root.path());
+    request.model = Some("local/claude/fixture".into());
+    assert_eq!(
+        harness
+            .options(&request, &CancellationToken::new())
+            .await
+            .unwrap()
+            .model,
+        "local/claude/fixture"
+    );
+    request.model = None;
+    assert_eq!(
+        harness
+            .options(&request, &CancellationToken::new())
+            .await
+            .unwrap()
+            .model,
+        "local/codex/fixture"
+    );
+    let catalog = harness.model_catalog(false).await.unwrap();
+    assert_eq!(catalog.models.len(), 1);
+    assert_eq!(catalog.models[0].id, "local/codex/fixture");
+}

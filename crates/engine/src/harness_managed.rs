@@ -28,11 +28,12 @@ struct Cached {
 pub(crate) struct ManagedModels {
     account: Account,
     origin: String,
+    workspace: Option<String>,
     http: reqwest::Client,
     cached: Mutex<Option<Cached>>,
 }
 impl ManagedModels {
-    pub fn new(account: Account, origin: String) -> Result<Self, Error> {
+    pub fn new(account: Account, origin: String, workspace: Option<String>) -> Result<Self, Error> {
         let url = reqwest::Url::parse(&origin)
             .map_err(|_| Error::paused("Invalid managed inference origin."))?;
         let loopback = url.host_str().is_some_and(|host| {
@@ -53,6 +54,7 @@ impl ManagedModels {
         }
         Ok(Self {
             account,
+            workspace,
             origin: origin.trim_end_matches('/').into(),
             http: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
@@ -62,8 +64,7 @@ impl ManagedModels {
             cached: Mutex::new(None),
         })
     }
-    /// Inference is billed to the workspace selected in the app: a team
-    /// workspace's pooled credits, else the user's own.
+    /// Billing follows the retained execution profile, including personal scope.
     fn endpoint(&self, operation: &str) -> Result<String, Error> {
         let mut url = reqwest::Url::parse(&self.origin).map_err(|_| Error::AccountsUnavailable)?;
         {
@@ -71,7 +72,7 @@ impl ManagedModels {
                 .path_segments_mut()
                 .map_err(|_| Error::AccountsUnavailable)?;
             path.clear().push("v1");
-            if let Some(workspace) = self.account.selected_workspace() {
+            if let Some(workspace) = self.workspace.clone() {
                 path.push("workspaces").push(&workspace);
             }
             path.push("inference").push(operation);
@@ -92,7 +93,7 @@ impl ManagedModels {
         if !force
             && let Some(cached) = cached.as_ref()
             && cached.subject == credential.subject
-            && cached.workspace == self.account.selected_workspace()
+            && cached.workspace == self.workspace.clone()
             && cached.at.elapsed() < Duration::from_secs(60)
         {
             return Ok(cached.models.clone());
@@ -136,7 +137,7 @@ impl ManagedModels {
         let models = tokio::select! { biased; _=session.cancelled()=>return Err(Error::Interrupted), result=request=>result? };
         *cached = Some(Cached {
             subject: credential.subject,
-            workspace: self.account.selected_workspace(),
+            workspace: self.workspace.clone(),
             at: Instant::now(),
             models: models.clone(),
         });
@@ -206,9 +207,8 @@ impl ManagedModels {
         Ok((
             slug.into(),
             Credential {
-                // A workspace switch mid-turn fails the request instead of
-                // billing a different account.
-                connection_id: match self.account.selected_workspace() {
+                // Broker affinity is scoped to the retained execution profile.
+                connection_id: match self.workspace.clone() {
                     Some(workspace) => format!("managed/{}/{workspace}", credential.subject),
                     None => format!("managed/{}", credential.subject),
                 },
@@ -242,12 +242,14 @@ impl ManagedModels {
             },
         );
         let result = tokio::select! { biased; _=session.cancelled()=>Err(Error::Interrupted), result=request=>result };
+        // Authentication is refreshed by Account on the next explicit request.
+        // Do not persist broker health for managed credentials.
         // A gateway failure can follow an admitted billable request. Surface it
         // without the subscription broker's automatic generation retry.
         result.map_err(|error| match error {
-            Error::Model { code, status } => Error::Model {
+            Error::Model { code, .. } => Error::Model {
                 code: format!("managed_inference_{code}"),
-                status: status.filter(|s| *s == 401),
+                status: None,
             },
             error => error,
         })
@@ -291,7 +293,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let account = Account::fixture_signed_in(directory.path(), origin.clone(), "user-fixture")
             .for_workspace("org-1".into(), "membership-1".into());
-        let managed = ManagedModels::new(account, origin.clone()).unwrap();
+        let managed = ManagedModels::new(account, origin.clone(), Some("org-1".into())).unwrap();
         assert_eq!(managed.models(false).await[0].id, "managed/fixture/model");
         let (_, credential) = managed.credential("managed/fixture/model").await.unwrap();
         assert_eq!(
@@ -320,7 +322,14 @@ mod tests {
         });
         let directory = tempfile::tempdir().unwrap();
         let account = Account::fixture_signed_in(directory.path(), origin.clone(), "user-fixture");
-        let managed = ManagedModels::new(account.clone(), origin).unwrap();
+        let managed = ManagedModels::new(account.clone(), origin.clone(), None).unwrap();
+        account
+            .publish_workspace_membership("user-fixture", "org-later", "member-later")
+            .unwrap();
+        assert_eq!(
+            managed.endpoint("responses").unwrap(),
+            format!("{origin}/v1/inference/responses")
+        );
         let models = managed.models(false).await;
         assert_eq!(models[0].id, "managed/fixture/model");
         assert_eq!(
@@ -360,7 +369,7 @@ mod tests {
             "https://example.test/path",
             "https://example.test?key=fixture",
         ] {
-            assert!(ManagedModels::new(account.clone(), origin.into()).is_err());
+            assert!(ManagedModels::new(account.clone(), origin.into(), None).is_err());
         }
     }
 

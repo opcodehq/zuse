@@ -4499,6 +4499,7 @@ mod http_compression_and_etag_tests {
             devices: None,
             plugins: None,
             provider_connections: None,
+            inference_writer: None,
             inference: None,
             images: None,
             github: None,

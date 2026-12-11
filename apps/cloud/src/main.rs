@@ -2013,7 +2013,7 @@ async fn main() -> Result<()> {
                 store = store.with_billing_control(billing);
             }
             if let Some(inference) = zuse_cloud::inference::Inference::from_env()? {
-                store = store.with_inference(inference);
+                store = store.with_inference(inference, db.pool.clone());
                 let maintenance = store.clone();
                 tokio::spawn(async move {
                     let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
