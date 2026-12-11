@@ -15,6 +15,8 @@ pub struct Store {
     pub(crate) computers: Option<std::sync::Arc<crate::computers::ComputerControl>>,
     pub devices: Option<std::sync::Arc<crate::devices::Authority>>,
     pub(crate) plugins: Option<std::sync::Arc<crate::plugins::PluginControl>>,
+    /// Set only when [`crate::phones::FLAG`] is on.
+    pub(crate) phones: Option<std::sync::Arc<crate::phones::Phones>>,
     /// Set only when [`crate::provider_connections::FLAG`] is on.
     pub(crate) provider_connections:
         Option<std::sync::Arc<crate::provider_connections::ProviderConnections>>,
@@ -348,6 +350,7 @@ impl Store {
             devices: None,
             plugins: None,
             provider_connections: None,
+            phones: None,
             pool,
             billing: None,
             images: None,
@@ -827,6 +830,13 @@ impl Workspace {
 }
 
 impl Store {
+    pub fn with_phones(mut self, phones: Option<crate::phones::Phones>) -> Self {
+        self.phones = phones.map(std::sync::Arc::new);
+        self
+    }
+    pub fn phones(&self) -> Option<std::sync::Arc<crate::phones::Phones>> {
+        self.phones.clone()
+    }
     pub fn with_provider_connections(
         mut self,
         connections: Option<crate::provider_connections::ProviderConnections>,

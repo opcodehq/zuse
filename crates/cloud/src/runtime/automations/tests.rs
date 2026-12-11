@@ -746,7 +746,7 @@ async fn computer_publishes_zapper_copies_that_people_read_while_it_sleeps() {
     use zuse_protocol::zappers::{Zapper, ZapperFile, ZapperSnapshot};
     let f = Fixture::new().await;
     sqlx::raw_sql(include_str!(
-        "../../../migrations/0088_zapper_snapshots.sql"
+        "../../../migrations/0090_zapper_snapshots.sql"
     ))
     .execute(&f.control.pool)
     .await
@@ -885,8 +885,8 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
     let objects = Arc::new(MemoryObjects::default());
     let f = Fixture::build(Some(objects.clone())).await;
     for migration in [
-        include_str!("../../../migrations/0087_drive.sql"),
-        include_str!("../../../migrations/0089_zapper_drive.sql"),
+        include_str!("../../../migrations/0089_drive.sql"),
+        include_str!("../../../migrations/0091_zapper_drive.sql"),
     ] {
         sqlx::raw_sql(migration)
             .execute(&f.control.pool)
@@ -1128,7 +1128,7 @@ async fn zapper_threads_link_to_their_coordinator_and_queue_one_report_per_turn(
         .execute(&f.control.pool)
         .await
         .unwrap();
-    sqlx::raw_sql(include_str!("../../../migrations/0090_zapper_threads.sql"))
+    sqlx::raw_sql(include_str!("../../../migrations/0092_zapper_threads.sql"))
         .execute(&f.control.pool)
         .await
         .unwrap();

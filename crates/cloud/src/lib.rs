@@ -44,6 +44,7 @@ pub mod certification;
 pub mod objects;
 pub mod transcript;
 
+pub mod phones;
 pub mod projects;
 pub mod provider_connections;
 

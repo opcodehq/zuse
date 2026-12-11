@@ -61,25 +61,30 @@ function ComputerHost(props: { children: JSX.Element }) {
     if (frame?.contentWindow && ready.has(computer)) frame.contentWindow.postMessage({ type: "zuse.computer.action", frame: computer, action }, location.origin);
     else pending.set(computer, [...(pending.get(computer) ?? []), action]);
   };
-  createEffect(() => computers().map(computer => ({ id: computer.id, expires: computer.snapshot?.undoExpires ?? 0 })), values => {
-    const expires = Math.max(0, ...values.map(value => value.expires));
-    for (const value of values) frames.get(value.id)?.contentWindow?.postMessage({ type: "zuse.computer.undo-window", frame: value.id, expires }, location.origin);
+  const latestUndo = () => [...computers()].sort((a, b) => (b.snapshot?.undoToken ?? 0) - (a.snapshot?.undoToken ?? 0))[0];
+  createEffect(() => computers().map(computer => ({ id: computer.id, token: computer.snapshot?.undoToken ?? 0 })), values => {
+    const token = Math.max(0, ...values.map(value => value.token));
+    for (const value of values) frames.get(value.id)?.contentWindow?.postMessage({ type: "zuse.computer.undo-window", frame: value.id, token }, location.origin);
   });
+  // A computer frame opens the Undo window but shows no toast. This toast owns the window: closing it ends the Undo.
   let remoteUndoToast: number | undefined;
-  let remoteUndoTimer: ReturnType<typeof setTimeout> | undefined;
+  let remoteUndoValue = "";
   createEffect(() => {
-    const latest = [...computers()].sort((a, b) => (b.snapshot?.undoExpires ?? 0) - (a.snapshot?.undoExpires ?? 0))[0];
-    return latest ? `${latest.id}\n${latest.snapshot?.undoExpires ?? 0}` : "";
+    const latest = latestUndo();
+    return latest ? `${latest.id}\n${latest.snapshot?.undoToken ?? 0}` : "";
   }, value => {
-    clearTimeout(remoteUndoTimer);
+    // Every snapshot re-runs this effect. Only a new Undo window may replace the toast, or its countdown would restart and its close would end the window.
+    if (value === remoteUndoValue) return;
+    remoteUndoValue = value;
     if (remoteUndoToast !== undefined) dismissToast(remoteUndoToast);
-    const [id, expires] = value.split("\n");
-    if (!id || id === "primary" || Number(expires) <= Date.now()) return;
-    const remaining = Number(expires) - Date.now();
-    remoteUndoToast = toast("Thread updated", "default", { label: "Undo", run: () => send(id, { kind: "undo", expires: Number(expires) }) }, remaining);
-    remoteUndoTimer = setTimeout(() => { if (remoteUndoToast !== undefined) dismissToast(remoteUndoToast); }, remaining);
+    remoteUndoToast = undefined;
+    const [id, text] = value.split("\n");
+    const token = Number(text);
+    if (!id || id === "primary" || !(token > 0)) return;
+    const closed = () => frames.get(id)?.contentWindow?.postMessage({ type: "zuse.computer.undo-close", frame: id, token }, location.origin);
+    remoteUndoToast = toast("Thread updated", "default", { label: "Undo", run: () => send(id, { kind: "undo", token }) }, 5000, closed);
   });
-  onCleanup(() => { clearTimeout(remoteUndoTimer); if (remoteUndoToast !== undefined) dismissToast(remoteUndoToast); });
+  onCleanup(() => { if (remoteUndoToast !== undefined) dismissToast(remoteUndoToast); });
   const pick = (target: ThreadTarget) => {
     const row = rows().find(row => row.computer === target.computer && row.id === target.chat);
     if (row?.source.kind === "launch") send(row.computer, { kind: "cloudLaunch" });
@@ -108,8 +113,9 @@ function ComputerHost(props: { children: JSX.Element }) {
   };
   const globalKey = (key: GlobalKey) => {
     if (key.kind === "undo") {
-      const latest = [...computers()].sort((a, b) => (b.snapshot?.undoExpires ?? 0) - (a.snapshot?.undoExpires ?? 0))[0];
-      if (latest && (latest.snapshot?.undoExpires ?? 0) > Date.now()) send(latest.id, { kind: "undo", expires: latest.snapshot!.undoExpires! });
+      const latest = latestUndo();
+      const token = latest?.snapshot?.undoToken ?? 0;
+      if (latest && token > 0) send(latest.id, { kind: "undo", token });
       return;
     }
     if (key.kind === "search") { setSidebarVisible(true); setSearchOpen(true); setDrawer(true); queueMicrotask(() => search?.focus()); return; }
