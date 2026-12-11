@@ -1,4 +1,6 @@
-//! Workspace entries, their active member sign-ins and personal overrides.
+//! Workspace entries and their active member sign-ins. Personal plugins are
+//! listed in a workspace snapshot only so they can be shared; they never join
+//! the workspace's tools.
 use super::*;
 
 pub(super) struct EffectivePlugins<'a> {
@@ -36,6 +38,7 @@ impl EffectivePlugins<'_> {
         })
     }
 
+    /// The caller's personal plugins, listed so they can be shared.
     pub(super) fn personal_rows(&self) -> impl Iterator<Item = &ConnectionRow> {
         self.personal
             .iter()
@@ -54,19 +57,15 @@ impl EffectivePlugins<'_> {
         })
     }
 
-    pub(super) fn personal_override(&self, label: &str) -> bool {
-        let key = plugin_name_key(label);
-        self.personal_rows()
-            .any(|row| Self::usable_row(row) && plugin_name_key(&row.label) == key)
-    }
-
     fn usable_row(row: &ConnectionRow) -> bool {
         row.enabled && row.state == "connected"
     }
 
+    /// The tenant's own plugins a chat or tool call may use. In a workspace
+    /// that is the workspace's plugins (with the member's own sign-in for
+    /// "each member" plugins), never anyone's personal plugins.
     pub(super) fn usable(&self) -> Vec<(ConnectionRow, Definition)> {
-        let workspace = self
-            .workspace_rows()
+        self.workspace_rows()
             .filter(|row| row.parent_id.is_none() && row.enabled)
             .filter_map(|row| {
                 let connection = if row.template() {
@@ -81,20 +80,6 @@ impl EffectivePlugins<'_> {
                     PluginControl::view_definition(&self.workspace, &connection.plugin_id)?;
                 Some((connection.clone(), definition))
             })
-            .collect();
-        let personal = self
-            .personal
-            .as_ref()
-            .map(|view| {
-                self.personal_rows()
-                    .filter(|row| Self::usable_row(row))
-                    .filter_map(|row| {
-                        PluginControl::view_definition(view, &row.plugin_id)
-                            .map(|definition| (row.clone(), definition))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        personal_first(personal, workspace, |(row, _)| &row.label)
+            .collect()
     }
 }
