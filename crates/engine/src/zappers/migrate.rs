@@ -302,7 +302,12 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        let file_tree = ["zapper_folders", "zapper_file_deletions"];
+        // Tables created after the rename have no old name to migrate.
+        let file_tree = [
+            "zapper_folders",
+            "zapper_file_deletions",
+            "zapper_remote_threads",
+        ];
         assert_eq!(
             tables
                 .iter()

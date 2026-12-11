@@ -1,9 +1,10 @@
+use crate::sharing::SharingPolicy;
 use crate::{
     auth::{Identity, Membership, Principal},
     error::ApiError,
 };
 use axum::http::HeaderMap;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -105,40 +106,32 @@ pub async fn authorize(
     })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Permission {
-    View,
-    Edit,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Audience {
-    Private,
-    Organization,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Grant {
-    membership_id: String,
-    permission: Permission,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Policy {
-    audience: Audience,
-    permission: Permission,
-    creator_subject: String,
-    creator_membership_id: String,
-    grants: Vec<Grant>,
-    revision: Option<u64>,
-}
+pub use crate::sharing::Permission;
 
 impl Access {
+    /// What this caller may do with a chat whose `request_config` carries its
+    /// sharing policy.
     pub fn workspace_permission(
         &self,
         owner_id: &str,
         config: &Value,
+    ) -> Result<Permission, ApiError> {
+        let policy = || {
+            serde_json::from_value::<SharingPolicy>(config["sharingPolicy"].clone())
+                .ok()
+                .filter(SharingPolicy::is_valid)
+                .ok_or_else(|| ApiError::forbidden("workspace_sharing_policy_invalid"))
+        };
+        self.permission(owner_id, policy)
+    }
+
+    /// What this caller may do with one item in `owner_id`'s scope. The policy
+    /// is read only for an ordinary organization member: the personal owner
+    /// and organization admins can edit everything in their scope.
+    pub fn permission(
+        &self,
+        owner_id: &str,
+        policy: impl FnOnce() -> Result<SharingPolicy, ApiError>,
     ) -> Result<Permission, ApiError> {
         if owner_id != self.owner_id {
             return Err(ApiError::forbidden("workspace_access_denied"));
@@ -146,41 +139,12 @@ impl Access {
         let Some(member) = &self.membership else {
             return Ok(Permission::Edit);
         };
-        if member.role.slug == "admin" {
-            return Ok(Permission::Edit);
-        }
-        if member.role.slug != "member" {
-            return Err(ApiError::forbidden("workspace_access_denied"));
-        }
-        let policy: Policy = serde_json::from_value(config["sharingPolicy"].clone())
-            .map_err(|_| ApiError::forbidden("workspace_sharing_policy_invalid"))?;
-        let _ = policy.revision;
-        if policy.creator_subject.is_empty()
-            || policy.creator_membership_id.is_empty()
-            || policy.grants.iter().any(|g| g.membership_id.is_empty())
-        {
-            return Err(ApiError::forbidden("workspace_sharing_policy_invalid"));
-        }
-        if policy.creator_subject == self.actor.account_id
-            && policy.creator_membership_id == member.id
-        {
-            return Ok(Permission::Edit);
-        }
-        let mut permissions = policy
-            .grants
-            .iter()
-            .filter(|g| g.membership_id == member.id)
-            .map(|g| g.permission)
-            .collect::<Vec<_>>();
-        if matches!(policy.audience, Audience::Organization) {
-            permissions.push(policy.permission);
-        }
-        if permissions.contains(&Permission::Edit) {
-            Ok(Permission::Edit)
-        } else if permissions.contains(&Permission::View) {
-            Ok(Permission::View)
-        } else {
-            Err(ApiError::forbidden("workspace_access_denied"))
+        match member.role.slug.as_str() {
+            "admin" => Ok(Permission::Edit),
+            "member" => policy()?
+                .permission_for(&self.actor.account_id, member)
+                .ok_or_else(|| ApiError::forbidden("workspace_access_denied")),
+            _ => Err(ApiError::forbidden("workspace_access_denied")),
         }
     }
 }

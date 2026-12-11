@@ -772,6 +772,13 @@ impl SessionsEngine {
     /// event, or its 15 s liveness tick while the harness stream is open (a
     /// long tool call keeps ticking). `None` when no run is active. The cloud
     /// runtime turns this into the turn heartbeat the server watches.
+    /// The newest liveness tick of any run on this engine.
+    pub(crate) fn latest_run_alive_at(&self) -> Option<i64> {
+        lock(&self.inner.runs)
+            .values()
+            .map(|handle| handle.alive_at.load(std::sync::atomic::Ordering::Relaxed))
+            .max()
+    }
     pub(crate) fn run_alive_at(&self, chat_id: &str) -> Option<i64> {
         lock(&self.inner.runs)
             .get(chat_id)

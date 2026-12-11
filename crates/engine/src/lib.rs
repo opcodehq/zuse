@@ -747,10 +747,17 @@ impl EngineCore {
             _instance_lock: lock,
         };
         if let Some(thread) = automation_thread {
-            core.automations.set_hosted(thread);
+            core.set_hosted_thread(thread);
         }
         core.automations.start();
         Ok(core)
+    }
+
+    /// This engine is a cloud computer whose chats live in `thread`.
+    /// Automation and Zapper chats join it.
+    pub fn set_hosted_thread(&self, thread: &str) {
+        self.automations.set_hosted(thread);
+        self.zappers.set_hosted(thread);
     }
 
     pub fn workspace_scope(&self) -> WorkspaceScope {

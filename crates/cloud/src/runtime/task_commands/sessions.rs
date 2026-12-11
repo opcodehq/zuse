@@ -143,3 +143,72 @@ impl RuntimeControl {
         Ok(json!({"workspaceId":id,"items":chats,"nextCursor":next}))
     }
 }
+
+/// Conversations one computer may register itself.
+const MAX_RUNTIME_SESSIONS: i64 = 256;
+
+impl RuntimeControl {
+    /// The computer started conversations of its own in its thread (a
+    /// Zapper's coordinator and workers). Register them so people can read
+    /// and message them like any other conversation. Repeating it is harmless.
+    pub async fn runtime_register_sessions(
+        &self,
+        id: &str,
+        credential: &str,
+        sessions: &[String],
+        now: i64,
+    ) -> Result<Value, ApiError> {
+        if sessions.is_empty()
+            || sessions.len() > 32
+            || sessions
+                .iter()
+                .any(|s| s.is_empty() || s.len() > 512 || s.chars().any(char::is_control))
+        {
+            return Err(ApiError::bad_request("cloud_task_session_invalid"));
+        }
+        let mut tx = self.pool.begin().await?;
+        let (row, _, _) = locked_workspace(&mut tx, id).await?;
+        super::super::mailbox::runtime_auth(&row, credential, now)?;
+        let owner = required(&row, "account_id")?;
+        let thread = required(&row, "chat_id")?;
+        let existing: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM zuse_rust_task_command_sessions WHERE workspace_id=$1",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let mut added = 0i64;
+        for session in sessions {
+            if existing + added >= MAX_RUNTIME_SESSIONS {
+                return Err(ApiError::conflict("cloud_task_session_limit"));
+            }
+            let metadata = self
+                .master
+                .seal_api(
+                    &context(owner, id, session, "session", "metadata"),
+                    &json!({}).to_string(),
+                )
+                .map_err(|_| ApiError::unavailable("cloud_task_command_encryption_failed"))?;
+            added += sqlx::query("INSERT INTO zuse_rust_task_command_sessions(workspace_id,session_id,thread_id,state,metadata_ciphertext,created_at) VALUES($1,$2,$3,'active',$4,$5) ON CONFLICT DO NOTHING")
+                .bind(id)
+                .bind(session)
+                .bind(thread)
+                .bind(metadata)
+                .bind(now)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected() as i64;
+        }
+        if added > 0 {
+            sqlx::query("INSERT INTO zuse_rust_account_event_outbox(owner_id,kind,resource_id,workspace_id,payload,created_at) VALUES($1,'task-command-progress',$2,$3,'{\"commandAdmissionVersion\":2,\"sessionsChanged\":true}'::jsonb,$4)")
+                .bind(owner)
+                .bind(&sessions[0])
+                .bind(id)
+                .bind(now)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(json!({"registered": added}))
+    }
+}

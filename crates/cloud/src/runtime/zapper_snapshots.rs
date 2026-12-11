@@ -1,0 +1,103 @@
+//! Read-only copies of the Zappers living on a cloud computer. The computer
+//! publishes them after every change (`runtime/zappers`); people read them
+//! (`GET …/zappers`) without waking the computer. The computer's engine stays
+//! the authority: writes still go to it.
+use super::*;
+use crate::access::Access;
+use zuse_protocol::zappers::ZapperSnapshot;
+
+/// Zappers one computer may publish.
+const MAX_ZAPPERS: usize = 32;
+
+fn context(owner: &str, workspace: &str, zapper: &str) -> String {
+    format!("zapper-snapshot\n{owner}\n{workspace}\n{zapper}")
+}
+fn invalid() -> ApiError {
+    ApiError::bad_request("zapper_snapshot_invalid")
+}
+
+impl RuntimeControl {
+    /// Replace the computer's published Zappers with `snapshots`. A Zapper
+    /// missing from the list was deleted and its copy goes too.
+    pub async fn runtime_publish_zappers(
+        &self,
+        id: &str,
+        credential: &str,
+        snapshots: Vec<ZapperSnapshot>,
+        now: i64,
+    ) -> Result<Value, ApiError> {
+        if snapshots.len() > MAX_ZAPPERS
+            || snapshots.iter().any(|s| {
+                s.zapper.id.is_empty()
+                    || s.zapper.id.len() > 128
+                    || s.files
+                        .iter()
+                        .any(|f| f.content.len() > zuse_protocol::zappers::SNAPSHOT_FILE_BYTES)
+            })
+        {
+            return Err(invalid());
+        }
+        let mut tx = self.pool.begin().await?;
+        let (row, _, _) = locked_workspace(&mut tx, id).await?;
+        super::mailbox::runtime_auth(&row, credential, now)?;
+        let owner = required(&row, "account_id")?;
+        let ids: Vec<&str> = snapshots.iter().map(|s| s.zapper.id.as_str()).collect();
+        sqlx::query(
+            "DELETE FROM zuse_rust_zapper_snapshots WHERE workspace_id=$1 AND NOT (zapper_id=ANY($2))",
+        )
+        .bind(id)
+        .bind(&ids)
+        .execute(&mut *tx)
+        .await?;
+        for snapshot in &snapshots {
+            let plain = serde_json::to_string(snapshot).map_err(|_| invalid())?;
+            let sealed = self
+                .master
+                .seal_api(&context(owner, id, &snapshot.zapper.id), &plain)
+                .map_err(|_| ApiError::unavailable("zapper_snapshot_encryption_failed"))?;
+            sqlx::query("INSERT INTO zuse_rust_zapper_snapshots(workspace_id,zapper_id,sealed,published_at) VALUES($1,$2,$3,$4) ON CONFLICT(workspace_id,zapper_id) DO UPDATE SET sealed=EXCLUDED.sealed,published_at=EXCLUDED.published_at")
+                .bind(id)
+                .bind(&snapshot.zapper.id)
+                .bind(sealed)
+                .bind(now)
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| invalid())?;
+        }
+        tx.commit().await?;
+        Ok(json!({"published": snapshots.len()}))
+    }
+
+    /// The published Zappers of a computer the caller can view.
+    pub async fn workspace_zappers(
+        &self,
+        id: &str,
+        access: &Access,
+    ) -> Result<Vec<ZapperSnapshot>, ApiError> {
+        let row: Value = sqlx::query_scalar(
+            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 AND account_id=$2",
+        )
+        .bind(id)
+        .bind(&access.owner_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
+        access.workspace_permission(&access.owner_id, &row["request_config"])?;
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT zapper_id,sealed FROM zuse_rust_zapper_snapshots WHERE workspace_id=$1 ORDER BY zapper_id",
+        )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|(zapper, sealed)| {
+                let plain = self
+                    .master
+                    .open_api(&context(&access.owner_id, id, &zapper), &sealed)
+                    .map_err(|_| ApiError::unavailable("zapper_snapshot_unavailable"))?;
+                serde_json::from_slice(&plain)
+                    .map_err(|_| ApiError::unavailable("zapper_snapshot_unavailable"))
+            })
+            .collect()
+    }
+}

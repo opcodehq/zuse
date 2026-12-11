@@ -1635,6 +1635,24 @@ async fn main() -> Result<()> {
                             }
                         }
                     }
+                    // Zapper worker threads report finished turns to their
+                    // coordinator chats.
+                    for _ in 0..20 {
+                        match runtime.deliver_zapper_reports_once(now_ms()).await {
+                            Ok(true) => {}
+                            Ok(false) => break,
+                            Err(error) => {
+                                tracing::warn!(code = error.code, "Zapper thread reports deferred");
+                                break;
+                            }
+                        }
+                    }
+                    // Drive uploads never committed leave object storage.
+                    if let Ok(drive) = runtime.drive()
+                        && let Err(error) = drive.sweep_uploads(now_ms()).await
+                    {
+                        tracing::warn!(code = error.code, "Drive upload sweep deferred");
+                    }
                     // Unfinished handoffs past their deadline release their
                     // chat; restored checkpoints leave object storage.
                     for _ in 0..10 {

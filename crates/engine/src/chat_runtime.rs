@@ -180,6 +180,11 @@ impl ChatRuntime {
         self.runs.run_alive_at(chat)
     }
 
+    /// The newest liveness tick of any running turn, server-admitted or not.
+    pub fn latest_run_alive_at(&self) -> Option<i64> {
+        self.runs.latest_run_alive_at()
+    }
+
     /// Receive every command's execution facts. Set once.
     pub fn set_execution_observer(
         &self,

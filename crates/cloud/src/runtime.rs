@@ -65,6 +65,9 @@ pub mod transcript;
 pub(crate) mod user_image_sources;
 mod worker_scope;
 pub mod workload_secrets;
+pub mod zapper_files;
+pub mod zapper_snapshots;
+pub mod zapper_threads;
 
 pub struct RuntimeConfig {
     staging_candidate: Option<Arc<crate::managed_bases::candidate::StagingBasePin>>,
@@ -211,6 +214,15 @@ struct Receipt {
 }
 
 impl RuntimeControl {
+    /// The scope Drive, on the same object storage as transcripts.
+    pub fn drive(&self) -> Result<crate::drive::Drive<'_>, ApiError> {
+        let objects = self
+            .transcript_objects
+            .as_deref()
+            .ok_or_else(|| ApiError::unavailable("drive_storage_unconfigured"))?;
+        Ok(crate::drive::Drive::new(&self.pool, &self.master, objects))
+    }
+
     pub fn staging_base_pin(&self) -> Option<Arc<crate::managed_bases::candidate::StagingBasePin>> {
         self.staging_candidate.clone()
     }
@@ -903,6 +915,8 @@ impl RuntimeControl {
                 response["agent"] = agent.clone();
             }
             response["automationsEnabled"] = json!(self.automations.is_some());
+            // A Zapper on this computer keeps its files on the scope Drive.
+            response["zapperFilesOnDrive"] = json!(self.transcript_objects.is_some());
             response["commandMailboxEnabled"] = json!(config["rustCommandMailboxEnabled"] == true);
             if config["commandDeliveryMode"] == zuse_protocol::cloud_task_commands::MODE
                 && config["rustCommandAdmissionVersion"]
@@ -913,6 +927,8 @@ impl RuntimeControl {
                 response["commandAdmissionVersion"] =
                     json!(zuse_protocol::cloud_task_commands::VERSION);
                 response["commandPolicyRevision"] = json!(1);
+                // A Zapper here starts each worker thread on its own computer.
+                response["zapperThreads"] = json!(true);
             }
             response["nativeTranscriptProjectionEnabled"] = json!(
                 self.transcript_objects.is_some() && config["rustNativeTranscriptEnabled"] == true

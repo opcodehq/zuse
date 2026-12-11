@@ -405,6 +405,14 @@ impl Authority {
                 "invalid_machine_recipe",
                 "automation_event_missing",
                 "automation_result_not_admitted",
+                // Why a Zapper file change was refused (see `zappers::DriveFiles`).
+                "zapper_file_version_conflict",
+                "zapper_file_not_found",
+                "zapper_file_invalid",
+                "zapper_file_parent_not_folder",
+                "zapper_file_not_text",
+                "drive_name_taken",
+                "drive_move_into_itself",
             ];
             let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
             let code = CODES

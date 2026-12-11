@@ -69,11 +69,9 @@ fn validate(body: &CreateWorkspace) -> Result<(), ApiError> {
     if held > zuse_protocol::cloud_assets::MAX_MESSAGE_BYTES {
         return Err(ApiError::bad_request("cloud_task_assets_too_large"));
     }
-    if body
-        .purpose
-        .as_deref()
-        .is_some_and(|p| p != zuse_protocol::machine_setup::PURPOSE)
-    {
+    if body.purpose.as_deref().is_some_and(|p| {
+        p != zuse_protocol::machine_setup::PURPOSE && p != zuse_protocol::zappers::COMPUTER_PURPOSE
+    }) {
         return Err(ApiError::bad_request("invalid_cloud_workspace_purpose"));
     }
     if body.idempotency_key.is_empty()
@@ -234,6 +232,8 @@ impl RuntimeControl {
         }
         validate(&body)?;
         let setup = body.purpose.as_deref() == Some(zuse_protocol::machine_setup::PURPOSE);
+        let zapper = body.purpose.as_deref() == Some(zuse_protocol::zappers::COMPUTER_PURPOSE);
+        let size = body.size_id.as_deref().unwrap_or("default");
         // Only someone who may change the account's machine starts a setup
         // chat: a personal owner or an organization admin.
         if setup
@@ -304,7 +304,7 @@ impl RuntimeControl {
             if body.provider_id != "boxd" {
                 return Err(ApiError::bad_request("cloud_provider_unavailable"));
             }
-            if body.size_id.as_deref().is_some_and(|s| s != "default") {
+            if size != "default" {
                 return Err(ApiError::bad_request("cloud_size_unavailable"));
             }
         }
@@ -479,10 +479,7 @@ impl RuntimeControl {
             } else {
                 crate::billing::plans::current_plan(&mut *tx, owner, now).await?
             };
-            crate::billing::plans::size_allowed(
-                plan,
-                body.size_id.as_deref().unwrap_or("default"),
-            )?;
+            crate::billing::plans::size_allowed(plan, size)?;
         }
         let project = if let Some(facts) = &facts {
             facts.optional("project")
@@ -536,7 +533,7 @@ impl RuntimeControl {
                             &body.provider_id,
                             &body.agent,
                             &body.model,
-                            body.size_id.as_deref().unwrap_or("default"),
+                            size,
                             owner.starts_with("organization:"),
                             now,
                         )?
@@ -546,7 +543,7 @@ impl RuntimeControl {
                             &body.provider_id,
                             &body.agent,
                             &body.model,
-                            body.size_id.as_deref().unwrap_or("default"),
+                            size,
                             owner.starts_with("organization:"),
                         )?
                     }
@@ -558,7 +555,7 @@ impl RuntimeControl {
                         &body.provider_id,
                         &body.agent,
                         &body.model,
-                        body.size_id.as_deref().unwrap_or("default"),
+                        size,
                         owner.starts_with("organization:"),
                         now,
                     )
@@ -577,7 +574,6 @@ impl RuntimeControl {
             && build["settings"]["managedReleaseId"].is_string()
             && self.user_image_control.available().await?
         {
-            let size = body.size_id.as_deref().unwrap_or("default");
             let organization = owner.starts_with("organization:");
             match crate::project_caches::user_images::selection::for_new_computer_tx(
                 &mut tx,
@@ -1009,6 +1005,9 @@ impl RuntimeControl {
             .create_transcript_key(owner, &id)
             .map_err(|_| ApiError::unavailable("cloud_transcript_key_unavailable"))?;
         let mut config = json!({"rustActorId":access.actor.account_id,"runtimeGeneration":1,"gatewayEpoch":1,"rustCreateRequestDigest":digest,"rustNativeTranscriptEnabled":self.transcript_objects.is_some(),"rustCommandMailboxEnabled":mailbox,"runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC,"title":title,"agent":body.agent,"initialTurnId":turn,"providerAuthMode":if brokered{"broker-v1"}else{"legacy-image"},"runtimeMode":intent["runtimeMode"],"permissions":intent["permissions"],"repositoryCache":"account-image","rustRepositoryCheckout":{"branch":branch,"baseRef":body.base_ref},"startupTimings":{"requestedAt":now}});
+        if zapper {
+            config["computerPurpose"] = json!(zuse_protocol::zappers::COMPUTER_PURPOSE);
+        }
         if setup {
             config[zuse_protocol::machine_setup::BOOTSTRAP_FLAG] = json!(true);
         }
@@ -1044,7 +1043,10 @@ impl RuntimeControl {
         }
         if let Some(member) = &access.membership {
             config["rustOrganizationExecutionVersion"] = json!(1);
-            config["sharingPolicy"] = json!({"audience":"private","permission":"view","creatorSubject":access.actor.account_id,"creatorMembershipId":member.id,"grants":[],"revision":1});
+            config["sharingPolicy"] = json!(crate::sharing::SharingPolicy::private(
+                &access.actor.account_id,
+                &member.id
+            ));
         }
         if managed {
             if build["settings"]["rustGithubCliVersion"] == 1 {
@@ -1066,7 +1068,7 @@ impl RuntimeControl {
                 config["rustMemorySleepVersion"] = json!(1);
             }
             config["rustProviderControllerVersion"] = json!(1);
-            config["computerSizeId"] = json!(body.size_id.as_deref().unwrap_or("default"));
+            config["computerSizeId"] = json!(size);
             config["rustPreparationVersion"] = json!(1);
             config["managedReleaseId"] = build["settings"]["managedReleaseId"].clone();
             for key in [
@@ -1357,3 +1359,7 @@ pub(super) fn creation_actor_allowed(access: &Access) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+#[path = "creation_purpose_tests.rs"]
+mod purpose_tests;

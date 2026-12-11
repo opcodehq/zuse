@@ -110,6 +110,7 @@ pub mod cloud_runtime_updates;
 pub mod cloud_projects;
 
 pub mod cloud_assets;
+pub mod drive;
 
 pub mod usage;
 

@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Zappers in the cloud</title>
+<style>
+:root{--bg:#f8f7f3;--ink:#262b28;--muted:#71766f;--line:#dfdfd6;--purple:#7356ad;--soft:#eee8f8;--green:#397356;--greensoft:#e3eee6;--orange:#cb623d;--orangesoft:#f7e4da}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,sans-serif}
+a{color:var(--purple);text-underline-offset:3px}button{font:inherit;cursor:pointer}
+button:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid var(--purple);outline-offset:3px}
+main{max-width:1000px;margin:auto;padding:26px 32px 40px}
+header{display:flex;justify-content:space-between;align-items:center;padding-bottom:18px;border-bottom:1px solid var(--line)}
+.brand{font-size:22px;font-weight:800;letter-spacing:-1px}.brand span{color:var(--orange)}.status{font-size:11px;color:var(--muted)}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(28px,4vw,40px);letter-spacing:-1.5px;line-height:1.15;margin:24px 0 8px}
+h2{font-size:16px;font-weight:650}.intro{color:var(--muted)}
+.section{margin-top:30px}.head{display:flex;gap:10px;align-items:center;margin-bottom:12px}
+.n{font:11px ui-monospace,monospace;color:var(--purple);background:var(--soft);border-radius:50%;width:24px;height:24px;display:grid;place-items:center}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:18px}
+.row{display:flex;gap:12px;align-items:stretch}.col{flex:1;min-width:0}
+.label{font:10px ui-monospace,monospace;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:8px}
+.box{border:1px solid var(--line);border-radius:8px;padding:10px 12px;font-size:13px;background:#fff}
+.box small{display:block;color:var(--muted);font-size:11px}
+.tree{font:12.5px/1.75 ui-monospace,monospace;background:#f2f0ea;border-radius:8px;padding:12px 14px;white-space:pre;overflow:auto}
+.tree b{color:var(--purple);font-weight:600}.tree i{color:var(--muted);font-style:normal}
+.arrow{align-self:center;color:#9a9e95;font-size:20px}
+.note{font-size:12px;color:var(--muted);margin-top:10px}
+.toggle{display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap}
+.toggle button{border:1px solid var(--line);border-radius:20px;background:none;padding:6px 14px;font-size:12px;color:var(--muted)}
+.toggle button[aria-pressed=true]{background:var(--ink);color:#fff;border-color:var(--ink)}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{font-size:12px;border-radius:6px;padding:6px 10px;background:var(--soft);color:#4f3c80}
+.chip.machine{background:var(--orangesoft);color:#8b4021}.chip.ok{background:var(--greensoft);color:#2f5c45}
+.stat{font-size:28px;font-weight:700;letter-spacing:-1px}.stat small{font-size:12px;font-weight:400;color:var(--muted);letter-spacing:0}
+.rules{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
+.rule{font-size:13px;border-left:3px solid var(--green);padding:4px 10px}
+.rule.bad{border-color:var(--orange)}
+details{margin-top:22px;border-top:1px solid var(--line);padding-top:12px;font-size:13px}summary{cursor:pointer;color:var(--muted)}
+details ul{color:var(--muted);padding-left:18px}details li{margin-top:6px}
+@media(max-width:680px){main{padding:20px 16px}.row{flex-direction:column}.arrow{transform:rotate(90deg)}.rules{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<main>
+<header><div class="brand">zuse<span> /</span> cloud</div><span class="status">Built on a branch · 11 Dec 2026 · not deployed</span></header>
+<h1>One Drive per workspace.<br>Every thread gets its own machine.<br>Machines sleep when idle.</h1>
+<p class="intro">Full plan: <a href="zappers-cloud-plan.md">zappers-cloud-plan.md</a></p>
+
+<section class="section" aria-labelledby="drive">
+<div class="head"><span class="n">1</span><h2 id="drive">Where files live</h2></div>
+<div class="card">
+<div class="row">
+<div class="col"><div class="label">PostgreSQL · the folder tree and who can see it</div>
+<div class="tree"><b>/</b>                       <i>your workspace</i>
+├─ users/&lt;you&gt;/          <i>private to you</i>
+├─ zappers/&lt;zapper&gt;/
+│   ├─ AGENTS.md NOTES.md DIGEST.md
+│   ├─ reports/ handoffs/
+│   └─ requests/          <i>your original messages</i>
+└─ chats/&lt;chat&gt;/uploads/  <i>chat images and files</i></div></div>
+<span class="arrow" aria-hidden="true">→</span>
+<div class="col"><div class="label">R2 · only encrypted bytes</div>
+<div class="tree">drive/&lt;workspace&gt;/objects/&lt;id&gt;/&lt;part&gt;
+drive/&lt;workspace&gt;/objects/&lt;id&gt;
+drive/&lt;workspace&gt;/objects/&lt;id&gt;
+<i>…</i>
+
+<i>one bucket, one prefix per workspace</i>
+<i>keys never change; renames are one DB row</i></div></div>
+</div>
+<div class="rules">
+<div class="rule">New files are private to whoever made them.</div>
+<div class="rule">A file inherits sharing from its folder. A Zapper's folder follows the Zapper.</div>
+<div class="rule">Chats, Drive files and Zappers use one sharing check.</div>
+<div class="rule">Next: chat uploads move onto Drive; "transient" ones are deleted after delivery.</div>
+</div>
+<p class="note">A cloud Zapper's files live in its Drive folder, not on its computer's disk. Issues and events stay with the Zapper on its computer.</p>
+</div>
+</section>
+
+<section class="section" aria-labelledby="machines">
+<div class="head"><span class="n">2</span><h2 id="machines">What wakes up</h2></div>
+<div class="toggle" role="group" aria-label="Machine scenario">
+<button data-m="today" aria-pressed="true">Before</button>
+<button data-m="plan" aria-pressed="false">Now</button>
+</div>
+<div class="card">
+<div class="row">
+<div class="col"><div class="label">Event arrives for Zapper A</div><div class="chips" id="m-event"></div></div>
+<span class="arrow" aria-hidden="true">→</span>
+<div class="col"><div class="label">What runs</div><div class="chips" id="m-runs"></div></div>
+<span class="arrow" aria-hidden="true">→</span>
+<div class="col"><div class="label">Machines awake</div><div class="stat" id="m-count"></div></div>
+</div>
+<p class="note" id="m-note"></p>
+</div>
+</section>
+
+<section class="section" aria-labelledby="agent">
+<div class="head"><span class="n">3</span><h2 id="agent">How the Zapper splits work</h2></div>
+<div class="toggle" role="group" aria-label="Coordinator behavior">
+<button data-a="today" aria-pressed="true">Before</button>
+<button data-a="plan" aria-pressed="false">Now</button>
+</div>
+<div class="card">
+<div class="label">You ask: "Add team invites: invite form, email, accept page, tests"</div>
+<div class="row" style="margin-top:8px">
+<div class="col"><div class="label">Issues</div><div class="chips" id="a-issues"></div></div>
+<div class="col"><div class="label">Threads</div><div class="chips" id="a-threads"></div></div>
+<div class="col"><div class="label">Brief per thread</div><div class="chips" id="a-brief"></div></div>
+</div>
+<p class="note" id="a-note"></p>
+</div>
+<div class="rules">
+<div class="rule">One outcome gets one issue and one thread. Steps go in done criteria.</div>
+<div class="rule">Split only when parts touch separate code and can merge alone.</div>
+<div class="rule">The Zapper decides scope. The thread reads the code and picks files.</div>
+<div class="rule">Follow-ups go back to the thread that did the work.</div>
+</div>
+</section>
+
+<details><summary>Build order</summary><ul>
+<li>0. Owner messages are events the Zapper acknowledges, so long chats can't lose them.</li>
+<li>1. Coordinator rules: one thread per outcome, short briefs, reuse threads. Judgement, not hard limits.</li>
+<li>2. Drive on R2 with one sharing model. Cloud Zapper files live there. Chat uploads move onto it next.</li>
+<li>3. A cloud Zapper lives on its own default-size computer; each thread gets its own. A server report wakes the Zapper when a thread finishes.</li>
+<li>4. Read-only copies let apps read a Zapper while its computer sleeps.</li>
+<li>5. Local Zappers stay local; users choose local or cloud when creating one.</li>
+</ul></details>
+</main>
+<script>
+'use strict';
+function chips(id, items){const el=document.getElementById(id);el.replaceChildren(...items.map(([t,c])=>{const s=document.createElement('span');s.className='chip'+(c?' '+c:'');s.textContent=t;return s;}));}
+const machines={
+ today:{event:[['Wakes the home computer','machine']],runs:[['Zapper A turn'],['Zapper B turn, if it has unread events'],['Every pending thread start']],count:'1 <small>+ 1 per cloud agent thread</small>',note:'Before: a Zapper lived on one machine with all its threads, and that machine checked every Zapper it held.'},
+ plan:{event:[['Thread finishes; server posts a report','ok']],runs:[['Zapper A wakes for one turn'],['Each thread on its own default-size computer']],count:'1 <small>per awake Zapper or thread</small>',note:'The Zapper\'s computer sleeps between turns. Each thread computer sleeps when its turn ends. A finished thread\'s report wakes the Zapper; a follow-up wakes the thread. No machine caps: the Zapper starts only the threads the work needs.'}
+};
+function machine(k){document.querySelectorAll('[data-m]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.m===k)));const m=machines[k];chips('m-event',m.event);chips('m-runs',m.runs);document.getElementById('m-count').innerHTML=m.count;document.getElementById('m-note').textContent=m.note;}
+const agent={
+ today:{issues:[['Team invites (parent)'],['Invite form'],['Invite email'],['Accept page'],['Tests']],threads:[['Thread 1'],['Thread 2'],['Thread 3'],['Thread 4']],brief:[['Long, with file-level steps']],note:'A rule today says "one parent issue and one child issue per change", and each issue starts its own thread.'},
+ plan:{issues:[['Team invites','ok']],threads:[['Thread 1','ok']],brief:[['Goal · Constraints · Done · Links','ok']],note:'These parts share one feature and the same code, so one thread does them in order on one branch. Unrelated fixes would still get separate threads.'}
+};
+function plan(k){document.querySelectorAll('[data-a]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.a===k)));const a=agent[k];chips('a-issues',a.issues);chips('a-threads',a.threads);chips('a-brief',a.brief);document.getElementById('a-note').textContent=a.note;}
+document.querySelectorAll('[data-m]').forEach(b=>b.addEventListener('click',()=>machine(b.dataset.m)));
+document.querySelectorAll('[data-a]').forEach(b=>b.addEventListener('click',()=>plan(b.dataset.a)));
+machine('today');plan('today');
+</script>
+</body>
+</html>

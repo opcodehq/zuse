@@ -1,0 +1,589 @@
+//! Zappers living on this computer. Their coordinator and worker chats join
+//! the computer's thread (see `EngineCore::set_hosted_thread`). These tasks
+//! register those chats with the server, so people can read and message them
+//! like any other conversation here, and publish a read-only copy of every
+//! Zapper after each change, so people can read it while the computer sleeps.
+use crate::authority::Authority;
+use anyhow::Result;
+use serde_json::json;
+use std::{collections::HashSet, sync::Arc, time::Duration};
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
+use zuse_engine::EngineCore;
+use zuse_engine::zappers::{RemoteFile, RemoteFiles, RemoteListing};
+use zuse_protocol::cloud::CloudRuntimeBootstrap;
+use zuse_protocol::zappers::{SNAPSHOT_FILE_BYTES, ZapperSnapshot};
+
+/// Chats in this computer's thread that the server does not know yet.
+fn unregistered(
+    core: &EngineCore,
+    boot: &CloudRuntimeBootstrap,
+    registered: &HashSet<String>,
+) -> Vec<String> {
+    core.workspace
+        .watch_chats()
+        .borrow()
+        .iter()
+        .filter(|chat| {
+            chat.device_id == core.device_id
+                && chat.id != boot.chat_id
+                && chat.thread_id.as_deref() == Some(boot.chat_id.as_str())
+                && !chat.archived
+                && !registered.contains(&chat.id)
+        })
+        .map(|chat| chat.id.clone())
+        .collect()
+}
+
+pub async fn run(
+    core: Arc<EngineCore>,
+    authority: Authority,
+    credentials: watch::Receiver<CloudRuntimeBootstrap>,
+    cancel: CancellationToken,
+) -> Result<()> {
+    let (sessions, copies) = tokio::join!(
+        register_sessions(
+            core.clone(),
+            authority.clone(),
+            credentials.clone(),
+            cancel.clone()
+        ),
+        publish_copies(core, authority, credentials, cancel),
+    );
+    sessions.and(copies)
+}
+
+/// Every Zapper here, with its small text files and unhandled events.
+fn copies(core: &EngineCore) -> Result<Vec<ZapperSnapshot>> {
+    core.zappers
+        .list()?
+        .into_iter()
+        .map(|zapper| {
+            // Files on the Drive are read there; only files still on this
+            // computer ride in the copy.
+            let files = if core.zappers.files_are_remote() {
+                vec![]
+            } else {
+                core.zappers
+                    .files(&zapper.id, false)?
+                    .into_iter()
+                    .filter(|f| !f.deleted && f.content.len() <= SNAPSHOT_FILE_BYTES)
+                    .collect()
+            };
+            let events = core
+                .zappers
+                .events(&zapper.id)?
+                .into_iter()
+                .filter(|e| !e.acknowledged)
+                .collect();
+            Ok(ZapperSnapshot {
+                zapper,
+                files,
+                events,
+            })
+        })
+        .collect()
+}
+
+async fn publish_copies(
+    core: Arc<EngineCore>,
+    authority: Authority,
+    credentials: watch::Receiver<CloudRuntimeBootstrap>,
+    cancel: CancellationToken,
+) -> Result<()> {
+    let mut changes = core.zappers.watch();
+    let mut published: Option<String> = None;
+    let mut retry = Duration::from_secs(1);
+    loop {
+        let boot = credentials.borrow().clone();
+        let result = async {
+            let body = serde_json::to_string(&json!({ "zappers": copies(&core)? }))?;
+            if published.as_deref() != Some(body.as_str()) {
+                authority
+                    .post(
+                        &boot.workspace_id,
+                        &["runtime", "zappers"],
+                        &boot.runtime_credential,
+                        &serde_json::from_str(&body)?,
+                    )
+                    .await?;
+                published = Some(body);
+            }
+            anyhow::Ok(())
+        }
+        .await;
+        if let Err(error) = result {
+            tracing::warn!(%error, "Zapper copy publication deferred");
+            tokio::select! {
+                _ = cancel.cancelled() => return Ok(()),
+                _ = tokio::time::sleep(retry) => {}
+            }
+            retry = (retry * 2).min(Duration::from_secs(60));
+            continue;
+        }
+        retry = Duration::from_secs(1);
+        tokio::select! {
+            _ = cancel.cancelled() => return Ok(()),
+            changed = changes.changed() => if changed.is_err() { return Ok(()) },
+        }
+        // Coalesce a burst of changes into one publication.
+        tokio::select! {
+            _ = cancel.cancelled() => return Ok(()),
+            _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+        }
+    }
+}
+
+async fn register_sessions(
+    core: Arc<EngineCore>,
+    authority: Authority,
+    credentials: watch::Receiver<CloudRuntimeBootstrap>,
+    cancel: CancellationToken,
+) -> Result<()> {
+    let mut chats = core.workspace.watch_chats();
+    let mut registered = HashSet::new();
+    let mut retry = Duration::from_secs(1);
+    loop {
+        let boot = credentials.borrow().clone();
+        if boot.extra.get("commandAdmissionVersion") != Some(&json!(2)) {
+            return Ok(());
+        }
+        let pending = unregistered(&core, &boot, &registered);
+        let mut failed = false;
+        for batch in pending.chunks(32) {
+            match authority
+                .post(
+                    &boot.workspace_id,
+                    &["runtime", "sessions"],
+                    &boot.runtime_credential,
+                    &json!({ "sessionIds": batch }),
+                )
+                .await
+            {
+                Ok(_) => registered.extend(batch.iter().cloned()),
+                Err(error) => {
+                    tracing::warn!(%error, "Thread conversation registration deferred");
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        if failed {
+            tokio::select! {
+                _ = cancel.cancelled() => return Ok(()),
+                _ = tokio::time::sleep(retry) => {}
+            }
+            retry = (retry * 2).min(Duration::from_secs(60));
+            continue;
+        }
+        retry = Duration::from_secs(1);
+        tokio::select! {
+            _ = cancel.cancelled() => return Ok(()),
+            changed = chats.changed() => if changed.is_err() { return Ok(()) },
+        }
+    }
+}
+
+/// A Zapper's files on the scope Drive, through this computer's runtime
+/// credential (`runtime/zappers/{zapper}/files`). The engine's file code is
+/// synchronous, so each call blocks its thread until the server answers.
+pub struct DriveFiles {
+    authority: Authority,
+    credentials: watch::Receiver<CloudRuntimeBootstrap>,
+    handle: tokio::runtime::Handle,
+}
+
+impl DriveFiles {
+    pub fn new(authority: Authority, credentials: watch::Receiver<CloudRuntimeBootstrap>) -> Self {
+        Self {
+            authority,
+            credentials,
+            handle: tokio::runtime::Handle::current(),
+        }
+    }
+    fn call(&self, zapper: &str, body: serde_json::Value) -> Result<serde_json::Value> {
+        let boot = self.credentials.borrow().clone();
+        let result = tokio::task::block_in_place(|| {
+            self.handle.block_on(self.authority.post(
+                &boot.workspace_id,
+                &["runtime", "zappers", zapper, "files"],
+                &boot.runtime_credential,
+                &body,
+            ))
+        });
+        result.map_err(|error| match error.to_string().as_str() {
+            "zapper_file_version_conflict" => anyhow::anyhow!(
+                "file version conflict: re-read it with zapper_files and write with its current version"
+            ),
+            "zapper_file_not_found" => anyhow::anyhow!("no Zapper file at {}", body["path"].as_str().unwrap_or_default()),
+            "drive_name_taken" => anyhow::anyhow!("{} already exists", body["to"].as_str().or(body["path"].as_str()).unwrap_or_default()),
+            _ => error,
+        })
+    }
+}
+
+fn version(value: &serde_json::Value) -> Result<u32> {
+    value
+        .as_u64()
+        .and_then(|v| u32::try_from(v).ok())
+        .ok_or_else(|| anyhow::anyhow!("zapper_file_response_invalid"))
+}
+
+impl RemoteFiles for DriveFiles {
+    fn list(&self, zapper: &str) -> Result<RemoteListing> {
+        let listing = self.call(zapper, json!({"op": "list"}))?;
+        let files = listing["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|f| {
+                Ok(RemoteFile {
+                    path: f["path"].as_str().unwrap_or_default().into(),
+                    version: version(&f["version"])?,
+                })
+            })
+            .collect::<Result<_>>()?;
+        let folders = serde_json::from_value(listing["folders"].clone())?;
+        Ok(RemoteListing { files, folders })
+    }
+    fn read(
+        &self,
+        zapper: &str,
+        path: &str,
+        at: Option<u32>,
+    ) -> Result<zuse_protocol::zappers::ZapperFile> {
+        let file = self.call(zapper, json!({"op": "read", "path": path, "version": at}))?;
+        Ok(zuse_protocol::zappers::ZapperFile {
+            path: path.into(),
+            version: version(&file["version"])?,
+            content: file["content"].as_str().unwrap_or_default().into(),
+            deleted: false,
+        })
+    }
+    fn history(&self, zapper: &str, path: &str) -> Result<Vec<u32>> {
+        let history = self.call(zapper, json!({"op": "history", "path": path}))?;
+        history["versions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|v| version(&v["version"]))
+            .collect()
+    }
+    fn write(
+        &self,
+        zapper: &str,
+        change: &str,
+        path: &str,
+        content: &str,
+        expected: u32,
+    ) -> Result<u32> {
+        let written = self.call(
+            zapper,
+            json!({"op": "write", "commandId": change, "path": path, "content": content, "expectedVersion": expected}),
+        )?;
+        version(&written["version"])
+    }
+    fn delete(&self, zapper: &str, change: &str, path: &str, expected: Option<u32>) -> Result<()> {
+        self.call(
+            zapper,
+            json!({"op": "delete", "commandId": change, "path": path, "expectedVersion": expected}),
+        )?;
+        Ok(())
+    }
+    fn rename(
+        &self,
+        zapper: &str,
+        change: &str,
+        path: &str,
+        to: &str,
+        expected: Option<u32>,
+    ) -> Result<()> {
+        self.call(
+            zapper,
+            json!({"op": "move", "commandId": change, "path": path, "to": to, "expectedVersion": expected}),
+        )?;
+        Ok(())
+    }
+    fn create_folder(&self, zapper: &str, change: &str, path: &str) -> Result<()> {
+        self.call(
+            zapper,
+            json!({"op": "createFolder", "commandId": change, "path": path}),
+        )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Json, Router, extract::Path, http::StatusCode, routing::post};
+
+    fn boot() -> CloudRuntimeBootstrap {
+        serde_json::from_value(json!({"workspaceId":"task","zuseAccountId":"owner","chatId":"session","initialSessionId":"session","runtimeCredential":"synthetic","runtimeGeneration":1,"gatewayEpoch":1,"runtimeCredentialExpiresAt":9007199254740000i64,"gatewayUrl":"wss://fixture.invalid","gatewayProtocol":"fixture","sealedTranscriptKey":"synthetic","runtimeStorage":{"format":"zuse-rust-engine-v1","storageIncarnationId":"disk"}})).unwrap()
+    }
+
+    /// The engine calls the Drive from synchronous code on a runtime thread;
+    /// answers and refusals come back as the Zapper should read them.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn drive_files_call_the_server_from_synchronous_code() {
+        async fn files(
+            Path(zapper): Path<String>,
+            Json(body): Json<serde_json::Value>,
+        ) -> (StatusCode, Json<serde_json::Value>) {
+            assert_eq!(zapper, "release");
+            match body["op"].as_str() {
+                Some("list") => (
+                    StatusCode::OK,
+                    Json(
+                        json!({"files":[{"path":"NOTES.md","version":2,"sizeBytes":4}],"folders":["reports"]}),
+                    ),
+                ),
+                Some("read") => (
+                    StatusCode::OK,
+                    Json(json!({"path":"NOTES.md","version":2,"content":"plan"})),
+                ),
+                Some("write") if body["expectedVersion"] == 2 => {
+                    (StatusCode::OK, Json(json!({"path":"NOTES.md","version":3})))
+                }
+                _ => (
+                    StatusCode::CONFLICT,
+                    Json(json!({"error":"zapper_file_version_conflict"})),
+                ),
+            }
+        }
+        let app = Router::new().route(
+            "/v1/cloud/workspaces/task/runtime/zappers/{zapper}/files",
+            post(files),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let authority =
+            Authority::new(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (_tx, credentials) = watch::channel(boot());
+        let drive = DriveFiles::new(authority, credentials);
+        let listing = drive.list("release").unwrap();
+        assert_eq!(
+            listing.files,
+            [RemoteFile {
+                path: "NOTES.md".into(),
+                version: 2
+            }]
+        );
+        assert_eq!(listing.folders, ["reports"]);
+        assert_eq!(
+            drive.read("release", "NOTES.md", None).unwrap().content,
+            "plan"
+        );
+        assert_eq!(
+            drive.write("release", "c1", "NOTES.md", "next", 2).unwrap(),
+            3
+        );
+        let conflict = drive
+            .write("release", "c2", "NOTES.md", "stale", 1)
+            .unwrap_err();
+        assert!(conflict.to_string().contains("re-read it"), "{conflict}");
+        server.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn worker_threads_start_message_stop_and_read_on_their_own_computers() {
+        use zuse_engine::zappers::RemoteThreads;
+        type Seen = std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>;
+        async fn orchestration(
+            axum::extract::State(seen): axum::extract::State<Seen>,
+            Json(body): Json<serde_json::Value>,
+        ) -> Json<serde_json::Value> {
+            seen.lock().unwrap().push(body.clone());
+            Json(match body["request"]["action"]["type"].as_str() {
+                Some("create-thread") => {
+                    json!({"workspace":{"workspaceId":"child"},"initialSessionId":"child-chat"})
+                }
+                Some("transcript") => {
+                    json!({"messages":[{"role":"user","text":"go"},{"role":"assistant","text":"Status: done\nPR #4"}]})
+                }
+                _ => json!({"commandId":"ok"}),
+            })
+        }
+        let seen: Seen = Default::default();
+        let app = Router::new()
+            .route(
+                "/v1/cloud/workspaces/task/runtime/orchestration",
+                post(orchestration),
+            )
+            .with_state(seen.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let authority =
+            Authority::new(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (_tx, credentials) = watch::channel(boot());
+        let threads = OrchestrationThreads::new(authority, credentials);
+        let link = zuse_protocol::cloud_orchestration::ZapperThread {
+            zapper_id: "release".into(),
+            coordinator_chat_id: "zapper-release-0".into(),
+            worker_chat_id: "zapper-worker-1".into(),
+            name: "Fix login".into(),
+        };
+        let thread = threads.start(&link, "d1", "Fix the login").unwrap();
+        assert_eq!(
+            (thread.workspace.as_str(), thread.session.as_str()),
+            ("child", "child-chat")
+        );
+        threads.message(&thread, "m1", "Also add a test").unwrap();
+        threads.stop(&thread, "s1").unwrap();
+        assert_eq!(
+            threads.reply(&thread).unwrap().as_deref(),
+            Some("Status: done\nPR #4")
+        );
+        let seen = seen.lock().unwrap();
+        // The computer's own conversation is the source; the Zapper link rides along.
+        assert_eq!(seen[0]["chatId"], "session");
+        assert_eq!(
+            seen[0]["request"]["action"]["zapper"]["workerChatId"],
+            "zapper-worker-1"
+        );
+        assert_eq!(seen[1]["request"]["workspaceId"], "child");
+        assert_eq!(
+            seen[1]["request"]["action"]["request"]["action"]["type"],
+            "queue"
+        );
+        assert_eq!(
+            seen[2]["request"]["action"]["request"]["action"]["payload"]["kind"],
+            "interrupt"
+        );
+        drop(seen);
+        server.abort();
+    }
+}
+
+/// A Zapper's worker threads, each on its own cloud computer, through this
+/// computer's cloud orchestration (`runtime/orchestration`). The computer's
+/// own conversation is the source, so a thread inherits its project, agent
+/// and access. Each call blocks its thread until the server answers.
+pub struct OrchestrationThreads {
+    authority: Authority,
+    credentials: watch::Receiver<CloudRuntimeBootstrap>,
+    handle: tokio::runtime::Handle,
+}
+
+impl OrchestrationThreads {
+    pub fn new(authority: Authority, credentials: watch::Receiver<CloudRuntimeBootstrap>) -> Self {
+        Self {
+            authority,
+            credentials,
+            handle: tokio::runtime::Handle::current(),
+        }
+    }
+    fn call(
+        &self,
+        target: Option<&str>,
+        action: zuse_protocol::cloud_orchestration::Action,
+    ) -> Result<serde_json::Value> {
+        let boot = self.credentials.borrow().clone();
+        let body = json!({
+            "chatId": boot.chat_id,
+            "request": zuse_protocol::cloud_orchestration::Request {
+                workspace_id: target.unwrap_or(&boot.workspace_id).into(),
+                action,
+            },
+        });
+        tokio::task::block_in_place(|| {
+            self.handle.block_on(self.authority.post(
+                &boot.workspace_id,
+                &["runtime", "orchestration"],
+                &boot.runtime_credential,
+                &body,
+            ))
+        })
+    }
+    /// `wake` brings a sleeping thread computer up for the action.
+    fn submit(
+        &self,
+        thread: &zuse_engine::zappers::RemoteThread,
+        request: &str,
+        action: serde_json::Value,
+        wake: bool,
+    ) -> Result<()> {
+        let request = serde_json::from_value(json!({
+            "commandId": request,
+            "sessionId": thread.session,
+            "action": action,
+            "wake": if wake { "explicit-resume" } else { "preserve-sleep" },
+        }))?;
+        self.call(
+            Some(&thread.workspace),
+            zuse_protocol::cloud_orchestration::Action::Submit { request },
+        )?;
+        Ok(())
+    }
+}
+
+impl zuse_engine::zappers::RemoteThreads for OrchestrationThreads {
+    fn start(
+        &self,
+        link: &zuse_protocol::cloud_orchestration::ZapperThread,
+        request: &str,
+        prompt: &str,
+    ) -> Result<zuse_engine::zappers::RemoteThread> {
+        let created = self.call(
+            None,
+            zuse_protocol::cloud_orchestration::Action::CreateThread {
+                request_id: request.into(),
+                prompt: prompt.into(),
+                branch: None,
+                zapper: Some(link.clone()),
+            },
+        )?;
+        let workspace = created["workspace"]["workspaceId"].as_str();
+        let session = created["initialSessionId"]
+            .as_str()
+            .or(created["workspace"]["initialSessionId"].as_str());
+        match (workspace, session) {
+            (Some(workspace), Some(session)) => Ok(zuse_engine::zappers::RemoteThread {
+                workspace: workspace.into(),
+                session: session.into(),
+            }),
+            _ => anyhow::bail!("zapper_thread_response_invalid"),
+        }
+    }
+    fn message(
+        &self,
+        thread: &zuse_engine::zappers::RemoteThread,
+        request: &str,
+        text: &str,
+    ) -> Result<()> {
+        self.submit(
+            thread,
+            request,
+            json!({"type": "queue", "queueId": format!("{request}:queue"), "messageId": format!("{request}:message"), "holdForTurnEnd": false, "input": {"text": text}}),
+            true,
+        )
+    }
+    fn stop(&self, thread: &zuse_engine::zappers::RemoteThread, request: &str) -> Result<()> {
+        self.submit(
+            thread,
+            request,
+            json!({"type": "submit", "messageId": format!("{request}:message"), "payload": {"kind": "interrupt"}}),
+            false,
+        )
+    }
+    fn reply(&self, thread: &zuse_engine::zappers::RemoteThread) -> Result<Option<String>> {
+        let transcript = self.call(
+            Some(&thread.workspace),
+            zuse_protocol::cloud_orchestration::Action::Transcript {
+                session_id: thread.session.clone(),
+                epoch: None,
+                version: None,
+                before_sequence: None,
+            },
+        )?;
+        Ok(transcript["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .rev()
+            .find(|m| {
+                m["role"] == "assistant" && m["text"].as_str().is_some_and(|t| !t.trim().is_empty())
+            })
+            .and_then(|m| m["text"].as_str().map(str::to_owned)))
+    }
+}

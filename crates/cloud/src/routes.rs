@@ -10,6 +10,7 @@ mod bridge_tasks;
 #[cfg(test)]
 mod bridge_tests;
 mod cloud_orchestration;
+mod drive;
 mod github_organizations;
 mod github_pull_request_links;
 mod handoffs;
@@ -18,6 +19,7 @@ mod provider_connections;
 mod recreations;
 mod refusal_log;
 mod task_commands;
+mod zappers;
 use crate::{
     access::{self, Access, AccessKind},
     archive,
@@ -241,6 +243,8 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             }),
         )
         .merge(automations::routes())
+        .merge(drive::routes())
+        .merge(zappers::routes())
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
         .route("/v1/account", axum::routing::delete(delete_account))

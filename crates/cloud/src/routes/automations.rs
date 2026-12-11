@@ -25,6 +25,14 @@ pub(super) fn routes() -> Router<AppState> {
             get(events),
         )
         .route(
+            "/v1/cloud/workspaces/{id}/runtime/sessions",
+            post(sessions).layer(DefaultBodyLimit::max(32 * 1024)),
+        )
+        .route(
+            "/v1/cloud/workspaces/{id}/runtime/activity",
+            post(activity).layer(DefaultBodyLimit::max(1024)),
+        )
+        .route(
             "/v1/cloud/workspaces/{id}/runtime/automation-events/ack",
             post(ack).layer(DefaultBodyLimit::max(4096)),
         )
@@ -52,6 +60,45 @@ pub(super) fn routes() -> Router<AppState> {
             "/v1/cloud/automations/github/events",
             post(github).layer(DefaultBodyLimit::max(256 * 1024)),
         )
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Sessions {
+    session_ids: Vec<String>,
+}
+/// Conversations the computer started itself; see `runtime_register_sessions`.
+async fn sessions(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Result<Json<Sessions>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let body = body.map_err(|_| ApiError::bad_request("cloud_task_session_invalid"))?;
+    Ok(Json(
+        runtime(&state)?
+            .runtime_register_sessions(
+                &id,
+                runtime_bearer(&headers)?,
+                &body.0.session_ids,
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .await?,
+    ))
+}
+/// A turn the computer started itself is running; see `runtime_activity`.
+async fn activity(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    runtime(&state)?
+        .runtime_activity(
+            &id,
+            runtime_bearer(&headers)?,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await?;
+    Ok(Json(json!({})))
 }
 async fn register(
     State(state): State<AppState>,

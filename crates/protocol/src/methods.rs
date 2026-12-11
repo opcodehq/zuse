@@ -352,6 +352,9 @@ pub const CLOUD_COMPUTER_RECREATION: &str = "CloudComputerRecreation";
 pub const CLOUD_RUNTIME_UPDATE_STATUS: &str = "CloudRuntimeUpdateStatus";
 pub const CLOUD_WORKSPACE: &str = "CloudWorkspace";
 pub const CLOUD_WORKSPACE_RENAME: &str = "CloudWorkspaceRename";
+/// Read-only copies of the Zappers living on one cloud computer, readable
+/// while it sleeps (`{workspaceId}` → `[ZapperSnapshot]`).
+pub const CLOUD_ZAPPERS: &str = "CloudZappers";
 /// The account's cloud computers: list, pending and finished tasks.
 pub const CLOUD_COMPUTER_CONTROL: &str = "CloudComputerControl";
 pub const CLOUD_ACCOUNT_STATUS: &str = "CloudAccountStatus";

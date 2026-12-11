@@ -2259,6 +2259,22 @@ impl CloudApi {
                 value["localMirrorCleanup"] = serde_json::to_value(row.local_mirror_cleanup)?;
                 json!({"accountId": account, "workspace": value})
             }
+            zuse_protocol::methods::CLOUD_ZAPPERS => {
+                let id = params["workspaceId"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("Select a workspace."))?;
+                let zappers = self
+                    .request_scoped(
+                        &token,
+                        &["v1", "cloud", "workspaces", id, "zappers"],
+                        None,
+                        organization.as_deref(),
+                        &[],
+                    )
+                    .await?;
+                json!({"accountId":account,"zappers":zappers})
+            }
             zuse_protocol::methods::CLOUD_WORKSPACE_RENAME => {
                 let id = params["workspaceId"]
                     .as_str()
