@@ -17,6 +17,7 @@ use crate::state::{AppState, EngineHandle};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilesRequestContext {
+    pub profile_id: Option<String>,
     pub target: WorkspaceTarget,
     pub target_device_id: Option<String>,
     pub cwd: String,
@@ -33,6 +34,10 @@ impl FilesRequestContext {
         let target_device_id = (state.local_device_id.as_deref() != Some(&chat.device_id))
             .then(|| chat.device_id.clone());
         Some(Self {
+            profile_id: state
+                .engine()
+                .and_then(|engine| engine.profile_id())
+                .map(str::to_owned),
             target: WorkspaceTarget {
                 chat_id: Some(chat.id.clone()),
                 space_id: None,
@@ -95,11 +100,14 @@ pub(super) trait WorkspaceFilesTransport: Send + Sync {
     ) -> Result<mpsc::Receiver<Value>, RpcError>;
 }
 
-struct EngineFilesTransport(EngineHandle);
+struct EngineFilesTransport(EngineHandle, Option<String>);
 
 #[async_trait]
 impl WorkspaceFilesTransport for EngineFilesTransport {
     async fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        if self.0.profile_id() != self.1.as_deref() {
+            return Err(RpcError::Closed);
+        }
         self.0.client().call(method, params).await
     }
 
@@ -108,6 +116,9 @@ impl WorkspaceFilesTransport for EngineFilesTransport {
         method: &str,
         params: Value,
     ) -> Result<mpsc::Receiver<Value>, RpcError> {
+        if self.0.profile_id() != self.1.as_deref() {
+            return Err(RpcError::Closed);
+        }
         self.0.client().subscribe(method, params).await
     }
 }
@@ -115,7 +126,7 @@ impl WorkspaceFilesTransport for EngineFilesTransport {
 impl WorkspaceFilesClient {
     pub fn new(engine: EngineHandle, context: FilesRequestContext) -> Self {
         Self {
-            transport: Arc::new(EngineFilesTransport(engine)),
+            transport: Arc::new(EngineFilesTransport(engine, context.profile_id.clone())),
             context,
         }
     }
@@ -472,6 +483,7 @@ mod tests {
         let client = WorkspaceFilesClient::with_transport(
             transport.clone(),
             FilesRequestContext {
+                profile_id: None,
                 target: target(),
                 target_device_id: Some("host".into()),
                 cwd: "/remote".into(),
@@ -512,6 +524,7 @@ mod tests {
             ..Default::default()
         });
         let context = FilesRequestContext {
+            profile_id: None,
             target: target(),
             target_device_id: None,
             cwd: "/workspace".into(),
@@ -573,6 +586,7 @@ mod tests {
         let client = WorkspaceFilesClient {
             transport: transport.clone(),
             context: FilesRequestContext {
+                profile_id: None,
                 target: target(),
                 target_device_id: Some("remote".into()),
                 cwd: "/remote/checkout".into(),

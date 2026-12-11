@@ -83,26 +83,38 @@ fn toggle(id: &str, label: &str) -> ModelOption {
     }
 }
 
-/// The 200K/1M context-window select carried by the long-context models. The
-/// 1M window is selected via a model-id suffix (`<model>[1m]`), exactly how the
-/// CLI itself does it.
+/// The context-window choice carried by the long-context models: how much
+/// context a conversation fills before Claude Code compacts it, through its
+/// `autoCompactWindow` setting. 400K is the CLI's own default for these
+/// models, so it runs the model as named and leaves that setting alone;
+/// sizes past it run the `<model>[1m]` variant, exactly how the CLI selects
+/// the 1M window.
 pub(crate) fn context_window() -> ModelOption {
     ModelOption {
         id: "contextWindow".into(),
         label: "Context Window".into(),
-        choices: vec![
-            ModelOptionChoice {
-                id: "200k".into(),
-                label: "200K".into(),
-            },
-            ModelOptionChoice {
-                id: "1m".into(),
-                label: "1M".into(),
-            },
-        ],
-        default_choice: "200k".into(),
+        choices: CONTEXT_CHOICES
+            .iter()
+            .map(|(id, label, _)| ModelOptionChoice {
+                id: (*id).into(),
+                label: (*label).into(),
+            })
+            .collect(),
+        default_choice: DEFAULT_CONTEXT.into(),
     }
 }
+
+/// The context sizes offered: choice id, label, auto-compact window in
+/// tokens (`None`: Claude Code's own choice).
+pub(crate) const CONTEXT_CHOICES: &[(&str, &str, Option<u64>)] = &[
+    ("200k", "200K", Some(200_000)),
+    ("400k", "400K", None),
+    ("600k", "600K", Some(600_000)),
+    ("800k", "800K", Some(800_000)),
+    ("1m", "1M", Some(1_000_000)),
+];
+/// Claude Code's default auto-compact window for long-context models.
+pub(crate) const DEFAULT_CONTEXT: &str = "400k";
 
 const FULL_LADDER: &[ReasoningLevel] = &[
     ReasoningLevel::Low,

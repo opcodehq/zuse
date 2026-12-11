@@ -222,6 +222,8 @@ struct ReposInner {
     http: reqwest::Client,
     github_avatars: std::sync::Mutex<HashMap<String, String>>,
     github_avatar_pages: std::sync::Mutex<HashSet<String>>,
+    /// Lowercase login → the image URL GitHub's API gave for it.
+    github_avatar_urls: std::sync::Mutex<HashMap<String, String>>,
     /// The engine's one workspace search index set (`@`, file tree, cmd+K).
     workspace_search: WorkspaceSearch,
     /// HEAD commit → its trunk's root commit. History behind a commit never
@@ -306,6 +308,7 @@ impl Repos {
                 github_avatars: std::sync::Mutex::new(HashMap::new()),
                 trunk_roots: std::sync::Mutex::new(HashMap::new()),
                 github_avatar_pages: std::sync::Mutex::new(HashSet::new()),
+                github_avatar_urls: std::sync::Mutex::new(HashMap::new()),
                 workspace_search: WorkspaceSearch::new(),
             }),
         }
@@ -1265,14 +1268,14 @@ impl Repos {
         cursor: usize,
         limit: usize,
     ) -> HashMap<String, String> {
-        let Ok(remote) = self
+        let remote = self
             .git(&["remote", "get-url", "origin"], Some(repo_path))
             .await
-        else {
-            return HashMap::new();
-        };
-        let Some((owner, repo)) = parse_github_remote(&remote) else {
-            return HashMap::new();
+            .ok();
+        let Some((owner, repo)) = remote.as_deref().and_then(parse_github_remote) else {
+            // Outside GitHub only noreply addresses resolve: they name a
+            // GitHub account already. Other emails never leave the machine.
+            return self.email_avatar_paths("", authors, false).await;
         };
         let repo_key = format!("{owner}/{repo}").to_ascii_lowercase();
         let per_page = limit.clamp(1, 100);
@@ -1291,15 +1294,7 @@ impl Repos {
                 ("per_page", per_page.to_string()),
                 ("page", page.to_string()),
             ]);
-            if let Some(token) = std::env::var("GITHUB_TOKEN")
-                .ok()
-                .filter(|token| !token.is_empty())
-                .or_else(|| {
-                    std::env::var("GH_TOKEN")
-                        .ok()
-                        .filter(|token| !token.is_empty())
-                })
-            {
+            if let Some(token) = github_token() {
                 request = request.bearer_auth(token);
             }
 
@@ -1355,12 +1350,10 @@ impl Repos {
             }
         }
 
-        let Ok(cache) = self.inner.github_avatars.lock() else {
-            return HashMap::new();
-        };
-        authors
-            .iter()
-            .filter_map(|(sha, email)| {
+        let mut found = HashMap::new();
+        let mut missing = Vec::new();
+        if let Ok(cache) = self.inner.github_avatars.lock() {
+            for (sha, email) in authors {
                 let avatar = cache
                     .get(&format!("{repo_key}|sha|{}", sha.to_ascii_lowercase()))
                     .or_else(|| {
@@ -1368,10 +1361,79 @@ impl Repos {
                             "{repo_key}|email|{}",
                             email.trim().to_ascii_lowercase()
                         ))
-                    })?;
-                Some((email.trim().to_ascii_lowercase(), avatar.clone()))
-            })
-            .collect()
+                    });
+                match avatar {
+                    Some(path) => {
+                        found.insert(email.trim().to_ascii_lowercase(), path.clone());
+                    }
+                    None => missing.push((sha.clone(), email.clone())),
+                }
+            }
+        }
+        // The repository listing covers only the default branch's recent
+        // commits, and fails for private repositories without a token; the
+        // rest are looked up by their email, as GitHub's own commit list does.
+        found.extend(self.email_avatar_paths(&repo_key, &missing, true).await);
+        found
+    }
+
+    /// Avatars for `authors` by email alone: GitHub's noreply addresses name
+    /// the account, and any other address goes through GitHub's email
+    /// avatar lookup. Cached per email, misses included, for the session.
+    async fn email_avatar_paths(
+        &self,
+        repo_key: &str,
+        authors: &[(String, String)],
+        github_hosted: bool,
+    ) -> HashMap<String, String> {
+        const MAX_LOOKUPS: usize = 32;
+        let mut emails: Vec<String> = authors
+            .iter()
+            .map(|(_, email)| email.trim().to_ascii_lowercase())
+            .filter(|email| !email.is_empty() && email.contains('@'))
+            .filter(|email| github_hosted || is_github_noreply(email))
+            .collect();
+        emails.sort();
+        emails.dedup();
+        let mut found = HashMap::new();
+        let mut lookups = Vec::new();
+        if let Ok(mut cache) = self.inner.github_avatars.lock() {
+            for email in emails {
+                let key = format!("{repo_key}|email|{email}");
+                match cache.get(&key) {
+                    Some(path) if !path.is_empty() => {
+                        found.insert(email, path.clone());
+                    }
+                    Some(_) => {}
+                    None if lookups.len() < MAX_LOOKUPS => {
+                        // Claimed now so concurrent pages don't repeat it.
+                        cache.insert(key, String::new());
+                        lookups.push(email);
+                    }
+                    None => {}
+                }
+            }
+        }
+        let downloads = stream::iter(lookups.into_iter().map(|email| async move {
+            let path = match email_avatar_url(&email) {
+                Some(url) => self.cache_github_avatar(&url).await,
+                None => None,
+            };
+            (email, path)
+        }))
+        .buffer_unordered(8)
+        .collect::<Vec<_>>()
+        .await;
+        if let Ok(mut cache) = self.inner.github_avatars.lock() {
+            for (email, path) in downloads {
+                let key = format!("{repo_key}|email|{email}");
+                if let Some(path) = path {
+                    cache.insert(key, path.clone());
+                    found.insert(email, path);
+                }
+            }
+        }
+        found
     }
 
     async fn cache_github_avatar(&self, url: &str) -> Option<String> {
@@ -1413,6 +1475,58 @@ impl Repos {
             }
         }
         Some(path.to_string_lossy().into_owned())
+    }
+
+    /// The profile image of one account on a hosted git service, as bytes the
+    /// browser can show without loading anything from a third-party origin.
+    /// Only GitHub is supported; any other host has no image to give.
+    /// The URL comes from the documented `avatar_url` field of `GET /users/{login}`.
+    pub async fn avatar_image(&self, host: &str, login: &str) -> Option<(&'static str, Vec<u8>)> {
+        if !host.eq_ignore_ascii_case("github.com") || !valid_github_login(login) {
+            return None;
+        }
+        let key = login.to_ascii_lowercase();
+        let known = self
+            .inner
+            .github_avatar_urls
+            .lock()
+            .ok()
+            .and_then(|urls| urls.get(&key).cloned());
+        let url = match known {
+            Some(url) => url,
+            None => {
+                let mut request = self
+                    .inner
+                    .http
+                    .get(format!("https://api.github.com/users/{login}"));
+                if let Some(token) = github_token() {
+                    request = request.bearer_auth(token);
+                }
+                let response = request.send().await.ok()?;
+                if !response.status().is_success() {
+                    return None;
+                }
+                let user = response.json::<serde_json::Value>().await.ok()?;
+                let url = user["avatar_url"].as_str()?;
+                // The field is data from the network: only GitHub's own image host is fetched.
+                if !url.starts_with("https://avatars.githubusercontent.com/") {
+                    return None;
+                }
+                let url = if url.contains('?') {
+                    format!("{url}&s=80")
+                } else {
+                    format!("{url}?s=80")
+                };
+                if let Ok(mut urls) = self.inner.github_avatar_urls.lock() {
+                    urls.insert(key, url.clone());
+                }
+                url
+            }
+        };
+        let path = self.cache_github_avatar(&url).await?;
+        let bytes = tokio::fs::read(path).await.ok()?;
+        let mime = image_mime(&bytes)?;
+        Some((mime, bytes))
     }
 
     /// Every checkout of the repository at `repo_path`, main one first.
@@ -2760,6 +2874,34 @@ struct GitHubCommitAuthor {
     email: String,
 }
 
+fn is_github_noreply(email: &str) -> bool {
+    email
+        .trim()
+        .to_ascii_lowercase()
+        .ends_with("@users.noreply.github.com")
+}
+
+/// Where GitHub serves the avatar for a commit author's `email`: the
+/// account itself for a noreply address, otherwise GitHub's email lookup.
+fn email_avatar_url(email: &str) -> Option<String> {
+    let email = email.trim().to_ascii_lowercase();
+    if let Some(local) = email.strip_suffix("@users.noreply.github.com") {
+        return Some(match local.split_once('+') {
+            Some((id, _)) if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) => {
+                format!("https://avatars.githubusercontent.com/u/{id}?s=40")
+            }
+            Some((_, login)) => format!("https://github.com/{login}.png?size=40"),
+            None => format!("https://github.com/{local}.png?size=40"),
+        });
+    }
+    reqwest::Url::parse_with_params(
+        "https://avatars.githubusercontent.com/u/e",
+        &[("email", email.as_str()), ("s", "40")],
+    )
+    .ok()
+    .map(String::from)
+}
+
 fn parse_github_remote(remote: &str) -> Option<(String, String)> {
     let remote = remote.trim();
     let path = remote
@@ -2951,7 +3093,44 @@ fn windows_git_worktree_path(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn avatar_logins_are_account_names_and_nothing_that_changes_the_request_path() {
+        use super::valid_github_login as valid;
+        assert!(valid("octocat") && valid("dependabot[bot]") && valid("a_b-c"));
+        assert!(!valid("") && !valid("../orgs") && !valid("a/b") && !valid("a?b") && !valid("a b"));
+        assert!(!valid(&"a".repeat(65)));
+    }
+
+    #[test]
+    fn avatar_bytes_are_served_only_as_raster_images() {
+        use super::image_mime as mime;
+        assert_eq!(mime(b"\x89PNG\r\n\x1a\nrest"), Some("image/png"));
+        assert_eq!(mime(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("image/jpeg"));
+        assert_eq!(mime(b"GIF89a"), Some("image/gif"));
+        assert_eq!(mime(b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
+        assert_eq!(mime(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"), None);
+        assert_eq!(mime(b"<html></html>"), None);
+    }
+
     use super::*;
+
+    #[test]
+    fn commit_emails_map_to_github_avatars() {
+        assert_eq!(
+            email_avatar_url("123+octo@users.noreply.github.com").as_deref(),
+            Some("https://avatars.githubusercontent.com/u/123?s=40")
+        );
+        assert_eq!(
+            email_avatar_url("octo@users.noreply.github.com").as_deref(),
+            Some("https://github.com/octo.png?size=40")
+        );
+        assert_eq!(
+            email_avatar_url(" Me+tag@Example.com ").as_deref(),
+            Some("https://avatars.githubusercontent.com/u/e?email=me%2Btag%40example.com&s=40")
+        );
+        assert!(is_github_noreply("123+Octo@users.noreply.github.com"));
+        assert!(!is_github_noreply("employee@internal.example"));
+    }
 
     #[tokio::test]
     async fn worktree_location_containing_the_repository_is_refused() {
@@ -3020,5 +3199,35 @@ mod tests {
                 .await
                 .is_none()
         );
+    }
+}
+
+fn github_token() -> Option<String> {
+    ["GITHUB_TOKEN", "GH_TOKEN"]
+        .into_iter()
+        .find_map(|name| std::env::var(name).ok().filter(|token| !token.is_empty()))
+}
+
+/// A GitHub login or app name, such as `octocat` or `dependabot[bot]`.
+fn valid_github_login(login: &str) -> bool {
+    !login.is_empty()
+        && login.len() <= 64
+        && login
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '[' | ']'))
+}
+
+/// Raster formats only: a cached file is never served under a type it does not carry.
+fn image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF8") {
+        Some("image/gif")
+    } else if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
     }
 }

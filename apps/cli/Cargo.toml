@@ -12,6 +12,9 @@ publish.workspace = true
 name = "zuse-cli"
 path = "src/main.rs"
 
+[features]
+local-acceptance = ["zuse-engine/local-acceptance"]
+
 [dependencies]
 zuse-commands.workspace = true
 zuse-engine.workspace = true

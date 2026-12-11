@@ -362,6 +362,8 @@ pub struct ToolItem {
     /// Stable document part identity, independent of arrival order.
     pub part_id: String,
     pub call: ToolCall,
+    computer_request: Option<String>,
+    computer_name: Option<String>,
     pub is_error: bool,
     pub resolved: bool,
     /// Expandable detail: a code-block of output lines, or a real diff
@@ -816,6 +818,8 @@ fn thought_item(part_id: &str, tree: &BlockTree, live: bool) -> ToolItem {
             name: "Thinking".into(),
             input: None,
         },
+        computer_request: None,
+        computer_name: None,
         is_error: false,
         resolved: !live,
         detail: (!lines.is_empty()).then(|| {
@@ -1246,6 +1250,11 @@ pub enum RowKind {
         source_chat_id: SharedString,
         source_title: SharedString,
     },
+    /// Where the chat moved between computers: a labeled divider,
+    /// "Moved to Cloud" or "Moved back to <device>".
+    Moved {
+        label: SharedString,
+    },
     /// The pull request this turn opened, followed live by
     /// [`crate::pull_request_card::PullRequestCard`].
     PullRequestCard {
@@ -1522,7 +1531,7 @@ fn zapper_full_prompt(
         Some(
             source @ (zuse_protocol::slack::MessageSource::Zapper { typed: false, .. }
             | zuse_protocol::slack::MessageSource::GitHub { .. }),
-        ) if !raw.trim().is_empty() && raw.trim() != source.text().trim() => {
+        ) if !raw.trim().is_empty() && Some(raw.trim()) != source.text().map(str::trim) => {
             Some(raw.to_owned().into())
         }
         _ => None,
@@ -1583,7 +1592,10 @@ pub fn rows_for_entry(
         if source.is_none() && zuse_protocol::presentation::image_note::is_image_note(&raw) {
             return rows;
         }
-        let raw = source.as_ref().map(|s| s.text().to_owned()).unwrap_or(raw);
+        let raw = source
+            .as_ref()
+            .and_then(|s| s.text().map(str::to_owned))
+            .unwrap_or(raw);
         // Attachment refs ride the plain text (the `withAttachments`
         // transport); split them back out for the thumbnail strip.
         let parsed = crate::attachments::parse_user_message_images(&raw);
@@ -1766,6 +1778,7 @@ pub fn rows_for_entry(
                 is_error,
                 resolved,
                 output,
+                computer_label,
                 diff,
                 output_ref,
                 output_bytes,
@@ -1788,6 +1801,10 @@ pub fn rows_for_entry(
                     } else {
                         call.clone()
                     },
+                    computer_request: computer_command(call)
+                        .and_then(|_| output.as_deref())
+                        .and_then(computer_request_id),
+                    computer_name: computer_label.clone(),
                     is_error: *is_error,
                     resolved: *resolved,
                     detail: tool_detail(output.as_deref(), diff.as_ref(), diff_stats.as_deref())
@@ -2142,6 +2159,25 @@ pub fn rows_for_entry(
                             compact_fold: None,
                         });
                     }
+                    MessagePart::Moved {
+                        id: part_id,
+                        destination,
+                        back,
+                    } => {
+                        let label = moved_label(destination, *back);
+                        rows.push(Row {
+                            id: format!("{}#{}", entry.id, part_id).into(),
+                            version: fnv1a(label.as_bytes()),
+                            turn_start: false,
+                            kind: RowKind::Moved {
+                                label: label.into(),
+                            },
+                            entry_id: entry_id.clone(),
+                            timestamp: None,
+                            copy_text: None,
+                            compact_fold: None,
+                        });
+                    }
                     // Tools and thoughts are grouped by the outer arms;
                     // nothing reaches here.
                     MessagePart::Tool { .. }
@@ -2282,7 +2318,10 @@ pub fn rows_for_entry(
     // change when streaming flips off (chips).
     if !streaming
         && let Some(last) = rows.last_mut()
-        && !matches!(last.kind, RowKind::ForkMarker { .. })
+        && !matches!(
+            last.kind,
+            RowKind::ForkMarker { .. } | RowKind::Moved { .. }
+        )
     {
         last.timestamp = Some(entry.created_at);
         last.copy_text = assistant_copy_text(entry);
@@ -9519,6 +9558,9 @@ impl Transcript {
                 let text = text.clone();
                 let mentions = mentions.clone();
                 let pending = *pending;
+                // A teammate's message carries their name; the viewer's own
+                // messages stay plain, right-aligned bubbles.
+                let sender = zuse_viewport::zapper_issues::visible_sender(sender.clone(), cx);
                 // Chips ride ABOVE the bubble, right-aligned: context pills
                 // first, then attachments and mentioned files. A message with
                 // no text of its own shows no bubble at all.
@@ -9822,6 +9864,7 @@ impl Transcript {
             } => self.render_image_generation(&row.id, tool, assets, *streaming, cx),
             RowKind::ErrorChip { message } => error_chip(message.clone(), &theme),
             RowKind::ForkMarker { source_title, .. } => fork_marker(source_title.clone(), &theme),
+            RowKind::Moved { label } => labeled_rule(label.clone().into_any_element(), &theme),
             RowKind::PullRequestCard { opened } => {
                 self.render_pull_request_card(&row.id, opened, cx)
             }
@@ -10348,8 +10391,8 @@ impl Transcript {
             let mut calls = tools.iter().filter(|tool| tool.kind == ToolItemKind::Call);
             match (calls.next(), calls.next()) {
                 (Some(only), None) => computer_command(&only.call).map(|(command, device)| {
+                    let found = computer_label(only, device.as_deref(), cx);
                     let command = single_line(&command);
-                    let found = computer_label(device.as_deref(), cx);
                     let verb = if live && !only.resolved {
                         "Running"
                     } else {
@@ -11758,6 +11801,42 @@ fn compaction_divider(
         )),
         _ => None,
     };
+    labeled_rule(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(shimmer_title(
+                label.into(),
+                shimmer_phase,
+                theme.text_muted,
+                theme.text_strong,
+                theme,
+            ))
+            .children(tokens.map(|tokens| div().text_color(theme.text_faint).child(tokens)))
+            .into_any_element(),
+        theme,
+    )
+}
+
+/// The label of a handoff seam.
+pub(crate) fn moved_label(destination: &str, back: bool) -> String {
+    let destination = single_line(destination);
+    let destination = if destination.trim().is_empty() {
+        if back { "this device" } else { "Cloud" }.to_owned()
+    } else {
+        destination
+    };
+    if back {
+        format!("Moved back to {destination}")
+    } else {
+        format!("Moved to {destination}")
+    }
+}
+
+/// A quiet centered label on a rule across the transcript: compactions and
+/// handoff seams.
+pub(crate) fn labeled_rule(label: AnyElement, theme: &Theme) -> AnyElement {
     let rule = || div().flex_1().min_w_0().h(px(1.0)).bg(theme.separator());
     div()
         .py(px(10.0))
@@ -11777,14 +11856,7 @@ fn compaction_divider(
                 .text_size(px(TOOL_LABEL_SIZE))
                 .line_height(px(TOOL_LABEL_LINE_HEIGHT))
                 .text_color(theme.text_muted)
-                .child(shimmer_title(
-                    label.into(),
-                    shimmer_phase,
-                    theme.text_muted,
-                    theme.text_strong,
-                    theme,
-                ))
-                .children(tokens.map(|tokens| div().text_color(theme.text_faint).child(tokens))),
+                .child(label),
         )
         .child(rule())
         .into_any_element()
@@ -12214,7 +12286,7 @@ fn chip_header_row(
     let detail = match (tool.kind == ToolItemKind::Call)
         .then(|| computer_command(&tool.call))
         .flatten()
-        .and_then(|(_, device)| computer_label(device.as_deref(), cx))
+        .and_then(|(_, device)| computer_label(tool, device.as_deref(), cx))
     {
         Some((name, _)) => format!("{detail} · {name}"),
         None => detail,
@@ -12837,6 +12909,11 @@ fn activity_rail(
     } else {
         theme.text_muted
     };
+    let computer_icon = (tool.kind == ToolItemKind::Call)
+        .then(|| computer_command(&tool.call))
+        .flatten()
+        .and_then(|(_, device)| computer_label(tool, device.as_deref(), cx))
+        .map(|(_, icon)| icon);
     let (_, branch_reveal) = tool_connector_parts(reveal, has_predecessor);
     activity_connectors(
         has_predecessor,
@@ -12848,12 +12925,14 @@ fn activity_rail(
         theme,
     )
     .child(
-        match (tool.kind == ToolItemKind::Call)
-            .then(|| plugin_tool_logo(&tool.call))
-            .flatten()
-        {
+        match (
+            computer_icon,
+            (tool.kind == ToolItemKind::Call)
+                .then(|| plugin_tool_logo(&tool.call))
+                .flatten(),
+        ) {
             // A plugin call shows its plugin's logo in place of the glyph.
-            Some(logo) => gpui::img(logo)
+            (None, Some(logo)) => gpui::img(logo)
                 .absolute()
                 .left(px(ACTIVITY_ICON_LEFT))
                 .top(px(row_height / 2.0 - ACTIVITY_ICON_SIZE / 2.0))
@@ -12861,20 +12940,20 @@ fn activity_rail(
                 .rounded(px(3.0))
                 .opacity(branch_reveal)
                 .into_any_element(),
-            None => crate::icons::icon(match tool.kind {
-                ToolItemKind::Thought => crate::icons::BRAIN,
-                ToolItemKind::Note => crate::icons::PEN,
-                ToolItemKind::Call => computer_command(&tool.call)
-                    .and_then(|(_, device)| computer_label(device.as_deref(), cx))
-                    .map_or_else(|| tool_icon_path(&tool.call), |(_, icon)| icon),
-            })
-            .absolute()
-            .left(px(ACTIVITY_ICON_LEFT))
-            .top(px(row_height / 2.0 - ACTIVITY_ICON_SIZE / 2.0))
-            .size(px(ACTIVITY_ICON_SIZE))
-            .opacity(branch_reveal)
-            .text_color(tint)
-            .into_any_element(),
+            (computer_icon, _) => {
+                crate::icons::icon(computer_icon.unwrap_or_else(|| match tool.kind {
+                    ToolItemKind::Thought => crate::icons::BRAIN,
+                    ToolItemKind::Note => crate::icons::PEN,
+                    ToolItemKind::Call => tool_icon_path(&tool.call),
+                }))
+                .absolute()
+                .left(px(ACTIVITY_ICON_LEFT))
+                .top(px(row_height / 2.0 - ACTIVITY_ICON_SIZE / 2.0))
+                .size(px(ACTIVITY_ICON_SIZE))
+                .opacity(branch_reveal)
+                .text_color(tint)
+                .into_any_element()
+            }
         },
     )
 }
@@ -12907,10 +12986,30 @@ pub(crate) fn computer_command(call: &ToolCall) -> Option<(String, Option<String
     Some((command, computer.map(str::to_owned)))
 }
 
-/// The name and icon of a command's computer, from the account's computers.
-fn computer_label(device: Option<&str>, cx: &gpui::App) -> Option<(String, &'static str)> {
-    cx.try_global::<crate::composer::computers::ComputerDirectory>()?
-        .label(device)
+/// The name and icon of a command's computer, from the account's computers
+/// or, in a shared chat, a teammate's ("Bruno's MacBook").
+fn computer_label(
+    tool: &ToolItem,
+    device: Option<&str>,
+    cx: &gpui::App,
+) -> Option<(String, &'static str)> {
+    cx.try_global::<crate::composer::computers::ComputerDirectory>()
+        .and_then(|directory| directory.label_for(device, tool.computer_request.as_deref()))
+        .or_else(|| {
+            tool.computer_name
+                .clone()
+                .map(|name| (name, crate::icons::MONITOR))
+        })
+}
+
+fn computer_request_id(output: &str) -> Option<String> {
+    let result: serde_json::Value = serde_json::from_str(output).ok()?;
+    let decoded = result["content"][0]["text"]
+        .as_str()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+    decoded.as_ref().unwrap_or(&result)["requestId"]
+        .as_str()
+        .map(str::to_owned)
 }
 
 /// The task tree's trunk and rounded elbow for one row, `width` wide; the
@@ -13896,6 +13995,7 @@ mod tests {
             diff: None,
             output_ref: None,
             output_bytes: None,
+            computer_label: None,
             diff_ref: None,
             diff_stats: None,
             subagent_ref: None,
@@ -13932,6 +14032,7 @@ mod tests {
             diff: None,
             output_ref,
             output_bytes,
+            computer_label: None,
             diff_ref,
             diff_stats,
             subagent_ref,
@@ -13989,6 +14090,39 @@ mod tests {
                 .flatten()
                 .any(|tool| is_compaction_call(&tool.call));
             assert!(!folded, "{status:?} compact={compact}");
+        }
+    }
+
+    #[test]
+    fn a_moved_chat_reads_where_it_moved_as_a_divider() {
+        for (destination, back, label) in [
+            ("Cloud", false, "Moved to Cloud"),
+            ("Studio Linux", true, "Moved back to Studio Linux"),
+            ("", true, "Moved back to this device"),
+        ] {
+            let entry = SessionMessageEntry {
+                role: MessageRole::System,
+                ..assistant(
+                    "moved:chat",
+                    MessageStatus::Complete,
+                    vec![MessagePart::Moved {
+                        id: "moved:chat".into(),
+                        destination: destination.into(),
+                        back,
+                    }],
+                )
+            };
+            let rows = compaction_rows(&entry, false);
+            let labels: Vec<_> = rows
+                .iter()
+                .filter_map(|row| match &row.kind {
+                    RowKind::Moved { label } => Some(label.to_string()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(labels, [label]);
+            // A seam, not a message: no timestamp or copy strip under it.
+            assert!(rows.iter().all(|row| row.timestamp.is_none()));
         }
     }
 

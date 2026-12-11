@@ -27,12 +27,7 @@ impl ChangeRequestBadgeTone {
         match self {
             Self::Open => theme.success,
             // The conventional merged purple, deepened on light surfaces.
-            Self::Merged => gpui::rgb(if theme.appearance.is_dark() {
-                0xc084fc
-            } else {
-                0x9333ea
-            })
-            .into(),
+            Self::Merged => theme.merged(),
             Self::Closed => theme.danger,
         }
     }

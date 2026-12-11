@@ -24,10 +24,24 @@ pub enum FirstStart {
     GuestStart,
 }
 
+/// A root Python script the fresh boot command runs before the verified
+/// loader, given `wait_seconds` as its one argument. It must print nothing
+/// when the machine is ready, so the helper's receipt stays the only output,
+/// and answer like a not-ready loader while it is still waiting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootstrapPrelude {
+    pub script: &'static str,
+    pub wait_seconds: u32,
+}
+
 /// Whether a managed base or cache artifact carries a provider version binding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArtifactBinding {
-    Required,
+    /// Every artifact is bound; a binding names the build it pins, and that
+    /// name starts with `name_prefix`.
+    Required {
+        name_prefix: &'static str,
+    },
     Forbidden,
 }
 
@@ -40,6 +54,14 @@ pub enum ImageStrategy {
     PausedFork,
     /// No user image builder: computers start from the managed base.
     None,
+}
+
+/// How a provider prepares project caches.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ProjectPreparation {
+    /// The error when preparation is on (or still owns operations here) but
+    /// the managed connection has no config for this provider.
+    pub not_configured: &'static str,
 }
 
 /// One setting a provider connection takes. The managed connection (our own
@@ -93,10 +115,18 @@ pub struct ProviderManifest {
     /// The initial runtime bootstrap mode a managed base on this provider may
     /// declare, if any.
     pub initial_bootstrap: Option<&'static str>,
+    /// Runs before the loader in every fresh boot command, if any.
+    pub bootstrap_prelude: Option<BootstrapPrelude>,
     pub artifact_binding: ArtifactBinding,
     pub images: ImageStrategy,
-    /// The provider can end a running computer mid-task unless kept alive.
+    /// Project caches are prepared on this provider, if at all.
+    pub project_preparation: Option<ProjectPreparation>,
+    /// The provider can end a running computer mid-task unless kept alive
+    /// (`Provider::keep_running`).
     pub running_limit: bool,
+    /// `Provider::apply_size` can bring an existing machine to its plan size,
+    /// so launch checks the guest's own CPU and memory against its plan.
+    pub applies_size: bool,
     /// Workspaces on this provider run on the provider controller even when
     /// their row predates `rustProviderControllerVersion` (the first
     /// provider, whose rows were written before that version existed).
@@ -112,7 +142,7 @@ impl ProviderManifest {
         self.first_start == FirstStart::GuestStart
     }
     pub fn requires_artifact_binding(&self) -> bool {
-        self.artifact_binding == ArtifactBinding::Required
+        matches!(self.artifact_binding, ArtifactBinding::Required { .. })
     }
     pub fn home_layout(&self) -> bool {
         matches!(self.layout, MachineLayout::Home { .. })
@@ -177,9 +207,6 @@ pub const IMAGE_PROVIDERS: [ProviderId; image_provider_count()] = {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::providers::{
-        boat::Boat, boxd::Boxd, contract::Provider, daytona::Daytona, e2b::E2b, prized::Prized,
-    };
 
     #[test]
     fn lookup_matches_ids_and_names() {
@@ -235,11 +262,40 @@ mod tests {
         assert_eq!(binding, [E2b]);
         assert_eq!(IMAGE_PROVIDERS, [Boxd, Boat, Prized]);
         assert_eq!(manifest(Prized).images, ImageStrategy::PausedFork);
+        let preparing: Vec<_> = ProviderId::ALL
+            .into_iter()
+            .filter_map(|id| {
+                Some((
+                    id,
+                    manifest(id).project_preparation.as_ref()?.not_configured,
+                ))
+            })
+            .collect();
+        assert_eq!(
+            preparing,
+            [(Boxd, "project_preparation_boxd_not_configured")]
+        );
         let home: Vec<_> = ProviderId::ALL
             .into_iter()
             .filter(|id| manifest(*id).home_layout())
             .collect();
         assert_eq!(home, [Prized]);
+        let limited: Vec<_> = ProviderId::ALL
+            .into_iter()
+            .filter(|id| manifest(*id).running_limit)
+            .collect();
+        assert_eq!(limited, [E2b, Prized]);
+        let resized: Vec<_> = ProviderId::ALL
+            .into_iter()
+            .filter(|id| manifest(*id).applies_size)
+            .collect();
+        assert_eq!(resized, [Boxd]);
+        assert_eq!(
+            manifest(E2b).artifact_binding,
+            ArtifactBinding::Required {
+                name_prefix: "zuse-e2b-stage-"
+            }
+        );
         let legacy: Vec<_> = ProviderId::ALL
             .into_iter()
             .filter(|id| manifest(*id).legacy_controller)
@@ -250,29 +306,5 @@ mod tests {
             .filter(|id| manifest(*id).archive_recovery)
             .collect();
         assert_eq!(recovery, [Boat, Boxd, E2b, Daytona]);
-    }
-
-    #[test]
-    fn adapters_agree_with_their_manifests() {
-        let key = || "manifest-test-key".to_owned();
-        let adapters: Vec<Box<dyn Provider>> = vec![
-            Box::new(Boxd::new(key(), None).unwrap()),
-            Box::new(Boat::new(key()).unwrap()),
-            Box::new(E2b::new(key()).unwrap()),
-            Box::new(
-                Daytona::new(
-                    key(),
-                    crate::providers::daytona::SandboxClass::Container,
-                    None,
-                )
-                .unwrap(),
-            ),
-            Box::new(Prized::new(key()).unwrap()),
-        ];
-        assert_eq!(adapters.len(), ALL.len());
-        for adapter in adapters {
-            let m = manifest(adapter.id());
-            assert_eq!(adapter.has_running_limit(), m.running_limit, "{:?}", m.id);
-        }
     }
 }

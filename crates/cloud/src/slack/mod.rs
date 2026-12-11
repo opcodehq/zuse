@@ -172,7 +172,8 @@ impl Slack {
                 if m.status != "active"
                     || m.user_id != member.actor_id
                     || m.organization_id != *id
-                    || !matches!(m.role.slug.as_str(), "member" | "admin")
+                    || !zuse_protocol::workspace_account::WorkspaceRole::parse(&m.role.slug)
+                        .is_some_and(|role| role.can_run())
                     || member.account_id != format!("organization:{id}")
                 {
                     return Err(ApiError::forbidden("slack_workspace_access_denied"));

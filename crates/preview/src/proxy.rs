@@ -75,8 +75,13 @@ impl Router {
                 .boxed_unsync(),
         ))
     }
-    async fn request(&self, mut request: Request<Incoming>) -> anyhow::Result<Response<Body>> {
+    async fn request(
+        &self,
+        mut request: Request<Incoming>,
+        cloud_service: Option<&str>,
+    ) -> anyhow::Result<Response<Body>> {
         if request.method() == hyper::Method::CONNECT {
+            anyhow::ensure!(cloud_service.is_none(), "preview CONNECT is local only");
             return self.connect_loopback(request).await;
         }
         anyhow::ensure!(
@@ -90,15 +95,52 @@ impl Router {
             .ok_or_else(|| anyhow::anyhow!("missing preview hostname"))?
             .to_ascii_lowercase();
         let authority: hyper::http::uri::Authority = host.parse()?;
-        anyhow::ensure!(
-            authority.port_u16().unwrap_or(80) == self.catalog.snapshot().proxy_port,
-            "incorrect preview proxy port"
-        );
-        let service = self.catalog.by_hostname(authority.host()).ok_or_else(|| {
-            anyhow::anyhow!(
+        anyhow::ensure!(!host.contains('@'), "invalid preview hostname");
+        let (service, scheme) =
+            if let Some(id) = cloud_service {
+                let service = self
+                    .catalog
+                    .local_route(id)
+                    .ok_or_else(|| anyhow::anyhow!("Cloud preview is not running"))?
+                    .service;
+                anyhow::ensure!(
+                    service.port >= 1024
+                        && !matches!(service.port, 7331 | 27665 | 27666 | 27667)
+                        && service.pid != std::process::id(),
+                    "cloud preview target is reserved"
+                );
+                let url = service
+                    .url
+                    .as_deref()
+                    .ok_or_else(|| anyhow::anyhow!("Cloud preview authorization expired"))?;
+                let origin = reqwest::Url::parse(url)?;
+                anyhow::ensure!(
+                    origin.scheme() == "https"
+                        && origin.host_str() == Some(authority.host())
+                        && authority.port_u16().unwrap_or(443) == 443,
+                    "incorrect cloud preview hostname"
+                );
+                (service, "https")
+            } else {
+                anyhow::ensure!(
+                    authority.port_u16().unwrap_or(80) == self.catalog.snapshot().proxy_port,
+                    "incorrect preview proxy port"
+                );
+                (self.catalog.by_hostname(authority.host()).ok_or_else(|| anyhow::anyhow!(
                 "This preview is not running. Start the project's dev server and try again."
-            )
-        })?;
+            ))?, "http")
+            };
+        let expires = if let Some(id) = cloud_service {
+            let access = self
+                .catalog
+                .cloud_access(id)
+                .ok_or_else(|| anyhow::anyhow!("Cloud preview access is not ready"))?;
+            let deadline = cloud_authorization(request.headers(), &access)?;
+            self.catalog.record_cloud_activity(id);
+            Some(deadline)
+        } else {
+            None
+        };
         let upgrade = request
             .headers()
             .get(header::UPGRADE)
@@ -107,32 +149,44 @@ impl Router {
         let tunnel_permit = upgrade.then(tunnel_slot).transpose()?;
         let browser_upgrade = upgrade.then(|| hyper::upgrade::on(&mut request));
         let upstream_host = format!("localhost:{}", service.port);
-        let preview_origin = format!("http://{host}");
-        // Preserve the browser's origin and authority together. In particular,
-        // Next.js Server Actions compare Origin with X-Forwarded-Host; rewriting
-        // only Origin to the ephemeral backend would reject valid submissions.
+        let preview_origin = format!("{scheme}://{host}");
+        // Keep Origin and X-Forwarded-Host together for app CSRF checks.
+        // Cloud apps receive a loopback Host so dev-server host allowlists work.
         strip_hop_headers(request.headers_mut(), upgrade);
-        request
-            .headers_mut()
-            .insert(header::HOST, HeaderValue::from_str(&host)?);
+        request.headers_mut().insert(
+            header::HOST,
+            HeaderValue::from_str(if cloud_service.is_some() {
+                &upstream_host
+            } else {
+                &host
+            })?,
+        );
         request
             .headers_mut()
             .insert("x-forwarded-host", HeaderValue::from_str(&host)?);
         request
             .headers_mut()
-            .insert("x-forwarded-proto", HeaderValue::from_static("http"));
+            .insert("x-forwarded-proto", HeaderValue::from_static(scheme));
+        if cloud_service.is_some() {
+            strip_access_headers(request.headers_mut());
+        }
         // Never pass client-supplied proxy credentials to a project server.
         request.headers_mut().remove(header::PROXY_AUTHORIZATION);
         let stream = self.open(&service.device_id, &service.id, upgrade).await?;
         let (mut sender, connection) =
             hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
         let connection = tokio::spawn(async move {
-            let _ = connection.with_upgrades().await;
+            tokio::select! { _ = expire_at(expires) => {}, _ = connection.with_upgrades() => {} }
         });
         // Aborting a disconnected browser's pending request tears down its
         // upstream mux stream too, even when no response headers arrive.
         let guard = AbortOnDrop(Some(connection.abort_handle()));
         let mut response = sender.send_request(request).await?;
+        if cloud_service.is_some() {
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        }
         if response.status() == StatusCode::SWITCHING_PROTOCOLS {
             anyhow::ensure!(upgrade, "unsolicited server upgrade");
             let server_upgrade = hyper::upgrade::on(&mut response);
@@ -141,7 +195,7 @@ impl Router {
             tokio::spawn(async move {
                 let _guard = guard;
                 let _permit = tunnel_permit;
-                tokio::select! { _ = lifecycle.closed() => {}, _ = async {
+                tokio::select! { _ = lifecycle.closed() => {}, _ = expire_at(expires) => {}, _ = async {
                     if let Ok((browser, server)) = tokio::try_join!(browser_upgrade, server_upgrade) {
                         let _ = tokio::io::copy_bidirectional(&mut TokioIo::new(browser), &mut TokioIo::new(server)).await;
                     }
@@ -283,10 +337,32 @@ pub async fn serve(
             ) => {}
         Err(error) => return Err(error.into()),
     }
+    Ok((port, serve_listeners(router, sockets, None, stop)))
+}
+
+/// Dedicated ingress for Cloudflare Tunnel. Host routing cannot select another app.
+pub async fn serve_cloud(
+    router: Router,
+    service: String,
+    stop: CancellationToken,
+) -> anyhow::Result<u16> {
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+    let port = listener.local_addr()?.port();
+    serve_listeners(router, vec![listener], Some(service), stop);
+    Ok(port)
+}
+
+fn serve_listeners(
+    router: Router,
+    sockets: Vec<TcpListener>,
+    cloud_service: Option<String>,
+    stop: CancellationToken,
+) -> Vec<tokio::task::JoinHandle<()>> {
     let slots = Arc::new(tokio::sync::Semaphore::new(128));
     let mut listeners = Vec::new();
     for listener in sockets {
         let router = router.clone();
+        let cloud_service = cloud_service.clone();
         let stop = stop.clone();
         let slots = slots.clone();
         listeners.push(tokio::spawn(async move {
@@ -294,12 +370,13 @@ pub async fn serve(
                 let accepted = tokio::select! { _ = stop.cancelled() => break, result = listener.accept() => result };
                 let Ok((socket, _)) = accepted else { break; };
                 let Ok(permit) = slots.clone().try_acquire_owned() else { drop(socket); continue; };
-                let router = router.clone(); let stop = stop.clone();
+                let router = router.clone(); let stop = stop.clone(); let cloud_service = cloud_service.clone();
                 tokio::spawn(async move {
                     let _permit = permit;
                     let service = hyper::service::service_fn(move |request| {
                         let router = router.clone();
-                        async move { Ok::<_, Infallible>(router.request(request).await.unwrap_or_else(|e| error(e.to_string()))) }
+                        let cloud_service = cloud_service.clone();
+                        async move { Ok::<_, Infallible>(router.request(request, cloud_service.as_deref()).await.unwrap_or_else(|e| error(e.to_string()))) }
                     });
                     let mut builder = hyper::server::conn::http1::Builder::new();
                     builder.timer(hyper_util::rt::TokioTimer::new()).header_read_timeout(std::time::Duration::from_secs(15));
@@ -308,5 +385,94 @@ pub async fn serve(
             }
         }));
     }
-    Ok((port, listeners))
+    listeners
+}
+
+fn strip_access_headers(headers: &mut HeaderMap) {
+    let names: Vec<_> = headers
+        .keys()
+        .filter(|name| {
+            name.as_str().starts_with("cf-access-")
+                || name.as_str() == "forwarded"
+                || name.as_str().starts_with("x-forwarded-")
+        })
+        .cloned()
+        .collect();
+    for name in names {
+        if name.as_str() != "x-forwarded-host" && name.as_str() != "x-forwarded-proto" {
+            headers.remove(name);
+        }
+    }
+    let cookies: Vec<_> = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter(|v| {
+            v.trim()
+                .split_once('=')
+                .is_some_and(|(name, _)| !name.trim().eq_ignore_ascii_case("CF_Authorization"))
+        })
+        .map(str::trim)
+        .map(str::to_owned)
+        .collect();
+    headers.remove(header::COOKIE);
+    if !cookies.is_empty()
+        && let Ok(value) = HeaderValue::from_str(&cookies.join("; "))
+    {
+        headers.insert(header::COOKIE, value);
+    }
+}
+
+async fn expire_at(deadline: Option<tokio::time::Instant>) {
+    if let Some(deadline) = deadline {
+        tokio::time::sleep_until(deadline).await;
+    } else {
+        std::future::pending::<()>().await;
+    }
+}
+
+// cloudflared verifies the signature before this loopback ingress. Check the
+// current resource audience here too, so an old Access session cannot retain a grant.
+fn cloud_authorization(
+    headers: &HeaderMap,
+    scope: &zuse_protocol::cloud_previews::AccessScope,
+) -> anyhow::Result<tokio::time::Instant> {
+    use base64::Engine as _;
+    let token = headers
+        .get("cf-access-jwt-assertion")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| v.len() <= 16384)
+        .ok_or_else(|| anyhow::anyhow!("Cloud preview sign-in required"))?;
+    let parts: Vec<_> = token.split('.').collect();
+    anyhow::ensure!(
+        parts.len() == 3 && !parts[2].is_empty(),
+        "Invalid preview identity"
+    );
+    let header: serde_json::Value = serde_json::from_slice(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(parts[0])?,
+    )?;
+    let claims: serde_json::Value = serde_json::from_slice(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(parts[1])?,
+    )?;
+    let now = chrono::Utc::now().timestamp();
+    let expires = claims["exp"]
+        .as_i64()
+        .filter(|v| *v > now)
+        .ok_or_else(|| anyhow::anyhow!("Preview sign-in expired"))?;
+    anyhow::ensure!(
+        header["alg"] == "RS256"
+            && claims["type"] == "app"
+            && claims["iss"] == scope.issuer
+            && claims["nbf"].as_i64().is_none_or(|v| v <= now)
+            && claims["aud"]
+                .as_array()
+                .is_some_and(|aud| aud.iter().any(|value| value == &scope.audience))
+            && claims["custom"]["sub"]
+                .as_str()
+                .is_some_and(|actor| scope.subjects.iter().any(|allowed| allowed == actor)),
+        "Preview access denied"
+    );
+    Ok(tokio::time::Instant::now()
+        + std::time::Duration::from_secs((expires - now).min(3600) as u64))
 }

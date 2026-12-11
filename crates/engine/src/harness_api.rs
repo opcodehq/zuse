@@ -64,6 +64,13 @@ fn error() -> Error {
     Error::paused("Invalid harness API configuration. Check harness/providers.json.")
 }
 impl ApiModels {
+    pub(crate) fn is_subscription(&self, model: &str) -> bool {
+        model
+            .strip_prefix("api/")
+            .and_then(|s| s.split_once('/'))
+            .and_then(|(id, _)| self.connections.iter().find(|c| c.id == id))
+            .is_some_and(|c| c.subscription)
+    }
     /// Configured connections keep their ids; a built-in connection is added
     /// for every vendor whose id the configuration does not already use.
     pub fn load(path: &Path, keys: ApiKeys) -> Result<Self, Error> {

@@ -32,9 +32,14 @@ pub const MANIFEST: super::manifest::ProviderManifest = super::manifest::Provide
     memory_sleep: true,
     first_start: super::manifest::FirstStart::SnapshotResume,
     initial_bootstrap: Some("stopped-memory-snapshot-v1"),
+    bootstrap_prelude: None,
     artifact_binding: super::manifest::ArtifactBinding::Forbidden,
     images: super::manifest::ImageStrategy::Snapshot,
+    project_preparation: Some(super::manifest::ProjectPreparation {
+        not_configured: "project_preparation_boxd_not_configured",
+    }),
     running_limit: false,
+    applies_size: true,
     legacy_controller: true,
     archive_recovery: true,
 };
@@ -98,6 +103,8 @@ pub struct Usage {
     pub complete: bool,
     /// Seconds spent running (not standby, hibernated or stopped).
     pub running_seconds: u64,
+    /// Seconds spent in standby (`suspended`): memory resident and billed.
+    pub standby_seconds: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -231,6 +238,16 @@ impl Boxd {
         self.default_endpoint = endpoint.clone();
         self.exchange_url = format!("{endpoint}/token");
         self.endpoint = endpoint;
+    }
+
+    #[cfg(feature = "local-acceptance")]
+    pub fn with_local_usage_endpoint(mut self) -> anyhow::Result<Self> {
+        let directory = crate::local_acceptance::directory_origin()?;
+        let endpoint = directory.join("boxd/")?;
+        self.endpoint = endpoint.as_str().trim_end_matches('/').to_owned();
+        self.default_endpoint = self.endpoint.clone();
+        self.exchange_url = endpoint.join("token")?.into();
+        Ok(self)
     }
 
     pub fn new(api_key: String, organization: Option<String>) -> Result<Self, ProviderError> {
@@ -1016,7 +1033,8 @@ fn usage(report: wire::VmUsage) -> Result<Usage, ProviderError> {
         memory_bytes: report.memory_bytes,
         cost_micros: report.cost_micro,
         complete: report.complete,
-        running_seconds: report.seconds.map_or(0, |seconds| seconds.running),
+        running_seconds: report.seconds.as_ref().map_or(0, |seconds| seconds.running),
+        standby_seconds: report.seconds.as_ref().map_or(0, |seconds| seconds.standby),
     })
 }
 
@@ -1035,6 +1053,35 @@ impl super::plugin::ProviderPlugin for Plugin {
             Boxd::from_config(config)?.with_sleep_mode(mode),
         ))
     }
+    fn user_images(
+        &self,
+        config: &super::plugin::ProviderConfig,
+    ) -> Result<
+        Option<std::sync::Arc<dyn crate::project_caches::user_images::UserImageBackend>>,
+        ProviderError,
+    > {
+        Ok(Some(std::sync::Arc::new(
+            crate::project_caches::user_images::boxd::BoxdUserImages::on(Boxd::from_config(
+                config,
+            )?),
+        )))
+    }
+    fn project_preparation(
+        &self,
+        config: &super::plugin::ProviderConfig,
+        context: &crate::project_caches::worker::PreparationContext,
+    ) -> Result<
+        Option<std::sync::Arc<dyn crate::project_caches::worker::PreparationBackend>>,
+        ProviderError,
+    > {
+        Ok(Some(std::sync::Arc::new(
+            crate::project_caches::boxd::BoxdPreparation::new(
+                context.pool.clone(),
+                std::sync::Arc::new(Boxd::from_config(config)?),
+                context.bundles.clone(),
+            ),
+        )))
+    }
 }
 
 #[cfg(test)]
@@ -1049,6 +1096,35 @@ mod usage_configuration_tests {
             machine_state("hibernating".into()),
             MachineState::Unknown("hibernating".into())
         );
+    }
+    #[test]
+    fn usage_keeps_standby_seconds_apart_from_running_seconds() {
+        let report = usage(wire::VmUsage {
+            vm_id: "vm-1".into(),
+            vcpu: 4,
+            memory_bytes: 16 << 30,
+            disk_bytes: 0,
+            seconds: Some(wire::UsageSeconds {
+                running: 600,
+                standby: 7200,
+                hibernated: 3600,
+                stopped: 0,
+            }),
+            cost_micro: 42,
+            complete: true,
+        })
+        .unwrap();
+        assert_eq!(
+            (report.running_seconds, report.standby_seconds),
+            (600, 7200)
+        );
+        let report = usage(wire::VmUsage {
+            vm_id: "vm-1".into(),
+            seconds: None,
+            ..wire::VmUsage::default()
+        })
+        .unwrap();
+        assert_eq!((report.running_seconds, report.standby_seconds), (0, 0));
     }
 }
 

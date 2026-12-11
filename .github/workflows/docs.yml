@@ -7,12 +7,10 @@ on:
     branches: [main]
     paths:
       - apps/docs/**
-      - apps/website/packages/analytics/**
       - .github/workflows/docs.yml
   pull_request:
     paths:
       - apps/docs/**
-      - apps/website/packages/analytics/**
       - .github/workflows/docs.yml
   workflow_dispatch:
 
@@ -25,7 +23,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    runs-on: instabox-medium
     timeout-minutes: 4
     defaults:
       run:

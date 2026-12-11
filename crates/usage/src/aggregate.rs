@@ -249,6 +249,7 @@ impl Data {
         });
         let mut seen = HashSet::new();
         for row in &mut self.records {
+            let request_identity = (row.source_id == "antigravity").then_some(row.id.as_str());
             let key = serde_json::to_string(&(
                 &row.provider_id,
                 &row.model,
@@ -256,6 +257,7 @@ impl Data {
                 &row.project_path,
                 row.started_at,
                 &row.tokens,
+                request_identity,
             ))
             .unwrap();
             row.possible_duplicate = !seen.insert(key);
@@ -407,6 +409,7 @@ pub fn scoped_summary(
             .map(|r| (r.chat_id.clone(), r.machine_id.clone()))
             .collect(),
         compute: None,
+        team_minutes: None,
     }
 }
 

@@ -328,6 +328,53 @@ pub enum Step {
 /// from the verifier's check, so such an image is never published.
 pub const AGENT_PROFILE_UNSAFE: &str = "user_image_agent_profile_unsafe";
 
+/// The setup script failed on a network error (DNS, unreachable network,
+/// dropped connection) rather than on something in the script. The worker
+/// queues a fresh build shortly after instead of waiting for the hourly pass.
+pub const SETUP_NETWORK: &str = "user_image_setup_network";
+
+/// Output lines the guest helpers and common download tools print when the
+/// network, not the script, is at fault. Matched case-insensitively.
+const NETWORK_FAILURES: &[&str] = &[
+    // Written by the guest helpers when the network never came up.
+    "zuse-image: network unreachable",
+    "network is unreachable",
+    "temporary failure resolving",
+    "temporary failure in name resolution",
+    "could not resolve host",
+    "couldn't resolve host",
+    "name or service not known",
+    "failed to lookup address information",
+    "dns error",
+    "eai_again",
+    "no route to host",
+    "connection timed out",
+    "connection reset by peer",
+];
+/// Only the end of the output decides: an early warning the script recovered
+/// from does not make a later, unrelated failure a network one.
+const NETWORK_TAIL_LINES: usize = 40;
+
+/// The failure code for a setup script that exited with `exit_code`.
+pub fn setup_failure(exit_code: Option<i64>, log: Option<&str>) -> &'static str {
+    if matches!(exit_code, Some(124 | 137)) {
+        return "user_image_setup_timeout";
+    }
+    if log.is_some_and(network_failure) {
+        return SETUP_NETWORK;
+    }
+    "user_image_setup_failed"
+}
+
+/// Whether the last lines of setup output show a network failure.
+pub fn network_failure(log: &str) -> bool {
+    log.lines()
+        .rev()
+        .take(NETWORK_TAIL_LINES)
+        .map(str::to_ascii_lowercase)
+        .any(|line| NETWORK_FAILURES.iter().any(|needle| line.contains(needle)))
+}
+
 /// The failure for a guest receipt refusing an agent profile, with the
 /// guest's sentence naming it as the build log.
 pub(super) fn agent_profile_refusal(receipt: &Value, resources: Value) -> Option<Step> {

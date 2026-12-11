@@ -71,6 +71,9 @@ pub(crate) struct Outgoing<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Refusal {
     Archived,
+    /// The chat was handed off and continues elsewhere (the placeholder
+    /// saying where).
+    MovedAway(SharedString),
     AccessUnconfirmed,
     ReferencesNeedUpdate,
     EngineOffline,
@@ -108,6 +111,7 @@ impl Refusal {
     pub(crate) fn reason(&self, cx: &App) -> SharedString {
         let text = match self {
             Self::Archived => "Unarchive this thread before sending another message.".into(),
+            Self::MovedAway(moved) => moved.to_string(),
             Self::AccessUnconfirmed => "Confirm this chat’s saved choices before sending. Open the access menu to refresh them.".into(),
             Self::ReferencesNeedUpdate => format!("Update the selected device’s Zuse to send file, command, or skill references. {PRESERVED}"),
             Self::EngineOffline => ENGINE_OFFLINE.into(),
@@ -235,9 +239,17 @@ fn cloud_files(limit: AttachmentLimit, message: &Outgoing) -> Result<(), Refusal
 impl Composer {
     /// Show (and log) why a send didn't go, under the draft it refused.
     pub(crate) fn refuse(&mut self, refusal: Refusal, cx: &mut Context<Self>) {
-        // An offline computer's tray row already says so: the draft stays put
-        // without a second notice.
+        // An offline computer's tray row already says so: the draft stays
+        // put without a second notice, held to send once it is back.
         if refusal == Refusal::EngineOffline && self.state.read(cx).computer_offline() {
+            if self.hold_in_source(cx) {
+                cx.notify();
+                return;
+            }
+            self.held_send = Some(super::HeldSend {
+                key: self.current_key.clone(),
+                text: self.input.read(cx).text().to_owned(),
+            });
             cx.notify();
             return;
         }
@@ -627,6 +639,183 @@ mod tests {
             c.current_key = "chat-c".into();
             assert_eq!(c.visible_failure().as_deref(), Some(ENGINE_OFFLINE));
         });
+    }
+
+    /// An offline computer's chat keeps what was written and sends nothing,
+    /// even while its engine is still attached and reconnecting; the tray
+    /// says the computer is offline instead of a failure notice.
+    #[gpui::test]
+    fn an_offline_computer_keeps_the_draft_and_does_not_send(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let (send, mut requests) = tokio::sync::mpsc::channel(4);
+        let (_reply, receive) = tokio::sync::mpsc::channel(1);
+        let engine =
+            crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, receive));
+        let state = cx.new(|_| {
+            let mut state = crate::state::AppState::new();
+            state.set_test_engine(engine);
+            state.remote_reconnecting = true;
+            state.local_device_id = Some("desk".into());
+            state
+        });
+        let composer = cx.new(|cx| Composer::new(state.clone(), cx));
+        composer.update(cx, |c, cx| {
+            // A new chat on the offline computer.
+            c.input.update(cx, |input, cx| {
+                input.set_text("finish the release notes", cx)
+            });
+            assert!(!c.send("finish the release notes".into(), false, false, false, cx));
+            assert_eq!(c.input.read(cx).text(), "finish the release notes");
+            assert_eq!(c.visible_failure(), None, "the tray already says why");
+        });
+        assert!(requests.try_recv().is_err(), "nothing reached the engine");
+        let name = state.read_with(cx, |state, _| {
+            super::super::tray::offline_computer_name(state)
+        });
+        assert_eq!(
+            crate::computers::run_on::offline_note(&name),
+            "This computer is offline"
+        );
+        assert_eq!(
+            super::super::tray::held_send_note(&name),
+            "Sends when this computer is back"
+        );
+
+        // Send was pressed: the message waits for the computer.
+        composer.read_with(cx, |c, cx| {
+            assert_eq!(
+                c.pending_held_send(cx)
+                    .as_ref()
+                    .map(|held| held.text.as_str()),
+                Some("finish the release notes")
+            );
+        });
+        // An edit lets it go back to a plain draft.
+        composer.update(cx, |c, cx| {
+            c.input
+                .update(cx, |input, cx| input.set_text("finish the notes", cx));
+            assert!(c.pending_held_send(cx).is_none());
+            c.input.update(cx, |input, cx| {
+                input.set_text("finish the release notes", cx)
+            });
+            assert!(c.pending_held_send(cx).is_some());
+            // Cancel keeps the draft and sends nothing when it is back.
+            c.cancel_held_send(cx);
+            assert!(c.pending_held_send(cx).is_none());
+        });
+        let back = |cx: &mut gpui::TestAppContext| {
+            state.update(cx, |state, cx| {
+                state.remote_reconnecting = false;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        back(cx);
+        composer.read_with(cx, |c, cx| {
+            assert_eq!(c.input.read(cx).text(), "finish the release notes");
+        });
+
+        // Held again, the computer comes back and it sends.
+        state.update(cx, |state, cx| {
+            state.remote_reconnecting = true;
+            cx.notify();
+        });
+        composer.update(cx, |c, cx| {
+            assert!(!c.send("finish the release notes".into(), false, false, false, cx));
+            assert!(c.pending_held_send(cx).is_some());
+        });
+        back(cx);
+        composer.read_with(cx, |c, cx| {
+            assert!(c.held_send.is_none());
+            assert_eq!(c.input.read(cx).text(), "", "it was sent");
+        });
+    }
+
+    /// The main case: a message to an existing chat on an offline computer
+    /// is held, and sent once the computer is back and the chat's
+    /// configuration (dropped with the connection) is confirmed again.
+    #[gpui::test]
+    fn a_held_message_to_an_existing_chat_sends_when_its_computer_is_back(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let (send, mut requests) = tokio::sync::mpsc::channel(64);
+        let (_reply, receive) = tokio::sync::mpsc::channel(1);
+        let engine =
+            crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, receive));
+        let state = cx.new(|_| {
+            let mut state = crate::state::AppState::new();
+            state.set_test_engine(engine);
+            state.local_device_id = Some("studio".into());
+            state.computer_label = Some("Studio".into());
+            state.chats = vec![
+                serde_json::from_value(serde_json::json!({
+                    "id": "chat-1", "title": "Release", "deviceId": "studio",
+                    "archived": false, "createdAt": chrono::Utc::now(),
+                    "config": {"harness": "claude-code", "model": "claude-haiku-4-5",
+                        "reasoning": null, "modelOptions": {}, "sandbox": "read-only"}
+                }))
+                .unwrap(),
+            ];
+            state.selected_chat = Some("chat-1".into());
+            // The connection dropped, and with it the confirmed configuration.
+            state.reset_configuration_transport();
+            state.remote_reconnecting = true;
+            state
+        });
+        let composer = cx.new(|cx| Composer::new(state.clone(), cx));
+        cx.run_until_parked();
+        let sent = |requests: &mut tokio::sync::mpsc::Receiver<String>| {
+            std::iter::from_fn(|| requests.try_recv().ok())
+                .any(|request| request.contains("finish the release notes"))
+        };
+        composer.update(cx, |c, cx| {
+            c.input.update(cx, |input, cx| {
+                input.set_text("finish the release notes", cx)
+            });
+            c.submit_with(super::super::SubmitIntent::Enter, cx);
+            assert_eq!(c.input.read(cx).text(), "finish the release notes");
+            assert_eq!(c.visible_failure(), None, "the tray already says why");
+            assert_eq!(
+                c.pending_held_send(cx)
+                    .as_ref()
+                    .map(|held| held.text.as_str()),
+                Some("finish the release notes"),
+                "Send on an existing chat holds the message"
+            );
+        });
+        assert!(!sent(&mut requests), "nothing reached the engine");
+
+        // Back, but the chat's configuration is not read again yet: it waits.
+        state.update(cx, |state, cx| {
+            state.remote_reconnecting = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        composer.read_with(cx, |c, cx| {
+            assert!(c.pending_held_send(cx).is_some(), "still held");
+        });
+        assert!(!sent(&mut requests));
+
+        // Confirmed again: the held message goes as written.
+        state.update(cx, |state, cx| {
+            state.confirm_configuration_for_test();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        composer.read_with(cx, |c, cx| {
+            assert!(c.held_send.is_none());
+            assert_eq!(c.input.read(cx).text(), "", "it was sent");
+        });
+        assert!(sent(&mut requests), "the message reached the engine");
     }
 
     #[gpui::test]

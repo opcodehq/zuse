@@ -10,7 +10,7 @@ pub use binding::TaskContext;
 mod handoff_rpc;
 mod preparation_rpc;
 mod rpc_guard;
-pub use handoff_rpc::HandoffRpc;
+pub use handoff_rpc::{Checkout, HandoffRpc};
 pub use preparation_rpc::PreparationRpc;
 pub use rpc_guard::CanonicalTaskRpc;
 
@@ -138,7 +138,7 @@ impl crate::mailbox::Executor for EngineExecutor {
         };
         self.core
             .chat_runtime
-            .admit(&payload.session_id, entry, None)
+            .admit(&payload.session_id, entry, payload.author.as_ref())
             .await?;
         Ok(())
     }

@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [features]
+local-acceptance = []
 hosted-browser = ["dep:zuse-engine", "dep:zuse-serve"]
 runtime-acceptance = ["zuse-cloud-runtime/engine", "dep:zuse-engine", "zuse-engine/test-support", "dep:zuse-rpc"]
 
@@ -51,8 +52,9 @@ sha2.workspace = true
 subtle.workspace = true
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "json"] }
 tokio.workspace = true
-tower-http = { workspace = true, features = ["cors"] }
+tower-http = { workspace = true, features = ["cors", "compression-gzip"] }
 uuid.workspace = true
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 zuse-protocol = { workspace = true, features = ["asset-cipher"] }
 zuse-usage.workspace = true
 zeroize = "1"

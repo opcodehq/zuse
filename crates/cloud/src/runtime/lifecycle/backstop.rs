@@ -87,9 +87,10 @@ pub(super) fn held_transitions(
 }
 
 fn awake(columns: &str, filter: &str) -> String {
+    let max = crate::runtime::background_work::Bounds::current().max_ms;
     format!(
         "SELECT {columns} FROM ({}) a WHERE {filter}",
-        include_str!("awake.sql")
+        include_str!("awake.sql").replace("/*BG_MAX*/", &max.to_string())
     )
 }
 

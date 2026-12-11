@@ -202,6 +202,14 @@ impl Terminals {
         *lock(&self.inner.host_environment) = values;
     }
 
+    /// Workload values shared with explicitly configured background services.
+    /// Runtime bootstrap credentials are never part of this map.
+    pub fn host_environment(
+        &self,
+    ) -> Arc<std::collections::BTreeMap<String, zeroize::Zeroizing<String>>> {
+        lock(&self.inner.host_environment).clone()
+    }
+
     /// Open a login shell in `cwd`. The PTY outlives every subscriber; it dies on
     /// [`Self::close`], managed-checkout archive, shell exit + TTL, or engine shutdown.
     pub fn open(&self, cwd: &str, cols: u16, rows: u16) -> Result<TerminalSession, EngineError> {

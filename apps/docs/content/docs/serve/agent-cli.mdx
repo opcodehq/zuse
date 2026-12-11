@@ -41,3 +41,38 @@ Values above are illustrative. Each link is a one-time credential that expires a
 `zuse mcp` is a Model Context Protocol server on stdin and stdout. It forwards every tool call to the running engine on the loopback port (`ZUSE_IPC_PORT`, default `27654`) and keeps no state of its own. When the engine adds it to an agent it starts, messages that agent sends are attributed to its own chat, and a chat cannot message itself. See [Agent orchestration](/composer/orchestration/) for what agents can do with these tools.
 
 <NextStep href="/composer/orchestration/" label="Agent orchestration" />
+
+## Connect another app
+
+For an app that supports remote MCP, use `https://<computer-address>/mcp` and
+choose OAuth authentication. Open `/mcp/connect` on that computer's browser address
+to see its MCP URL and manage connected apps.
+
+Sign in with this computer's private owner browser link before approving a
+connection. Select the projects the app may access. Reading is enabled by
+default; starting, messaging and stopping conversations requires a separate
+execution grant. Approvals still appear in Zuse. Access expires after 30 days,
+and you can revoke it on `/mcp/connect`.
+
+The computer must already have a reachable browser listener with a trusted HTTPS
+public origin. This does not create a public tunnel. Local clients can use
+`http://localhost:<browser-port>/mcp`.
+
+## Projects on your other computers
+
+One MCP URL also reaches your other computers signed in to the same Zuse
+account. The approval page lists their projects under each computer's name, next
+to this computer's. Pick projects on any of them; an app reaches only the ones
+you pick.
+
+The tools find those computers the same way they do for your own agents: use
+`list_devices`, then `list_projects`, and start a conversation in a project. It
+runs on the computer that holds the project. That computer checks the app's
+projects and permissions itself, and agents it starts can only reach those same
+projects on it.
+
+The computer at the MCP URL forwards these calls, so it must be online. A
+computer that is offline or runs an older Zuse returns an error, and work never
+moves to another computer. Revoking the app on `/mcp/connect` also tells your
+other computers; one that is offline hears about it before it takes another call
+from this computer. Revoking does not undo work already accepted.

@@ -11,27 +11,15 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
     private suspend fun snapshot(method: String): List<JsonElement> =
         withTimeout(30_000) { rpc.stream(method).first().jsonArray.toList() }
 
-    suspend fun projects(): List<Project> =
-        snapshot("WatchSpaces").map { space ->
-            val path = space.text("path").orEmpty()
-            Project(
-                requireNotNull(space.text("id")),
-                space.text("name") ?: path.trimEnd('/').substringAfterLast('/').ifEmpty { path },
-            )
-        } + Project(PROJECTLESS, ChatList.NO_PROJECT)
+    suspend fun projects(): List<Project> = projects(snapshot("WatchSpaces"))
 
     suspend fun sessions(projectId: String): List<Session> =
-        snapshot("WatchChats")
-            .filter {
-                !it.flag("archived") &&
-                    it.text("parentChatId") == null &&
-                    (it.text("spaceId") ?: PROJECTLESS) == projectId
-            }
+        listed(snapshot("WatchChats"))
+            .filter { !it.flag("archived") && (it.text("spaceId") ?: PROJECTLESS) == projectId }
             .map(::session)
 
     suspend fun allSessions(): List<Session> =
-        snapshot("WatchChats")
-            .filter { !it.flag("archived") && it.text("parentChatId") == null }
+        listed(snapshot("WatchChats")).filter { !it.flag("archived") }
             .map(::session)
 
     suspend fun session(id: String): Session =
@@ -63,13 +51,12 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
     /** Active and archived top-level chats from one snapshot. */
     suspend fun sessionsWithArchived(): Pair<List<Session>, List<Session>> {
         val (archived, active) =
-            snapshot("WatchChats").filter { it.text("parentChatId") == null }.partition { it.flag("archived") }
+            listed(snapshot("WatchChats")).partition { it.flag("archived") }
         return active.map(::session) to archived.map(::session)
     }
 
     suspend fun archivedSessions(): List<Session> =
-        snapshot("WatchChats")
-            .filter { it.flag("archived") && it.text("parentChatId") == null }
+        listed(snapshot("WatchChats")).filter { it.flag("archived") }
             .map(::session)
 
     suspend fun rename(id: String, title: String) {
@@ -91,19 +78,7 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
         )
     }
 
-    private fun session(chat: JsonElement): Session {
-        val config = chat.field("config")
-        return Session(
-            requireNotNull(chat.text("id")),
-            chat.text("spaceId") ?: PROJECTLESS,
-            chat.text("title") ?: "New chat",
-            config.text("harness") ?: "",
-            config.text("model") ?: "",
-            preview = chat.text("lastMessagePreview")?.takeIf { it.isNotBlank() },
-            activityAt = chat.text("lastMessageAt") ?: chat.text("createdAt"),
-            branch = chat.text("branch")?.takeIf { it.isNotBlank() },
-        )
-    }
+    private fun session(chat: JsonElement): Session = Companion.session(chat)
 
     suspend fun catalog(): JsonElement {
         val providers = linkedMapOf<String, JsonElement>()
@@ -123,10 +98,38 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
                     request.await().jsonArray.map { model ->
                         JsonObject(model.jsonObject + ("available" to true.json()))
                     }
-                providers[id] = obj("models" to JsonArray(models))
+                val name = harnesses.firstOrNull { it.text("id") == id }?.field("name")
+                providers[id] = obj("displayName" to name, "models" to JsonArray(models))
             }
         }
         return obj("providers" to JsonObject(providers))
+    }
+
+    /** Adds a session to a chat: a fresh conversation in the same checkout, with the chat's agent. */
+    suspend fun createSession(chatId: String): Session {
+        val chat =
+            snapshot("WatchChats").firstOrNull { it.text("id") == chatId }
+                ?: throw ClientException("This chat is no longer available.")
+        val id = java.util.UUID.randomUUID().toString().lowercase()
+        val created =
+            rpc.call(
+                "CreateThreadSession",
+                obj(
+                    "chatId" to id.json(),
+                    "threadId" to chatId.json(),
+                    "targetDeviceId" to chat.field("deviceId"),
+                ),
+            )
+        // Its first message needs the row the host resolved for it.
+        val listed =
+            kotlinx.coroutines.withTimeoutOrNull(10_000) {
+                while (snapshot("WatchChats").none { it.text("id") == id }) kotlinx.coroutines.delay(250)
+                true
+            }
+        if (listed == null) throw ClientException("The new session is not visible yet. Refresh before retrying.")
+        val session = runCatching { session(created) }.getOrNull()
+        if (session?.id != id) throw ClientException("The computer didn't confirm the new session.")
+        return session.copy(threadId = session.threadId ?: chatId)
     }
 
     suspend fun diff(chatId: String, scope: String): JsonElement {
@@ -210,8 +213,9 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
                         "harness" to request.field("providerId"),
                         "model" to request.field("model"),
                         "reasoning" to JsonNull,
-                        "modelOptions" to obj(),
-                        "sandbox" to "workspace-write".json(),
+                        "modelOptions" to (request.field("modelOptions") as? JsonObject ?: obj()),
+                        "sandbox" to (request.text("sandbox") ?: AccessLevel.ASK).json(),
+                        "plan" to (request.text("permissionMode") == "plan").json(),
                     ),
             ),
         )
@@ -224,48 +228,44 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
         questions: List<JsonElement>,
         answers: JsonArray,
     ) {
-        val encoded =
-            answers.map { answer ->
-                val index = requireNotNull(answer.long("questionIndex")).toInt()
-                val question =
-                    questions.getOrNull(index)
-                        ?: throw ClientException("The question changed. Refresh before answering.")
-                val labels =
-                    answer.array("selected").map { selected ->
-                        val option = selected.jsonPrimitive.int
-                        question.array("options").getOrNull(option)
-                            ?: throw ClientException("The answer option changed.")
-                    } + listOfNotNull(answer.text("other")?.takeIf { it.isNotBlank() }?.json())
-                obj("questionId" to question.field("id"), "labels" to JsonArray(labels))
-            }
-        rpc.call(
-            "QueueCommand",
-            obj(
-                "chatId" to chatId.json(),
-                "command" to
-                    obj(
-                        "kind" to "respondInput".json(),
-                        "requestId" to requestId.json(),
-                        "answers" to JsonArray(encoded),
-                    ),
-            ),
-        )
+        queue(chatId, answerCommand(requestId, questions, answers))
     }
 
+    /**
+     * Changes the model, and with it the agent, that a chat's next message runs on. The computer
+     * gives a new agent the conversation so far. A cloud chat's is picked with [CloudChatChoices].
+     */
     suspend fun changeModel(chatId: String, harness: String, model: String) {
         val chat = snapshot("WatchChats").first { it.text("id") == chatId }
-        val previous = chat.field("config")
-        val config =
-            JsonObject(
-                (previous as? JsonObject).orEmpty() +
-                    mapOf("harness" to harness.json(), "model" to model.json())
-            )
+        setConfig(chat, config(chat.field("config"), harness, model))
+    }
+
+    /** The chat's live config (model, sandbox, plan…) from the host's chat list. */
+    suspend fun chatConfig(chatId: String, addedTo: String? = null): JsonElement =
+        row(chatId, addedTo)?.field("config") ?: throw ClientException("This chat no longer exists.")
+
+    /** A chat's row, or for a session not listed yet, the row of the chat it was added to. */
+    private suspend fun row(id: String, addedTo: String?): JsonElement? {
+        val rows = snapshot("WatchChats")
+        return rows.firstOrNull { it.text("id") == id } ?: addedTo?.let { chat -> rows.firstOrNull { it.text("id") == chat } }
+    }
+
+    /** Changes the access level of a computer's chat; the next message runs under it. */
+    suspend fun setAccess(chatId: String, level: String) {
+        val chat =
+            snapshot("WatchChats").firstOrNull { it.text("id") == chatId }
+                ?: throw ClientException("This chat no longer exists.")
+        setConfig(chat, chat.field("config").setting("sandbox", AccessLevel.sandbox(level).json()))
+    }
+
+    private suspend fun setConfig(chat: JsonElement, config: JsonElement) {
         rpc.call(
             "Mutate",
             obj(
                 "op" to "setChatConfig".json(),
-                "chatId" to chatId.json(),
-                "expectedConfig" to obj("deviceId" to chat.field("deviceId"), "config" to previous),
+                "chatId" to chat.field("id"),
+                "expectedConfig" to
+                    obj("deviceId" to chat.field("deviceId"), "config" to chat.field("config")),
                 "config" to config,
             ),
         )
@@ -335,10 +335,45 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
             )
         }
 
-    suspend fun send(item: PendingMessage): JsonElement {
+    suspend fun send(item: PendingMessage, choices: CloudChatChoices? = null): JsonElement =
+        queue(item.sessionId, runCommand(item, choices))
+
+    /** Sends one session command to the chat's computer. */
+    suspend fun queue(chatId: String, command: JsonElement): JsonElement =
+        rpc.call("QueueCommand", obj("chatId" to chatId.json(), "command" to command))
+
+    /** Queues a follow-up, from the run it would have started. */
+    suspend fun queueMessage(chatId: String, run: JsonElement) {
+        val request = run.field("request")
+        rpc.call(
+            "QueueMessage",
+            obj(
+                "chatId" to chatId.json(),
+                // The computer adds its own note about the files.
+                "text" to MessageQueue.written(request.text("prompt").orEmpty()).json(),
+                "attachments" to request.field("attachments"),
+                "holdForTurnEnd" to true.json(),
+            ),
+        )
+    }
+
+    /** Steers, sends or removes a waiting message. False when it had already left the queue. */
+    suspend fun act(action: QueueAction, row: MessageQueue.Row, chatId: String): Boolean =
+        rpc.call(action.method, obj("chatId" to chatId.json(), "id" to row.id.json()))
+            .flag(if (action == QueueAction.Remove) "removed" else "sent")
+
+    /**
+     * The run a message starts, from the chat's resolved agent and folder. A cloud chat's message
+     * carries the model and permissions picked for it ([choices]).
+     */
+    suspend fun runCommand(
+        item: PendingMessage,
+        choices: CloudChatChoices? = null,
+        addedTo: String? = null,
+    ): JsonObject {
         val paths =
             item.attachments.map {
-                requireNotNull(it.text("path")) {
+                requireNotNull((it.text("path") ?: it.text("id"))?.takeIf { path -> path.startsWith("/") }) {
                     "Upload this attachment to the connected host again."
                 }
             }
@@ -346,15 +381,17 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
             if (paths.isEmpty()) item.text
             else
                 (item.text.ifBlank { "Please review the attached files." } +
-                    "\n\nAttached images (local files — open them to view):\n" +
+                    MessageQueue.ATTACHMENT_NOTE +
                     paths.joinToString("\n") { "- $it" })
         // Checks before QueueCommand fail as IllegalArgumentException: the message was never sent.
+        // A session added to a cloud chat isn't listed until its first message; its chat's row stands in.
         val chat =
-            requireNotNull(snapshot("WatchChats").firstOrNull { it.text("id") == item.sessionId }) {
+            requireNotNull(row(item.sessionId, addedTo)) {
                 "This chat is no longer on the host."
             }
-        val config = chat.field("config")
+        val config = choices?.applied(chat.field("config"), item.sessionId) ?: chat.field("config")
         val harness = requireNotNull(config.text("harness")) { "Choose an agent for this chat." }
+        val sandbox = AccessLevel.sandbox(config.text("sandbox") ?: AccessLevel.ASK)
         val request =
             obj(
                 "prompt" to prompt.json(),
@@ -368,31 +405,114 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
                             "The host has not resolved this chat's folder."
                         }
                         .json(),
-                "sandbox" to (config.text("sandbox") ?: "workspace-write").json(),
-                "autoApprove" to false.json(),
-                "resume" to chat.field("harnessSessionId"),
+                "sandbox" to sandbox.json(),
+                "plan" to config.flag("plan").json(),
+                // Full access runs with automatic approval; the cloud rejects the pair
+                // (danger-full-access, autoApprove: false) as an invalid permission policy.
+                "autoApprove" to (sandbox == AccessLevel.FULL).json(),
+                // The computer resumes what belongs to the agent itself.
+                "resume" to JsonNull,
             )
-        return rpc.call(
-            "QueueCommand",
-            obj(
-                "chatId" to item.sessionId.json(),
-                "command" to
-                    obj(
-                        "kind" to "run".json(),
-                        "messageId" to item.messageId.json(),
-                        "request" to request,
-                    ),
-            ),
+        return obj(
+            "kind" to "run".json(),
+            "messageId" to item.messageId.json(),
+            "request" to request,
         )
     }
 
-    suspend fun stop(chatId: String): JsonElement =
-        rpc.call(
-            "QueueCommand",
-            obj("chatId" to chatId.json(), "command" to obj("kind" to "interrupt".json())),
-        )
+    suspend fun stop(chatId: String): JsonElement = queue(chatId, interruptCommand)
 
     companion object {
         const val PROJECTLESS = "__projectless__"
+
+        val interruptCommand: JsonObject = obj("kind" to "interrupt".json())
+
+        /** The command that answers a chat's question with the chosen options and any text. */
+        fun answerCommand(requestId: String, questions: List<JsonElement>, answers: JsonArray): JsonObject {
+            val encoded =
+                answers.map { answer ->
+                    val index = requireNotNull(answer.long("questionIndex")).toInt()
+                    val question =
+                        questions.getOrNull(index)
+                            ?: throw ClientException("The question changed. Refresh before answering.")
+                    val labels =
+                        answer.array("selected").map { selected ->
+                            val option = selected.jsonPrimitive.int
+                            question.array("options").getOrNull(option)
+                                ?: throw ClientException("The answer option changed.")
+                        } + listOfNotNull(answer.text("other")?.takeIf { it.isNotBlank() }?.json())
+                    obj("questionId" to question.field("id"), "labels" to JsonArray(labels))
+                }
+            return obj(
+                "kind" to "respondInput".json(),
+                "requestId" to requestId.json(),
+                "answers" to JsonArray(encoded),
+            )
+        }
+
+        /** A chat config moved to another model. Its settings stay only for the same agent. */
+        fun config(config: JsonElement, harness: String, model: String): JsonElement {
+            val moved = config.setting("model", model.json())
+            if (config.text("harness") == harness) return moved
+            // The last agent's settings mean nothing to this one.
+            return moved
+                .setting("harness", harness.json())
+                .setting("reasoning", JsonNull)
+                .setting("modelOptions", obj())
+        }
+
+        /** Projects from `WatchSpaces` rows, with the projectless bucket last. */
+        fun projects(spaces: List<JsonElement>): List<Project> =
+            spaces.mapNotNull { space ->
+                val path = space.text("path").orEmpty()
+                Project(
+                    space.text("id") ?: return@mapNotNull null,
+                    space.text("name") ?: path.trimEnd('/').substringAfterLast('/').ifEmpty { path },
+                    space.text("repositoryId")?.takeIf { it.isNotEmpty() },
+                    space.text("remoteRepository")?.takeIf { it.isNotEmpty() },
+                )
+            } + Project(PROJECTLESS, ChatList.NO_PROJECT)
+
+        /** A top-level chat row from `WatchChats` as a session. */
+        fun session(chat: JsonElement): Session {
+            val config = chat.field("config")
+            return Session(
+                requireNotNull(chat.text("id")),
+                chat.text("spaceId") ?: PROJECTLESS,
+                chat.text("title") ?: "New chat",
+                config.text("harness") ?: "",
+                config.text("model") ?: "",
+                preview = chat.text("lastMessagePreview")?.takeIf { it.isNotBlank() },
+                activityAt = chat.text("lastMessageAt") ?: chat.text("createdAt"),
+                branch = chat.text("branch")?.takeIf { it.isNotBlank() },
+                threadId = chat.text("threadId")?.takeIf { it.isNotBlank() },
+            )
+        }
+
+        /**
+         * The open sessions added to chats, oldest first. `WatchChats` sends `createdAt` as ISO 8601
+         * text in UTC, so it sorts as it is.
+         */
+        fun addedSessions(chats: List<JsonElement>): List<Session> =
+            chats
+                .filter {
+                    it.text("threadId") != null &&
+                        it.text("parentChatId") == null &&
+                        it.text("id") != null &&
+                        !it.flag("archived")
+                }
+                .sortedBy { it.text("createdAt").orEmpty() }
+                .map(::session)
+
+        /**
+         * Top-level rows for the chat list: a session added to a chat shows inside that chat, so it
+         * is left out wherever its chat is listed too.
+         */
+        fun listed(chats: List<JsonElement>, listingSessions: Boolean = false): List<JsonElement> {
+            val top = chats.filter { it.text("parentChatId") == null && it.text("id") != null }
+            if (listingSessions) return top
+            val known = top.mapNotNull { it.text("id") }.toSet()
+            return top.filter { row -> row.text("threadId")?.let { it in known } != true }
+        }
     }
 }

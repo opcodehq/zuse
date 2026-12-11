@@ -4,22 +4,22 @@ import { AgentsTable } from "@/components/cloud-agents/agents-table";
 import { TABLE_COPY } from "@/components/cloud-agents/table-copy";
 import "@/components/cloud-agents/agents.css";
 import Base from "@/layouts/Base.astro";
-import type { ChineseLocale } from "@/lib/chinese-locales";
+import type { WebsiteLocale } from "@/i18n/registry";
 import { AGENT_ROWS, CATEGORIES, CHECKED_ON, CORRECTIONS_EMAIL, REPUTATION_MAX, toTableRow } from "@/lib/cloud-agents";
-import { chineseDate, DIRECTORY_COPY, fill } from "@/lib/copy/directory";
+import { DIRECTORY_COPY, directoryDate, fill } from "@/lib/copy/directory";
 import { getSEO } from "@/lib/seo";
 import { createAgentsStructuredData } from "@/lib/structured-data/agents-structured-data";
 import { openGraphLocale } from "@/lib/website-localization";
 
 interface Props {
-	locale: ChineseLocale;
+	locale: Exclude<WebsiteLocale, "en">;
 }
 
 const ENGLISH_PATH = "/cloud-coding-agents";
 const { locale } = Astro.props;
 const copy = DIRECTORY_COPY[locale];
 const table = TABLE_COPY[locale];
-const values = { count: AGENT_ROWS.length, date: chineseDate(CHECKED_ON) };
+const values = { count: AGENT_ROWS.length, date: directoryDate(CHECKED_ON, locale) };
 const path = `/${locale}${ENGLISH_PATH}`;
 
 const seo = getSEO({
@@ -30,6 +30,11 @@ const seo = getSEO({
 	ogLocale: openGraphLocale(locale),
 });
 const rows = AGENT_ROWS.map(toTableRow);
+const categoryNames = CATEGORIES.map((c) => table.categories[c]);
+const categoryList =
+	locale === "zh-Hans" || locale === "zh-Hant"
+		? categoryNames.join("、")
+		: new Intl.ListFormat(locale, { type: "conjunction" }).format(categoryNames);
 const hand = AGENT_ROWS.filter((r) => r.verification === "hand").length;
 const structuredData = [
 	createAgentsStructuredData({ rows: AGENT_ROWS, path, title: copy.title, description: fill(copy.description, values) }),
@@ -104,7 +109,7 @@ const structuredData = [
 				</div>
 			</div>
 			<p class="agents-footnote">
-				{fill(copy.footLeftOut, { categories: CATEGORIES.map((c) => table.categories[c]).join("、") })}{" "}
+				{fill(copy.footLeftOut, { categories: categoryList })}{" "}
 				<a href="https://orble.tech/sandboxes" rel="noopener">{copy.footOrble}</a>{copy.footMore}<a
 					href="/blog/best-cloud-coding-agents"
 					hreflang="en">{copy.footBest}</a

@@ -1,8 +1,7 @@
--- Earliest shared-credit sleep deadline among computers of held accounts:
--- the same eligibility as credit_candidates.sql without `next_action_at<=now`.
--- A hold turning on sends NOTIFY idle_sleep (migrations 0047 and 0054).
+-- Eligible computers are due as soon as a plan or member hold applies.
+-- A hold turning on sends NOTIFY idle_sleep (migrations 0054 and 0078).
 -- `/*HOLD*/` is replaced with the hold columns this schema has (see idle.rs).
-SELECT min(w.next_action_at)::bigint
+SELECT min($2::bigint)
 FROM api_cloud_workspaces w
 JOIN zuse_rust_control_owners o
   ON o.resource_kind='workspace' AND o.resource_id=w.workspace_id

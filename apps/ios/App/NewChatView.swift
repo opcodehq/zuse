@@ -929,38 +929,28 @@ struct NewChatComposer<Models: View>: View {
   @ViewBuilder let models: Models
   let submit: () -> Void
   @FocusState private var focused: Bool
+  @State private var dictation = Dictation()
   @Environment(\.focusesNewChatComposer) private var focusesOnAppear
   var body: some View {
     VStack(spacing: 0) {
       if !draft.files.isEmpty {
         ComposerFileStrip(files: $draft.files, editable: editable && !busy).padding(.top, 6)
       }
-      TextField("Ask Zuse", text: $draft.text, axis: .vertical)
-        .focused($focused).font(.system(size: 17)).lineLimit(2...6).padding(.horizontal, 8)
-        .padding(.top, 10)
-        .padding(.bottom, 4).disabled(busy || !editable).accessibilityIdentifier("new-chat-prompt")
+      TextField(
+        dictation.phase == .listening ? "Listening…" : "Ask Zuse", text: $draft.text,
+        axis: .vertical
+      )
+      .focused($focused).font(.system(size: 17)).lineLimit(2...6).padding(.horizontal, 8)
+      .padding(.top, 10)
+      .padding(.bottom, 4).disabled(busy || !editable).accessibilityIdentifier("new-chat-prompt")
       HStack(spacing: 2) {
-        Button {
-          draft.sheet = .add
-        } label: {
-          Group {
-            if draft.addingFiles {
-              ProgressView()
-            } else {
-              Image(systemName: "plus").font(.system(size: 20))
-            }
-          }.frame(width: 44, height: 44).contentShape(Rectangle())
+        if dictation.active {
+          DictationBar(dictation: dictation)
+        } else {
+          options
         }
-        .foregroundStyle(.secondary).disabled(busy || !editable || draft.addingFiles)
-        .accessibilityLabel("Add files and options").accessibilityIdentifier("new-chat-add")
-        if access != AccessLevel.ask {
-          badge(
-            AccessLevel.icon(access), AccessLevel.label(access), full: access == AccessLevel.full)
-        }
-        if draft.plan { badge("list.bullet.clipboard", "Plan first") }
-        Spacer(minLength: 4)
-        models
         Button {
+          dictation.end()
           focused = false
           draft.sheet = nil
           submit()
@@ -970,6 +960,8 @@ struct NewChatComposer<Models: View>: View {
           .accessibilityIdentifier("new-chat-create").accessibilityLabel("Create chat")
       }.buttonStyle(.plain)
     }.padding(8).composerGlass()
+      .dictationProblem(dictation)
+      .onDisappear { dictation.end() }
       .onChange(of: focused) { _, value in draft.writing = value }
       .task {
         guard editable, !busy else { return }
@@ -1000,6 +992,29 @@ struct NewChatComposer<Models: View>: View {
           }
         #endif
       }
+  }
+  @ViewBuilder private var options: some View {
+    Button {
+      draft.sheet = .add
+    } label: {
+      Group {
+        if draft.addingFiles {
+          ProgressView()
+        } else {
+          Image(systemName: "plus").font(.system(size: 20))
+        }
+      }.frame(width: 44, height: 44).contentShape(Rectangle())
+    }
+    .foregroundStyle(.secondary).disabled(busy || !editable || draft.addingFiles)
+    .accessibilityLabel("Add files and options").accessibilityIdentifier("new-chat-add")
+    if access != AccessLevel.ask {
+      badge(
+        AccessLevel.icon(access), AccessLevel.label(access), full: access == AccessLevel.full)
+    }
+    if draft.plan { badge("list.bullet.clipboard", "Plan first") }
+    Spacer(minLength: 4)
+    models
+    DictationButton(dictation: dictation, text: $draft.text).disabled(busy || !editable)
   }
   private func badge(_ icon: String, _ label: String, full: Bool = false) -> some View {
     Button {

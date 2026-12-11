@@ -182,18 +182,24 @@ fn rereads_plan(data: &Value) -> bool {
 }
 
 async fn read_plan(handle: &EngineHandle, owner: &Owner) -> Option<bool> {
+    let mut params = scoped(owner);
+    if owner.1.is_some() {
+        params["subscriptionStatusOnly"] = json!(true);
+    }
     let value = handle
         .client()
-        .call_scoped(methods::CLOUD_BILLING_ENTITLEMENTS, scoped(owner))
+        .call_scoped(methods::CLOUD_BILLING_ENTITLEMENTS, params)
         .await
         .ok()?;
     if !bound(&value, owner) {
         return None;
     }
-    zuse_model::cloud_billing::cloud_subscribed(
-        &value["data"],
-        chrono::Utc::now().timestamp_millis(),
-    )
+    value["data"]["subscribed"].as_bool().or_else(|| {
+        zuse_model::cloud_billing::cloud_subscribed(
+            &value["data"],
+            chrono::Utc::now().timestamp_millis(),
+        )
+    })
 }
 
 /// Follow the signed-in account and keep its subscription answer current.

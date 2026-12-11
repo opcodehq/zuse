@@ -86,24 +86,30 @@ async fn serve(
         workos_client_id: None,
     };
     let auth = Engine::build_auth(&config).await;
-    let runtime =
-        Engine::assemble_runtime_with_lock(&config, auth, EngineProfile::local(&data_dir)?, lock)
-            .await?;
+    let profile = Engine::resolve_profile(&config, &auth, Engine::serve_workspace_scope(&auth))?
+        .unwrap_or(EngineProfile::local(&data_dir)?);
+    let runtime = Engine::assemble_runtime_with_lock(&config, auth.clone(), profile, lock).await?;
+    let host = zuse_engine::runtime_host::NativeRuntimeHost::new_with_scope(
+        config.clone(),
+        auth,
+        runtime,
+        Engine::serve_workspace_scope,
+    )
+    .await?;
+    let runtime = host.foreground_runtime().await?;
+    let gateway = host.listener_service().await?;
     let _port_record = match IpcPortRecord::publish(&data_dir, ipc_port) {
         Ok(record) => record,
         Err(error) => {
-            runtime.shutdown().await;
+            host.shutdown().await;
             return Err(error).context("Could not publish this profile's RPC port");
         }
     };
-    // Agent-origin attribution and plugin tools must dial this engine's real port.
-    runtime.core().sessions.set_ipc_port(ipc_port);
-    let browser = match BrowserServer::new(
-        runtime.core().rpc_service(),
-        token.clone(),
-        args.public_origin.clone(),
-    ) {
+    // Agent IPC is private to its captured graph. This port serves user routing.
+    let browser = match BrowserServer::new(host.clone(), token.clone(), args.public_origin.clone())
+    {
         Ok(browser) => browser
+            .with_gateway_service(gateway)
             .with_managed_authority(std::sync::Arc::new(runtime.core().managed_host.control()))
             .with_pairings(
                 runtime.core().pairings.clone(),
@@ -121,14 +127,11 @@ async fn serve(
             )
             .with_shutdown_token(shutdown.clone()),
         Err(error) => {
-            runtime.shutdown().await;
+            host.shutdown().await;
             return Err(error);
         }
     };
-    let ipc_task = tokio::spawn(zuse_rpc::serve_ws_listener(
-        ipc,
-        runtime.core().rpc_service(),
-    ));
+    let ipc_task = tokio::spawn(zuse_rpc::serve_ws_listener(ipc, host.clone()));
     let public_origin = args.public_origin.is_some();
     let origin = args.public_origin.unwrap_or_else(|| {
         format!(
@@ -169,7 +172,7 @@ async fn serve(
                     lan: Some(true),
                     tailnet: Some(true),
                 },
-                runtime.core().rpc_service(),
+                host.clone(),
             )
             .await
         {
@@ -180,7 +183,7 @@ async fn serve(
             }
             Err(error) => {
                 ipc_task.abort();
-                runtime.shutdown().await;
+                host.shutdown().await;
                 return Err(error);
             }
         }
@@ -198,12 +201,12 @@ async fn serve(
                     origin,
                     host_token_file,
                 },
-                runtime.core().rpc_service(),
+                host.clone(),
             )
             .await
         {
             ipc_task.abort();
-            runtime.shutdown().await;
+            host.shutdown().await;
             return Err(error);
         }
     }
@@ -212,7 +215,7 @@ async fn serve(
         args.lan || relayed || public_origin || (managed.enabled && managed.account_matches);
     // Linking needs the listener below to be serving, so this cannot run first.
     let remote_setup = (reachable || args.account).then(|| {
-        let client = zuse_rpc::memory_client(runtime.core().rpc_service());
+        let client = zuse_rpc::memory_client(host.clone());
         let l10n = Localizer::new(l10n.locale());
         let account = args.account;
         tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
@@ -225,7 +228,12 @@ async fn serve(
             {
                 eprintln!("{error}");
             }
-            if let Err(error) = remote::invite(&client, None, false, false, &l10n).await {
+            if let Err(error) = async {
+                client.refresh_workspace_profile().await?;
+                remote::invite(&client, None, false, false, &l10n).await
+            }
+            .await
+            {
                 eprintln!("{error}");
             }
         }))
@@ -237,7 +245,7 @@ async fn serve(
     drop(remote_setup);
     shutdown.cancel();
     ipc_task.abort();
-    runtime.shutdown().await;
+    host.shutdown().await;
     result
 }
 

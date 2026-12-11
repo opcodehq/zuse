@@ -1,5 +1,5 @@
 //! Provider operations acknowledge intent; the durable controller reconciles completion.
-use super::{ExecResult, ListedMachine, Machine, MachineUsage, ProviderError};
+use super::{ExecResult, ListedMachine, Machine, MachineState, MachineUsage, ProviderError};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use zuse_protocol::cloud_computers::ProviderId;
@@ -94,18 +94,34 @@ impl VerifiedCreateSource {
     pub(crate) fn matches_operation_label(&self, value: &serde_json::Value) -> bool {
         value.as_str() == Some(self.request.operation_id.as_str())
     }
-    pub(crate) fn matches_boat_source(&self, machine: &str, artifact: &str, name: &str) -> bool {
-        self.request.valid()
-            && self.request.provider == ProviderId::Boat
-            && self.request.source_machine_id == machine
-            && self.artifact == artifact
-            && self.name == name
+    /// The request the receipt was minted for. Adapters read it to decide
+    /// whether the receipt names the machine they are verifying.
+    pub(crate) fn request(&self) -> &crate::managed_bases::bootstrap::Request {
+        &self.request
+    }
+    /// The artifact the worker created the machine from.
+    pub(crate) fn artifact(&self) -> &str {
+        &self.artifact
+    }
+    /// The allocation name the worker created the machine under.
+    pub(crate) fn name(&self) -> &str {
+        &self.name
     }
 }
 
 #[async_trait]
 pub trait Provider: Send + Sync {
     fn id(&self) -> ProviderId;
+
+    #[cfg(feature = "local-acceptance")]
+    async fn launch_local(
+        &self,
+        _machine: &str,
+        _launch: &crate::runtime::allocation::RuntimeLaunch,
+    ) -> Option<Result<(), ProviderError>> {
+        None
+    }
+
     async fn inspect(&self, id: &str) -> Result<Option<Machine>, ProviderError>;
     /// Separate task-runtime readiness from generic running/stop reconciliation.
     /// Providers with a materialization boundary override this without adding
@@ -113,25 +129,21 @@ pub trait Provider: Send + Sync {
     async fn runtime_ready(&self, _id: &str) -> Result<bool, ProviderError> {
         Ok(true)
     }
-    /// Only an explicitly opted-in fresh managed image may enter this path.
+    /// Verify that this fresh machine came from this artifact under this
+    /// allocation name. Only an explicitly opted-in fresh managed image may
+    /// enter this path; adapters that do not override it refuse.
+    ///
+    /// `receipt` is the allocation worker's opaque positive-create authority
+    /// when it has one. An adapter may use it only to relax checks it decides
+    /// the receipt makes redundant; without a receipt the strict check applies.
     async fn verify_initial_source(
         &self,
         _machine: &str,
         _artifact: &str,
         _name: &str,
-    ) -> Result<(), ProviderError> {
-        Err(ProviderError::Rejected)
-    }
-    /// Providers retain their strict verification unless they explicitly support
-    /// the worker's opaque, positive-create authority.
-    async fn verify_initial_source_with_receipt(
-        &self,
-        machine: &str,
-        artifact: &str,
-        name: &str,
         _receipt: Option<&VerifiedCreateSource>,
     ) -> Result<(), ProviderError> {
-        self.verify_initial_source(machine, artifact, name).await
+        Err(ProviderError::Rejected)
     }
     /// A fully exhausted listing can establish absence; an incomplete listing cannot.
     async fn find_allocation(&self, name: &str) -> Result<Option<Machine>, ProviderError>;
@@ -148,18 +160,23 @@ pub trait Provider: Send + Sync {
         }
     }
     async fn allocate(&self, request: &Allocation<'_>) -> Result<Machine, ProviderError>;
-    /// Whether [`Self::apply_size`] can change an existing machine's size, so
-    /// launch checks the guest's own CPU and memory against its plan.
-    fn applies_size(&self) -> bool {
-        false
-    }
     /// Bring an existing machine to its plan size and confirm the provider
-    /// reports it. Providers that size machines only at create refuse.
+    /// reports it. Providers that size machines only at create (manifest
+    /// `applies_size` false) refuse.
     async fn apply_size(&self, _id: &str, _size: &str) -> Result<(), ProviderError> {
         Err(ProviderError::Rejected)
     }
     async fn sleep(&self, id: &str) -> Result<ProviderOperation, ProviderError>;
-    /// Only an authenticated, checked-flushed in-process park may request RAM preservation.
+    /// Whether a machine the provider reports in `state` has finished the
+    /// sleep this adapter submits ([`Self::sleep_memory`] for a memory sleep,
+    /// otherwise [`Self::sleep`]). Every check that a sleep is done asks
+    /// this, so an adapter whose sleep can stop short in a state that still
+    /// looks asleep (and still bills) keeps that sleep pending instead.
+    fn completes_sleep(&self, state: &MachineState, _memory: bool) -> bool {
+        asleep_state(state)
+    }
+    /// Only an authenticated, checked-flushed in-process park may request RAM
+    /// preservation, and only where the manifest states `memory_sleep`.
     async fn sleep_memory(&self, _id: &str) -> Result<ProviderOperation, ProviderError> {
         Err(ProviderError::Rejected)
     }
@@ -180,14 +197,10 @@ pub trait Provider: Send + Sync {
     async fn execute(&self, id: &str, command: &str) -> Result<ExecResult, ProviderError>;
     async fn upload(&self, id: &str, path: &str, contents: &[u8]) -> Result<(), ProviderError>;
     /// Push back a provider-side running limit for a computer that is still in
-    /// use. Providers whose limit already outlasts any run keep this no-op.
+    /// use. The worker calls this only where the manifest states a
+    /// `running_limit`; other providers keep this no-op.
     async fn keep_running(&self, _id: &str) -> Result<(), ProviderError> {
         Ok(())
-    }
-    /// Whether [`Self::keep_running`] does anything, so the worker only visits
-    /// computers whose provider can end them mid-task.
-    fn has_running_limit(&self) -> bool {
-        false
     }
     /// Every machine this provider account can see, asleep ones included, for
     /// the reconciliation pass. `Ok(None)`: this adapter cannot list machines.
@@ -207,17 +220,33 @@ pub trait Provider: Send + Sync {
     }
 }
 
+/// Any state a sleep may leave a machine in. The default for
+/// [`Provider::completes_sleep`].
+pub(crate) fn asleep_state(state: &MachineState) -> bool {
+    matches!(
+        state,
+        MachineState::Standby | MachineState::Paused | MachineState::Stopped
+    )
+}
+
 /// The one rule for whether an operation receipt is done, judged from the
-/// machine the provider reports now (`None`: no such machine).
+/// machine the provider reports now (`None`: no such machine). A sleep is
+/// done in any [`asleep_state`]; see [`observed_by`] for an adapter that
+/// narrows it.
 pub(crate) fn observed(receipt: &ProviderOperation, machine: Option<&Machine>) -> OperationState {
-    use super::MachineState;
+    observed_by(receipt, machine, asleep_state)
+}
+
+/// [`observed`], with a sleep done only in a state `slept` accepts.
+pub(crate) fn observed_by(
+    receipt: &ProviderOperation,
+    machine: Option<&Machine>,
+    slept: impl Fn(&MachineState) -> bool,
+) -> OperationState {
     let done = match (receipt.desired, machine) {
         (DesiredState::Deleted, None) => true,
         (DesiredState::Running, Some(machine)) => machine.state == MachineState::Running,
-        (DesiredState::Sleeping, Some(machine)) => matches!(
-            machine.state,
-            MachineState::Standby | MachineState::Paused | MachineState::Stopped
-        ),
+        (DesiredState::Sleeping, Some(machine)) => slept(&machine.state),
         _ => false,
     };
     if done {
@@ -250,6 +279,16 @@ pub(crate) async fn inspected(
     accepts: Inspected,
     inspect: impl std::future::Future<Output = Result<Option<Machine>, ProviderError>>,
 ) -> Result<OperationState, ProviderError> {
+    inspected_by(receipt, accepts, inspect, asleep_state).await
+}
+
+/// [`inspected`], with a sleep done only in a state `slept` accepts.
+pub(crate) async fn inspected_by(
+    receipt: &ProviderOperation,
+    accepts: Inspected,
+    inspect: impl std::future::Future<Output = Result<Option<Machine>, ProviderError>>,
+    slept: impl Fn(&MachineState) -> bool,
+) -> Result<OperationState, ProviderError> {
     if receipt.operation_id.is_some()
         || matches!(accepts, Inspected::Only(desired) if receipt.desired != desired)
     {
@@ -259,5 +298,5 @@ pub(crate) async fn inspected(
     if matches!(accepts, Inspected::NeverDeleted) && receipt.desired == DesiredState::Deleted {
         return Ok(OperationState::Pending);
     }
-    Ok(observed(receipt, machine.as_ref()))
+    Ok(observed_by(receipt, machine.as_ref(), slept))
 }

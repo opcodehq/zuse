@@ -1,0 +1,115 @@
+---
+import { Brand, type BrandName } from "@/components/demos/brands";
+import type { Story, Tone } from "@/lib/pages";
+import Icon from "./Icon.astro";
+
+interface Props {
+	story: Story;
+}
+
+const { story } = Astro.props;
+const { scene } = story;
+
+// The people in every story. Teammates get a tinted initial; agents get their mark.
+const CAST: Record<string, number> = { Maya: 28, Jun: 205, Ana: 150, Leo: 265, Sam: 340, Priya: 45 };
+const AGENTS: Record<string, BrandName> = {
+	"Claude Code": "claude",
+	Codex: "codex",
+	Gemini: "gemini",
+	OpenCode: "opencode",
+	Zuse: "zuse",
+};
+const BRANDS = new Set<string>(["claude", "codex", "gemini", "opencode", "slack", "linear", "github", "gitlab", "notion", "zuse"]);
+const hue = (name: string) => CAST[name] ?? 220;
+const tone = (t?: Tone) => t ?? undefined;
+---
+
+<article class="tile st">
+	<div class="st-copy">
+		<h3>{story.title}</h3>
+		<p>{story.body}</p>
+	</div>
+	<div class="st-stage" aria-hidden="true">
+		<div class="st-card">
+			<div class="st-head">
+				<b>{scene.title}</b>
+				{
+					scene.kind === "thread" && scene.people?.length ? (
+						<span class="st-people">
+							{scene.people.map((name) => (
+								<i class="st-av" style={`--h:${hue(name)}`}>{name[0]}</i>
+							))}
+							{scene.meta && <span>{scene.meta}</span>}
+						</span>
+					) : (
+						scene.meta && <span class="st-meta">{scene.meta}</span>
+					)
+				}
+			</div>
+
+			{
+				scene.kind === "thread" && (
+					<ul class="st-thread">
+						{scene.messages.map((m) => (
+							<li>
+								{AGENTS[m.who] ? (
+									<span class="st-mark">
+										<Brand name={AGENTS[m.who]} size={14} />
+									</span>
+								) : (
+									<i class="st-av" style={`--h:${hue(m.who)}`}>{m.who[0]}</i>
+								)}
+								<div class="st-msg">
+									<div class="st-from">
+										<b>{m.who}</b>
+										{m.time && <span>{m.time}</span>}
+										{m.tag && <em data-tone={tone(m.tone)}>{m.tag}</em>}
+									</div>
+									<p>{m.text}</p>
+								</div>
+							</li>
+						))}
+					</ul>
+				)
+			}
+
+			{
+				scene.kind === "list" && (
+					<>
+						<ul class="st-rows">
+							{scene.rows.map((r) => (
+								<li data-tone={tone(r.tone)}>
+									{r.brand && BRANDS.has(r.brand) ? (
+										<span class="st-mark">
+											<Brand name={r.brand as BrandName} size={14} />
+										</span>
+									) : r.icon ? (
+										<span class="st-mark st-icon">
+											<Icon name={r.icon} size={16} />
+										</span>
+									) : null}
+									<div class="st-label">
+										<span>{r.label}</span>
+										{r.detail && <small>{r.detail}</small>}
+									</div>
+									{r.value && (
+										<span class="st-value" data-tone={tone(r.tone)}>
+											{r.tone === "work" && <i class="st-spin" />}
+											{r.tone === "ok" && (
+												<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+													<path d="m3.5 8.5 3 3 6-7" />
+												</svg>
+											)}
+											{r.value}
+										</span>
+									)}
+								</li>
+							))}
+						</ul>
+						{scene.foot && <p class="st-foot">{scene.foot}</p>}
+					</>
+				)
+			}
+		</div>
+	</div>
+</article>

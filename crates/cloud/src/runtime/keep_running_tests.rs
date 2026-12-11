@@ -13,9 +13,6 @@ impl Provider for Limited {
     fn id(&self) -> ProviderId {
         ProviderId::E2b
     }
-    fn has_running_limit(&self) -> bool {
-        true
-    }
     async fn keep_running(&self, id: &str) -> Result<(), ProviderError> {
         self.0.lock().unwrap().push(id.into());
         Ok(())
@@ -78,11 +75,13 @@ async fn every_busy_computer_on_a_limited_provider_is_renewed_across_pages() {
         .connect(&url)
         .await
         .unwrap();
-    sqlx::raw_sql("CREATE TABLE api_cloud_workspaces(workspace_id text PRIMARY KEY,provider text,provider_sandbox_id text,state text,desired_state text,runtime_state text,last_activity_at bigint);CREATE TABLE zuse_rust_task_command_execution(workspace_id text,state text)").execute(&pool).await.unwrap();
+    sqlx::raw_sql("CREATE TABLE api_cloud_workspaces(workspace_id text PRIMARY KEY,provider text,provider_sandbox_id text,state text,desired_state text,runtime_state text,last_activity_at bigint,request_config jsonb NOT NULL DEFAULT '{}');CREATE TABLE zuse_rust_task_command_execution(workspace_id text,state text)").execute(&pool).await.unwrap();
     // 501 computers with a running task: more than one page.
     sqlx::raw_sql("INSERT INTO api_cloud_workspaces SELECT 'w'||lpad(i::text,4,'0'),'e2b','sbx-'||i,'ready','ready','online',0 FROM generate_series(1,501) i;INSERT INTO zuse_rust_task_command_execution SELECT 'w'||lpad(i::text,4,'0'),'running' FROM generate_series(1,501) i").execute(&pool).await.unwrap();
-    // Skipped: idle with no task, asleep, and a provider without a limit.
-    sqlx::raw_sql("INSERT INTO api_cloud_workspaces VALUES('x-idle','e2b','sbx-idle','ready','ready','online',0),('x-asleep','e2b','sbx-asleep','sleeping','sleeping','offline',0),('x-boxd','boxd','vm-busy','ready','ready','online',0);INSERT INTO zuse_rust_task_command_execution VALUES('x-asleep','running'),('x-boxd','running')").execute(&pool).await.unwrap();
+    // Skipped: idle with no task, asleep, a provider without a limit, and
+    // background work whose progress went stale. Background work that showed
+    // progress inside the idle window is busy.
+    sqlx::raw_sql(r#"INSERT INTO api_cloud_workspaces VALUES('x-idle','e2b','sbx-idle','ready','ready','online',0),('x-asleep','e2b','sbx-asleep','sleeping','sleeping','offline',0),('x-boxd','boxd','vm-busy','ready','ready','online',0);INSERT INTO api_cloud_workspaces VALUES('x-stale-bg','e2b','sbx-stale-bg','ready','ready','online',0,'{"rustBackgroundWork":{"tasks":2,"since":0,"progressAt":0}}'),('y-bg','e2b','sbx-bg','ready','ready','online',0,'{"rustBackgroundWork":{"tasks":2,"since":0,"progressAt":863999000}}');INSERT INTO zuse_rust_task_command_execution VALUES('x-asleep','running'),('x-boxd','running')"#).execute(&pool).await.unwrap();
 
     let encoded = B64.encode([71; 32]);
     let signer = ed25519_dalek::SigningKey::from_bytes(&[72; 32]);
@@ -103,10 +102,11 @@ async fn every_busy_computer_on_a_limited_provider_is_renewed_across_pages() {
             .keep_running_registry_once(&registry, now)
             .await
             .unwrap(),
-        501
+        502
     );
     let renewed: BTreeSet<String> = limited.0.lock().unwrap().iter().cloned().collect();
-    assert_eq!(renewed.len(), 501, "each busy computer exactly once");
+    assert_eq!(renewed.len(), 502, "each busy computer exactly once");
+    assert!(renewed.contains("sbx-bg") && !renewed.contains("sbx-stale-bg"));
     assert!(renewed.contains("sbx-1") && renewed.contains("sbx-501"));
     assert!(!renewed.contains("sbx-idle") && !renewed.contains("sbx-asleep"));
 
@@ -122,7 +122,7 @@ async fn every_busy_computer_on_a_limited_provider_is_renewed_across_pages() {
             .keep_running_registry_once(&registry, now)
             .await
             .unwrap(),
-        502
+        503
     );
 
     // No limited provider configured: no query, nothing renewed.

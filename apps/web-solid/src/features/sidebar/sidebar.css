@@ -68,6 +68,10 @@
   mask-image: linear-gradient(to bottom, transparent 0, #000 12px, #000 calc(100% - 24px), transparent 100%);
 }
 .sb-scroll[data-top="true"] { mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 24px), transparent 100%); }
+/* The slab scrolls the nav, zappers, heading, search and list together; the title and footer stay put. */
+.sb-slab { padding: 0; }
+.sb-slab-head { display: flow-root; }
+.sb-list { padding: 0 8px; }
 .sb-vitem { position: absolute; left: 0; right: 0; top: 0; }
 .sb-note { padding: 0 10px; color: var(--text-faint); display: flex; align-items: center; height: 100%; }
 .sb-note[data-drop="true"] { border: 1px dashed var(--border-strong); border-radius: var(--sb-row-radius); color: var(--text-muted); }
@@ -199,8 +203,7 @@
 .sb-fbtn[data-kind="account"], .sb-fbtn[data-kind="upgrade"] { flex: 0 1 auto; }
 .sb-fbtn[data-kind="account"] { padding: 0 8px; font-size: var(--text-sm); font-weight: 500; min-width: 0; max-width: 100%; overflow: hidden; }
 .sb-fbtn[data-kind="account"] > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sb-fbtn[data-kind="upgrade"] { padding: 0 10px; color: #fff; font-weight: 500; background: color-mix(in srgb, var(--accent) 75%, #000); }
-.sb-fbtn[data-kind="upgrade"]:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 85%, #000); color: #fff; }
+.sb-fbtn[data-kind="upgrade"] { height: 22px; padding: 0 8px; font-size: var(--text-sm); font-weight: 500; text-transform: uppercase; letter-spacing: 0.04em; border: 1px dashed color-mix(in srgb, var(--text-muted) 60%, transparent); border-radius: 4px; }
 .sb-agents { height: 28px; min-width: 28px; padding: 0 6px; display: inline-flex; align-items: center; gap: 4px; color: var(--text-muted); font-size: var(--text-md); line-height: 14px; flex: none; }
 .sb-foot-spacer { flex: 1; min-width: 0; }
 /* Tooltip triggers wrap footer buttons; the account one may shrink and truncate. */

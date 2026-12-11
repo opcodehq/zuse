@@ -1766,9 +1766,13 @@ impl DocHost {
         // device has since cut over to chat2 would otherwise serve its frozen
         // fat lineage forever (the host writes only to the chat2 room now;
         // this device's s2 room has gone permanently silent).
+        // A quarantined registry binding is an authorization failure, never
+        // evidence of a new chat. Propagate it before cached handles or disk.
         let chat_row = self
             .workspace()
-            .and_then(|w| w.chat(chat_id).ok().flatten());
+            .map(|w| w.chat(chat_id))
+            .transpose()?
+            .flatten();
         // A row that EXISTS without `roomGen` is a pre-cutover legacy chat
         // (gen 1). A MISSING row is a chat being born right now: its
         // CreateChat mint (which stamps roomGen 2) is racing this open —
@@ -3947,6 +3951,9 @@ impl DocHost {
                 ));
             }
         }
+        if let Some(moved) = self.sessions().and_then(|s| s.chat_move(chat_id)) {
+            return Err(EngineError::Other(crate::sessions::moved_away(&moved)));
+        }
         Ok(())
     }
 
@@ -5301,8 +5308,14 @@ impl DocHost {
         source: Option<&zuse_protocol::slack::MessageSource>,
         sessions: SessionsEngine,
     ) -> Result<(), EngineError> {
-        // Mailboxes relay Slack requests; only the local engine labels Zapper turns.
-        let source = source.filter(|source| source.is_slack());
+        // The mailbox verifies workspace actors and supplies their display profile.
+        let source = source.filter(|source| {
+            matches!(
+                source,
+                zuse_protocol::slack::MessageSource::Slack { .. }
+                    | zuse_protocol::slack::MessageSource::Member { .. }
+            )
+        });
         let handle = self.open_local(chat_id)?;
         let exclusive = handle.mailbox_admission.lock().await;
         let filesystem = sessions.chat_admission(chat_id).await;
@@ -6395,6 +6408,10 @@ impl DocHost {
             SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
         );
         let state = match &result {
+            // Refused before anything reached the agent: the turn failed.
+            Err(EngineError::ExecutionRefused(why)) => Some(
+                crate::execution_progress::State::Failed(FailureClass::classify(why)),
+            ),
             // A failed execution may have crossed into the agent: never infer
             // that nothing happened.
             Err(error) => Some(crate::execution_progress::State::OutcomeUnknown(

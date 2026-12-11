@@ -865,6 +865,7 @@ impl Composer {
                 .into_iter()
                 .map(TrayRow::Pill),
         );
+        rows.extend(self.held_send_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(self.connection_row(cx).map(TrayRow::Pill));
         rows.extend(self.attachment_limit_row(cx).map(TrayRow::Pill));
         rows.extend(self.cloud_refused_row(&theme, cx).map(TrayRow::Pill));
@@ -1087,9 +1088,24 @@ impl Composer {
         )
     }
 
+    /// A message held for an offline computer: it sends when the computer is
+    /// back, and Cancel leaves it as a draft.
+    fn held_send_row(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<TrayPill> {
+        self.pending_held_send(cx)?;
+        let name = offline_computer_name(self.state.read(cx));
+        Some(
+            TrayPill::new("tray-held-send", held_send_note(&name))
+                .glyph(icons::WIFI_OFF)
+                .action(
+                    tray_text_action("tray-held-send-cancel", "Cancel", None, theme)
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel_held_send(cx))),
+                ),
+        )
+    }
+
     /// "No connection" while offline; a quiet reconnecting row while only the
     /// selected target's delivery path is degraded (sends will queue).
-    fn connection_row(&self, cx: &App) -> Option<TrayPill> {
+    pub(super) fn connection_row(&self, cx: &App) -> Option<TrayPill> {
         use zuse_protocol::ConnectivityState as S;
         let state = self.state.read(cx);
         if state.connectivity.state == S::Offline {
@@ -1099,8 +1115,18 @@ impl Composer {
                     .subtitle("Cloud and remote computers reconnect when you're back online."),
             );
         }
+        // A cloud chat says its computer can't be reached in its own strip
+        // above the composer, with Reconnect. A second offline row here
+        // would only repeat it.
+        if self.native_cloud_target().is_some() {
+            return None;
+        }
         // A remote computer this workspace can't reach: its cached chats stay
         // readable, and Retry tries it once more. Nothing retries on its own.
+        // A held message's row already says the computer is away.
+        if state.computer_offline() && self.pending_held_send(cx).is_some() {
+            return None;
+        }
         if state.computer_offline() {
             let theme = Theme::of(cx);
             let action = if state.connecting_now() {
@@ -1110,17 +1136,26 @@ impl Composer {
                     .child("Connecting…")
                     .into_any_element()
             } else {
-                let target = self.state.clone();
+                // Weak: a built row can outlive its frame (elements live in
+                // an arena until the next draw), and must not keep the
+                // computer's state alive.
+                let target = self.state.downgrade();
                 tray_text_action("tray-device-offline-retry", "Retry", None, theme)
                     .on_click(move |_, _, cx| {
-                        crate::state::AppState::retry_computer(target.clone(), cx)
+                        if let Some(target) = target.upgrade() {
+                            crate::state::AppState::retry_computer(target, cx)
+                        }
                     })
                     .into_any_element()
             };
             let pill = match state.computer_refusal() {
                 Some(reason) => TrayPill::new("tray-device-offline", "Couldn't connect")
                     .subtitle(reason.to_owned()),
-                None => TrayPill::new("tray-device-offline", "Device offline"),
+                None => TrayPill::new(
+                    "tray-device-offline",
+                    crate::computers::run_on::offline_note(&offline_computer_name(state)),
+                )
+                .subtitle(crate::computers::run_on::KEEPS_DRAFT),
             };
             return Some(pill.glyph(icons::WIFI_OFF).action(action));
         }
@@ -2396,8 +2431,9 @@ impl Composer {
             return false;
         };
         let target = self.login_target(cx);
+        let owner = self.state.read(cx).cloud_user_id().map(str::to_owned);
         cx.try_global::<crate::settings::accounts::AccountsSnapshotCache>()
-            .and_then(|cache| cache.0.get(&target))
+            .and_then(|cache| cache.0.get(&(target, owner)))
             .is_some_and(|snapshot| {
                 crate::settings::accounts::provider_accounts(snapshot, harness).len() > 1
             })
@@ -2704,6 +2740,7 @@ impl Composer {
                 };
                 match result {
                     Ok(_) => {
+                        crate::pickers::agent_accounts_changed(cx);
                         if let Some(login) = this.tray.login.take()
                             && let Some(error_id) = login.error_id
                         {
@@ -2742,6 +2779,7 @@ impl Composer {
         let finished = match result {
             Ok(poll) => match poll.status {
                 AgentLoginStatus::Done => {
+                    crate::pickers::agent_accounts_changed(cx);
                     // Signed in: the auth failure is resolved, so the chat
                     // carries on without waiting for another send.
                     if let Some(login) = self.tray.login.take()
@@ -3179,6 +3217,7 @@ impl Composer {
                 diff: None,
                 output_ref: None,
                 output_bytes: None,
+                computer_label: None,
                 diff_ref: None,
                 diff_stats: None,
                 subagent_ref: None,
@@ -3275,9 +3314,43 @@ impl Composer {
     }
 }
 
+/// The row under a message held for an offline computer.
+pub(crate) fn held_send_note(computer: &str) -> String {
+    format!(
+        "Sends when {} is back",
+        crate::computers::run_on::mid_sentence(computer)
+    )
+}
+
+/// What an offline computer's tray row calls it: its own device name.
+pub(crate) fn offline_computer_name(state: &crate::state::AppState) -> String {
+    state
+        .local_device_id
+        .as_deref()
+        .and_then(|device| state.device_name(device))
+        .unwrap_or("This computer")
+        .to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A computer offline since launch never sent its device list: the tray
+    /// names it by its label, never as this computer.
+    #[test]
+    fn an_offline_computer_is_named_by_its_label() {
+        let mut state = crate::state::AppState::new();
+        state.local_device_id = Some("studio".into());
+        state.computer_label = Some("Studio".into());
+        assert_eq!(offline_computer_name(&state), "Studio");
+        assert_eq!(
+            held_send_note(&offline_computer_name(&state)),
+            "Sends when Studio is back"
+        );
+        state.computer_label = None;
+        assert_eq!(offline_computer_name(&state), "This computer");
+    }
 
     #[gpui::test]
     fn an_account_sign_in_never_resumes_a_chat_its_proxy_refused(cx: &mut gpui::TestAppContext) {

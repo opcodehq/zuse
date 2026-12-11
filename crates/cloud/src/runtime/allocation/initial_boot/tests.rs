@@ -7,7 +7,12 @@ fn positive_create_authority_requires_every_exact_server_owned_receipt_binding()
     let authority =
         verified_create_source(&row, &request, "snapshot-positive", "name-positive").unwrap();
     assert!(authority.matches_request(&request, "snapshot-positive", "name-positive"));
-    assert!(authority.matches_boat_source("bx_positive", "snapshot-positive", "name-positive"));
+    assert!(crate::providers::boat::receipt_names_source(
+        &authority,
+        "bx_positive",
+        "snapshot-positive",
+        "name-positive"
+    ));
     for key in [
         "provider",
         "operationId",
@@ -31,7 +36,8 @@ fn positive_create_authority_requires_every_exact_server_owned_receipt_binding()
         verified_create_source(&json!({}), &request, "snapshot-positive", "name-positive")
             .is_none()
     );
-    assert!(!authority.matches_boat_source(
+    assert!(!crate::providers::boat::receipt_names_source(
+        &authority,
         "unrelated-machine",
         "snapshot-positive",
         "name-positive"

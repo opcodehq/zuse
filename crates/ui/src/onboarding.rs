@@ -298,7 +298,7 @@ impl Wizard {
     }
 
     fn engine(&self, cx: &App) -> Option<EngineHandle> {
-        self.state.read(cx).engine().map(EngineHandle::controller)
+        crate::computers::serving_engine(self.state.read(cx), cx)
     }
 
     fn steps(&self, cx: &App) -> Vec<Step> {

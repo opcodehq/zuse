@@ -4,6 +4,7 @@ use super::*;
 use crate::providers::{ExecResult, Machine, MachineUsage, ProviderError, contract::*};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use sqlx::PgPool;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 const HOUR: i64 = 3_600_000;
@@ -227,6 +228,259 @@ fn leftovers_are_slept_and_only_a_deleted_workspaces_machine_is_deletable() {
     assert_eq!(
         classify(&starting, &owner("deleted"), NOW, &config).planned,
         Planned::Nothing
+    );
+}
+
+#[test]
+fn standby_is_hibernated_only_when_enabled_and_asleep_in_the_database() {
+    let paused = CurrentWorkspace {
+        state: "paused".into(),
+        desired: "paused".into(),
+        lifecycle_phase: Some("paused".into()),
+        ..ready(NOW - 30 * HOUR)
+    };
+    let standby = machine("m", MachineState::Standby);
+    // Off by default: standby stays "not awake", as before.
+    let off = config(Mode::Sleep);
+    assert!(!off.hibernate_standby);
+    let verdict = classify(&standby, &current(paused.clone()), NOW, &off);
+    assert_eq!(
+        (
+            verdict.class,
+            verdict.reason,
+            verdict.planned,
+            verdict.alert
+        ),
+        (Class::Expected, "not-awake", Planned::Nothing, false)
+    );
+    // A deleted workspace's standby machine waits for `sleep-and-delete`.
+    assert_eq!(
+        classify(&standby, &owner("deleted"), NOW, &off).planned,
+        Planned::Delete
+    );
+    assert_eq!(
+        classify(&standby, &owner("alive"), NOW, &off).planned,
+        Planned::Nothing
+    );
+
+    let mut on = config(Mode::Sleep);
+    on.hibernate_standby = true;
+    for (state, desired) in [("paused", "paused"), ("archived", "archived")] {
+        let ws = CurrentWorkspace {
+            state: state.into(),
+            desired: desired.into(),
+            ..paused.clone()
+        };
+        let verdict = classify(&standby, &current(ws), NOW, &on);
+        assert_eq!(
+            (verdict.class, verdict.reason, verdict.planned),
+            (Class::ShouldSleep, STANDBY_ASLEEP, Planned::Sleep)
+        );
+    }
+    // Already hibernated: nothing to do.
+    let hibernated = machine("m", MachineState::Paused);
+    assert_eq!(
+        classify(&hibernated, &current(paused.clone()), NOW, &on).reason,
+        "not-awake"
+    );
+    // Wanted awake, waking, or a lifecycle step under way: never touched.
+    for ws in [
+        ready(NOW - HOUR),
+        CurrentWorkspace {
+            state: "resuming".into(),
+            desired: "ready".into(),
+            lifecycle_phase: Some("waking".into()),
+            ..paused.clone()
+        },
+        CurrentWorkspace {
+            lifecycle_phase: Some("quiescing".into()),
+            ..paused.clone()
+        },
+    ] {
+        let verdict = classify(&standby, &current(ws.clone()), NOW, &on);
+        assert_eq!(verdict.planned, Planned::Nothing, "{ws:?}");
+    }
+    let in_flight = Facts {
+        in_flight: Some("resume".into()),
+        ..current(paused)
+    };
+    assert_eq!(
+        classify(&standby, &in_flight, NOW, &on).planned,
+        Planned::Nothing
+    );
+    // Leftovers in standby hibernate first; a deleted workspace's machine is
+    // then deletable under the same verdict, so its window keeps running.
+    let leftover = classify(&standby, &owner("deleted"), NOW, &on);
+    assert_eq!(
+        (leftover.reason, leftover.planned),
+        ("workspace-deleted", Planned::Sleep)
+    );
+    assert_eq!(
+        classify(&hibernated, &owner("deleted"), NOW, &on).key(),
+        leftover.key()
+    );
+    assert_eq!(
+        classify(&standby, &owner("alive"), NOW, &on).planned,
+        Planned::Sleep
+    );
+    // Someone else's standby machine is never touched.
+    assert_eq!(
+        classify(&standby, &Facts::default(), NOW, &on).planned,
+        Planned::Nothing
+    );
+}
+
+#[test]
+fn the_standby_backstop_flag_is_strict_and_off_by_default() {
+    let parse = |value: Option<&str>| {
+        Config::from_lookup(|name| {
+            (name == "ZUSE_CLOUD_PROVIDER_RECONCILIATION_HIBERNATE_STANDBY")
+                .then(|| value.map(str::to_owned))
+                .flatten()
+        })
+        .map(|config| config.hibernate_standby)
+    };
+    assert!(!parse(None).unwrap());
+    assert!(!parse(Some("")).unwrap());
+    assert!(!parse(Some("false")).unwrap());
+    assert!(parse(Some("true")).unwrap());
+    assert!(parse(Some("yes")).is_err());
+}
+
+fn day(machine: &str, running: u64, standby: u64) -> cost::MachineDay {
+    cost::MachineDay {
+        machine_id: machine.into(),
+        running_seconds: running,
+        standby_seconds: standby,
+        cost_micros: 0,
+        account: None,
+        last_activity_at: None,
+    }
+}
+
+#[test]
+fn the_cost_check_flags_hours_of_standby_alongside_running_findings() {
+    use cost::Finding;
+    let config = config(Mode::Sleep);
+    let threshold = u64::try_from(config.standby_alert_ms / 1000).unwrap();
+    let findings = cost::evaluate(
+        0,
+        &[
+            day("vm-short", 0, threshold - 1),
+            day("vm-standby", 0, threshold),
+            day("vm-both", 23 * 3600, 2 * threshold),
+        ],
+        &BTreeMap::new(),
+        &config,
+    );
+    assert_eq!(
+        findings,
+        vec![
+            Finding::Standby {
+                machine_id: "vm-standby".into(),
+                standby_seconds: threshold,
+            },
+            Finding::Standby {
+                machine_id: "vm-both".into(),
+                standby_seconds: 2 * threshold,
+            },
+            Finding::AwakeAllDay {
+                machine_id: "vm-both".into(),
+                running_seconds: 23 * 3600,
+            },
+        ]
+    );
+}
+
+#[test]
+fn meter_drift_flags_unmetered_overmetered_and_total_gaps_only() {
+    use cost::Finding;
+    let mut config = config(Mode::Sleep);
+    config.drift_alert_ms = 30 * 60_000;
+    config.drift_total_alert_ms = 2 * HOUR;
+    let provider = vec![
+        ("vm-match".to_owned(), 3 * 3600),
+        ("vm-close".to_owned(), 3600),
+        ("vm-unmetered".to_owned(), 3600 + 1800 + 1),
+        ("vm-original-terms".to_owned(), 10 * 3600),
+    ];
+    let meter = BTreeMap::from([
+        ("vm-match".to_owned(), Some(3 * 3600)),
+        ("vm-close".to_owned(), Some(3600 - 1800)),
+        ("vm-original-terms".to_owned(), None),
+        ("vm-overmetered".to_owned(), Some(3600)),
+    ]);
+    let findings = cost::drift(&provider, &meter, &config);
+    assert_eq!(
+        findings,
+        vec![
+            Finding::MeterDrift {
+                machine_id: "vm-overmetered".into(),
+                provider_seconds: 0,
+                metered_seconds: 3600,
+            },
+            Finding::MeterDrift {
+                machine_id: "vm-unmetered".into(),
+                provider_seconds: 5401,
+                metered_seconds: 0,
+            },
+        ]
+    );
+    // Totals: 4 comparable machines, 3h + 1h + 1.5h vs 3h + 0.5h + 1h; a
+    // machine settled without machine time is left out.
+    config.drift_total_alert_ms = HOUR;
+    assert_eq!(
+        cost::drift(&provider, &meter, &config).last(),
+        Some(&Finding::MeterDriftTotal {
+            machines: 4,
+            provider_seconds: 3 * 3600 + 3600 + 5401,
+            metered_seconds: 3 * 3600 + 1800 + 3600,
+        })
+    );
+    // Nothing ran and nothing was metered: nothing to report.
+    assert!(cost::drift(&[], &BTreeMap::new(), &config).is_empty());
+}
+
+#[test]
+fn standby_and_drift_thresholds_come_from_the_environment_with_defaults() {
+    let config = Config::from_lookup(|_| None).unwrap();
+    assert_eq!(config.standby_alert_ms, HOUR);
+    assert_eq!(config.drift_alert_ms, 30 * 60_000);
+    assert_eq!(config.drift_total_alert_ms, 2 * HOUR);
+    assert_eq!(config.meter_since_ms, None);
+    let set = |pairs: &'static [(&'static str, &'static str)]| {
+        Config::from_lookup(move |name| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_owned())
+        })
+    };
+    let config = set(&[
+        ("ZUSE_CLOUD_COST_ALERT_STANDBY_MS", "600000"),
+        ("ZUSE_CLOUD_COST_ALERT_DRIFT_MS", "120000"),
+        ("ZUSE_CLOUD_COST_ALERT_DRIFT_TOTAL_MS", "3600000"),
+        ("BOXD_BILLING_ENABLED", "true"),
+        ("BOXD_BILLING_CUTOVER_AT", "2026-12-01T00:00:00Z"),
+        ("BOXD_ADAPTER_ENABLED", "true"),
+    ])
+    .unwrap();
+    assert_eq!(
+        (
+            config.standby_alert_ms,
+            config.drift_alert_ms,
+            config.drift_total_alert_ms
+        ),
+        (600_000, 120_000, HOUR)
+    );
+    assert_eq!(config.meter_since_ms, Some(1_796_083_200_000));
+    assert!(set(&[("ZUSE_CLOUD_COST_ALERT_STANDBY_MS", "0")]).is_err());
+    // Settlement off: no meter, so no drift comparison.
+    assert_eq!(
+        set(&[("BOXD_BILLING_CUTOVER_AT", "2026-12-01T00:00:00Z")])
+            .unwrap()
+            .meter_since_ms,
+        None
     );
 }
 
@@ -768,6 +1022,224 @@ async fn a_resuming_computer_is_never_slept_and_off_does_nothing() {
     let due = control.worker_due().await.unwrap().provider_reconciliation;
     // The cost check has never run, so it is due at once.
     assert_eq!(due, Some(0));
+
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&admin)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_standby_machine_of_an_asleep_computer_is_hibernated_when_enabled() {
+    let (admin, pool, schema) = fixture().await;
+    let control = control(&pool);
+    let provider = Arc::new(Listing::default());
+    let mut registry = Registry::default();
+    registry.insert(provider.clone()).unwrap();
+    workspace(
+        &pool,
+        "ws-standby",
+        Some("vm-standby"),
+        "paused",
+        "paused",
+        NOW - 10 * HOUR,
+        "offline",
+        json!({"rustLifecycleOperation":{"id":"op","action":"pause","phase":"paused"}}),
+    )
+    .await;
+    provider.set(vec![machine("vm-standby", MachineState::Standby)]);
+
+    // Production today: the flag is off and standby counts as asleep.
+    let mut off = config(Mode::Sleep);
+    off.confirm_ms = 0;
+    schedule_due(&pool, 0).await;
+    let summary = control
+        .provider_reconciliation_once(&registry, &off, NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((summary.expected, summary.slept), (1, 0));
+    assert!(provider.slept().is_empty());
+    assert!(alerts(&pool).await.is_empty());
+
+    // Enabled: the verdict must hold for the confirmation window first ...
+    let mut on = config(Mode::Sleep);
+    on.hibernate_standby = true;
+    on.confirm_ms = 10 * 60_000;
+    schedule_due(&pool, 0).await;
+    let summary = control
+        .provider_reconciliation_once(&registry, &on, NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((summary.should_sleep, summary.deferred), (1, 1));
+    assert!(provider.slept().is_empty());
+    // ... then the provider sleep hibernates it, and the alert resolves.
+    schedule_due(&pool, 0).await;
+    let summary = control
+        .provider_reconciliation_once(&registry, &on, NOW + on.confirm_ms)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(summary.slept, 1, "{summary:?}");
+    assert_eq!(provider.slept(), vec!["vm-standby".to_owned()]);
+    schedule_due(&pool, 0).await;
+    let summary = control
+        .provider_reconciliation_once(&registry, &on, NOW + 2 * on.confirm_ms)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((summary.expected, summary.slept), (1, 0));
+    let open: Vec<_> = alerts(&pool)
+        .await
+        .into_iter()
+        .filter(|(_, _, resolved)| !resolved)
+        .collect();
+    assert!(open.is_empty(), "{open:?}");
+
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&admin)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn the_cost_check_alerts_on_standby_and_on_drift_from_our_meter() {
+    let (admin, pool, schema) = fixture().await;
+    let control = control(&pool);
+    let provider = Arc::new(Listing::default());
+    let mut registry = Registry::default();
+    registry.insert(provider.clone()).unwrap();
+    for (ws, vm) in [
+        ("ws-a", "vm-a"),
+        ("ws-b", "vm-b"),
+        ("ws-c", "vm-c"),
+        ("ws-d", "vm-d"),
+    ] {
+        workspace(
+            &pool,
+            ws,
+            Some(vm),
+            "paused",
+            "paused",
+            NOW - HOUR,
+            "offline",
+            json!({}),
+        )
+        .await;
+    }
+    let usage = |machine: &str, running: u64, standby: u64| MachineUsage {
+        machine_id: machine.into(),
+        running_seconds: running,
+        standby_seconds: standby,
+        cost_micros: 1,
+    };
+    // The fake reports the same rows for every window, the meter day included.
+    *provider.usage.lock().unwrap() = vec![
+        usage("vm-a", 3 * 3600, 0),
+        usage("vm-b", 2 * 3600, 0),
+        usage("vm-c", 0, 5 * 3600),
+        usage("vm-d", 4 * 3600, 0),
+        // Someone else's machine in a shared account: never ours to meter.
+        usage("vm-foreign", 10 * 3600, 10 * 3600),
+    ];
+    let (start, _) = cost::report_day(NOW);
+    let (from, to) = (start - 86_400_000, start);
+    // Our meter for the day before: vm-a metered 3 h (an operator credit
+    // lowered its bill to 1 h, which is not drift), vm-d settled on
+    // original terms (no machine time), vm-b never metered.
+    for (entry, ws, vm, machine_time) in [
+        (
+            "e-a",
+            "ws-a",
+            "vm-a",
+            Some(json!({"awakeMs":HOUR,"correction":{"originalAwakeMs":3 * HOUR}})),
+        ),
+        ("e-d", "ws-d", "vm-d", None),
+    ] {
+        sqlx::query("INSERT INTO api_provider_usage_events(provider,event_id,type,provider_resource_id,payload,received_at,expires_at) VALUES('boxd',$1,'boxd.usage.window',$2,'{}',0,$3)")
+            .bind(format!("window-{entry}")).bind(vm).bind(NOW + 86_400_000).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO api_cloud_billing_usage(entry_id,period_id,account_id,resource_kind,resource_id,provider,provider_event_id,provider_execution_id,started_at,ended_at,vcpu_count,memory_mib,provider_cost_micros,status,created_at) VALUES($1,'period','user-1','workspace',$2,'boxd',$3,$3,$4,$5,4,16384,1,'confirmed',0)")
+            .bind(entry).bind(ws).bind(format!("window-{entry}")).bind(from).bind(to).execute(&pool).await.unwrap();
+        if let Some(metadata) = machine_time {
+            sqlx::query("INSERT INTO api_cloud_billing_ledger(entry_id,period_id,account_id,kind,amount_micros,source_id,metadata,occurred_at,created_at) VALUES($1,'period','user-1','machine-time',1,$2,$3,$4,0)")
+                .bind(format!("ledger:machine-time:{entry}")).bind(entry).bind(metadata).bind(to).execute(&pool).await.unwrap();
+        }
+    }
+    let label = |at: i64| {
+        chrono::DateTime::from_timestamp_millis(at)
+            .unwrap()
+            .format("%Y-%m-%d")
+            .to_string()
+    };
+    let (today, meter_day) = (label(start), label(from));
+
+    // Without a meter (settlement off): standby is still flagged, drift not.
+    let mut config = config(Mode::Sleep);
+    schedule_due(&pool, 0).await;
+    let report = control
+        .cost_anomalies_once(&registry, &config, NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((report.machines, report.findings), (4, 1), "{report:?}");
+    assert_eq!(
+        alerts(&pool).await,
+        vec![(
+            "cost:standby".to_owned(),
+            format!("boxd:vm-c:{today}"),
+            false
+        )]
+    );
+
+    // With the meter: vm-b ran 2 h unmetered, and the day's total is off by
+    // 2 h (vm-a, vm-b, vm-c compared; vm-d left out).
+    config.meter_since_ms = Some(0);
+    config.drift_total_alert_ms = HOUR;
+    schedule_due(&pool, 0).await;
+    let report = control
+        .cost_anomalies_once(&registry, &config, NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.findings, 3, "{report:?}");
+    assert!(report.errors.is_empty(), "{report:?}");
+    assert_eq!(
+        alerts(&pool).await,
+        vec![
+            (
+                "cost:meter-drift".to_owned(),
+                format!("boxd:vm-b:{meter_day}"),
+                false
+            ),
+            (
+                "cost:meter-drift-total".to_owned(),
+                format!("boxd:{meter_day}"),
+                false
+            ),
+            (
+                "cost:standby".to_owned(),
+                format!("boxd:vm-c:{today}"),
+                false
+            ),
+        ]
+    );
+    let details: Value = sqlx::query_scalar(
+        "SELECT details FROM zuse_rust_operator_alerts WHERE kind='cost:meter-drift-total'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (
+            &details["providerSeconds"],
+            &details["meteredSeconds"],
+            &details["machines"]
+        ),
+        (&json!(5 * 3600), &json!(3 * 3600), &json!(3))
+    );
 
     sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
         .execute(&admin)

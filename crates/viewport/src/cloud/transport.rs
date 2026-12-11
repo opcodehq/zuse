@@ -46,6 +46,7 @@ impl WorkspaceView {
         }
         self.cloud.context = None;
         self.cloud.list = None;
+        self.cloud.workspace_patch = None;
         self.cloud.metadata = None;
         self.cloud.cache_request = None;
         self.cloud.history_request = None;

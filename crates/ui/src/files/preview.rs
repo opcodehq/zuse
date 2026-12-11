@@ -3897,6 +3897,7 @@ mod markdown_buffer_tests {
                 // A cloud computer's chat names its engine's own device, so
                 // the request context looks local; its files still are not.
                 surface.request_context = Some(FilesRequestContext {
+                    profile_id: None,
                     target: zuse_protocol::WorkspaceTarget {
                         chat_id: Some("chat".into()),
                         space_id: None,
@@ -3972,6 +3973,7 @@ mod markdown_buffer_tests {
         window
             .update(cx, |surface, window, cx| {
                 surface.request_context = Some(FilesRequestContext {
+                    profile_id: None,
                     target: zuse_protocol::WorkspaceTarget {
                         chat_id: Some("chat".into()),
                         space_id: None,

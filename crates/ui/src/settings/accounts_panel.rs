@@ -34,16 +34,30 @@ pub(super) struct AccountsState {
     pub task: Option<Task<()>>,
     pub poll_task: Option<Task<()>>,
     pub refreshing: bool,
+    /// Account labels ("Work", "Personal") the model picker shows, keyed
+    /// `harness/accountId`.
+    pub labels: std::collections::HashMap<String, String>,
+    /// The account whose label is being edited, and its field.
+    pub editing_label: Option<String>,
+    pub label_input: Entity<ComposerInput>,
+    pub label_error: Option<String>,
+    pub label_task: Option<Task<()>>,
     pub _subscriptions: Vec<gpui::Subscription>,
 }
 
 impl AccountsState {
     pub fn new(cx: &mut Context<HarnessesPage>) -> Self {
         let code = cx.new(|cx| ComposerInput::new("Paste the code here", cx));
+        let label_input = cx.new(|cx| ComposerInput::new("Work, Personal…", cx));
         let subscriptions = vec![
             cx.subscribe(&code, |page: &mut HarnessesPage, _, event, cx| {
                 if matches!(event, ComposerInputEvent::Submitted) {
                     page.submit_login_code(cx);
+                }
+            }),
+            cx.subscribe(&label_input, |page: &mut HarnessesPage, _, event, cx| {
+                if matches!(event, ComposerInputEvent::Submitted) {
+                    page.save_account_label(cx);
                 }
             }),
         ];
@@ -56,6 +70,11 @@ impl AccountsState {
             task: None,
             poll_task: None,
             refreshing: false,
+            labels: Default::default(),
+            editing_label: None,
+            label_input,
+            label_error: None,
+            label_task: None,
             _subscriptions: subscriptions,
         }
     }
@@ -116,6 +135,71 @@ impl HarnessesPage {
         }))
     }
 
+    pub(super) fn load_account_labels(&mut self, cx: &mut Context<Self>) {
+        self.logins.label_task = self.accounts_call(
+            methods::LIST_PICKER_LABELS,
+            serde_json::json!({}),
+            cx,
+            |page, result, _| {
+                if let Ok(labels) =
+                    result.and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
+                {
+                    page.logins.labels = labels;
+                }
+            },
+        );
+    }
+
+    fn label_key(account: &AgentAccount) -> String {
+        format!("{}/{}", String::from(account.harness), account.id)
+    }
+
+    fn edit_account_label(
+        &mut self,
+        account: &AgentAccount,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = Self::label_key(account);
+        let value = self.logins.labels.get(&key).cloned().unwrap_or_default();
+        self.logins
+            .label_input
+            .update(cx, |input, cx| input.set_text(&value, cx));
+        let focus = gpui::Focusable::focus_handle(self.logins.label_input.read(cx), cx);
+        window.focus(&focus, cx);
+        self.logins.editing_label = Some(key);
+        self.logins.label_error = None;
+        cx.notify();
+    }
+
+    fn cancel_account_label(&mut self, cx: &mut Context<Self>) {
+        self.logins.editing_label = None;
+        self.logins.label_error = None;
+        cx.notify();
+    }
+
+    pub(super) fn save_account_label(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.logins.editing_label.clone() else {
+            return;
+        };
+        let label = self.logins.label_input.read(cx).text().trim().to_owned();
+        self.logins.label_task = self.accounts_call(
+            methods::SET_PICKER_LABEL,
+            serde_json::json!({ "key": key, "label": label }),
+            cx,
+            |page, result, _| match result
+                .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
+            {
+                Ok(labels) => {
+                    page.logins.labels = labels;
+                    page.logins.editing_label = None;
+                    page.logins.label_error = None;
+                }
+                Err(error) => page.logins.label_error = Some(error),
+            },
+        );
+    }
+
     fn apply_snapshot(&mut self, result: Result<serde_json::Value, String>) -> bool {
         match result.and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string())) {
             Ok(snapshot) => {
@@ -164,8 +248,9 @@ impl HarnessesPage {
             |page, result, cx| {
                 page.logins.busy = None;
                 if page.apply_snapshot(result) {
-                    // Sign-in state feeds the list dots and the composer.
-                    page.load(cx);
+                    // Sign-in state feeds the list dots and the composer;
+                    // this page reloads through the same notice.
+                    crate::pickers::agent_accounts_changed(cx);
                 }
             },
         );
@@ -275,7 +360,7 @@ impl HarnessesPage {
                                     AgentLoginStatus::Done => {
                                         page.logins.login = None;
                                         page.refresh_usage(cx);
-                                        page.load(cx);
+                                        crate::pickers::agent_accounts_changed(cx);
                                         true
                                     }
                                     AgentLoginStatus::Error => {
@@ -325,7 +410,7 @@ impl HarnessesPage {
                 Ok(value) => {
                     page.logins.login = None;
                     page.apply_snapshot(Ok(value));
-                    page.load(cx);
+                    crate::pickers::agent_accounts_changed(cx);
                 }
                 Err(error) => {
                     if let Some(login) = page.logins.login.as_mut() {
@@ -548,6 +633,9 @@ impl HarnessesPage {
         let id = account.id.clone();
         let for_use = account.clone();
         let for_remove = account.clone();
+        let label_key = Self::label_key(account);
+        let label = self.logins.labels.get(&label_key).cloned();
+        let editing = self.logins.editing_label.as_deref() == Some(label_key.as_str());
 
         // Usage: one tiny meter per window, the reset time on hover.
         let meters = div()
@@ -635,7 +723,12 @@ impl HarnessesPage {
                         })),
                 );
         } else {
-            let status: AnyElement = if account.active {
+            // Claude Code and Codex pick the account per chat in the model
+            // picker, by its label: nothing to switch here.
+            let per_chat = matches!(account.harness, HarnessId::ClaudeCode | HarnessId::Codex);
+            let status: AnyElement = if per_chat {
+                div().into_any_element()
+            } else if account.active {
                 widgets::badge_active(theme, "In use").into_any_element()
             } else if switches && account.switchable {
                 div()
@@ -660,7 +753,33 @@ impl HarnessesPage {
             } else {
                 div().into_any_element()
             };
-            actions = actions.child(div().w(px(64.)).flex().justify_end().child(status));
+            if !per_chat {
+                actions = actions.child(div().w(px(64.)).flex().justify_end().child(status));
+            } else if account.switchable && !editing {
+                let for_label = account.clone();
+                actions = actions.child(
+                    div()
+                        .id(("account-label", ix))
+                        .size(px(24.))
+                        .rounded(px(6.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .role(gpui::Role::Button)
+                        .aria_label("Rename")
+                        .tooltip(widgets::text_tooltip("Label this account"))
+                        .hover(|s| s.bg(theme.settings_frame_bg()))
+                        .on_click(cx.listener(move |page, _, window, cx| {
+                            page.edit_account_label(&for_label, window, cx)
+                        }))
+                        .child(
+                            crate::icons::icon(crate::icons::PEN)
+                                .size(px(13.))
+                                .text_color(theme.text_muted),
+                        ),
+                );
+            }
             if account.switchable || account.harness == HarnessId::Antigravity {
                 actions = actions.child(
                     div()
@@ -719,28 +838,93 @@ impl HarnessesPage {
                     })
                     .child(SharedString::from(initial)),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(widgets::row_title(theme, title).flex_none())
-                    .when_some(account.plan_label.clone(), |el, plan| {
-                        el.child(widgets::badge(theme, plan))
-                    })
-                    .when_some(detail, |el, detail| {
-                        el.child(
+            .when(editing, |el| {
+                el.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
                             div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(11.5))
-                                .text_color(theme.text_muted)
-                                .child(SharedString::from(detail)),
+                                .w(px(160.))
+                                .h(px(26.))
+                                .px(px(8.))
+                                .rounded(px(6.))
+                                .border_1()
+                                .border_color(theme.border)
+                                .flex()
+                                .items_center()
+                                .text_size(px(12.))
+                                .child(self.logins.label_input.clone()),
                         )
-                    }),
-            )
+                        .child(
+                            widgets::text_action(theme, widgets::ActionTone::Filled, "Save")
+                                .id(("account-label-save", ix))
+                                .on_click(
+                                    cx.listener(|page, _, _, cx| page.save_account_label(cx)),
+                                ),
+                        )
+                        .child(
+                            widgets::text_action(theme, widgets::ActionTone::Quiet, "Cancel")
+                                .id(("account-label-cancel", ix))
+                                .on_click(
+                                    cx.listener(|page, _, _, cx| page.cancel_account_label(cx)),
+                                ),
+                        )
+                        .when_some(self.logins.label_error.clone(), |el, error| {
+                            el.child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(11.))
+                                    .text_color(theme.danger_muted)
+                                    .child(SharedString::from(error)),
+                            )
+                        }),
+                )
+            })
+            .when(!editing, |el| {
+                el.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .when_some(label.clone(), |el, label| {
+                            el.child(
+                                div()
+                                    .flex_none()
+                                    .px(px(7.))
+                                    .h(px(20.))
+                                    .flex()
+                                    .items_center()
+                                    .rounded(px(5.))
+                                    .bg(theme.accent.opacity(0.12))
+                                    .text_size(px(11.5))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(theme.text_strong)
+                                    .child(SharedString::from(label)),
+                            )
+                        })
+                        .child(widgets::row_title(theme, title).flex_none())
+                        .when_some(account.plan_label.clone(), |el, plan| {
+                            el.child(widgets::badge(theme, plan))
+                        })
+                        .when_some(detail, |el, detail| {
+                            el.child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .text_color(theme.text_muted)
+                                    .child(SharedString::from(detail)),
+                            )
+                        }),
+                )
+            })
             .child(meters)
             .when_some(usage_note, |el, note| {
                 el.child(

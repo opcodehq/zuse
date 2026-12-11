@@ -111,23 +111,38 @@ impl RepositoryPanel {
         items: Vec<MenuItem>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let trigger = cs::icon_button(id.clone(), "more-horizontal", label, disabled, false);
+        self.menu_button(id, trigger, disabled, items, cx)
+    }
+    /// `trigger` opens a small menu of `items` below it, right-aligned.
+    pub(super) fn menu_button(
+        &self,
+        id: SharedString,
+        trigger: Stateful<Div>,
+        disabled: bool,
+        items: Vec<MenuItem>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let open = self.overflow.as_ref() == Some(&id);
         let toggle = id.clone();
         let count = items.len().min(self.menu_focus.len());
         let mut trigger = div().relative().child(
-            cs::icon_button(id.clone(), "more-horizontal", label, disabled, false)
+            trigger
+                .aria_expanded(open)
                 .when(open, |b| b.track_focus(&self.menu_trigger))
-                .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-                    this.overflow = if this.overflow.as_ref() == Some(&toggle) {
-                        None
-                    } else {
-                        Some(toggle.clone())
-                    };
-                    if this.overflow.is_some() && e.is_keyboard() && count > 0 {
-                        window.focus(&this.menu_focus[0], cx);
-                    }
-                    cx.notify();
-                })),
+                .when(!disabled, |trigger| {
+                    trigger.on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                        this.overflow = if this.overflow.as_ref() == Some(&toggle) {
+                            None
+                        } else {
+                            Some(toggle.clone())
+                        };
+                        if this.overflow.is_some() && e.is_keyboard() && count > 0 {
+                            window.focus(&this.menu_focus[0], cx);
+                        }
+                        cx.notify();
+                    }))
+                }),
         );
         if open && !disabled {
             let handles: Vec<FocusHandle> = self.menu_focus[..count].to_vec();
@@ -206,8 +221,12 @@ impl RepositoryPanel {
                 kit::empty_state(
                     "dither-branch",
                     "No repositories yet",
-                    "",
-                    Some(self.add_action(cx)),
+                    if can_manage {
+                        ""
+                    } else {
+                        "An owner or admin adds repositories for the workspace."
+                    },
+                    can_manage.then(|| self.add_action(cx)),
                 )
             });
         }
@@ -304,7 +323,7 @@ impl RepositoryPanel {
                             })),
                         )
                     })
-                    .child(overflow),
+                    .when(can_manage, |v| v.child(overflow)),
             );
         }
         // Chosen in the palette, still connecting: shown at once.
@@ -352,14 +371,31 @@ impl RepositoryPanel {
             );
         }
         // A picker appears either in the populated header or in the empty card.
+        let workspace = self.owner.as_ref().is_some_and(|o| o.1.is_some());
         let header_action = if empty {
             None
-        } else {
+        } else if can_manage {
             Some(self.add_action(cx))
+        } else {
+            Some(
+                row()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(kit::pill("View only", kit::Tone::Neutral))
+                    .child(kit::info_tip(
+                        "Repositories are view only",
+                        "Owners and admins choose the workspace's repositories. Every member's cloud chats can check them out.",
+                    ))
+                    .into_any_element(),
+            )
         };
         kit::section(
             "Repositories",
-            "Personal, organization and collaborator repositories cloud chats can check out.",
+            if workspace {
+                "Shared with everyone in this workspace: every member's cloud chats can check these out."
+            } else {
+                "Personal, organization and collaborator repositories cloud chats can check out."
+            },
             header_action,
             body,
         )
@@ -404,14 +440,18 @@ impl RepositoryPanel {
             body = body.child(kit::empty_state(
                 "site-github",
                 "Connect GitHub",
-                "",
-                Some(
+                if can_manage {
+                    ""
+                } else {
+                    "An owner or admin connects GitHub for the workspace."
+                },
+                can_manage.then(|| {
                     kit::primary_button("connect-cloud-github", "Connect GitHub", !loading)
                         .when(!loading, |b| {
                             b.on_click(cx.listener(move |this, _, _, cx| install(this, cx)))
                         })
-                        .into_any_element(),
-                ),
+                        .into_any_element()
+                }),
             ));
         } else if let Some(github) = &self.github {
             for (i, installation) in github.installations.iter().enumerate() {
@@ -474,24 +514,26 @@ impl RepositoryPanel {
                     ),
                 ));
             }
-            body = body.child(
-                row()
-                    .px(px(12.))
-                    .py(px(10.))
-                    .border_t_1()
-                    .border_color(palette::rgb(BORDER).opacity(0.7))
-                    .child(
-                        cs::icon_label_button(
-                            "connect-another-github",
-                            "plus",
-                            "Connect another account or organization",
-                            false,
-                            busy || !can_manage,
-                            loading,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| install(this, cx))),
-                    ),
-            );
+            if can_manage {
+                body = body.child(
+                    row()
+                        .px(px(12.))
+                        .py(px(10.))
+                        .border_t_1()
+                        .border_color(palette::rgb(BORDER).opacity(0.7))
+                        .child(
+                            cs::icon_label_button(
+                                "connect-another-github",
+                                "plus",
+                                "Connect another account or organization",
+                                false,
+                                busy,
+                                loading,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| install(this, cx))),
+                        ),
+                );
+            }
             if let Some(confirm) = self.github_disconnect_confirm_row(cx) {
                 body = body.child(confirm);
             }
@@ -503,7 +545,11 @@ impl RepositoryPanel {
                         .mr(px(4.))
                         .text_size(px(11.))
                         .text_color(palette::rgb(MUTED))
-                        .child(format!("Connected as {login}")),
+                        .child(if self.owner.as_ref().is_some_and(|o| o.1.is_some()) {
+                            format!("Connected by {login}")
+                        } else {
+                            format!("Connected as {login}")
+                        }),
                 );
             }
             controls = controls.child(

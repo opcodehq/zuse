@@ -8,7 +8,8 @@ pub(super) struct PreviewTrack {
     pub fraction: f32,
     pub overshoot: f32,
     pub preview: bool,
-    pub label: SharedString,
+    /// How many levels the track steps through; each gets a tick.
+    pub steps: usize,
     pub theme: Theme,
 }
 struct Spring {
@@ -87,99 +88,90 @@ impl RenderOnce for PreviewTrack {
                     )
                 })
             });
-        let neutral: gpui::Hsla = gpui::rgb(if self.theme.appearance.is_dark() {
-            0x41483b
-        } else {
-            0xdde4d6
-        })
-        .into();
-        let fill = if self.fraction >= 0.985 {
-            self.theme.accent
-        } else {
-            neutral
-        };
-        div()
-            .relative()
-            .size_full()
+        let position = position.clamp(0., 1.);
+        let steps = self.steps.max(2);
+        let accent = popover::dither_ink(&self.theme);
+        // A tall rounded track; the filled span is a dither ramp that turns
+        // solid at the thumb. A faint tick marks every level past it.
+        let track = div()
+            .absolute()
+            .left(px(stretch.min(0.)))
+            .right(px(-stretch.max(0.)))
+            .top(px(shake))
+            .h_full()
+            .rounded(px(RADIUS))
+            .bg(self.theme.muted_fill().opacity(0.7))
             .child(
                 div()
                     .absolute()
-                    .left(px(stretch.min(0.)))
-                    .right(px(-stretch.max(0.)))
-                    .top(px(7. + shake))
-                    .h(px(32. - stretch.abs() * 0.1))
-                    .rounded(px(6.))
-                    .bg(self.theme.surface_raised)
+                    .left(px(INSET))
+                    .right(px(INSET))
+                    .top_0()
+                    .bottom_0()
+                    .children((1..steps).map(|n| {
+                        let at = n as f32 / (steps - 1) as f32;
+                        div()
+                            .absolute()
+                            .left(gpui::relative(at))
+                            .top(px(SLIDER_HEIGHT / 2. - 6.))
+                            .w(px(1.))
+                            .h(px(12.))
+                            .bg(self.theme.text_muted.opacity(0.35))
+                    })),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(INSET))
+                    .right(px(INSET))
+                    .top_0()
+                    .bottom_0()
                     .child(
                         div()
                             .absolute()
-                            .left(px(12.))
-                            .right(px(12.))
+                            .left(px(-INSET))
                             .top_0()
                             .bottom_0()
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(px(-12.))
-                                    .top_0()
-                                    .bottom_0()
-                                    .right(gpui::relative(1. - position.clamp(0., 1.)))
-                                    .rounded(px(6.))
-                                    .bg(fill),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .px(px(8.))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .children((0..9).map(|_| {
-                                div()
-                                    .w(px(1.))
-                                    .h(px(12.))
-                                    .bg(self.theme.text_muted.opacity(0.4))
-                            })),
+                            .right(gpui::relative(1. - position))
+                            .mr(px(-THUMB_WIDTH / 2.))
+                            .rounded(px(RADIUS))
+                            .overflow_hidden()
+                            .bg(accent.opacity(0.18))
+                            .child(zuse_viewport::dither::ramp(accent, RADIUS)),
                     ),
-            )
+            );
+        let thumb = div()
+            .absolute()
+            .left(px(INSET))
+            .right(px(INSET))
+            .top_0()
+            .h_full()
             .child(
                 div()
                     .absolute()
-                    .left(px(12.))
-                    .right(px(12.))
-                    .top_0()
-                    .h_full()
-                    .child(
-                        div()
-                            .absolute()
-                            .left(gpui::relative(position.clamp(0., 1.)))
-                            .ml(px(stretch - 6.))
-                            .top(px(13.))
-                            .w(px(12.))
-                            .h(px(20.))
-                            .rounded(px(3.))
-                            .bg(self.theme.text_strong)
-                            .shadow_sm(),
-                    ),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top(px(46.))
-                    .w_full()
-                    .text_center()
-                    .text_size(crate::typography::text_xs())
-                    .text_color(self.theme.text_muted)
-                    .child(crate::roll_text::roll_text(
-                        "effort-preview-label",
-                        self.label,
-                        reduced,
-                    )),
-            )
+                    .left(gpui::relative(position))
+                    .ml(px(stretch - THUMB_WIDTH / 2.))
+                    .top(px(4. + shake))
+                    .w(px(THUMB_WIDTH))
+                    .h(px(SLIDER_HEIGHT - 8.))
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(self.theme.border)
+                    .bg(gpui::white())
+                    .shadow_sm(),
+            );
+        div().relative().size_full().child(track).child(thumb)
     }
 }
+
+/// The track's corner radius and the thumb's width.
+const RADIUS: f32 = 8.;
+const THUMB_WIDTH: f32 = 14.;
+/// Where the first and last levels sit, matching the pointer math.
+const INSET: f32 = super::compact::THUMB_INSET;
+/// The slider's height: a big, easy target.
+pub(super) const SLIDER_HEIGHT: f32 = 36.;
+
 #[cfg(test)]
 mod tests {
     use super::*;

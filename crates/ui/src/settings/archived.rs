@@ -227,12 +227,7 @@ impl ArchivedPage {
         {
             return;
         }
-        let Some(engine) = self
-            .state
-            .read(cx)
-            .engine()
-            .map(|engine| engine.controller())
-        else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         self.cloud.loading = true;
@@ -329,12 +324,7 @@ impl ArchivedPage {
         if self.cloud.loading || self.cloud.busy || self.cloud_owner.is_none() {
             return;
         }
-        let Some(engine) = self
-            .state
-            .read(cx)
-            .engine()
-            .map(|engine| engine.controller())
-        else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         self.cloud_poll_task = None;
@@ -386,13 +376,13 @@ impl ArchivedPage {
                                             }
                                             crate::cloud_history::Event::Connect(session) => {
                                                 if let (Some(engine), Some(head), Some(owner)) = (
-                                                    page.state.read(cx).engine(),
+                                                    crate::computers::local_engine(cx),
                                                     page.cloud.head.as_ref(),
                                                     page.cloud_owner.as_ref(),
                                                 ) {
                                                     crate::open_cloud_window(
                                                         crate::state::CloudTarget {
-                                                            controller: engine.controller(),
+                                                            controller: engine,
                                                             subject: owner.clone(),
                                                             organization: None,
                                                             workspace: head.workspace_id.clone(),
@@ -436,12 +426,7 @@ impl ArchivedPage {
         {
             return;
         }
-        let Some(engine) = self
-            .state
-            .read(cx)
-            .engine()
-            .map(|engine| engine.controller())
-        else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         let command = self
@@ -506,12 +491,7 @@ impl ArchivedPage {
         if self.cloud.busy || self.cloud.loading || self.cloud_owner.is_none() {
             return;
         }
-        let Some(engine) = self
-            .state
-            .read(cx)
-            .engine()
-            .map(|engine| engine.controller())
-        else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         self.cloud_poll_task = None;
@@ -1705,10 +1685,13 @@ impl Render for ArchivedPage {
                         .track_scroll(&self.scroll.scroll)
                         .child(
                             widgets::settings_page_column(window)
-                                .child(widgets::section_title(
+                                .child(widgets::section_title_full(
                                     &theme,
                                     "Archived chats",
+                                    None,
                                     "Find archived chats and restore the ones you want to keep using.",
+                                    None,
+                                    widgets::title_trailing(cx),
                                 ))
                                 .child(widgets::section_stack()
                                     .child(div().flex().flex_wrap().items_center()

@@ -1,10 +1,16 @@
 //! One constructor per adapter. A plugin turns a validated [`ProviderConfig`]
-//! into a live adapter; the worker environment is one source of config (the
-//! managed connection, i.e. our own provider accounts).
+//! into a live adapter, and into the worker modules built on it (the
+//! provider's user image builder and project preparation, where it has them);
+//! the worker environment is one source of config (the managed connection,
+//! i.e. our own provider accounts).
 use super::{
     ProviderError,
     contract::Provider,
     manifest::{API_KEY, ProviderManifest},
+};
+use crate::project_caches::{
+    user_images::UserImageBackend,
+    worker::{PreparationBackend, PreparationContext},
 };
 use std::{collections::BTreeMap, sync::Arc};
 use zuse_protocol::cloud_computers::ProviderId;
@@ -12,6 +18,24 @@ use zuse_protocol::cloud_computers::ProviderId;
 pub trait ProviderPlugin: Sync {
     fn manifest(&self) -> &'static ProviderManifest;
     fn connect(&self, config: &ProviderConfig) -> Result<Arc<dyn Provider>, ProviderError>;
+    /// The provider's own user image builder on this connection. `Some`
+    /// exactly when the manifest's `images` is not `ImageStrategy::None`; how
+    /// an image is made (snapshot, paused fork) stays inside the builder.
+    fn user_images(
+        &self,
+        _config: &ProviderConfig,
+    ) -> Result<Option<Arc<dyn UserImageBackend>>, ProviderError> {
+        Ok(None)
+    }
+    /// The provider's project cache preparation on this connection. `Some`
+    /// exactly when the manifest's `project_preparation` is set.
+    fn project_preparation(
+        &self,
+        _config: &ProviderConfig,
+        _context: &PreparationContext,
+    ) -> Result<Option<Arc<dyn PreparationBackend>>, ProviderError> {
+        Ok(None)
+    }
 }
 
 /// Every plugin, in [`super::manifest::ALL`] order.
@@ -177,6 +201,65 @@ mod tests {
         for (each, manifest) in PLUGINS.iter().zip(ALL) {
             assert_eq!(each.manifest(), manifest);
             assert_eq!(plugin(manifest.id).manifest().id, manifest.id);
+        }
+    }
+
+    /// Each plugin hands back a user image builder exactly where its manifest
+    /// names an image strategy, and a preparation backend exactly where its
+    /// manifest prepares projects. Building either makes no provider call.
+    #[tokio::test]
+    async fn plugins_build_what_their_manifests_state() {
+        struct NoBundles;
+        #[async_trait::async_trait]
+        impl crate::project_caches::source::Bundles for NoBundles {
+            async fn resolve(
+                &self,
+                _: &crate::project_caches::worker::Request,
+            ) -> Result<crate::project_caches::source::Bundle, crate::error::ApiError> {
+                unreachable!()
+            }
+            async fn load(
+                &self,
+                _: &str,
+                _: &str,
+                _: &str,
+            ) -> Result<Vec<u8>, crate::error::ApiError> {
+                unreachable!()
+            }
+        }
+        let context = PreparationContext {
+            pool: sqlx::PgPool::connect_lazy("postgres://unused@127.0.0.1:1/unused").unwrap(),
+            bundles: Arc::new(NoBundles),
+        };
+        for each in PLUGINS {
+            let m = each.manifest();
+            let config = ProviderConfig::from_env(m, |env| {
+                (m.field(API_KEY).unwrap().env == env).then(|| "plugin-test-key".to_owned())
+            })
+            .unwrap();
+            let images = each.user_images(&config).unwrap();
+            assert_eq!(
+                images.is_some(),
+                m.images != manifest::ImageStrategy::None,
+                "{:?}",
+                m.id
+            );
+            let prepares = each.project_preparation(&config, &context).unwrap();
+            assert_eq!(
+                prepares.is_some(),
+                m.project_preparation.is_some(),
+                "{:?}",
+                m.id
+            );
+            // Another provider's config never builds them.
+            let other = PLUGINS.iter().find(|o| o.manifest().id != m.id).unwrap();
+            let theirs = ProviderConfig::from_env(other.manifest(), |env| {
+                (other.manifest().field(API_KEY).unwrap().env == env)
+                    .then(|| "plugin-test-key".to_owned())
+            })
+            .unwrap();
+            assert!(images.is_none() || each.user_images(&theirs).is_err());
+            assert!(prepares.is_none() || each.project_preparation(&theirs, &context).is_err());
         }
     }
 

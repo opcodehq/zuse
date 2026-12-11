@@ -1,6 +1,5 @@
-// Pull requests for the chat's repository: the branch's own pull request when it has one, the
-// repository's list otherwise, and a detail view with checks, discussion, files, diff and status
-// actions. Reads follow crates/ui/src/pull_request_detail.rs; updates are explicit and never resent.
+// Linked pull requests for a conversation, the repository board, and PR details with checks,
+// discussion, files, diffs and status actions. Reads follow crates/ui/src/pull_request_detail.rs; updates are explicit and never resent.
 import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { RpcError } from "@/core/rpc";
@@ -17,13 +16,14 @@ import { providerMarkdownHtml } from "@/ui/markdown";
 import { Button, IconButton, Menu, Spinner, Tabs, toast, type MenuItem } from "@/ui/primitives";
 import { type JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createAvatar } from "@/core/avatar";
 import { parsePatch } from "./diff";
 import { addPrompt, checksSummary, checksTone, checkTone, cleanBody, fixAllPrompt, fixPrompt, groupFeedback, sortChecks, statusLine, type CheckTone, type FeedbackItem } from "./feedback";
 import { type DiffFocus } from "./placement";
 import { PatchDiff } from "./PatchDiff";
 import { PullRequestReview } from "../reviews/PullRequestReview";
 import { Banner, DiffStat, Empty, PrStateIcon } from "./parts";
-import { errorText, linkRoute, liveSubscribe, readErrorText, setWorkspace, workspace, type Target } from "./store";
+import { errorText, linkedPrMetadataFor, linkedPullRequests, linkRoute, liveSubscribe, readErrorText, setWorkspace, workspace, type Target } from "./store";
 import type { PullRequestEventAction, PullRequestPolicy } from "./types";
 import type { ChangeRequestCheck, ChangeRequestComment, ChangeRequestDetail, ChangeRequestListItem, ChangeRequestPage, ChangeRequestUpdate, SourceControlFrame } from "./types";
 import { copyText, plural, timeAgo } from "./util";
@@ -46,10 +46,9 @@ const openExternal = (url: string) => window.open(url, "_blank", "noopener,noref
 export function PullRequest(props: { target: Target; active: boolean; url?: string; onBack?: ()=>void; listFirst?: boolean; repository?: string }) {
   const own = () => workspace.changeRequests[props.target.chatId]?.changeRequest ?? null;
   const [picked, setPicked] = createSignal<string | null>(null);
-  // The branch's pull request shows by default; the list is one step back.
-  const [browsing, setBrowsing] = createSignal(props.listFirst ?? false);
+  // Start with every linked PR; explicit links can still open a detail directly.
   const focus = () => workspace.pullRequestFocus[props.target.chatId] ?? null;
-  const url = () => props.url ?? picked() ?? focus() ?? (browsing() ? null : own()?.url ?? null);
+  const url = () => props.url ?? focus() ?? picked();
   const clearFocus = () => {
     const chatId = props.target.chatId;
     if (focus()) setWorkspace(draft => { draft["pullRequestFocus"]![chatId] = null; });
@@ -61,16 +60,17 @@ export function PullRequest(props: { target: Target; active: boolean; url?: stri
         when={url()}
         keyed
         fallback={
-          <PullRequestList
-            target={props.target}
-            active={props.active}
-            ownUrl={own()?.url ?? null}
-            repository={props.repository}
-            onOpen={(next) => {
-              setPicked(next === own()?.url ? null : next);
-              setBrowsing(false);
-            }}
-          />
+          <Show when={!props.listFirst} fallback={
+            <PullRequestList
+              target={props.target}
+              active={props.active}
+              ownUrl={own()?.url ?? null}
+              repository={props.repository}
+              onOpen={setPicked}
+            />
+          }>
+            <LinkedPullRequestList target={props.target} onOpen={setPicked} />
+          </Show>
         }
       >
         {(current) => (
@@ -82,13 +82,32 @@ export function PullRequest(props: { target: Target; active: boolean; url?: stri
               if(props.url) {props.onBack?.();return;}
               setPicked(null);
               clearFocus();
-              setBrowsing(true);
             }}
           />
         )}
       </Show>
     </div>
   );
+}
+
+function LinkedPullRequestList(props: { target: Target; onOpen: (url: string) => void }) {
+  const rows = () => linkedPullRequests(props.target.chatId, props.target.deviceId);
+  return <>
+    <div class="ws-pr-list ws-linked-pr-list" role="list" aria-label="Linked pull requests">
+      <For each={rows()} fallback={<Empty icon="pull-request" title="No linked pull requests" detail="Pull requests linked to this conversation appear here." />}>
+        {pr => <div role="listitem">
+          <button type="button" class="ws-pr-row ws-linked-pr-row"
+            title={`${pr.title} · ${pr.url} · ${pr.isDraft ? "Draft" : pr.state}`}
+            onClick={() => props.onOpen(pr.url)}>
+            <PrStateIcon state={pr.state} draft={pr.isDraft} />
+            <span class="ws-linked-pr-number">#{pr.number}</span>
+            <span class="ws-linked-pr-title">{pr.title}</span>
+            <Show when={linkedPrMetadataFor(pr.url, props.target.deviceId)}>{detail => <DiffStat additions={detail().additions} deletions={detail().deletions} />}</Show>
+          </button>
+        </div>}
+      </For>
+    </div>
+  </>;
 }
 
 function PullRequestList(props: { target: Target; active: boolean; ownUrl: string | null; repository?: string; onOpen: (url: string) => void }) {
@@ -942,16 +961,14 @@ function FeedbackRow(props: { item: FeedbackItem; onAdd: (text: string) => void 
   );
 }
 
-/** A GitHub avatar over the login's initial, which stays when the image cannot load. */
-function Avatar(props: { login: string }) {
-  const [failed, setFailed] = createSignal(false);
+/** The login's avatar over its initial, which stays when there is no image. */
+export function Avatar(props: { login: string }) {
   const owner = () => props.login.replace(/\[bot\]$/, "");
+  const src = createAvatar(() => (owner() ? { host: "github.com", login: props.login } : null));
   return (
     <span class="ws-avatar" aria-hidden="true">
       {(owner()[0] ?? "?").toUpperCase()}
-      <Show when={owner() && !failed()}>
-        <img src={`https://github.com/${encodeURIComponent(owner())}.png?size=40`} alt="" loading="lazy" onError={() => setFailed(true)} />
-      </Show>
+      <Show when={src()}>{(url) => <img src={url()} alt="" />}</Show>
     </span>
   );
 }

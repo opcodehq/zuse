@@ -69,11 +69,14 @@ fn validate(body: &CreateWorkspace) -> Result<(), ApiError> {
     if held > zuse_protocol::cloud_assets::MAX_MESSAGE_BYTES {
         return Err(ApiError::bad_request("cloud_task_assets_too_large"));
     }
-    if body
-        .purpose
-        .as_deref()
-        .is_some_and(|p| p != zuse_protocol::machine_setup::PURPOSE)
-    {
+    if body.purpose.as_deref().is_some_and(|p| {
+        !matches!(
+            p,
+            zuse_protocol::machine_setup::PURPOSE
+                | zuse_protocol::handoff::WORKSPACE_PURPOSE
+                | zuse_protocol::handoff::WORKSPACE_MOVE_PURPOSE
+        )
+    }) {
         return Err(ApiError::bad_request("invalid_cloud_workspace_purpose"));
     }
     if body.idempotency_key.is_empty()
@@ -194,7 +197,7 @@ impl RuntimeControl {
         body: CreateWorkspace,
         now: i64,
     ) -> Result<(Value, bool), ApiError> {
-        self.create_workspace_impl(access, body, now, false, None)
+        self.create_workspace_impl(access, body, now, false, None, None)
             .await
     }
     /// A Slack task creates a personal workspace for the linked member; Slack
@@ -208,7 +211,7 @@ impl RuntimeControl {
         if access.membership.is_some() || access.owner_id.starts_with("organization:") {
             return Err(ApiError::conflict("slack_organization_runtime_unavailable"));
         }
-        self.create_workspace_impl(access, body, now, true, None)
+        self.create_workspace_impl(access, body, now, true, None, None)
             .await
     }
     pub(super) async fn create_workspace_for_orchestration(
@@ -218,9 +221,20 @@ impl RuntimeControl {
         now: i64,
         fence: super::orchestration_creation::SourceFence<'_>,
     ) -> Result<(Value, bool), ApiError> {
-        self.create_workspace_impl(access, body, now, false, Some(fence))
+        self.create_workspace_impl(access, body, now, false, Some(fence), None)
             .await
     }
+    pub(super) async fn create_workspace_for_automation(
+        &self,
+        access: &Access,
+        body: CreateWorkspace,
+        author: &str,
+        now: i64,
+    ) -> Result<(Value, bool), ApiError> {
+        self.create_workspace_impl(access, body, now, false, None, Some(author))
+            .await
+    }
+
     async fn create_workspace_impl(
         &self,
         access: &Access,
@@ -228,22 +242,54 @@ impl RuntimeControl {
         now: i64,
         slack: bool,
         source_fence: Option<super::orchestration_creation::SourceFence<'_>>,
+        automation_author: Option<&str>,
     ) -> Result<(Value, bool), ApiError> {
         if !creation_actor_allowed(access) || !self.creation_accounts.contains(&access.owner_id) {
             return Err(ApiError::forbidden("cloud_workspace_creation_disabled"));
         }
         validate(&body)?;
         let setup = body.purpose.as_deref() == Some(zuse_protocol::machine_setup::PURPOSE);
-        // Only someone who may change the account's machine starts a setup
-        // chat: a personal owner or an organization admin.
-        if setup
+        let staged_checkpoint =
+            body.purpose.as_deref() == Some(zuse_protocol::handoff::WORKSPACE_PURPOSE);
+        let checkpoint_import =
+            body.purpose.as_deref() == Some(zuse_protocol::handoff::WORKSPACE_MOVE_PURPOSE);
+        let handoff = staged_checkpoint || checkpoint_import;
+        if handoff
             && (slack
-                || access
-                    .membership
-                    .as_ref()
-                    .is_some_and(|m| m.role.slug != "admin"))
+                || source_fence.is_some()
+                || automation_author.is_some()
+                || access.membership.is_none())
         {
-            return Err(ApiError::forbidden("machine_setup_requires_admin"));
+            return Err(ApiError::forbidden("workspace_handoff_requires_membership"));
+        }
+        if staged_checkpoint
+            && (body
+                .first_message
+                .as_deref()
+                .is_none_or(|message| message.trim().is_empty())
+                || !body
+                    .attachments
+                    .iter()
+                    .any(|asset| asset.mime_type == "application/zip")
+                    && !body
+                        .pending_attachments
+                        .iter()
+                        .any(|asset| asset.mime_type == "application/zip"))
+        {
+            return Err(ApiError::bad_request(
+                "workspace_handoff_checkpoint_required",
+            ));
+        }
+        if checkpoint_import
+            && (body.first_message.is_some()
+                || !body.attachments.is_empty()
+                || !body.pending_attachments.is_empty()
+                || body.fork_source.is_some())
+        {
+            return Err(ApiError::bad_request("cloud_handoff_session_not_empty"));
+        }
+        if setup && slack {
+            return Err(ApiError::forbidden("machine_setup_requires_chat_access"));
         }
         // An accepted idempotent retry must return its original receipt even if
         // repository access later changed. Default admission preflights access;
@@ -458,11 +504,22 @@ impl RuntimeControl {
             } else {
                 sqlx::query_scalar("SELECT owner_id FROM cloud_agent_connections WHERE owner_id IN ($1,$2) AND connection_id=$3 AND agent=$4 AND state='connected'").bind(owner).bind(&access.actor.account_id).bind(connection).bind(agent).fetch_optional(&mut *tx).await?
             };
-            connection_owner =
-                Some(selected.ok_or_else(|| ApiError::conflict("agent_connection_required"))?);
+            let selected =
+                selected.ok_or_else(|| ApiError::conflict("agent_connection_required"))?;
+            if !crate::connections::connection_usable(
+                agent,
+                &selected,
+                owner,
+                &access.actor.account_id,
+            ) {
+                return Err(ApiError::forbidden("agent_connection_personal_only"));
+            }
+            connection_owner = Some(selected);
         }
         if !staging_allowance {
+            crate::billing::require_hosted_creation_capacity(&mut tx, owner, now).await?;
             if let Some(facts) = &facts {
+                crate::billing::require_hosted_capability(&mut tx, owner, now).await?;
                 crate::billing::validate_capacity_snapshot(
                     facts.optional("billingPeriod"),
                     facts.get("billingTotals"),
@@ -470,6 +527,14 @@ impl RuntimeControl {
             } else {
                 crate::billing::require_capacity(&mut tx, owner, now).await?;
             }
+            // A workspace member at their own monthly limit cannot start computers.
+            crate::billing::require_member_capacity(
+                &mut tx,
+                owner,
+                access.membership.as_ref().map(|m| m.id.as_str()),
+                now,
+            )
+            .await?;
             // Only Cloud Max sells machines larger than the default.
             let plan = if let Some(facts) = &facts {
                 facts
@@ -714,7 +779,7 @@ impl RuntimeControl {
                     .to_owned(),
             );
         }
-        let workload_bindings = workload_bindings.into_iter().collect::<Vec<_>>();
+        let mut workload_bindings = workload_bindings.into_iter().collect::<Vec<_>>();
         if !workload_bindings.is_empty() {
             if !managed || build["settings"]["rustWorkloadSecretsVersion"] != 1 {
                 return Err(ApiError::conflict(
@@ -740,6 +805,19 @@ impl RuntimeControl {
                 )
                 .await?;
             }
+        }
+        // The creator's personal secrets reach only this creator's chats. Shared
+        // bindings stay; the grant prefers the creator's value for a name both
+        // have. Runtimes without workload secrets simply don't get them.
+        if let Some(member) = &access.membership
+            && managed
+            && build["settings"]["rustWorkloadSecretsVersion"] == 1
+        {
+            workload_bindings.extend(
+                self.personal_workload_bindings_tx(&mut tx, owner, &body.project_id, &member.id)
+                    .await?,
+            );
+            workload_bindings.truncate(64);
         }
         if slack && build["settings"]["rustSlackVersion"] != 1 {
             return Err(ApiError::conflict("slack_runtime_update_required"));
@@ -1009,6 +1087,14 @@ impl RuntimeControl {
             .create_transcript_key(owner, &id)
             .map_err(|_| ApiError::unavailable("cloud_transcript_key_unavailable"))?;
         let mut config = json!({"rustActorId":access.actor.account_id,"runtimeGeneration":1,"gatewayEpoch":1,"rustCreateRequestDigest":digest,"rustNativeTranscriptEnabled":self.transcript_objects.is_some(),"rustCommandMailboxEnabled":mailbox,"runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC,"title":title,"agent":body.agent,"initialTurnId":turn,"providerAuthMode":if brokered{"broker-v1"}else{"legacy-image"},"runtimeMode":intent["runtimeMode"],"permissions":intent["permissions"],"repositoryCache":"account-image","rustRepositoryCheckout":{"branch":branch,"baseRef":body.base_ref},"startupTimings":{"requestedAt":now}});
+        if let Some(author) = automation_author {
+            let name: String = author
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(160)
+                .collect();
+            config["automationAuthor"] = json!(format!("{name} (automation)"));
+        }
         if setup {
             config[zuse_protocol::machine_setup::BOOTSTRAP_FLAG] = json!(true);
         }
@@ -1044,7 +1130,15 @@ impl RuntimeControl {
         }
         if let Some(member) = &access.membership {
             config["rustOrganizationExecutionVersion"] = json!(1);
-            config["sharingPolicy"] = json!({"audience":"private","permission":"view","creatorSubject":access.actor.account_id,"creatorMembershipId":member.id,"grants":[],"revision":1});
+            // Private unless the workspace chose "Shared with the workspace
+            // (read)" for new chats. The creator can change it afterwards.
+            let audience =
+                if !handoff && new_chats_shared(&mut *tx, &member.organization_id).await? {
+                    "organization"
+                } else {
+                    "private"
+                };
+            config["sharingPolicy"] = json!({"audience":audience,"permission":"view","creatorSubject":access.actor.account_id,"creatorMembershipId":member.id,"grants":[],"revision":1});
         }
         if managed {
             if build["settings"]["rustGithubCliVersion"] == 1 {
@@ -1344,6 +1438,30 @@ fn create_response(row: Value) -> Value {
 
 /// Task creation never enrolls a member or changes seats. Scope authorization has
 /// already checked the fresh membership; pin the same actor on the task.
+/// The workspace's "New chats start" setting: `true` when new chats are
+/// readable by every chat-capable member. Missing settings (or schema) mean
+/// private.
+pub(crate) async fn new_chats_shared(
+    connection: &mut sqlx::PgConnection,
+    organization: &str,
+) -> Result<bool, ApiError> {
+    if !crate::db::schema::present_in(
+        &mut *connection,
+        "SELECT to_regclass('zuse_workspace_settings') IS NOT NULL",
+    )
+    .await?
+    {
+        return Ok(false);
+    }
+    let setting: Option<String> = sqlx::query_scalar(
+        "SELECT new_chat_sharing FROM zuse_workspace_settings WHERE organization_id=$1",
+    )
+    .bind(organization)
+    .fetch_optional(&mut *connection)
+    .await?;
+    Ok(setting.as_deref() == Some("workspace-view"))
+}
+
 pub(super) fn creation_actor_allowed(access: &Access) -> bool {
     match (&access.scope, &access.membership) {
         (crate::access::Scope::Personal, None) => access.owner_id == access.actor.account_id,
@@ -1352,7 +1470,8 @@ pub(super) fn creation_actor_allowed(access: &Access) -> bool {
                 && member.organization_id == *organization_id
                 && member.user_id == access.actor.account_id
                 && member.status == "active"
-                && matches!(member.role.slug.as_str(), "admin" | "member")
+                && zuse_protocol::workspace_account::WorkspaceRole::parse(&member.role.slug)
+                    .is_some_and(|role| role.can_run())
         }
         _ => false,
     }

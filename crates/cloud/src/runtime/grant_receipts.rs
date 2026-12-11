@@ -47,14 +47,18 @@ impl RuntimeControl {
         // this connection between them (each checkout has its own health ping).
         // The connection is released before any credential/vendor work begins.
         let mut database_connection = self.pool.acquire().await?;
-        let version:Option<i64>=sqlx::query_scalar("SELECT version FROM cloud_agent_connections WHERE owner_id=$1 AND connection_id=$2 AND state='connected' AND authority_epoch=$3").bind(credential_owner).bind(&binding.1).bind(binding.2).fetch_optional(&mut *database_connection).await?;
-        let version =
+        let version:Option<(i64,String)>=sqlx::query_as("SELECT version,method FROM cloud_agent_connections WHERE owner_id=$1 AND connection_id=$2 AND state='connected' AND authority_epoch=$3").bind(credential_owner).bind(&binding.1).bind(binding.2).fetch_optional(&mut *database_connection).await?;
+        let (version, method) =
             version.ok_or_else(|| ApiError::conflict("cloud_provider_grant_fence_mismatch"))?;
         let mut receipt = GrantReceipt {
             workspace: id.into(),
             generation: request.runtime_generation,
             thumb: binding.0.clone(),
-            request: request.request_id.clone(),
+            request: if credential_owner.starts_with("organization:") && method == "api-key" {
+                format!("proxy-v1:{}", request.request_id)
+            } else {
+                request.request_id.clone()
+            },
             digest: hash(
                 &serde_json::to_string(request)
                     .map_err(|_| ApiError::bad_request("invalid_provider_grant_request"))?,
@@ -68,11 +72,11 @@ impl RuntimeControl {
             expires_at: now + 15 * 60_000,
             cached: None,
         };
-        let inserted=sqlx::query("INSERT INTO zuse_rust_provider_grant_receipts(workspace_id,runtime_generation,recipient_thumbprint,request_id,request_digest,owner_id,credential_owner_id,connection_id,authority_epoch,source_version,phase,lease_id,lease_expires_at,expires_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'processing',$11,$12,$13,$14,$14) ON CONFLICT(workspace_id,runtime_generation,recipient_thumbprint,request_id) DO NOTHING").bind(id).bind(request.runtime_generation).bind(&binding.0).bind(&request.request_id).bind(&receipt.digest).bind(owner).bind(credential_owner).bind(&binding.1).bind(binding.2).bind(version).bind(&receipt.lease).bind(now+60_000).bind(receipt.expires_at).bind(now).execute(&mut *database_connection).await?.rows_affected();
+        let inserted=sqlx::query("INSERT INTO zuse_rust_provider_grant_receipts(workspace_id,runtime_generation,recipient_thumbprint,request_id,request_digest,owner_id,credential_owner_id,connection_id,authority_epoch,source_version,phase,lease_id,lease_expires_at,expires_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'processing',$11,$12,$13,$14,$14) ON CONFLICT(workspace_id,runtime_generation,recipient_thumbprint,request_id) DO NOTHING").bind(id).bind(request.runtime_generation).bind(&binding.0).bind(&receipt.request).bind(&receipt.digest).bind(owner).bind(credential_owner).bind(&binding.1).bind(binding.2).bind(version).bind(&receipt.lease).bind(now+60_000).bind(receipt.expires_at).bind(now).execute(&mut *database_connection).await?.rows_affected();
         if inserted == 1 {
             return Ok(receipt);
         }
-        let row:(String,String,String,String,i64,String,Option<String>,i64,i64,i64)=sqlx::query_as("SELECT request_digest,owner_id,credential_owner_id,connection_id,authority_epoch,phase,grant_ciphertext,expires_at,lease_expires_at,source_version FROM zuse_rust_provider_grant_receipts WHERE workspace_id=$1 AND runtime_generation=$2 AND recipient_thumbprint=$3 AND request_id=$4").bind(id).bind(request.runtime_generation).bind(&binding.0).bind(&request.request_id).fetch_one(&mut *database_connection).await?;
+        let row:(String,String,String,String,i64,String,Option<String>,i64,i64,i64)=sqlx::query_as("SELECT request_digest,owner_id,credential_owner_id,connection_id,authority_epoch,phase,grant_ciphertext,expires_at,lease_expires_at,source_version FROM zuse_rust_provider_grant_receipts WHERE workspace_id=$1 AND runtime_generation=$2 AND recipient_thumbprint=$3 AND request_id=$4").bind(id).bind(request.runtime_generation).bind(&binding.0).bind(&receipt.request).fetch_one(&mut *database_connection).await?;
         let (
             digest,
             record_owner,
@@ -117,7 +121,7 @@ impl RuntimeControl {
             return Err(ApiError::unavailable("cloud_provider_grant_pending"));
         }
         // Never turn a lost response or crash into a second force-refresh dispatch.
-        sqlx::query("UPDATE zuse_rust_provider_grant_receipts SET phase='uncertain',grant_ciphertext=NULL,updated_at=$5 WHERE workspace_id=$1 AND runtime_generation=$2 AND recipient_thumbprint=$3 AND request_id=$4 AND phase<>'uncertain'").bind(id).bind(request.runtime_generation).bind(&binding.0).bind(&request.request_id).bind(now).execute(&mut *database_connection).await?;
+        sqlx::query("UPDATE zuse_rust_provider_grant_receipts SET phase='uncertain',grant_ciphertext=NULL,updated_at=$5 WHERE workspace_id=$1 AND runtime_generation=$2 AND recipient_thumbprint=$3 AND request_id=$4 AND phase<>'uncertain'").bind(id).bind(request.runtime_generation).bind(&binding.0).bind(&receipt.request).bind(now).execute(&mut *database_connection).await?;
         Err(ApiError::conflict("cloud_provider_grant_outcome_uncertain"))
     }
     pub(super) async fn finish_grant_receipt(

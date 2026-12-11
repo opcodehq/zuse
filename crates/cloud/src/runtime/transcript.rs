@@ -99,10 +99,12 @@ impl RuntimeControl {
                     .bind(id).bind(&upload.session_id).bind(head).execute(&mut *tx).await?;
             }
         }
-        if native && (page || applied) {
+        let preserved = if native && (page || applied) {
             self.save_task_history_tx(&mut tx, &row, &upload, now)
-                .await?;
-        }
+                .await?
+        } else {
+            0
+        };
         if let Some(intent) = intent {
             intent.commit(&mut tx, &row).await?;
         }
@@ -111,7 +113,7 @@ impl RuntimeControl {
             return Ok(json!({"applied":true}));
         }
         Ok(
-            json!({"applied":applied,"cursor":upload.cursor,"archiveRequested":row["desired_state"]=="archived"}),
+            json!({"applied":applied,"cursor":upload.cursor,"archiveRequested":row["desired_state"]=="archived","preservedPrefixCount":preserved}),
         )
     }
 }

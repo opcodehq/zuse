@@ -1,8 +1,8 @@
 //! Workspace profile identity and storage boundaries.
 //!
 //! Stores, journals, and uploads are profile-scoped. Repositories, worktrees,
-//! agent credentials, UI settings, and the device id remain device-scoped under
-//! the engine data directory.
+//! UI settings, and the device id remain device-scoped. Synced personal agent
+//! credentials are user-scoped and shared only across that user's workspaces.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -50,6 +50,29 @@ impl EngineProfile {
         })
     }
 
+    /// Workspace-owned on-device data without opting into relay synchronization.
+    pub fn account_workspace(data_dir: &Path, org_id: &str, user_id: &str) -> Self {
+        Self::account_scoped(data_dir, org_id, user_id, WorkspaceScope::Local)
+    }
+    pub(crate) fn membership_id(&self) -> Option<String> {
+        (self.store_root.parent()?.file_name()?.to_str()? == "memberships")
+            .then(|| {
+                self.store_root
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(str::to_owned)
+            })
+            .flatten()
+    }
+    /// Membership incarnations never reopen a removed member's retained chats.
+    pub fn with_membership_storage(mut self, membership: &str) -> Self {
+        self.store_root = self
+            .store_root
+            .join("memberships")
+            .join(sanitize_path_id(membership));
+        self.uploads_root = self.store_root.join("uploads");
+        self
+    }
     /// Resolve an authenticated profile under its account-specific storage root.
     pub fn synced(data_dir: &Path, org_id: &str, user_id: &str) -> Self {
         Self::account_scoped(data_dir, org_id, user_id, WorkspaceScope::Synced)
@@ -101,6 +124,15 @@ impl EngineProfile {
     }
     pub(crate) fn durable_command_commits(&self) -> bool {
         self.durable_command_commits
+    }
+
+    /// Complete creator provenance only exists after WorkOS membership resolution.
+    pub(crate) fn chat_ownership(&self) -> Option<zuse_protocol::ChatOwnership> {
+        Some(zuse_protocol::ChatOwnership {
+            workspace_id: self.org_id.clone(),
+            creator_user_id: self.user_id.clone(),
+            creator_membership_id: self.membership_id()?,
+        })
     }
 
     pub fn scope(&self) -> WorkspaceScope {
@@ -338,6 +370,52 @@ fn sanitize_path_id(id: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn ownership_requires_authoritative_membership_and_preserves_local_compatibility() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(
+            EngineProfile::local(root.path())
+                .unwrap()
+                .chat_ownership()
+                .is_none()
+        );
+        let profile = EngineProfile::account_workspace(root.path(), "org", "user");
+        assert!(profile.chat_ownership().is_none());
+        let profile = profile.with_membership_storage("membership-current");
+        assert_eq!(
+            profile.chat_ownership(),
+            Some(zuse_protocol::ChatOwnership {
+                workspace_id: "org".into(),
+                creator_user_id: "user".into(),
+                creator_membership_id: "membership-current".into()
+            })
+        );
+    }
+
+    #[test]
+    fn selected_local_workspace_isolates_organization_and_user_data() {
+        let root = tempfile::tempdir().unwrap();
+        let a = EngineProfile::account_workspace(root.path(), "org-a", "alice");
+        let b = EngineProfile::account_workspace(root.path(), "org-b", "alice");
+        let c = EngineProfile::account_workspace(root.path(), "org-a", "bob");
+        let first_membership = a.clone().with_membership_storage("membership-first");
+        let rejoined = a.clone().with_membership_storage("membership-rejoined");
+        assert_ne!(first_membership.store_root(), rejoined.store_root());
+        assert_eq!(
+            first_membership.store_root(),
+            a.clone()
+                .with_membership_storage("membership-first")
+                .store_root()
+        );
+
+        assert_eq!(a.scope(), WorkspaceScope::Local);
+        assert_ne!(a.store_root(), b.store_root());
+        assert_ne!(a.store_root(), c.store_root());
+        assert_ne!(
+            a.uploads_root(),
+            EngineProfile::local(root.path()).unwrap().uploads_root()
+        );
+    }
     #[test]
     fn local_profile_id_is_stable_and_not_the_dev_identity() {
         let dir = tempfile::tempdir().unwrap();

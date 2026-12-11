@@ -1,0 +1,105 @@
+{
+	"all": "Alle",
+	"categories": {
+		"Cloud agent": "Cloud-Agent",
+		"Agent workspace": "Agenten-Workspace",
+		"Terminal agent": "Terminal-Agent",
+		"IDE agent": "IDE-Agent",
+		"App builder": "App-Builder",
+		"Code review": "Code-Review",
+		"Task runner": "Task-Runner",
+		"Multi-agent swarm": "Multi-Agenten-Schwarm"
+	},
+	"features": {
+		"cloud": {
+			"short": "Cloud",
+			"long": "Gehostete Cloud-Agenten",
+			"filter": "Gehostete Cloud-Agenten"
+		},
+		"remote": {
+			"short": "Remote",
+			"long": "Läuft auf Ihrem eigenen Remote-Rechner, per SSH oder selbst gehostet",
+			"filter": "Läuft auf Ihrem eigenen Remote-Rechner"
+		},
+		"orchestration": {
+			"short": "Parallel",
+			"long": "Mehrere oder parallele Agenten",
+			"filter": "Mehrere oder parallele Agenten"
+		},
+		"byo": {
+			"short": "BYO",
+			"long": "Eigenes Abo oder eigener API-Schlüssel",
+			"filter": "Eigenes Abo oder eigener API-Schlüssel"
+		},
+		"mcp": {
+			"short": "MCP",
+			"long": "Unterstützung für das Model Context Protocol",
+			"filter": "Unterstützung für das Model Context Protocol"
+		},
+		"plugins": {
+			"short": "Plugins",
+			"long": "Plugins oder Erweiterungen",
+			"filter": "Plugins oder Erweiterungen"
+		}
+	},
+	"web": "Web",
+	"sort": {
+		"default": "Kategorie",
+		"reputation": "Bekanntheit",
+		"name": "Name",
+		"agents": "Unterstützte Agenten",
+		"since": "Neueste"
+	},
+	"yes": "Ja",
+	"no": "Nein",
+	"notVerified": "nicht bestätigt",
+	"openSourceFilter": "Open Source",
+	"freeCloudTier": "Kostenlose Cloud-Stufe",
+	"handTitle": "Preise und Funktionen von der Website des Produkts",
+	"hand": "Vom Anbieter",
+	"anyAcpSuffix": ", jeder ACP-Agent",
+	"anyAcp": "Jeder ACP-Agent",
+	"details": "Details",
+	"integrations": "Genannte Integrationen:",
+	"githubStars": "GitHub-Sterne",
+	"hnStories": "Hacker-News-Stories",
+	"lastPush": "Letzter Push",
+	"sinceNote": "Seit:",
+	"sources": "Quellen:",
+	"searchLabel": "Produkte durchsuchen",
+	"searchPlaceholder": "Name, Agent oder Beschreibung suchen",
+	"sortLabel": "Sortieren",
+	"column": "Spalte",
+	"hideStale": "Archivierte, inaktive und eingestellte ausblenden",
+	"showing": "{shown} von {total} angezeigt",
+	"categoriesAria": "Kategorien",
+	"tableAria": "Vergleichstabelle, seitlich scrollbar",
+	"headers": {
+		"product": "Produkt",
+		"category": "Kategorie",
+		"agents": "Agenten",
+		"agentsTitle": "Agenten oder Harnesses, die das Produkt in seiner Dokumentation nennt",
+		"license": "Open Source",
+		"licenseTitle": "Open-Source-Lizenz",
+		"price": "Preis",
+		"freeCloud": "Gratis-Cloud",
+		"freeCloudTitle": "Lassen sich gehostete Cloud-Agenten für 0 $ nutzen?",
+		"reputation": "Bekanntheit",
+		"reputationTitle": "0–100, siehe Methode unten",
+		"since": "Seit",
+		"notes": "Hinweise"
+	},
+	"period": ".",
+	"featuresGroup": "Funktionen",
+	"platformsGroup": "Plattformen",
+	"resetAll": "Alle zurücksetzen",
+	"clearSearch": "Suche löschen",
+	"emptyTitle": "Keine passenden Produkte",
+	"emptyBody": "Versuchen Sie weniger Filter oder eine kürzere Suche.",
+	"stats": {
+		"tools": "Tools im Vergleich",
+		"hand": "Vom Anbieter",
+		"categories": "Kategorien",
+		"checked": "Aktualisiert"
+	}
+}

@@ -122,28 +122,34 @@ impl RepositoryPanel {
                 "Runs when the lockfile or setup changes",
                 self.environment.refresh.clone(),
             ));
+        let editable = self.environment.editable();
         form::section(
             "Setup commands",
             "Run before the agent starts, from the repository root. Use secrets below for tokens.",
-            (!self.environment.recording).then(|| {
-                cs::button(
-                    "open-record-cloud-command",
-                    "Add tested command",
-                    false,
-                    busy,
-                    false,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.environment.recording = true;
-                    cx.notify();
-                }))
-                .into_any_element()
-            }),
+            if !editable {
+                Some(view_only())
+            } else {
+                (!self.environment.recording).then(|| {
+                    cs::button(
+                        "open-record-cloud-command",
+                        "Add tested command",
+                        false,
+                        busy,
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.environment.recording = true;
+                        cx.notify();
+                    }))
+                    .into_any_element()
+                })
+            },
             body,
         )
     }
 
     fn environment_services(&self, busy: bool, cx: &mut Context<Self>) -> Div {
+        let editable = self.environment.editable();
         let mut body = column();
         if self.environment.startup.is_empty() && !self.environment.adding_service {
             body = body.child(form::empty("No services"));
@@ -181,23 +187,25 @@ impl RepositoryPanel {
                                 )
                                 .child(form::mono(service.command.clone())),
                         )
-                        .child(
-                            cs::icon_button(
-                                SharedString::from(format!("remove-startup-{index}")),
-                                "trash-bin-minimalistic",
-                                format!("Remove {}", service.name),
-                                busy,
-                                false,
+                        .when(editable, |v| {
+                            v.child(
+                                cs::icon_button(
+                                    SharedString::from(format!("remove-startup-{index}")),
+                                    "trash-bin-minimalistic",
+                                    format!("Remove {}", service.name),
+                                    busy,
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        if index < this.environment.startup.len() {
+                                            this.environment.startup.remove(index);
+                                        }
+                                        cx.notify();
+                                    },
+                                )),
                             )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    if index < this.environment.startup.len() {
-                                        this.environment.startup.remove(index);
-                                    }
-                                    cx.notify();
-                                },
-                            )),
-                        ),
+                        }),
                 );
         }
         if self.environment.adding_service {
@@ -244,7 +252,7 @@ impl RepositoryPanel {
         form::section(
             "Services",
             "Long-running processes that start with the computer and restart if it reboots.",
-            (!self.environment.adding_service).then(|| {
+            (editable && !self.environment.adding_service).then(|| {
                 cs::icon_label_button(
                     "open-startup-service",
                     "plus",
@@ -326,18 +334,44 @@ impl RepositoryPanel {
                 }
             }
             Some(version) => {
-                let dirty = self.environment_dirty(cx);
+                let dirty = self.environment_dirty(cx) && version.can_edit;
                 root = root
                     .child(self.environment_commands(busy, cx))
                     .child(self.environment_services(busy, cx));
                 if self.environment.project.is_some() {
                     root = root.child(self.render_variables(window, cx));
                 }
+                if let Some(history) = self.environment_history(version, busy, cx) {
+                    root = root.child(history);
+                }
                 if let Some(notice) = &self.environment.notice {
                     root = root.child(form::message(notice, false));
                 }
                 if let Some(error) = &self.environment.error {
                     root = root.child(form::message(error, true));
+                }
+                if self.environment.needs_reload {
+                    let label = if dirty {
+                        "Discard draft and reload"
+                    } else {
+                        "Reload saved setup"
+                    };
+                    let project = version.project_id.clone();
+                    root =
+                        root.child(
+                            row()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(form::message("Saved project setup changed.", false))
+                                .child(
+                                    cs::button("reload-environment", label, false, busy, false)
+                                        .when(!busy, |button| {
+                                            button.on_click(cx.listener(move |this, _, _, cx| {
+                                                this.select_environment(project.clone(), cx);
+                                            }))
+                                        }),
+                                ),
+                        );
                 }
                 let _ = version;
                 return root.child(form::save_bar(
@@ -355,5 +389,92 @@ impl RepositoryPanel {
             root = root.child(form::message(error, true));
         }
         root
+    }
+}
+
+/// Why a member without edit rights sees the setup read-only.
+pub(in crate::cloud_repositories) const ENVIRONMENT_READ_ONLY: &str = "Only owners, admins and developers change this setup. You can add your own personal secrets under Variables.";
+
+/// The header pill on sections a member can read but not change.
+fn view_only() -> AnyElement {
+    row()
+        .items_center()
+        .gap(px(2.))
+        .child(kit::pill("View only", kit::Tone::Neutral))
+        .child(kit::info_tip("Setup is view only", ENVIRONMENT_READ_ONLY))
+        .into_any_element()
+}
+
+impl RepositoryPanel {
+    /// Saved versions of this repository's setup, newest first.
+    fn environment_history(
+        &self,
+        version: &EnvironmentVersion,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        use super::super::presentation::MenuItem;
+        if version.history.len() < 2 {
+            return None;
+        }
+        let mut rows = column();
+        for (index, entry) in version.history.iter().enumerate() {
+            let revision = entry.revision;
+            let current = revision == version.revision;
+            let when = chrono::DateTime::from_timestamp_millis(entry.created_at)
+                .map(|d| {
+                    d.with_timezone(&chrono::Local)
+                        .format("%b %-d, %H:%M")
+                        .to_string()
+                })
+                .unwrap_or_default();
+            let from_file = entry.source == EnvironmentSource::Repository;
+            let detail = format!(
+                "{when} · {}",
+                if from_file {
+                    "From .zuse/setup.json".to_owned()
+                } else {
+                    entry.recipe.summary()
+                }
+            );
+            let trailing = if current {
+                Some(kit::pill("Current", kit::Tone::Ready).into_any_element())
+            } else if version.can_edit && !from_file {
+                Some(self.overflow_menu(
+                    SharedString::from(format!("environment-version-{revision}")),
+                    format!("More for version {revision}").into(),
+                    busy,
+                    vec![MenuItem {
+                        id: SharedString::from(format!("environment-restore-{revision}")),
+                        glyph: "restart",
+                        label: "Restore this version".into(),
+                        danger: false,
+                        run: std::rc::Rc::new(move |this: &mut RepositoryPanel, _, cx| {
+                            this.restore_environment(revision, cx)
+                        }),
+                    }],
+                    cx,
+                ))
+            } else {
+                None
+            };
+            rows = rows.child(kit::row_item(
+                index == 0,
+                Some(kit::icon_tile("history", 28.).into_any_element()),
+                format!("Version {revision}"),
+                detail,
+                trailing,
+            ));
+        }
+        Some(kit::section(
+            "Version history",
+            if version.can_edit {
+                "Every save is kept. Restoring saves that version again as the newest one. Secret values aren't versioned."
+            } else {
+                "Every save is kept. Owners, admins and developers can restore one."
+            },
+            None,
+            rows,
+        ))
     }
 }

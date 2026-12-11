@@ -57,12 +57,35 @@ impl Encoder {
 }
 
 pub(crate) async fn exchange<W, R, E>(
+    writer: W,
+    reader: R,
+    outgoing: mpsc::Receiver<zuse_rpc::OutputFrame>,
+    incoming: mpsc::Sender<String>,
+    compression: Compression,
+    transfer_notices: bool,
+) where
+    W: Sink<Message> + Unpin,
+    R: Stream<Item = Result<Message, E>> + Unpin,
+{
+    exchange_with_actor(
+        writer,
+        reader,
+        outgoing,
+        incoming,
+        compression,
+        transfer_notices,
+        None,
+    )
+    .await
+}
+pub(crate) async fn exchange_with_actor<W, R, E>(
     mut writer: W,
     mut reader: R,
     mut outgoing: mpsc::Receiver<zuse_rpc::OutputFrame>,
     incoming: mpsc::Sender<String>,
     compression: Compression,
     transfer_notices: bool,
+    actor: Option<tokio_util::sync::CancellationToken>,
 ) where
     W: Sink<Message> + Unpin,
     R: Stream<Item = Result<Message, E>> + Unpin,
@@ -74,6 +97,10 @@ pub(crate) async fn exchange<W, R, E>(
         loop {
             let mut held = Vec::new();
             let message = tokio::select! { biased;
+                _=async {if let Some(actor)=&actor {actor.cancelled().await}else{std::future::pending::<()>().await}}=>{
+                    let _=writer.send(Message::Close(Some(axum::extract::ws::CloseFrame{code:1008,reason:"workspace_actor_changed".into()}))).await;
+                    return;
+                },
                 control = controls.recv() => match control {
                     Some(message) => message,
                     None => return,

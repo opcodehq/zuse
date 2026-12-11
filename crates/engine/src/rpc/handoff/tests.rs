@@ -230,6 +230,7 @@ fn tool(
         diff: None,
         output_ref,
         output_bytes: None,
+        computer_label: None,
         diff_ref,
         diff_stats: None,
         subagent_ref,

@@ -47,11 +47,19 @@ struct Fake {
     failed: Mutex<Option<String>>,
     /// What the computer saw of the chat's turn when the export began.
     turn: super::super::handoff::HandoffTurn,
+    /// The server-queued messages the handoff carries, and whether that
+    /// queue was paused.
+    carried: Mutex<(Vec<api::CarriedMessage>, bool)>,
+    /// Files a carried message references, by path: name and bytes.
+    files: Mutex<BTreeMap<String, (String, Vec<u8>)>>,
+    /// What the destination said it can do.
+    capabilities: Mutex<Vec<String>>,
 }
 
 #[async_trait::async_trait]
 impl Server for Fake {
     async fn create(&self, request: &api::Create) -> anyhow::Result<api::Handoff> {
+        *self.capabilities.lock().unwrap() = request.capabilities.clone();
         let mut handoff = self.handoff.lock().unwrap();
         if handoff.handoff_id.is_empty() {
             *handoff = api::Handoff {
@@ -69,6 +77,9 @@ impl Server for Fake {
                 paused: false,
                 created_at: 1,
                 updated_at: 1,
+                direction: Default::default(),
+                source_device_id: None,
+                source_chat_id: None,
             };
         }
         Ok(handoff.clone())
@@ -123,6 +134,7 @@ impl Server for Fake {
         assert!(matches!(handoff.state, State::Uploaded | State::Restoring));
         handoff.state = State::Restoring;
         let (size, sha256) = self.upload.lock().unwrap().clone().unwrap();
+        let (carried, queue_paused) = self.carried.lock().unwrap().clone();
         Ok(api::Claimed {
             handoff: handoff.clone(),
             links: api::Links {
@@ -139,6 +151,8 @@ impl Server for Fake {
                     .collect(),
                 expires_at: 0,
             },
+            carried,
+            queue_paused,
         })
     }
     async fn complete(
@@ -164,6 +178,14 @@ impl Server for Fake {
     }
     async fn repository(&self) -> anyhow::Result<(String, Option<String>)> {
         Ok(self.repository.clone())
+    }
+    async fn read_file(&self, path: &str) -> anyhow::Result<(String, Vec<u8>)> {
+        self.files
+            .lock()
+            .unwrap()
+            .get(path)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("The computer is unreachable."))
     }
 }
 
@@ -345,6 +367,7 @@ async fn world_with(
                     diff: None,
                     output_ref,
                     output_bytes: None,
+                    computer_label: None,
                     diff_ref,
                     diff_stats: None,
                     subagent_ref: None,
@@ -385,6 +408,9 @@ async fn world_with(
             paused: false,
             created_at: 0,
             updated_at: 0,
+            direction: Default::default(),
+            source_device_id: None,
+            source_chat_id: None,
         }),
         upload: Mutex::new(None),
         repository: (crate::cloud::checkout_sync::normalize(HOST_URL), Some(url)),
@@ -392,6 +418,9 @@ async fn world_with(
         export_error: export_error.map(str::to_owned),
         failed: Mutex::new(None),
         turn,
+        carried: Mutex::new((Vec::new(), false)),
+        files: Mutex::new(BTreeMap::new()),
+        capabilities: Mutex::new(Vec::new()),
     });
     World {
         _temporary: temporary,
@@ -562,8 +591,13 @@ async fn a_cloud_chat_moves_into_a_worktree_of_the_users_clone_with_its_history_
         .doc()
         .read_entries()
         .unwrap();
-    assert_eq!(entries.len(), 2);
+    // The two messages, then the seam the app draws as "Moved back to …".
+    assert_eq!(entries.len(), 3);
     assert!(entries.iter().all(|e| e.device_id == device));
+    assert!(matches!(
+        &entries[2].parts[..],
+        [MessagePart::Moved { destination, back: true, .. }] if destination == "Studio Linux"
+    ));
     let MessagePart::Tool {
         output_ref: Some(reference),
         ..
@@ -754,11 +788,154 @@ async fn a_turn_the_move_stopped_continues_on_the_device_then_its_queue_runs() {
     world.destination.sessions.shutdown().await;
 }
 
+fn carried(
+    queue: &str,
+    text: &str,
+    attachments: Vec<zuse_protocol::cloud_assets::Asset>,
+    computer_files: Vec<String>,
+) -> api::CarriedMessage {
+    api::CarriedMessage {
+        queue_id: queue.into(),
+        message_id: format!("m-{queue}"),
+        text: text.into(),
+        attachments,
+        computer_files,
+        hold_for_turn_end: false,
+        queued_at: 7,
+    }
+}
+
+/// Every file under `dir` named `name`, with its bytes.
+fn found(dir: &Path, name: &str) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(found(&path, name));
+        } else if path.file_name().is_some_and(|n| n == name) {
+            out.push(std::fs::read(&path).unwrap());
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn messages_queued_on_the_server_move_too_and_run_after_the_computers_own() {
+    use base64::Engine as _;
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let registry = Arc::new(HarnessRegistry::new());
+    registry.register(Arc::new(Prompts(prompts.clone())));
+    let turn = super::super::handoff::HandoffTurn {
+        interrupted: true,
+        approval_cancelled: false,
+    };
+    let world = world_with(None, registry, turn).await;
+    let mut queued = zuse_doc::QueuedMessage::new("q-docs", "Then update the docs", "cloud");
+    queued.issued_at = 5;
+    world
+        .source
+        .doc_host
+        .queue_moved_rows("session-1", &[queued])
+        .unwrap();
+    // Still on the server: one with a server-held file, one with only a
+    // file on the computer.
+    let shot = b"server-held screenshot".to_vec();
+    let asset = zuse_protocol::cloud_assets::Asset {
+        asset_id: "asset-shot".into(),
+        mime_type: "image/png".into(),
+        original_name: "shot.png".into(),
+        size_bytes: shot.len(),
+        sha256: base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(sha2::Sha256::digest(&shot)),
+    };
+    let reference = crate::cloud::task_commands::asset_ref(&asset).unwrap();
+    let notes = "/home/zuse/.zuse/uploads/up-1/notes.txt".to_owned();
+    *world.fake.carried.lock().unwrap() = (
+        vec![
+            carried("s1", "Then ship it", vec![asset], Vec::new()),
+            carried("s2", "", Vec::new(), vec![notes.clone()]),
+        ],
+        false,
+    );
+    {
+        let mut files = world.fake.files.lock().unwrap();
+        files.insert(reference, ("shot.png".into(), shot.clone()));
+        files.insert(notes, ("notes.txt".into(), b"computer notes".to_vec()));
+    }
+    let home = world.root.join("device/home");
+    let done = run(&world, &home).await;
+    assert_eq!(done.stage, MoveStage::Done, "{:?}", done.error);
+    assert_eq!(
+        *world.fake.capabilities.lock().unwrap(),
+        vec![api::CARRY_QUEUE_CAPABILITY.to_owned()]
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while prompts.lock().unwrap().len() < 4 {
+        if Instant::now() >= deadline {
+            let doc = world
+                .destination
+                .doc_host
+                .open(&moved_chat_id(HANDOFF))
+                .unwrap();
+            panic!(
+                "{:?} queue={:?}",
+                prompts.lock().unwrap(),
+                doc.doc().read_queue().unwrap(),
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let prompts = prompts.lock().unwrap().clone();
+    // The stopped turn, then the computer's queue, then the server's.
+    assert!(prompts[0].ends_with(CONTINUE_PROMPT), "{}", prompts[0]);
+    assert!(
+        prompts[1].contains("Then update the docs"),
+        "{}",
+        prompts[1]
+    );
+    assert!(prompts[2].contains("Then ship it"), "{}", prompts[2]);
+    assert!(
+        prompts[3].contains("[Attachment: notes.txt]"),
+        "{}",
+        prompts[3]
+    );
+    // Both files were read and kept with this computer's uploads.
+    let data = world.root.join("device/data");
+    assert_eq!(found(&data, "shot.png"), vec![shot]);
+    assert_eq!(found(&data, "notes.txt"), vec![b"computer notes".to_vec()]);
+    world.source.sessions.shutdown().await;
+    world.destination.sessions.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_carried_file_that_cannot_be_read_fails_the_handoff() {
+    let world = world(None).await;
+    *world.fake.carried.lock().unwrap() = (
+        vec![carried(
+            "s1",
+            "Then ship it",
+            Vec::new(),
+            vec!["/home/zuse/.zuse/uploads/up-1/gone.txt".into()],
+        )],
+        false,
+    );
+    let home = world.root.join("device/home");
+    let done = run(&world, &home).await;
+    assert_eq!(done.stage, MoveStage::Failed);
+    // Failing the handoff puts the messages back in the server's queue.
+    assert!(world.fake.failed.lock().unwrap().is_some());
+    assert!(!home.join("zuse").exists(), "nothing landed here");
+    world.source.sessions.shutdown().await;
+    world.destination.sessions.shutdown().await;
+}
+
 #[test]
 fn only_an_interrupted_turn_continues_on_its_own() {
     let queued = serde_json::json!([{"id": "q1", "text": "Next", "issuedAt": 3}]);
     let (rows, paused) = moved_queue(
         &serde_json::json!({"interrupted": true, "queued": queued, "queuePaused": true}),
+        Vec::new(),
+        false,
         "chat",
         "device",
     );
@@ -768,11 +945,43 @@ fn only_an_interrupted_turn_continues_on_its_own() {
     assert!(!paused);
     let (rows, paused) = moved_queue(
         &serde_json::json!({"interrupted": false, "queued": queued, "queuePaused": true}),
+        Vec::new(),
+        false,
         "chat",
         "device",
     );
     assert_eq!(rows.len(), 1);
     assert!(paused, "the source's pause moves with its messages");
-    let (rows, _) = moved_queue(&serde_json::json!({"version": 2}), "chat", "device");
+    let (rows, _) = moved_queue(
+        &serde_json::json!({"version": 2}),
+        Vec::new(),
+        false,
+        "chat",
+        "device",
+    );
     assert!(rows.is_empty(), "older checkpoints start nothing");
+    // The server's queue follows the computer's, and its pause holds too.
+    let server = vec![zuse_doc::QueuedMessage::new(
+        "m-server",
+        "Then ship",
+        "device",
+    )];
+    let (rows, paused) = moved_queue(
+        &serde_json::json!({"interrupted": true, "queued": queued}),
+        server.clone(),
+        true,
+        "chat",
+        "device",
+    );
+    let ids: Vec<_> = rows.iter().map(|row| row.id.as_str()).collect();
+    assert_eq!(ids, ["chat-continue", "q1", "m-server"]);
+    assert!(!paused, "a stopped turn continues");
+    let (_, paused) = moved_queue(
+        &serde_json::json!({"interrupted": false}),
+        server,
+        true,
+        "chat",
+        "device",
+    );
+    assert!(paused, "the server queue's pause moves with its messages");
 }

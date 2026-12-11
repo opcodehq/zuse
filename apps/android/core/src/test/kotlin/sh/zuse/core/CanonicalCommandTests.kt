@@ -74,7 +74,9 @@ class CanonicalCommandTests {
                 assertEquals("run", command.text("kind"))
                 val request = command.field("request")
                 assertEquals("/host/project", request.text("cwd"))
-                assertEquals("read-only", request.text("sandbox"))
+                // A sandbox the app has no level for runs as "ask for approval", as on iPhone.
+                assertEquals(AccessLevel.ASK, request.text("sandbox"))
+                assertEquals(JsonNull, request.field("resume"))
                 assertEquals("host-model", request.text("model"))
                 assertFalse(request.flag("autoApprove"))
                 workspace.stop("chat")

@@ -5,11 +5,13 @@ export function createPageStructuredData({
 	path,
 	name,
 	description,
+	inLanguage = "en",
 }: {
 	type?: "WebPage" | "CollectionPage";
 	path: string;
 	name: string;
 	description: string;
+	inLanguage?: string;
 }) {
 	const url = new URL(path, siteConfig.url).toString();
 	return {
@@ -21,7 +23,7 @@ export function createPageStructuredData({
 				url,
 				name,
 				description,
-				inLanguage: "en",
+				inLanguage,
 				isPartOf: { "@id": `${siteConfig.url}/#website` },
 			},
 			{

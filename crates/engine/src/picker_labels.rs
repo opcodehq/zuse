@@ -3,6 +3,9 @@ use crate::EngineError;
 use std::{collections::HashMap, io::Write, path::Path, sync::Mutex};
 use unicode_segmentation::UnicodeSegmentation;
 
+/// The longest label, in characters as people count them: "Work", "Personal".
+const MAX_LABEL: usize = 24;
+
 pub(crate) fn list(directory: &Path) -> Result<HashMap<String, String>, EngineError> {
     match std::fs::read(directory.join("picker-labels.json")) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| EngineError::Other(e.to_string())),
@@ -18,10 +21,10 @@ pub(crate) fn set(
 ) -> Result<HashMap<String, String>, EngineError> {
     let label = label.trim();
     if key.is_empty() || key.len() > 256 || key.chars().any(char::is_control)
-        || label.len() > 64 || label.graphemes(true).count() > 2
+        || label.len() > 96 || label.graphemes(true).count() > MAX_LABEL
         || label.chars().any(|c| c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
     {
-        return Err(EngineError::Other("Choose one or two letters or a symbol for the account label.".into()));
+        return Err(EngineError::Other("Keep the account label to 24 characters on one line.".into()));
     }
     static WRITE: Mutex<()> = Mutex::new(());
     let _guard = WRITE
@@ -49,7 +52,7 @@ mod tests {
         let a = tempfile::tempdir().unwrap();
         let b = tempfile::tempdir().unwrap();
         for (key, label) in [
-            ("codex/personal", "P"),
+            ("codex/personal", "Personal"),
             ("codex/work", "👩‍💻"),
             ("cliproxyapi", "PX"),
         ] {
@@ -57,12 +60,12 @@ mod tests {
         }
         assert_eq!(list(a.path()).unwrap()["codex/work"], "👩‍💻");
         assert!(list(b.path()).unwrap().is_empty());
-        for label in ["ABC", "A\nB", "A\u{202e}"] {
+        for label in ["A label far too long to fit anywhere", "A\nB", "A\u{202e}"] {
             assert!(set(a.path(), "codex/work", label).is_err());
         }
         let labels = set(a.path(), "codex/work", "").unwrap();
         assert!(!labels.contains_key("codex/work"));
-        assert_eq!(labels["codex/personal"], "P");
+        assert_eq!(labels["codex/personal"], "Personal");
         assert_eq!(labels["cliproxyapi"], "PX");
     }
 }

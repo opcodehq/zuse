@@ -21,6 +21,31 @@ pub(crate) const APPROVAL_WAIT: Duration = Duration::from_secs(600);
 /// What the agent is told when no computer can take the command.
 pub(crate) const NOT_CONNECTED: &str = "The user's computer isn't connected to this chat. Ask the user to turn on \"Use this computer from cloud chats\" in Settings → Cloud computer → Your computers on the computer they want to use, then send their next message from it.";
 
+/// [`NOT_CONNECTED`], naming the person in a shared workspace chat (the
+/// member who sent the message being answered): their computers are the
+/// only ones it can use.
+pub(crate) fn not_connected(owner: Option<&str>) -> String {
+    match owner.map(str::trim).filter(|name| !name.is_empty()) {
+        Some(name) => format!(
+            "{name}'s computer isn't connected to this chat. Commands here run only on the computers of the person who sent the message, so ask {name} to turn on \"Use this computer from cloud chats\" in Settings → Cloud computer → Your computers on the computer they want to use, then send their next message from it."
+        ),
+        None => NOT_CONNECTED.to_owned(),
+    }
+}
+
+/// What the agent is told when the sender may no longer run commands here.
+pub(crate) const SENDER_CANNOT_RUN: &str = "The person who sent this message can't run commands on their computers in this chat any more (they need edit access to it). Tell them; don't retry.";
+
+/// The name of the person whose computers `computers` (a `computers` list)
+/// are, in a shared workspace chat.
+pub(crate) fn owner_of(computers: &Value) -> Option<String> {
+    computers
+        .as_array()?
+        .iter()
+        .find_map(|c| c["owner"].as_str())
+        .map(str::to_owned)
+}
+
 /// The longest a call waits for `timeout_seconds` (owner decision, then run).
 pub(crate) fn budget(timeout_seconds: Option<u64>) -> Duration {
     let run = timeout_seconds.unwrap_or(u64::from(DEFAULT_TIMEOUT_SECS));
@@ -47,12 +72,17 @@ fn outcome(row: &Value, waited: bool) -> Value {
     };
     let mut out = json!({
         "requestId": row["id"],
+        "deviceId": row["deviceId"],
         "computer": row["computer"],
         "command": row["command"],
         "state": state,
         "status": row["result"]["status"],
         "output": row["result"]["output"],
     });
+    // In a shared chat: whose computer it is ("Bruno's MacBook").
+    if let Some(owner) = row["ownerName"].as_str() {
+        out["owner"] = json!(owner);
+    }
     if let Some(note) = note {
         out["note"] = json!(note);
     }
@@ -147,7 +177,18 @@ pub(crate) fn explain(error: anyhow::Error) -> anyhow::Error {
     .any(|code| text.contains(code))
     {
         anyhow::anyhow!("{NOT_CONNECTED} ({text})")
+    } else if text.contains("computer_sender_cannot_run") {
+        anyhow::anyhow!("{SENDER_CANNOT_RUN} ({text})")
     } else {
         error
+    }
+}
+
+/// [`explain`]ed `error`, naming `owner` when nothing could take it.
+pub(crate) fn explain_for(error: anyhow::Error, owner: Option<&str>) -> anyhow::Error {
+    let text = format!("{error:#}");
+    match (owner, text.strip_prefix(NOT_CONNECTED)) {
+        (Some(_), Some(rest)) => anyhow::anyhow!("{}{rest}", not_connected(owner)),
+        _ => error,
     }
 }

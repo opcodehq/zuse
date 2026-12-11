@@ -28,7 +28,7 @@ use gpui::{
 };
 use std::time::Duration;
 use std::{cell::RefCell, rc::Rc, sync::Arc, time::Instant};
-pub(crate) use summary::property_row;
+pub(crate) use summary::status_card_fill;
 use zuse_protocol::change_request_assessment::{CiState, Facts, check_failed, check_status};
 use zuse_protocol::{ChangeRequestDetail, ChangeRequestListItem};
 use zuse_rpc::methods;
@@ -176,7 +176,7 @@ pub(crate) fn repair_prompt(
         PullRequestRepair::Conflicts => handoff::Handoff::ResolveConflicts,
         PullRequestRepair::Review => handoff::Handoff::Review,
     };
-    handoff::prompt(kind, detail, url, handoff::VerificationPlatform::Relevant)
+    handoff::prompt(kind, detail, url)
 }
 
 impl PullRequestRepair {
@@ -389,6 +389,8 @@ enum EditMode {
 }
 
 /// Navigation segments in display order: (tab, label, element id, glyph).
+/// Activity is a place in the Summary, where the conversation ends the page:
+/// choosing it scrolls there, and it lights while the page is scrolled there.
 const TABS: [(Tab, &str, &str, &str); 3] = [
     (
         Tab::Summary,
@@ -413,10 +415,13 @@ fn tab_slot(tab: Tab) -> f32 {
 }
 
 const NAV_PADDING: f32 = 2.0;
-/// Each segment's fill sits this far inside its slot, so a hovered segment
-/// and the thumb beside it keep a gap instead of touching.
-const NAV_SEGMENT_INSET: f32 = 2.0;
-const NAV_SEGMENT_HEIGHT: f32 = 24.0;
+/// Between segments, so a hovered segment and the selected one beside it
+/// keep a gap instead of touching.
+const NAV_SEGMENT_GAP: f32 = 2.0;
+/// With the track's padding, the toolbar's compact control height.
+const NAV_SEGMENT_HEIGHT: f32 = TOOLBAR_CONTROL_HEIGHT - 2.0 * NAV_PADDING;
+/// Every control in the pane's toolbar row: tabs, icons and Merge.
+pub(super) const TOOLBAR_CONTROL_HEIGHT: f32 = 28.0;
 /// Air below the page's last row.
 const PAGE_END_PAD: f32 = 32.0;
 /// The track's squircle corner (circular-equivalent depth).
@@ -750,7 +755,6 @@ pub struct PullRequestDetailPage {
     diagram_worker: Option<Task<()>>,
     /// The diagram behind the open lightbox, whose raster is released on close.
     diagram_zoom: Option<crate::image_media::MediaImage>,
-    agent_expanded: bool,
     description_expanded: bool,
     /// The last merge or ready-for-review outcome, kept until the next one.
     update_notice: Option<String>,
@@ -765,7 +769,15 @@ pub struct PullRequestDetailPage {
     diff_refresh_owed: bool,
     tab: Tab,
     checks_expanded: bool,
-    description_collapsed: bool,
+    /// The Summary's conversation top and the page viewport's top and
+    /// height, in window coordinates, from last frame.
+    activity_top: Option<f32>,
+    /// Activity was asked for before the Summary had laid out: jump to it
+    /// once its position is measured.
+    pending_activity_jump: bool,
+    viewport_bounds: Option<(f32, f32)>,
+    /// The Summary is scrolled down to its conversation: Activity lights.
+    activity_in_view: bool,
     tab_slide: crate::motion::IndicatorSlide,
     tab_focus: [gpui::FocusHandle; 4],
     /// The file tree is one Tab stop; arrow keys move between files.
@@ -776,6 +788,8 @@ pub struct PullRequestDetailPage {
     return_focus: Option<gpui::FocusHandle>,
     file_search: Entity<crate::composer::ComposerInput>,
     file_search_subscription: Option<Subscription>,
+    /// Redraws the reviewers menu's matches as the search changes.
+    reviewers_subscription: Option<Subscription>,
     file_query: String,
     files_expanded: bool,
     /// The Code toolbar's commit menu is open.
@@ -797,10 +811,6 @@ pub struct PullRequestDetailPage {
     submission: Option<Entity<CommentSubmission>>,
     submission_subscription: Option<Subscription>,
     comment_error: Option<String>,
-    verification_platform: handoff::VerificationPlatform,
-    handoff_task: Option<Task<()>>,
-    handoff_error: Option<String>,
-    handoff_device: Option<String>,
     mention_token: Option<crate::composer::MentionToken>,
     mention_choices: Vec<interactions::MentionChoice>,
     mention_index: usize,
@@ -871,8 +881,15 @@ impl PullRequestDetailPage {
                     .with_tab_stop()
             }),
             edit_reviewers: cx.new(|cx| {
-                crate::composer::ComposerInput::new("GitHub usernames, separated by commas", cx)
-                    .with_tab_stop()
+                // Enter bubbles from a "PaletteSearch" input to the menu,
+                // which requests the typed reviewers.
+                crate::composer::ComposerInput::with_context(
+                    "Request review from…",
+                    "PaletteSearch",
+                    cx,
+                )
+                .with_single_line()
+                .with_tab_stop()
             }),
             updating_pr: false,
             _poll: None,
@@ -884,8 +901,8 @@ impl PullRequestDetailPage {
             diagrams: Rc::default(),
             diagram_worker: None,
             diagram_zoom: None,
-            agent_expanded: false,
-            description_expanded: false,
+            // A description reads in full until its reader folds it.
+            description_expanded: true,
             update_notice: None,
             feedback_collapsed: false,
             feedback_expanded: Default::default(),
@@ -896,7 +913,10 @@ impl PullRequestDetailPage {
             diff_refresh_owed: false,
             tab: Tab::Summary,
             checks_expanded: false,
-            description_collapsed: false,
+            activity_top: None,
+            pending_activity_jump: false,
+            viewport_bounds: None,
+            activity_in_view: false,
             tab_slide: crate::motion::IndicatorSlide::at(tab_slot(Tab::Summary), Instant::now()),
             tab_focus: std::array::from_fn(|_| cx.focus_handle()),
             tree_focus: cx.focus_handle().tab_stop(true),
@@ -913,6 +933,7 @@ impl PullRequestDetailPage {
                 .with_tab_stop()
             }),
             file_search_subscription: None,
+            reviewers_subscription: None,
             file_query: String::new(),
             files_expanded: false,
             commits_open: false,
@@ -930,8 +951,8 @@ impl PullRequestDetailPage {
             }),
             merge_comment: cx.new(|cx| {
                 crate::composer::ComposerInput::new("Leave a comment (optional)", cx)
-                    .with_text_metrics(13.0, 20.0)
-                    .with_viewport_height(96.0)
+                    .with_text_metrics(crate::typography::TEXT_XS, 16.0)
+                    .with_viewport_height(56.0)
                     .with_enter_newline()
                     .with_tab_stop()
             }),
@@ -941,10 +962,6 @@ impl PullRequestDetailPage {
             submission: None,
             submission_subscription: None,
             comment_error: None,
-            verification_platform: handoff::VerificationPlatform::Relevant,
-            handoff_task: None,
-            handoff_error: None,
-            handoff_device: None,
             mention_token: None,
             mention_choices: Vec::new(),
             mention_index: 0,
@@ -979,6 +996,14 @@ impl PullRequestDetailPage {
             crate::image_media::release_media(page.diagrams.borrow_mut().drain(), cx);
         })
         .detach();
+        page.reviewers_subscription = Some(cx.subscribe(
+            &page.edit_reviewers,
+            |_: &mut Self, _, event, cx| {
+                if matches!(event, crate::composer::ComposerInputEvent::Edited) {
+                    cx.notify();
+                }
+            },
+        ));
         page.file_search_subscription =
             Some(
                 cx.subscribe(&page.file_search, |page: &mut Self, input, event, cx| {
@@ -1216,7 +1241,8 @@ impl PullRequestDetailPage {
         let icons = crate::card::pill(&theme)
             .id("pr-toolbar-icons")
             .debug_selector(|| "pr-toolbar-icons".into())
-            .px(px(4.0))
+            .h(px(TOOLBAR_CONTROL_HEIGHT))
+            .px(px(2.0))
             .gap(px(2.0))
             .children(self.link_control.clone())
             .child(
@@ -1249,7 +1275,7 @@ impl PullRequestDetailPage {
                     .px(px(inset))
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(px(6.0))
                     // A hairline parts the header from the page: inset to
                     // the controls' edges rather than running wall to wall.
                     .child(
@@ -1290,6 +1316,29 @@ impl PullRequestDetailPage {
             Tab::Summary if self.summary_is_wide() => Some(DETAIL_COLUMN_MAX + 32.0 + 320.0),
             _ => Some(DETAIL_COLUMN_MAX),
         }
+    }
+
+    /// Edit the description in place, from the overflow menu or the
+    /// description's hover pencil.
+    pub(super) fn begin_description_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.edit_mode.is_some() || self.updating_pr {
+            return;
+        }
+        let Some(body) = self.detail.as_ref().map(|detail| detail.body.clone()) else {
+            return;
+        };
+        self.edit_body.update(cx, |input, cx| {
+            input.set_text(&body, cx);
+            input.move_cursor_to_start(cx);
+        });
+        self.edit_mode = Some(EditMode::Description);
+        self.update_notice = None;
+        self.more_open = false;
+        // The editor sits at the Summary's top: bring it into view even when
+        // the Summary is already showing, scrolled down to Activity.
+        self.select_section(Tab::Summary, cx);
+        window.focus(&self.edit_body.read(cx).focus_handle(cx), cx);
+        cx.notify();
     }
 
     /// Edit the title in place, from the overflow menu or the title's pencil.
@@ -1395,6 +1444,12 @@ impl PullRequestDetailPage {
                                     page.begin_title_edit(window, cx)
                                 }),
                             ),
+                        )
+                        .child(
+                            row("pr-edit-description", crate::icons::PEN, "Edit description")
+                                .on_click(cx.listener(|page, _, window, cx| {
+                                    page.begin_description_edit(window, cx)
+                                })),
                         )
                         .child(
                             row("pr-add-reviewers", crate::icons::EYE, "Add reviewers").on_click(
@@ -1904,6 +1959,84 @@ impl PullRequestDetailPage {
 
     /// Drain a deferred revision after a read or comment finishes. The read
     /// may already have caught up, in which case no extra request is needed.
+    /// The conversation in time order: comments, reviews and inline threads,
+    /// or an empty state. The Activity view's body, and the end of Summary.
+    pub(super) fn activity_body(
+        &self,
+        detail: &ChangeRequestDetail,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let theme = theme.clone();
+        let no_activity = detail.activity_comments().next().is_none();
+        let mut thread = div().id("pr-activity-thread").debug_selector(|| "pr-activity-thread".into()).mt(px(24.0)).gap(px(10.0))
+                            // Authors line up with the title and metadata above;
+                            // your own replies stay flush with the composer.
+                            .pl(px(8.0))
+                            .flex()
+                            .flex_col()
+                            .when(detail.review_threads.is_none() && !no_activity, |thread| thread.child(
+                                div().mb(px(16.0)).text_color(theme.text_muted)
+                                    .child(tr(cx, msg::native::inline_review_threads_are_unavailable_refresh_or_open_this_pull_request_on_githu_857cf31e))));
+        if no_activity {
+            thread = thread
+                                .pl_0()
+                                .flex_1()
+                                .flex_shrink_0()
+                                .min_h(px(160.0))
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                div()
+                                    .id("pr-activity-empty")
+                                    .debug_selector(|| "pr-activity-empty".into())
+                                    .w_full()
+                                    .max_w(px(320.0))
+                                    .flex_none()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .text_center()
+                                    .child(
+                                        div().mb(px(Theme::SPACE_LG)).child(
+                                            crate::icons::icon(crate::icons::CHAT_ROUND_LINE)
+                                                .size(px(24.0))
+                                                .text_color(theme.text_muted),
+                                        ),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .text_size(crate::typography::text_lg())
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .child(if detail.review_threads.is_some() { "No activity yet" } else { "No conversation yet" }),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .mt(px(6.0))
+                                            .text_color(theme.text_muted)
+                                            .child(if detail.review_threads.is_some() { ("Comments and reviews will appear here. Start the conversation below.").to_string() } else { crate::localization::text("native-inline_review_threads_are_unavailable_refresh_or_open_this_pull_request_on_githu_857cf31e", cx) }),
+                                    ),
+                            );
+        }
+        for entry in activity_entries(detail) {
+            thread = thread.child(match entry {
+                ActivityEntry::Message(index) => {
+                    self.activity_message(index, false, &theme, window, cx)
+                }
+                ActivityEntry::Review(index, threads) => {
+                    self.activity_review(index, &threads, &theme, window, cx)
+                }
+                ActivityEntry::Thread(thread_ix) => {
+                    self.activity_thread(thread_ix, &theme, window, cx)
+                }
+            });
+        }
+        thread
+    }
+
     fn refresh_from_board(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.board_refresh_owed || self.loading || self.submission.is_some() {
             return false;
@@ -2305,7 +2438,8 @@ impl PullRequestDetailPage {
                                 page.loading = loading;
                                 if !loading
                                     && !page.discussion_loaded
-                                    && (page.tab == Tab::Activity || threads_stale)
+                                    && (matches!(page.tab, Tab::Summary | Tab::Activity)
+                                        || threads_stale)
                                 {
                                     page.load(true, cx);
                                 }
@@ -2465,32 +2599,11 @@ impl PullRequestDetailPage {
     /// thumb's coverage. The pill sizes to its content and only shrinks when
     /// the window is narrower than that.
     fn navigation(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let slots = TABS.len() as f32;
         let compact = self
             .page_width
             .is_some_and(|width| width < COMPACT_NAV_PAGE);
         let show_counts = compact || self.page_width.is_none_or(|width| width >= 560.0);
         let position = self.tab_slide.value_at(Instant::now());
-        let thumb = div()
-            .debug_selector(|| "pr-detail-nav-thumb".into())
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .left(gpui::relative(position / slots))
-            .w(gpui::relative(1.0 / slots))
-            .p(px(NAV_SEGMENT_INSET))
-            .child(
-                div()
-                    .size_full()
-                    .bg(theme.pill_selected())
-                    .when(!theme.appearance.is_dark(), |el| {
-                        el.shadow(crate::theme::card_selected_shadows())
-                    })
-                    // Carved against the track it slides on.
-                    .map(|el| {
-                        crate::card::squircle(el, NAV_SEGMENT_RADIUS, theme.pill_bg(), None, &theme)
-                    }),
-            );
         let counts = self.detail.as_ref().map(|detail| {
             [
                 None,
@@ -2498,6 +2611,7 @@ impl PullRequestDetailPage {
                 Some(detail.activity_comments().count()),
             ]
         });
+        let shown = self.shown_tab();
         let segments = TABS
             .into_iter()
             .enumerate()
@@ -2511,7 +2625,7 @@ impl PullRequestDetailPage {
                 let hover_key = format!("pr-detail-{}-{id}", cx.entity_id());
                 let hover = crate::motion::hover_t(&hover_key);
                 let emphasis = covered.max(hover);
-                let selected = tab == self.tab;
+                let selected = tab == shown;
                 let count = counts
                     .and_then(|counts| counts[slot])
                     .filter(|count| *count > 0);
@@ -2526,30 +2640,47 @@ impl PullRequestDetailPage {
                     .aria_selected(selected)
                     .track_focus(&self.tab_focus[slot].clone().tab_stop(selected))
                     .tab_index(0)
-                    .min_w_0()
-                    .p(px(NAV_SEGMENT_INSET))
+                    .flex_none()
                     .cursor_pointer()
                     .on_hover(crate::motion::hover_listener(hover_key))
                     .child(
                         div()
                             .h(px(NAV_SEGMENT_HEIGHT))
-                            .px(px(if compact { 6.0 } else { 10.0 }))
-                            .rounded(px(NAV_SEGMENT_RADIUS))
+                            .px(px(if compact { 6.0 } else { 8.0 }))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .gap(px(6.0))
+                            .gap(px(5.0))
                             .text_size(crate::typography::text_xs())
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(crate::motion::mix(theme.text_muted, theme.text, emphasis))
+                            // Each segment hugs its label; the selected fill
+                            // crossfades between them as the section changes.
                             .bg(crate::motion::mix(
-                                theme.glass_hover().opacity(0.0),
-                                theme.glass_hover(),
-                                hover * (1.0 - covered) * 0.6,
+                                crate::motion::mix(
+                                    theme.pill_bg(),
+                                    theme.glass_hover(),
+                                    hover * (1.0 - covered) * 0.6,
+                                ),
+                                theme.pill_selected(),
+                                covered,
                             ))
+                            .when(covered > 0.5 && !theme.appearance.is_dark(), |el| {
+                                el.shadow(crate::theme::card_selected_shadows())
+                            })
+                            // Carved against the track it sits on.
+                            .map(|el| {
+                                crate::card::squircle(
+                                    el,
+                                    NAV_SEGMENT_RADIUS,
+                                    theme.pill_bg(),
+                                    None,
+                                    theme,
+                                )
+                            })
                             .child(
                                 crate::icons::icon(glyph)
-                                    .size(px(14.0))
+                                    .size(px(13.0))
                                     .flex_none()
                                     .text_color(crate::motion::mix(
                                         theme.text_muted,
@@ -2579,7 +2710,7 @@ impl PullRequestDetailPage {
                     )
                     .rounded(px(NAV_SEGMENT_RADIUS))
                     .when(compact, |el| el.tip(label))
-                    .on_click(cx.listener(move |page, _, _, cx| page.select_tab(tab, cx)))
+                    .on_click(cx.listener(move |page, _, _, cx| page.select_section(tab, cx)))
                     .on_key_down(cx.listener(
                         move |page, event: &gpui::KeyDownEvent, window, cx| {
                             let next = match event.keystroke.key.as_str() {
@@ -2590,7 +2721,7 @@ impl PullRequestDetailPage {
                                 _ => return,
                             };
                             cx.stop_propagation();
-                            page.select_tab(TABS[next].0, cx);
+                            page.select_section(TABS[next].0, cx);
                             window.focus(&page.tab_focus[next], cx);
                         },
                     ))
@@ -2608,14 +2739,12 @@ impl PullRequestDetailPage {
             .p(px(NAV_PADDING))
             .bg(theme.pill_bg())
             .map(|el| crate::card::squircle(el, NAV_RADIUS, theme.panel_bg(), None, &theme))
-            .min_w_0()
-            .flex_shrink(1.0)
+            .flex_none()
             .child(
                 div()
-                    .relative()
-                    .grid()
-                    .grid_cols(TABS.len() as u16)
-                    .when(self.tab != Tab::Timeline, |el| el.child(thumb))
+                    .flex()
+                    .items_center()
+                    .gap(px(NAV_SEGMENT_GAP))
                     .children(segments),
             )
             .into_any_element()
@@ -2782,9 +2911,60 @@ impl PullRequestDetailPage {
         )
     }
 
+    /// The section the navigation lights: Activity while the Summary is
+    /// scrolled down to its conversation.
+    fn shown_tab(&self) -> Tab {
+        if self.tab == Tab::Summary && self.activity_in_view {
+            Tab::Activity
+        } else {
+            self.tab
+        }
+    }
+
+    /// Where the Summary's conversation sits against the page's viewport,
+    /// from last frame's layout; lights Activity once it reaches the upper
+    /// part of the view.
+    fn update_activity_spy(&mut self, cx: &mut Context<Self>) {
+        // A jump in flight keeps Activity lit until it lands.
+        if self.pending_activity_jump {
+            return;
+        }
+        let in_view = self.tab == Tab::Summary
+            && match (self.activity_top, self.viewport_bounds) {
+                (Some(top), Some((view_top, view_height))) => top - view_top <= view_height * 0.35,
+                _ => false,
+            };
+        if in_view != self.activity_in_view {
+            self.activity_in_view = in_view;
+            let slot = tab_slot(self.shown_tab());
+            self.tab_slide
+                .retarget(slot, crate::motion::reduced_motion(cx), Instant::now());
+            cx.notify();
+        }
+    }
+
+    /// Navigation's choice: Activity scrolls the Summary to the conversation,
+    /// Summary back to its top.
+    fn select_section(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        match tab {
+            Tab::Activity => self.reveal_activity(cx),
+            Tab::Summary if self.tab == Tab::Summary => {
+                self.pending_activity_jump = false;
+                self.scroll.scroll.set_offset(gpui::Point::default());
+                cx.notify();
+            }
+            tab => self.select_tab(tab, cx),
+        }
+    }
+
     fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.more_open = false;
         self.merge_menu = summary::MergeMenu::Closed;
+        // Activity is shown inside the Summary.
+        if tab == Tab::Activity {
+            self.reveal_activity(cx);
+            return;
+        }
         if self.tab == tab {
             cx.notify();
             return;
@@ -2796,14 +2976,92 @@ impl PullRequestDetailPage {
         );
         crate::markdown::render::clear_selection_surface(&self.selection_prefix);
         self.tab = tab;
+        self.activity_in_view = false;
+        self.activity_top = None;
+        self.pending_activity_jump = false;
         self.scroll.scroll.set_offset(gpui::Point::default());
         if tab == Tab::Code && self.diff.is_none() && self.diff_task.is_none() {
             self.load_diff(false, cx);
         }
-        if tab == Tab::Activity && !self.loading && !self.discussion_loaded {
+        if matches!(tab, Tab::Summary | Tab::Activity) && !self.loading && !self.discussion_loaded {
             self.load(true, cx);
         }
         cx.notify();
+    }
+
+    /// Show the conversation: it ends the Summary, just above the composer.
+    pub(super) fn reveal_activity(&mut self, cx: &mut Context<Self>) {
+        self.more_open = false;
+        self.merge_menu = summary::MergeMenu::Closed;
+        // Asking for the conversation shows it, even if it was collapsed.
+        self.feedback_collapsed = false;
+        if self.tab != Tab::Summary {
+            self.select_tab(Tab::Summary, cx);
+            // Its layout lands next frame; until then, the end of the page.
+            self.activity_top = None;
+        }
+        match (self.activity_top, self.viewport_bounds) {
+            (Some(top), Some((view_top, _))) => {
+                self.pending_activity_jump = false;
+                self.scroll_to_activity(top, view_top);
+            }
+            _ => {
+                // Finished by `measure_activity` once the Summary lays out.
+                self.pending_activity_jump = true;
+                self.scroll.scroll.scroll_to_bottom();
+            }
+        }
+        if !self.loading && !self.discussion_loaded {
+            self.load(true, cx);
+        }
+        self.activity_in_view = true;
+        self.tab_slide.retarget(
+            tab_slot(Tab::Activity),
+            crate::motion::reduced_motion(cx),
+            Instant::now(),
+        );
+        cx.notify();
+    }
+
+    /// Scroll so the conversation's heading sits just under the page's top.
+    fn scroll_to_activity(&self, top: f32, view_top: f32) {
+        let offset = self.scroll.scroll.offset();
+        self.scroll.scroll.set_offset(gpui::point(
+            offset.x,
+            (offset.y - px(top - view_top - 8.0)).min(px(0.0)),
+        ));
+    }
+
+    /// Note where the Summary's conversation starts, in window coordinates.
+    /// A pending Activity jump completes here, once the position is known.
+    pub(super) fn measure_activity(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = cx.weak_entity();
+        gpui::canvas(
+            move |bounds, window, cx| {
+                let top = f32::from(bounds.origin.y);
+                window.defer(cx, move |_, cx| {
+                    let _ = page.update(cx, |page, cx| {
+                        if page.activity_top.is_none_or(|old| (old - top).abs() > 0.5) {
+                            page.activity_top = Some(top);
+                            page.update_activity_spy(cx);
+                        }
+                        if page.pending_activity_jump
+                            && page.tab == Tab::Summary
+                            && let Some((view_top, _)) = page.viewport_bounds
+                        {
+                            page.pending_activity_jump = false;
+                            page.scroll_to_activity(top, view_top);
+                            cx.notify();
+                        }
+                    });
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size(px(1.0))
     }
 
     fn select_commit(&mut self, oid: Option<String>, cx: &mut Context<Self>) {
@@ -3189,7 +3447,6 @@ impl PullRequestDetailPage {
                         &detail.base_ref_name.clone(),
                     ),
                 ];
-                self.description_collapsed = true;
             }
             match variant {
                 "summary-merge-unknown" => {
@@ -3522,20 +3779,6 @@ fn thread_base(detail: &ChangeRequestDetail, thread_ix: usize) -> usize {
             .sum::<usize>()
 }
 
-fn inline_thread(
-    detail: &ChangeRequestDetail,
-    index: usize,
-) -> Option<&zuse_protocol::ChangeRequestReviewThread> {
-    let mut index = index.checked_sub(detail.comments.len() + detail.reviews.len())?;
-    for thread in detail.review_threads.iter().flatten() {
-        if index < thread.comments.len() {
-            return Some(thread);
-        }
-        index -= thread.comments.len();
-    }
-    None
-}
-
 /// `path:line`, or `path:first-last` for a comment on several lines.
 fn thread_location(thread: &zuse_protocol::ChangeRequestReviewThread) -> String {
     match placement::thread_lines(thread) {
@@ -3829,9 +4072,7 @@ impl Render for PullRequestDetailPage {
                 });
                 match self.tab {
                     Tab::Summary => {
-                        if self.edit_mode == Some(EditMode::Reviewers) {
-                            column = column.children(self.editor(&theme, cx));
-                        }
+                        // Reviewers are asked from the status card's menu.
                         // The composer ends the reading column.
                         let composer = composer.take();
                         column =
@@ -3875,78 +4116,14 @@ impl Render for PullRequestDetailPage {
                         column = column.child(self.timeline_body(detail, &theme, cx));
                     }
                     Tab::Activity => {
-                        let no_activity = detail.activity_comments().next().is_none();
-                        let mut thread = div().id("pr-activity-thread").debug_selector(|| "pr-activity-thread".into()).mt(px(24.0)).gap(px(10.0))
-                            // Authors line up with the title and metadata above;
-                            // your own replies stay flush with the composer.
-                            .pl(px(8.0))
-                            .flex()
-                            .flex_col()
-                            .when(detail.review_threads.is_none() && !no_activity, |thread| thread.child(
-                                div().mb(px(16.0)).text_color(theme.text_muted)
-                                    .child(tr(cx, msg::native::inline_review_threads_are_unavailable_refresh_or_open_this_pull_request_on_githu_857cf31e))));
-                        if no_activity {
-                            thread = thread
-                                .pl_0()
-                                .flex_1()
-                                .flex_shrink_0()
-                                .min_h(px(160.0))
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                div()
-                                    .id("pr-activity-empty")
-                                    .debug_selector(|| "pr-activity-empty".into())
-                                    .w_full()
-                                    .max_w(px(320.0))
-                                    .flex_none()
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .text_center()
-                                    .child(
-                                        div().mb(px(Theme::SPACE_LG)).child(
-                                            crate::icons::icon(crate::icons::CHAT_ROUND_LINE)
-                                                .size(px(24.0))
-                                                .text_color(theme.text_muted),
-                                        ),
-                                    )
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .text_size(crate::typography::text_lg())
-                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                            .child(if detail.review_threads.is_some() { "No activity yet" } else { "No conversation yet" }),
-                                    )
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .mt(px(6.0))
-                                            .text_color(theme.text_muted)
-                                            .child(if detail.review_threads.is_some() { ("Comments and reviews will appear here. Start the conversation below.").to_string() } else { crate::localization::text("native-inline_review_threads_are_unavailable_refresh_or_open_this_pull_request_on_githu_857cf31e", cx) }),
-                                    ),
-                            );
-                        }
-                        for entry in activity_entries(detail) {
-                            thread = thread.child(match entry {
-                                ActivityEntry::Message(index) => {
-                                    self.activity_message(index, false, &theme, window, cx)
-                                }
-                                ActivityEntry::Review(index, threads) => {
-                                    self.activity_review(index, &threads, &theme, window, cx)
-                                }
-                                ActivityEntry::Thread(thread_ix) => {
-                                    self.activity_thread(thread_ix, &theme, window, cx)
-                                }
-                            });
-                        }
-                        column = column.child(thread);
+                        column = column.child(self.activity_body(detail, &theme, window, cx));
                     }
                 }
             } else if self.loading {
                 // The loaded layout with placeholders, so nothing shifts when
-                // the pull request arrives. The board's row supplies the header.
-                if self.tab != Tab::Code {
+                // the pull request arrives. The board's row supplies the header;
+                // the Summary's skeleton draws its own, in the loaded shape.
+                if !matches!(self.tab, Tab::Code | Tab::Summary) {
                     column = column.child(match &self.preview {
                         Some(preview) => summary::detail_header(
                             summary::HeaderFacts {
@@ -3957,12 +4134,9 @@ impl Render for PullRequestDetailPage {
                                 )),
                                 author: preview.author.login.clone(),
                                 author_avatar_url: preview.author.avatar_url.clone(),
-                                age: Some(format!(
-                                    "updated {}",
-                                    crate::pull_requests::relative_time(
-                                        preview.updated_at,
-                                        chrono::Utc::now()
-                                    )
+                                age: Some(crate::pull_requests::short_relative_time(
+                                    preview.updated_at,
+                                    chrono::Utc::now(),
                                 )),
                                 checkout: None,
                                 refs: None,
@@ -4006,9 +4180,12 @@ impl Render for PullRequestDetailPage {
                     Tab::Code => {
                         crate::pull_request_skeleton::diff(false, cx.entity_id(), &theme, cx)
                     }
-                    Tab::Summary => {
-                        crate::pull_request_skeleton::summary(cx.entity_id(), &theme, cx)
-                    }
+                    Tab::Summary => crate::pull_request_skeleton::summary(
+                        self.preview.as_ref().map(|preview| preview.title.clone()),
+                        cx.entity_id(),
+                        &theme,
+                        cx,
+                    ),
                 });
             }
             column = column.children(composer);
@@ -4019,6 +4196,29 @@ impl Render for PullRequestDetailPage {
                 .flex_1()
                 .min_h_0()
                 .relative()
+                // The viewport the Summary's conversation is spied against.
+                .child({
+                    let page = cx.weak_entity();
+                    gpui::canvas(
+                        move |bounds, window, cx| {
+                            let view = (f32::from(bounds.origin.y), f32::from(bounds.size.height));
+                            window.defer(cx, move |_, cx| {
+                                let _ = page.update(cx, |page, cx| {
+                                    let changed = page.viewport_bounds.is_none_or(|old| {
+                                        (old.0 - view.0).abs() > 0.5 || (old.1 - view.1).abs() > 0.5
+                                    });
+                                    if changed {
+                                        page.viewport_bounds = Some(view);
+                                        page.update_activity_spy(cx);
+                                    }
+                                });
+                            });
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0()
+                })
                 // Selecting text here leaves no input focused. Take focus on
                 // press so Cmd/Ctrl+C reaches the copy below; the comment
                 // composer is a sibling and keeps its own copy.
@@ -4269,7 +4469,8 @@ mod tests {
         });
         assert_eq!(rpc.completed(), 1, "the diff waits for Code");
         page.update(cx, |page, cx| {
-            assert!(page.tab == Tab::Activity);
+            // Activity is the Summary scrolled to its conversation.
+            assert!(page.tab == Tab::Summary && page.activity_in_view);
             assert_eq!(page.comment_input.read(cx).text(), "Keep my draft");
             assert_eq!(page.detail.as_ref().unwrap().head_ref_oid, "c".repeat(40));
             for _ in 0..3 {

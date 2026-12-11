@@ -33,57 +33,6 @@ fn picker_brand(harness: HarnessId, fallback: gpui::Hsla) -> (&'static str, gpui
     (path, tint.unwrap_or(fallback))
 }
 
-/// The rail's way to set up CLIProxyAPI for Claude Code.
-pub(super) const ADD_PROXY_LABEL: &str = "Claude Code · Add CLIProxyAPI address";
-
-/// A provider mark with a small round badge on its corner, as a rail tab
-/// tells one of a provider's ways to run apart.
-fn badged_mark(mark: impl IntoElement, badge: AnyElement, theme: &Theme) -> AnyElement {
-    div()
-        .relative()
-        .size(px(16.))
-        .child(mark)
-        .child(
-            div()
-                .absolute()
-                .right(px(-5.))
-                .bottom(px(-5.))
-                .size(px(11.))
-                .rounded_full()
-                .border_1()
-                .border_color(theme.border.opacity(0.8))
-                .bg(theme.bg)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(badge),
-        )
-        .into_any_element()
-}
-
-/// CLIProxyAPI's badge: a link, the proxy between Claude Code and its models.
-fn proxy_badge(theme: &Theme) -> AnyElement {
-    crate::icons::icon(crate::icons::BROWSER_LINK)
-        .size(px(7.))
-        .text_color(theme.text)
-        .into_any_element()
-}
-
-/// A saved account's badge: the letter that tells it from the provider's
-/// other accounts.
-fn account_badge(letter: SharedString, theme: &Theme) -> AnyElement {
-    div()
-        .text_size(px(7.))
-        .line_height(px(9.))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(theme.text)
-        .child(letter)
-        .into_any_element()
-}
-
-/// A rail tab's narrowing: a provider, and one of its saved accounts.
-type RailScope = (HarnessId, Option<String>);
-
 #[derive(Clone)]
 enum Item {
     /// The starred models' section label.
@@ -126,6 +75,80 @@ pub(super) struct MenuState {
 /// The gutter the detail card keeps from the window's edge, both when
 /// choosing its side and when the card is laid out.
 const CARD_WINDOW_GUTTER: f32 = 4.;
+
+/// Account badge colors, in the order a provider's accounts are listed.
+const WAY_TINTS: [u32; 5] = [0xe9a86b, 0x7aa7ff, 0x8fcf7a, 0xc79bf2, 0xef8a8a];
+
+fn way_tint(index: usize) -> gpui::Hsla {
+    gpui::rgb(WAY_TINTS[index % WAY_TINTS.len()]).into()
+}
+
+/// Each way's badge letters: its label's first letter, or its first two
+/// where that letter alone would match another way's.
+fn way_initials(ways: &[accounts::WayChoice]) -> Vec<SharedString> {
+    let first = |label: &str| {
+        label
+            .chars()
+            .find(|c| c.is_alphanumeric())
+            .map(|c| c.to_uppercase().collect::<String>())
+            .unwrap_or_default()
+    };
+    let firsts: Vec<String> = ways.iter().map(|w| first(&w.label)).collect();
+    ways.iter()
+        .zip(&firsts)
+        .map(|(w, letter)| {
+            if firsts.iter().filter(|f| *f == letter).count() < 2 {
+                return letter.clone().into();
+            }
+            let mut chars = w.label.chars().filter(|c| c.is_alphanumeric());
+            let one = chars
+                .next()
+                .map(|c| c.to_uppercase().collect::<String>())
+                .unwrap_or_default();
+            let two = chars
+                .next()
+                .map(|c| c.to_lowercase().collect::<String>())
+                .unwrap_or_default();
+            format!("{one}{two}").into()
+        })
+        .collect()
+}
+
+/// A provider's mark with an account's initial on a small colored badge at
+/// its corner, ringed in the rail's color so it reads as its own shape.
+fn way_mark(
+    mark: impl IntoElement,
+    initial: SharedString,
+    color: gpui::Hsla,
+    theme: &Theme,
+) -> AnyElement {
+    div()
+        .relative()
+        .size(px(16.))
+        .child(mark)
+        .child(
+            div()
+                .absolute()
+                .right(px(-6.))
+                .bottom(px(-5.))
+                .h(px(12.))
+                .min_w(px(12.))
+                .px(px(2.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(theme.surface)
+                .bg(color)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(8.))
+                .line_height(px(10.))
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(gpui::rgb(0x141414))
+                .child(initial),
+        )
+        .into_any_element()
+}
 
 /// Whether the detail card must open on the left of a menu whose right edge
 /// sits at `menu_right` in a window `window_width` wide (both logical px, in
@@ -286,7 +309,10 @@ impl Pickers {
         let mut favorites = vec![];
         let mut rows = vec![];
         for provider in providers {
-            if self.model_scope.is_some_and(|scope| scope != provider.id) {
+            if self
+                .model_scope
+                .is_some_and(|scope| scope != accounts::family(provider.id))
+            {
                 continue;
             }
             let Some(models) = self
@@ -398,9 +424,21 @@ impl Pickers {
                     || rows[index - 1].harness != row.harness
                     || rows[index - 1].account_id != row.account_id)
             {
+                let family = accounts::family(row.harness);
+                let provider = if family != row.harness && !self.ways(family, cx).is_empty() {
+                    family
+                } else {
+                    row.harness
+                };
                 items.push(Item::Header {
-                    provider: row.harness,
-                    name: row.harness_name.clone(),
+                    provider,
+                    // CLIProxyAPI's models list under Claude Code, which
+                    // names the proxy among its ways.
+                    name: if provider == row.harness {
+                        row.harness_name.clone()
+                    } else {
+                        "Claude Code".into()
+                    },
                     first: items.is_empty(),
                 });
             }
@@ -539,14 +577,31 @@ impl Pickers {
                     .text_color(theme.text_muted)
                     .child(
                         div()
+                            .flex_none()
                             .opacity(0.8)
                             .child(crate::icons::brand_icon(path, 13., tint)),
                     )
-                    .child(div().min_w_0().truncate().child(name.clone()))
+                    .child(div().flex_1().min_w_0().truncate().child(self.way_heading(
+                        *provider,
+                        name.clone(),
+                        cx,
+                    )))
                     .into_any_element()
             }
             Item::Row { row, index } => self.reference_row(row, *index, cx),
         }
+    }
+
+    /// A provider's group heading, naming the way (account or CLIProxy)
+    /// its models are listed for when it has more than one.
+    fn way_heading(&self, family: HarnessId, name: SharedString, cx: &App) -> SharedString {
+        let Some(current) = self.current_way(family, cx) else {
+            return name;
+        };
+        self.ways(family, cx)
+            .into_iter()
+            .find(|w| w.way == current)
+            .map_or(name.clone(), |w| format!("{name} · {}", w.label).into())
     }
 
     fn reference_row(
@@ -583,6 +638,20 @@ impl Pickers {
             && self.defaults.is_favorite(row.harness, &row.model.id))
         .then(|| self.account_tag(row))
         .flatten();
+        let runs_on = if self.cloud_models_active(cx) {
+            self.cloud_model_runs_on(row.harness)
+        } else {
+            zuse_viewport::model_runs_on::harness(&String::from(row.harness), &row.model.id, None)
+        };
+        let runs_on = runs_on.map(|runs_on| {
+            ui::runs_on_badge(
+                ("model-runs-on", index),
+                gpui::svg()
+                    .path(SharedString::from(format!("icons/{}.svg", runs_on.glyph)))
+                    .text_color(theme.text_muted),
+                runs_on.tooltip,
+            )
+        });
         let item = div()
             .id(("model-row", index))
             .debug_selector(move || selector)
@@ -663,6 +732,7 @@ impl Pickers {
                         )
                     }),
             )
+            .when_some(runs_on, |el, badge| el.child(badge))
             .when(is_default, |el| {
                 el.child(
                     div()
@@ -721,6 +791,7 @@ impl Pickers {
         account: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        let scope = scope.map(accounts::family);
         self.model_scope = scope;
         self.model_account = account.filter(|_| scope.is_some());
         self.model_rail = if scope.is_none() {
@@ -730,6 +801,9 @@ impl Pickers {
         };
         if let Some(provider) = scope {
             self.ensure_models(provider, false, cx);
+            if self.current_way(provider, cx) == Some(accounts::Way::Proxy) {
+                self.ensure_models(HarnessId::ClaudeProxy, false, cx);
+            }
         } else {
             self.prefetch_models(false, cx);
         }
@@ -740,31 +814,11 @@ impl Pickers {
         cx.notify();
     }
 
-    /// A rail click narrows the list to that provider (or saved account);
-    /// clicking the highlighted tab again returns to every model.
-    fn toggle_model_scope(&mut self, scope: Option<RailScope>, cx: &mut Context<Self>) {
-        let current = self
-            .model_scope
-            .map(|harness| (harness, self.model_account.clone()));
-        match scope.filter(|scope| current.as_ref() != Some(scope)) {
-            Some((harness, account)) => self.scope_model_account(Some(harness), account, cx),
-            None => self.scope_model_menu(None, cx),
-        }
-    }
-
-    /// Whether the rail offers CLIProxyAPI's setup beside Claude Code: the
-    /// computer has none yet (one that is set up but off stays hidden).
-    fn offers_proxy_setup(&self, providers: &[HarnessDescriptor], cx: &App) -> bool {
-        !self.cloud_models_active(cx)
-            && !self.is_settings_model()
-            && self.title.is_none()
-            && !self.harness_locked(cx)
-            && providers.iter().any(|p| p.id == HarnessId::ClaudeCode)
-            && self
-                .catalog(cx)
-                .harnesses
-                .ready()
-                .is_some_and(|list| !list.iter().any(|d| d.id == HarnessId::ClaudeProxy))
+    /// A rail click narrows the list to that provider; clicking the
+    /// highlighted tab again returns to every model.
+    fn toggle_model_scope(&mut self, scope: Option<HarnessId>, cx: &mut Context<Self>) {
+        let scope = scope.filter(|scope| self.model_scope != Some(*scope));
+        self.scope_model_menu(scope, cx);
     }
 
     /// The device whose Settings → Providers holds this picker's proxy.
@@ -773,107 +827,52 @@ impl Pickers {
             .or_else(|| self.state.read(cx).local_device_id.clone())
     }
 
-    /// Claude Code's CLIProxyAPI tab before a proxy is set up: picking it
-    /// opens the one place its address is added.
-    fn add_proxy_tab(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let (path, tint) = picker_brand(HarnessId::ClaudeCode, theme.text_muted);
-        let mark = div()
-            .opacity(0.55)
-            .child(crate::icons::brand_icon(path, 16., tint));
-        let badge = div()
-            .text_size(px(9.))
-            .line_height(px(9.))
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .text_color(theme.text)
-            .child("+")
-            .into_any_element();
-        let label: SharedString = ADD_PROXY_LABEL.into();
-        let open = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            let device = this.proxy_device(cx);
-            this.close(cx);
-            if let Some(device) = device {
-                window.dispatch_action(Box::new(crate::shell::OpenProxySettings(device)), cx);
-            }
-        };
-        ui::provider_tab(
-            "model-tab-add-proxy",
-            label.clone(),
-            false,
-            false,
-            Some(badged_mark(mark, badge, theme)),
-        )
-        .debug_selector(|| "model-tab-add-proxy".into())
-        .cursor_pointer()
-        .tip(label)
-        .on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
-            if matches!(e.keystroke.key.as_str(), "enter" | "space") {
-                cx.stop_propagation();
-                open(this, window, cx);
-            }
-        }))
-        .on_click(cx.listener(move |this, _, window, cx| open(this, window, cx)))
-        .into_any_element()
-    }
-
     fn rail_tab(
         &self,
         id: impl Into<gpui::ElementId>,
         label: SharedString,
         active: bool,
         glyph: Option<AnyElement>,
-        scope: Option<RailScope>,
+        scope: Option<HarnessId>,
+        way: Option<accounts::Way>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let edit_key = scope
-            .as_ref()
-            .filter(|(h, id)| id.is_some() || *h == HarnessId::ClaudeProxy)
-            .map(|(h, id)| accounts::label_key(*h, id.as_deref()));
-        let key_edit = edit_key.clone();
-        let on_key = scope.clone();
-        let on_click = scope.clone();
         // The shared provider tab: "All" as text, providers as their marks.
         let selector = format!("model-tab {label}");
-        let mut tab = ui::provider_tab(id, label.clone(), active, false, glyph)
+        let key_way = way.clone();
+        ui::provider_tab(id, label.clone(), active, false, glyph)
             .debug_selector(move || selector)
             .cursor_pointer()
             .tip(label)
-            .on_mouse_down(
-                gpui::MouseButton::Right,
-                cx.listener(move |this, _, window, cx| {
-                    if let Some(key) = &key_edit {
-                        this.edit_account_label(key.clone(), window, cx);
-                        cx.stop_propagation();
-                    }
-                }),
-            )
-            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
-                if e.keystroke.key == "f2" {
-                    if let Some(key) = &edit_key {
-                        this.edit_account_label(key.clone(), window, cx);
-                        cx.stop_propagation();
-                    }
-                    return;
-                }
+            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
                 if matches!(e.keystroke.key.as_str(), "enter" | "space") {
                     cx.stop_propagation();
-                    this.toggle_model_scope(on_key.clone(), cx);
+                    this.pick_rail_tab(scope, key_way.clone(), cx);
                 }
             }))
-            .on_click(
-                cx.listener(move |this, _, _, cx| this.toggle_model_scope(on_click.clone(), cx)),
-            );
-        if let Some((key, _, left)) = &self.accounts.editing
-            && scope
-                .as_ref()
-                .is_some_and(|(h, id)| accounts::label_key(*h, id.as_deref()) == *key)
-        {
-            tab = tab.child(popover::nested_menu(
-                "account-label-editor",
-                self.account_label_editor(cx),
-                *left,
-            ));
+            .on_click(cx.listener(move |this, _, _, cx| this.pick_rail_tab(scope, way.clone(), cx)))
+            .into_any_element()
+    }
+
+    /// A rail click. A provider tab narrows the list to that provider; an
+    /// account's tab narrows it to the provider as that account runs it.
+    /// Clicking the highlighted tab again returns to every model.
+    fn pick_rail_tab(
+        &mut self,
+        scope: Option<HarnessId>,
+        way: Option<accounts::Way>,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(family), Some(way)) = (scope, way) else {
+            self.toggle_model_scope(scope, cx);
+            return;
+        };
+        if self.model_scope == Some(family) && self.current_way(family, cx) == Some(way.clone()) {
+            self.scope_model_menu(None, cx);
+        } else {
+            self.show_way(family, way, cx);
+            self.scope_model_menu(Some(family), cx);
         }
-        tab.into_any_element()
     }
 
     pub(super) fn render_reference_menu(
@@ -889,7 +888,12 @@ impl Pickers {
         let proxy_down = (!matches!(self.catalog(cx).harnesses, Loadable::Error(_)))
             .then(|| {
                 self.proxy_down_note(
-                    self.model_scope.or_else(|| self.selection(cx).harness),
+                    // The proxy's trouble shows where its models would list.
+                    (self.model_scope.is_none_or(|s| s == HarnessId::ClaudeCode)
+                        && self.current_way(HarnessId::ClaudeCode, cx)
+                            == Some(accounts::Way::Proxy))
+                    .then_some(HarnessId::ClaudeProxy)
+                    .or(self.model_scope),
                     &theme,
                     window,
                     cx,
@@ -943,65 +947,67 @@ impl Pickers {
                     self.model_scope.is_none(),
                     None,
                     None,
+                    None,
                     cx,
                 ));
-            let add_proxy = self.offers_proxy_setup(&providers, cx);
+            // One tab per provider, and one per account where a provider
+            // has several (its saved accounts, CLIProxyAPI): the provider's
+            // mark with the account's initial on a colored badge.
+            let claude = providers.iter().any(|p| p.id == HarnessId::ClaudeCode);
             for (index, p) in providers.iter().enumerate() {
-                let (path, tint) = picker_brand(p.id, theme.text_muted);
-                let mark = crate::icons::brand_icon(path, 16., tint);
-                let scoped = self.model_scope == Some(p.id);
-                // A provider with several saved accounts gets a tab per
-                // account: its mark, badged with the account's letter.
-                let saved = self.account_choices(p.id, cx);
-                if saved.is_empty() {
-                    // CLIProxyAPI sits with Claude Code's tabs: Claude's mark,
-                    // badged as the proxy.
-                    let glyph = if p.id == HarnessId::ClaudeProxy {
-                        badged_mark(
-                            mark,
-                            self.accounts
-                                .labels
-                                .get("cliproxyapi")
-                                .map(|label| account_badge(label.clone().into(), &theme))
-                                .unwrap_or_else(|| proxy_badge(&theme)),
-                            &theme,
-                        )
-                    } else {
-                        mark.into_any_element()
-                    };
+                if p.id == HarnessId::ClaudeProxy && claude {
+                    continue;
+                }
+                let family = accounts::family(p.id);
+                let name: SharedString = if family == p.id {
+                    p.name.clone().into()
+                } else {
+                    "Claude Code".into()
+                };
+                let ways = self.ways(family, cx);
+                if ways.is_empty() {
+                    let (path, tint) = picker_brand(p.id, theme.text_muted);
                     rail = rail.child(self.rail_tab(
                         ("harness-tab", index),
-                        p.name.clone().into(),
-                        scoped,
-                        Some(glyph),
-                        Some((p.id, None)),
+                        name,
+                        self.model_scope == Some(family),
+                        Some(crate::icons::brand_icon(path, 16., tint).into_any_element()),
+                        Some(family),
+                        None,
                         cx,
                     ));
-                } else {
-                    let tabs: Vec<_> = saved
-                        .iter()
-                        .map(|a| (a.id.clone(), accounts::tab_label(&p.name, a)))
-                        .zip(self.account_badges(&saved))
-                        .collect();
-                    for (n, ((id, label), badge)) in tabs.into_iter().enumerate() {
-                        let active = scoped && self.model_account.as_ref() == Some(&id);
-                        let glyph = badged_mark(
-                            crate::icons::brand_icon(path, 16., tint),
-                            account_badge(badge, &theme),
-                            &theme,
-                        );
-                        rail = rail.child(self.rail_tab(
-                            ("account-tab", index * 64 + n),
-                            label,
-                            active,
-                            Some(glyph),
-                            Some((p.id, Some(id))),
-                            cx,
-                        ));
-                    }
+                    continue;
                 }
-                if add_proxy && p.id == HarnessId::ClaudeCode {
-                    rail = rail.child(self.add_proxy_tab(&theme, cx));
+                let current = self.current_way(family, cx);
+                let initials = way_initials(&ways);
+                let mut tint_index = 0;
+                for (n, (choice, initial)) in ways.into_iter().zip(initials).enumerate() {
+                    let proxy = choice.way == accounts::Way::Proxy;
+                    let (path, tint) = if proxy {
+                        picker_brand(HarnessId::ClaudeProxy, theme.text_muted)
+                    } else {
+                        picker_brand(family, theme.text_muted)
+                    };
+                    let color = if proxy {
+                        theme.text_muted
+                    } else {
+                        tint_index += 1;
+                        way_tint(tint_index - 1)
+                    };
+                    let mark = crate::icons::brand_icon(
+                        path,
+                        16.,
+                        if proxy { theme.text_muted } else { tint },
+                    );
+                    rail = rail.child(self.rail_tab(
+                        ("way-tab", index * 16 + n),
+                        format!("{name} · {}", choice.label).into(),
+                        self.model_scope == Some(family) && current.as_ref() == Some(&choice.way),
+                        Some(way_mark(mark, initial, color, &theme)),
+                        Some(family),
+                        Some(choice.way),
+                        cx,
+                    ));
                 }
             }
             rail

@@ -44,6 +44,17 @@ use crate::registry::{HarnessDescriptor, HarnessRegistry};
 use crate::run_journal::RunJournal;
 use crate::{EngineError, new_id, now_ms};
 
+/// Background work the chat runtimes hold (see
+/// [`SessionsEngine::background_work`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackgroundWork {
+    /// Background subagents, tasks and shells still running, at least one
+    /// per runtime that reports any.
+    pub tasks: usize,
+    /// Epoch ms any of those runtimes last showed progress.
+    pub progress_at: i64,
+}
+
 /// One journaled event: the durable seq plus the event, as broadcast to subscribers.
 #[derive(Debug, Clone)]
 pub struct JournaledEvent {
@@ -148,6 +159,7 @@ impl Drop for VoiceCall {
 }
 
 struct RunHandle {
+    external_grant: Option<String>,
     voice: Option<zuse_providers::codex::realtime::RealtimeHandle>,
     voice_active: Arc<VoiceActivity>,
     run_id: String,
@@ -367,6 +379,7 @@ struct Inner {
     /// run config from this (chat config rows land with the workspace doc in M4).
     last_requests: Mutex<HashMap<String, RunRequest>>,
     usage_resume: Mutex<usage_resume::Store>,
+    usage_resume_connection: OnceLock<UsageResumeConnection>,
     usage_scheduler_started: std::sync::atomic::AtomicBool,
     /// Harness-native session ids per chat (resume continuity across turns) —
     /// the live-process cache over the durable copy on the workspace chat row
@@ -388,9 +401,11 @@ struct Inner {
     /// for the Changes pane's "Latest turn" scope. Absent in bare tests.
     turn_listener: OnceLock<TurnListener>,
     provider_context: OnceLock<ProviderContext>,
+    execution_admission: OnceLock<ExecutionAdmission>,
     execution_observer: OnceLock<crate::execution_progress::Observer>,
     turn_stall_fallback: OnceLock<std::time::Duration>,
     zappers: OnceLock<crate::zappers::Zappers>,
+    mcp_access: OnceLock<crate::rpc::mcp_access::Access>,
     /// Text to put before a chat's next prompt (outside activity kept as
     /// context by [`crate::ChatRuntime::deliver`]); taken once it is handed
     /// to a run.
@@ -432,7 +447,21 @@ pub type TurnListener =
 
 /// Host context applied only to provider delivery, after the original user
 /// message is persisted. It must not mutate transcript or retry identities.
+pub type ExecutionAdmission = Arc<
+    dyn Fn(HarnessId) -> futures::future::BoxFuture<'static, Result<CancellationToken, EngineError>>
+        + Send
+        + Sync,
+>;
 pub type ProviderContext = Arc<dyn Fn(&mut RunRequest) -> Result<(), EngineError> + Send + Sync>;
+pub type UsageResumeConnection = Arc<
+    dyn Fn(
+            HarnessId,
+            Option<(String, String)>,
+        )
+            -> futures::future::BoxFuture<'static, Result<Option<(String, i64)>, EngineError>>
+        + Send
+        + Sync,
+>;
 
 // Permission matching retains its exact host-only ToolApproval. Only the new
 // display projection is masked before it can enter transcripts or viewer RPCs.
@@ -584,6 +613,7 @@ impl SessionsEngine {
                 cancelled_sends: Mutex::new(HashMap::new()),
                 ipc_port: std::sync::atomic::AtomicU16::new(0),
                 usage_resume: Mutex::new(usage_resume::Store::open(journal.usage_resume_path())),
+                usage_resume_connection: OnceLock::new(),
                 usage_scheduler_started: std::sync::atomic::AtomicBool::new(false),
                 journal,
                 continuing_turns: Mutex::new(Default::default()),
@@ -603,9 +633,11 @@ impl SessionsEngine {
                 scratch_root: OnceLock::new(),
                 turn_listener: OnceLock::new(),
                 provider_context: OnceLock::new(),
+                execution_admission: OnceLock::new(),
                 execution_observer: OnceLock::new(),
                 turn_stall_fallback: OnceLock::new(),
                 zappers: OnceLock::new(),
+                mcp_access: OnceLock::new(),
                 prompt_context: OnceLock::new(),
                 cloud_computers: std::sync::atomic::AtomicBool::new(false),
                 machine_setup: std::sync::atomic::AtomicBool::new(false),
@@ -620,6 +652,23 @@ impl SessionsEngine {
 
     pub fn set_zappers(&self, zappers: crate::zappers::Zappers) {
         let _ = self.inner.zappers.set(zappers);
+        // The control port may be bound before the Zapper store opens:
+        // publish discovery now, or `control.json` is never written.
+        let port = self
+            .inner
+            .ipc_port
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if port != 0 {
+            if let Some(zappers) = self.inner.zappers.get() {
+                if let Err(error) = zappers.publish_discovery(port) {
+                    tracing::warn!(%error, "control discovery publication failed");
+                }
+            }
+        }
+    }
+
+    pub(crate) fn set_mcp_access(&self, access: crate::rpc::mcp_access::Access) {
+        let _ = self.inner.mcp_access.set(access.without_tools());
     }
 
     pub(crate) fn set_prompt_context(&self, context: PromptContext) {
@@ -718,6 +767,86 @@ impl SessionsEngine {
         let _ = self.inner.turn_listener.set(listener);
     }
 
+    pub fn set_execution_admission(
+        &self,
+        admission: ExecutionAdmission,
+    ) -> Result<(), EngineError> {
+        self.inner
+            .execution_admission
+            .set(admission)
+            .map_err(|_| EngineError::Other("execution_admission_already_configured".into()))
+    }
+    pub(crate) fn monitor_workspace_authority(
+        &self,
+        authority: Arc<crate::workspace_authority::WorkspaceAuthority>,
+    ) {
+        let weak = Arc::downgrade(&self.inner);
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        runtime.spawn(async move {
+            loop {
+                tokio::time::sleep(crate::workspace_authority::POLL).await;
+                let Some(inner) = weak.upgrade() else {
+                    break;
+                };
+                let engine = Self { inner };
+                // Retained idle harnesses still hold live credentials and may
+                // own background tasks. Renew while a runtime exists, not only
+                // while its foreground turn is marked Working.
+                if lock(&engine.inner.runs).is_empty() {
+                    continue;
+                }
+                if authority.refresh().await.is_err() && authority.cancelled() {
+                    let chats = engine
+                        .watch_sessions()
+                        .borrow()
+                        .iter()
+                        .map(|session| session.chat_id.clone())
+                        .collect::<Vec<_>>();
+                    for chat in chats {
+                        let _ = engine.terminate(&chat).await;
+                    }
+                }
+            }
+        });
+    }
+    pub fn stop_on_account_change(
+        &self,
+        mut account: watch::Receiver<crate::account::AccountStatus>,
+    ) {
+        let weak = Arc::downgrade(&self.inner);
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        runtime.spawn(async move {
+            let mut owner = account.borrow().user.as_ref().map(|user| user.id.clone());
+            while account.changed().await.is_ok() {
+                let current = account
+                    .borrow_and_update()
+                    .user
+                    .as_ref()
+                    .map(|user| user.id.clone());
+                if current == owner {
+                    continue;
+                }
+                owner = current;
+                let Some(inner) = weak.upgrade() else {
+                    break;
+                };
+                let engine = Self { inner };
+                let chats = engine
+                    .watch_sessions()
+                    .borrow()
+                    .iter()
+                    .map(|session| session.chat_id.clone())
+                    .collect::<Vec<_>>();
+                for chat in chats {
+                    let _ = engine.terminate(&chat).await;
+                }
+            }
+        });
+    }
     pub fn set_provider_context(&self, context: ProviderContext) -> Result<(), EngineError> {
         self.inner
             .provider_context
@@ -873,6 +1002,47 @@ impl SessionsEngine {
                 ));
             }
         }
+        // One chat, one active location: a chat that moved away is inactive.
+        if let Some(moved) = self.chat_move(chat_id) {
+            return Err(EngineError::Other(moved_away(&moved)));
+        }
+        Ok(())
+    }
+
+    /// Where `chat_id` moved, while it is inactive here.
+    pub fn chat_move(&self, chat_id: &str) -> Option<zuse_protocol::handoff::LocalMove> {
+        let path = self.inner.chat_move_path(chat_id)?;
+        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    }
+
+    /// Record (or with `None` clear) that `chat_id` moved to another
+    /// computer. Kept on disk, so the chat stays inactive across restarts.
+    pub fn set_chat_move(
+        &self,
+        chat_id: &str,
+        moved: Option<&zuse_protocol::handoff::LocalMove>,
+    ) -> Result<(), EngineError> {
+        let path = self
+            .inner
+            .chat_move_path(chat_id)
+            .ok_or_else(|| EngineError::Other("Chat moves are unavailable".into()))?;
+        match moved {
+            Some(moved) => {
+                std::fs::create_dir_all(path.parent().unwrap_or(&path))?;
+                let temporary = path.with_extension("tmp");
+                std::fs::write(
+                    &temporary,
+                    serde_json::to_vec(moved).map_err(|e| EngineError::Other(e.to_string()))?,
+                )?;
+                std::fs::rename(temporary, path)?;
+            }
+            None => match std::fs::remove_file(&path) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(error.into());
+                }
+                _ => {}
+            },
+        }
         Ok(())
     }
 
@@ -935,6 +1105,25 @@ impl SessionsEngine {
         lock(&self.inner.runs)
             .get(chat_id)
             .is_some_and(|h| h.turn.background_live())
+    }
+
+    /// The background work every live runtime holds beside its turns, with
+    /// when any of those runtimes last showed progress. `None` when no
+    /// runtime holds background work.
+    pub fn background_work(&self) -> Option<BackgroundWork> {
+        let runs = lock(&self.inner.runs);
+        let mut out: Option<BackgroundWork> = None;
+        for handle in runs.values().filter(|h| h.turn.background_live()) {
+            let work = out.get_or_insert(BackgroundWork {
+                tasks: 0,
+                progress_at: 0,
+            });
+            work.tasks = work
+                .tasks
+                .saturating_add(handle.turn.background_count().max(1));
+            work.progress_at = work.progress_at.max(handle.turn.activity_at());
+        }
+        out
     }
 
     /// Any run currently working or blocked on input — the auto-updater's
@@ -1015,6 +1204,19 @@ impl SessionsEngine {
     /// The last request dispatched for a chat (steer→new-turn fallback).
     pub fn last_request(&self, chat_id: &str) -> Option<RunRequest> {
         lock(&self.inner.last_requests).get(chat_id).cloned()
+    }
+
+    pub(crate) fn external_run_posture(
+        &self,
+        chat_id: &str,
+    ) -> Option<(String, zuse_protocol::SandboxLevel, bool)> {
+        let runs = lock(&self.inner.runs);
+        let run = runs.get(chat_id)?;
+        Some((
+            run.external_grant.clone()?,
+            run.runtime_config.request.sandbox,
+            run.runtime_config.request.auto_approve,
+        ))
     }
 
     /// Bounded journal tail reads for persisted automation run cursors.
@@ -1192,6 +1394,22 @@ impl SessionsEngine {
         idle: bool,
         turn_protection: Option<Arc<str>>,
     ) -> Result<String, EngineError> {
+        let account_lifetime = if let Some(admission) = self.inner.execution_admission.get() {
+            match admission(harness_id).await {
+                Ok(lifetime) => lifetime,
+                Err(error) => return Err(self.refuse_turn(chat_id, harness_id, idle, error)),
+            }
+        } else {
+            CancellationToken::new()
+        };
+        if account_lifetime.is_cancelled() {
+            return Err(self.refuse_turn(
+                chat_id,
+                harness_id,
+                idle,
+                EngineError::Other("Your account changed during execution admission.".into()),
+            ));
+        }
         if !self.agent_preparation_ready() {
             return Err(EngineError::Other("runtime_preparation_pending".into()));
         }
@@ -1205,6 +1423,7 @@ impl SessionsEngine {
                 startup_retry,
                 idle,
                 turn_protection,
+                account_lifetime,
             ))
             .await;
         // A Zapper turn that never started was never seen: its next turn
@@ -1218,6 +1437,64 @@ impl SessionsEngine {
         dispatched
     }
 
+    /// Execution admission refused this turn before anything reached the
+    /// agent. Without a record the user's message would sit in the transcript
+    /// unanswered, so the turn ends the way a run that failed to start does:
+    /// an error entry with the reason and an errored session.
+    fn refuse_turn(
+        &self,
+        chat_id: &str,
+        harness_id: HarnessId,
+        idle: bool,
+        error: EngineError,
+    ) -> EngineError {
+        let message = error.to_string();
+        tracing::warn!(chat = %chat_id, harness = ?harness_id, error = %message, "execution admission refused the turn");
+        if idle {
+            // A background warm start has no turn to fail.
+            return EngineError::ExecutionRefused(message);
+        }
+        match self.doc_handle(chat_id) {
+            Ok(handle) => {
+                let parts = [MessagePart::Error {
+                    id: "e0".into(),
+                    message: message.clone(),
+                }];
+                if let Err(err) = finish_segment(
+                    handle.doc(),
+                    None,
+                    &new_id(),
+                    &self.inner.device_id,
+                    now_ms(),
+                    &parts,
+                    MessageStatus::Complete,
+                ) {
+                    tracing::warn!(chat = %chat_id, error = %err, "refused turn entry failed");
+                }
+            }
+            Err(err) => {
+                tracing::warn!(chat = %chat_id, error = %err, "refused turn entry unavailable");
+            }
+        }
+        self.inner.publish(
+            chat_id,
+            &AgentEvent::Error {
+                message: message.clone(),
+            },
+        );
+        self.inner.publish(
+            chat_id,
+            &AgentEvent::Done {
+                status: DoneStatus::Errored,
+                result: None,
+                error: Some(message.clone()),
+                session_id: None,
+            },
+        );
+        self.set_status(chat_id, SessionStatus::Errored, false);
+        EngineError::ExecutionRefused(message)
+    }
+
     async fn dispatch_admitted(
         &self,
         chat_id: &str,
@@ -1227,6 +1504,7 @@ impl SessionsEngine {
         startup_retry: bool,
         idle: bool,
         turn_protection: Option<Arc<str>>,
+        account_lifetime: CancellationToken,
     ) -> Result<String, EngineError> {
         let admission = self.chat_admission(chat_id).await;
         self.require_unarchived(chat_id)?;
@@ -1293,6 +1571,19 @@ impl SessionsEngine {
         let scratch_root = self.chat_scratch_root();
         request.cwd = crate::repos::resolve_chat_cwd(&request.cwd, &scratch_root)
             .map_err(EngineError::Other)?;
+        if let Some(access) = self.inner.mcp_access.get() {
+            access
+                .check_run(
+                    chat_id,
+                    &request,
+                    self.inner
+                        .doc_host()
+                        .and_then(|host| host.workspace_host())
+                        .as_ref(),
+                    &self.inner.device_id,
+                )
+                .map_err(|error| EngineError::Other(error.to_string()))?;
+        }
         if let Some(stamp) = self.inner.request_stamp.get() {
             stamp(chat_id, harness_id, &mut request);
         }
@@ -1604,7 +1895,7 @@ impl SessionsEngine {
                 rx
             })
         };
-        let interrupt_token = CancellationToken::new();
+        let interrupt_token = account_lifetime.child_token();
         let turn = TurnControl::default();
         // Mirror the runtime's background tasks onto the chat's session row
         // until the runtime (and its control) goes away.
@@ -1647,6 +1938,11 @@ impl SessionsEngine {
         lock(&self.inner.runs).insert(
             chat_id.to_string(),
             RunHandle {
+                external_grant: self
+                    .inner
+                    .mcp_access
+                    .get()
+                    .and_then(|access| access.bound_grant(chat_id).ok().flatten()),
                 voice: (harness_id == HarnessId::Codex).then_some(voice_handle),
                 voice_active: voice_active.clone(),
                 run_id: run_id.clone(),
@@ -3059,6 +3355,12 @@ impl Inner {
             ]
             .into_iter()
             .chain(
+                self.mcp_access
+                    .get()
+                    .and_then(|access| access.session_token(chat_id))
+                    .map(|token| ("ZUSE_EXTERNAL_MCP_TOKEN".to_owned(), token)),
+            )
+            .chain(
                 self.cloud_computers
                     .load(std::sync::atomic::Ordering::Acquire)
                     .then(|| ("ZUSE_CLOUD_COMPUTERS".to_owned(), "1".to_owned())),
@@ -3305,6 +3607,9 @@ impl Inner {
         let mut runs = lock(&self.runs);
         if runs.get(chat_id).is_some_and(|h| h.run_id == run_id) {
             runs.remove(chat_id);
+            if let Some(access) = self.mcp_access.get() {
+                access.retire_session(chat_id);
+            }
         }
         lock(&self.usage_resume).stopped_runs.remove(run_id);
     }
@@ -3376,6 +3681,15 @@ impl Inner {
         for notify in victims {
             notify.notify_one();
         }
+    }
+
+    fn chat_move_path(&self, chat_id: &str) -> Option<std::path::PathBuf> {
+        use sha2::Digest as _;
+        let root = self.scratch_root.get()?.parent()?.join("handoff-moves");
+        Some(root.join(format!(
+            "{:x}.json",
+            sha2::Sha256::digest(chat_id.as_bytes())
+        )))
     }
 
     fn handoff_note_path(&self, chat_id: &str) -> Option<std::path::PathBuf> {
@@ -3981,6 +4295,7 @@ fn render_parts(parts: &[MessagePart]) -> Vec<MessagePart> {
                 diff,
                 output_ref,
                 output_bytes,
+                computer_label,
                 diff_ref,
                 diff_stats,
                 subagent_ref,
@@ -3999,6 +4314,7 @@ fn render_parts(parts: &[MessagePart]) -> Vec<MessagePart> {
                 diff: diff.clone(),
                 output_ref: output_ref.clone(),
                 output_bytes: *output_bytes,
+                computer_label: computer_label.clone(),
                 diff_ref: diff_ref.clone(),
                 diff_stats: diff_stats.clone(),
                 subagent_ref: subagent_ref.clone(),
@@ -4805,7 +5121,12 @@ async fn drive_run(
                 }
                 Some(event) = engine_rx.recv() => event,
                 next = stream.next() => match next {
-                    Some(Ok(event)) => event,
+                    Some(Ok(event)) => {
+                        // Progress the cloud computer's background-work
+                        // report carries (see `background_work`).
+                        turn.note_activity();
+                        event
+                    }
                     // A stream error while PARKED is a post-turn child death —
                     // the turn was already finalized, so the run ends clean
                     // instead of stamping a completed session Errored.
@@ -6284,6 +6605,10 @@ async fn drive_run(
             inner: inner.clone(),
         };
         if let Some(request) = consumed_request.or_else(|| engine.last_request(&chat_id)) {
+            let connection = match inner.usage_resume_connection.get() {
+                Some(resolve) => resolve(harness_id, None).await.unwrap_or(None),
+                None => None,
+            };
             if let Err(error) = engine.record_usage_limit(
                 &chat_id,
                 &run_id,
@@ -6291,6 +6616,7 @@ async fn drive_run(
                 request,
                 Some(source_message_id.clone()),
                 usage_resets_at.filter(|_| !usage_reset_unknown),
+                connection,
             ) {
                 tracing::warn!(%chat_id, %error, "could not save usage-limit continuation");
             }
@@ -6560,6 +6886,33 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn account_execution_admission_refuses_before_any_harness_effect() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = SessionsEngine::new(
+            "device".into(),
+            Arc::new(RunJournal::open(dir.path()).unwrap()),
+            Arc::new(HarnessRegistry::new()),
+        );
+        sessions
+            .set_execution_admission(Arc::new(|_| {
+                Box::pin(async { Err(EngineError::Other("account ownership changed".into())) })
+            }))
+            .unwrap();
+        let error = sessions
+            .dispatch("chat", HarnessId::Mock, request(), None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, EngineError::ExecutionRefused(why) if why.contains("account ownership changed"))
+        );
+        assert!(!sessions.any_active());
+        // No agent ran; the refused turn ends errored instead of silently.
+        assert_eq!(
+            sessions.session_status("chat").map(|s| s.status),
+            Some(SessionStatus::Errored)
+        );
+    }
     #[tokio::test]
     async fn steering_waits_for_stop_settlement_even_after_reserving_mailbox_capacity() {
         let registry = Arc::new(HarnessRegistry::new());
@@ -7382,5 +7735,20 @@ mod slack_tests {
         assert_eq!(results["slack-user"]["text"], "Fixed the test.");
         assert_eq!(results["slack-user"]["status"], "completed");
         assert!(!results.to_string().contains("Private reasoning"));
+    }
+}
+
+/// Why a chat that moved away runs nothing here.
+pub fn moved_away(moved: &zuse_protocol::handoff::LocalMove) -> String {
+    if moved.moving {
+        format!(
+            "This chat is moving to {}. Wait for the handoff to finish.",
+            moved.destination_name
+        )
+    } else {
+        format!(
+            "This chat moved to {}. Move it back to continue here.",
+            moved.destination_name
+        )
     }
 }

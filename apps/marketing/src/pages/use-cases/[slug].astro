@@ -1,0 +1,12 @@
+---
+import FeaturePage from "@/components/pages/FeaturePage.astro";
+import { USE_CASE_PAGES } from "@/lib/pages";
+
+export function getStaticPaths() {
+	return USE_CASE_PAGES.map((page) => ({ params: { slug: page.slug }, props: { page } }));
+}
+
+const { page } = Astro.props;
+---
+
+<FeaturePage section="use-cases" page={page} />

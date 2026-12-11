@@ -34,6 +34,19 @@ fn mutation_allowed(source: &ChatConfig, target: &ChatConfig) -> Result<(), ApiE
     }
     Ok(())
 }
+
+/// The runtime credential identifies the computer. A team operation also
+/// needs the member from the current execution receipt.
+pub(super) async fn orchestration_sender(
+    conn: &mut sqlx::PgConnection,
+    workspace: &str,
+    session: &str,
+) -> Result<String, ApiError> {
+    super::chat_sender(conn, workspace, session)
+        .await?
+        .ok_or_else(|| ApiError::forbidden("cloud_orchestration_source_actor_unavailable"))
+}
+
 impl RuntimeControl {
     pub(crate) async fn orchestration_authorize(
         &self,
@@ -58,17 +71,19 @@ impl RuntimeControl {
             return Err(ApiError::forbidden("cloud_orchestration_source_invalid"));
         }
         let owner = required(&source, "account_id")?;
-        let actor = source["request_config"]["rustActorId"]
-            .as_str()
-            .unwrap_or(owner);
+        let actor = if owner.starts_with("organization:") {
+            orchestration_sender(&mut *self.pool.acquire().await?, id, chat).await?
+        } else {
+            owner.to_owned()
+        };
         let source_access = self
-            .scope_access(id, Some(actor), request.is_mutation())
+            .scope_access(id, Some(&actor), request.is_mutation())
             .await?;
         let access = source_access
             .map(|(access, _)| access)
             .unwrap_or_else(|| Access {
                 actor: crate::auth::Principal {
-                    account_id: actor.to_owned(),
+                    account_id: actor.clone(),
                 },
                 scope: Scope::Personal,
                 owner_id: owner.to_owned(),
@@ -79,7 +94,7 @@ impl RuntimeControl {
         target_owner(&source, &target)?;
         // Organization targets must recheck the originating actor against their own policy.
         let target_access = self
-            .scope_access(&request.workspace_id, Some(actor), request.is_mutation())
+            .scope_access(&request.workspace_id, Some(&actor), request.is_mutation())
             .await?;
         let access = target_access.map(|(access, _)| access).unwrap_or(access);
         access.workspace_permission(owner, &target["request_config"])?;
@@ -210,18 +225,22 @@ impl RuntimeControl {
             (source, target)
         };
         mailbox::runtime_auth(&source, credential, chrono::Utc::now().timestamp_millis())?;
+        if matches!(access.scope, Scope::Organization { .. })
+            && orchestration_sender(&mut *tx, source_id, chat).await? != access.actor.account_id
+        {
+            return Err(ApiError::conflict("cloud_orchestration_source_changed"));
+        }
         target_owner(&source, &source)?;
         target_owner(&source, &target)?;
-        if source["request_config"]["sharingPolicy"]
-            != source_snapshot["request_config"]["sharingPolicy"]
+        if !crate::access::WorkspaceChat::from_row(&source_snapshot)?.same_revision(&source)?
             || source["request_config"]["rustActorId"]
                 != source_snapshot["request_config"]["rustActorId"]
             || source_fresh
                 .as_ref()
-                .is_some_and(|(_, policy)| source["request_config"]["sharingPolicy"] != *policy)
+                .is_some_and(|(_, policy)| !policy.matches(&source))
             || target_fresh
                 .as_ref()
-                .is_some_and(|(_, policy)| target["request_config"]["sharingPolicy"] != *policy)
+                .is_some_and(|(_, policy)| !policy.matches(&target))
         {
             return Err(ApiError::conflict("workspace_sharing_changed"));
         }
@@ -308,7 +327,7 @@ impl RuntimeControl {
                 .await
             {
                 Ok(Some((fresh, policy))) => {
-                    row["request_config"]["sharingPolicy"] == policy
+                    policy.matches(&row)
                         && fresh
                             .workspace_permission(&access.owner_id, &row["request_config"])
                             .is_ok()

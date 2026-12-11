@@ -167,7 +167,7 @@ async fn entitled_policy_gates_machine_image_builds_on_entitlement_and_capacity(
     assert_eq!(body["error"], "cloud_entitlement_required");
     assert_eq!(queued().await, 0);
     // Paid, but no billing period yet.
-    sqlx::query("INSERT INTO api_entitlements VALUES('ent-carol','user-carol','cloud-workspace','cloud-workspace-standard-v1','stripe','sub-carol','active',9999999999999,NULL,1,1)")
+    sqlx::query("INSERT INTO api_entitlements VALUES('ent-carol','user-carol','cloud-workspace','cloud-starter-v1','stripe','sub-carol','active',9999999999999,NULL,1,1)")
         .execute(&pool)
         .await
         .unwrap();

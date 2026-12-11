@@ -533,17 +533,24 @@ impl AppState {
             .filter(|_| self.cloud_catalog(cx).is_some_and(|c| c.workspaces_loaded))
     }
 
-    /// Of the computers in this catalog's scope, the one that lists its
-    /// chats: the first to have fed it.
+    /// Of the states in this catalog's scope, the one that lists its chats:
+    /// this computer's when it reads the catalog, else the first to have fed
+    /// it (a cloud window opened on its own).
     pub(crate) fn cloud_catalog_lister(&self, cx: &App) -> Option<gpui::EntityId> {
         let scope = self.cloud_sidebar_catalog_scope(cx)?;
-        read_catalogs(cx)?
+        let readers: Vec<_> = read_catalogs(cx)?
             .catalog(&scope)?
             .readers
             .iter()
             .filter_map(|reader| reader.upgrade())
-            .find(|reader| reader.read(cx).cloud_sidebar_identity().as_ref() == Some(&scope))
+            .filter(|reader| reader.read(cx).cloud_sidebar_identity().as_ref() == Some(&scope))
             .map(|reader| reader.entity_id())
+            .collect();
+        readers
+            .iter()
+            .copied()
+            .find(|reader| crate::computers::is_this_computer(*reader, cx))
+            .or_else(|| readers.first().copied())
     }
 
     pub(crate) fn cloud_sidebar_identity(&self) -> Option<CloudSidebarScope> {

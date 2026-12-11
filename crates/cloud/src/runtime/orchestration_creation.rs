@@ -10,7 +10,7 @@ pub(super) struct SourceFence<'a> {
     pub config: &'a ChatConfig,
     pub credential: &'a str,
     pub policy: &'a task_commands::Policy,
-    pub sharing_policy: Option<Value>,
+    pub sharing_policy: Option<crate::access::ChatRevision>,
 }
 
 fn inherited_request(
@@ -128,14 +128,20 @@ impl RuntimeControl {
             chrono::Utc::now().timestamp_millis(),
         )?;
         self.authorize_task_command_row(&source, access, true)?;
-        if source["request_config"]["sharingPolicy"]
-            != fence.snapshot["request_config"]["sharingPolicy"]
+        if matches!(access.scope, crate::access::Scope::Organization { .. })
+            && super::cloud_orchestration::orchestration_sender(&mut **tx, id, fence.session)
+                .await?
+                != access.actor.account_id
+        {
+            return Err(ApiError::conflict("cloud_orchestration_source_changed"));
+        }
+        if !crate::access::WorkspaceChat::from_row(&fence.snapshot)?.same_revision(&source)?
             || source["request_config"]["rustActorId"]
                 != fence.snapshot["request_config"]["rustActorId"]
             || fence
                 .sharing_policy
                 .as_ref()
-                .is_some_and(|policy| source["request_config"]["sharingPolicy"] != *policy)
+                .is_some_and(|policy| !policy.matches(&source))
         {
             return Err(ApiError::conflict("workspace_sharing_changed"));
         }

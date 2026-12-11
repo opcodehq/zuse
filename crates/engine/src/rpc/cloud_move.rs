@@ -49,7 +49,7 @@ pub(crate) fn moved_chat_id(handoff: &str) -> String {
     format!("moved-{}", &digest[..24])
 }
 
-fn progress_stream(
+pub(super) fn progress_stream(
     receiver: tokio::sync::watch::Receiver<MoveProgress>,
 ) -> futures::stream::BoxStream<'static, serde_json::Value> {
     futures::stream::unfold(
@@ -74,11 +74,14 @@ pub(crate) const CONTINUE_PROMPT: &str = "Continue the task that was interrupted
 
 /// The queue a moved chat starts with, and whether it stays paused. A turn
 /// the move stopped continues first (the "what moved" note leads its
-/// prompt), then the messages queued on the source, in order. Without an
+/// prompt), then the messages queued on the source, in order, then the
+/// messages still queued on the server (`carried`, in order). Without an
 /// interrupted turn nothing starts on its own: carried messages keep the
-/// source's pause.
+/// source's pause (either queue's).
 pub(crate) fn moved_queue(
     conversation: &serde_json::Value,
+    carried: Vec<zuse_doc::QueuedMessage>,
+    carried_paused: bool,
     chat_id: &str,
     device: &str,
 ) -> (Vec<zuse_doc::QueuedMessage>, bool) {
@@ -103,8 +106,22 @@ pub(crate) fn moved_queue(
         }
         rows.push(message);
     }
-    let paused = !interrupted && conversation["queuePaused"] == true;
+    rows.extend(carried);
+    let paused = !interrupted && (conversation["queuePaused"] == true || carried_paused);
     (rows, paused)
+}
+
+/// The text a carried message queues with here. A message of files only
+/// names them, as queued rows always have text.
+fn carried_text(message: &api::CarriedMessage, names: &[String]) -> String {
+    if !message.text.trim().is_empty() {
+        return message.text.clone();
+    }
+    names
+        .iter()
+        .map(|name| format!("[Attachment: {name}]"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 impl EngineRpc {
@@ -242,6 +259,7 @@ impl EngineRpc {
                 destination_device_id: device.clone(),
                 destination_name: request.destination_name.clone(),
                 idempotency_key: request.request_id.clone(),
+                capabilities: vec![api::CARRY_QUEUE_CAPABILITY.into()],
             })
             .await?;
         anyhow::ensure!(
@@ -325,6 +343,14 @@ impl EngineRpc {
             let _ = std::fs::remove_file(&file);
             return Err(error);
         }
+        // Before anything lands here: a file that can't be read fails the
+        // handoff, which puts the messages back in the server's queue.
+        let carried = self
+            .carried_rows(server, &id, &claimed.carried, &device)
+            .await
+            .inspect_err(|_| {
+                let _ = std::fs::remove_file(&file);
+            })?;
         let restoring = Instant::now();
         let (repository, url) = server.repository().await?;
         let clones: Vec<PathBuf> = self
@@ -377,6 +403,7 @@ impl EngineRpc {
                 &repository,
                 &clones,
                 destination,
+                &request.destination_name,
             )
             .await?;
         let note = transfer::what_moved(
@@ -386,7 +413,13 @@ impl EngineRpc {
             &request.destination_name,
         );
         self.sessions.set_handoff_note(&chat_id, &note)?;
-        let (rows, paused) = moved_queue(&opened.manifest.conversation, &chat_id, &device);
+        let (rows, paused) = moved_queue(
+            &opened.manifest.conversation,
+            carried,
+            claimed.queue_paused,
+            &chat_id,
+            &device,
+        );
         if !rows.is_empty() {
             self.doc_host.queue_moved_rows(&chat_id, &rows)?;
         }
@@ -403,6 +436,7 @@ impl EngineRpc {
             size_bytes: claimed.links.size_bytes,
         };
         tracing::info!(handoff = %id, ?timings, "Cloud chat moved here");
+        self.note_moved_back(&request.workspace_id, &request.session_id, &chat_id);
         Ok(MoveProgress {
             handoff_id: Some(id),
             chat_id: Some(chat_id),
@@ -411,6 +445,65 @@ impl EngineRpc {
             timings: Some(timings),
             ..MoveProgress::at(MoveStage::Done)
         })
+    }
+
+    /// The server-queued messages a handoff carried, as queue rows here, in
+    /// order. Their files are read the way the app reads them back and kept
+    /// with this computer's uploads.
+    pub(crate) async fn carried_rows(
+        &self,
+        server: &dyn Server,
+        handoff: &str,
+        carried: &[api::CarriedMessage],
+        device: &str,
+    ) -> anyhow::Result<Vec<zuse_doc::QueuedMessage>> {
+        use base64::Engine as _;
+        let mut rows = Vec::with_capacity(carried.len());
+        for message in carried {
+            let mut paths = Vec::new();
+            let mut names = Vec::new();
+            for asset in &message.attachments {
+                let reference = crate::cloud::task_commands::asset_ref(asset)?;
+                let (_, bytes) = server.read_file(&reference).await?;
+                paths.push(self.uploads.import_cloud_asset(asset, &bytes)?);
+                names.push(asset.original_name.clone());
+            }
+            for path in &message.computer_files {
+                let (name, bytes) = server.read_file(path).await?;
+                let name = if name.trim().is_empty() {
+                    Path::new(path)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "file".into())
+                } else {
+                    name
+                };
+                let asset = zuse_protocol::cloud_assets::Asset {
+                    asset_id: format!("{handoff}:{}:{path}", message.queue_id),
+                    mime_type: zuse_protocol::cloud_assets::mime_for_name(&name)
+                        .unwrap_or("application/octet-stream")
+                        .into(),
+                    original_name: name.clone(),
+                    size_bytes: bytes.len(),
+                    sha256: base64::engine::general_purpose::URL_SAFE_NO_PAD
+                        .encode(sha2::Sha256::digest(&bytes)),
+                };
+                paths.push(self.uploads.import_cloud_asset(&asset, &bytes)?);
+                names.push(name);
+            }
+            let text = carried_text(message, &names);
+            if text.trim().is_empty() || message.message_id.is_empty() {
+                continue;
+            }
+            let mut row = zuse_doc::QueuedMessage::new(message.message_id.clone(), text, device);
+            row.attachments = paths;
+            row.hold_for_turn_end = message.hold_for_turn_end;
+            if message.queued_at > 0 {
+                row.issued_at = message.queued_at;
+            }
+            rows.push(row);
+        }
+        Ok(rows)
     }
 
     /// Make the moved transcript a chat here, in the project of the user's
@@ -427,9 +520,72 @@ impl EngineRpc {
         repository: &str,
         clones: &[PathBuf],
         destination: &Destination,
+        destination_name: &str,
     ) -> anyhow::Result<String> {
-        let manifest = &opened.manifest;
-        let conversation = &manifest.conversation;
+        let conversation = &opened.manifest.conversation;
+        let device = self.doc_host.device_id().to_owned();
+        let messages =
+            self.import_moved_transcript(chat_id, conversation, destination_name, true)?;
+
+        let spaces = self.workspace.read_spaces()?;
+        let project = spaces.iter().find(|space| {
+            space.device_id == device
+                && clones.iter().any(|c| c == Path::new(&space.path))
+                && crate::cloud::checkout_sync::repo::remote(Path::new(&space.path))
+                    .map(|remote| crate::cloud::checkout_sync::normalize(&remote))
+                    .as_deref()
+                    == Some(repository)
+        });
+        let space_id = match project {
+            Some(space) => space.id.clone(),
+            None => {
+                let path = folder.to_string_lossy().into_owned();
+                let id = format!(
+                    "handoff-project-{:x}",
+                    sha2::Sha256::digest(format!("{device}\0{path}"))
+                );
+                let name = repository.rsplit('/').next().map(str::to_owned);
+                self.workspace
+                    .create_space(&id, &device, &path, name, true)?;
+                self.repos.add(&path).await?;
+                id
+            }
+        };
+        let cwd = restored.cwd.to_string_lossy().into_owned();
+        let config: Option<ChatConfig> =
+            serde_json::from_value(conversation["config"].clone()).unwrap_or(None);
+        self.workspace.create_chat(
+            chat_id,
+            Some(&space_id),
+            Some(&device),
+            config.clone(),
+            Some(cwd.clone()),
+        )?;
+        self.finish_moved_import(
+            chat_id,
+            opened,
+            folder,
+            &cwd,
+            config.map(|c| c.harness),
+            &messages,
+            &destination.stores,
+        )
+        .await?;
+        Ok(space_id)
+    }
+
+    /// Put a moved transcript into `chat_id` here, with the full tool
+    /// results that moved saved under this chat. Messages it already has
+    /// stay as they are, so a retried import adds nothing twice.
+    /// Import the moved transcript into `chat_id`, then the seam saying
+    /// where it moved (`destination`, `back` for a device), once.
+    pub(crate) fn import_moved_transcript(
+        &self,
+        chat_id: &str,
+        conversation: &serde_json::Value,
+        destination: &str,
+        back: bool,
+    ) -> anyhow::Result<Vec<zuse_doc::SessionMessageEntry>> {
         let device = self.doc_host.device_id().to_owned();
         let mut messages: Vec<zuse_doc::SessionMessageEntry> =
             serde_json::from_value(conversation["messages"].clone())?;
@@ -475,46 +631,48 @@ impl EngineRpc {
                     handle.doc().push_message(message)?;
                 }
             }
+            // The seam: everything above ran on the computer it came from.
+            // Its own entry (system role, complete), like a fork's.
+            let seam = format!("moved:{chat_id}");
+            if !existing.contains(&seam) {
+                handle.doc().push_message(&zuse_doc::SessionMessageEntry {
+                    duration_ms: None,
+                    id: seam.clone(),
+                    role: zuse_doc::MessageRole::System,
+                    parts: vec![MessagePart::Moved {
+                        id: seam,
+                        destination: destination.to_owned(),
+                        back,
+                    }],
+                    created_at: chrono::Utc::now().timestamp_millis(),
+                    device_id: device.clone(),
+                    status: Some(zuse_doc::MessageStatus::Complete),
+                    continuation_of: None,
+                })?;
+            }
             Ok(())
         })?;
         self.doc_host.flush_chat_checked(&handle)?;
+        Ok(messages)
+    }
 
-        let spaces = self.workspace.read_spaces()?;
-        let project = spaces.iter().find(|space| {
-            space.device_id == device
-                && clones.iter().any(|c| c == Path::new(&space.path))
-                && crate::cloud::checkout_sync::repo::remote(Path::new(&space.path))
-                    .map(|remote| crate::cloud::checkout_sync::normalize(&remote))
-                    .as_deref()
-                    == Some(repository)
-        });
-        let space_id = match project {
-            Some(space) => space.id.clone(),
-            None => {
-                let path = folder.to_string_lossy().into_owned();
-                let id = format!(
-                    "handoff-project-{:x}",
-                    sha2::Sha256::digest(format!("{device}\0{path}"))
-                );
-                let name = repository.rsplit('/').next().map(str::to_owned);
-                self.workspace
-                    .create_space(&id, &device, &path, name, true)?;
-                self.repos.add(&path).await?;
-                id
-            }
-        };
-        let cwd = restored.cwd.to_string_lossy().into_owned();
-        let config: Option<ChatConfig> =
-            serde_json::from_value(conversation["config"].clone()).unwrap_or(None);
-        self.workspace.create_chat(
-            chat_id,
-            Some(&space_id),
-            Some(&device),
-            config.clone(),
-            Some(cwd.clone()),
-        )?;
-
-        // The agent CLI's own session, when the same CLI runs here.
+    /// Finish a moved chat here: its title, last message, and its agent
+    /// CLI's own session when `harness` (the chat's agent here) is the one
+    /// that wrote the moved log. Paths under the source checkout in that
+    /// log now point under `folder`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn finish_moved_import(
+        &self,
+        chat_id: &str,
+        opened: &zuse_handoff::v2::Opened,
+        folder: &Path,
+        cwd: &str,
+        harness_here: Option<HarnessId>,
+        messages: &[zuse_doc::SessionMessageEntry],
+        stores: &crate::handoff_sessions::Stores,
+    ) -> anyhow::Result<()> {
+        let manifest = &opened.manifest;
+        let conversation = &manifest.conversation;
         let mut harness_session = None;
         let moved = &conversation["harnessSession"];
         if let (Some(session), Some(file_name), Some(from)) = (
@@ -522,25 +680,19 @@ impl EngineRpc {
             moved["fileName"].as_str(),
             moved["cwd"].as_str(),
         ) && let Ok(harness) = serde_json::from_value::<HarnessId>(moved["harness"].clone())
-            && config.as_ref().is_some_and(|c| c.harness == harness)
+            && harness_here == Some(harness)
             && let Some(log) = opened.attachment(super::handoff::HARNESS_LOG)?
         {
             let root = folder.to_string_lossy();
             let to = match Path::new(from).strip_prefix(&manifest.source_root) {
                 Ok(rest) if rest.as_os_str().is_empty() => root.to_string(),
                 Ok(rest) => folder.join(rest).to_string_lossy().into_owned(),
-                Err(_) => cwd.clone(),
+                Err(_) => cwd.to_owned(),
             };
             let log = crate::handoff_sessions::rewrite(&log, &manifest.source_root, &root);
             let log = crate::handoff_sessions::rewrite(&log, from, &to);
             match crate::handoff_sessions::install(
-                &destination.stores,
-                harness,
-                session,
-                file_name,
-                &log,
-                &to,
-                &to,
+                stores, harness, session, file_name, &log, &to, &to,
             ) {
                 Ok(_) => harness_session = Some((session.to_owned(), to, harness)),
                 Err(error) => {
@@ -574,8 +726,8 @@ impl EngineRpc {
             &preview,
             updated_at,
         )?;
-        self.doc_host.stamp_source_context(chat_id, &cwd).await;
-        Ok(space_id)
+        self.doc_host.stamp_source_context(chat_id, cwd).await;
+        Ok(())
     }
 }
 
