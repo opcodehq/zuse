@@ -990,7 +990,9 @@ pub(super) fn spawn(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<()
                                 let Some(value)=value else{events=None;continue;};
                                 if !scope.accepts(&value){continue;}
                                 let data=&value["data"];
-                                let authority_denied=data["code"]=="cloud_event_access_denied"||(data["cacheRevoked"]==true && data["type"]!="reset");
+                                // Only the engine's explicit denial means access ended. A `closed` feed
+                                // (its socket ended) keeps the saved list and reconnects.
+                                let authority_denied=data["code"]=="cloud_event_access_denied";
                                 let disconnected=matches!(data["type"].as_str(),Some("error"|"closed"));
                                 if this.update(cx,|state,cx|{if !scope.matches(state){return;}if let Some(revoked)=data["revokedWorkspaceIds"].as_array(){state.update_cloud_catalog(cx,|catalogs,scope|catalogs.revoke(scope,revoked));}let error=if authority_denied{Some(RpcError::Capability("workspace_access_denied".into()))}else if disconnected{Some(RpcError::Transport("Cloud events disconnected".into()))}else{None};if let Some(error)=error{let read=state.begin_cloud_sidebar_read(cx);state.sidebar_error(Part::Projects,&error,read,cx);}cx.notify();}).is_err(){return;}
                                 if disconnected&&!authority_denied{events=None;retry=true;retry_projects=true;continue;}

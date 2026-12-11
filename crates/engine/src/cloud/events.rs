@@ -44,9 +44,12 @@ impl Scope {
         Self::current(auth).as_ref() == Some(self)
     }
 }
+/// One feed per account scope. Profiles in one process (a personal profile and
+/// a team profile) subscribe with different scopes; each keeps its own socket,
+/// so one profile subscribing never closes another's feed.
 #[derive(Default)]
 pub(super) struct Manager {
-    active: Mutex<Option<(Scope, Arc<Feed>)>>,
+    active: Mutex<Vec<(Scope, Arc<Feed>)>>,
 }
 pub(super) struct Feed {
     frames: broadcast::Sender<Value>,
@@ -83,11 +86,11 @@ impl Manager {
             .active
             .lock()
             .map_err(|_| anyhow::anyhow!("Cloud event manager unavailable."))?;
-        if let Some((current, feed)) = &*active {
-            if current == &scope && !feed.cancel.is_cancelled() {
-                return Ok(feed.clone());
-            }
-            feed.cancel.cancel();
+        // A feed ends itself (cancels) once its scope stops matching the
+        // signed-in account; forget ended feeds.
+        active.retain(|(_, feed)| !feed.cancel.is_cancelled());
+        if let Some((_, feed)) = active.iter().find(|(current, _)| current == &scope) {
+            return Ok(feed.clone());
         }
         let feed = Arc::new(Feed {
             frames: broadcast::channel(256).0,
@@ -101,14 +104,14 @@ impl Manager {
         tokio::spawn(async move {
             run(api, auth, run_scope, weak, cancel).await;
         });
-        *active = Some((scope, feed.clone()));
+        active.push((scope, feed.clone()));
         Ok(feed)
     }
 }
 impl Drop for Manager {
     fn drop(&mut self) {
         if let Ok(active) = self.active.get_mut() {
-            if let Some((_, feed)) = active {
+            for (_, feed) in active.iter() {
                 feed.cancel.cancel();
             }
         }
@@ -573,6 +576,37 @@ async fn apply_cache_effect(api: &CloudApi, effect: CacheEffect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A personal profile and a team profile run in one process and share
+    /// this manager. Opening one must not close the other's feed: a closed
+    /// feed used to wipe every cloud chat from the sidebar each time the
+    /// other profile reconnected.
+    #[tokio::test]
+    async fn personal_and_team_profiles_keep_separate_feeds() {
+        let root = tempfile::tempdir().unwrap();
+        let account = crate::account::Account::fixture_signed_in(
+            root.path(),
+            "http://127.0.0.1:1".into(),
+            "alice",
+        );
+        let identity = |account| {
+            Auth::new(crate::auth::AuthConfig::new(
+                "http://127.0.0.1:1",
+                root.path().to_path_buf(),
+            ))
+            .with_account(Some(account))
+        };
+        let personal = identity(account.clone());
+        let team = identity(account.for_workspace("org-a".into(), "member-a".into()));
+        let api = Arc::new(CloudApi::new("http://127.0.0.1:1").unwrap());
+        let manager = Manager::default();
+        let first = manager.get(api.clone(), personal.clone()).unwrap();
+        let other = manager.get(api.clone(), team.clone()).unwrap();
+        assert!(!Arc::ptr_eq(&first, &other));
+        assert!(!first.cancel.is_cancelled());
+        assert!(Arc::ptr_eq(&manager.get(api.clone(), personal).unwrap(), &first));
+        assert!(Arc::ptr_eq(&manager.get(api, team).unwrap(), &other));
+        assert!(!other.cancel.is_cancelled());
+    }
     /// The server re-verifies the socket's bearer every few seconds, so each
     /// access-token expiry ends the socket with a 401 `cacheRevoked` error.
     /// That used to wipe every saved chat, leaving nothing to paint after a
