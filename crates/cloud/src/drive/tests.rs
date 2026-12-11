@@ -951,3 +951,122 @@ async fn concurrent_folder_moves_cannot_make_a_cycle_and_upload_slots_are_atomic
     assert_eq!(starts.iter().filter(|result| result.is_ok()).count(), 64);
     f.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn legacy_deep_items_remain_readable_and_cycles_fail_closed() {
+    let f = Fixture::new().await;
+    let alice = personal("alice");
+    let drive = f.drive();
+    let root = drive
+        .create_folder(
+            &alice,
+            wire::NewFolder {
+                parent_id: None,
+                name: "legacy".into(),
+            },
+            1,
+        )
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO zuse_drive_items(owner_id,item_id,parent_id,name,kind,created_by,created_at,updated_at) SELECT 'alice','legacy-'||n,CASE WHEN n=1 THEN $1 ELSE 'legacy-'||(n-1) END,'level-'||n,'folder','alice',1,1 FROM generate_series(1,64)n")
+        .bind(&root.id).execute(&f.pool).await.unwrap();
+    let file = f.file(&alice, None, "legacy-file", b"legacy").await;
+    sqlx::query(
+        "UPDATE zuse_drive_items SET parent_id='legacy-64' WHERE owner_id='alice' AND item_id=$1",
+    )
+    .bind(&file.id)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        drive.get_bytes(&alice, &file.id, None).await.unwrap().0,
+        b"legacy"
+    );
+    assert_eq!(
+        drive.list(&alice, Some("legacy-64")).await.unwrap().len(),
+        1
+    );
+    assert!(
+        drive
+            .create_folder(
+                &alice,
+                wire::NewFolder {
+                    parent_id: Some("legacy-64".into()),
+                    name: "new-too-deep".into()
+                },
+                3
+            )
+            .await
+            .is_err()
+    );
+    drive.delete(&alice, &root.id, 4).await.unwrap();
+    let a = drive
+        .create_folder(
+            &alice,
+            wire::NewFolder {
+                parent_id: None,
+                name: "cycle".into(),
+            },
+            5,
+        )
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE zuse_drive_items SET parent_id=item_id WHERE owner_id='alice' AND item_id=$1",
+    )
+    .bind(&a.id)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    assert!(drive.list(&alice, Some(&a.id)).await.is_err());
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn commit_rechecks_expiry_after_waiting_for_tree_lock() {
+    let f = Fixture::new().await;
+    let alice = personal("alice");
+    let drive = f.drive();
+    let upload = drive
+        .start_upload(
+            &alice,
+            wire::StartUpload {
+                upload_id: "short".into(),
+                parent_id: None,
+                item_id: None,
+                name: "short".into(),
+                size_bytes: 1,
+                expected_version: None,
+            },
+            100,
+        )
+        .await
+        .unwrap();
+    f.objects.upload(&upload, b"x").await;
+    sqlx::query("UPDATE zuse_drive_uploads SET expires_at=120 WHERE owner_id='alice'")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let mut blocker = f.pool.begin().await.unwrap();
+    drive.lock_tree_tx(&mut blocker, &alice).await.unwrap();
+    let release = async move {
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        blocker.commit().await.unwrap();
+    };
+    let (commit, ()) = tokio::join!(
+        drive.commit_upload(
+            &alice,
+            wire::Commit {
+                upload_id: "short".into(),
+                sha256: sha()
+            },
+            110
+        ),
+        release
+    );
+    assert_eq!(commit.unwrap_err().code, "drive_upload_expired");
+    assert!(drive.list(&alice, None).await.unwrap().is_empty());
+    f.drop().await;
+}

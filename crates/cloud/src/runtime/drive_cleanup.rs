@@ -5,16 +5,31 @@ impl RuntimeControl {
     pub(crate) async fn purge_personal_drive(
         &self,
         account: &str,
-        settled: i64,
+        now: i64,
     ) -> Result<bool, ApiError> {
-        let pending: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM zuse_drive_uploads WHERE owner_id=$1 AND expires_at>$2)",
+        if account.starts_with("organization:") {
+            return Err(ApiError::bad_request("invalid_account"));
+        }
+        let mut tx = self.pool.begin().await?;
+        // The request acquired the exclusive fence before its tombstone. Take
+        // it again to drain every old or new API process admitted beforehand.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,65001))")
+            .bind(account)
+            .execute(&mut *tx)
+            .await?;
+        let deadline: Option<i64> = sqlx::query_scalar(
+            "SELECT drive_cleanup_after FROM zuse_rust_account_deletions WHERE account_id=$1",
         )
         .bind(account)
-        .bind(settled)
-        .fetch_one(&self.pool)
-        .await?;
-        if pending {
+        .fetch_optional(&mut *tx)
+        .await?
+        .flatten();
+        let Some(deadline) = deadline else {
+            return Ok(false);
+        };
+        // The durable deadline was recorded only after pending upload rows
+        // were drained. It survives sweeps and bounds old API renewals too.
+        if now < deadline {
             return Ok(false);
         }
         let objects = self
@@ -25,7 +40,6 @@ impl RuntimeControl {
         if !objects.purge_prefix(&format!("drive/{scope}/")).await? {
             return Ok(false);
         }
-        let mut tx = self.pool.begin().await?;
         for table in [
             "zuse_drive_uploads",
             "zuse_drive_versions",

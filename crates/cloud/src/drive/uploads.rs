@@ -10,6 +10,35 @@ impl Drive<'_> {
         request: wire::StartUpload,
         now: i64,
     ) -> Result<wire::Upload, ApiError> {
+        let mut tx = self.pool.begin().await?;
+        let upload = self.start_upload_tx(&mut tx, access, request, now).await?;
+        tx.commit().await?;
+        Ok(upload)
+    }
+
+    async fn upload_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        access: &Access,
+        id: &str,
+    ) -> Result<Option<UploadRow>, ApiError> {
+        Ok(
+            sqlx::query_as::<_, UploadColumns>(&format!("{UPLOAD} FOR UPDATE"))
+                .bind(&access.owner_id)
+                .bind(id)
+                .fetch_optional(&mut **tx)
+                .await?
+                .map(UploadRow::from),
+        )
+    }
+
+    pub(crate) async fn start_upload_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        access: &Access,
+        request: wire::StartUpload,
+        now: i64,
+    ) -> Result<wire::Upload, ApiError> {
         if !valid_id(&request.upload_id)
             || !valid_name(&request.name)
             || request.size_bytes > wire::MAX_BYTES
@@ -17,18 +46,17 @@ impl Drive<'_> {
         {
             return Err(invalid());
         }
-        let mut tx = self.pool.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-            .bind(format!("drive-uploads:{}", access.owner_id))
-            .execute(&mut *tx)
-            .await?;
-        let existing: Option<UploadRow> =
-            sqlx::query_as::<_, UploadColumns>(&format!("{UPLOAD} FOR UPDATE"))
-                .bind(&access.owner_id)
-                .bind(&request.upload_id)
-                .fetch_optional(&mut *tx)
-                .await?
-                .map(UploadRow::from);
+        self.admit_personal_tx(tx, access).await?;
+        let mut existing = self.upload_tx(tx, access, &request.upload_id).await?;
+        if existing.is_none() {
+            // Only new-slot admission holds the quota lock. An existing retry
+            // can wait on its upload row without blocking unrelated starts.
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+                .bind(format!("drive-uploads:{}", access.owner_id))
+                .execute(&mut **tx)
+                .await?;
+            existing = self.upload_tx(tx, access, &request.upload_id).await?;
+        }
         let (object, key, expires_at) = match existing {
             Some(upload) => {
                 if upload.created_by != access.actor.account_id {
@@ -52,10 +80,9 @@ impl Drive<'_> {
                     return Err(ApiError::conflict("drive_upload_changed"));
                 }
                 if upload.expected_version.is_some() {
-                    self.authorized(&mut tx, access, &upload.item_id, true)
-                        .await?;
+                    self.authorized(tx, access, &upload.item_id, true).await?;
                 } else {
-                    self.require_folder(&mut tx, access, upload.parent_id.as_deref())
+                    self.require_folder(tx, access, upload.parent_id.as_deref())
                         .await?;
                 }
                 let key = self.open_key(&access.owner_id, &upload)?;
@@ -64,21 +91,21 @@ impl Drive<'_> {
             None => {
                 let item = match &request.item_id {
                     Some(item) => {
-                        let (chain, _) = self.authorized(&mut tx, access, item, true).await?;
+                        let (chain, _) = self.authorized(tx, access, item, true).await?;
                         if chain[0].kind != "file" || chain[0].parent_id != request.parent_id {
                             return Err(invalid());
                         }
                         item.clone()
                     }
                     None => {
-                        self.require_folder(&mut tx, access, request.parent_id.as_deref())
+                        self.require_folder(tx, access, request.parent_id.as_deref())
                             .await?;
                         new_id()
                     }
                 };
                 let pending: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM zuse_drive_uploads WHERE owner_id=$1 AND committed_version IS NULL")
                     .bind(&access.owner_id)
-                    .fetch_one(&mut *tx)
+                    .fetch_one(&mut **tx)
                     .await?;
                 if pending >= MAX_PENDING_UPLOADS {
                     return Err(ApiError::conflict("drive_upload_limit"));
@@ -106,12 +133,11 @@ impl Drive<'_> {
                     .bind(sealed)
                     .bind(&access.actor.account_id)
                     .bind(now + UPLOAD_EXPIRES_MS)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
                 (object, key, now + UPLOAD_EXPIRES_MS)
             }
         };
-        tx.commit().await?;
         let parts = (0..parts::part_count(request.size_bytes))
             .map(|seq| {
                 let length = parts::part_len(request.size_bytes, seq) + parts::PART_TAG_BYTES;
@@ -171,6 +197,7 @@ impl Drive<'_> {
         if !valid_id(&request.upload_id) || !sha_ok {
             return Err(invalid());
         }
+        let started = std::time::Instant::now();
         self.lock_tree_tx(tx, access).await?;
         let upload: UploadRow = sqlx::query_as::<_, UploadColumns>(&format!("{UPLOAD} FOR UPDATE"))
             .bind(&access.owner_id)
@@ -185,6 +212,7 @@ impl Drive<'_> {
         if upload.committed_version.is_some() {
             return self.read_in(tx, access, &upload.item_id).await;
         }
+        let now = now.saturating_add(started.elapsed().as_millis() as i64);
         if now >= upload.expires_at {
             return Err(ApiError::conflict("drive_upload_expired"));
         }
@@ -282,6 +310,9 @@ impl Drive<'_> {
                 .objects
                 .purge_prefix(&self.object_prefix(&owner, &object))
                 .await;
+            if let Err(error) = &purged {
+                tracing::warn!(code = error.code, "Drive upload object cleanup deferred");
+            }
             if matches!(purged, Ok(true)) {
                 removed += sqlx::query(
                     "DELETE FROM zuse_drive_uploads WHERE owner_id=$1 AND upload_id=$2",

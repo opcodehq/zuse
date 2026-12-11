@@ -172,7 +172,7 @@ impl<'a> Drive<'a> {
         item: &str,
     ) -> Result<Vec<Row>, ApiError> {
         let rows: Vec<(RowColumns, Option<i64>)> = sqlx::query_as::<_, (String, String, Option<String>, String, String, Option<serde_json::Value>, Option<i64>, Option<i64>, i64, Option<i64>)>(
-            "WITH RECURSIVE up(item_id,depth) AS (SELECT $2::text,0 UNION ALL SELECT p.parent_id,up.depth+1 FROM up JOIN zuse_drive_items p ON p.owner_id=$1 AND p.item_id=up.item_id WHERE p.parent_id IS NOT NULL AND up.depth<64) SELECT i.owner_id,i.item_id,i.parent_id,i.name,i.kind,i.sharing,i.current_version,v.size_bytes,i.updated_at,i.deleted_at FROM up JOIN zuse_drive_items i ON i.owner_id=$1 AND i.item_id=up.item_id LEFT JOIN zuse_drive_versions v ON v.owner_id=i.owner_id AND v.item_id=i.item_id AND v.version=i.current_version ORDER BY up.depth",
+            "WITH RECURSIVE up(item_id,depth,path) AS (SELECT $2::text,0,ARRAY[$2::text] UNION ALL SELECT p.parent_id,up.depth+1,up.path||p.parent_id FROM up JOIN zuse_drive_items p ON p.owner_id=$1 AND p.item_id=up.item_id WHERE p.parent_id IS NOT NULL AND NOT p.parent_id=ANY(up.path)) SELECT i.owner_id,i.item_id,i.parent_id,i.name,i.kind,i.sharing,i.current_version,v.size_bytes,i.updated_at,i.deleted_at FROM up JOIN zuse_drive_items i ON i.owner_id=$1 AND i.item_id=up.item_id LEFT JOIN zuse_drive_versions v ON v.owner_id=i.owner_id AND v.item_id=i.item_id AND v.version=i.current_version ORDER BY up.depth",
         )
         .bind(owner)
         .bind(item)
@@ -228,12 +228,31 @@ impl<'a> Drive<'a> {
         Ok((chain, permission))
     }
 
+    /// Personal writes share a database fence with the account tombstone.
+    /// Shared admission locks allow unrelated uploads to proceed together;
+    /// account deletion takes the exclusive form to drain admitted writes.
+    pub(crate) async fn admit_personal_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        access: &Access,
+    ) -> Result<(), ApiError> {
+        if !access.owner_id.starts_with("organization:") {
+            sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,65001))")
+                .bind(&access.owner_id)
+                .execute(&mut **tx)
+                .await?;
+            crate::account_deletion::ensure_active(tx, &access.owner_id).await?;
+        }
+        Ok(())
+    }
+
     /// Serialize mutations of this scope's tree before reading ancestry or versions.
     pub(crate) async fn lock_tree_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         access: &Access,
     ) -> Result<(), ApiError> {
+        self.admit_personal_tx(tx, access).await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
             .bind(format!("drive-tree:{}", access.owner_id))
             .execute(&mut **tx)
@@ -269,18 +288,30 @@ impl<'a> Drive<'a> {
         if chain[0].kind != "folder" {
             return Err(ApiError::conflict("drive_parent_not_folder"));
         }
-        let rows: Vec<(String,String,i64)> = sqlx::query_as("WITH RECURSIVE down(item_id,path,depth) AS (SELECT $2::text,''::text,0 UNION ALL SELECT c.item_id,CASE WHEN down.path='' THEN c.name ELSE down.path||'/'||c.name END,down.depth+1 FROM zuse_drive_items c JOIN down ON c.owner_id=$1 AND c.parent_id=down.item_id WHERE c.deleted_at IS NULL AND down.depth<65) SELECT i.item_id,down.path,i.current_version FROM down JOIN zuse_drive_items i ON i.owner_id=$1 AND i.item_id=down.item_id WHERE i.kind='file' ORDER BY down.path")
+        let rows: Vec<(String,String,i64)> = sqlx::query_as("WITH RECURSIVE down(item_id,path,seen) AS (SELECT $2::text,''::text,ARRAY[$2::text] UNION ALL SELECT c.item_id,CASE WHEN down.path='' THEN c.name ELSE down.path||'/'||c.name END,down.seen||c.item_id FROM zuse_drive_items c JOIN down ON c.owner_id=$1 AND c.parent_id=down.item_id WHERE c.deleted_at IS NULL AND NOT c.item_id=ANY(down.seen)) SELECT i.item_id,down.path,i.current_version FROM down JOIN zuse_drive_items i ON i.owner_id=$1 AND i.item_id=down.item_id WHERE i.kind='file' ORDER BY down.path")
             .bind(&access.owner_id).bind(item).fetch_all(&mut **tx).await?;
         let mut files = vec![];
         for (id, path, version) in rows {
             self.authorized(tx, access, &id, true).await?;
             files.push(zuse_protocol::zappers::ZapperFileVersion {
                 path,
+                item_id: Some(id),
                 version: u32::try_from(version)
                     .map_err(|_| ApiError::conflict("zapper_file_version_overflow"))?,
             });
         }
         Ok(files)
+    }
+
+    pub(crate) async fn is_descendant_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        access: &Access,
+        root: &str,
+        item: &str,
+    ) -> Result<bool, ApiError> {
+        let (chain, _) = self.authorized(tx, access, item, false).await?;
+        Ok(chain.iter().any(|row| row.item_id == root))
     }
 
     /// A new top-level item gets a policy private to its creator. Personal
@@ -362,12 +393,19 @@ impl<'a> Drive<'a> {
         access: &Access,
         parent: Option<&str>,
     ) -> Result<Vec<wire::Item>, ApiError> {
-        let mut connection = self.pool.acquire().await?;
+        let mut tx = self.pool.begin().await?;
+        self.list_tx(&mut tx, access, parent).await
+    }
+
+    pub(crate) async fn list_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        access: &Access,
+        parent: Option<&str>,
+    ) -> Result<Vec<wire::Item>, ApiError> {
         let ancestors = match parent {
             Some(parent) => {
-                let (chain, _) = self
-                    .authorized(&mut connection, access, parent, false)
-                    .await?;
+                let (chain, _) = self.authorized(tx, access, parent, false).await?;
                 chain
             }
             None => vec![],
@@ -377,7 +415,7 @@ impl<'a> Drive<'a> {
         ))
         .bind(&access.owner_id)
         .bind(parent)
-        .fetch_all(&mut *connection)
+        .fetch_all(&mut **tx)
         .await?;
         let mut items = vec![];
         for row in rows.into_iter().map(Row::from) {
@@ -396,13 +434,25 @@ impl<'a> Drive<'a> {
         request: wire::NewFolder,
         now: i64,
     ) -> Result<wire::Item, ApiError> {
+        let mut tx = self.pool.begin().await?;
+        let item = self.create_folder_tx(&mut tx, access, request, now).await?;
+        tx.commit().await?;
+        Ok(item)
+    }
+
+    pub(crate) async fn create_folder_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        access: &Access,
+        request: wire::NewFolder,
+        now: i64,
+    ) -> Result<wire::Item, ApiError> {
         if !valid_name(&request.name) {
             return Err(invalid());
         }
         let parent = request.parent_id.as_deref();
-        let mut tx = self.pool.begin().await?;
-        self.lock_tree_tx(&mut tx, access).await?;
-        self.require_folder(&mut tx, access, parent).await?;
+        self.lock_tree_tx(tx, access).await?;
+        self.require_folder(tx, access, parent).await?;
         let id = new_id();
         let inserted = sqlx::query("INSERT INTO zuse_drive_items(owner_id,item_id,parent_id,name,kind,created_by,sharing,created_at,updated_at) VALUES($1,$2,$3,$4,'folder',$5,$6,$7,$7) ON CONFLICT DO NOTHING")
             .bind(&access.owner_id)
@@ -412,14 +462,13 @@ impl<'a> Drive<'a> {
             .bind(&access.actor.account_id)
             .bind(Self::policy_for_new(access, parent))
             .bind(now)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?
             .rows_affected();
         if inserted == 0 {
             return Err(ApiError::conflict("drive_name_taken"));
         }
-        tx.commit().await?;
-        self.read(access, &id).await
+        self.read_in(tx, access, &id).await
     }
 
     /// Signed links to read one version of a file, the current one by default.
@@ -534,6 +583,26 @@ impl<'a> Drive<'a> {
                 now,
             )
             .await?;
+        let sha256 = self.put_upload_bytes(access, &upload, bytes).await?;
+        self.commit_upload_tx(
+            tx,
+            access,
+            wire::Commit {
+                upload_id: upload_id.into(),
+                sha256,
+            },
+            now,
+        )
+        .await
+    }
+
+    /// Upload to an already committed staging row without holding a database connection.
+    pub(crate) async fn put_upload_bytes(
+        &self,
+        access: &Access,
+        upload: &wire::Upload,
+        bytes: &[u8],
+    ) -> Result<String, ApiError> {
         let key = cipher::key(&upload.key).ok_or_else(failed)?;
         for seq in 0..parts::part_count(bytes.len()) {
             let start = seq * parts::PART_BYTES;
@@ -556,16 +625,7 @@ impl<'a> Drive<'a> {
         use sha2::Digest as _;
         let sha256 =
             base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(bytes));
-        self.commit_upload_tx(
-            tx,
-            access,
-            wire::Commit {
-                upload_id: upload_id.into(),
-                sha256,
-            },
-            now,
-        )
-        .await
+        Ok(sha256)
     }
 
     /// One version of a file, the current one by default, read and opened
@@ -638,10 +698,21 @@ impl<'a> Drive<'a> {
         parent: Option<&str>,
         name: &str,
     ) -> Result<Option<wire::Item>, ApiError> {
+        let mut tx = self.pool.begin().await?;
+        self.child_tx(&mut tx, access, parent, name).await
+    }
+
+    pub(crate) async fn child_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        access: &Access,
+        parent: Option<&str>,
+        name: &str,
+    ) -> Result<Option<wire::Item>, ApiError> {
         let id: Option<String> = sqlx::query_scalar("SELECT item_id FROM zuse_drive_items WHERE owner_id=$1 AND parent_id IS NOT DISTINCT FROM $2 AND name=$3 AND deleted_at IS NULL")
-            .bind(&access.owner_id).bind(parent).bind(name).fetch_optional(self.pool).await?;
+            .bind(&access.owner_id).bind(parent).bind(name).fetch_optional(&mut **tx).await?;
         match id {
-            Some(id) => self.read(access, &id).await.map(Some).or_else(|e| {
+            Some(id) => self.read_in(tx, access, &id).await.map(Some).or_else(|e| {
                 if e.code == "drive_item_not_found" {
                     Ok(None)
                 } else {

@@ -700,23 +700,32 @@ impl AccountDeletions {
         if !present(&mut tx, "zuse_drive_items").await? {
             return Ok(true);
         }
-        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_drive_items WHERE owner_id=$1) OR EXISTS(SELECT 1 FROM zuse_drive_uploads WHERE owner_id=$1)")
-            .bind(account).fetch_one(&mut *tx).await?;
         tx.rollback().await?;
-        if !exists {
-            return Ok(true);
-        }
+        // Always inspect the scoped object prefix, including when a sweep has
+        // removed the last upload row before a late part PUT completes.
         state
             .runtime
             .as_ref()
             .ok_or_else(|| ApiError::unavailable("cloud_runtime_disabled"))?
-            .purge_personal_drive(account, now - SETTLE_MS)
+            .purge_personal_drive(account, now)
             .await
     }
 
     /// Removes the account's rows and marks the request complete, together.
     async fn finish(&self, account: &str, now: i64) -> Result<(), ApiError> {
         let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,65001))")
+            .bind(account)
+            .execute(&mut *tx)
+            .await?;
+        if present(&mut tx, "zuse_drive_items").await? {
+            let remains: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_drive_items WHERE owner_id=$1) OR EXISTS(SELECT 1 FROM zuse_drive_uploads WHERE owner_id=$1)")
+                .bind(account).fetch_one(&mut *tx).await?;
+            if remains {
+                return Err(ApiError::conflict("drive_cleanup_pending"));
+            }
+        }
+
         if present(&mut tx, "zuse_rust_project_preparation_keys").await? {
             sqlx::query("DELETE FROM zuse_rust_project_preparation_keys WHERE request_id IN (SELECT request_id FROM zuse_rust_project_preparation_requests WHERE owner_id=$1) OR cache_key IN (SELECT cache_key FROM zuse_rust_project_cache_entries WHERE owner_id=$1)")
                 .bind(account).execute(&mut *tx).await?;
