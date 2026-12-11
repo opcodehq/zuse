@@ -14,6 +14,7 @@
     "lint": "eslint src",
     "test": "bun test src",
     "e2e:sidebar-region": "node e2e/sidebar-region.mjs",
+    "e2e:undo-toast": "node e2e/undo-toast.mjs",
     "gen:methods": "python3 scripts/gen-methods.py",
     "e2e": "node e2e/smoke.mjs",
     "e2e:sidebar-section-move": "node e2e/sidebar-section-move.mjs",
@@ -36,8 +37,10 @@
     "@zuse/analytics": "file:../../packages/analytics",
     "codemirror": "^6.0.2",
     "dompurify": "^3.4.17",
+    "fflate": "^0.8.4",
     "marked": "^18.2.0",
     "pdfjs-dist": "^6.5.438",
+    "pdfmake": "^0.3.16",
     "posthog-js": "^1.449.2",
     "shiki": "^4.6.0",
     "solid-js": "^2.0.3"
@@ -62,5 +65,8 @@
   "overrides": {
     "solid-js": "^2.0.3",
     "@solidjs/web": "^2.0.3"
+  },
+  "patchedDependencies": {
+    "pdfmake@0.3.16": "patches/pdfmake@0.3.16.patch"
   }
 }
