@@ -6972,8 +6972,8 @@ impl Shell {
 impl Shell {
     pub fn fixture_project_responses(&mut self, cx: &mut Context<Self>) {
         if std::env::var_os("ZUSE_FIXTURE_BACKGROUND").is_some() {
-            self.chat
-                .composer
+            self.chat(cx)
+                .composer()
                 .read(cx)
                 .pickers()
                 .clone()
