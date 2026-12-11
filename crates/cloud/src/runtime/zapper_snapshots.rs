@@ -21,26 +21,38 @@ fn invalid() -> ApiError {
 const MAX_ROW_BYTES: usize = 2 * 1024 * 1024;
 const MAX_READ_BYTES: usize = 6 * 1024 * 1024;
 
-fn bounded_snapshots(mut snapshots: Vec<ZapperSnapshot>) -> Result<Vec<ZapperSnapshot>, ApiError> {
-    for snapshot in &mut snapshots {
-        while serde_json::to_vec(snapshot).map_err(|_| invalid())?.len() > MAX_ROW_BYTES {
-            if snapshot.files.pop().is_none() {
-                return Err(invalid());
+fn bounded_snapshots(snapshots: Vec<ZapperSnapshot>) -> Result<Vec<ZapperSnapshot>, ApiError> {
+    // Serialize metadata and each file once. Removing many empty previews must
+    // not repeatedly serialize the remaining request.
+    let mut entries = Vec::with_capacity(snapshots.len());
+    let mut metadata_bytes = 2 + snapshots.len().saturating_sub(1);
+    for mut snapshot in snapshots {
+        let files = std::mem::take(&mut snapshot.files);
+        let bytes = serde_json::to_vec(&snapshot).map_err(|_| invalid())?.len();
+        if bytes > MAX_ROW_BYTES {
+            return Err(invalid());
+        }
+        metadata_bytes += bytes;
+        entries.push((snapshot, files, bytes));
+    }
+    let mut remaining = MAX_READ_BYTES
+        .checked_sub(metadata_bytes)
+        .ok_or_else(invalid)?;
+    let mut bounded = Vec::with_capacity(entries.len());
+    for (mut snapshot, files, metadata) in entries {
+        let mut row_remaining = MAX_ROW_BYTES - metadata;
+        for file in files {
+            let bytes = serde_json::to_vec(&file).map_err(|_| invalid())?.len()
+                + usize::from(!snapshot.files.is_empty());
+            if bytes <= remaining && bytes <= row_remaining {
+                remaining -= bytes;
+                row_remaining -= bytes;
+                snapshot.files.push(file);
             }
         }
+        bounded.push(snapshot);
     }
-    while serde_json::to_vec(&snapshots).map_err(|_| invalid())?.len() > MAX_READ_BYTES {
-        let Some(snapshot) = snapshots
-            .iter_mut()
-            .max_by_key(|s| s.files.iter().map(|f| f.content.len()).sum::<usize>())
-        else {
-            return Err(invalid());
-        };
-        if snapshot.files.pop().is_none() {
-            return Err(invalid());
-        }
-    }
-    Ok(snapshots)
+    Ok(bounded)
 }
 
 impl RuntimeControl {
@@ -64,10 +76,10 @@ impl RuntimeControl {
         {
             return Err(invalid());
         }
-        let snapshots = bounded_snapshots(snapshots)?;
         let mut tx = self.pool.begin().await?;
         let (row, _, _) = locked_workspace(&mut tx, id).await?;
         super::mailbox::runtime_auth(&row, credential, now)?;
+        let snapshots = bounded_snapshots(snapshots)?;
         let owner = required(&row, "account_id")?;
         let ids: Vec<&str> = snapshots.iter().map(|s| s.zapper.id.as_str()).collect();
         sqlx::query(
