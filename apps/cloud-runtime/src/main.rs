@@ -521,7 +521,7 @@ async fn run() -> Result<()> {
             .ok_or_else(|| anyhow::anyhow!("workspace_root_required"))?,
     )?;
     ensure!(checkout.is_dir(), "workspace_checkout_missing");
-    let profile = EngineProfile::synced(
+    let profile = EngineProfile::hosted(
         &directory,
         &bootstrap.workspace_id,
         &bootstrap.zuse_account_id,
