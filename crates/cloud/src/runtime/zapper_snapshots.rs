@@ -16,6 +16,33 @@ fn invalid() -> ApiError {
     ApiError::bad_request("zapper_snapshot_invalid")
 }
 
+// Keep accepted read responses below the engine's 8 MiB transport limit,
+// and plaintext rows small enough for the 4 MiB sealed-row constraint.
+const MAX_ROW_BYTES: usize = 2 * 1024 * 1024;
+const MAX_READ_BYTES: usize = 6 * 1024 * 1024;
+
+fn bounded_snapshots(mut snapshots: Vec<ZapperSnapshot>) -> Result<Vec<ZapperSnapshot>, ApiError> {
+    for snapshot in &mut snapshots {
+        while serde_json::to_vec(snapshot).map_err(|_| invalid())?.len() > MAX_ROW_BYTES {
+            if snapshot.files.pop().is_none() {
+                return Err(invalid());
+            }
+        }
+    }
+    while serde_json::to_vec(&snapshots).map_err(|_| invalid())?.len() > MAX_READ_BYTES {
+        let Some(snapshot) = snapshots
+            .iter_mut()
+            .max_by_key(|s| s.files.iter().map(|f| f.content.len()).sum::<usize>())
+        else {
+            return Err(invalid());
+        };
+        if snapshot.files.pop().is_none() {
+            return Err(invalid());
+        }
+    }
+    Ok(snapshots)
+}
+
 impl RuntimeControl {
     /// Replace the computer's published Zappers with `snapshots`. A Zapper
     /// missing from the list was deleted and its copy goes too.
@@ -37,6 +64,7 @@ impl RuntimeControl {
         {
             return Err(invalid());
         }
+        let snapshots = bounded_snapshots(snapshots)?;
         let mut tx = self.pool.begin().await?;
         let (row, _, _) = locked_workspace(&mut tx, id).await?;
         super::mailbox::runtime_auth(&row, credential, now)?;
@@ -75,7 +103,7 @@ impl RuntimeControl {
         access: &Access,
     ) -> Result<Vec<ZapperSnapshot>, ApiError> {
         let row: Value = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 AND account_id=$2",
+            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 AND account_id=$2 AND state<>'deleted'",
         )
         .bind(id)
         .bind(&access.owner_id)

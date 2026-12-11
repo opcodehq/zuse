@@ -196,7 +196,7 @@ view or edit, and per-member grants. Turn it into a shared typed
 `SharingPolicy` module with one check function. Then chats, Drive items and
 Zappers use the same code.
 
-- A new item is private to its creator.
+- A new top-level item is private to its creator. Children inherit their folder’s sharing policy.
 - An item inherits sharing from its folder unless it sets its own.
 - A Zapper's folder, issues and attachments follow the Zapper's policy.
 - The coordinator and workers get grants scoped to one Zapper's folder. The
