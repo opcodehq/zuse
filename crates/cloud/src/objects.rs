@@ -525,6 +525,11 @@ async fn bounded(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8
     }
     Ok(bytes)
 }
+/// Keys this server signs, deletes or purges: inside one workspace or one
+/// scope's Drive.
+fn scoped(key: &str) -> bool {
+    key.starts_with("workspaces/") || key.starts_with("drive/")
+}
 #[async_trait]
 impl Objects for R2 {
     fn supports_purge(&self) -> bool {
@@ -532,12 +537,13 @@ impl Objects for R2 {
     }
     async fn purge_prefix(&self, prefix: &str) -> Result<bool, ApiError> {
         use futures::{StreamExt, TryStreamExt};
-        // A directory inside one workspace: `workspaces/<id>/` or deeper, such
-        // as `workspaces/<id>/api-assets/`. Never a bucket-wide or partial name.
+        // A directory inside one workspace or one scope's Drive:
+        // `workspaces/<id>/` or `drive/<scope>/`, or deeper. Never a
+        // bucket-wide or partial name.
         let segments: Vec<_> = prefix.split('/').collect();
         let (last, dirs) = segments.split_last().unwrap_or((&"x", &[]));
         let workspace = dirs.len() >= 2
-            && dirs[0] == "workspaces"
+            && scoped(prefix)
             && dirs[1..]
                 .iter()
                 .all(|segment| !segment.is_empty() && !matches!(*segment, "." | ".."));
@@ -625,7 +631,7 @@ impl Objects for R2 {
         Ok(false)
     }
     async fn delete_object(&self, key: &str) -> Result<(), ApiError> {
-        if !key.starts_with("workspaces/") || key.ends_with('/') {
+        if !scoped(key) || key.ends_with('/') {
             return Err(ApiError::unavailable("cloud_object_delete_scope_invalid"));
         }
         let response = self.request(reqwest::Method::DELETE, key, None, 0).await?;
@@ -647,7 +653,7 @@ impl Objects for R2 {
                     .parse::<usize>()
                     .is_ok_and(|index| index < 128 && index.to_string() == parts[4])
         };
-        if !(key.starts_with("workspaces/") || publication_key())
+        if !(scoped(key) || publication_key())
             || key.ends_with('/')
             || key.len() > 1024
             || key

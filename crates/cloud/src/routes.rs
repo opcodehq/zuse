@@ -11,6 +11,7 @@ mod bridge_tasks;
 mod bridge_tests;
 pub(crate) mod chat_sharing;
 mod cloud_orchestration;
+mod drive;
 mod github_organizations;
 mod github_pull_request_links;
 mod handoffs;
@@ -28,6 +29,7 @@ mod workspace_defaults;
 pub(crate) mod workspace_members;
 pub(crate) mod workspace_model_controls;
 mod workspace_models;
+mod zappers;
 use crate::{
     access::{self, Access, AccessKind},
     archive,
@@ -291,6 +293,8 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             }),
         )
         .merge(automations::routes())
+        .merge(drive::routes())
+        .merge(zappers::routes())
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
         .route(

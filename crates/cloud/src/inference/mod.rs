@@ -27,7 +27,7 @@ use std::{
 };
 use tokio::sync::{Semaphore, mpsc};
 use zeroize::Zeroizing;
-pub const MIGRATION: &str = include_str!("../../migrations/0091_managed_inference.sql");
+pub const MIGRATION: &str = include_str!("../../migrations/0095_managed_inference.sql");
 pub const BODY_LIMIT: usize = 2 * 1024 * 1024;
 
 struct AdmittedRequest {
@@ -73,7 +73,7 @@ impl Inference {
         accounts: std::collections::BTreeSet<String>,
     ) -> anyhow::Result<Self> {
         anyhow::ensure!(
-            !key.is_empty() && !models.is_empty() && models.len() <= 128,
+            !key.is_empty() && !models.is_empty() && models.len() <= 512,
             "Invalid inference settings"
         );
         let mut ids = std::collections::HashSet::new();

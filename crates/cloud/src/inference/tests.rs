@@ -347,6 +347,22 @@ fn validation_rejects_unpriced_and_server_executed_features() {
     assert_eq!(catalog::prepare(body(), &[free]).unwrap().2, 1);
 }
 #[test]
+fn inference_catalog_accepts_up_to_512_models() {
+    let catalog = |size| {
+        (0..size)
+            .map(|index| Model {
+                id: format!("fixture/model-{index}"),
+                ..model()
+            })
+            .collect()
+    };
+    for size in [191, 512] {
+        assert!(Inference::new("fixture".into(), catalog(size), Default::default()).is_ok());
+    }
+    assert!(Inference::new("fixture".into(), catalog(513), Default::default()).is_err());
+}
+
+#[test]
 fn duplicate_models_and_invalid_prices_fail_closed() {
     assert!(Inference::new("fixture".into(), vec![model(), model()], Default::default()).is_err());
     let mut invalid = model();

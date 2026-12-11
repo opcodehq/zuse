@@ -182,7 +182,11 @@ impl RuntimeControl {
             return Err(ApiError::unavailable("cloud_task_command_schema_not_ready"));
         }
         let source_id = required(source_snapshot, "workspace_id")?;
-        if request.wake != wire::WakePolicy::PreserveSleep {
+        // Only a Zapper may wake a computer it messages, and only its own
+        // worker thread: a follow-up must reach a thread that went to sleep.
+        if request.wake != wire::WakePolicy::PreserveSleep
+            && !self.is_zapper_thread(source_id, target_id).await?
+        {
             return Err(ApiError::forbidden(
                 "cloud_orchestration_explicit_resume_unsupported",
             ));

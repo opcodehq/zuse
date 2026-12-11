@@ -519,6 +519,12 @@ impl Zappers {
             self.get(id)?;
             return guide::file(path).with_context(|| format!("no guide at {path}"));
         }
+        if let Some(remote) = self.remote_files() {
+            self.get(id)?;
+            return remote
+                .read(id, path, None)
+                .with_context(|| format!("no Zapper file at {path}"));
+        }
         self.files(id, false)?
             .into_iter()
             .find(|f| f.path == path)

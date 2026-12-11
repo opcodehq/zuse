@@ -75,6 +75,7 @@ fn validate(body: &CreateWorkspace) -> Result<(), ApiError> {
             zuse_protocol::machine_setup::PURPOSE
                 | zuse_protocol::handoff::WORKSPACE_PURPOSE
                 | zuse_protocol::handoff::WORKSPACE_MOVE_PURPOSE
+                | zuse_protocol::zappers::COMPUTER_PURPOSE
         )
     }) {
         return Err(ApiError::bad_request("invalid_cloud_workspace_purpose"));
@@ -249,6 +250,7 @@ impl RuntimeControl {
         }
         validate(&body)?;
         let setup = body.purpose.as_deref() == Some(zuse_protocol::machine_setup::PURPOSE);
+        let zapper = body.purpose.as_deref() == Some(zuse_protocol::zappers::COMPUTER_PURPOSE);
         let staged_checkpoint =
             body.purpose.as_deref() == Some(zuse_protocol::handoff::WORKSPACE_PURPOSE);
         let checkpoint_import =
@@ -1099,6 +1101,9 @@ impl RuntimeControl {
                 .collect();
             config["automationAuthor"] = json!(format!("{name} (automation)"));
         }
+        if zapper {
+            config["computerPurpose"] = json!(zuse_protocol::zappers::COMPUTER_PURPOSE);
+        }
         if setup {
             config[zuse_protocol::machine_setup::BOOTSTRAP_FLAG] = json!(true);
         }
@@ -1480,3 +1485,7 @@ pub(super) fn creation_actor_allowed(access: &Access) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+#[path = "creation_purpose_tests.rs"]
+mod purpose_tests;

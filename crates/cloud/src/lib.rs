@@ -15,6 +15,7 @@ pub mod crypto;
 pub mod db;
 pub mod device_proof;
 pub mod devices;
+pub mod drive;
 pub mod error;
 pub mod events;
 pub mod harness_bundles;

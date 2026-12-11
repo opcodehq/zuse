@@ -1,10 +1,9 @@
 //! Per-connection streaming zlib codec matching `ZD` + `u32 LE` + sync-flush framing.
-use flate2::{Compression, Decompress, FlushDecompress, Status, write::ZlibEncoder};
-use std::io::Write;
+use flate2::{Compress, Compression, Decompress, FlushDecompress, Status};
 
 /// Stateful zlib encoder reusing the sliding window within a single WebSocket connection.
 pub struct DeflateStreamEncoder {
-    stream: ZlibEncoder<Vec<u8>>,
+    compress: Compress,
 }
 
 impl Default for DeflateStreamEncoder {
@@ -16,19 +15,36 @@ impl Default for DeflateStreamEncoder {
 impl DeflateStreamEncoder {
     pub fn new() -> Self {
         Self {
-            stream: ZlibEncoder::new(Vec::new(), Compression::new(3)),
+            compress: Compress::new(Compression::new(3), true),
         }
     }
 
+    /// One frame: `ZD`, the uncompressed length, then everything the
+    /// compressor emits up to a completed sync flush. zlib finishes a sync
+    /// flush only when a call takes all input and leaves output space unused.
+    /// The streaming writer stopped earlier on poorly compressible frames
+    /// (images), so a frame's tail arrived in the next frame and the
+    /// receiver rejected it.
     pub fn encode(&mut self, data: &[u8]) -> Result<Vec<u8>, ()> {
         let length = u32::try_from(data.len()).map_err(|_| ())?;
-        self.stream.write_all(data).map_err(|_| ())?;
-        self.stream.flush().map_err(|_| ())?;
-        let mut bytes = Vec::with_capacity(6 + self.stream.get_ref().len());
+        let mut bytes = Vec::with_capacity(6 + data.len() / 2 + 1024);
         bytes.extend_from_slice(b"ZD");
         bytes.extend_from_slice(&length.to_le_bytes());
-        bytes.append(self.stream.get_mut());
-        Ok(bytes)
+        let mut input = data;
+        loop {
+            if bytes.capacity() - bytes.len() < 1024 {
+                bytes.reserve(bytes.len().max(64 * 1024));
+            }
+            let before = self.compress.total_in();
+            self.compress
+                .compress_vec(input, &mut bytes, flate2::FlushCompress::Sync)
+                .map_err(|_| ())?;
+            let taken = usize::try_from(self.compress.total_in() - before).map_err(|_| ())?;
+            input = input.get(taken..).ok_or(())?;
+            if input.is_empty() && bytes.len() < bytes.capacity() {
+                return Ok(bytes);
+            }
+        }
     }
 }
 
@@ -107,6 +123,41 @@ impl DeflateStreamDecoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every frame must decode on its own. A poorly compressible frame (a
+    /// chat with images) used to leave its tail for the next frame, and the
+    /// desktop dropped the channel on it.
+    #[test]
+    fn each_frame_is_complete_even_for_large_image_like_payloads() {
+        let mut enc = DeflateStreamEncoder::new();
+        let mut dec = DeflateStreamDecoder::new(8 * 1024 * 1024);
+        let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut seed = 7u64;
+        for size in [559usize, 283, 150_678, 722, 400_000, 1895, 90_000] {
+            let mut data = Vec::new();
+            while data.len() < size / 2 {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                data.extend_from_slice(
+                    &format!(
+                        r#"{{"id":"msg_{seed:x}","text":"step {} of the plan","ts":{}}},"#,
+                        seed % 97,
+                        seed % 100_000
+                    )
+                    .as_bytes(),
+                );
+            }
+            while data.len() < size {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                data.push(alphabet[(seed % 64) as usize]);
+            }
+            let frame = enc.encode(&data).unwrap();
+            assert_eq!(dec.decode(&frame).unwrap(), data, "frame of {size} bytes");
+        }
+    }
 
     #[test]
     fn roundtrips_empty_and_multi_frame_and_rejects_decompression_bombs() {

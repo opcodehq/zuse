@@ -50,7 +50,7 @@ continue unchanged, and sign-in stays under Settings → Providers.
 
 ## Enable after live acceptance
 
-Apply cloud migration `0091_managed_inference.sql` through the normal database
+Apply cloud migration `0095_managed_inference.sql` through the normal database
 bootstrap. The existing native shared-credit billing backend must be enabled
 for participating accounts. Merely setting an upstream key does not bypass
 billing or enroll an account.

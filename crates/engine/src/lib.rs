@@ -878,12 +878,19 @@ impl EngineCore {
             runtime_host_quiescent: Arc::new(std::sync::RwLock::new(None)),
         };
         if let Some(thread) = automation_thread {
-            core.automations.set_hosted(thread);
+            core.set_hosted_thread(thread);
         }
         core.automations.start();
         boot.mark("links_start");
         boot.finish();
         Ok(core)
+    }
+
+    /// This engine is a cloud computer whose chats live in `thread`.
+    /// Automation and Zapper chats join it.
+    pub fn set_hosted_thread(&self, thread: &str) {
+        self.automations.set_hosted(thread);
+        self.zappers.set_hosted(thread);
     }
 
     pub fn workspace_scope(&self) -> WorkspaceScope {
