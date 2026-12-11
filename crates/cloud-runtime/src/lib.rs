@@ -3,6 +3,7 @@ pub mod authority;
 pub mod capabilities;
 pub mod cloud_dns;
 pub mod identity;
+pub mod out_of_memory;
 pub mod storage;
 pub use authority::Authority;
 pub use identity::{Identity, IdentityBinding};
