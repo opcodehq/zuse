@@ -648,7 +648,7 @@ fn migration_preserves_foreign_items_and_new_file_lifetimes() {
             ZapperAction::WriteFile {
                 path: "x.md".into(),
                 content: "same text".into(),
-                expected_version: 1,
+                expected_version: 2,
             },
         ))
         .unwrap();
@@ -738,7 +738,7 @@ fn migration_resolves_owned_file_and_folder_type_conflicts() {
             ZapperAction::WriteFile {
                 path: "x".into(),
                 content: "again".into(),
-                expected_version: 1,
+                expected_version: 2,
             },
         ))
         .unwrap();
