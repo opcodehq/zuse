@@ -244,7 +244,9 @@ async fn capture_frame(
             let app = objc2_app_kit::NSApplication::sharedApplication(
                 objc2::MainThreadMarker::new().unwrap(),
             );
-            let window = app.mainWindow().or_else(|| app.keyWindow())
+            let window = app
+                .mainWindow()
+                .or_else(|| app.keyWindow())
                 .ok_or_else(|| anyhow::anyhow!("fixture window is not available"))?;
             let status = std::process::Command::new("/usr/sbin/screencapture")
                 .args(["-x", "-o", "-l", &window.windowNumber().to_string()])
