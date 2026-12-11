@@ -684,7 +684,7 @@ export interface LaunchDraft {
   runtimeMode: "approval-required" | "auto" | "full-access";
   text: string;
   /** A setup chat configures the account's machine image (crates/protocol machine_setup.rs PURPOSE). */
-  purpose?: "machine-setup";
+  purpose?: "machine-setup" | "zapper";
 }
 const drafts = new Map<string, Record<string, unknown>>();
 

@@ -11,10 +11,15 @@ mod files;
 mod guide;
 mod issues;
 mod migrate;
+mod remote_files;
+mod remote_threads;
 mod requests;
 mod supervision;
 mod turn_prompt;
 mod turns;
+
+pub use remote_files::{RemoteFile, RemoteFiles, RemoteListing};
+pub use remote_threads::{RemoteThread, RemoteThreads};
 pub use supervision::ZapperSupervisor;
 
 #[derive(Clone)]
@@ -46,9 +51,24 @@ struct Inner {
     /// Weak leases exist only for admitted runs/steers; dead leases are swept on pruning.
     turn_leases: Mutex<Vec<std::sync::Weak<str>>>,
     peers: Mutex<Option<Arc<zuse_rpc::LinkCache>>>,
+    /// On a cloud computer, the thread its Zapper chats join.
+    hosted_thread: std::sync::OnceLock<String>,
+    /// On a cloud computer, where this store keeps Zapper files instead of SQLite.
+    remote_files: std::sync::OnceLock<Arc<dyn remote_files::RemoteFiles>>,
+    /// On a cloud computer, starts each worker thread on its own computer.
+    remote_threads: std::sync::OnceLock<Arc<dyn remote_threads::RemoteThreads>>,
+    /// A cloud computer said where its worker threads run.
+    threads_placed: std::sync::atomic::AtomicBool,
 }
 
 impl Zappers {
+    /// This engine is a cloud computer: Zapper chats join `thread`.
+    pub fn set_hosted(&self, thread: &str) {
+        let _ = self.inner.hosted_thread.set(thread.into());
+    }
+    pub(crate) fn hosted_thread(&self) -> Option<&str> {
+        self.inner.hosted_thread.get().map(String::as_str)
+    }
     pub fn set_peers(&self, peers: Arc<zuse_rpc::LinkCache>) {
         *self
             .inner
@@ -309,6 +329,7 @@ impl Zappers {
             CREATE TABLE IF NOT EXISTS zapper_coordinator_turns(chat TEXT PRIMARY KEY, zapper TEXT NOT NULL, ledger TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS zapper_queue(id TEXT PRIMARY KEY);")?;
         files::create_tables(&db)?;
+        remote_threads::create_tables(&db)?;
         // Holds note the thread's last finished turn once it is seen stopped,
         // so a turn the user starts afterwards releases the hold.
         for column in ["stamped INTEGER NOT NULL DEFAULT 0", "turn TEXT"] {
@@ -359,6 +380,10 @@ impl Zappers {
                 admission: Mutex::new(()),
                 turn_leases: Mutex::new(Vec::new()),
                 peers: Mutex::new(None),
+                hosted_thread: std::sync::OnceLock::new(),
+                remote_files: std::sync::OnceLock::new(),
+                remote_threads: std::sync::OnceLock::new(),
+                threads_placed: std::sync::atomic::AtomicBool::new(false),
             }),
         })
     }
@@ -450,7 +475,10 @@ impl Zappers {
                 [&zapper.id],
                 |r| r.get(0),
             )?;
-            zapper.folders = files::folders(&db, &zapper.id)?;
+            // A cloud Zapper's folders are on the Drive; its state keeps them.
+            if self.remote_files().is_none() {
+                zapper.folders = files::folders(&db, &zapper.id)?;
+            }
             mark_queue(&db, &mut zapper)?;
             issues::mark_deliveries(&db, &mut zapper)?;
             Ok(zapper)
@@ -579,6 +607,12 @@ impl Zappers {
                 request.cwd = self.workspace(&zapper.id)?.to_string_lossy().into_owned();
                 request.worktree = None;
                 request.plan = false;
+                // A worker on its own computer reported back through the server.
+                if let Some((sender, body)) = &attributed
+                    && let Some(turn) = self.take_remote_report(&zapper, sender, body)?
+                {
+                    request.prompt = turn;
+                }
                 let harness = request.harness.unwrap_or(harness);
                 self.prepare_coordinator_turn(&zapper, chat, harness, request)?;
             } else if zapper
@@ -715,6 +749,7 @@ impl Zappers {
             .optional()?;
         let mut zapper = match (&command.action, stored) {
             (ZapperAction::Create { config }, None) => {
+                let config = &on_this_device(config, &self.inner.device);
                 validate_config(config, &self.inner.device)?;
                 Zapper {
                     id: command.zapper_id.clone(),
@@ -758,6 +793,11 @@ impl Zappers {
             | ZapperAction::UnlinkIssuePullRequest { .. }
             | ZapperAction::AskUser { .. }
             | ZapperAction::CloseIssue { .. } => {}
+            ZapperAction::Create { .. } if self.remote_files().is_some() => {
+                let remote = self.remote_files().expect("checked");
+                Self::seed_remote(remote.as_ref(), &zapper, &command.command_id)?;
+                zapper.folders = remote.list(&zapper.id)?.folders;
+            }
             ZapperAction::Create { .. } => {
                 for (path, content) in [
                     (PURPOSE_FILE, zapper.config.purpose.as_str()),
@@ -776,6 +816,7 @@ impl Zappers {
                 }
             }
             ZapperAction::Configure { config } => {
+                let config = &on_this_device(config, &self.inner.device);
                 validate_config(config, &self.inner.device)?;
                 ensure!(
                     zapper.workers.iter().all(|w| config
@@ -784,9 +825,25 @@ impl Zappers {
                         .any(|r| r.device_id == w.device_id && r.space_id == w.space_id)),
                     "release affected workers before removing repositories"
                 );
-                let (version, doc) = latest_file(&tx, &zapper.id, PURPOSE_FILE)?;
-                if let Some(doc) = reseed_purpose(&doc, &zapper.config.purpose, &config.purpose) {
-                    write_file(&tx, &zapper.id, PURPOSE_FILE, &doc, version)?;
+                if let Some(remote) = self.remote_files() {
+                    let current = remote.read(&zapper.id, PURPOSE_FILE, None)?;
+                    if let Some(doc) =
+                        reseed_purpose(&current.content, &zapper.config.purpose, &config.purpose)
+                    {
+                        remote.write(
+                            &zapper.id,
+                            &format!("{}:purpose", command.command_id),
+                            PURPOSE_FILE,
+                            &doc,
+                            current.version,
+                        )?;
+                    }
+                } else {
+                    let (version, doc) = latest_file(&tx, &zapper.id, PURPOSE_FILE)?;
+                    if let Some(doc) = reseed_purpose(&doc, &zapper.config.purpose, &config.purpose)
+                    {
+                        write_file(&tx, &zapper.id, PURPOSE_FILE, &doc, version)?;
+                    }
                 }
                 zapper.config = config.clone();
             }
@@ -984,6 +1041,18 @@ impl Zappers {
                     zapper.decisions.push(decision.clone());
                 }
             }
+            ZapperAction::WriteFile { .. }
+            | ZapperAction::RestoreFile { .. }
+            | ZapperAction::DeleteFile { .. }
+            | ZapperAction::MoveFile { .. }
+            | ZapperAction::CreateFolder { .. }
+            | ZapperAction::MoveFolder { .. }
+            | ZapperAction::DeleteFolder { .. }
+                if self.remote_files().is_some() =>
+            {
+                let remote = self.remote_files().expect("checked");
+                Self::apply_remote(remote.as_ref(), &mut zapper, &command)?;
+            }
             ZapperAction::WriteFile {
                 path,
                 content,
@@ -1101,7 +1170,9 @@ impl Zappers {
                 .checked_add(1)
                 .context("Zapper revision exhausted")?;
             record_changes(&tx, &before, &zapper)?;
-            zapper.folders = files::folders(&tx, &zapper.id)?;
+            if self.remote_files().is_none() {
+                zapper.folders = files::folders(&tx, &zapper.id)?;
+            }
             tx.execute(
                 "INSERT OR REPLACE INTO zappers VALUES(?1,?2)",
                 params![zapper.id, serde_json::to_string(&zapper)?],
@@ -1180,6 +1251,9 @@ impl Zappers {
 
     pub fn files(&self, id: &str, history: bool) -> Result<Vec<ZapperFile>> {
         self.get(id)?;
+        if let Some(remote) = self.remote_files() {
+            return Self::remote_listing_files(remote.as_ref(), id, history);
+        }
         let db = self
             .inner
             .db
@@ -1406,6 +1480,21 @@ fn valid_id(value: &str) -> Result<()> {
     );
     Ok(())
 }
+/// An empty device id means this engine's device, so a client can create a
+/// Zapper on a cloud computer without learning the computer's device id.
+fn on_this_device(config: &ZapperConfig, device: &str) -> ZapperConfig {
+    let mut config = config.clone();
+    for id in std::iter::once(&mut config.home_device_id)
+        .chain(std::iter::once(&mut config.worker_device_id))
+        .chain(config.repositories.iter_mut().map(|r| &mut r.device_id))
+    {
+        if id.is_empty() {
+            *id = device.to_owned();
+        }
+    }
+    config
+}
+
 fn validate_config(config: &ZapperConfig, device: &str) -> Result<()> {
     ensure!(
         config.home_device_id == device,
@@ -2277,6 +2366,45 @@ mod purpose_tests {
         assert_eq!(
             purpose_section(&zapper, Some(&empty)),
             "## Purpose\nCoordinate the release"
+        );
+    }
+}
+
+#[cfg(test)]
+mod device_tests {
+    use super::tests::{command, config};
+    use super::*;
+
+    #[test]
+    fn empty_device_ids_mean_this_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Zappers::open(dir.path(), "computer").unwrap();
+        let mut blank = config();
+        blank.home_device_id.clear();
+        blank.worker_device_id.clear();
+        blank.repositories[0].device_id.clear();
+        let created = store
+            .command(command(
+                "release",
+                "create",
+                ZapperAction::Create { config: blank },
+            ))
+            .unwrap()
+            .unwrap();
+        assert_eq!(created.config.home_device_id, "computer");
+        assert_eq!(created.config.worker_device_id, "computer");
+        assert_eq!(created.config.repositories[0].device_id, "computer");
+        // Another device's id is still refused.
+        let mut other = config();
+        other.home_device_id = "laptop".into();
+        assert!(
+            store
+                .command(command(
+                    "other",
+                    "create-other",
+                    ZapperAction::Create { config: other }
+                ))
+                .is_err()
         );
     }
 }

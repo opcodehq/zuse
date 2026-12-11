@@ -94,6 +94,9 @@ impl Zappers {
     /// snapshot: the reserved files with their text, and how many other live
     /// files there are. Other files' text is never read here.
     pub(super) fn turn_files(&self, id: &str) -> Result<(Vec<ZapperFile>, usize)> {
+        if let Some(remote) = self.remote_files() {
+            return Self::remote_turn_files(remote.as_ref(), id);
+        }
         let db = self
             .inner
             .db

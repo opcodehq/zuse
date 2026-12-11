@@ -845,6 +845,7 @@ pub const METHODS: &[Method] = &[
         .beta(),
     m(CLOUD_WORKSPACE).route(Cloud).read().hosted().beta(),
     m(CLOUD_WORKSPACE_RENAME).route(Cloud).beta(),
+    m(CLOUD_ZAPPERS).route(Cloud).read().hosted().beta(),
     m(CLOUD_COMPUTER_CONTROL).route(Cloud).beta(),
     m(CLOUD_ACCOUNT_STATUS).route(Account).stream().read(),
     m(CLOUD_ACCOUNT_SIGN_IN)
