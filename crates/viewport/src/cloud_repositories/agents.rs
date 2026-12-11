@@ -5,16 +5,17 @@ use super::presentation::MenuItem;
 use super::*;
 use crate::cloud_settings::kit;
 use crate::cloud_settings::kit::Tone;
+use crate::onboarding::look;
 use crate::tooltip::TooltipExt as _;
 use zuse_protocol::{cloud_computers::AgentId, cloud_connections::*};
 
 pub(super) struct AgentView {
     connections: Vec<AgentConnection>,
     edit: Option<(AgentId, ConnectionMethod)>,
-    credential_scope: ConnectionScope,
+    credential_owner: ConnectionOwner,
     /// Which section the open form adds to: your connections or the
     /// workspace's (API keys only).
-    pub(super) form_scope: ConnectionScope,
+    pub(super) form_owner: ConnectionOwner,
     operation: Option<LoginOperation>,
     selection: Option<Binding>,
     managed_connection: Option<String>,
@@ -43,9 +44,9 @@ impl AgentView {
     }
     /// Sets which section the open form adds to. A workspace form only
     /// takes API keys, owned by the workspace.
-    pub(super) fn set_form_scope(&mut self, scope: ConnectionScope) {
-        self.form_scope = scope;
-        if scope == ConnectionScope::Workspace {
+    pub(super) fn set_form_owner(&mut self, scope: ConnectionOwner) {
+        self.form_owner = scope;
+        if scope == ConnectionOwner::Shared {
             if let Some((agent, _)) = self.edit {
                 if self
                     .selection
@@ -55,7 +56,7 @@ impl AgentView {
                     self.edit = Some((agent, ConnectionMethod::ApiKey));
                 }
             }
-            self.credential_scope = ConnectionScope::Workspace;
+            self.credential_owner = ConnectionOwner::Shared;
         } else if self
             .edit
             .is_some_and(|(_, method)| method == ConnectionMethod::ApiKey)
@@ -64,7 +65,7 @@ impl AgentView {
                 .as_ref()
                 .is_none_or(|binding| binding.connection.is_none())
         {
-            self.credential_scope = ConnectionScope::Personal;
+            self.credential_owner = ConnectionOwner::Member;
         }
     }
     /// Any connection the guide can treat as a usable coding agent.
@@ -112,8 +113,8 @@ impl AgentView {
         Self {
             connections: vec![],
             edit: None,
-            credential_scope: ConnectionScope::Personal,
-            form_scope: ConnectionScope::Personal,
+            credential_owner: ConnectionOwner::Member,
+            form_owner: ConnectionOwner::Member,
             operation: None,
             selection: None,
             managed_connection: None,
@@ -135,8 +136,8 @@ impl AgentView {
     pub fn reset(&mut self, cx: &mut Context<RepositoryPanel>) {
         self.connections.clear();
         self.edit = None;
-        self.credential_scope = ConnectionScope::Personal;
-        self.form_scope = ConnectionScope::Personal;
+        self.credential_owner = ConnectionOwner::Member;
+        self.form_owner = ConnectionOwner::Member;
         self.operation = None;
         self.selection = None;
         self.managed_connection = None;
@@ -195,7 +196,7 @@ impl AgentView {
             error_code: None,
             credential_update: None,
             credential_update_key: None,
-            owner_scope: None,
+            owner: None,
         });
     }
     /// A request failed: undo what the row showed optimistically.
@@ -711,7 +712,7 @@ impl RepositoryPanel {
             self.agents.operation = None;
             self.agents.login_binding = None;
         }
-        self.agents.credential_scope = connection
+        self.agents.credential_owner = connection
             .as_ref()
             .and_then(|id| {
                 self.agents
@@ -719,11 +720,11 @@ impl RepositoryPanel {
                     .iter()
                     .find(|c| &c.connection_id == id)
             })
-            .and_then(|c| c.owner_scope)
+            .and_then(|c| c.owner)
             .unwrap_or(if method == ConnectionMethod::ApiKey && owner.1.is_some() {
-                ConnectionScope::Workspace
+                ConnectionOwner::Shared
             } else {
-                ConnectionScope::Personal
+                ConnectionOwner::Member
             });
         self.agents.managed_connection = connection.clone();
         self.agents.selection = Some(
@@ -822,7 +823,7 @@ impl RepositoryPanel {
             };
             self.agents.login_binding = Some(binding.clone());
             self.agents.operation = None;
-            self.call("agent-login",methods::CLOUD_AGENT_LOGIN,json!({"agent":agent,"connectionId":connection,"connectionScope":self.agents.credential_scope,"idempotencyKey":binding.idempotency_key}),cx);
+            self.call("agent-login",methods::CLOUD_AGENT_LOGIN,json!({"agent":agent,"connectionId":connection,"connectionScope":self.agents.credential_owner,"idempotencyKey":binding.idempotency_key}),cx);
         } else {
             let secret = method.normalize_secret(agent, &self.agents.secret.read(cx).value(cx));
             if secret.trim().is_empty() {
@@ -881,7 +882,7 @@ impl RepositoryPanel {
             self.agents.login_binding = connection.as_ref().map(|_| binding.clone());
             self.agents.operation = None;
             self.call("agent-configure",methods::CLOUD_AGENT_CONFIGURE,
-                json!({"agent":agent,"method":method,"secret":secret,"connectionId":connection,"connectionScope":self.agents.credential_scope,"idempotencyKey":binding.idempotency_key}),cx);
+                json!({"agent":agent,"method":method,"secret":secret,"connectionId":connection,"connectionScope":self.agents.credential_owner,"idempotencyKey":binding.idempotency_key}),cx);
             self.agents
                 .secret
                 .update(cx, |input, cx| input.set_value(String::new(), cx));
@@ -967,6 +968,17 @@ fn agent_tile(agent: AgentId) -> Div {
 }
 
 /// What an account is called: its label, else how it signed in.
+/// An account row's text. In an organization workspace it also says whose
+/// it is: "You" for the member's own, "Shared with workspace" otherwise.
+fn owned_account_name(connection: &AgentConnection, workspace: bool) -> String {
+    let name = account_name(connection);
+    if !workspace {
+        return name;
+    }
+    let owner = connection.owner.unwrap_or(ConnectionOwner::Member);
+    format!("{name} · {}", owner.label())
+}
+
 fn account_name(connection: &AgentConnection) -> String {
     connection
         .account_label
@@ -1083,9 +1095,9 @@ impl RepositoryPanel {
             return;
         }
         self.cancel_agent_edit(cx);
-        // Signing in from the agent rows is always a personal connection.
-        self.agents.set_form_scope(ConnectionScope::Personal);
-        self.agents.credential_scope = ConnectionScope::Personal;
+        // Signing in from the agent rows is always the member's own connection.
+        self.agents.set_form_owner(ConnectionOwner::Member);
+        self.agents.credential_owner = ConnectionOwner::Member;
         self.select_agent_target(agent, None, owner, cx);
         self.agent_form_opened(agent, cx);
     }
@@ -1102,7 +1114,7 @@ impl RepositoryPanel {
             return;
         }
         self.cancel_agent_edit(cx);
-        self.agents.set_form_scope(ConnectionScope::Personal);
+        self.agents.set_form_owner(ConnectionOwner::Member);
         self.select_agent_target(agent, Some(connection), owner, cx);
         self.agent_form_opened(agent, cx);
     }
@@ -1383,7 +1395,7 @@ impl RepositoryPanel {
         }
         let agents = kit::section(
             "Coding agents",
-            "Cloud chats use your own subscription or API key. Connect once, then pick the account per chat. Agents on this computer are under Providers & accounts.",
+            "Your own subscriptions and keys. Only your cloud chats in this workspace use them, so connect them again in each workspace. Agents on this computer are under Providers & accounts.",
             Some(
                 cs::icon_button("refresh-cloud-agents", "refresh", "Refresh", busy, false)
                     .tip("Refresh")
@@ -1396,9 +1408,9 @@ impl RepositoryPanel {
             body,
         );
         let workspace = self.owner.as_ref().is_some_and(|o| o.1.is_some());
-        // Personal subscriptions and keys sign in inline per agent above; a
+        // The member's own subscriptions and keys sign in inline per agent above; a
         // workspace key's form opens inside the workspace section.
-        let workspace_form = (workspace && self.agents.form_scope == ConnectionScope::Workspace)
+        let workspace_form = (workspace && self.agents.form_owner == ConnectionOwner::Shared)
             .then(|| self.workspace_key_form(busy, cx))
             .flatten();
         let mut root = column().gap(px(kit::SECTION_GAP)).child(agents);
@@ -1425,7 +1437,7 @@ impl RepositoryPanel {
         let (agent, method) = self.agents.edit?;
         let label = agent_name(agent);
         let alternative = sign_in_method(agent);
-        let workspace_key = self.agents.form_scope == ConnectionScope::Workspace;
+        let workspace_key = self.agents.form_owner == ConnectionOwner::Shared;
         let replacing = self
             .agents
             .selection
@@ -1481,10 +1493,10 @@ impl RepositoryPanel {
                     });
                     this.agents.login_binding = None;
                     this.agents.operation = None;
-                    this.agents.credential_scope = if choice == ConnectionMethod::ApiKey {
-                        this.agents.form_scope
+                    this.agents.credential_owner = if choice == ConnectionMethod::ApiKey {
+                        this.agents.form_owner
                     } else {
-                        ConnectionScope::Personal
+                        ConnectionOwner::Member
                     };
                     this.agents.edit = Some((agent, choice));
                     this.agents
@@ -1723,6 +1735,7 @@ impl RepositoryPanel {
     /// connect form when it is open.
     fn agent_block(&self, first: bool, agent: AgentId, busy: bool, cx: &mut Context<Self>) -> Div {
         let owner = self.owner.clone();
+        let workspace = owner.as_ref().is_some_and(|o| o.1.is_some());
         let accounts: Vec<&AgentConnection> = self
             .agents
             .connections
@@ -1731,13 +1744,13 @@ impl RepositoryPanel {
                 c.agent == agent
                     && c.state != ConnectionState::Revoked
                     && !self.agents.disconnecting.contains(&c.connection_id)
-                    // Workspace keys are listed under Workspace connections.
-                    && c.owner_scope != Some(ConnectionScope::Workspace)
+                    // Shared keys are listed under "Shared with workspace".
+                    && c.owner != Some(ConnectionOwner::Shared)
             })
             .collect();
         // A workspace key's form opens in the workspace section instead.
         let open = self.agents.edit.is_some_and(|(open, _)| open == agent)
-            && self.agents.form_scope != ConnectionScope::Workspace;
+            && self.agents.form_owner != ConnectionOwner::Shared;
         let other_open = self.agents.edit.is_some() && !open;
         let target = self
             .agents
@@ -1766,7 +1779,7 @@ impl RepositoryPanel {
                 }),
             ),
             [account] => (
-                account_name(account),
+                owned_account_name(account, workspace),
                 Some(self.account_trailing(agent, account, true, busy, cx)),
             ),
             // Each account row below carries its own status.
@@ -1809,7 +1822,7 @@ impl RepositoryPanel {
                                 .text_size(px(12.))
                                 .line_height(px(16.))
                                 .text_color(palette::rgb(TEXT))
-                                .child(account_name(account)),
+                                .child(owned_account_name(account, workspace)),
                         )
                         .child(self.account_trailing(agent, account, false, busy, cx)),
                 );
@@ -2198,6 +2211,331 @@ impl RepositoryPanel {
             );
         }
         form
+    }
+}
+
+/// The plan or account an agent's subscription runs on, for onboarding.
+fn plan_line(agent: AgentId) -> &'static str {
+    match agent {
+        AgentId::Claude => "Runs on your Claude plan",
+        AgentId::Codex => "Runs on your ChatGPT plan",
+        AgentId::Grok => "Runs on your SuperGrok plan",
+        AgentId::Antigravity => "Runs on your Google account",
+    }
+}
+
+/// Who the agent signs in with.
+fn provider(agent: AgentId) -> &'static str {
+    match agent {
+        AgentId::Claude => "Claude",
+        AgentId::Codex => "ChatGPT",
+        AgentId::Grok => "xAI",
+        AgentId::Antigravity => "Google",
+    }
+}
+
+fn product_name(agent: AgentId) -> &'static str {
+    match agent {
+        AgentId::Claude => "Claude Code",
+        other => agent_name(other),
+    }
+}
+
+/// A numbered step of the sign-in dialog: number, label, then its control.
+fn dialog_step(number: &'static str, label: impl Into<SharedString>, control: AnyElement) -> Div {
+    row()
+        .w_full()
+        .gap(px(10.))
+        .child(
+            div()
+                .flex_none()
+                .size(px(22.))
+                .rounded_full()
+                .bg(s::frame_bg())
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(11.))
+                .text_color(look::muted())
+                .child(number),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(14.))
+                .text_color(look::text())
+                .child(label.into()),
+        )
+        .child(div().flex_none().w(px(180.)).child(control))
+}
+
+/// The raised box a dialog step's control sits in.
+fn dialog_control(id: impl Into<ElementId>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .w_full()
+        .h(px(36.))
+        .px(px(12.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(look::hairline())
+        .bg(s::frame_bg().opacity(0.5))
+        .cursor_pointer()
+        .hover(|v| v.bg(s::frame_bg()))
+}
+
+impl RepositoryPanel {
+    /// Starts signing `agent` in as its Connect button does. For fixtures.
+    #[doc(hidden)]
+    pub fn fixture_connect_agent(&mut self, agent: AgentId, cx: &mut Context<Self>) {
+        let owner = self.owner.clone();
+        self.connect_agent(agent, owner, cx);
+    }
+    /// Onboarding's AI subscriptions: one card with a row per agent and a
+    /// small Connect button, and the sign-in in a centred dialog.
+    pub(super) fn onboarding_agents(&self, cx: &mut Context<Self>) -> Div {
+        let busy = self
+            .pending
+            .values()
+            .any(|p| p.kind.starts_with("agent") && p.kind != "agents");
+        let owner = self.owner.clone();
+        let mut rows = Vec::new();
+        for (index, agent) in AGENTS.into_iter().enumerate() {
+            let connected = self.agents.connections.iter().any(|c| {
+                c.agent == agent
+                    && c.state == ConnectionState::Connected
+                    && c.owner != Some(ConnectionOwner::Shared)
+                    && !self.agents.disconnecting.contains(&c.connection_id)
+            });
+            let open = self.agents.edit.is_some_and(|(open, _)| open == agent);
+            let trailing = if connected {
+                look::connected("Connected").into_any_element()
+            } else if open {
+                look::spinner(
+                    SharedString::from(format!("onboarding-agent-wait-{}", agent.as_str())),
+                    14.,
+                )
+            } else {
+                let owner = owner.clone();
+                look::small_button(
+                    SharedString::from(format!("onboarding-agent-{}", agent.as_str())),
+                    "Connect",
+                )
+                .when(!busy, |b| {
+                    b.on_click(cx.listener(move |this, _, _, cx| {
+                        this.connect_agent(agent, owner.clone(), cx)
+                    }))
+                })
+                .into_any_element()
+            };
+            rows.push(
+                look::list_row(
+                    index == 0,
+                    Some(
+                        look::tile(agent_tile(agent).bg(gpui::transparent_black()))
+                            .into_any_element(),
+                    ),
+                    product_name(agent),
+                    plan_line(agent),
+                    Some(trailing),
+                )
+                .into_any_element(),
+            );
+        }
+        column()
+            .w_full()
+            .gap(px(12.))
+            .child(look::card(rows))
+            .when(self.agents.edit.is_none(), |v| {
+                v.when_some(self.agents.error.clone(), |v, e| v.child(look::error(e)))
+            })
+            .children(self.onboarding_agent_dialog(busy, cx))
+    }
+
+    fn onboarding_agent_dialog(&self, busy: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (agent, method) = self.agents.edit?;
+        if self.agents.form_owner == ConnectionOwner::Shared {
+            return None;
+        }
+        let operation = self.agents.operation.as_ref().filter(|o| o.agent == agent);
+        let waiting = operation
+            .is_some_and(|o| matches!(o.state, LoginState::Queued | LoginState::Authorizing));
+        let requesting = self
+            .pending
+            .values()
+            .any(|p| matches!(p.kind, "agent-login" | "agent-configure"));
+        let subtitle = match method {
+            ConnectionMethod::DeviceCode => {
+                format!("Sign in to {} with a one-time code.", provider(agent))
+            }
+            ConnectionMethod::GoogleSignIn => "Sign in with your Google account.".into(),
+            ConnectionMethod::SetupToken => {
+                "Paste a setup token from your Claude subscription.".into()
+            }
+            ConnectionMethod::ApiKey => format!("Paste an API key for {}.", agent_name(agent)),
+        };
+        let mut body = column().w_full().gap(px(12.));
+        if method == ConnectionMethod::DeviceCode {
+            let code = operation
+                .filter(|_| waiting)
+                .and_then(|o| o.verification_code.clone());
+            let url = operation
+                .filter(|_| waiting)
+                .and_then(|o| o.verification_url.clone())
+                .filter(|u| u.starts_with("https://"));
+            if code.is_some() || url.is_some() {
+                if let Some(code) = code {
+                    let copied = self.agents.copied.is_some();
+                    let copy = code.clone();
+                    body = body.child(dialog_step(
+                        "1",
+                        "Copy this code",
+                        dialog_control("onboarding-copy-agent-code")
+                            .role(Role::Button)
+                            .aria_label("Copy code")
+                            .tab_index(0)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.copy_agent_code(copy.clone(), cx)
+                            }))
+                            .child(
+                                div()
+                                    .font_family("Geist Mono")
+                                    .text_size(px(14.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(look::text())
+                                    .child(code),
+                            )
+                            .child(
+                                icon(if copied { "check" } else { "copy" })
+                                    .size(px(14.))
+                                    .text_color(look::muted()),
+                            )
+                            .into_any_element(),
+                    ));
+                }
+                if let Some(url) = url {
+                    let label = format!("Open {}", provider(agent));
+                    body = body.child(dialog_step(
+                        "2",
+                        format!("Approve it on {}", provider(agent)),
+                        dialog_control("onboarding-open-agent-sign-in")
+                            .role(Role::Button)
+                            .aria_label(SharedString::from(label.clone()))
+                            .tab_index(0)
+                            .on_click(move |_, _, cx| cx.open_url(&url))
+                            .child(
+                                div()
+                                    .text_size(px(14.))
+                                    .text_color(look::text())
+                                    .child(label),
+                            )
+                            .child(
+                                icon("arrow-up-right")
+                                    .size(px(14.))
+                                    .text_color(look::muted()),
+                            )
+                            .into_any_element(),
+                    ));
+                }
+                body = body.child(
+                    row()
+                        .gap(px(8.))
+                        .pt(px(4.))
+                        .child(look::spinner("onboarding-agent-approve", 14.))
+                        .child(look::note("Waiting for you to approve")),
+                );
+            } else if waiting || requesting {
+                body = body.child(
+                    row()
+                        .gap(px(8.))
+                        .child(look::spinner("onboarding-agent-code", 14.))
+                        .child(look::note("Getting a one-time code…")),
+                );
+            } else {
+                let (note, label) = match operation.map(|o| o.state) {
+                    Some(LoginState::Expired) => ("That code expired.", "Get a new code"),
+                    Some(LoginState::Error) => ("Signing in didn't finish.", "Try again"),
+                    _ => ("", "Get a code"),
+                };
+                if !note.is_empty() {
+                    body = body.child(look::note(note));
+                }
+                let allowed = self
+                    .agents
+                    .selection
+                    .as_ref()
+                    .is_some_and(|b| b.can_submit(self.agents.supports_reconnect));
+                body = body.child(
+                    look::primary("onboarding-agent-get-code", label, allowed && !busy, None)
+                        .when(allowed && !busy, |b| {
+                            b.on_click(cx.listener(|this, _, _, cx| this.submit_agent(cx)))
+                        }),
+                );
+            }
+        } else {
+            // Tokens, keys and Google sign-in keep the settings form.
+            body = body.child(
+                self.agent_form(agent, busy, cx)
+                    .pl(px(0.))
+                    .pr(px(0.))
+                    .pb(px(0.)),
+            );
+        }
+        if let Some(error) = &self.agents.error {
+            body = body.child(look::error(error.clone()));
+        }
+        let card = look::dialog_card(460.)
+            .id("onboarding-agent-dialog")
+            .role(Role::Dialog)
+            .aria_label(SharedString::from(format!(
+                "Connect {}",
+                product_name(agent)
+            )))
+            .p(px(24.))
+            .gap(px(16.))
+            .child(
+                row()
+                    .items_start()
+                    .justify_between()
+                    .child(
+                        div()
+                            .size(px(40.))
+                            .rounded(px(10.))
+                            .bg(s::frame_bg())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(agent_tile(agent).bg(gpui::transparent_black())),
+                    )
+                    .child(
+                        look::close_button("onboarding-agent-dialog-close")
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_agent_edit(cx))),
+                    ),
+            )
+            .child(
+                column()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(18.))
+                            .line_height(px(24.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(look::text())
+                            .child(format!("Connect {}", product_name(agent))),
+                    )
+                    .child(look::note(subtitle)),
+            )
+            .child(body);
+        Some(look::dialog(
+            "onboarding-agent-dialog-scrim",
+            self.viewport,
+            card,
+        ))
     }
 }
 

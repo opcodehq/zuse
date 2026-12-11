@@ -806,23 +806,35 @@ impl RuntimeControl {
             } else {
                 &policy.agent
             };
-            let personal_only =
-                zuse_protocol::cloud_computers::AgentId::personal_only_id(requested);
-            if requested != initial || shared_edit || personal_only {
+            let member_only = zuse_protocol::cloud_computers::AgentId::member_only_id(requested);
+            if requested != initial || shared_edit || member_only {
                 let binding = self.bind_task_agent_tx(tx, row, requested).await?;
                 if shared_edit && binding.is_none() {
                     return Err(ApiError::forbidden(
                         "workspace_model_connection_required_for_shared_edit",
                     ));
                 }
-                // A personal-only login (Antigravity) runs only its owner's
-                // turns, even in a chat shared with edit access.
-                if personal_only
-                    && binding
-                        .as_ref()
-                        .is_none_or(|binding| binding.owner_id != access.actor.account_id)
-                {
-                    return Err(ApiError::forbidden("agent_connection_personal_only"));
+                // A member-only login (Antigravity) runs only its member's
+                // own turns, even in a chat shared with edit access.
+                if member_only {
+                    let Some(binding) = binding.as_ref() else {
+                        return Err(ApiError::forbidden("agent_connection_personal_only"));
+                    };
+                    let member = crate::connections::connection_member(
+                        &mut **tx,
+                        &binding.owner_id,
+                        &binding.connection_id,
+                    )
+                    .await?;
+                    if crate::connections::holding(
+                        &binding.owner_id,
+                        member.as_deref(),
+                        required(row, "account_id")?,
+                        &access.actor.account_id,
+                    ) != crate::connections::Holding::Own
+                    {
+                        return Err(ApiError::forbidden("agent_connection_personal_only"));
+                    }
                 }
             }
         } else if !assets.is_empty() {

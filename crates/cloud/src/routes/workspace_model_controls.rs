@@ -187,7 +187,7 @@ async fn preferences_get(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let access = state.access(&headers, AccessKind::Content).await?;
-    let rows:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('connectionId',c.connection_id,'agent',c.agent,'owner',CASE WHEN c.owner_id=$1 THEN 'personal' ELSE 'workspace' END,'priority',coalesce(p.priority,0),'allowedModels',coalesce(p.allowed_models,'[]'::jsonb),'endpoint',p.endpoint,'protocol',p.protocol) FROM cloud_agent_connections c LEFT JOIN zuse_workspace_model_connection_preferences p ON p.owner_id=c.owner_id AND p.connection_id=c.connection_id WHERE c.owner_id IN($1,$2) AND c.method='api-key' AND c.state='connected' ORDER BY (c.owner_id=$1) DESC,coalesce(p.priority,0),c.created_at,c.connection_id").bind(&access.actor.account_id).bind(&access.owner_id).fetch_all(&state.store.pool).await?;
+    let rows:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('connectionId',c.connection_id,'agent',c.agent,'owner',CASE WHEN c.member_id IS NOT NULL THEN 'personal' ELSE 'workspace' END,'priority',coalesce(p.priority,0),'allowedModels',coalesce(p.allowed_models,'[]'::jsonb),'endpoint',p.endpoint,'protocol',p.protocol) FROM cloud_agent_connections c LEFT JOIN zuse_workspace_model_connection_preferences p ON p.owner_id=c.owner_id AND p.connection_id=c.connection_id WHERE c.owner_id IN($1,$2) AND (c.member_id IS NULL OR c.member_id=$1) AND c.method='api-key' AND c.state='connected' ORDER BY (c.member_id IS NOT NULL) DESC,coalesce(p.priority,0),c.created_at,c.connection_id").bind(&access.actor.account_id).bind(&access.owner_id).fetch_all(&state.store.pool).await?;
     Ok(Json(json!({"connections":rows})))
 }
 async fn preferences_put(
@@ -197,14 +197,20 @@ async fn preferences_put(
     Json(body): Json<PreferenceUpdate>,
 ) -> Result<Json<Value>, ApiError> {
     let access = state.access(&headers, AccessKind::Membership).await?;
-    let owner = match body.scope.as_str() {
-        "personal" => &access.actor.account_id,
+    // `personal` is the member's own key: a legacy personal row or their
+    // member connection in this workspace. `workspace` is a shared key.
+    let (owner, member) = match body.scope.as_str() {
+        "personal" => (None, Some(access.actor.account_id.as_str())),
         "workspace" => {
             access.require_workspace_administration()?;
-            &access.owner_id
+            (Some(access.owner_id.as_str()), None)
         }
         _ => return Err(ApiError::bad_request("invalid_model_connection_scope")),
     };
+    let owner: Option<String> = sqlx::query_scalar("SELECT owner_id FROM cloud_agent_connections WHERE connection_id=$1 AND owner_id IN($2,$3) AND member_id IS NOT DISTINCT FROM $4 AND ($5::text IS NULL OR owner_id=$5)")
+        .bind(&connection).bind(&access.actor.account_id).bind(&access.owner_id).bind(member).bind(owner)
+        .fetch_optional(&state.store.pool).await?;
+    let owner = &owner.ok_or_else(|| ApiError::not_found("model_connection_not_found"))?;
     if !valid_models(&body.allowed_models) || body.endpoint.is_some() != body.protocol.is_some() {
         return Err(ApiError::bad_request("invalid_model_preferences"));
     }

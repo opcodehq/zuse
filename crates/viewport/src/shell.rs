@@ -1336,6 +1336,9 @@ impl Render for WorkspaceView {
                 .child(self.transcript(cx))
                 .into_any_element();
         }
+        if let Some(onboarding) = self.render_onboarding(cx) {
+            return onboarding;
+        }
         let sharing = self.chat_sharing_subject(cx);
         self.chat_sharing
             .update(cx, |card, cx| card.set_subject(sharing, cx));
@@ -1669,6 +1672,9 @@ impl Render for WorkspaceView {
             })
             .when(self.zappers.form.is_some(), |d| {
                 d.child(self.zapper_form(cx))
+            })
+            .when_some(self.onboarding_overlay(cx), |d, onboarding| {
+                d.child(onboarding)
             })
             .into_any_element()
     }

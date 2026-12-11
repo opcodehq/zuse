@@ -316,9 +316,10 @@ async fn connect(
         .post(url)
         .bearer_auth(token.as_str())
         .json(&ticket_body(device, cursor.as_deref(), hints));
-    if let Some(org) = &scope.organization {
-        request = request.header("x-zuse-workspace", format!("organization:{org}"));
-    }
+    request = request.header(
+        "x-zuse-workspace",
+        super::workspace_header(scope.organization.as_deref()),
+    );
     let response = request.send().await.map_err(|_| Failure::Transient)?;
     let status = response.status().as_u16();
     // Checked before the body: framework rejections are not JSON.

@@ -191,7 +191,7 @@ async fn exercise_asset_turn(stop_inputs: bool) {
     let dir = tempfile::tempdir().unwrap();
     let checkout = dir.path().join("repo");
     std::fs::create_dir(&checkout).unwrap();
-    let profile = EngineProfile::synced(dir.path(), "task", "owner")
+    let profile = EngineProfile::legacy_personal(dir.path(), "owner")
         .with_durable_command_commits()
         .with_managed_recovery()
         .with_preparation_pending();

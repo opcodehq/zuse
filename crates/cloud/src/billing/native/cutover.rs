@@ -1,8 +1,61 @@
 //! Explicit, atomic host ownership handoff. Native financial scopes remain untouched.
 use super::*;
+/// Host ownership tables a cutover re-keys by `account_id`. Only these
+/// columns change; brokeboy_* financial scopes keep their original owner.
+pub(crate) const CUTOVER_ACCOUNT_TABLES: &str = "SELECT table_name::text FROM information_schema.columns WHERE table_schema=current_schema() AND column_name='account_id' AND (table_name LIKE 'api_cloud_billing_%' OR table_name LIKE 'api_stripe_%' OR table_name LIKE 'zuse_brokeboy_%' OR table_name IN ('api_entitlements','api_cloud_workspaces','api_cloud_projects','api_cloud_project_builds','api_cloud_snapshots','api_cloud_snapshot_leases','api_cloud_workspace_launch_intents','api_cloud_github_installations','api_cloud_usage_outbox','api_cloud_workspace_usage','api_cloud_catalog_heads','api_cloud_catalog_changes')) ORDER BY table_name";
 impl BillingControl {
     pub async fn cutover_workspace_billing(
         &self,
+        source: &str,
+        workspace: &str,
+        membership: &str,
+        key: &str,
+        reason: &str,
+        apply: bool,
+        now: i64,
+    ) -> Result<Value, ApiError> {
+        if source.starts_with("organization:")
+            || !workspace.starts_with("organization:")
+            || source.is_empty()
+            || membership.is_empty()
+            || key.is_empty()
+            || key.len() > 128
+            || reason.trim().is_empty()
+            || reason.len() > 1024
+        {
+            return Err(ApiError::bad_request("invalid_workspace_billing_cutover"));
+        }
+        let native = self
+            .native
+            .as_ref()
+            .ok_or_else(|| ApiError::unavailable("embedded_billing_disabled"))?;
+        let mut tx = self.pool.begin().await?;
+        let result = self
+            .cutover_workspace_billing_in(
+                &mut tx, source, workspace, membership, key, reason, apply, now,
+            )
+            .await?;
+        tx.commit().await?;
+        native.engine.refresh(&self.pool, workspace).await?;
+        Ok(result)
+    }
+
+    /// Refresh the embedded billing view of `owner` after a cutover committed
+    /// in a caller's transaction ([`Self::cutover_workspace_billing_in`]).
+    pub(crate) async fn refresh_cutover_owner(&self, owner: &str) -> Result<(), ApiError> {
+        if let Some(native) = &self.native {
+            native.engine.refresh(&self.pool, owner).await?;
+        }
+        Ok(())
+    }
+
+    /// [`Self::cutover_workspace_billing`] inside the caller's transaction, so
+    /// another ownership move commits or rolls back with it. The caller
+    /// commits, then calls [`Self::refresh_cutover_owner`].
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn cutover_workspace_billing_in(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         source: &str,
         workspace: &str,
         membership: &str,
@@ -35,14 +88,13 @@ impl BillingControl {
                 "billing_cutover_writers_not_configured",
             ));
         }
-        let mut tx = self.pool.begin().await?;
         for owner in [source, workspace] {
             sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
                 .bind(format!("cloud-create:{owner}"))
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
         }
-        let prior:Option<(String,String,String,String)>=sqlx::query_as("SELECT financial_owner,idempotency_key,creator_membership_id,reason FROM zuse_brokeboy_financial_bindings WHERE workspace_owner=$1").bind(workspace).fetch_optional(&mut *tx).await?;
+        let prior:Option<(String,String,String,String)>=sqlx::query_as("SELECT financial_owner,idempotency_key,creator_membership_id,reason FROM zuse_brokeboy_financial_bindings WHERE workspace_owner=$1").bind(workspace).fetch_optional(&mut **tx).await?;
         if let Some((owner, saved_key, saved_member, saved_reason)) = prior {
             if owner != source
                 || saved_key != key
@@ -55,11 +107,11 @@ impl BillingControl {
                 json!({"duplicate":true,"workspaceOwner":workspace,"financialOwner":source}),
             );
         }
-        let already_bound:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_brokeboy_financial_bindings WHERE financial_owner=$1 OR idempotency_key=$2)").bind(source).bind(key).fetch_one(&mut *tx).await?;
+        let already_bound:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_brokeboy_financial_bindings WHERE financial_owner=$1 OR idempotency_key=$2)").bind(source).bind(key).fetch_one(&mut **tx).await?;
         if already_bound {
             return Err(ApiError::conflict("billing_cutover_identity_conflict"));
         }
-        let owners:Vec<(String,String)>=sqlx::query_as("SELECT resource_id,backend FROM zuse_rust_control_owners WHERE resource_kind='billing' AND resource_id=ANY($1) ORDER BY resource_id FOR UPDATE").bind(vec![source,workspace]).fetch_all(&mut *tx).await?;
+        let owners:Vec<(String,String)>=sqlx::query_as("SELECT resource_id,backend FROM zuse_rust_control_owners WHERE resource_kind='billing' AND resource_id=ANY($1) ORDER BY resource_id FOR UPDATE").bind(vec![source,workspace]).fetch_all(&mut **tx).await?;
         if owners.len() != 2 || owners.iter().any(|(_, backend)| backend != "rust") {
             return Err(ApiError::conflict("billing_cutover_owner_not_rust"));
         }
@@ -67,19 +119,19 @@ impl BillingControl {
             "SELECT state FROM zuse_brokeboy_accounts WHERE account_id=$1 FOR UPDATE",
         )
         .bind(source)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
         if state.as_deref() != Some("active") {
             return Err(ApiError::conflict("billing_cutover_source_not_enrolled"));
         }
-        let existing:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_brokeboy_accounts WHERE account_id=$1) OR EXISTS(SELECT 1 FROM api_entitlements WHERE account_id=$1) OR EXISTS(SELECT 1 FROM api_stripe_customers WHERE account_id=$1) OR EXISTS(SELECT 1 FROM api_cloud_workspaces WHERE account_id=$1)").bind(workspace).fetch_one(&mut *tx).await?;
+        let existing:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_brokeboy_accounts WHERE account_id=$1) OR EXISTS(SELECT 1 FROM api_entitlements WHERE account_id=$1) OR EXISTS(SELECT 1 FROM api_stripe_customers WHERE account_id=$1) OR EXISTS(SELECT 1 FROM api_cloud_workspaces WHERE account_id=$1)").bind(workspace).fetch_one(&mut **tx).await?;
         if existing {
             return Err(ApiError::conflict("billing_cutover_destination_not_empty"));
         }
         let native_destination: bool =
             sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM brokeboy_customers WHERE id=$1)")
                 .bind(workspace)
-                .fetch_one(&mut *tx)
+                .fetch_one(&mut **tx)
                 .await?;
         if native_destination {
             return Err(ApiError::conflict("billing_cutover_destination_not_empty"));
@@ -88,7 +140,7 @@ impl BillingControl {
             "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE account_id=$1 FOR UPDATE",
         )
         .bind(source)
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut **tx)
         .await?;
         if resources
             .iter()
@@ -98,11 +150,11 @@ impl BillingControl {
                 "billing_cutover_resources_must_be_stopped",
             ));
         }
-        let jobs_pending:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_jobs WHERE state IN ('pending','running') AND resource_id IN (SELECT workspace_id FROM api_cloud_workspaces WHERE account_id=$1 UNION SELECT project_id FROM api_cloud_projects WHERE account_id=$1 UNION SELECT build_id FROM api_cloud_project_builds WHERE account_id=$1)) OR EXISTS(SELECT 1 FROM api_cloud_project_builds WHERE account_id=$1 AND state IN ('queued','building','sanitizing'))").bind(source).fetch_one(&mut *tx).await?;
+        let jobs_pending:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_jobs WHERE state IN ('pending','running') AND resource_id IN (SELECT workspace_id FROM api_cloud_workspaces WHERE account_id=$1 UNION SELECT project_id FROM api_cloud_projects WHERE account_id=$1 UNION SELECT build_id FROM api_cloud_project_builds WHERE account_id=$1)) OR EXISTS(SELECT 1 FROM api_cloud_project_builds WHERE account_id=$1 AND state IN ('queued','building','sanitizing'))").bind(source).fetch_one(&mut **tx).await?;
         if jobs_pending {
             return Err(ApiError::conflict("billing_cutover_jobs_must_be_drained"));
         }
-        let liabilities:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM api_cloud_billing_reservations WHERE account_id=$1 AND expires_at>$2) OR EXISTS(SELECT 1 FROM api_cloud_snapshot_leases WHERE account_id=$1 AND expires_at>$2) OR EXISTS(SELECT 1 FROM api_cloud_billing_outbox WHERE account_id=$1 AND acknowledged_at IS NULL) OR EXISTS(SELECT 1 FROM zuse_brokeboy_model_requests WHERE account_id=$1 AND state NOT IN ('settled','released','failed')) OR EXISTS(SELECT 1 FROM brokeboy_work WHERE scope IN ('test:c:'||$1,'live:c:'||$1) AND state<>'done') OR EXISTS(SELECT 1 FROM brokeboy_reservations WHERE scope IN ('test:c:'||$1,'live:c:'||$1) AND state NOT IN ('settled','released','expired'))").bind(source).bind(now).fetch_one(&mut *tx).await?;
+        let liabilities:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM api_cloud_billing_reservations WHERE account_id=$1 AND expires_at>$2) OR EXISTS(SELECT 1 FROM api_cloud_snapshot_leases WHERE account_id=$1 AND expires_at>$2) OR EXISTS(SELECT 1 FROM api_cloud_billing_outbox WHERE account_id=$1 AND acknowledged_at IS NULL) OR EXISTS(SELECT 1 FROM zuse_brokeboy_model_requests WHERE account_id=$1 AND state NOT IN ('settled','released','failed')) OR EXISTS(SELECT 1 FROM brokeboy_work WHERE scope IN ('test:c:'||$1,'live:c:'||$1) AND state<>'done') OR EXISTS(SELECT 1 FROM brokeboy_reservations WHERE scope IN ('test:c:'||$1,'live:c:'||$1) AND state NOT IN ('settled','released','expired'))").bind(source).bind(now).fetch_one(&mut **tx).await?;
         if liabilities {
             return Err(ApiError::conflict(
                 "billing_cutover_reconciliation_required",
@@ -110,7 +162,9 @@ impl BillingControl {
         }
         // Only host ownership columns change. Historical IDs, payloads, receipts and
         // all brokeboy_* tables are retained byte-for-byte under their original scope.
-        let tables:Vec<String>=sqlx::query_scalar("SELECT table_name FROM information_schema.columns WHERE table_schema=current_schema() AND column_name='account_id' AND (table_name LIKE 'api_cloud_billing_%' OR table_name LIKE 'api_stripe_%' OR table_name LIKE 'zuse_brokeboy_%' OR table_name IN ('api_entitlements','api_cloud_workspaces','api_cloud_projects','api_cloud_project_builds','api_cloud_snapshots','api_cloud_snapshot_leases','api_cloud_workspace_launch_intents','api_cloud_github_installations','api_cloud_usage_outbox','api_cloud_workspace_usage','api_cloud_catalog_heads','api_cloud_catalog_changes')) ORDER BY table_name").fetch_all(&mut *tx).await?;
+        let tables: Vec<String> = sqlx::query_scalar(CUTOVER_ACCOUNT_TABLES)
+            .fetch_all(&mut **tx)
+            .await?;
         let mut counts = serde_json::Map::new();
         for table in &tables {
             if !table.bytes().all(|c| c.is_ascii_lowercase() || c == b'_') {
@@ -119,20 +173,20 @@ impl BillingControl {
             let count: i64 =
                 sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table} WHERE account_id=$1"))
                     .bind(source)
-                    .fetch_one(&mut *tx)
+                    .fetch_one(&mut **tx)
                     .await?;
             counts.insert(table.clone(), json!(count));
             let destination: i64 =
                 sqlx::query_scalar(&format!("SELECT count(*) FROM {table} WHERE account_id=$1"))
                     .bind(workspace)
-                    .fetch_one(&mut *tx)
+                    .fetch_one(&mut **tx)
                     .await?;
             if destination > 0 {
                 return Err(ApiError::conflict("billing_cutover_destination_not_empty"));
             }
         }
         let resource_cutover = super::cutover_resources::ResourceCutover::prepare(
-            &mut tx,
+            tx,
             source,
             workspace,
             &resources,
@@ -144,14 +198,14 @@ impl BillingControl {
         counts.extend(resource_cutover.counts.clone());
         let github_present: bool =
             sqlx::query_scalar("SELECT to_regclass('zuse_rust_github_installations') IS NOT NULL")
-                .fetch_one(&mut *tx)
+                .fetch_one(&mut **tx)
                 .await?;
         let github_count: i64 = if github_present {
             sqlx::query_scalar(
                 "SELECT count(*) FROM zuse_rust_github_installations WHERE owner_id=$1",
             )
             .bind(source)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await?
         } else {
             0
@@ -175,7 +229,7 @@ impl BillingControl {
             .as_ref()
             .map(|proof| proof.installation_ids())
             .unwrap_or_default();
-        let legacy_unverified:i64=sqlx::query_scalar("SELECT count(*) FROM api_cloud_github_installations WHERE account_id=$1 AND NOT(installation_id=ANY($2))").bind(source).bind(verified).fetch_one(&mut *tx).await?;
+        let legacy_unverified:i64=sqlx::query_scalar("SELECT count(*) FROM api_cloud_github_installations WHERE account_id=$1 AND NOT(installation_id=ANY($2))").bind(source).bind(verified).fetch_one(&mut **tx).await?;
         if legacy_unverified > 0 {
             blockers.push(json!({"table":"api_cloud_github_installations","rows":legacy_unverified,"code":"billing_cutover_legacy_github_authority_required"}));
         }
@@ -211,12 +265,12 @@ impl BillingControl {
             if table == "zuse_rust_github_installations" && github_proof.is_some() {
                 continue;
             }
-            let present:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=$1 AND column_name=$2)").bind(table).bind(column).fetch_one(&mut *tx).await?;
+            let present:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=$1 AND column_name=$2)").bind(table).bind(column).fetch_one(&mut **tx).await?;
             if present {
                 let count: i64 =
                     sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table} WHERE {column}=$1"))
                         .bind(source)
-                        .fetch_one(&mut *tx)
+                        .fetch_one(&mut **tx)
                         .await?;
                 if count > 0 {
                     blockers.push(json!({"table":table,"rows":count,"code":"billing_cutover_authority_migration_required"}));
@@ -230,11 +284,11 @@ impl BillingControl {
         }
         if apply {
             sqlx::query("SET CONSTRAINTS ALL DEFERRED")
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
-            resource_cutover.apply(&mut tx, source, workspace).await?;
+            resource_cutover.apply(tx, source, workspace).await?;
             if let Some(proof) = github_proof {
-                proof.apply(&mut tx).await?;
+                proof.apply(tx).await?;
             }
             for table in &tables {
                 sqlx::query(&format!(
@@ -242,16 +296,14 @@ impl BillingControl {
                 ))
                 .bind(source)
                 .bind(workspace)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
             }
-            sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{sharingPolicy}',jsonb_build_object('creatorSubject',$2::text,'creatorMembershipId',$3::text,'audience','private','permission','edit','grants','[]'::jsonb)),runtime_credential_hash=NULL,runtime_boot_token_hash=NULL,runtime_boot_token_expires_at=NULL WHERE account_id=$1").bind(workspace).bind(source).bind(membership).execute(&mut *tx).await?;
-            sqlx::query("INSERT INTO zuse_brokeboy_financial_bindings(workspace_owner,financial_owner,creator_membership_id,idempotency_key,reason,created_at) VALUES($1,$2,$3,$4,$5,$6)").bind(workspace).bind(source).bind(membership).bind(key).bind(reason).bind(now).execute(&mut *tx).await?;
+            sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{sharingPolicy}',jsonb_build_object('creatorSubject',$2::text,'creatorMembershipId',$3::text,'audience','private','permission','edit','grants','[]'::jsonb)),runtime_credential_hash=NULL,runtime_boot_token_hash=NULL,runtime_boot_token_expires_at=NULL WHERE account_id=$1").bind(workspace).bind(source).bind(membership).execute(&mut **tx).await?;
+            sqlx::query("INSERT INTO zuse_brokeboy_financial_bindings(workspace_owner,financial_owner,creator_membership_id,idempotency_key,reason,created_at) VALUES($1,$2,$3,$4,$5,$6)").bind(workspace).bind(source).bind(membership).bind(key).bind(reason).bind(now).execute(&mut **tx).await?;
             // The old Rust writer cannot re-enroll or fall through to legacy.
-            sqlx::query("UPDATE zuse_rust_control_owners SET backend='legacy',updated_at=$2 WHERE resource_kind='billing' AND resource_id=$1").bind(source).bind(now).execute(&mut *tx).await?;
+            sqlx::query("UPDATE zuse_rust_control_owners SET backend='legacy',updated_at=$2 WHERE resource_kind='billing' AND resource_id=$1").bind(source).bind(now).execute(&mut **tx).await?;
         }
-        tx.commit().await?;
-        native.engine.refresh(&self.pool, workspace).await?;
         Ok(
             json!({"preview":!apply,"workspaceOwner":workspace,"financialOwner":source,"rows":counts,"blockers":blockers,"nativeBalancesCopied":false,"externalCustomerRecreated":false}),
         )
@@ -261,6 +313,143 @@ impl BillingControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The personal workspace migration moves billing through this cutover in
+    /// its own transaction, so the payment customer and balance carry over.
+    #[tokio::test]
+    #[ignore = "requires explicit isolated localhost PostgreSQL"]
+    async fn personal_migration_keeps_the_billing_customer() {
+        use crate::personal_migration::tests as migration;
+        let wakeups = include_str!("../../../migrations/0043_work_wakeups.sql");
+        let notify = &wakeups[..wakeups.find("END $body$;").unwrap() + "END $body$;".len()];
+        let schema: Vec<String> = [
+            include_str!("../../../migrations/0000_application.sql"),
+            include_str!("../../../migrations/0001_control_plane.sql"),
+            include_str!("../../../migrations/0016_task_history.sql"),
+            include_str!("../../../migrations/0019_workload_secrets.sql"),
+            notify,
+            include_str!("../../../migrations/0054_machine_minute_plans.sql"),
+            MIGRATION,
+            include_str!("../../../migrations/0033_shared_credits.sql"),
+            include_str!("../../../migrations/0071_workspace_agreements.sql"),
+            include_str!("../../../migrations/0073_workspace_financial_identity.sql"),
+        ]
+        .map(String::from)
+        .to_vec();
+        let mut fixture = migration::fixture("personal_billing", &schema).await;
+        let pool = fixture.pool.clone();
+        let source = "alice";
+        // The fake directory names the first organization org-1.
+        let workspace = "organization:org-1";
+        sqlx::query("INSERT INTO zuse_rust_control_owners VALUES('billing',$1,'rust',1,0)")
+            .bind(source)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let engine = Billing::open(
+            DatabaseConnection {
+                driver: Dialect::Postgres,
+                url: fixture.url.clone(),
+                max_connections: Some(4),
+                acquire_timeout_ms: Some(3000),
+            },
+            BillingOptions::default(),
+        )
+        .await
+        .unwrap();
+        let provider: Arc<dyn PaymentProvider> = Arc::new(
+            brokeboy::stripe::Stripe::new(brokeboy::stripe::StripeOptions::new(
+                "sk_test_fixture".into(),
+                "whsec_fixture".into(),
+            ))
+            .unwrap(),
+        );
+        let native = NativeBilling {
+            engine: engine.clone().into(),
+            environment: Environment::Test,
+            provider,
+            accounts: HashSet::from([source.into(), workspace.into()]),
+            default_provider: "stripe".into(),
+            return_origin: "https://fixture.invalid".into(),
+            automatic_tax: false,
+            portal_configuration: None,
+            signer: None,
+        };
+        let control =
+            BillingControl::from_pool(pool.clone(), vec![source.into(), workspace.into()])
+                .with_native_billing(native);
+        control
+            .publish_native_catalog(
+                json!({"features":[{"id":CREDIT_WALLET,"kind":"consumable"}],"plans":[]}),
+                0,
+            )
+            .await
+            .unwrap();
+        control.enroll_native(source, false, 1000).await.unwrap();
+        engine.call("credits.grant",json!({"customerId":source,"feature":CREDIT_WALLET,"amount":"7.5","origin":"purchase","sourceId":"personal-purchase","idempotencyKey":"personal-grant"})).await.unwrap();
+        let before = engine
+            .call(
+                "credits.balance",
+                json!({"customerId":source,"feature":CREDIT_WALLET}),
+            )
+            .await
+            .unwrap();
+        fixture.state.store = fixture.state.store.clone().with_billing_control(control);
+
+        let dry = crate::personal_migration::migrate(
+            &fixture.state,
+            &migration::actor(source),
+            migration::request(true),
+        )
+        .await
+        .unwrap();
+        assert_eq!(dry["billingCutover"], true);
+        assert_eq!(dry["blockers"], json!([]));
+        let moved = crate::personal_migration::migrate(
+            &fixture.state,
+            &migration::actor(source),
+            migration::request(false),
+        )
+        .await
+        .unwrap();
+        assert_eq!(moved["workspace"]["id"], "org-1");
+        let binding: (String, String) = sqlx::query_as(
+            "SELECT workspace_owner,financial_owner FROM zuse_brokeboy_financial_bindings",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(binding, (workspace.into(), source.into()));
+        let customers: i64 = sqlx::query_scalar("SELECT count(*) FROM brokeboy_customers")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(customers, 1, "the payment customer is kept, not recreated");
+        let control = fixture.state.store.billing.clone().unwrap();
+        let native = control.native_for(workspace).await.unwrap().unwrap();
+        let after = native
+            .engine
+            .call(
+                "credits.balance",
+                json!({"customerId":workspace,"feature":CREDIT_WALLET}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(before["available"], after["available"]);
+        assert_eq!(
+            control.financial_host_owner(source).await.unwrap(),
+            workspace
+        );
+        // Billing moved by cutover is rolled back by the operator procedure.
+        assert_eq!(
+            crate::personal_migration::reverse(&pool, None, source, "rehearsal", true)
+                .await
+                .unwrap_err()
+                .code,
+            "personal_migration_reverse_requires_operator_cutover"
+        );
+        control.close_native_billing().await.unwrap();
+        fixture.finish().await;
+    }
     #[tokio::test]
     #[ignore = "requires explicit isolated localhost PostgreSQL"]
     async fn financial_cutover_keeps_one_wallet_and_rejects_old_writer() {

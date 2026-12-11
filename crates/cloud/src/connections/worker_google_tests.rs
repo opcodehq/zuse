@@ -268,6 +268,7 @@ async fn google_sign_in_takes_one_pasted_code_from_its_own_person_and_stores_the
         include_str!("../../migrations/0024_credential_delivery_journal.sql"),
         include_str!("../../migrations/0036_harness_bundles.sql"),
         include_str!("../../migrations/0086_antigravity_connections.sql"),
+        include_str!("../../migrations/0089_member_agent_connections.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pool).await.unwrap();
     }
@@ -279,17 +280,31 @@ async fn google_sign_in_takes_one_pasted_code_from_its_own_person_and_stores_the
     ));
     let now = chrono::Utc::now().timestamp_millis();
     let request = |key: &str| StartConnectionLogin {
-        connection_scope: None,
+        owner: None,
         agent: AgentId::Antigravity,
         connection_id: None,
         idempotency_key: key.into(),
     };
-    // An organization never owns an Antigravity sign-in.
+    // In an organization workspace an Antigravity sign-in is the member's
+    // own row, never a shared one.
+    let mut shared = request("shared");
+    shared.owner = Some(ConnectionOwner::Shared);
     let refused = control
-        .start_login("organization:team", "person", request("org"), now)
+        .start_login("organization:team", "person", shared, now)
         .await
         .unwrap_err();
-    assert_eq!(refused.code, "agent_connection_personal_only");
+    assert_eq!(refused.code, "shared_connections_must_be_api_keys");
+    let own = control
+        .start_login("organization:team", "person", request("org"), now)
+        .await
+        .unwrap();
+    let member: Option<String> =
+        sqlx::query_scalar("SELECT member_id FROM cloud_agent_connections WHERE connection_id=$1")
+            .bind(&own.connection_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(member.as_deref(), Some("person"));
 
     let login = control
         .start_login("person", "person", request("mine"), now)

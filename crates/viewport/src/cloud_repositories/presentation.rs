@@ -608,14 +608,17 @@ impl RepositoryPanel {
         if self.usage_only {
             return self.render_storage(window, cx);
         }
-        match self.page {
+        // Onboarding draws its sections in its own look.
+        match self.onboarding_section() {
+            Some(CloudPage::Repositories) => return self.onboarding_repositories(cx),
+            Some(CloudPage::Agents) => return self.onboarding_agents(cx),
+            _ => {}
+        }
+        match self.onboarding_section().unwrap_or(self.page) {
             CloudPage::All => {}
             CloudPage::Overview => {
                 if self.agent_recovery_open() {
                     return column().gap(px(16.)).child(self.render_agents(window, cx));
-                }
-                if self.onboarding_visible() {
-                    return self.render_onboarding(window, cx);
                 }
                 return self.render_overview(window, cx);
             }
@@ -638,9 +641,6 @@ impl RepositoryPanel {
             CloudPage::Agents => {
                 return column().gap(px(16.)).child(self.render_agents(window, cx));
             }
-        }
-        if self.onboarding_visible() && !self.agent_recovery_open() {
-            return self.render_onboarding(window, cx);
         }
         let entry = self.setup_entry(cx);
         let repos = self.repositories(window, cx);
