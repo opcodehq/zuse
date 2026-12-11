@@ -24,8 +24,12 @@ mod tests {
     use serde_json::json;
     use std::{collections::VecDeque, sync::Arc};
     use tokio::sync::Mutex;
-    type Log = Arc<Mutex<(VecDeque<Value>, Vec<(String, Value)>)>>;
-    async fn reply(State(log): State<Log>, uri: Uri, body: axum::body::Bytes) -> Json<Value> {
+    pub(super) type Log = Arc<Mutex<(VecDeque<Value>, Vec<(String, Value)>)>>;
+    pub(super) async fn reply(
+        State(log): State<Log>,
+        uri: Uri,
+        body: axum::body::Bytes,
+    ) -> Json<Value> {
         let mut log = log.lock().await;
         log.1.push((
             uri.to_string(),
@@ -163,17 +167,6 @@ impl Provider {
         environment: &str,
         port: u16,
     ) -> Result<Allocation, ApiError> {
-        self.provision_origin(account, environment, port, None)
-            .await
-    }
-
-    async fn provision_origin(
-        &self,
-        account: &str,
-        environment: &str,
-        port: u16,
-        access: Option<serde_json::Value>,
-    ) -> Result<Allocation, ApiError> {
         let valid_identity = |s: &str| {
             !s.is_empty()
                 && s.len() <= 256
@@ -184,7 +177,7 @@ impl Provider {
             return Err(ApiError::bad_request("invalid_tunnel_origin"));
         }
         let (name, hostname) = self.address(account, environment);
-        self.provision_named_origin(name, hostname, port, access)
+        self.provision_named_origin(name, hostname, port, None)
             .await
     }
 

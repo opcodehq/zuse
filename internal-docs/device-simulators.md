@@ -170,7 +170,7 @@ Each running phone keeps the host that started it, so signing out still stops it
 ### Zuse cloud service
 
 Registered when `ZUSE_CLOUD_PHONES=1` (module `zuse_cloud::phones`, migration
-`0087_cloud_phones`). Settings:
+`0088_cloud_phones`). Settings:
 
 | Variable | Meaning |
 | --- | --- |

@@ -453,7 +453,7 @@ function PickerBody(props: { close: () => void }) {
           </div>
         </Show>
       </Show>
-      </div><Show when={rows()[active()]}>{row => <ModelDetail row={row()} />}</Show>
+      </div><Show when={rows()[active()]}>{row => <ModelDetail row={row()} selected={isSelected(row())} />}</Show>
     </div>
   );
 }
@@ -616,7 +616,7 @@ function contextOf(model: Model, options: Record<string,string>) {
   }
   return null;
 }
-function ModelDetail(props: { row: Row }) {
+function ModelDetail(props: { row: Row; selected: boolean }) {
   const resolved = createMemo<Resolved>(() => {
     const current = resolve();
     if (current.harness === props.row.harness.id && current.modelId === props.row.model.id) return current;
@@ -625,7 +625,10 @@ function ModelDetail(props: { row: Row }) {
     const ladder = props.row.model.reasoningLevels?.length ? props.row.model.reasoningLevels : props.row.harness.reasoningLevels ?? [];
     return {...current,harness:props.row.harness.id,harnessInfo:props.row.harness,model:props.row.model,modelId:props.row.model.id,modelLabel:props.row.model.label,ladder,reasoning:clampReasoning(memory.reasoning[key] ?? memory.reasoning[props.row.harness.id],ladder),options:memory.options[key] ?? {}};
   });
-  const change: typeof apply = value => { const current=resolve(); apply({...value,...(props.row.account ? {accountId:props.row.account.id} : {}),...(current.harness !== props.row.harness.id ? {harness:props.row.harness.id} : {}),...(current.harness !== props.row.harness.id || current.modelId !== props.row.model.id ? {model:props.row.model.id} : {})}); };
+  const change: typeof apply = value => {
+    if (!props.selected) return;
+    apply(value);
+  };
   const effort = createMemo(() => effortOf(resolved(), change));
   const fast = createMemo(() => fastOf(resolved(), change));
   const context = createMemo(() => contextOf(props.row.model,resolved().options));
@@ -642,15 +645,16 @@ function ModelDetail(props: { row: Row }) {
   return <aside class="cmp-model-detail" aria-label="Model details">
     <header class="cmp-detail-header"><BrandMark harness={props.row.harness.id} size={16} /><strong>{props.row.model.label}</strong><span title={props.row.account ? accountLabel(props.row.account) : undefined}>{props.row.account ? accountName(props.row.account) : harnessName(props.row.harness)}</span></header>
     <div class="cmp-detail-body">
-      <Show when={effort()}>{e => <><div class="cmp-detail-reasoning"><span>Reasoning</span></div><PreviewSlider labels={e().labels} selected={e().selected} onChange={i=>e().pick(i)} /></>}</Show>
-      <Show when={fast()}>{f => <button type="button" class="cmp-fast-switch" role="switch" aria-label="Fast mode" aria-checked={f().on ? "true" : "false"} onClick={()=>f().flip()}>
+      <Show when={!props.selected}><p class="cmp-detail-reasoning">Select this model to change its settings.</p></Show>
+      <Show when={props.selected && effort()}>{e => <><div class="cmp-detail-reasoning"><span>Reasoning</span></div><PreviewSlider labels={e().labels} selected={e().selected} onChange={i=>e().pick(i)} /></>}</Show>
+      <Show when={props.selected && fast()}>{f => <button type="button" class="cmp-fast-switch" role="switch" aria-label="Fast mode" aria-checked={f().on ? "true" : "false"} onClick={()=>f().flip()}>
         <span>Fast mode</span><span class="toggle" data-on={f().on ? "true" : "false"} style={{"background-image":f().on ? ditherBackground([137,202,33],32,20,10) : undefined}} aria-hidden="true" />
       </button>}</Show>
       <div class="cmp-detail-controls">
         <Tip content={isDefaultModel(props.row.harness.id,props.row.model.id) ? "Default model · New chats start here" : "Set as default"}><button type="button" class="cmp-detail-default" aria-label="Default model" aria-pressed={isDefaultModel(props.row.harness.id,props.row.model.id)?"true":"false"} onClick={toggleDefault}><Icon name="dither-flag" size={14} /><span>{isDefaultModel(props.row.harness.id,props.row.model.id) ? "Default model" : "Use as default"}</span></button></Tip>
-        <Show when={context()}>{c => <div class="cmp-detail-context" role="radiogroup" aria-label="Context window" onKeyDown={event => { const value = ({ArrowLeft:c().off,ArrowRight:c().on,Home:c().off,End:c().on} as Record<string,string>)[event.key]; if (value) { event.preventDefault(); event.stopPropagation(); change({option:{id:c().option.id,value,isDefault:value===c().option.defaultChoice}}); } }}><For each={[c().off,c().on]}>{value=><button type="button" role="radio" aria-checked={c().selected===value?"true":"false"} onClick={()=>change({option:{id:c().option.id,value,isDefault:value===c().option.defaultChoice}})}>{c().option.choices.find(choice=>choice.id===value)?.label ?? value.toUpperCase()}</button>}</For></div>}</Show>
+        <Show when={props.selected && context()}>{c => <div class="cmp-detail-context" role="radiogroup" aria-label="Context window" onKeyDown={event => { const value = ({ArrowLeft:c().off,ArrowRight:c().on,Home:c().off,End:c().on} as Record<string,string>)[event.key]; if (value) { event.preventDefault(); event.stopPropagation(); change({option:{id:c().option.id,value,isDefault:value===c().option.defaultChoice}}); } }}><For each={[c().off,c().on]}>{value=><button type="button" role="radio" aria-checked={c().selected===value?"true":"false"} onClick={()=>change({option:{id:c().option.id,value,isDefault:value===c().option.defaultChoice}})}>{c().option.choices.find(choice=>choice.id===value)?.label ?? value.toUpperCase()}</button>}</For></div>}</Show>
       </div>
-      <Settings resolved={resolved()} change={change} />
+      <Show when={props.selected}><Settings resolved={resolved()} change={change} /></Show>
       <button type="button" class="cmp-favorite-action" aria-label="Favorite" aria-pressed={favorite()?"true":"false"} onClick={toggleFavorite}><Icon name="dither-bookmark" size={16}/><span>{favorite()?"Favorited":"Favorite"}</span></button>
     </div>
   </aside>;

@@ -1,5 +1,6 @@
-//! Explicit, bounded output snapshots uploaded with renewable runtime authority.
-use crate::Authority;
+//! Preview settings and explicit, bounded output snapshots, served by the cloud
+//! API with renewable runtime authority.
+use crate::{Authority, authority::Pinned};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -9,120 +10,71 @@ use std::{
     fs::File,
     io::Read,
     path::{Component, Path, PathBuf},
+    sync::Arc,
 };
 use tokio::sync::watch;
 use zuse_protocol::{cloud::CloudRuntimeBootstrap, publications as wire};
+use zuse_rpc::{RpcError, RpcReply, RpcService, methods};
 
-pub const PUBLISH: &str = "PublishOutput";
-pub const LIST: &str = "ListPublications";
-pub const UNPUBLISH: &str = "UnpublishOutput";
-pub const LIST_PREVIEWS: &str = "ListPreviews";
-pub const CONFIGURE_PREVIEW: &str = "ConfigurePreview";
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PublishRequest {
-    pub selected_path: String,
-    pub publication_id: String,
-    pub request_id: String,
-    pub name: String,
-}
-#[derive(Clone)]
-pub struct RuntimePublisher {
-    authority: Authority,
-    credentials: watch::Receiver<CloudRuntimeBootstrap>,
-    identity: (String, String, i64),
+const MAX_FILE: u64 = 32 * 1024 * 1024;
+
+pub struct PublicationRpc {
+    inner: Arc<dyn RpcService>,
+    api: Pinned,
     checkout: PathBuf,
 }
-impl RuntimePublisher {
+impl PublicationRpc {
     pub fn new(
+        inner: Arc<dyn RpcService>,
         authority: Authority,
         credentials: watch::Receiver<CloudRuntimeBootstrap>,
         checkout: PathBuf,
-    ) -> Self {
-        let boot = credentials.borrow().clone();
-        Self {
-            authority,
-            credentials,
-            identity: (
-                boot.workspace_id,
-                boot.zuse_account_id,
-                boot.runtime_generation,
-            ),
+    ) -> Arc<dyn RpcService> {
+        Arc::new(Self {
+            inner,
+            api: Pinned::new(authority, credentials),
             checkout,
+        })
+    }
+    async fn call(&self, method: &str, mut params: Value) -> Result<Value> {
+        if let Some(object) = params.as_object_mut() {
+            object.remove("targetDeviceId");
+            object.remove("chatId");
         }
-    }
-    async fn post(&self, suffix: &[&str], body: &Value) -> Result<Value> {
-        let boot = self.bootstrap()?;
-        self.authority
-            .post(&boot.workspace_id, suffix, &boot.runtime_credential, body)
-            .await
-            .map_err(explain)
-    }
-    fn bootstrap(&self) -> Result<CloudRuntimeBootstrap> {
-        ensure!(
-            self.credentials.has_changed().is_ok(),
-            "Publication supervisor closed; reconnect the computer"
-        );
-        let boot = self.credentials.borrow().clone();
-        ensure!(
-            (
-                boot.workspace_id.clone(),
-                boot.zuse_account_id.clone(),
-                boot.runtime_generation
-            ) == self.identity
-                && boot.runtime_credential_expires_at > crate::now_ms(),
-            "Publication runtime identity expired; reconnect the computer"
-        );
-        Ok(boot)
-    }
-    pub async fn handle(&self, method: &str, params: Value) -> Result<Value> {
         match method {
-            LIST_PREVIEWS => {
-                let boot = self.bootstrap()?;
-                self.authority
-                    .get(
-                        &boot.workspace_id,
-                        &["runtime", "previews", "startup"],
-                        &boot.runtime_credential,
-                    )
-                    .await
-                    .map_err(explain)
-            }
-            CONFIGURE_PREVIEW => {
-                self.post(&["runtime", "previews", "configure"], &params)
+            methods::LIST_PREVIEWS => {
+                self.api
+                    .call(&["runtime", "previews", "startup"], None)
                     .await
             }
-            LIST => {
-                let boot = self.bootstrap()?;
-                self.authority
-                    .get(
-                        &boot.workspace_id,
-                        &["runtime", "publications"],
-                        &boot.runtime_credential,
-                    )
+            methods::CONFIGURE_PREVIEW => {
+                self.api
+                    .call(&["runtime", "previews", "configure"], Some(&params))
                     .await
-                    .map_err(explain)
             }
-            UNPUBLISH => {
+            methods::LIST_PUBLICATIONS => self.api.call(&["runtime", "publications"], None).await,
+            methods::UNPUBLISH_OUTPUT => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase", deny_unknown_fields)]
                 struct Request {
-                    publication_id: String,
+                    publication_id: uuid::Uuid,
                     request_id: String,
                     expected_revision: i64,
                 }
                 let request: Request = serde_json::from_value(params)?;
-                ensure!(
-                    !request.publication_id.is_empty() && !request.request_id.is_empty(),
-                    "Publication and request IDs are required"
-                );
-                self.post(&["runtime", "publications", &request.publication_id, "unpublish"], &json!({"requestId":request.request_id,"expectedRevision":request.expected_revision})).await
+                let id = request.publication_id.to_string();
+                self.api
+                    .call(
+                        &["runtime", "publications", &id, "unpublish"],
+                        Some(&json!({"requestId":request.request_id,"expectedRevision":request.expected_revision})),
+                    )
+                    .await
             }
-            PUBLISH => self.publish(serde_json::from_value(params)?).await,
-            _ => anyhow::bail!("Unknown publication operation"),
+            _ => self.publish(serde_json::from_value(params)?).await,
         }
+        .map_err(explain)
     }
-    pub async fn publish(&self, request: PublishRequest) -> Result<Value> {
+    async fn publish(&self, request: PublishRequest) -> Result<Value> {
         ensure!(
             !request.request_id.is_empty()
                 && !request.publication_id.is_empty()
@@ -142,15 +94,16 @@ impl RuntimePublisher {
             files: snapshot.files.iter().map(|f| f.spec.clone()).collect(),
         };
         let response: wire::BeginResponse = serde_json::from_value(
-            self.post(
-                &["runtime", "publications", "begin"],
-                &serde_json::to_value(begin)?,
-            )
-            .await?,
+            self.api
+                .call(
+                    &["runtime", "publications", "begin"],
+                    Some(&serde_json::to_value(begin)?),
+                )
+                .await?,
         )?;
         ensure!(
             response.publication.id == request.publication_id
-                && response.publication.source_workspace_id == self.identity.0
+                && response.publication.source_workspace_id == self.api.workspace_id()
                 && !response.version_id.is_empty(),
             "Publication response identity mismatch"
         );
@@ -170,23 +123,16 @@ impl RuntimePublisher {
                 .find(|f| f.spec.path == upload.path)
                 .context("Publication upload manifest contains an unknown file")?;
             let url = reqwest::Url::parse(&upload.url).context("Invalid publication upload URL")?;
-            let loopback = url.host_str().is_some_and(|h| {
-                h == "localhost"
-                    || h.parse::<std::net::IpAddr>()
-                        .is_ok_and(|ip| ip.is_loopback())
-            });
             ensure!(
-                (url.scheme() == "https" || (url.scheme() == "http" && loopback))
-                    && url.username().is_empty()
-                    && url.password().is_none()
-                    && url.fragment().is_none(),
+                crate::authority::secure_endpoint(&url) && url.fragment().is_none(),
                 "Invalid publication upload URL"
             );
-            let client = reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(std::time::Duration::from_secs(120))
-                .build()?;
-            let mut put = client.put(url);
+            // The runtime client never follows redirects or sends the runtime credential.
+            let mut put = self
+                .api
+                .http()
+                .put(url)
+                .timeout(std::time::Duration::from_secs(120));
             for (name, value) in upload.headers {
                 ensure!(
                     matches!(
@@ -231,13 +177,14 @@ impl RuntimePublisher {
         // Uploads always use captured bytes. Refuse to commit if the selected output changed.
         tokio::task::spawn_blocking(move || snapshot.verify()).await??;
         let mut result = self
-            .post(
+            .api
+            .call(
                 &["runtime", "publications", "commit"],
-                &serde_json::to_value(wire::CommitRequest {
+                Some(&serde_json::to_value(wire::CommitRequest {
                     publication_id: request.publication_id,
                     version_id: response.version_id,
                     request_id: request.request_id,
-                })?,
+                })?),
             )
             .await?;
         if let Some(object) = result.as_object_mut() {
@@ -248,6 +195,34 @@ impl RuntimePublisher {
         }
         Ok(result)
     }
+}
+#[async_trait::async_trait]
+impl RpcService for PublicationRpc {
+    async fn handle(&self, method: &str, params: Value) -> std::result::Result<RpcReply, RpcError> {
+        if !matches!(
+            method,
+            methods::LIST_PREVIEWS
+                | methods::CONFIGURE_PREVIEW
+                | methods::PUBLISH_OUTPUT
+                | methods::LIST_PUBLICATIONS
+                | methods::UNPUBLISH_OUTPUT
+        ) {
+            return self.inner.handle(method, params).await;
+        }
+        let value = self
+            .call(method, params)
+            .await
+            .map_err(|error| RpcError::Failed(format!("{error:#}")))?;
+        RpcReply::value(&value)
+    }
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PublishRequest {
+    selected_path: String,
+    publication_id: String,
+    request_id: String,
+    name: String,
 }
 fn explain(error: anyhow::Error) -> anyhow::Error {
     let code = error.to_string();
@@ -304,15 +279,54 @@ fn explain(error: anyhow::Error) -> anyhow::Error {
     };
     anyhow::anyhow!("{hint}")
 }
-struct Snapshot {
-    root: PathBuf,
-    selected: String,
-    files: Vec<SnapshotFile>,
+/// Open `relative` under `root` one component at a time, never following a
+/// symlink or leaving `root`. An empty path opens `root` itself.
+#[cfg(unix)]
+pub(crate) fn open_beneath(root: &Path, relative: &Path) -> Result<File> {
+    use std::{
+        ffi::CString,
+        os::fd::{AsRawFd, FromRawFd},
+        os::unix::fs::OpenOptionsExt,
+    };
+    ensure!(
+        relative
+            .components()
+            .all(|c| matches!(c, Component::Normal(_))),
+        "Paths must be relative to the checkout without traversal"
+    );
+    let mut parent = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(root)?;
+    let components: Vec<_> = relative.components().collect();
+    for (i, component) in components.iter().enumerate() {
+        let name = CString::new(component.as_os_str().as_encoded_bytes())?;
+        let fd = unsafe {
+            libc::openat(
+                parent.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDONLY
+                    | libc::O_NOFOLLOW
+                    | libc::O_CLOEXEC
+                    | libc::O_NONBLOCK
+                    | if i + 1 < components.len() {
+                        libc::O_DIRECTORY
+                    } else {
+                        0
+                    },
+            )
+        };
+        ensure!(
+            fd >= 0,
+            "Path changed or contains a symlink; rebuild and retry"
+        );
+        parent = unsafe { File::from_raw_fd(fd) };
+    }
+    Ok(parent)
 }
-struct SnapshotFile {
-    source: PathBuf,
-    spec: wire::FileSpec,
-    bytes: Vec<u8>,
+#[cfg(not(unix))]
+pub(crate) fn open_beneath(_: &Path, _: &Path) -> Result<File> {
+    anyhow::bail!("Publishing requires a cloud computer")
 }
 fn excluded(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
@@ -340,120 +354,65 @@ fn excluded(name: &str) -> bool {
         || lower.contains("secret")
         || lower.contains("credential")
 }
-fn checked_relative(selected: &str) -> Result<PathBuf> {
-    let path = Path::new(selected);
-    ensure!(
-        !selected.is_empty() && path.components().all(|c| matches!(c, Component::Normal(_))),
-        "Select an explicit file or output directory relative to the checkout; traversal and the checkout root are not allowed"
-    );
-    ensure!(
-        path.components()
-            .all(|c| !excluded(&c.as_os_str().to_string_lossy())),
-        "Selected output contains a private or metadata path"
-    );
-    Ok(path.to_path_buf())
+struct Snapshot {
+    root: PathBuf,
+    selected: String,
+    files: Vec<SnapshotFile>,
 }
-#[cfg(unix)]
-pub(crate) fn open_beneath(root: &Path, relative: &Path) -> Result<File> {
-    use std::{
-        ffi::CString,
-        os::fd::{AsRawFd, FromRawFd},
-        os::unix::fs::OpenOptionsExt,
-    };
-    let mut parent = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(root)?;
-    let components: Vec<_> = relative.components().collect();
-    for (i, component) in components.iter().enumerate() {
-        let name = CString::new(component.as_os_str().as_encoded_bytes())?;
-        let fd = unsafe {
-            libc::openat(
-                parent.as_raw_fd(),
-                name.as_ptr(),
-                libc::O_RDONLY
-                    | libc::O_NOFOLLOW
-                    | libc::O_CLOEXEC
-                    | libc::O_NONBLOCK
-                    | if i + 1 < components.len() {
-                        libc::O_DIRECTORY
-                    } else {
-                        0
-                    },
-            )
-        };
-        ensure!(
-            fd >= 0,
-            "Output changed or contains a symlink; rebuild and retry"
-        );
-        parent = unsafe { File::from_raw_fd(fd) };
-    }
-    Ok(parent)
-}
-#[cfg(not(unix))]
-fn open_beneath(_: &Path, _: &Path) -> Result<File> {
-    anyhow::bail!("Publishing requires a cloud computer")
+struct SnapshotFile {
+    source: PathBuf,
+    spec: wire::FileSpec,
+    bytes: Vec<u8>,
 }
 impl Snapshot {
     fn capture(root: &Path, selected: &str) -> Result<Self> {
-        let selected_path = checked_relative(selected)?;
+        let selected_path = Path::new(selected);
+        ensure!(
+            selected_path.components().next().is_some()
+                && selected_path.components().all(
+                    |c| matches!(c, Component::Normal(name) if !excluded(&name.to_string_lossy()))
+                ),
+            "Select an explicit file or output directory relative to the checkout; traversal, private paths and the checkout root are not allowed"
+        );
         let root = root.canonicalize()?;
-        let mut snapshot = Self {
-            root,
-            selected: selected.into(),
-            files: Vec::new(),
-        };
-        let file = open_beneath(&snapshot.root, &selected_path)?;
-        let is_dir = file.metadata()?.is_dir();
-        let prefix = if is_dir {
-            selected_path.clone()
-        } else {
+        let prefix = if open_beneath(&root, selected_path)?.metadata()?.is_dir() {
             selected_path
-                .parent()
-                .unwrap_or(Path::new(""))
-                .to_path_buf()
+        } else {
+            selected_path.parent().unwrap_or(Path::new(""))
         };
-        let mut queue = vec![selected_path];
-        let mut total = 0u64;
+        let mut files = Vec::new();
+        let mut queue = vec![selected_path.to_path_buf()];
+        let mut total = 0;
         while let Some(relative) = queue.pop() {
-            let mut file = open_beneath(&snapshot.root, &relative)?;
+            let file = open_beneath(&root, &relative)?;
             let metadata = file.metadata()?;
             if metadata.is_dir() {
-                for entry in std::fs::read_dir(snapshot.root.join(&relative))? {
-                    let entry = entry?;
-                    if !excluded(&entry.file_name().to_string_lossy()) {
-                        queue.push(relative.join(entry.file_name()));
-                        ensure!(
-                            queue.len() + snapshot.files.len() <= 512,
-                            "Output has too many entries; select a smaller output directory"
-                        );
+                for entry in std::fs::read_dir(root.join(&relative))? {
+                    let name = entry?.file_name();
+                    if !excluded(&name.to_string_lossy()) {
+                        queue.push(relative.join(name));
                     }
+                    ensure!(
+                        queue.len() + files.len() <= 512,
+                        "Output has too many entries; select a smaller output directory"
+                    );
                 }
-                ensure!(
-                    queue.len() + snapshot.files.len() <= 512,
-                    "Output has too many entries; select a smaller output directory"
-                );
                 continue;
             }
             ensure!(
                 metadata.is_file(),
                 "Output contains a special file; only regular files can be published"
             );
-            ensure!(
-                snapshot.files.len() < 128 && metadata.len() <= 32 * 1024 * 1024,
-                "Publication exceeds 128 files or 32 MiB per file"
-            );
+            ensure!(files.len() < 128, "Publication exceeds 128 files");
             let mut bytes = Vec::new();
-            file.by_ref()
-                .take(32 * 1024 * 1024 + 1)
-                .read_to_end(&mut bytes)?;
+            file.take(MAX_FILE + 1).read_to_end(&mut bytes)?;
             total += bytes.len() as u64;
             ensure!(
-                bytes.len() <= 32 * 1024 * 1024 && total <= 256 * 1024 * 1024,
+                bytes.len() as u64 <= MAX_FILE && total <= 8 * MAX_FILE,
                 "Publication exceeds 32 MiB per file or 256 MiB total"
             );
             let path = relative
-                .strip_prefix(&prefix)?
+                .strip_prefix(prefix)?
                 .to_str()
                 .context("Output filenames must be UTF-8")?
                 .to_owned();
@@ -476,7 +435,7 @@ impl Snapshot {
                 _ => "application/octet-stream",
             }
             .into();
-            snapshot.files.push(SnapshotFile {
+            files.push(SnapshotFile {
                 source: relative,
                 spec: wire::FileSpec {
                     path,
@@ -488,11 +447,15 @@ impl Snapshot {
             });
         }
         ensure!(
-            !snapshot.files.is_empty(),
+            !files.is_empty(),
             "Selected output has no publishable files"
         );
-        snapshot.files.sort_by(|a, b| a.spec.path.cmp(&b.spec.path));
-        Ok(snapshot)
+        files.sort_by(|a, b| a.spec.path.cmp(&b.spec.path));
+        Ok(Self {
+            root,
+            selected: selected.into(),
+            files,
+        })
     }
     fn verify(&self) -> Result<()> {
         let latest = Self::capture(&self.root, &self.selected)?;
@@ -528,18 +491,15 @@ mod tests {
         let snapshot = Snapshot::capture(root.path(), "dist").unwrap();
         assert_eq!(snapshot.files.len(), 1);
         assert_eq!(snapshot.files[0].spec.path, "index.html");
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink("index.html", root.path().join("dist/link.html")).unwrap();
-            assert!(Snapshot::capture(root.path(), "dist").is_err());
-        }
+        std::os::unix::fs::symlink("index.html", root.path().join("dist/link.html")).unwrap();
+        assert!(Snapshot::capture(root.path(), "dist").is_err());
     }
     #[test]
     fn oversized_file_and_many_file_outputs_are_rejected() {
         let root = tempfile::tempdir().unwrap();
         File::create(root.path().join("large.bin"))
             .unwrap()
-            .set_len(32 * 1024 * 1024 + 1)
+            .set_len(MAX_FILE + 1)
             .unwrap();
         assert!(Snapshot::capture(root.path(), "large.bin").is_err());
         std::fs::create_dir(root.path().join("dist")).unwrap();
@@ -568,9 +528,10 @@ mod tests {
             Json, Router,
             extract::State,
             http::{HeaderMap, StatusCode},
+            response::IntoResponse,
             routing::{post, put},
         };
-        use std::sync::{Arc, Mutex};
+        use std::sync::Mutex;
         #[derive(Clone)]
         struct Api {
             origin: String,
@@ -586,6 +547,7 @@ mod tests {
         ) -> Json<Value> {
             assert_eq!(headers["authorization"], "Bearer renewed");
             assert_eq!(body["files"][0]["path"], "index.html");
+            assert!(body.get("chatId").is_none());
             api.calls.lock().unwrap().push("begin".into());
             Json(
                 json!({"publication":{"id":"site","name":"Site","url":"https://site.example","visibility":"private","state":"uploading","revision":1,"versionId":null,"sourceWorkspaceId":"workspace"},"versionId":"version","uploads":[{"path":"index.html","url":format!("{}/object",api.origin),"headers":{"content-type":"text/html","content-length":"8","if-none-match":"*"}}]}),
@@ -596,9 +558,8 @@ mod tests {
             headers: HeaderMap,
             body: axum::body::Bytes,
         ) -> axum::response::Response {
-            use axum::response::IntoResponse;
-            assert_eq!(headers["if-none-match"], "*");
             assert_eq!(headers.get_all("if-none-match").iter().count(), 1);
+            assert_eq!(headers["if-none-match"], "*");
             assert!(!headers.contains_key("authorization"));
             assert_eq!(&body[..], b"snapshot");
             api.calls.lock().unwrap().push("put".into());
@@ -606,11 +567,11 @@ mod tests {
                 std::fs::write(&api.source, b"modified").unwrap();
             }
             if api.redirect {
-                return axum::response::Response::builder()
-                    .status(StatusCode::TEMPORARY_REDIRECT)
-                    .header("location", format!("{}/unexpected", api.origin))
-                    .body(axum::body::Body::empty())
-                    .unwrap();
+                return (
+                    StatusCode::TEMPORARY_REDIRECT,
+                    [("location", format!("{}/unexpected", api.origin))],
+                )
+                    .into_response();
             }
             StatusCode::PRECONDITION_FAILED.into_response()
         }
@@ -623,6 +584,18 @@ mod tests {
             assert_eq!(body["requestId"], "stable");
             api.calls.lock().unwrap().push("commit".into());
             Json(json!({"id":"site","url":"https://site.example","visibility":"private"}))
+        }
+        struct Inner(Arc<Mutex<Vec<String>>>);
+        #[async_trait::async_trait]
+        impl RpcService for Inner {
+            async fn handle(
+                &self,
+                method: &str,
+                _: Value,
+            ) -> std::result::Result<RpcReply, RpcError> {
+                self.0.lock().unwrap().push(method.into());
+                Ok(RpcReply::Value(Value::Null))
+            }
         }
         for (mutate, redirect) in [(false, false), (true, false), (false, true)] {
             let root = tempfile::tempdir().unwrap();
@@ -658,25 +631,24 @@ mod tests {
                 .with_state(state);
             let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
             let mut bootstrap: CloudRuntimeBootstrap = serde_json::from_value(json!({"workspaceId":"workspace","zuseAccountId":"owner","chatId":"chat","initialSessionId":"session","runtimeCredential":"first","runtimeGeneration":1,"gatewayEpoch":1,"runtimeCredentialExpiresAt":crate::now_ms()+60_000,"gatewayUrl":"wss://api.test.example","gatewayProtocol":"fixture","rpcProtocol":"zuse-rpc-v1","sealedTranscriptKey":"fixture"})).unwrap();
-            bootstrap.workspace_id = "workspace".into();
-            bootstrap.runtime_credential = "old".into();
-            bootstrap.runtime_credential_expires_at = crate::now_ms() + 60_000;
             let (credentials, updates) = watch::channel(bootstrap.clone());
-            let publisher = RuntimePublisher::new(
+            let rpc = PublicationRpc::new(
+                Arc::new(Inner(calls.clone())),
                 Authority::new(&origin).unwrap(),
                 updates,
                 root.path().to_path_buf(),
             );
             bootstrap.runtime_credential = "renewed".into();
             credentials.send_replace(bootstrap);
-            let result = publisher.handle(PUBLISH, json!({"publicationId":"site","requestId":"stable","name":"Site","selectedPath":"index.html"})).await;
+            let result = rpc.handle(methods::PUBLISH_OUTPUT, json!({"publicationId":"site","requestId":"stable","name":"Site","selectedPath":"index.html","chatId":"chat","targetDeviceId":"runtime"})).await;
             assert_eq!(result.is_err(), mutate || redirect);
+            rpc.handle("ListChats", json!({})).await.unwrap();
             assert_eq!(
                 *calls.lock().unwrap(),
                 if mutate || redirect {
-                    vec!["begin", "put"]
+                    vec!["begin", "put", "ListChats"]
                 } else {
-                    vec!["begin", "put", "commit"]
+                    vec!["begin", "put", "commit", "ListChats"]
                 }
             );
             server.abort();

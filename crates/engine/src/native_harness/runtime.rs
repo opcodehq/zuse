@@ -267,6 +267,13 @@ pub(super) async fn start(
     };
     let tools = host::tools(&request, &harness.device_id)?;
     let callbacks = host::callbacks(&mut controls);
+    callbacks
+        .restore_images(store.directory())
+        .map_err(failure)?;
+    callbacks
+        .authorize_images(&request.attachments, &initial_images)
+        .map_err(failure)?;
+    let attachment_callbacks = callbacks.clone();
     let mode = Arc::new(Mutex::new(host::mode(&request)));
     let (event_tx, mut events) = mpsc::channel(256);
     let notices = Arc::new(Notices(OnceLock::new()));
@@ -462,6 +469,7 @@ pub(super) async fn start(
                             engine.set_permission_mode(host::permission_mode(&config));
                         }
                         let attachments = images(&steer.attachments).await?;
+                        attachment_callbacks.authorize_images(&steer.attachments, &attachments).map_err(failure)?;
                         mapper.steers.insert(id.clone());
                         engine.enqueue(id, &root, steer.prompt, attachments, working).await.map_err(failure)?;
                         if !working { admission = tokio_util::sync::CancellationToken::new(); admitted = false; stopped = false; working = true; task = Some(send(engine.clone(), String::new(), vec![], event_tx.clone(), admission.clone(), None)); }
