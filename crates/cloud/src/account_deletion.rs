@@ -32,7 +32,7 @@ const REFUSE_MS: i64 = 30 * 86_400_000;
 
 /// Removed before anything else: what could still reach the account or start
 /// new work for it.
-const ACCESS: &[(&str, &str)] = &[
+pub(crate) const ACCESS: &[(&str, &str)] = &[
     ("api_api_keys", "account_id"),
     ("api_api_webhook_deliveries", "account_id"),
     ("api_api_webhooks", "account_id"),
@@ -60,7 +60,7 @@ const ACCESS: &[(&str, &str)] = &[
 
 /// Removed last, once no computer, image or external grant needs them. Rows
 /// that others reference come after the rows that reference them.
-const RECORDS: &[(&str, &str)] = &[
+pub(crate) const RECORDS: &[(&str, &str)] = &[
     ("zuse_rust_pull_request_inbox", "account_id"),
     ("zuse_rust_pull_request_mentions", "account_id"),
     ("zuse_rust_pull_request_owners", "account_id"),

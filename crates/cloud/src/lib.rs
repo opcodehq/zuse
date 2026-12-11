@@ -55,4 +55,5 @@ pub mod hosted_browser;
 pub mod plugins;
 pub mod slack;
 
+pub mod personal_migration;
 pub mod publications;

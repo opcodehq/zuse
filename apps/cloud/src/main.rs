@@ -48,6 +48,18 @@ enum Command {
         #[arg(long)]
         reason: String,
     },
+    /// Roll back one account's personal workspace migration: rows its
+    /// organization owns in the plain and plugin tables return to the account,
+    /// and the organization is no longer listed. Prints the plan; writes only
+    /// with --apply. Refuses accounts whose billing or GitHub moved by cutover.
+    ReversePersonalWorkspaceMigration {
+        #[arg(long)]
+        account: String,
+        #[arg(long)]
+        reason: String,
+        #[arg(long, default_value_t = false)]
+        apply: bool,
+    },
     /// Discover actual selected-account Codex models; staging authority operator only.
     DiscoverCodexModels {
         #[arg(long)]
@@ -339,6 +351,33 @@ async fn main() -> Result<()> {
                 "{}",
                 serde_json::json!({"organizationId":organization,"membershipId":membership,"ownerBootstrapped":true})
             );
+        }
+        Command::ReversePersonalWorkspaceMigration {
+            account,
+            reason,
+            apply,
+        } => {
+            let config = Config::from_env()?;
+            let db = process_db(&config.database_url, Role::Operator).await?;
+            // Plugin server definitions are resealed on the way back, so the
+            // plugin key is needed only when the workspace has any.
+            let plugins = match zuse_cloud::plugins::PluginConfig::from_env()? {
+                Some(settings) => Some(zuse_cloud::plugins::PluginControl::from_pool(
+                    db.pool.clone(),
+                    settings,
+                )?),
+                None => None,
+            };
+            let result = zuse_cloud::personal_migration::reverse(
+                &db.pool,
+                plugins.as_deref(),
+                &account,
+                &reason,
+                apply,
+            )
+            .await
+            .map_err(|error| anyhow::anyhow!("{}", error.code))?;
+            println!("{result}");
         }
         command @ (Command::BillingCatalog { .. }
         | Command::BillingEnroll { .. }

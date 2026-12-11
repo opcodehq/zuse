@@ -112,6 +112,24 @@ CLOUD_SNAPSHOT_BILLING_CUTOVER_AT=<RFC 3339>        # snapshot storage
   meter export.
 - It refuses a staging base pin.
 
+## Moving personal spaces into workspaces
+
+`ZUSE_CLOUD_PERSONAL_WORKSPACE_MIGRATION` (off unless `1` or `true`) turns on
+`POST /v1/workspaces/migrate-personal`. Updated apps call it once per account to
+move the legacy personal space into a new organization workspace
+(`crates/cloud/src/personal_migration.rs` lists every table and what happens to
+it). Turn it on in staging first, run `?dryRun=true` for test accounts, and keep
+it off in production until the staging rehearsal and its rollback pass.
+
+Rollback for one account (prints the plan; writes only with `--apply`):
+
+```sh
+zuse-cloud-api reverse-personal-workspace-migration --account <user_id> --reason "<why>" [--apply]
+```
+
+It refuses accounts whose billing or GitHub installations moved by cutover;
+those follow the billing workspace cutover's operator procedure.
+
 ## Stripe objects to create (live mode)
 
 1. Products with monthly recurring prices for the public plans: Cloud at $20
