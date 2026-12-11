@@ -270,6 +270,18 @@ impl Zappers {
         let remote = self
             .remote_threads()
             .context("remote threads unavailable")?;
+        // A very fast child can finish before dispatch marks its outbox row
+        // sent. Keep the report queued until that state transition commits.
+        let delivery = body
+            .lines()
+            .find_map(|line| line.strip_prefix("Delivery: "))
+            .filter(|id| !id.is_empty());
+        if let Some(delivery) = delivery {
+            let waiting: bool = self.inner.db.lock().map_err(|_|anyhow::anyhow!("Zapper storage unavailable"))?
+                .query_row("SELECT EXISTS(SELECT 1 FROM zapper_outbox WHERE id=?1 AND zapper=?2 AND chat=?3 AND phase IN ('pending','sending'))",
+                    params![delivery,zapper.id,sender.chat_id],|r|r.get(0))?;
+            ensure!(!waiting, "worker delivery registration is still committing");
+        }
         let kind = report_kind(body);
         let reply_id = body
             .lines()
