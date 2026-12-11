@@ -1259,6 +1259,11 @@ impl Zappers {
             .db
             .lock()
             .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?;
+        // A backend switch can finish while this reader waits for SQLite.
+        if let Some(remote) = self.remote_files() {
+            drop(db);
+            return Self::remote_listing_files(remote.as_ref(), id, history);
+        }
         let deleted = "EXISTS(SELECT 1 FROM zapper_file_deletions d WHERE d.zapper=f.zapper AND d.path=f.path AND d.version=f.version)";
         let mut stmt = db.prepare(&if history {
             format!("SELECT f.path,f.version,f.content,{deleted} FROM zapper_files f WHERE zapper=?1 ORDER BY path,version DESC")

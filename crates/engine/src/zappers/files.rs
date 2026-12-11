@@ -102,6 +102,11 @@ impl Zappers {
             .db
             .lock()
             .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?;
+        // A backend switch can finish while this reader waits for SQLite.
+        if let Some(remote) = self.remote_files() {
+            drop(db);
+            return Self::remote_turn_files(remote.as_ref(), id);
+        }
         let mut stmt = db.prepare_cached(
             "SELECT f.path,f.version,CASE WHEN f.path IN (?2,?3,?4,?5,?6) THEN f.content END
              FROM zapper_files f WHERE f.zapper=?1
