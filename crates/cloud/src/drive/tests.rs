@@ -7,7 +7,10 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 #[derive(Default)]
-struct Memory(Mutex<BTreeMap<String, Vec<u8>>>);
+struct Memory(
+    Mutex<BTreeMap<String, Vec<u8>>>,
+    Mutex<std::collections::BTreeSet<String>>,
+);
 #[async_trait::async_trait]
 impl Objects for Memory {
     async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, ApiError> {
@@ -21,8 +24,13 @@ impl Objects for Memory {
         true
     }
     async fn purge_prefix(&self, prefix: &str) -> Result<bool, ApiError> {
-        self.0.lock().unwrap().retain(|k, _| !k.starts_with(prefix));
-        Ok(true)
+        if self.1.lock().unwrap().contains(prefix) {
+            return Err(failed());
+        }
+        let mut objects = self.0.lock().unwrap();
+        let had_objects = objects.keys().any(|key| key.starts_with(prefix));
+        objects.retain(|k, _| !k.starts_with(prefix));
+        Ok(!had_objects)
     }
     fn presign(&self, request: Presign, key: &str, _now: i64) -> Result<String, ApiError> {
         Ok(match request {
@@ -390,8 +398,20 @@ async fn commit_refuses_missing_parts_and_sweep_purges_abandoned_uploads() {
     );
     assert!(drive.list(&alice, None).await.unwrap().is_empty());
     assert_eq!(drive.sweep_uploads(UPLOAD_EXPIRES_MS).await.unwrap(), 0);
-    assert_eq!(drive.sweep_uploads(UPLOAD_EXPIRES_MS + 2).await.unwrap(), 1);
+    assert_eq!(drive.sweep_uploads(UPLOAD_EXPIRES_MS + 2).await.unwrap(), 0);
     assert!(f.objects.0.lock().unwrap().is_empty());
+    let pending: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM zuse_drive_uploads")
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(pending, 1);
+    assert_eq!(
+        drive
+            .sweep_uploads(UPLOAD_EXPIRES_MS + 60_003)
+            .await
+            .unwrap(),
+        1
+    );
     f.drop().await;
 }
 
@@ -575,5 +595,353 @@ async fn names_are_unique_per_folder_and_delete_removes_the_subtree() {
         )
         .await
         .unwrap();
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn uploads_bind_creator_target_and_deadline_and_recheck_revoked_access() {
+    let f = Fixture::new().await;
+    let (alice, bob) = (member("alice", "member"), member("bob", "member"));
+    let drive = f.drive();
+    let folder = drive
+        .create_folder(
+            &alice,
+            wire::NewFolder {
+                parent_id: None,
+                name: "shared".into(),
+            },
+            1,
+        )
+        .await
+        .unwrap();
+    let policy = |grants| {
+        serde_json::from_value::<SharingPolicy>(serde_json::json!({"audience":"private","permission":"view","creatorSubject":"alice","creatorMembershipId":"m-alice","grants":grants,"revision":2})).unwrap()
+    };
+    drive
+        .share(
+            &alice,
+            &folder.id,
+            Some(policy(
+                serde_json::json!([{"membershipId":"m-bob","permission":"edit"}]),
+            )),
+            2,
+        )
+        .await
+        .unwrap();
+    let request = wire::StartUpload {
+        upload_id: "pending".into(),
+        parent_id: Some(folder.id.clone()),
+        item_id: None,
+        name: "notes.md".into(),
+        size_bytes: 1,
+        expected_version: None,
+    };
+    let upload = drive.start_upload(&bob, request.clone(), 3).await.unwrap();
+    f.objects.upload(&upload, b"x").await;
+    assert!(
+        drive
+            .start_upload(&alice, request.clone(), 4)
+            .await
+            .is_err()
+    );
+    assert!(
+        drive
+            .commit_upload(
+                &alice,
+                wire::Commit {
+                    upload_id: request.upload_id.clone(),
+                    sha256: sha()
+                },
+                4
+            )
+            .await
+            .is_err()
+    );
+    let near_expiry = drive
+        .start_upload(&bob, request.clone(), UPLOAD_EXPIRES_MS)
+        .await
+        .unwrap();
+    assert_eq!(near_expiry.expires_at, 3 + UPLOAD_EXPIRES_MS);
+    assert!(
+        drive
+            .start_upload(&bob, request.clone(), 3 + UPLOAD_EXPIRES_MS)
+            .await
+            .is_err()
+    );
+    drive
+        .share(&alice, &folder.id, Some(policy(serde_json::json!([]))), 5)
+        .await
+        .unwrap();
+    assert!(drive.start_upload(&bob, request.clone(), 6).await.is_err());
+    assert!(
+        drive
+            .commit_upload(
+                &bob,
+                wire::Commit {
+                    upload_id: request.upload_id.clone(),
+                    sha256: sha()
+                },
+                6
+            )
+            .await
+            .is_err()
+    );
+    // An exact retry of a replacement is allowed, but a different version is not.
+    let file = f.file(&alice, None, "original", b"x").await;
+    let replace = wire::StartUpload {
+        upload_id: "replace".into(),
+        parent_id: None,
+        item_id: Some(file.id),
+        name: "original".into(),
+        size_bytes: 1,
+        expected_version: Some(1),
+    };
+    drive
+        .start_upload(&alice, replace.clone(), 7)
+        .await
+        .unwrap();
+    let mut changed = replace.clone();
+    changed.expected_version = Some(2);
+    assert!(drive.start_upload(&alice, changed, 8).await.is_err());
+    let mut changed = replace;
+    changed.item_id = Some("other".into());
+    assert!(drive.start_upload(&alice, changed, 8).await.is_err());
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn expired_upload_cleanup_is_fenced_and_failed_prefixes_do_not_starve_others() {
+    let f = Fixture::new().await;
+    let alice = personal("alice");
+    let drive = f.drive();
+    let mut uploads = vec![];
+    for i in 0..2 {
+        let upload = drive
+            .start_upload(
+                &alice,
+                wire::StartUpload {
+                    upload_id: format!("up{i}"),
+                    parent_id: None,
+                    item_id: None,
+                    name: format!("file{i}"),
+                    size_bytes: 1,
+                    expected_version: None,
+                },
+                1,
+            )
+            .await
+            .unwrap();
+        f.objects.upload(&upload, b"x").await;
+        uploads.push(upload);
+    }
+    f.objects
+        .1
+        .lock()
+        .unwrap()
+        .insert(drive.object_prefix(&alice.owner_id, &uploads[0].object_id));
+    assert!(
+        drive
+            .commit_upload(
+                &alice,
+                wire::Commit {
+                    upload_id: "up0".into(),
+                    sha256: sha()
+                },
+                UPLOAD_EXPIRES_MS + 2
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(drive.sweep_uploads(UPLOAD_EXPIRES_MS + 2).await.unwrap(), 0);
+    assert_eq!(
+        drive
+            .sweep_uploads(UPLOAD_EXPIRES_MS + 60_003)
+            .await
+            .unwrap(),
+        1
+    );
+    let remaining: Vec<String> = sqlx::query_scalar("SELECT upload_id FROM zuse_drive_uploads")
+        .fetch_all(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(remaining, ["up0"]);
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn tree_mutations_preserve_private_descendants_versions_and_depth_limits() {
+    let f = Fixture::new().await;
+    let (alice, bob) = (member("alice", "member"), member("bob", "member"));
+    let drive = f.drive();
+    let folder = drive
+        .create_folder(
+            &alice,
+            wire::NewFolder {
+                parent_id: None,
+                name: "root".into(),
+            },
+            1,
+        )
+        .await
+        .unwrap();
+    let child = f.file(&alice, Some(&folder.id), "private.md", b"x").await;
+    let private=serde_json::from_value::<SharingPolicy>(serde_json::json!({"audience":"private","permission":"view","creatorSubject":"alice","creatorMembershipId":"m-alice","grants":[],"revision":2})).unwrap();
+    drive
+        .share(&alice, &child.id, Some(private.clone()), 2)
+        .await
+        .unwrap();
+    let mut shared = serde_json::to_value(private.clone()).unwrap();
+    shared["grants"] = serde_json::json!([{"membershipId":"m-bob","permission":"edit"}]);
+    drive
+        .share(
+            &alice,
+            &folder.id,
+            Some(serde_json::from_value(shared).unwrap()),
+            3,
+        )
+        .await
+        .unwrap();
+    assert!(drive.delete(&bob, &folder.id, 4).await.is_err());
+    assert!(drive.content(&alice, &child.id, None, 4).await.is_ok());
+    // Reject self-revocation before the policy commits.
+    assert!(
+        drive
+            .share(&bob, &folder.id, Some(private), 5)
+            .await
+            .is_err()
+    );
+    assert!(drive.list(&bob, Some(&folder.id)).await.is_ok());
+    let mut tx = f.pool.begin().await.unwrap();
+    assert!(
+        drive
+            .check_version_tx(&mut tx, &alice, &child.id, Some(2))
+            .await
+            .is_err()
+    );
+    tx.rollback().await.unwrap();
+    let mut parent = folder.id;
+    for i in 1..=64 {
+        parent = drive
+            .create_folder(
+                &alice,
+                wire::NewFolder {
+                    parent_id: Some(parent),
+                    name: format!("level{i}"),
+                },
+                6,
+            )
+            .await
+            .unwrap()
+            .id;
+    }
+    assert!(
+        drive
+            .create_folder(
+                &alice,
+                wire::NewFolder {
+                    parent_id: Some(parent.clone()),
+                    name: "too-deep".into()
+                },
+                6
+            )
+            .await
+            .is_err()
+    );
+    let top = drive
+        .create_folder(
+            &alice,
+            wire::NewFolder {
+                parent_id: None,
+                name: "move".into(),
+            },
+            6,
+        )
+        .await
+        .unwrap();
+    assert!(
+        drive
+            .change(
+                &alice,
+                &top.id,
+                wire::Change {
+                    parent_id: Some(parent),
+                    ..Default::default()
+                },
+                7
+            )
+            .await
+            .is_err()
+    );
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn concurrent_folder_moves_cannot_make_a_cycle_and_upload_slots_are_atomic() {
+    let f = Fixture::new().await;
+    let alice = personal("alice");
+    let drive = f.drive();
+    let a = drive
+        .create_folder(
+            &alice,
+            wire::NewFolder {
+                parent_id: None,
+                name: "a".into(),
+            },
+            1,
+        )
+        .await
+        .unwrap();
+    let b = drive
+        .create_folder(
+            &alice,
+            wire::NewFolder {
+                parent_id: None,
+                name: "b".into(),
+            },
+            1,
+        )
+        .await
+        .unwrap();
+    let (one, two) = tokio::join!(
+        drive.change(
+            &alice,
+            &a.id,
+            wire::Change {
+                parent_id: Some(b.id.clone()),
+                ..Default::default()
+            },
+            2
+        ),
+        drive.change(
+            &alice,
+            &b.id,
+            wire::Change {
+                parent_id: Some(a.id.clone()),
+                ..Default::default()
+            },
+            2
+        )
+    );
+    assert_ne!(one.is_ok(), two.is_ok());
+    let starts = futures::future::join_all((0..66).map(|n| {
+        drive.start_upload(
+            &alice,
+            wire::StartUpload {
+                upload_id: format!("quota{n}"),
+                parent_id: None,
+                item_id: None,
+                name: format!("file{n}"),
+                size_bytes: 1,
+                expected_version: None,
+            },
+            3,
+        )
+    }))
+    .await;
+    assert_eq!(starts.iter().filter(|result| result.is_ok()).count(), 64);
     f.drop().await;
 }
