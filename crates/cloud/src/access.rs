@@ -5,7 +5,7 @@ use crate::{
 use axum::http::HeaderMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use zuse_protocol::workspace_account::WorkspaceRole;
+use zuse_protocol::workspace_account::{WorkspaceId, WorkspaceRole};
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -18,22 +18,33 @@ pub enum Scope {
 }
 
 impl Scope {
+    /// Read the `x-zuse-workspace` header. A missing header still means the
+    /// caller's legacy personal space, so clients from before every account
+    /// worked in a workspace keep working.
     pub fn parse(value: Option<&str>) -> Result<Self, ApiError> {
-        match value {
-            None | Some("personal") => Ok(Self::Personal),
-            Some(value) => value
-                .strip_prefix("organization:")
-                .filter(|id| {
-                    !id.is_empty()
-                        && id.len() <= 128
-                        && id
-                            .bytes()
-                            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
-                })
-                .map(|id| Self::Organization {
-                    organization_id: id.to_owned(),
-                })
-                .ok_or_else(|| ApiError::bad_request("invalid_workspace_scope")),
+        let Some(value) = value else {
+            return Ok(Self::Personal);
+        };
+        // Headers always carry the prefix; bare ids are for workspace lists.
+        if value != WorkspaceId::LEGACY_PERSONAL && !value.starts_with("organization:") {
+            return Err(ApiError::bad_request("invalid_workspace_scope"));
+        }
+        match WorkspaceId::parse(value) {
+            Some(WorkspaceId::LegacyPersonal) => Ok(Self::Personal),
+            Some(WorkspaceId::Organization(organization_id)) => {
+                Ok(Self::Organization { organization_id })
+            }
+            None => Err(ApiError::bad_request("invalid_workspace_scope")),
+        }
+    }
+
+    /// The workspace this scope addresses.
+    pub fn workspace_id(&self) -> WorkspaceId {
+        match self {
+            Self::Personal => WorkspaceId::LegacyPersonal,
+            Self::Organization { organization_id } => {
+                WorkspaceId::Organization(organization_id.clone())
+            }
         }
     }
 

@@ -128,9 +128,13 @@ async fn create_recovers_registration_after_lost_local_commit() {
     };
     let Json(result) = retry().await.unwrap();
     assert_eq!(result["workspace"]["id"], "org-recovered");
-    let Json(list) = list_workspaces(State(state.clone()), headers("alice"))
-        .await
-        .unwrap();
+    let Json(list) = list_workspaces(
+        State(state.clone()),
+        headers("alice"),
+        Query(ListQuery::default()),
+    )
+    .await
+    .unwrap();
     assert_eq!(list["workspaces"].as_array().unwrap().len(), 1);
     let _ = retry().await.unwrap();
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM zuse_workspace_provisioning")
@@ -635,6 +639,14 @@ async fn invitation_inbox_and_acceptance_follow_verified_recipient_and_seat_auth
         call("fay", "/v1/workspaces", None).await.1["workspaces"][0]["id"],
         "new-team"
     );
+    // Clients that treat every space as a workspace see the legacy personal
+    // space first, then the organizations.
+    let listed = call("fay", "/v1/workspaces?includePersonal=true", None)
+        .await
+        .1;
+    assert_eq!(listed["workspaces"][0]["id"], "personal");
+    assert_eq!(listed["workspaces"][0]["legacy"], true);
+    assert_eq!(listed["workspaces"][1]["id"], "new-team");
 
     sqlx::raw_sql("INSERT INTO zuse_brokeboy_agreement_terms(plan_id,terms,created_at)
         VALUES('seat-test','{\"seatPriceMicros\":1000000}',0);
@@ -674,4 +686,18 @@ async fn invitation_inbox_and_acceptance_follow_verified_recipient_and_seat_auth
         .execute(&admin)
         .await
         .unwrap();
+}
+
+#[::core::prelude::v1::test]
+fn legacy_personal_is_listed_only_when_asked_for() {
+    let query: ListQuery = serde_json::from_value(json!({})).unwrap();
+    assert!(!query.include_personal);
+    let query: ListQuery = serde_json::from_value(json!({"includePersonal": true})).unwrap();
+    assert!(query.include_personal);
+    let row = legacy_personal_row();
+    assert_eq!(
+        zuse_protocol::workspace_account::WorkspaceId::parse(row["id"].as_str().unwrap()),
+        Some(zuse_protocol::workspace_account::WorkspaceId::LegacyPersonal)
+    );
+    assert_eq!(row["role"], "owner");
 }

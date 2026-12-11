@@ -15,29 +15,18 @@ impl Shell {
         }
         let state = self.state.clone();
         let page = cx.new(|cx| CloudBillingPage::new(state, window, cx));
-        self.cloud_page_sub =
-            Some(
-                cx.subscribe(&page, |this, _, event: &Navigate, cx| match event {
-                    Navigate::Cloud(view) => {
-                        if *view == CloudView::Compute {
-                            this.usage_settings_tokens = false;
-                        }
-                        this.open_settings(SettingsSection::from_cloud_view(*view), cx)
+        self.cloud_page_sub = Some(cx.subscribe(
+            &page,
+            |this, _, event: &Navigate, cx| match event {
+                Navigate::Cloud(view) => {
+                    if *view == CloudView::Compute {
+                        this.usage_settings_tokens = false;
                     }
-                    Navigate::StartCloudChat(start) => this.start_first_cloud_chat(start, cx),
-                    Navigate::StartSetupChat(start) => this.start_machine_setup_chat(start, cx),
-                    Navigate::UsePersonal => {
-                        // Stay on setup if the switch could not start yet (another
-                        // workspace request is still in flight).
-                        let accepted = this.workspace_card.clone().is_none_or(|card| {
-                            card.update(cx, |card, cx| card.select_personal(cx))
-                        });
-                        if accepted {
-                            this.set_route(Route::Chat, cx);
-                        }
-                    }
-                }),
-            );
+                    this.open_settings(SettingsSection::from_cloud_view(*view), cx)
+                }
+                Navigate::StartSetupChat(start) => this.start_machine_setup_chat(start, cx),
+            },
+        ));
         self.cloud_billing_page = Some(page.clone());
         self.sync_cloud_page_identity(&page, cx);
         page
@@ -478,17 +467,19 @@ pub(crate) fn first_chat_project(
 
 /// The window's calls into its chat area (see `Shell::with_chat`).
 impl Shell {
-    /// Opens first-run Cloud onboarding on Cloud computer → Overview,
-    /// optionally at a step (`welcome`, `repositories`, `setup`, `agents`,
-    /// `start`). The "Set up Cloud" button and review fixtures use it.
+    /// Opens onboarding at its cloud steps, optionally at one of them
+    /// (`repositories`, `agents`, `first-task`; the earlier `setup` and
+    /// `start` still work). The "Set up Cloud" button and review fixtures
+    /// use it.
     pub fn open_cloud_onboarding(
         &mut self,
         step: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let page = self.ensure_cloud_page(window, cx);
-        page.update(cx, |page, cx| page.open_onboarding(step, cx));
-        self.open_settings(SettingsSection::Cloud, cx);
+        self.onboarding
+            .update(cx, |onboarding, cx| onboarding.open_at(step, cx));
+        self.attach_onboarding(window, cx);
+        cx.notify();
     }
 }

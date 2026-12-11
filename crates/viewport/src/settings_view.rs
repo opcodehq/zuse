@@ -666,8 +666,14 @@ impl WorkspaceView {
                 self.cloud_account["orgId"].as_str().map(str::to_owned),
             )
         });
-        self.team_card
-            .update(cx, |card, cx| card.set_owner(owner, cx));
+        let name = self.cloud_account["user"]["name"]
+            .as_str()
+            .or(self.cloud_account["user"]["email"].as_str())
+            .map(str::to_owned);
+        self.team_card.update(cx, |card, cx| {
+            card.set_account_name(name, cx);
+            card.set_owner(owner, cx)
+        });
         div()
             .flex()
             .flex_col()

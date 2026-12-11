@@ -361,7 +361,10 @@ async fn admission_case_with(
             .providers
             .is_empty()
     );
-    let connections = store.agent_connections("user-test").await.unwrap();
+    let connections = store
+        .agent_connections("user-test", "user-test")
+        .await
+        .unwrap();
     let catalog = store.managed_launch_catalog(&connections).await.unwrap();
     assert_eq!(catalog.providers.len(), 1);
     assert_eq!(catalog.providers[0].id, zuse_protocol::HarnessId::Codex);
@@ -1197,7 +1200,10 @@ async fn admission_case_with(
         .execute(&pool)
         .await
         .unwrap();
-    let connections = store.agent_connections("user-test").await.unwrap();
+    let connections = store
+        .agent_connections("user-test", "user-test")
+        .await
+        .unwrap();
     assert!(
         store
             .managed_launch_catalog(&connections)

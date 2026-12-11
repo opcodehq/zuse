@@ -655,11 +655,11 @@ fn configuration() -> PluginConfig {
 }
 
 /// Personal and workspace plugins: sharing with a unique name, sign-in modes,
-/// who may make a plugin personal or remove it, the merged tool set in which
-/// personal plugins win, and a sharer leaving the workspace.
+/// who may make a plugin personal or remove it, team chats that use only
+/// workspace plugins, and a sharer leaving the workspace.
 #[tokio::test]
 #[ignore = "requires isolated localhost PostgreSQL"]
-async fn native_plugins_share_with_workspace_and_merge_personal_first() {
+async fn native_plugins_share_with_workspace_and_keep_personal_plugins_out_of_team_chats() {
     let (admin_pool, pool, schema) = fixture().await;
     PluginControl::migrate(&pool, &configuration().key)
         .await
@@ -864,16 +864,16 @@ async fn native_plugins_share_with_workspace_and_merge_personal_first() {
     assert_eq!(status, StatusCode::OK, "{result}");
     assert_eq!(result["content"][0]["text"], "executed");
 
-    // A chat uses workspace plugins plus its creator's personal ones;
-    // personal wins on a name clash.
+    // A team chat uses the workspace's plugins only: its creator's personal
+    // plugins stay in their personal space, even with the same name.
     let admins = add_personal("admin", "fixture  TOOLS").await;
     let mut labels = tool_labels("admin").await;
     labels.sort();
-    assert_eq!(labels, ["Team tools:workspace", "fixture  TOOLS:personal"]);
+    assert_eq!(labels, ["Fixture tools:workspace", "Team tools:workspace"]);
     let mut labels = tool_labels("member").await;
     labels.sort();
     assert_eq!(labels, ["Fixture tools:workspace", "Team tools:workspace"]);
-    assert_eq!(row(&list("admin").await, "Fixture tools")["shadowed"], true);
+    assert!(row(&list("admin").await, "Fixture tools")["shadowed"].is_null());
     assert_eq!(
         send(
             &app,

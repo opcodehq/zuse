@@ -211,7 +211,7 @@ impl SidebarControls {
         if !self.properties.available || self.pending(kind) {
             return;
         }
-        if matches!(kind, "plan" | "checkout") {
+        if kind == "plan" {
             let Some((account, organization)) = &self.owner else {
                 return;
             };
@@ -232,7 +232,7 @@ impl SidebarControls {
             return;
         }
         let result = result.and_then(|value| {
-            if matches!(kind, "plan" | "checkout")
+            if kind == "plan"
                 && !owner.as_ref().is_some_and(|(a, o)| {
                     value["accountId"].as_str() == Some(a.as_str())
                         && value["organizationId"].as_str() == o.as_deref()
@@ -278,19 +278,12 @@ impl SidebarControls {
                 self.usage_loaded_at = Some(web_time::Instant::now());
                 self.usage_error = Some(error);
             }
-            ("signin" | "checkout", Ok(value)) => {
-                let url = if kind == "signin" {
-                    value["url"].as_str()
-                } else {
-                    value["data"]["checkoutUrl"].as_str()
-                };
-                if let Some(url) = url.filter(|url| url.starts_with("https://")) {
+            ("signin", Ok(value)) => {
+                if let Some(url) = crate::onboarding::sign_in_url(&value) {
                     cx.open_url(url);
                 } else {
-                    self.account_error = Some(
-                        "No secure sign-in or checkout link was returned. Open Settings to retry."
-                            .into(),
-                    );
+                    self.account_error =
+                        Some("No secure sign-in link was returned. Open Settings to retry.".into());
                 }
             }
             (_, Err(error)) => self.account_error = Some(error),
@@ -322,23 +315,14 @@ impl SidebarControls {
                 .as_ref()
                 .is_some_and(|a| a["login"].is_object())
             || self.pending("signin")
-            || self.pending("checkout")
         {
             return;
         }
         self.account_error = None;
         if self.owner.is_none() {
             self.request("signin", methods::CLOUD_ACCOUNT_SIGN_IN, json!({}), cx);
-        } else if self.owner.as_ref().is_some_and(|(_, org)| org.is_some()) {
-            cx.emit(Event::CloudSettings);
-        } else if self.subscribed == Some(false) && self.plan_error.is_none() {
-            self.request(
-                "checkout",
-                methods::CLOUD_BILLING_CHECKOUT,
-                json!({"offerId": zuse_protocol::cloud_billing::plans::CLOUD_OFFER}),
-                cx,
-            );
-        } else if self.subscribed == Some(true) || self.plan_error.is_some() {
+        } else {
+            // Plans are chosen in one place: Settings → Billing.
             cx.emit(Event::CloudSettings);
         }
     }

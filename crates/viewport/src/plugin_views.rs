@@ -37,7 +37,7 @@ impl WorkspaceView {
         }
         cx.notify();
     }
-    fn connect_plugin(
+    pub(super) fn connect_plugin(
         &mut self,
         definition: PluginDefinition,
         window: &mut Window,

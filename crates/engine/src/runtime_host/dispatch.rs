@@ -99,8 +99,8 @@ impl RpcService for NativeRuntimeHost {
             return self.select(params, supplied).await;
         }
         if matches!(method, methods::ENGINE_INFO | methods::LOCAL_DEVICE) {
-            let mut info = Engine::engine_info(&self.config, runtime.workspace_scope())
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
+            let mut info =
+                Engine::engine_info(&self.config).map_err(|e| RpcError::Failed(e.to_string()))?;
             info.capabilities.push(CAPABILITY.into());
             info.capabilities
                 .push(format!("workspace-runtime-binding:{binding}"));

@@ -9,22 +9,23 @@ use zuse_protocol::plugins::{
     PluginNameError, PluginSignIn, is_local_server, validate_workspace_plugin_name,
 };
 
-/// Who owns a plugin row, as shown on its badge.
+/// Who a plugin row belongs to, as shown on its badge: "Only you" for the
+/// member's own, "Shared" for the workspace's.
 pub fn owner_badge(row: &Value) -> String {
     if row["owner"] != "organization" {
-        return "Personal".into();
+        return "Only you".into();
     }
     match row["sharedBy"]["name"]
         .as_str()
         .filter(|name| !name.is_empty())
     {
-        Some(name) => format!("Workspace · shared by {name}"),
-        None => "Workspace".into(),
+        Some(name) => format!("Shared by {name}"),
+        None => "Shared".into(),
     }
 }
 
-/// The owner as a status pill: Personal is neutral, a workspace plugin
-/// carries the accent.
+/// The owner as a status pill: the member's own is neutral, a shared
+/// plugin carries the accent.
 pub fn owner_pill(row: &Value) -> Div {
     use crate::cloud_settings::kit::{Tone, pill};
     pill(
@@ -53,12 +54,26 @@ pub fn status_pill(row: &Value) -> Option<Div> {
 /// The line under a row's name when the pills don't say it all.
 pub fn row_detail(row: &Value) -> Option<&'static str> {
     if row["shadowed"] == true {
-        Some("Your personal plugin with this name is used instead")
+        // Only a plugin on this computer takes a shared plugin's place.
+        Some("A plugin on this computer with this name is used instead")
+    } else if not_used_here(row) {
+        Some("Not used in this workspace's chats until you share it")
     } else if needs_connection(row) && row["signIn"] == "member" {
         Some("Each member connects their own account")
     } else {
         None
     }
+}
+
+/// A hosted plugin from the member's personal space listed in a workspace
+/// snapshot so it can be shared. The workspace's chats never use it; a
+/// plugin on this computer still runs in this computer's chats.
+fn not_used_here(row: &Value) -> bool {
+    row["owner"] != "organization"
+        && row["tenantId"]
+            .as_str()
+            .is_some_and(|tenant| tenant.starts_with("personal:"))
+        && !row["id"].as_str().is_some_and(is_local_server)
 }
 
 /// The row actions that belong in its ⋯ menu: everything but Connect,
@@ -696,5 +711,31 @@ mod tests {
             PluginNameError::Taken.message()
         );
         assert_eq!(share_error("offline"), "offline");
+    }
+    #[test]
+    fn badges_read_only_you_or_shared_and_never_personal() {
+        assert_eq!(owner_badge(&row("mine")), "Only you");
+        assert_eq!(owner_badge(&row("shared")), "Shared by Ada");
+        assert_eq!(owner_badge(&row("each")), "Shared");
+        for row in snapshot()["connections"].as_array().unwrap() {
+            assert!(!owner_badge(row).contains("Personal"), "{row}");
+            assert!(
+                !row_detail(row).is_some_and(|detail| detail.contains("personal")),
+                "{row}"
+            );
+        }
+    }
+    #[test]
+    fn personal_plugins_listed_in_a_workspace_say_they_are_not_used_there() {
+        assert_eq!(
+            row_detail(&row("mine")),
+            Some("Not used in this workspace's chats until you share it")
+        );
+        // A plugin on this computer still runs in this computer's chats.
+        assert_eq!(row_detail(&row("local-1")), None);
+        assert_eq!(
+            row_detail(&row("left")),
+            Some("A plugin on this computer with this name is used instead")
+        );
     }
 }

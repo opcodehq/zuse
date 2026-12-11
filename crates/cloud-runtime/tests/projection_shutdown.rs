@@ -78,7 +78,7 @@ async fn chunk(
 async fn setup(root: &Path) -> Arc<EngineCore> {
     let core = Arc::new(
         EngineCore::assemble_with_profile(
-            EngineProfile::synced(root, "task", "owner")
+            EngineProfile::legacy_personal(root, "owner")
                 .with_durable_command_commits()
                 .with_managed_recovery()
                 .with_preparation_pending(),
@@ -135,7 +135,7 @@ fn append_tool(core: &EngineCore, handle: &Arc<zuse_engine::doc_host::ChatDocHan
 async fn committed_head_recovers_failed_tool_capture_without_holding_a_sqlite_writer() {
     let dir = tempfile::tempdir().unwrap();
     let core = setup(dir.path()).await;
-    let database = EngineProfile::synced(dir.path(), "task", "owner")
+    let database = EngineProfile::legacy_personal(dir.path(), "owner")
         .store_root()
         .join("docs.sqlite3");
     let key = URL_SAFE_NO_PAD.encode([8_u8; 32]);
@@ -275,7 +275,7 @@ async fn start_prefix_harness() -> (
 ) {
     let dir = tempfile::tempdir().unwrap();
     let core = setup(dir.path()).await;
-    let database = EngineProfile::synced(dir.path(), "task", "owner")
+    let database = EngineProfile::legacy_personal(dir.path(), "owner")
         .store_root()
         .join("docs.sqlite3");
     let key = URL_SAFE_NO_PAD.encode([9_u8; 32]);

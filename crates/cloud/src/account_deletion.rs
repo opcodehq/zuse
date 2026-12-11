@@ -63,7 +63,7 @@ const REFUSE_MS: i64 = 30 * 86_400_000;
 
 /// Removed before anything else: what could still reach the account or start
 /// new work for it.
-const ACCESS: &[(&str, &str)] = &[
+pub(crate) const ACCESS: &[(&str, &str)] = &[
     ("api_api_keys", "account_id"),
     ("api_api_webhook_deliveries", "account_id"),
     ("api_api_webhooks", "account_id"),
@@ -91,7 +91,7 @@ const ACCESS: &[(&str, &str)] = &[
 
 /// Removed last, once no computer, image or external grant needs them. Rows
 /// that others reference come after the rows that reference them.
-const RECORDS: &[(&str, &str)] = &[
+pub(crate) const RECORDS: &[(&str, &str)] = &[
     ("zuse_rust_pull_request_inbox", "account_id"),
     ("zuse_rust_pull_request_mentions", "account_id"),
     ("zuse_rust_pull_request_owners", "account_id"),
@@ -467,6 +467,11 @@ impl AccountDeletions {
             sqlx::query("UPDATE cloud_agent_connections SET state='revoked',credential_ciphertext=NULL,version=version+1,authority_epoch=authority_epoch+1,refresh_lease_id=NULL,refresh_lease_expires_at=NULL,updated_at=$2 WHERE owner_id=$1 AND (state<>'revoked' OR credential_ciphertext IS NOT NULL)")
                 .bind(account).bind(now).execute(&mut *tx).await?;
             sqlx::query("UPDATE cloud_auth_operations SET state='cancelled',operation_ciphertext=NULL,updated_at=$2 WHERE owner_id=$1 AND state IN ('queued','authorizing')")
+                .bind(account).bind(now).execute(&mut *tx).await?;
+            // The account's own connections inside organization workspaces.
+            sqlx::query("UPDATE cloud_agent_connections SET state='revoked',credential_ciphertext=NULL,version=version+1,authority_epoch=authority_epoch+1,refresh_lease_id=NULL,refresh_lease_expires_at=NULL,updated_at=$2 WHERE member_id=$1 AND owner_id<>$1 AND (state<>'revoked' OR credential_ciphertext IS NOT NULL)")
+                .bind(account).bind(now).execute(&mut *tx).await?;
+            sqlx::query("UPDATE cloud_auth_operations o SET state='cancelled',operation_ciphertext=NULL,updated_at=$2 FROM cloud_agent_connections c WHERE c.connection_id=o.connection_id AND c.member_id=$1 AND o.owner_id<>$1 AND o.state IN ('queued','authorizing')")
                 .bind(account).bind(now).execute(&mut *tx).await?;
         }
         sqlx::query("UPDATE api_cloud_projects SET included=false,updated_at=$2 WHERE account_id=$1 AND included")

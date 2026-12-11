@@ -81,7 +81,6 @@ pub mod harness_updates;
 pub(crate) mod home_index;
 mod http_error;
 pub mod instance_lock;
-pub mod local_import;
 pub mod managed_access;
 pub mod relay_access;
 pub use zuse_harness::processes::supervisor as command_host;
@@ -97,6 +96,7 @@ pub mod model_connections;
 mod native_harness;
 mod native_recovery;
 pub mod permission_rules;
+mod personal_migration;
 mod plugin_callback;
 pub mod plugins;
 pub mod pr_watch;
@@ -124,13 +124,14 @@ pub mod usage;
 mod visuals;
 pub mod voice;
 pub mod workspace_files;
+pub mod workspace_folders;
 pub mod workspace_host;
 pub mod workspace_search;
 mod worktree_settings;
 pub mod zappers;
 
 pub use agent_accounts::{AgentAccounts, AgentAccountsConfig};
-pub use auth::{Auth, AuthConfig, AuthState, AuthUser, OrgMembership, TerminalSignIn};
+pub use auth::{Auth, AuthConfig, AuthState, AuthUser};
 pub use change_requests::{ChangeRequestCacheKey, CheckoutChangeRequests};
 pub use diff_sync::{
     CheckoutDiffSync, DiffFileTextPair, DiffSidecar, DiffSnapshot, TreeSnapshot, TurnSnapshot,
@@ -139,7 +140,7 @@ pub use diff_sync::{
 };
 pub use doc_host::{ChatDocHandle, DocHost, DocHostConfig, EdgeConfig};
 pub use instance_lock::InstanceLock;
-pub use profile::EngineProfile;
+pub use profile::{EngineProfile, ProfileWorkspace};
 pub use project_actions::ProjectActionsStore;
 pub use registry::{HarnessDescriptor, HarnessRegistry, default_registry};
 pub use repos::{CheckoutIdentity, Repos, worktree_branch_from_title};
@@ -262,9 +263,9 @@ pub struct EngineCore {
     pub agent_accounts: AgentAccounts,
     pub harness_updates: harness_updates::HarnessUpdateCoordinator,
     pub device_id: String,
-    /// Local→synced profile import (account-scoped runtimes only).
-    pub local_import: Option<local_import::LocalImporter>,
     workspace_scope: WorkspaceScope,
+    /// The selection this runtime's folder answers (see [`EngineProfile::selection`]).
+    profile_selection: Option<(String, String)>,
     workspace_account_profile: Option<(String, String)>,
     desktop_import_profile: PathBuf,
     /// Auth service (attached by [`Engine::run`]; a lazy dev-mode instance otherwise).
@@ -283,31 +284,16 @@ pub struct EngineCore {
 }
 
 impl EngineCore {
-    /// Open stores under `data_dir`, wire sessions ⇄ doc host ⇄ workspace host, and
-    /// recover stale journals from a previous crash. Identity comes from
-    /// `$ZUSE_ORG_ID` / `$ZUSE_USER_ID` (dev defaults `dev-org` / `dev-user`);
-    /// use [`Self::assemble_with_identity`] to pass one explicitly.
+    /// Open the local workspace under `data_dir`, wire sessions ⇄ doc host ⇄
+    /// workspace host, and recover stale journals from a previous crash. Use
+    /// [`Self::assemble_with_profile`] to open another workspace.
     pub fn assemble(
         data_dir: &Path,
         registry: Arc<HarnessRegistry>,
         default_harness: HarnessId,
         edge: Option<EdgeConfig>,
     ) -> Result<Self, EngineError> {
-        let org_id = env_or("ZUSE_ORG_ID", DEFAULT_ORG_ID);
-        let user_id = env_or("ZUSE_USER_ID", DEFAULT_USER_ID);
-        let profile = EngineProfile::development(data_dir, &org_id, &user_id);
-        Self::assemble_with_profile(profile, registry, default_harness, edge)
-    }
-
-    pub fn assemble_with_identity(
-        data_dir: &Path,
-        registry: Arc<HarnessRegistry>,
-        default_harness: HarnessId,
-        edge: Option<EdgeConfig>,
-        org_id: &str,
-        user_id: &str,
-    ) -> Result<Self, EngineError> {
-        let profile = EngineProfile::synced(data_dir, org_id, user_id);
+        let profile = EngineProfile::local(data_dir)?;
         Self::assemble_with_profile(profile, registry, default_harness, edge)
     }
 
@@ -406,7 +392,6 @@ impl EngineCore {
             .map_err(|e| EngineError::Other(e.to_string()))?;
         let mcp_access = rpc::mcp_access::Access::open(profile.store_root())
             .map_err(|e| EngineError::Other(e.to_string()))?;
-        let store_for_import = store.clone();
         let journal = Arc::new(RunJournal::open(profile.store_root().join("journals"))?);
         boot.mark("zappers_journals");
         let sessions = SessionsEngine::new(device_id.clone(), journal, registry.clone());
@@ -428,8 +413,6 @@ impl EngineCore {
             doc_host.set_managed_recovery();
             doc_host.disable_native_provider_import();
         }
-        let sidebar_ready_without_edge =
-            matches!(profile.scope(), WorkspaceScope::Development) && edge.is_none();
         let workspace = WorkspaceHost::open_owned_with_sidebar_readiness(
             store,
             WorkspaceHostConfig {
@@ -438,10 +421,12 @@ impl EngineCore {
                 platform: std::env::consts::OS.to_string(),
                 org_id: profile.org_id().to_string(),
                 user_id: profile.user_id().to_string(),
+                // Workspace data stays on this computer unless a caller
+                // attaches an edge itself (tests of the sync transport).
+                local_only: edge.is_none(),
                 edge: edge.clone(),
-                local_only: matches!(profile.scope(), WorkspaceScope::Local),
             },
-            sidebar_ready_without_edge,
+            false,
             profile.chat_ownership(),
         )?;
         boot.mark("workspace");
@@ -502,15 +487,6 @@ impl EngineCore {
             profile.uploads_root(),
             legacy_uploads_root.as_deref(),
         );
-        // A recorded local→synced import grants this account the local
-        // profile's uploads root read-only — transcripts imported earlier
-        // embed absolute paths under it (same shape as the legacy adoption).
-        if profile.scope() != WorkspaceScope::Local
-            && let Some(root) =
-                local_import::marker_grants_read_root(data_dir, profile.org_id(), profile.user_id())
-        {
-            uploads.add_read_only_root(&root);
-        }
         // Queued-attachment support: the doc host resolves `pending://` refs
         // against this store and pushes staged bytes to remote hosts.
         doc_host.set_uploads(uploads.clone());
@@ -556,18 +532,6 @@ impl EngineCore {
             uploads.clone(),
             agent_accounts_config.codex_home.join("generated_images"),
         );
-        let local_import = (profile.scope() == WorkspaceScope::Synced).then(|| {
-            local_import::LocalImporter::new(
-                data_dir,
-                &device_id,
-                profile.org_id(),
-                profile.user_id(),
-                store_for_import.clone(),
-                profile.store_root().join("journals"),
-                workspace.clone(),
-                uploads.clone(),
-            )
-        });
         // Logins started from another device publish their callback port to
         // the P2P service, which serves it to that device alone.
         let agent_accounts =
@@ -631,14 +595,13 @@ impl EngineCore {
         }));
         let execution_account = account.clone();
         let execution_origin = crate::api_origins::from_env().cloud;
-        let execution_workspace = if (profile.scope() == WorkspaceScope::Synced
-            || account.selected_workspace().as_deref() == Some(profile.org_id()))
-            && !profile.durable_command_commits()
-        {
-            Some((profile.org_id().to_owned(), profile.user_id().to_owned()))
-        } else {
-            None
-        };
+        // Organization workspaces admit each run against the member's
+        // current membership.
+        let execution_workspace = profile
+            .workspace()
+            .organization_id()
+            .filter(|_| !profile.durable_command_commits())
+            .map(|org| (org.to_owned(), profile.user_id().to_owned()));
         let execution_authority = execution_workspace
             .as_ref()
             .map(|(org, user)| {
@@ -773,12 +736,9 @@ impl EngineCore {
                 });
             });
         }
-        let plugins = if profile.scope() == WorkspaceScope::Synced
-            || account.selected_workspace().as_deref() == Some(profile.org_id())
-        {
-            plugins.with_workspace_scope(profile.org_id(), profile.user_id())
-        } else {
-            plugins
+        let plugins = match profile.workspace().organization_id() {
+            Some(org) => plugins.with_workspace_scope(org, profile.user_id()),
+            None => plugins,
         };
         let browser_access =
             browser_access::Owner::new(profile.store_root(), device_id.clone(), pairings.clone())
@@ -818,12 +778,6 @@ impl EngineCore {
         }
         workspace.set_analytics(analytics.clone());
         doc_host.set_analytics(analytics.clone());
-        if !matches!(
-            profile.scope(),
-            WorkspaceScope::Local | WorkspaceScope::Development
-        ) {
-            analytics.set_account(Some(profile.user_id()));
-        }
         if let Some(user) = account.status().user {
             analytics.set_account(Some(&user.id));
         }
@@ -900,15 +854,12 @@ impl EngineCore {
             agent_accounts,
             harness_updates,
             device_id,
-            local_import,
             workspace_scope: profile.scope(),
-            workspace_account_profile: if account.selected_workspace().as_deref()
-                == Some(profile.org_id())
-            {
-                Some((profile.user_id().to_owned(), profile.org_id().to_owned()))
-            } else {
-                None
-            },
+            workspace_account_profile: profile
+                .workspace()
+                .organization_id()
+                .map(|org| (profile.user_id().to_owned(), org.to_owned())),
+            profile_selection: profile.selection(),
             desktop_import_profile: profile.store_root().to_path_buf(),
             auth: std::sync::Mutex::new(None),
             links: std::sync::Mutex::new(None),
@@ -1116,9 +1067,6 @@ impl EngineCore {
         if let Some(updater) = self.updater() {
             rpc = rpc.with_updater(updater);
         }
-        if let Some(importer) = self.local_import.clone() {
-            rpc = rpc.with_local_import(importer);
-        }
         Arc::new(rpc)
     }
 
@@ -1316,132 +1264,68 @@ impl Engine {
         Auth::new(auth_config)
     }
 
-    /// Capture the workspace boundary once, before refresh or sign-in can mutate auth.
-    pub fn initial_workspace_scope(auth: &Auth) -> WorkspaceScope {
-        if !auth.workos_enabled() {
-            WorkspaceScope::Development
-        } else if auth.loaded_workos_session() {
-            WorkspaceScope::Synced
-        } else {
-            WorkspaceScope::Local
-        }
+    /// The workspace folder the account saved on this computer works in: its
+    /// selected workspace when signed in (the legacy personal workspace unless
+    /// another is selected), the local workspace when signed out. Older
+    /// profile folders are moved into workspace folders first, once.
+    pub fn resolve_profile(config: &EngineConfig) -> Result<EngineProfile, EngineError> {
+        let account = account::Account::shared(&config.data_dir)
+            .map_err(|error| EngineError::Other(error.to_string()))?;
+        let user = account.status().user.map(|user| user.id);
+        workspace_folders::move_legacy_folders(&config.data_dir, user.as_deref())?;
+        Self::selected_profile(config, &account)
     }
 
-    /// The scope for `zuse serve`. It has no dev identity and no Edge token, so
-    /// `Development` would only move a signed-out user's data from
-    /// `profiles/local` to `orgs/dev-org/dev-user`. Keep that user on `Local`.
-    pub fn serve_workspace_scope(auth: &Auth) -> WorkspaceScope {
-        match Self::initial_workspace_scope(auth) {
-            WorkspaceScope::Development => WorkspaceScope::Local,
-            scope => scope,
-        }
-    }
-
-    /// Resolve a profile for the captured scope. A synced session without an
-    /// organization returns `None` until onboarding selects one; it never falls
-    /// through to the local or development profile.
-    pub fn resolve_profile(
+    /// The folder of `account`'s selected workspace (see [`Self::resolve_profile`]).
+    pub(crate) fn selected_profile(
         config: &EngineConfig,
-        auth: &Auth,
-        scope: WorkspaceScope,
-    ) -> Result<Option<EngineProfile>, EngineError> {
-        {
-            let account = account::Account::shared(&config.data_dir)
-                .map_err(|error| EngineError::Other(error.to_string()))?;
-            if let (Some(user), Some(workspace)) =
-                (account.status().user, account.selected_workspace())
-            {
-                // Legacy selections without an authoritative membership receipt
-                // open an empty quarantine until selection validates membership.
-                let membership = account
-                    .selected_membership()
-                    .unwrap_or_else(|| "unverified-selection".into());
-                if scope == WorkspaceScope::Synced
-                    && auth.state().org_id() == Some(workspace.as_str())
-                    && auth
-                        .state()
-                        .user()
-                        .is_some_and(|active| active.id == user.id)
-                {
-                    return Ok(Some(
-                        EngineProfile::synced(&config.data_dir, &workspace, &user.id)
-                            .with_membership_storage(&membership),
-                    ));
-                }
-                return Ok(Some(
-                    EngineProfile::account_workspace(&config.data_dir, &workspace, &user.id)
-                        .with_membership_storage(&membership),
-                ));
-            }
-        }
-        Self::resolve_unselected_profile(config, auth, scope)
+        account: &account::Account,
+    ) -> Result<EngineProfile, EngineError> {
+        let Some(user) = account.status().user else {
+            return EngineProfile::local(&config.data_dir);
+        };
+        let workspace = account
+            .selected_workspace_id()
+            .unwrap_or(zuse_protocol::workspace_account::WorkspaceId::LegacyPersonal);
+        Self::workspace_profile(config, &workspace, &user.id, account.selected_membership())
     }
 
-    /// The profile for `scope` when no team workspace is selected: what the
-    /// app opens as Personal.
-    pub fn resolve_unselected_profile(
+    /// The folder `user` works in inside `workspace`. An organization without
+    /// a membership receipt (a selection older builds saved) opens an empty
+    /// quarantine until selecting it again verifies the membership.
+    pub(crate) fn workspace_profile(
         config: &EngineConfig,
-        auth: &Auth,
-        scope: WorkspaceScope,
-    ) -> Result<Option<EngineProfile>, EngineError> {
-        match scope {
-            WorkspaceScope::Local => EngineProfile::local(&config.data_dir).map(Some),
-            WorkspaceScope::Development => {
-                let dev_token_org = config
-                    .edge_token
-                    .as_deref()
-                    .and_then(|token| token.split_once('@'))
-                    .map(|(_, org)| org.to_string())
-                    .filter(|org| !org.is_empty());
-                let org_id = dev_token_org
-                    .or(config.org_id.clone())
-                    .unwrap_or_else(|| env_or("ZUSE_ORG_ID", DEFAULT_ORG_ID));
-                let user_id = auth
-                    .user_id()
-                    .unwrap_or_else(|| env_or("ZUSE_USER_ID", DEFAULT_USER_ID));
-                Ok(Some(EngineProfile::development(
-                    &config.data_dir,
-                    &org_id,
-                    &user_id,
-                )))
+        workspace: &zuse_protocol::workspace_account::WorkspaceId,
+        user: &str,
+        membership: Option<String>,
+    ) -> Result<EngineProfile, EngineError> {
+        Ok(match ProfileWorkspace::from_id(workspace) {
+            ProfileWorkspace::Organization(org) => EngineProfile::new(
+                &config.data_dir,
+                ProfileWorkspace::Organization(org),
+                &membership.unwrap_or_else(|| "unverified-selection".into()),
+                user,
+            ),
+            _ => {
+                workspace_folders::adopt_legacy_desktop_folder(&config.data_dir, user)?;
+                EngineProfile::legacy_personal(&config.data_dir, user)
             }
-            WorkspaceScope::Synced => {
-                let state = auth.state();
-                let Some(user) = state.user() else {
-                    return Err(EngineError::Other(
-                        "captured synced session no longer exposes its user identity".into(),
-                    ));
-                };
-                let Some(org_id) = state.org_id() else {
-                    return Ok(None);
-                };
-                Ok(Some(EngineProfile::synced(
-                    &config.data_dir,
-                    org_id,
-                    &user.id,
-                )))
-            }
-        }
+        })
     }
 
     /// Resolve the one-shot identity served before profile stores are available.
-    pub fn engine_info(
-        config: &EngineConfig,
-        workspace_scope: WorkspaceScope,
-    ) -> Result<EngineInfo, EngineError> {
+    pub fn engine_info(config: &EngineConfig) -> Result<EngineInfo, EngineError> {
         std::fs::create_dir_all(&config.data_dir)?;
         Ok(EngineInfo {
             profile_id: None,
             device_id: load_or_create_device_id(&config.data_dir)?,
-            workspace_scope,
+            workspace_scope: WorkspaceScope::Local,
             cursor_sdk_version: Some(zuse_providers::CursorHarness::sdk_version().into()),
             capabilities: zuse_protocol::capabilities::current(),
         })
     }
 
-    /// Open one already-resolved profile. Synced profiles always keep their
-    /// Edge supervisors alive; temporary token or network failures are runtime
-    /// states, not a reason to permanently assemble an offline engine.
+    /// Open one already-resolved workspace folder.
     pub async fn assemble_runtime(
         config: &EngineConfig,
         auth: Auth,
@@ -1477,57 +1361,20 @@ impl Engine {
         lock: Option<Arc<InstanceLock>>,
     ) -> anyhow::Result<EngineRuntime> {
         let mut boot = boot_timing::BootPhases::start("engine runtime");
-        let edge_enabled = match profile.scope() {
-            WorkspaceScope::Local => false,
-            WorkspaceScope::Synced => {
-                // Validate the persisted session in the BACKGROUND: the probe
-                // still transitions auth to SignedOut on definitive revocation
-                // (and warms the single-flight refresh every first dial waits
-                // on), but assembly — and the viewport blocked on it — no
-                // longer stalls on a WorkOS round trip that can take seconds
-                // on a bad link. Everything shown at boot is local anyway.
-                let auth_probe = auth.clone();
-                tokio::spawn(async move {
-                    let _ = auth_probe.access_token().await;
-                });
-                true
-            }
-            // Dev Auth always exposes `dev_user_id` as its synthetic access
-            // token, including when WorkOS was merely disabled with
-            // ZUSE_WORKOS_CLIENT_ID="". Only an explicitly configured,
-            // non-empty bearer opts this runtime into Edge rooms and relays.
-            WorkspaceScope::Development => config
-                .edge_token
-                .as_deref()
-                .is_some_and(|token| !token.trim().is_empty()),
-        };
-        if edge_enabled {
-            // OS network-path events (macOS NWPathMonitor): the instant the
-            // path returns every parked reconnect backoff redials, and while
-            // the OS says there is no path the dial loops park instead of
-            // burning attempts. No-op on platforms without a monitor.
-            zuse_sync::net_path::spawn_path_monitor();
-        }
         let device_id = load_or_create_device_id(profile.device_root())?;
-        let edge = edge_enabled.then(|| {
-            EdgeConfig::new(config.edge_url.clone(), Arc::new(auth.clone())).with_device(device_id)
-        });
-
-        let preview_org = profile.org_id().to_string();
-        let creator_private_previews = profile.chat_ownership().is_some();
         let core = match lock {
             Some(lock) => EngineCore::assemble_with_profile_shared(
                 profile,
                 Arc::new(default_registry()),
                 config.default_harness,
-                edge.clone(),
+                None,
                 lock,
             )?,
             None => EngineCore::assemble_with_profile(
                 profile,
                 Arc::new(default_registry()),
                 config.default_harness,
-                edge.clone(),
+                None,
             )?,
         };
         core.set_auth(auth.clone());
@@ -1543,13 +1390,7 @@ impl Engine {
                 .filter_map(|chat| chat.cwd.map(std::path::PathBuf::from))
                 .collect()
         });
-        let preview_signaling = edge_enabled.then(|| zuse_preview::signaling::Config {
-            edge_url: config.edge_url.clone(),
-            org_id: preview_org,
-            tokens: Arc::new(auth.clone()),
-            private_projects: creator_private_previews,
-        });
-        core.previews.start(projects, preview_signaling).await;
+        core.previews.start(projects, None).await;
         boot.mark("previews_start");
         // Release checker: polls {edge}/releases hourly (wall clock); headless
         // installs with ZUSE_AUTO_UPDATE=1 apply + restart themselves — gated
@@ -1581,15 +1422,6 @@ impl Engine {
                 tracing::warn!(%error,"bundled control update failed");
             }
         });
-        if let Some(mut token_changes) = edge.as_ref().and_then(EdgeConfig::token_changes) {
-            let updater_for_tokens = updater.clone();
-            let wake = tokio::spawn(async move {
-                while token_changes.changed().await.is_ok() {
-                    updater_for_tokens.check_now();
-                }
-            });
-            core.set_updater_wake(wake);
-        }
         core.set_updater(updater);
         tracing::info!(device_id = %core.device_id, "engine core assembled");
         // Managed ACP adapters install in the background at boot (agents
@@ -1597,72 +1429,25 @@ impl Engine {
         // never waits on — or dies inside — an npm run.
         zuse_providers::acp::prewarm_managed_adapters();
 
-        let host_relay = edge.as_ref().map(|edge| {
-            let mut link_config =
-                zuse_rpc::LinkCacheConfig::new(edge.url.clone(), Arc::new(auth.clone()));
-            // Registry-dark dial gate: devices with no recent presence fail
-            // fast with zero dials; presence returning un-parks them (the
-            // peer-alive hook below clears any cooldown at the same moment).
-            let workspace_for_liveness = core.workspace.clone();
-            link_config.liveness = Some(Arc::new(move |device_id: &str| {
-                workspace_for_liveness.peer_liveness(device_id)
-            }));
-            let links = zuse_rpc::LinkCache::new(link_config);
-            let links_for_presence = links.clone();
-            let mcp_access = core.mcp_access.clone();
-            core.workspace
-                .set_peer_alive_hook(Arc::new(move |device_id: &str| {
-                    links_for_presence.reset_cooldown(device_id);
-                    // Revocations it missed while away reach it before anything else.
-                    if mcp_access.has_pending(device_id)
-                        && let Ok(runtime) = tokio::runtime::Handle::try_current()
-                    {
-                        let (access, links, device) = (
-                            mcp_access.clone(),
-                            links_for_presence.clone(),
-                            device_id.to_owned(),
-                        );
-                        runtime.spawn(async move {
-                            let _ = access.deliver_pending(&links, &device).await;
-                        });
-                    }
-                }));
-            core.set_links(links);
-            core.start_host_relay(&edge.url)
-        });
-
-        boot.mark("updater_relay");
+        boot.mark("updater");
         boot.finish();
+        let _ = device_id;
         Ok(EngineRuntime {
             core,
-            host_relay: std::sync::Mutex::new(host_relay),
+            host_relay: std::sync::Mutex::new(None),
         })
     }
 
-    /// Run until ctrl-c: auth (dev or WorkOS), sessions engine + doc host + command
-    /// executor, IPC server, and — when edge+auth are ready — the device-room host
-    /// relay + peer link cache (targetDeviceId routing).
+    /// Run until ctrl-c or a shutdown request: sessions engine, doc host,
+    /// command executor and the IPC server, hosting every workspace the
+    /// account opens.
     pub async fn run(self) -> anyhow::Result<()> {
         let config = self.config;
         tracing::info!(data_dir = %config.data_dir.display(), "engine starting");
 
         std::fs::create_dir_all(&config.data_dir)?;
         let auth = Self::build_auth(&config).await;
-        let mut auth_state = auth.watch_state();
-        let workspace_scope = Self::initial_workspace_scope(&auth);
-        let mut profile = Self::resolve_profile(&config, &auth, workspace_scope)?;
-        let _refresh_loop = auth.spawn_refresh_loop();
-
-        // A captured cloud session without an organization must finish onboarding
-        // before its profile can open. A clean signed-out install is local and never
-        // enters the terminal sign-in flow.
-        if workspace_scope == WorkspaceScope::Synced && profile.is_none() {
-            terminal_sign_in(&auth, TerminalSignIn::detect(false)).await?;
-            profile = Self::resolve_profile(&config, &auth, workspace_scope)?;
-        }
-        let profile = profile
-            .ok_or_else(|| EngineError::Other("synced workspace profile is not ready".into()))?;
-
+        let profile = Self::resolve_profile(&config)?;
         let runtime = Self::assemble_runtime(&config, auth.clone(), profile).await?;
         // The desktop app or `zuse update` may install a newer binary under
         // a running service; restart into it once no run or terminal is live.
@@ -1687,29 +1472,11 @@ impl Engine {
                     tracing::info!("headless shutdown requested over IPC");
                 }
             }
-            _ = wait_for_signed_out(&mut auth_state), if workspace_scope == WorkspaceScope::Synced => {
-                // Edge transports observe the same auth signal and close at
-                // once. Leave a brief reply window for a SignOut RPC before
-                // the localhost server itself is aborted.
-                tracing::info!("headless authentication revoked; stopping workspace host");
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            }
         }
         tracing::info!("shutting down");
         server.abort();
         host.shutdown().await;
         Ok(())
-    }
-}
-
-async fn wait_for_signed_out(state: &mut tokio::sync::watch::Receiver<AuthState>) {
-    loop {
-        if matches!(&*state.borrow(), AuthState::SignedOut) {
-            return;
-        }
-        if state.changed().await.is_err() {
-            return;
-        }
     }
 }
 
@@ -1749,186 +1516,6 @@ pub async fn serve_ipc(
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     tracing::info!(port, "IPC server listening");
     Ok(tokio::spawn(zuse_rpc::serve_ws_listener(listener, service)))
-}
-
-/// Block until the WorkOS session is signed in AND org-scoped. On a TTY with a
-/// local browser ([`TerminalSignIn::Browser`]), open the AuthKit page and wait for
-/// its redirect to the loopback callback; otherwise (or when the loopback cannot
-/// bind or no browser opens) print the headless paste-code URL and read the pasted
-/// `state.code` from stdin. Then run workspace onboarding (create / auto-join /
-/// numbered picker). Off a TTY this errors immediately — a daemon under
-/// systemd/launchd must load the session that `zuse login` persisted, never wait
-/// on a prompt nobody can see.
-pub async fn terminal_sign_in(auth: &Auth, route: TerminalSignIn) -> Result<(), EngineError> {
-    use std::io::IsTerminal;
-    let interactive = std::io::stdin().is_terminal();
-    let mut state_rx = auth.watch_state();
-    let mut sign_in_started = false;
-    let mut stdin_reader: Option<tokio::task::JoinHandle<()>> = None;
-    let mut org_reader: Option<tokio::task::JoinHandle<()>> = None;
-    loop {
-        let state = state_rx.borrow().clone();
-        match state {
-            AuthState::SignedIn { user, org_id } => {
-                tracing::info!(email = %user.email, org = org_id.as_deref().unwrap_or("<none>"),
-                    "auth: session ready");
-                break;
-            }
-            AuthState::NeedsOrganization { user } => {
-                if !interactive {
-                    // No reader tasks have been spawned on this path (both spawns
-                    // are TTY-gated), so an early return leaks nothing.
-                    return Err(EngineError::Other(format!(
-                        "signed in as {} but no workspace is selected — run `zuse login` on this machine to pick one",
-                        user.email
-                    )));
-                }
-                if org_reader.is_none() {
-                    // Workspace onboarding on the TTY (old zuse's
-                    // `backend login` flow): create if none, auto-join a
-                    // single membership, numbered picker otherwise.
-                    println!("Signed in as {}.", user.email);
-                    org_reader = Some(tokio::spawn(run_org_onboarding(auth.clone())));
-                }
-            }
-            AuthState::SignedOut => {
-                if !interactive {
-                    return Err(EngineError::Other(
-                        "not signed in — run `zuse login` on this machine first".into(),
-                    ));
-                }
-                if !sign_in_started {
-                    sign_in_started = true;
-                    let browser = match route {
-                        TerminalSignIn::Browser => {
-                            auth.start_browser_sign_in(crate::auth::open_browser).await
-                        }
-                        TerminalSignIn::PasteCode => None,
-                    };
-                    if let Some(url) = browser {
-                        println!(
-                            "Opened your browser to sign in to Zuse. If it did not open, visit:\n\n  {url}\n"
-                        );
-                        println!(
-                            "Waiting for the browser to finish… (no browser here? rerun `zuse login --no-browser`)"
-                        );
-                        // Completion arrives on `state_rx` from the loopback callback.
-                    } else {
-                        let url = auth.start_headless_sign_in();
-                        println!("Sign in to Zuse:\n\n  {url}\n");
-                        println!("Then paste the code shown in the browser here and press enter.");
-                        let auth = auth.clone();
-                        stdin_reader = Some(tokio::spawn(async move {
-                            loop {
-                                let Some(line) = read_stdin_line().await else {
-                                    return;
-                                };
-                                let pasted = line.trim();
-                                if pasted.is_empty() {
-                                    continue;
-                                }
-                                match auth.complete_sign_in(pasted).await {
-                                    Ok(()) => return,
-                                    Err(err) => println!("Sign-in failed: {err}"),
-                                }
-                            }
-                        }));
-                    }
-                }
-            }
-        }
-        if state_rx.changed().await.is_err() {
-            break;
-        }
-    }
-    if let Some(reader) = stdin_reader {
-        reader.abort();
-    }
-    if let Some(reader) = org_reader {
-        reader.abort();
-    }
-    Ok(())
-}
-
-/// One line from stdin (blocking read off the runtime). `None` = stdin closed.
-async fn read_stdin_line() -> Option<String> {
-    tokio::task::spawn_blocking(|| {
-        let mut line = String::new();
-        match std::io::stdin().read_line(&mut line) {
-            Ok(0) | Err(_) => None, // EOF / error
-            Ok(_) => Some(line),
-        }
-    })
-    .await
-    .ok()
-    .flatten()
-}
-
-/// TTY workspace onboarding for an org-less session (ports old zuse's
-/// `backend login` flow): no memberships → prompt a name and create; exactly
-/// one → auto-join; several → numbered picker. Success flips the auth state to
-/// `SignedIn`, which ends [`wait_for_sign_in`]'s wait (and aborts this task).
-async fn run_org_onboarding(auth: Auth) {
-    let orgs = match auth.list_orgs().await {
-        Ok(orgs) => orgs,
-        Err(err) => {
-            println!(
-                "Could not list workspaces ({err}) — create or select one from the Zuse UI to continue."
-            );
-            return;
-        }
-    };
-    match orgs.len() {
-        0 => {
-            println!("No workspaces yet — name your new workspace and press enter:");
-            loop {
-                let Some(line) = read_stdin_line().await else {
-                    return;
-                };
-                let name = line.trim();
-                if name.is_empty() {
-                    continue;
-                }
-                match auth.create_org(name).await {
-                    Ok(()) => return,
-                    Err(err) => println!("Creating workspace failed: {err}"),
-                }
-            }
-        }
-        1 => {
-            let only = &orgs[0];
-            println!("Joining workspace \"{}\"…", only.name);
-            if let Err(err) = auth.select_org(&only.organization_id).await {
-                println!("Joining workspace failed: {err}");
-            }
-        }
-        _ => {
-            println!("\nYour workspaces:");
-            for (index, org) in orgs.iter().enumerate() {
-                println!("  {}. {}", index + 1, org.name);
-            }
-            println!("Pick a workspace [1-{}]:", orgs.len());
-            loop {
-                let Some(line) = read_stdin_line().await else {
-                    return;
-                };
-                let choice = line
-                    .trim()
-                    .parse::<usize>()
-                    .ok()
-                    .and_then(|n| n.checked_sub(1))
-                    .and_then(|index| orgs.get(index));
-                let Some(org) = choice else {
-                    println!("Pick a workspace [1-{}]:", orgs.len());
-                    continue;
-                };
-                match auth.select_org(&org.organization_id).await {
-                    Ok(()) => return,
-                    Err(err) => println!("Joining workspace failed: {err}"),
-                }
-            }
-        }
-    }
 }
 
 /// Best-effort human name for this device's registry row.
@@ -1987,15 +1574,6 @@ fn native_friendly_device_name() -> Option<String> {
 
     #[cfg(not(target_os = "windows"))]
     None
-}
-
-/// Trimmed env var or the given default.
-fn env_or(key: &str, default: &str) -> String {
-    std::env::var(key)
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| default.to_string())
 }
 
 /// Stable per-installation device id, persisted at `{data_dir}/device-id`.

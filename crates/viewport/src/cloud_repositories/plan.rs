@@ -1,4 +1,4 @@
-//! The account's Cloud plan as onboarding and the Machine page show it: the
+//! The account's Cloud plan as Overview and the Machine page show it: the
 //! plan name, whether it is the first-week trial, and machine minutes. Read
 //! from the billing summary's plan (the same numbers Billing shows); never
 //! names a provider.

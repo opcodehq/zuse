@@ -232,7 +232,13 @@ mod tests {
             .unwrap();
         assert!(!team.in_foreground());
         assert!(personal.in_foreground());
-        account.clear_workspace_selection("alice").unwrap();
+        account
+            .publish_workspace_selection(
+                "alice",
+                &zuse_protocol::workspace_account::WorkspaceId::LegacyPersonal,
+                None,
+            )
+            .unwrap();
         assert!(!team.in_foreground());
     }
 }

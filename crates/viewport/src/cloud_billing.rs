@@ -523,10 +523,9 @@ impl WorkspaceView {
         }
         let overview = self.settings_section == crate::settings_view::Section::Cloud;
         let subscribed = self.billing.subscribed;
-        let onboarding = self.repository_panel.update(cx, |panel, cx| {
+        self.repository_panel.update(cx, |panel, cx| {
             panel.set_usage(false, None, cx);
             panel.set_cloud_subscribed(subscribed, cx);
-            panel.onboarding_active()
         });
         self.slack_panel.update(cx, |panel, cx| {
             panel.bind_owner(self.billing.owner.clone(), cx)
@@ -538,7 +537,7 @@ impl WorkspaceView {
             .flex_col()
             .gap(px(16.))
             .child(self.repository_panel.clone());
-        if crate::slack_settings::SHOW_SLACK_SETTINGS && overview && !onboarding {
+        if crate::slack_settings::SHOW_SLACK_SETTINGS && overview {
             body = body.child(self.slack_panel.clone());
         }
         body.into_any_element()
