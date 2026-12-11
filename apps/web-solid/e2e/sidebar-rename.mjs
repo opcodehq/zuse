@@ -15,6 +15,41 @@ const enter = async () => {
   await page.call("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r", unmodifiedText: "\r" });
   await page.call("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
 };
+const desktopMenuCases = async (row, view) => {
+  const results = [];
+  const open = async () => {
+    const point = await page.eval(`(() => { const r = document.querySelector(${JSON.stringify(row)} + ' .sb-row-open').getBoundingClientRect(); return { x: r.left + 24, y: r.top + r.height / 2 } })()`);
+    for (const type of ["mousePressed", "mouseReleased"]) {
+      await page.call("Input.dispatchMouseEvent", { type, ...point, button: "right", clickCount: 1 });
+    }
+    await page.waitFor(`!!document.querySelector('.menu [role="menuitem"]') && document.activeElement?.matches('.menu')`);
+  };
+  for (const action of ["Enter", "Space", "mouse"]) {
+    const original = await page.eval(`window.__zuse.state.chats[document.querySelector(${JSON.stringify(row)}).dataset.chatId].title`);
+    await open();
+    if (action === "mouse") {
+      await page.eval(`new Promise(resolve => setTimeout(resolve, 200))`);
+      await page.press('.menu [role="menuitem"]');
+    } else {
+      await page.key("ArrowDown", "ArrowDown", 40);
+      await page.waitFor(`document.activeElement?.getAttribute('role') === 'menuitem' && document.activeElement.textContent.trim() === 'Rename'`);
+      if (action === "Enter") await enter();
+      else {
+        await page.call("Input.dispatchKeyEvent", { type: "keyDown", key: " ", code: "Space", windowsVirtualKeyCode: 32, text: " ", unmodifiedText: " " });
+        await page.call("Input.dispatchKeyEvent", { type: "keyUp", key: " ", code: "Space", windowsVirtualKeyCode: 32 });
+      }
+    }
+    await page.eval(`new Promise(resolve => setTimeout(resolve, 100))`);
+    results.push(await page.eval(`(() => { const field = document.querySelector('.sb-rename'); return { action: ${JSON.stringify(action)}, focused: !!field && document.activeElement === field, unchanged: !!field && field.value === ${JSON.stringify(original)}, selected: !!field && field.selectionStart === 0 && field.selectionEnd === field.value.length, menuClosed: !document.querySelector('.menu') }; })()`));
+    await page.key("Escape", "Escape", 27);
+    await page.waitFor(`!document.querySelector('.sb-rename') && !document.querySelector('.menu')`);
+  }
+  assert.deepEqual(results, ["Enter", "Space", "mouse"].map(action => ({ action, focused: true, unchanged: true, selected: true, menuClosed: true })), `${view}: menu activation keeps Rename open without consuming its activation key`);
+  await open();
+  await page.key("Escape", "Escape", 27);
+  await page.waitFor(`!document.querySelector('.menu')`);
+  assert.equal(await page.eval(`document.activeElement === document.querySelector(${JSON.stringify(row)} + ' .sb-row-open')`), true, `${view}: menu Escape restores row focus`);
+};
 const tap = async (selector, rightEdge = false) => {
   const point = await page.eval(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: ${rightEdge ? "r.right - 8" : "r.x + r.width / 2"}, y: r.y + r.height / 2 } })()`);
   await page.call("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
@@ -30,11 +65,13 @@ try {
       await engine.rpc("Mutate", { op: "createSpace", spaceId: "rename-space", deviceId, path: project, name: "Rename test", gitDetected: true });
       await engine.rpc("Mutate", { op: "createChat", chatId: "rename-chat", spaceId: "rename-space", branch: "main", config: { harness: "claude-code", model: null, reasoning: null, sandbox: "workspace-write" } });
       await engine.rpc("Mutate", { op: "createChat", chatId: "other-chat", spaceId: "rename-space", branch: "main", config: { harness: "claude-code", model: null, reasoning: null, sandbox: "workspace-write" } });
+      await engine.rpc("Mutate", { op: "renameChat", chatId: "rename-chat", title: "Rename this session" });
     } else {
       await page.click('[aria-label="Show sidebar"]');
     }
     const row = '[data-chat-id="rename-chat"]';
     await page.waitFor(`!!document.querySelector('${row} .sb-row-more')`);
+    if (width >= 800) await desktopMenuCases(row, "Standard");
     if (width < 800) {
       await page.click(`${row} .sb-row-open`);
       await page.click('[aria-label="Show sidebar"]');
@@ -169,6 +206,7 @@ try {
     await page.eval(`new Promise(resolve => setTimeout(resolve, 200))`);
     await page.press('[data-rename-test="activity"]');
     await page.waitFor(`!document.querySelector('.menu') && !!document.querySelector('.sb-activity-row .sb-row-open')`);
+    if (width >= 800) await desktopMenuCases(row, "Activity");
     const activityId = await page.eval(`(() => { const button = document.querySelector('.sb-activity-row .sb-row-open'); button.focus(); return button.closest('[data-chat-id]').dataset.chatId })()`);
     await page.key("F2", "F2", 113);
     await page.waitFor(`document.activeElement?.matches('.sb-rename')`);

@@ -16,7 +16,7 @@ import { Icon } from "@/ui/Icon";
 import { TerminalSpinner } from "@/ui/loaders";
 import { ContextMenu } from "@kobalte/core/context-menu";
 import { Dynamic, type JSX } from "@solidjs/web";
-import { createMemo, createSignal, Match, onCleanup, onSettled, Show, Switch, untrack } from "solid-js";
+import { createMemo, createSignal, Match, onSettled, Show, Switch, untrack } from "solid-js";
 import { renameChat, selectChat, setArchived } from "./actions";
 import { diffFor } from "./diffs";
 import { dropHandlers, endDrag, startDrag } from "./drag";
@@ -133,13 +133,12 @@ function RenameField(props: { chat: Chat; menuOpen: boolean }) {
     };
     document.addEventListener("pointerdown", outside, true);
     document.addEventListener("click", outside, true);
-    onCleanup(() => {
+    // Keep focus in the open menu. Its close handler will focus this field.
+    if (!props.menuOpen) focusRenameField(input);
+    return () => {
       document.removeEventListener("pointerdown", outside, true);
       document.removeEventListener("click", outside, true);
-    });
-    // Keep focus in the open menu. Its close handler will focus this field.
-    if (props.menuOpen) return;
-    focusRenameField(input);
+    };
   });
   return (
     <form class="sb-rename-form" onSubmit={(event) => {
@@ -245,7 +244,15 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
   let row!: HTMLDivElement;
   // Where focus goes when the menu closes: the control that opened it, the row button for the keyboard keys.
   let restoreFocus: HTMLElement | null = null;
+  let interactedOutside = false;
   const [menuOpen, setMenuOpen] = createSignal(false);
+  const restoreMenuFocus = () => {
+    const opener = restoreFocus ?? row.querySelector<HTMLElement>(".sb-row-open");
+    restoreFocus = null;
+    const field = renaming() === id() ? row.querySelector<HTMLInputElement>(".sb-rename") : null;
+    if (field) focusRenameField(field);
+    else if (opener && (!interactedOutside || narrowLayout()) && !dialog() && !snoozeDialog()) opener.focus({ preventScroll: true });
+  };
   const openMenu = (opener: HTMLElement | null = row.querySelector<HTMLElement>(".sb-row-open")) => {
     restoreFocus = opener;
     const rect = row.getBoundingClientRect();
@@ -285,7 +292,12 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
   // cannot scroll out from under the point the menu is anchored to. Desktop keeps the page live around it.
   // A tall menu (zoomed in, short window) keeps a strip of page around it, so the tap-outside close stays reachable.
   return (
-    <ContextMenu modal={narrowLayout()} overflowPadding={narrowLayout() ? 48 : undefined} onOpenChange={setMenuOpen}>
+    <ContextMenu modal={narrowLayout()} overflowPadding={narrowLayout() ? 48 : undefined} onOpenChange={(open) => {
+      setMenuOpen(open);
+      if (open) interactedOutside = false;
+      // Kobalte calls onCloseAutoFocus only for modal menus.
+      else if (!narrowLayout()) restoreMenuFocus();
+    }}>
       <ContextMenu.Trigger
         as="div"
         ref={row}
@@ -347,7 +359,7 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
                   </Show>
                   <Show when={props.item.shelf === "pinned"}><span class="sb-pin-mark" role="img" aria-label="Pinned"><Icon name="pin" size={11} /></span></Show>
                   <Show when={renaming() === id()} fallback={<span class="sb-row-title">{name()}</span>}>
-                    <RenameField chat={props.chat} menuOpen={menuOpen() && narrowLayout()} />
+                    <RenameField chat={props.chat} menuOpen={menuOpen()} />
                   </Show>
                   {/* Search rows: quiet state stays readable however long the title is. */}
                   <Show when={renaming() !== id() && quiet()}>
@@ -405,7 +417,7 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
             </span>
           </>
         }>
-          <ActivityRowContent editing={renaming() === id()} title={<><Show when={renaming() === id()} fallback={name()}><RenameField chat={props.chat} menuOpen={menuOpen() && narrowLayout()} /></Show><Show when={renaming() !== id() && quiet()}><span class="sb-row-quiet">{compactQuiet()}</span></Show></>}
+          <ActivityRowContent editing={renaming() === id()} title={<><Show when={renaming() === id()} fallback={name()}><RenameField chat={props.chat} menuOpen={menuOpen()} /></Show><Show when={renaming() !== id() && quiet()}><span class="sb-row-quiet">{compactQuiet()}</span></Show></>}
             metadata={<><Show when={showAvatar() && space()}>{s => <ProjectAvatar name={spaceName(s())} remotes={projectRemotes(s())} />}</Show><span class="sb-activity-project">{locationLabel(props.chat)}</span><Show when={branch()}>{b => <span class="sb-activity-branch">{b()}</span>}</Show><span class="sb-activity-marks"><Show when={pullRequest()}>{pr => <span>#{pr().number}</span>}</Show><Show when={harness()}>{h => <Icon name={harnessIcon(h())} size={12} />}</Show><Icon name={isRemote(props.chat) ? "remote-server" : "dither-monitor"} size={12} /></span></>}
             age={props.item.shelf === "snoozed" ? compactQuiet() ?? age() : age()}
             status={status() !== "idle" ? <StatusMark chatId={id()} status={status()} /> : undefined} pinned={props.item.shelf === "pinned"}
@@ -420,16 +432,12 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
         <ContextMenu.Content
           class="menu"
           aria-label={`Actions for ${name()}`}
+          onInteractOutside={() => { interactedOutside = true; }}
           onCloseAutoFocus={(e: Event) => {
             // The trigger is not focusable: hand focus to the rename field, or back to the control that
             // opened the menu. A dialog opened by a menu item (Delete…, Snooze…) keeps the focus it took.
             e.preventDefault();
-            const opener = restoreFocus;
-            restoreFocus = null;
-            const field = renaming() === id() ? row.querySelector<HTMLInputElement>(".sb-rename") : null;
-            if (field) {
-              focusRenameField(field);
-            } else if (opener && !dialog() && !snoozeDialog()) opener.focus({ preventScroll: true });
+            restoreMenuFocus();
           }}
         >
           <MenuEntries entries={untrack(() => chatEntries(id()))} />
